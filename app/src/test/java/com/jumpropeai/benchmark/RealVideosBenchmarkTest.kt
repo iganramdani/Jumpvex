@@ -379,7 +379,7 @@ class RealVideosBenchmarkTest {
         assertTrue("Schema version mismatch: $ver", ver == 2)
         assertTrue("Channel count mismatch: $nCh", nCh == com.jumpropeai.ai.signal.FeatureFrame.NUM_CHANNELS)
         assertTrue("Schema hash mismatch", schemaHash.contentEquals(com.jumpropeai.ai.signal.FeatureFrame.CHANNEL_SCHEMA_SHA256_PREFIX))
-        assertTrue("Expected 64 videos in features_v18.jvxbin, got $nRec", nRec == 64)
+        assertTrue("Expected at least 64 videos in features_v18.jvxbin, got $nRec", nRec >= 64)
 
         val liveCore = com.jumpropeai.ai.temporal.LiveCausalJvx8Core.fromBytes(jvx8File.readBytes(), failLoudOnError = true)
         val liveStd = com.jumpropeai.ai.decoder.StandardSkipDecoder()

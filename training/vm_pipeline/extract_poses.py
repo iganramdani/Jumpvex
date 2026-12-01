@@ -306,27 +306,40 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Extract 20-channel FeatureFrame cache (features_v18.jvxbin)")
     parser.add_argument("--dataset-dir", default="training/dataset")
     parser.add_argument("--gt-csv", default="ground_truth_all_videos.csv")
+    parser.add_argument("--extra-gt-csv", default="training/dataset/ground_truth_new51_pseudo.csv")
+    parser.add_argument("--manifest", default="")
     parser.add_argument("--out-bin", default="training/dataset/features_v18.jvxbin")
     parser.add_argument("--out-manifest", default="training/dataset/manifest_v18.tsv")
     args = parser.parse_args()
 
     ds_dir = Path(args.dataset_dir)
     gt_map = {}
-    with open(args.gt_csv, "r", encoding="utf-8") as f:
-        reader = csv.reader(f)
-        next(reader, None)
-        for row in reader:
-            if len(row) >= 7:
-                fname = row[2].strip()
-                gt = int(row[4].strip())
-                notes = row[6].strip()
-                is_ijrc = 1 if ("ijrc" in notes.lower() or "speed" in notes.lower() or "sprint" in notes.lower()) else 0
-                gt_map[fname] = (gt, is_ijrc, notes)
+
+    def load_gt_csv(csv_path: Path):
+        if not csv_path.exists():
+            return
+        with open(csv_path, "r", encoding="utf-8") as f:
+            reader = csv.reader(f)
+            next(reader, None)
+            for row in reader:
+                if len(row) >= 7:
+                    fname = row[2].strip()
+                    gt = int(row[4].strip())
+                    notes = row[6].strip()
+                    is_ijrc = 1 if ("ijrc" in notes.lower() or "speed" in notes.lower() or "sprint" in notes.lower()) else 0
+                    gt_map[fname] = (gt, is_ijrc, notes)
+
+    load_gt_csv(Path(args.gt_csv))
+    if args.extra_gt_csv:
+        load_gt_csv(Path(args.extra_gt_csv))
+
+    manifest_path = Path(args.manifest) if args.manifest else (
+        ds_dir / "manifest_all.tsv" if (ds_dir / "manifest_all.tsv").exists() else ds_dir / "manifest64.tsv"
+    )
 
     records = []
     manifest_lines = ["id\tfile_name\twidth\theight\tduration_sec\tgt_jumps\tis_ijrc\tathlete_group\tnotes"]
-    manifest64 = ds_dir / "manifest64.tsv"
-    for idx, line in enumerate(manifest64.read_text(encoding="utf-8").splitlines(), 1):
+    for idx, line in enumerate(manifest_path.read_text(encoding="utf-8").splitlines(), 1):
         if not line.strip():
             continue
         parts = line.split("\t")

@@ -1,10 +1,10 @@
 <div align="center">
 
-# 📦 Jumpvex 64-Real-Video Dataset (`training/dataset/`)
+# 📦 Jumpvex 115-Real-Video Dataset (`training/dataset/`)
 
-[![Videos: 64](https://img.shields.io/badge/Real_Videos-64_Verified-2EE59D?style=for-the-badge)](../../ground_truth_all_videos.csv)
-[![Frames: 53,785](https://img.shields.io/badge/Frames-53%2C785-38BDF8?style=for-the-badge)](../README.md)
-[![v18 Binary Cache](https://img.shields.io/badge/JVX8_Dataset-20--Ch_(4.4_MB)-EE4C2C?style=for-the-badge)](../README.md)
+[![Videos: 115](https://img.shields.io/badge/Real_Videos-115_(64_Verified_+_51_New)-2EE59D?style=for-the-badge)](./manifest_all.tsv)
+[![Frames: 90,769](https://img.shields.io/badge/Frames-90%2C769-38BDF8?style=for-the-badge)](../README.md)
+[![v18 Binary Cache](https://img.shields.io/badge/JVX8_Dataset-20--Ch_(7.62_MB)-EE4C2C?style=for-the-badge)](../README.md)
 
 **[← Training Hub](../README.md)** • **[📐 Design Docs](../../docs/designs/SITEMAP.md)** • **[🏠 Root Repo](../../README.md)**
 
@@ -16,11 +16,13 @@
 
 | Artifact | Size | Description |
 | :--- | :---: | :--- |
-| **`features_v18.jvxbin`** | `4.4 MB` | Pre-extracted little-endian v18 binary feature dataset (all 64 videos, `52,680` active frames × `20` canonical biomechanical + HPSS/optical features). Used by `training/vm_pipeline/train_v18.py` and JVM CI benchmarks. |
-| **`manifest64.tsv`** | `7 KB` | Tab-separated index mapping all 64 videos to dimensions, FPS, pose `.tsv`, and `.wav` paths. |
-| **`poses/*.tsv`** | `35 MB` | 64 per-frame 17-landmark pose streams (`ts_ms`, optical signals, and canonical coordinates) extracted from real jump rope & IJRC videos. |
-| **`wavs/*.wav`** | `55 MB` | 63 mono 16 kHz PCM audio tracks used for 200 Hz Harmonic-Percussive Spectral Separation (HPSS) and 2.5 s local adaptive MAD. |
-| **[`../../ground_truth_all_videos.csv`](../../ground_truth_all_videos.csv)** | `5 KB` | Human-verified ground-truth jump/step counts (`3,767` total jumps across 64 videos, including official IJRC 30s Speed Sprint). |
+| **`features_v18.jvxbin`** | `7.62 MB` | Pre-extracted little-endian v18 binary feature dataset (all **115 videos**, **`90,769` active frames** × `20` canonical biomechanical + HPSS/optical features). Used by `training/vm_pipeline/train_v18.py` and JVM CI benchmarks. |
+| **`manifest_all.tsv`** / **`manifest_v18.tsv`** | `17 KB` | Tab-separated index mapping all **115 real videos** (`64` official benchmark + `51` newly uploaded JumpRope Test clips) to dimensions, pose `.tsv`, `.wav`, and labels. |
+| **`manifest64.tsv`** | `7 KB` | Frozen 64-video official benchmark index (`3,767` human-verified jumps/steps). |
+| **`poses/*.tsv`** | `~62 MB` | 115 per-frame 17-landmark BlazePose streams (`ts_ms` and canonical coordinates) extracted from real jump rope & IJRC videos. |
+| **`wavs/*.wav`** | `~97 MB` | 113 mono 16 kHz PCM audio tracks used for 200 Hz Harmonic-Percussive Spectral Separation (HPSS) and 2.5 s local adaptive MAD. |
+| **[`../../ground_truth_all_videos.csv`](../../ground_truth_all_videos.csv)** | `5 KB` | Official 64-video human-verified ground-truth counts (`3,767` total jumps, including IJRC 30s Speed Sprint). |
+| **`ground_truth_new51_pseudo.csv`** | `5 KB` | Labels for the 51 newly added videos (`2,124` jumps: manual counts `95` & `79` for the 2 new IJRC sprints + Heavy v18 Dual-Tier teacher labels for the remaining 49 clips). |
 
 ---
 
