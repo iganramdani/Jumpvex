@@ -9,12 +9,9 @@ import android.media.MediaCodecInfo
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.net.Uri
-import com.google.mlkit.vision.common.InputImage
-import com.google.mlkit.vision.pose.Pose
-import com.google.mlkit.vision.pose.PoseDetection
-import com.google.mlkit.vision.pose.PoseLandmark
-import com.google.mlkit.vision.pose.accurate.AccuratePoseDetectorOptions
-import com.google.mlkit.vision.pose.defaults.PoseDetectorOptions
+import com.jumpropeai.ai.pose.FrameInput
+import com.jumpropeai.ai.pose.NativeRuntimeGuard
+import com.jumpropeai.ai.pose.StudioPoseProvider
 import com.jumpropeai.ai.AcousticFingerprint
 import com.jumpropeai.ai.BodyLandmark
 import com.jumpropeai.ai.FusionEngine
@@ -208,19 +205,7 @@ class VideoJumpAnalyzer(private val context: Context) {
 
         val extractor = MediaExtractor()
         var codec: MediaCodec? = null
-        val poseDetector = if (useHeavyVar) {
-            PoseDetection.getClient(
-                AccuratePoseDetectorOptions.Builder()
-                    .setDetectorMode(AccuratePoseDetectorOptions.STREAM_MODE)
-                    .build()
-            )
-        } else {
-            PoseDetection.getClient(
-                PoseDetectorOptions.Builder()
-                    .setDetectorMode(PoseDetectorOptions.STREAM_MODE)
-                    .build()
-            )
-        }
+        val studioPoseProvider = StudioPoseProvider(context, useHeavyModel = useHeavyVar)
 
         val jumpDetector = JumpDetector()
         val fusionEngine = FusionEngine()
@@ -308,13 +293,16 @@ class VideoJumpAnalyzer(private val context: Context) {
             var uRowScratch: ByteArray? = null
             var vRowScratch: ByteArray? = null
 
-            // Zero-GC 2-slot Ping-Pong Preview Bitmap (reused in-place via setPixels, zero per-frame alloc!)
+            // Zero-GC 2-slot Ping-Pong Preview & Pose Bitmaps (reused in-place via setPixels!)
             var previewArgbBuffer: IntArray? = null
             val previewBitmaps = arrayOfNulls<Bitmap>(2)
             var previewBmpSlot = 0
+            var poseArgbBuffer: IntArray? = null
+            val poseBitmaps = arrayOfNulls<Bitmap>(2)
+            var poseBmpSlot = 0
 
             data class PendingPoseFrame(
-                val poseTask: com.google.android.gms.tasks.Task<Pose>,
+                val poseDeferred: kotlinx.coroutines.Deferred<PoseFrame>,
                 val nv21: ByteArray,
                 val dsW: Int,
                 val dsH: Int,
@@ -327,11 +315,10 @@ class VideoJumpAnalyzer(private val context: Context) {
 
             suspend fun drainPendingFrame(pending: PendingPoseFrame) {
                 ensureAudioReady()
-                val pose = awaitTask(pending.poseTask)
+                val poseFrame = pending.poseDeferred.await()
                 val isRotated = rotationDegrees == 90 || rotationDegrees == 270
                 val effW = if (isRotated) pending.dsH else pending.dsW
                 val effH = if (isRotated) pending.dsW else pending.dsH
-                val poseFrame = pose.toPoseFrame(pending.currentMs, effW, effH)
                 if (collectedPoses.size < 18_000) {
                     collectedPoses.add(poseFrame)
                 }
@@ -574,14 +561,43 @@ class VideoJumpAnalyzer(private val context: Context) {
                                 pendingFrame = null
                             }
 
-                            val inputImage = InputImage.fromByteBuffer(
-                                ByteBuffer.wrap(nv21),
-                                dsW,
-                                dsH,
-                                rotationDegrees,
-                                InputImage.IMAGE_FORMAT_NV21
+                            // Convert NV21 to upright rotated Bitmap (ping-pong reused) for MediaPipe StudioPoseProvider
+                            val pSlotBmp = poseBitmaps[poseBmpSlot]
+                            val (poseBmp, reusedPoseArr) = nv21ToFastPreviewBitmap(
+                                nv21 = nv21,
+                                width = dsW,
+                                height = dsH,
+                                rotationDegrees = rotationDegrees,
+                                reuseArgb = poseArgbBuffer,
+                                reuseBitmap = pSlotBmp
                             )
-                            val poseTask = poseDetector.process(inputImage)
+                            poseArgbBuffer = reusedPoseArr
+                            if (poseBmp != null) {
+                                poseBitmaps[poseBmpSlot] = poseBmp
+                                poseBmpSlot = 1 - poseBmpSlot
+                            }
+                            val frameInput = poseBmp?.let { bmp ->
+                                FrameInput(
+                                    timestampNs = currentMs * 1_000_000L,
+                                    width = bmp.width,
+                                    height = bmp.height,
+                                    rotationDegrees = rotationDegrees,
+                                    isMirrored = false,
+                                    bitmap = bmp,
+                                    nv21 = nv21,
+                                    rawWidth = dsW,
+                                    rawHeight = dsH
+                                )
+                            }
+                            val poseDeferred = async(Dispatchers.Default) {
+                                if (frameInput != null) {
+                                    NativeRuntimeGuard.withNativeLock("STUDIO_POSE") {
+                                        studioPoseProvider.detectWithSla(frameInput, sourceFps = 30f)
+                                    }
+                                } else {
+                                    PoseFrame(emptyMap(), currentMs, dsW, dsH, isMirrored = false)
+                                }
+                            }
 
                             val nowWallMs = System.nanoTime() / 1_000_000L
                             val wantPreviewBmp = (nowWallMs - lastPreviewBitmapWallMs >= 160L) || lastDisplayedBitmap == null
@@ -609,7 +625,7 @@ class VideoJumpAnalyzer(private val context: Context) {
                             }
 
                             pendingFrame = PendingPoseFrame(
-                                poseTask = poseTask,
+                                poseDeferred = poseDeferred,
                                 nv21 = nv21,
                                 dsW = dsW,
                                 dsH = dsH,
@@ -821,7 +837,11 @@ class VideoJumpAnalyzer(private val context: Context) {
             runCatching { codec?.stop() }
             runCatching { codec?.release() }
             runCatching { extractor.release() }
-            runCatching { poseDetector.close() }
+            runCatching {
+                NativeRuntimeGuard.withNativeLock("STUDIO_POSE_CLOSE") {
+                    studioPoseProvider.close()
+                }
+            }
         }
     }
 
@@ -858,16 +878,6 @@ class VideoJumpAnalyzer(private val context: Context) {
     private fun formatShortTime(ms: Long): String {
         val sec = (ms / 1000L).coerceAtLeast(0L)
         return String.format(Locale.US, "%d:%02d", sec / 60L, sec % 60L)
-    }
-
-    private suspend fun awaitTask(
-        task: com.google.android.gms.tasks.Task<Pose>
-    ): Pose = suspendCancellableCoroutine { cont ->
-        task.addOnSuccessListener { pose ->
-            if (cont.isActive) cont.resume(pose)
-        }.addOnFailureListener { err ->
-            if (cont.isActive) cont.resumeWithException(err)
-        }
     }
 
     private fun yuv420ToNv21(image: Image, out: ByteArray) {
@@ -1228,41 +1238,5 @@ class VideoJumpAnalyzer(private val context: Context) {
             runCatching { codec?.release() }
             runCatching { extractor.release() }
         }
-    }
-
-    private fun Pose.toPoseFrame(timestampMs: Long, w: Int, h: Int): PoseFrame {
-        val map = EnumMap<BodyLandmark, LandmarkPoint>(BodyLandmark::class.java)
-        for ((mlType, bodyType) in LANDMARK_MAP) {
-            val lm = getPoseLandmark(mlType) ?: continue
-            map[bodyType] = LandmarkPoint(
-                x = lm.position.x,
-                y = lm.position.y,
-                confidence = lm.inFrameLikelihood,
-                z = lm.position3D.z
-            )
-        }
-        return PoseFrame(map, timestampMs, w, h, isMirrored = false)
-    }
-
-    companion object {
-        private val LANDMARK_MAP = listOf(
-            PoseLandmark.NOSE to BodyLandmark.NOSE,
-            PoseLandmark.LEFT_SHOULDER to BodyLandmark.LEFT_SHOULDER,
-            PoseLandmark.RIGHT_SHOULDER to BodyLandmark.RIGHT_SHOULDER,
-            PoseLandmark.LEFT_ELBOW to BodyLandmark.LEFT_ELBOW,
-            PoseLandmark.RIGHT_ELBOW to BodyLandmark.RIGHT_ELBOW,
-            PoseLandmark.LEFT_WRIST to BodyLandmark.LEFT_WRIST,
-            PoseLandmark.RIGHT_WRIST to BodyLandmark.RIGHT_WRIST,
-            PoseLandmark.LEFT_HIP to BodyLandmark.LEFT_HIP,
-            PoseLandmark.RIGHT_HIP to BodyLandmark.RIGHT_HIP,
-            PoseLandmark.LEFT_KNEE to BodyLandmark.LEFT_KNEE,
-            PoseLandmark.RIGHT_KNEE to BodyLandmark.RIGHT_KNEE,
-            PoseLandmark.LEFT_ANKLE to BodyLandmark.LEFT_ANKLE,
-            PoseLandmark.RIGHT_ANKLE to BodyLandmark.RIGHT_ANKLE,
-            PoseLandmark.LEFT_HEEL to BodyLandmark.LEFT_HEEL,
-            PoseLandmark.RIGHT_HEEL to BodyLandmark.RIGHT_HEEL,
-            PoseLandmark.LEFT_FOOT_INDEX to BodyLandmark.LEFT_FOOT_INDEX,
-            PoseLandmark.RIGHT_FOOT_INDEX to BodyLandmark.RIGHT_FOOT_INDEX
-        )
     }
 }

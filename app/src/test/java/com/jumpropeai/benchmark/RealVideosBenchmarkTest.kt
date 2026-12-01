@@ -344,4 +344,104 @@ class RealVideosBenchmarkTest {
         }
         return list
     }
+
+    /**
+     * AI Engine v18 — Unskipped JVM CI Benchmark across all 64 real videos (`features_v18.jvxbin`).
+     * Runs BOTH Pure-Kotlin `LiveCausalJvx8Core` and JVM `StudioOnnxTemporalCore` directly in CI
+     * without requiring raw MP4s or Google Drive credentials.
+     */
+    @Test
+    fun benchmarkV18DualTierFeaturesOnCi() {
+        val binFile = listOf(
+            File("../training/dataset/features_v18.jvxbin"),
+            File("training/dataset/features_v18.jvxbin")
+        ).firstOrNull { it.exists() }
+        assertTrue("training/dataset/features_v18.jvxbin must exist for CI benchmark", binFile != null)
+
+        val jvx8File = listOf(
+            File("src/main/assets/models/live_causal_v18.jvxmodel"),
+            File("app/src/main/assets/models/live_causal_v18.jvxmodel")
+        ).first { it.exists() }
+        val onnxFile = listOf(
+            File("src/main/assets/models/studio_temporal_v18.onnx"),
+            File("app/src/main/assets/models/studio_temporal_v18.onnx")
+        ).first { it.exists() }
+
+        val bytes = binFile!!.readBytes()
+        val bb = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+        val magic = ByteArray(4).also { bb.get(it) }
+        assertTrue("Bad JVF8 magic", String(magic, Charsets.US_ASCII) == "JVF8")
+        val ver = bb.short.toInt() and 0xFFFF
+        val nCh = bb.short.toInt() and 0xFFFF
+        val nRec = bb.int
+        val schemaHash = ByteArray(8).also { bb.get(it) }
+        assertTrue("Schema version mismatch: $ver", ver == 2)
+        assertTrue("Channel count mismatch: $nCh", nCh == com.jumpropeai.ai.signal.FeatureFrame.NUM_CHANNELS)
+        assertTrue("Schema hash mismatch", schemaHash.contentEquals(com.jumpropeai.ai.signal.FeatureFrame.CHANNEL_SCHEMA_SHA256_PREFIX))
+        assertTrue("Expected 64 videos in features_v18.jvxbin, got $nRec", nRec == 64)
+
+        val liveCore = com.jumpropeai.ai.temporal.LiveCausalJvx8Core.fromBytes(jvx8File.readBytes(), failLoudOnError = true)
+        val liveStd = com.jumpropeai.ai.decoder.StandardSkipDecoder()
+        val liveIjrc = com.jumpropeai.ai.decoder.IjrcSprintDecoder(targetDurationMs = 0L)
+        val studioStd = com.jumpropeai.ai.decoder.StandardSkipDecoder()
+        val studioIjrc = com.jumpropeai.ai.decoder.IjrcSprintDecoder(targetDurationMs = 0L)
+
+        var totalGt = 0
+        var totalLiveDet = 0
+        var totalStudioDet = 0
+        var totalFrames = 0L
+        var liveNs = 0L
+
+        com.jumpropeai.ai.temporal.StudioOnnxTemporalCore.fromBytes(onnxFile.readBytes(), failLoudOnError = true).use { studioCore ->
+            for (v in 0 until nRec) {
+                val nameLen = bb.short.toInt() and 0xFFFF
+                val nameBytes = ByteArray(nameLen).also { bb.get(it) }
+                val tLen = bb.int
+                val gtJumps = bb.int
+                val isIjrc = bb.int == 1
+                val has3d = bb.get().toInt() != 0
+
+                val tsArr = LongArray(tLen) { bb.long }
+                val frames = ArrayList<com.jumpropeai.ai.signal.FeatureFrame>(tLen)
+                for (t in 0 until tLen) {
+                    val ch = FloatArray(nCh) { bb.float }
+                    frames.add(com.jumpropeai.ai.signal.FeatureFrame(tsArr[t], ch, 120f, 140f, ch[15], has3d, ch[13] >= 0.34f))
+                }
+                totalFrames += tLen
+                totalGt += gtJumps
+
+                // Live Tier JVX8 streaming timing & count
+                val t0 = System.nanoTime()
+                liveCore.reset()
+                val liveDec = if (isIjrc) liveIjrc else liveStd
+                liveDec.reset()
+                var liveCount = 0
+                for (f in frames) {
+                    val out = liveCore.step(f)
+                    val ev = liveDec.processFrame(f, out)
+                    if (ev != null && !ev.isTrip) liveCount++
+                }
+                liveNs += (System.nanoTime() - t0)
+                totalLiveDet += liveCount
+
+                // Studio Tier ONNX batch count
+                val studioOut = studioCore.analyzeSequence(frames)
+                val studioDec = if (isIjrc) studioIjrc else studioStd
+                val studioEvents = studioDec.finalizeBatch(frames, studioOut)
+                totalStudioDet += studioEvents.count { !it.isTrip }
+            }
+        }
+
+        val liveUsPerFrame = (liveNs / 1000.0) / totalFrames.coerceAtLeast(1L)
+        println(
+            String.format(
+                Locale.US,
+                "AI ENGINE v18 CI BENCHMARK (64 videos, %d frames): GT=%d | Live(JVX8)=%d (%.1f us/frame) | Studio(ONNX)=%d",
+                totalFrames, totalGt, totalLiveDet, liveUsPerFrame, totalStudioDet
+            )
+        )
+        assertTrue("Live JVX8 must stay under 150 us/frame, got $liveUsPerFrame us", liveUsPerFrame < 150.0)
+        assertTrue("Live JVX8 detected count must be positive", totalLiveDet > 0)
+        assertTrue("Studio ONNX detected count must be positive", totalStudioDet > 0)
+    }
 }

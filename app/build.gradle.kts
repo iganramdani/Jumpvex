@@ -12,14 +12,24 @@ android {
         applicationId = "com.jumpropeai"
         minSdk = 24
         targetSdk = 35
-        versionCode = 43
-        versionName = "7.1.3"
+        versionCode = 44
+        versionName = "8.0.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
-        // Dual-Tier Offline Suite: bundle ARM 64-bit & 32-bit phone ABIs (100% offline on-device Neural VAR)
+        // AI Engine v18: 64-bit ARM only (Redmi Note 9 Helio G85 & modern Android devices)
         ndk {
-            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+            abiFilters += listOf("arm64-v8a")
+        }
+    }
+
+    androidResources {
+        noCompress += listOf("task", "onnx", "jvxmodel")
+    }
+
+    packaging {
+        jniLibs {
+            pickFirsts += "**/libc++_shared.so"
         }
     }
 
@@ -114,10 +124,11 @@ dependencies {
     implementation("androidx.camera:camera-lifecycle:$cameraxVersion")
     implementation("androidx.camera:camera-view:$cameraxVersion")
 
-    // Dual-Tier ML Kit Pose Backbones:
-    // Tier 1 (Live 30 FPS): Fast Stream Pose | Tier 2 (Video Studio VAR): Accurate Heavy 3D Pose
-    implementation("com.google.mlkit:pose-detection:18.0.0-beta5")
-    implementation("com.google.mlkit:pose-detection-accurate:18.0.0-beta5")
+    // AI Engine v18: MediaPipe Pose Landmarker (Lite Live / Heavy Studio) + Ephemeral Studio ONNX Runtime
+    implementation("com.google.mediapipe:tasks-vision:0.10.14")
+    val onnxRuntimeVersion = "1.19.2"
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:$onnxRuntimeVersion")
+    testImplementation("com.microsoft.onnxruntime:onnxruntime:$onnxRuntimeVersion")
 
     // Media3 Transformer (hardware-accelerated video watermark export)
     val media3Version = "1.4.1"

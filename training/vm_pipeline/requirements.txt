@@ -1,0 +1,7 @@
+torch==2.5.1
+mediapipe==0.10.14
+onnx==1.17.0
+onnxruntime==1.19.2
+opencv-python-headless==4.10.0.84
+scipy==1.14.1
+numpy==1.26.4

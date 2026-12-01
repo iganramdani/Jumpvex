@@ -1,133 +1,91 @@
 package com.jumpropeai.camera
 
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Matrix
 import android.os.SystemClock
-import androidx.annotation.OptIn
-import androidx.camera.core.ExperimentalGetImage
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
-import com.google.mlkit.vision.common.InputImage
-import com.google.mlkit.vision.pose.Pose
-import com.google.mlkit.vision.pose.PoseDetection
-import com.google.mlkit.vision.pose.PoseDetector
-import com.google.mlkit.vision.pose.PoseLandmark
-import com.google.mlkit.vision.pose.defaults.PoseDetectorOptions
-import com.jumpropeai.ai.BodyLandmark
-import com.jumpropeai.ai.LandmarkPoint
 import com.jumpropeai.ai.PoseFrame
+import com.jumpropeai.ai.pose.FrameInput
+import com.jumpropeai.ai.pose.MediaPipeLivePoseProvider
+import com.jumpropeai.ai.pose.NativeRuntimeGuard
 
 /**
- * CameraX ImageAnalysis.Analyzer backed by ML Kit Pose Detection (STREAM_MODE).
+ * AI Engine v18 — CameraX `ImageAnalysis.Analyzer` backed by `MediaPipeLivePoseProvider`
+ * (`pose_landmarker_lite.task`, XNNPACK CPU, `arm64-v8a`, 33 BlazePose landmarks + 3D `torsoNormalizedZ`).
  *
- * Battery optimizations:
- * - Full 25-30 FPS during active sessions when Vision is primary.
- * - Dynamic-FPS Eco Fusion: throttles to ~15 FPS when Eco Mode is active AND Audio STFT is locked
- *   at high SNR (>= 5.5x), saving ~50% ML Kit CPU with zero accuracy loss.
- * - Idle throttling (~15 FPS) while paused/setup.
+ * Supports tiered thermal modality shedding:
+ * - Full 30 FPS during active sessions.
+ * - Under `WARM`/`HOT` thermal load or idle setup, skips alternating pose frames (~15 FPS) while
+ *   keeping 200 Hz audio DSP at full rate.
  */
 class PoseAnalyzer(
+    context: Context,
     private val isFrontCameraProvider: () -> Boolean,
     private val isSessionRunningProvider: () -> Boolean,
     private val isDynamicEcoLowFpsProvider: () -> Boolean,
     private val onPoseFrame: (PoseFrame) -> Unit
 ) : ImageAnalysis.Analyzer {
 
-    private val detector: PoseDetector = PoseDetection.getClient(
-        PoseDetectorOptions.Builder()
-            .setDetectorMode(PoseDetectorOptions.STREAM_MODE)
-            .build()
-    )
-
+    private val provider = MediaPipeLivePoseProvider(context.applicationContext)
     private var frameSkipCounter = 0
+    private val rotateMatrix = Matrix()
 
-    @OptIn(ExperimentalGetImage::class)
+    @Volatile
+    var lastPoseInferenceMs: Float = 0f
+        private set
+
     override fun analyze(imageProxy: ImageProxy) {
-        val mediaImage = imageProxy.image
-        if (mediaImage == null) {
-            imageProxy.close()
-            return
-        }
-
-        val shouldThrottle = !isSessionRunningProvider() || isDynamicEcoLowFpsProvider()
-        if (shouldThrottle) {
-            frameSkipCounter++
-            if (frameSkipCounter % 2 != 0) {
-                imageProxy.close()
-                return
+        try {
+            val shouldThrottle = !isSessionRunningProvider() || isDynamicEcoLowFpsProvider()
+            if (shouldThrottle) {
+                frameSkipCounter++
+                if ((frameSkipCounter and 1) != 0) {
+                    return
+                }
             }
-        }
 
-        val rotationDegrees = imageProxy.imageInfo.rotationDegrees
-        val isRotated = rotationDegrees == 90 || rotationDegrees == 270
-        val effectiveWidth = if (isRotated) imageProxy.height else imageProxy.width
-        val effectiveHeight = if (isRotated) imageProxy.width else imageProxy.height
-        val isMirrored = isFrontCameraProvider()
-        val timestampMs = SystemClock.elapsedRealtime()
-
-        val inputImage = InputImage.fromMediaImage(mediaImage, rotationDegrees)
-
-        detector.process(inputImage)
-            .addOnSuccessListener { pose ->
-                val frame = pose.toPoseFrame(
-                    timestampMs = timestampMs,
-                    imageWidth = effectiveWidth,
-                    imageHeight = effectiveHeight,
-                    isMirrored = isMirrored
+            val rotationDegrees = imageProxy.imageInfo.rotationDegrees
+            val rawBitmap = imageProxy.toBitmap()
+            val uprightBitmap = if (rotationDegrees != 0) {
+                rotateMatrix.reset()
+                rotateMatrix.postRotate(rotationDegrees.toFloat())
+                val rotated = Bitmap.createBitmap(
+                    rawBitmap, 0, 0, rawBitmap.width, rawBitmap.height, rotateMatrix, false
                 )
-                onPoseFrame(frame)
+                rawBitmap.recycle()
+                rotated
+            } else {
+                rawBitmap
             }
-            .addOnCompleteListener {
-                imageProxy.close()
+
+            val isMirrored = isFrontCameraProvider()
+            val timestampNs = SystemClock.elapsedRealtimeNanos()
+            val frameInput = FrameInput(
+                timestampNs = timestampNs,
+                width = uprightBitmap.width,
+                height = uprightBitmap.height,
+                rotationDegrees = rotationDegrees,
+                isMirrored = isMirrored,
+                bitmap = uprightBitmap
+            )
+
+            val t0 = System.nanoTime()
+            val frame = NativeRuntimeGuard.withNativeLock("LIVE_MEDIAPIPE") {
+                provider.detect(frameInput)
             }
+            lastPoseInferenceMs = (System.nanoTime() - t0) / 1_000_000f
+            uprightBitmap.recycle()
+            onPoseFrame(frame)
+        } finally {
+            imageProxy.close()
+        }
     }
 
     fun close() {
-        detector.close()
-    }
-
-    private fun Pose.toPoseFrame(
-        timestampMs: Long,
-        imageWidth: Int,
-        imageHeight: Int,
-        isMirrored: Boolean
-    ): PoseFrame {
-        val map = java.util.EnumMap<BodyLandmark, LandmarkPoint>(BodyLandmark::class.java)
-        for ((mlType, bodyLandmark) in LANDMARK_MAPPING) {
-            val landmark = getPoseLandmark(mlType) ?: continue
-            map[bodyLandmark] = LandmarkPoint(
-                x = landmark.position.x,
-                y = landmark.position.y,
-                confidence = landmark.inFrameLikelihood,
-                z = landmark.position3D.z
-            )
+        NativeRuntimeGuard.withNativeLock("LIVE_MEDIAPIPE_CLOSE") {
+            provider.close()
         }
-        return PoseFrame(
-            landmarks = map,
-            timestampMs = timestampMs,
-            imageWidth = imageWidth,
-            imageHeight = imageHeight,
-            isMirrored = isMirrored
-        )
-    }
-
-    companion object {
-        private val LANDMARK_MAPPING = listOf(
-            PoseLandmark.NOSE to BodyLandmark.NOSE,
-            PoseLandmark.LEFT_SHOULDER to BodyLandmark.LEFT_SHOULDER,
-            PoseLandmark.RIGHT_SHOULDER to BodyLandmark.RIGHT_SHOULDER,
-            PoseLandmark.LEFT_ELBOW to BodyLandmark.LEFT_ELBOW,
-            PoseLandmark.RIGHT_ELBOW to BodyLandmark.RIGHT_ELBOW,
-            PoseLandmark.LEFT_WRIST to BodyLandmark.LEFT_WRIST,
-            PoseLandmark.RIGHT_WRIST to BodyLandmark.RIGHT_WRIST,
-            PoseLandmark.LEFT_HIP to BodyLandmark.LEFT_HIP,
-            PoseLandmark.RIGHT_HIP to BodyLandmark.RIGHT_HIP,
-            PoseLandmark.LEFT_KNEE to BodyLandmark.LEFT_KNEE,
-            PoseLandmark.RIGHT_KNEE to BodyLandmark.RIGHT_KNEE,
-            PoseLandmark.LEFT_ANKLE to BodyLandmark.LEFT_ANKLE,
-            PoseLandmark.RIGHT_ANKLE to BodyLandmark.RIGHT_ANKLE,
-            PoseLandmark.LEFT_HEEL to BodyLandmark.LEFT_HEEL,
-            PoseLandmark.RIGHT_HEEL to BodyLandmark.RIGHT_HEEL,
-            PoseLandmark.LEFT_FOOT_INDEX to BodyLandmark.LEFT_FOOT_INDEX,
-            PoseLandmark.RIGHT_FOOT_INDEX to BodyLandmark.RIGHT_FOOT_INDEX
-        )
     }
 }

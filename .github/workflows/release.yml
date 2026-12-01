@@ -19,6 +19,8 @@ jobs:
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
+        with:
+          lfs: true
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -72,7 +74,7 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          name: "Jumpvex ${{ github.ref_name }} — Dual-Tier Neural VAR Studio, Visual Rope Tracker & High-Usability Cockpit"
+          name: "Jumpvex ${{ github.ref_name }} — AI Engine v18 (MediaPipe + JVX8/ONNX Dual-Tier, IJRC Speed & Tier-A Tricks)"
           draft: false
           prerelease: false
           generate_release_notes: true

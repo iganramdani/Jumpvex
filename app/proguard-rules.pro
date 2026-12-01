@@ -1,9 +1,11 @@
-# Keep ML Kit Pose Detection (Fast + Accurate Heavy) & Vision JNI classes
--keep class com.google.mlkit.** { *; }
--keep class com.google.android.gms.internal.mlkit_vision_pose_common.** { *; }
--keep class com.google.android.gms.internal.mlkit_vision_pose_accurate.** { *; }
--keep class com.google.android.libraries.vision.** { *; }
--dontwarn com.google.mlkit.**
+# Keep MediaPipe Tasks Vision & ONNX Runtime JNI bindings (AI Engine v18)
+-keep class com.google.mediapipe.** { *; }
+-dontwarn com.google.mediapipe.**
+-dontwarn javax.lang.model.**
+-dontwarn com.google.auto.value.**
+-dontwarn autovalue.shaded.**
+-keep class ai.onnxruntime.** { *; }
+-dontwarn ai.onnxruntime.**
 
 # Keep CameraX & Media3 Transformer reflective hooks
 -keep class androidx.camera.** { *; }
@@ -14,3 +16,4 @@
 -keep class com.jumpropeai.data.** { *; }
 -keep class com.jumpropeai.workout.** { *; }
 -keep class com.jumpropeai.metrics.RopeType { *; }
+-keep class com.jumpropeai.ai.trick.KineticMove { *; }

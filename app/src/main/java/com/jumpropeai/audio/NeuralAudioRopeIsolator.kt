@@ -72,6 +72,72 @@ object NeuralAudioRopeIsolator {
         return isolated
     }
 
+    /**
+     * AI Engine v18 — 2.5-second sliding local adaptive MAD normalization (500 frames @ 200 Hz).
+     * Prevents mid-sprint crowd cheering or background music volume shifts from saturating or
+     * desensitizing global MAD thresholds.
+     */
+    fun isolateLocalAdaptiveMadZ(fluxSamples: List<FluxSample>, windowFrames: Int = 500): FloatArray {
+        val n = fluxSamples.size
+        if (n == 0) return FloatArray(0)
+        val rawPerc = FloatArray(n)
+        val scratchWin = FloatArray(17)
+        for (i in 0 until n) {
+            val s = fluxSamples[i]
+            val highWhip = s.wideHigh * 0.60f + s.high2 * 0.25f + s.high1 * 0.15f
+            rawPerc[i] = max(0f, highWhip - s.bass * 0.32f)
+        }
+        val isolated = FloatArray(n)
+        for (i in 0 until n) {
+            val w0 = max(0, i - 8)
+            val w1 = min(n - 1, i + 8)
+            var cnt = 0
+            for (k in w0..w1) scratchWin[cnt++] = rawPerc[k]
+            isolated[i] = max(0f, rawPerc[i] - quickMedian(scratchWin, cnt))
+        }
+
+        val zOut = FloatArray(n)
+        val halfWin = max(16, windowFrames / 2)
+        val sub = FloatArray(64)
+        for (i in 0 until n) {
+            val a = max(0, i - halfWin)
+            val b = min(n - 1, i + halfWin)
+            val span = b - a + 1
+            val step = max(1, span / 64)
+            var sc = 0
+            var idx = a
+            while (idx <= b && sc < 64) {
+                sub[sc++] = isolated[idx]
+                idx += step
+            }
+            val med = quickMedian(sub, sc) + 1e-5f
+            for (k in 0 until sc) sub[k] = abs(sub[k] - med)
+            val mad = quickMedian(sub, sc) + 1e-4f
+            zOut[i] = ((isolated[i] - med) / mad).coerceIn(-2f, 6f)
+        }
+        return zOut
+    }
+
+    /**
+     * Estimates ambient audio SNR (dB) over recent 200 Hz flux samples for pre-sprint IJRC
+     * `AUDIO_DEGRADED_NYQUIST_RISK` detection (`< 6 dB` triggers HUD warning).
+     */
+    fun estimateAmbientSnrDb(fluxSamples: List<FluxSample>): Float {
+        val n = fluxSamples.size
+        if (n < 16) return 0f
+        var sumSq = 0.0
+        var peak = 0f
+        for (i in 0 until n) {
+            val s = fluxSamples[i]
+            val v = max(0f, s.wideHigh * 0.60f + s.high2 * 0.25f + s.high1 * 0.15f)
+            sumSq += (v * v).toDouble()
+            if (v > peak) peak = v
+        }
+        val rms = kotlin.math.sqrt(sumSq / n).toFloat()
+        if (peak < 1e-5f || rms < 1e-6f) return 0f
+        return (20.0 * kotlin.math.log10((peak / rms).toDouble().coerceAtLeast(1.0))).toFloat()
+    }
+
     private fun quickMedian(buf: FloatArray, len: Int): Float {
         if (len <= 0) return 0f
         // Insertion sort on tiny stack-like reusable array (len <= 512) — zero allocations!

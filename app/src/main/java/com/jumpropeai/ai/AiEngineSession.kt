@@ -1,0 +1,160 @@
+package com.jumpropeai.ai
+
+import com.jumpropeai.ai.decoder.DecodedEvent
+import com.jumpropeai.ai.decoder.IjrcSprintDecoder
+import com.jumpropeai.ai.decoder.IjrcSprintSummaryV18
+import com.jumpropeai.ai.decoder.ModeDecoder
+import com.jumpropeai.ai.decoder.SessionMode
+import com.jumpropeai.ai.decoder.StandardSkipDecoder
+import com.jumpropeai.ai.pose.ExecutionTier
+import com.jumpropeai.ai.signal.FeatureFrame
+import com.jumpropeai.ai.signal.KinematicSignalExtractor
+import com.jumpropeai.ai.temporal.TemporalCore
+import com.jumpropeai.ai.temporal.TemporalOutput
+import com.jumpropeai.ai.trick.TrickClassifier
+import com.jumpropeai.ai.trick.TrickPrediction
+
+data class SessionEvent(
+    val decoded: DecodedEvent,
+    val trick: TrickPrediction?,
+    val temporal: TemporalOutput,
+    val mode: SessionMode,
+    val tier: ExecutionTier
+)
+
+/**
+ * AI Engine v18 — Unified Pure-Kotlin Multi-Instance Orchestrator.
+ *
+ * Shared by Live Camera (`JumpRopeViewModel`), Video Studio (`VideoJumpAnalyzer`), and 2-Player
+ * Battle (`SplitBattleArenaEngine`). Native runtime exclusivity is enforced separately in
+ * `NativeRuntimeGuard`, so multiple `AiEngineSession` instances can run concurrently in memory.
+ */
+class AiEngineSession(
+    val tier: ExecutionTier,
+    val mode: SessionMode,
+    private val temporalCore: TemporalCore
+) : AutoCloseable {
+
+    val signalExtractor = KinematicSignalExtractor()
+    val trickClassifier = TrickClassifier()
+
+    val decoder: ModeDecoder = when (mode) {
+        SessionMode.IJRU_SPEED_30S -> IjrcSprintDecoder(targetDurationMs = 30_000L)
+        SessionMode.IJRU_ENDURANCE_180S -> IjrcSprintDecoder(targetDurationMs = 180_000L)
+        else -> StandardSkipDecoder()
+    }
+
+    var totalEvents: Int = 0
+        private set
+
+    fun reset() {
+        signalExtractor.reset()
+        trickClassifier.reset()
+        temporalCore.reset()
+        decoder.reset()
+        totalEvents = 0
+    }
+
+    fun updateAmbientSnr(snrDb: Float) {
+        (decoder as? IjrcSprintDecoder)?.updateAmbientSnr(snrDb)
+    }
+
+    fun lockCompetitionBuzzer(startMs: Long) {
+        (decoder as? IjrcSprintDecoder)?.lockBuzzerStart(startMs)
+    }
+
+    fun ijrcSummaryOrNull(): IjrcSprintSummaryV18? = (decoder as? IjrcSprintDecoder)?.snapshotSummary()
+
+    /**
+     * Live streaming entry point (`ExecutionTier.LIVE_REALTIME`).
+     */
+    fun processLiveFrame(
+        poseFrame: PoseFrame,
+        audioHpssWhipFlux: Float = 0f,
+        audioLocalMadZ: Float = 0f,
+        opticalKneeAnkleEnergy: Float = 0f,
+        opticalSubFootRopeEnergy: Float = 0f,
+        audioBurstsInFlight: Int = 0,
+        visualRopePassesInFlight: Int = 0
+    ): SessionEvent? {
+        val feature = signalExtractor.extract(
+            frame = poseFrame,
+            audioHpssWhipFlux = audioHpssWhipFlux,
+            audioLocalMadZ = audioLocalMadZ,
+            opticalKneeAnkleEnergy = opticalKneeAnkleEnergy,
+            opticalSubFootRopeEnergy = opticalSubFootRopeEnergy
+        )
+        trickClassifier.observeFrame(poseFrame, feature)
+        val temporal = temporalCore.step(feature) ?: return null
+        val decoded = decoder.processFrame(feature, temporal) ?: return null
+        if (!decoded.isTrip) totalEvents++
+
+        val trick = if (!decoded.isTrip && decoder !is IjrcSprintDecoder) {
+            trickClassifier.classifyJump(
+                jumpTimestampMs = decoded.timestampMs,
+                jumpAmplitude = decoded.jumpAmplitude,
+                flightMs = decoded.flightMs,
+                audioBurstsInFlight = audioBurstsInFlight,
+                visualRopePassesInFlight = visualRopePassesInFlight,
+                temporal = temporal,
+                hasWorld3D = feature.hasWorld3D
+            )
+        } else null
+
+        return SessionEvent(decoded, trick, temporal, mode, tier)
+    }
+
+    /**
+     * Video Studio batch entry point (`ExecutionTier.STUDIO_MAX_ACCURACY`).
+     * Caller MUST close `StudioPoseProvider` BEFORE invoking this with `StudioOnnxTemporalCore`.
+     */
+    fun analyzeStudioSequence(
+        poses: List<PoseFrame>,
+        features: List<FeatureFrame>
+    ): List<SessionEvent> {
+        reset()
+        val n = minOf(poses.size, features.size)
+        if (n == 0) return emptyList()
+
+        for (i in 0 until n) {
+            trickClassifier.observeFrame(poses[i], features[i])
+        }
+        val temporals = temporalCore.analyzeSequence(features.subList(0, n))
+        val decodedEvents = decoder.finalizeBatch(features.subList(0, n), temporals)
+
+        val out = ArrayList<SessionEvent>(decodedEvents.size)
+        for (ev in decodedEvents) {
+            if (!ev.isTrip) totalEvents++
+            // Locate nearest temporal frame for trick primitive logits
+            val nearestIdx = findNearestIndex(features, ev.timestampMs)
+            val temporal = temporals[nearestIdx]
+            val trick = if (!ev.isTrip && decoder !is IjrcSprintDecoder) {
+                trickClassifier.classifyJump(
+                    jumpTimestampMs = ev.timestampMs,
+                    jumpAmplitude = ev.jumpAmplitude,
+                    flightMs = ev.flightMs,
+                    audioBurstsInFlight = 0,
+                    visualRopePassesInFlight = 0,
+                    temporal = temporal,
+                    hasWorld3D = features[nearestIdx].hasWorld3D
+                )
+            } else null
+            out.add(SessionEvent(ev, trick, temporal, mode, tier))
+        }
+        return out
+    }
+
+    private fun findNearestIndex(features: List<FeatureFrame>, tsMs: Long): Int {
+        var lo = 0
+        var hi = features.size - 1
+        while (lo < hi) {
+            val mid = (lo + hi) ushr 1
+            if (features[mid].timestampMs < tsMs) lo = mid + 1 else hi = mid
+        }
+        return lo.coerceIn(0, features.size - 1)
+    }
+
+    override fun close() {
+        temporalCore.close()
+    }
+}

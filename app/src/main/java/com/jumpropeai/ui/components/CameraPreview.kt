@@ -67,6 +67,7 @@ fun CameraPreview(
     val analysisExecutor = remember { Executors.newSingleThreadExecutor() }
     val poseAnalyzer = remember {
         PoseAnalyzer(
+            context = context,
             isFrontCameraProvider = { currentLensFacing == CameraSelector.LENS_FACING_FRONT },
             isSessionRunningProvider = { currentSessionRunning },
             isDynamicEcoLowFpsProvider = { currentDynamicEco },

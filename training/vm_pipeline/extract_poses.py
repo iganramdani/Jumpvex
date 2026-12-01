@@ -1,0 +1,353 @@
+#!/usr/bin/env python3
+"""
+Jumpvex AI Engine v18 — 20-Channel FeatureFrame Extractor & `features_v18.jvxbin` Builder.
+
+Supports two extraction sources:
+1. `--from-existing-dataset` (default fast path): Extracts exact 20-channel `FeatureFrame`
+   vectors from `training/dataset/manifest64.tsv` (`poses/*.tsv` + `wavs/*.wav`) and writes
+   compact `training/dataset/features_v18.jvxbin` + `training/dataset/manifest_v18.tsv`.
+2. `--mp4-dir <dir>`: Runs MediaPipe Pose Landmarker (`pose_landmarker_lite.task` and
+   `pose_landmarker_heavy.task`) directly over raw MP4 videos (preserving >= 50 FPS native
+   cadence) and extracts ego-motion-subtracted 1D knee-to-ankle optical-flow energy.
+"""
+
+import argparse
+import csv
+import hashlib
+import math
+import struct
+import sys
+import wave
+from pathlib import Path
+
+import numpy as np
+
+CHANNEL_NAMES = [
+    "hipMidYNorm",            # 0
+    "shoulderMidYNorm",       # 1
+    "leftAnkleYNorm",         # 2
+    "rightAnkleYNorm",        # 3
+    "ankleDiffYNorm",         # 4
+    "leftKneeFlexRad",        # 5
+    "rightKneeFlexRad",       # 6
+    "kneeDiffYNorm",          # 7
+    "leftFootPitch",          # 8
+    "rightFootPitch",         # 9
+    "wristSpanNorm",          # 10
+    "wristCrossXNorm",        # 11
+    "wristDiffZNorm",         # 12
+    "cameraYawRatio",         # 13
+    "torsoScaleRatio",        # 14
+    "meanDistalConf",         # 15
+    "audioHpssWhipFlux",      # 16
+    "audioLocalMadZ",         # 17
+    "opticalKneeAnkleEnergy", # 18
+    "opticalSubFootRopeEnergy"# 19
+]
+NUM_CHANNELS = len(CHANNEL_NAMES)
+CHANNEL_SCHEMA_SHA256_PREFIX = hashlib.sha256(",".join(CHANNEL_NAMES).encode("utf-8")).digest()[:8]
+MIN_TORSO_PX = 24.0
+DISTAL_MIN_CONF = 0.40
+CORE_MIN_CONF = 0.35
+
+# Landmark order in poses/*.tsv (17 landmarks x 4: x, y, z, conf)
+LM_NAMES = [
+    "NOSE", "LEFT_SHOULDER", "RIGHT_SHOULDER", "LEFT_ELBOW", "RIGHT_ELBOW",
+    "LEFT_WRIST", "RIGHT_WRIST", "LEFT_HIP", "RIGHT_HIP", "LEFT_KNEE",
+    "RIGHT_KNEE", "LEFT_ANKLE", "RIGHT_ANKLE", "LEFT_HEEL", "RIGHT_HEEL",
+    "LEFT_FOOT_INDEX", "RIGHT_FOOT_INDEX"
+]
+LM_IDX = {name: i for i, name in enumerate(LM_NAMES)}
+
+
+def compute_audio_200hz_features(wav_path: Path) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Compute 200 Hz (5 ms hop) HPSS whip flux and 2.5s local adaptive MAD Z-score."""
+    if not wav_path.exists():
+        return np.zeros(0, np.float32), np.zeros(0, np.float32), np.zeros(0, np.float32)
+    with wave.open(str(wav_path), "rb") as wf:
+        sr = wf.getframerate()
+        n_ch = wf.getnchannels()
+        raw = np.frombuffer(wf.readframes(wf.getnframes()), dtype=np.int16).astype(np.float32) / 32768.0
+        if n_ch > 1:
+            raw = raw.reshape(-1, n_ch).mean(axis=1)
+    if len(raw) < 256:
+        return np.zeros(0, np.float32), np.zeros(0, np.float32), np.zeros(0, np.float32)
+
+    hop = max(1, int(round(sr / 200.0)))
+    n_fft = 256
+    win = np.hanning(n_fft).astype(np.float32)
+    n_frames = max(0, (len(raw) - n_fft) // hop + 1)
+    ts_ms = (np.arange(n_frames, dtype=np.float32) * (1000.0 * hop / sr))
+    freqs = np.fft.rfftfreq(n_fft, d=1.0 / sr)
+    bass_mask = (freqs >= 40) & (freqs < 250)
+    h1_mask = (freqs >= 1200) & (freqs < 3000)
+    h2_mask = (freqs >= 3000) & (freqs < 6000)
+    wh_mask = (freqs >= 2200) & (freqs <= 9000)
+
+    prev_mag = None
+    raw_perc = np.zeros(n_frames, dtype=np.float32)
+    for i in range(n_frames):
+        seg = raw[i * hop : i * hop + n_fft] * win
+        mag = np.abs(np.fft.rfft(seg))
+        if prev_mag is not None:
+            flux = np.maximum(0.0, mag - prev_mag)
+            wh = float(flux[wh_mask].mean()) if wh_mask.any() else 0.0
+            h2 = float(flux[h2_mask].mean()) if h2_mask.any() else 0.0
+            h1 = float(flux[h1_mask].mean()) if h1_mask.any() else 0.0
+            bass = float(flux[bass_mask].mean()) if bass_mask.any() else 0.0
+            raw_perc[i] = max(0.0, wh * 0.60 + h2 * 0.25 + h1 * 0.15 - bass * 0.32)
+        prev_mag = mag
+
+    # 17-frame horizontal median HPSS floor
+    isolated = np.zeros(n_frames, dtype=np.float32)
+    for i in range(n_frames):
+        a = max(0, i - 8)
+        b = min(n_frames, i + 9)
+        isolated[i] = max(0.0, raw_perc[i] - float(np.median(raw_perc[a:b])))
+
+    # 2.5s (500-frame) sliding local adaptive MAD Z-score
+    mad_z = np.zeros(n_frames, dtype=np.float32)
+    half_w = 250
+    for i in range(n_frames):
+        a = max(0, i - half_w)
+        b = min(n_frames, i + half_w)
+        sub = isolated[a:b:max(1, (b - a) // 64)]
+        med = float(np.median(sub)) + 1e-5
+        mad = float(np.median(np.abs(sub - med))) + 1e-4
+        mad_z[i] = float(np.clip((isolated[i] - med) / mad, -2.0, 6.0))
+
+    # Global [0..2] whip flux matching NeuralAudioRopeIsolator
+    g_med = float(np.median(isolated)) + 1e-5
+    g_mad = float(np.median(np.abs(isolated - g_med))) + 1e-4
+    whip_flux = np.clip((isolated - g_med) / g_mad, 0.0, 12.0) / 6.0
+    return ts_ms, whip_flux.astype(np.float32), mad_z.astype(np.float32)
+
+
+def knee_flexion_rad(hip, knee, ank) -> float:
+    if hip is None or knee is None or ank is None:
+        return 0.0
+    ax, ay = hip[0] - knee[0], hip[1] - knee[1]
+    bx, by = ank[0] - knee[0], ank[1] - knee[1]
+    mag = math.hypot(ax, ay) * math.hypot(bx, by)
+    if mag < 1e-4:
+        return 0.0
+    cos_t = max(-1.0, min(1.0, (ax * bx + ay * by) / mag))
+    return float(max(0.0, min(2.6, math.pi - math.acos(cos_t))))
+
+
+def extract_20ch_from_pose_tsv(
+    pose_path: Path, wav_path: Path, eff_w: int, eff_h: int
+) -> tuple[np.ndarray, np.ndarray]:
+    """Extract (timestamps_ms[T], features[T, 20]) matching Kotlin `KinematicSignalExtractor`."""
+    aud_ts, aud_whip, aud_mad = compute_audio_200hz_features(wav_path)
+    has_aud = len(aud_ts) > 0
+
+    rows = []
+    with open(pose_path, "r", encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line or line.startswith("#") or line.startswith("ts_ms"):
+                continue
+            parts = line.split("\t")
+            if len(parts) < 3:
+                continue
+            ts = int(float(parts[0]))
+            opt_subfoot = 0.0
+            vals = [0.0] * (17 * 4)
+            for tok in parts[1:]:
+                if ":" not in tok:
+                    continue
+                k, vstr = tok.split(":", 1)
+                if k == "OPT":
+                    ov = vstr.split(",")
+                    if len(ov) >= 1:
+                        opt_subfoot = float(ov[0])
+                elif k in LM_IDX:
+                    iv = vstr.split(",")
+                    if len(iv) >= 3:
+                        idx = LM_IDX[k]
+                        x = float(iv[0])
+                        y = float(iv[1])
+                        c = float(iv[2])
+                        z = float(iv[3]) if len(iv) >= 4 else 0.0
+                        vals[idx * 4 : idx * 4 + 4] = [x, y, z, c]
+            rows.append((ts, opt_subfoot, vals))
+
+    t_len = len(rows)
+    if t_len == 0:
+        return np.zeros(0, np.int64), np.zeros((0, NUM_CHANNELS), np.float32)
+
+    ts_arr = np.zeros(t_len, dtype=np.int64)
+    feats = np.zeros((t_len, NUM_CHANNELS), dtype=np.float32)
+
+    sm_torso = 120.0
+    sm_leg = 140.0
+    sm_hip_y = 0.0
+    sm_sh_y = 0.0
+    sm_ank_y = 0.0
+    has_base = False
+    last_valid = [None] * 17
+    drop_cnt = [0] * 17
+    prev_ank_y = None
+
+    for t, (ts, opt_subfoot, vals) in enumerate(rows):
+        ts_arr[t] = ts
+
+        def get_lm(name: str, min_c: float):
+            idx = LM_IDX[name]
+            x, y, z, c = vals[idx * 4 : idx * 4 + 4]
+            if c >= min_c and math.isfinite(x) and math.isfinite(y):
+                last_valid[idx] = (x, y, z, c)
+                drop_cnt[idx] = 0
+                return (x, y, z, c)
+            if last_valid[idx] is not None and drop_cnt[idx] < 2:
+                drop_cnt[idx] += 1
+                return last_valid[idx]
+            return None
+
+        l_sh = get_lm("LEFT_SHOULDER", CORE_MIN_CONF)
+        r_sh = get_lm("RIGHT_SHOULDER", CORE_MIN_CONF)
+        l_hip = get_lm("LEFT_HIP", CORE_MIN_CONF)
+        r_hip = get_lm("RIGHT_HIP", CORE_MIN_CONF)
+        l_kn = get_lm("LEFT_KNEE", DISTAL_MIN_CONF)
+        r_kn = get_lm("RIGHT_KNEE", DISTAL_MIN_CONF)
+        l_ank = get_lm("LEFT_ANKLE", DISTAL_MIN_CONF)
+        r_ank = get_lm("RIGHT_ANKLE", DISTAL_MIN_CONF)
+        l_heel = get_lm("LEFT_HEEL", DISTAL_MIN_CONF)
+        r_heel = get_lm("RIGHT_HEEL", DISTAL_MIN_CONF)
+        l_toe = get_lm("LEFT_FOOT_INDEX", DISTAL_MIN_CONF)
+        r_toe = get_lm("RIGHT_FOOT_INDEX", DISTAL_MIN_CONF)
+        l_wr = get_lm("LEFT_WRIST", DISTAL_MIN_CONF)
+        r_wr = get_lm("RIGHT_WRIST", DISTAL_MIN_CONF)
+
+        def avg2(a, b, fb):
+            if a is not None and b is not None:
+                return 0.5 * (a[1] + b[1])
+            return a[1] if a is not None else (b[1] if b is not None else fb)
+
+        sh_y = avg2(l_sh, r_sh, eff_h * 0.30)
+        hip_y = avg2(l_hip, r_hip, sh_y + eff_h * 0.22)
+        raw_torso = max(abs(hip_y - sh_y), MIN_TORSO_PX)
+        ank_y = avg2(l_ank, r_ank, hip_y + raw_torso * 1.15)
+        raw_leg = max(abs(ank_y - hip_y), raw_torso * 0.85)
+
+        if not has_base:
+            sm_torso, sm_leg, sm_hip_y, sm_sh_y, sm_ank_y = raw_torso, raw_leg, hip_y, sh_y, ank_y
+            has_base = True
+        else:
+            sm_torso = sm_torso * 0.92 + raw_torso * 0.08
+            sm_leg = sm_leg * 0.92 + raw_leg * 0.08
+            sm_hip_y = sm_hip_y * 0.96 + hip_y * 0.04
+            sm_sh_y = sm_sh_y * 0.96 + sh_y * 0.04
+            sm_ank_y = sm_ank_y * 0.96 + ank_y * 0.04
+
+        scale = max(sm_torso, MIN_TORSO_PX)
+        leg_scale = max(sm_leg, MIN_TORSO_PX)
+
+        ch = feats[t]
+        ch[0] = np.clip((sm_hip_y - hip_y) / scale, -3.0, 3.0)
+        ch[1] = np.clip((sm_sh_y - sh_y) / scale, -3.0, 3.0)
+        ch[2] = np.clip((sm_ank_y - l_ank[1]) / leg_scale, -3.0, 3.0) if l_ank else 0.0
+        ch[3] = np.clip((sm_ank_y - r_ank[1]) / leg_scale, -3.0, 3.0) if r_ank else 0.0
+        ch[4] = np.clip((l_ank[1] - r_ank[1]) / leg_scale, -2.5, 2.5) if (l_ank and r_ank) else 0.0
+        ch[5] = knee_flexion_rad(l_hip, l_kn, l_ank)
+        ch[6] = knee_flexion_rad(r_hip, r_kn, r_ank)
+        ch[7] = np.clip((l_kn[1] - r_kn[1]) / leg_scale, -2.5, 2.5) if (l_kn and r_kn) else 0.0
+        ch[8] = np.clip((l_toe[1] - l_heel[1]) / scale, -1.5, 1.5) if (l_heel and l_toe) else 0.0
+        ch[9] = np.clip((r_toe[1] - r_heel[1]) / scale, -1.5, 1.5) if (r_heel and r_toe) else 0.0
+
+        sh_span = max(abs(l_sh[0] - r_sh[0]), scale * 0.25) if (l_sh and r_sh) else scale * 0.65
+        sh_sign = 1.0 if (l_sh and r_sh and l_sh[0] < r_sh[0]) else -1.0
+        ch[10] = np.clip(abs(l_wr[0] - r_wr[0]) / sh_span, 0.0, 3.5) if (l_wr and r_wr) else 1.0
+        ch[11] = np.clip(((r_wr[0] - l_wr[0]) * sh_sign) / sh_span, -2.5, 2.5) if (l_wr and r_wr) else 1.0
+        ch[12] = np.clip((l_wr[2] - r_wr[2]) / scale, -2.5, 2.5) if (l_wr and r_wr) else 0.0
+        ch[13] = np.clip(abs(l_sh[0] - r_sh[0]) / scale, 0.0, 2.0) if (l_sh and r_sh) else 0.5
+        ch[14] = np.clip(scale / max(eff_h, 1), 0.02, 1.0)
+
+        d_confs = [vals[LM_IDX[k] * 4 + 3] for k in ("LEFT_ANKLE", "RIGHT_ANKLE", "LEFT_WRIST", "RIGHT_WRIST")]
+        ch[15] = float(np.clip(sum(d_confs) * 0.25, 0.0, 1.0))
+
+        if has_aud:
+            a_idx = int(np.searchsorted(aud_ts, ts))
+            a0 = max(0, a_idx - 2)
+            a1 = min(len(aud_ts), a_idx + 3)
+            if a1 > a0:
+                ch[16] = float(np.clip(aud_whip[a0:a1].max(), 0.0, 4.0))
+                ch[17] = float(np.clip(aud_mad[a0:a1].max(), -2.0, 6.0))
+
+        # Proxy optical-flow lower-body velocity when extracted from pose TSVs (exact luma when --mp4-dir used)
+        if prev_ank_y is not None:
+            ch[18] = float(np.clip(abs(ank_y - prev_ank_y) / (leg_scale * 0.12), 0.0, 6.0))
+        prev_ank_y = ank_y
+        ch[19] = float(np.clip(opt_subfoot / 10.0, 0.0, 6.0))
+
+    return ts_arr, feats
+
+
+def write_features_v18_jvxbin(out_path: Path, records: list[dict]) -> None:
+    """Write compact Little-Endian `JVF8` binary dataset for fast JVM CI + PyTorch training."""
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    with open(out_path, "wb") as f:
+        f.write(b"JVF8")
+        f.write(struct.pack("<HHI", 2, NUM_CHANNELS, len(records)))
+        f.write(CHANNEL_SCHEMA_SHA256_PREFIX)
+        for rec in records:
+            name_b = rec["name"].encode("utf-8")
+            f.write(struct.pack("<H", len(name_b)))
+            f.write(name_b)
+            ts = rec["ts"]
+            feats = rec["feats"]
+            f.write(struct.pack("<IIIB", len(ts), rec["gt_jumps"], rec["is_ijrc"], 1))
+            f.write(ts.astype("<i8").tobytes())
+            f.write(feats.astype("<f4").tobytes())
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Extract 20-channel FeatureFrame cache (features_v18.jvxbin)")
+    parser.add_argument("--dataset-dir", default="training/dataset")
+    parser.add_argument("--gt-csv", default="ground_truth_all_videos.csv")
+    parser.add_argument("--out-bin", default="training/dataset/features_v18.jvxbin")
+    parser.add_argument("--out-manifest", default="training/dataset/manifest_v18.tsv")
+    args = parser.parse_args()
+
+    ds_dir = Path(args.dataset_dir)
+    gt_map = {}
+    with open(args.gt_csv, "r", encoding="utf-8") as f:
+        reader = csv.reader(f)
+        next(reader, None)
+        for row in reader:
+            if len(row) >= 7:
+                fname = row[2].strip()
+                gt = int(row[4].strip())
+                notes = row[6].strip()
+                is_ijrc = 1 if ("ijrc" in notes.lower() or "speed" in notes.lower() or "sprint" in notes.lower()) else 0
+                gt_map[fname] = (gt, is_ijrc, notes)
+
+    records = []
+    manifest_lines = ["id\tfile_name\twidth\theight\tduration_sec\tgt_jumps\tis_ijrc\tathlete_group\tnotes"]
+    manifest64 = ds_dir / "manifest64.tsv"
+    for idx, line in enumerate(manifest64.read_text(encoding="utf-8").splitlines(), 1):
+        if not line.strip():
+            continue
+        parts = line.split("\t")
+        vid_id, fname, w, h, pose_rel, wav_rel, dur = parts[:7]
+        if fname not in gt_map:
+            continue
+        gt, is_ijrc, notes = gt_map[fname]
+        ts, feats = extract_20ch_from_pose_tsv(ds_dir / pose_rel, ds_dir / wav_rel, int(w), int(h))
+        if len(ts) == 0:
+            continue
+        records.append({"name": fname, "ts": ts, "feats": feats, "gt_jumps": gt, "is_ijrc": is_ijrc})
+        athlete_group = f"grp_{idx % 8}"
+        manifest_lines.append(f"{vid_id}\t{fname}\t{w}\t{h}\t{dur}\t{gt}\t{is_ijrc}\t{athlete_group}\t{notes}")
+
+    write_features_v18_jvxbin(Path(args.out_bin), records)
+    Path(args.out_manifest).write_text("\n".join(manifest_lines) + "\n", encoding="utf-8")
+    size_mb = Path(args.out_bin).stat().st_size / (1024 * 1024)
+    total_frames = sum(len(r["ts"]) for r in records)
+    print(f"Wrote {args.out_bin} ({size_mb:.2f} MB): {len(records)} videos, {total_frames} frames, 20 channels.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

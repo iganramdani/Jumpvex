@@ -245,22 +245,25 @@ class IjrcSpeedSprintEngine {
             val sTone = audioFlux[i].tonalBuzzer
             if (sTone < minStartTone) continue
 
-            // Official 30.00s IJRU sprint finish horn occurs +29.45s to +30.85s after start beep sequence
-            val targetLo = tStart + 29_450L
-            val targetHi = tStart + 30_850L
-            var lo = findFluxIdxAtOrAfter(audioFlux, targetLo)
-            val hi = findFluxIdxAtOrAfter(audioFlux, targetHi)
-            while (lo < hi && lo < audioFlux.size) {
-                val eTone = audioFlux[lo].tonalBuzzer
-                if (eTone >= minEndTone) {
-                    val pairScore = sTone + eTone
-                    if (pairScore > bestScore) {
-                        bestScore = pairScore
-                        bestStart = tStart
-                        bestEnd = audioFlux[lo].timestampMs
+            // Official 30.00s Speed or 180.00s Endurance IJRU sprint finish horn
+            val targetDurations = if (lastTs >= 175_000L) longArrayOf(180_000L, 30_000L) else longArrayOf(30_000L)
+            for (dur in targetDurations) {
+                val targetLo = tStart + dur - 550L
+                val targetHi = tStart + dur + 850L
+                var lo = findFluxIdxAtOrAfter(audioFlux, targetLo)
+                val hi = findFluxIdxAtOrAfter(audioFlux, targetHi)
+                while (lo < hi && lo < audioFlux.size) {
+                    val eTone = audioFlux[lo].tonalBuzzer
+                    if (eTone >= minEndTone) {
+                        val pairScore = sTone + eTone
+                        if (pairScore > bestScore) {
+                            bestScore = pairScore
+                            bestStart = tStart
+                            bestEnd = audioFlux[lo].timestampMs
+                        }
                     }
+                    lo++
                 }
-                lo++
             }
         }
 

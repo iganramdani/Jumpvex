@@ -380,10 +380,10 @@ class KineticTrickCoach {
         bufHead = (bufHead + 1) % BUF_SIZE
         if (bufCount < BUF_SIZE) bufCount++
 
-        // 1. Criss-Cross (instantaneous + peak-windowed lookback across +-110ms around jump apex)
+        // 1. Criss-Cross (v18 Fix: strict 2-frame debounce `&&` + peak-windowed lookback across +-110ms)
         val wristsCrossedNow = instCrossMetric < -0.35f
         if (wristsCrossedNow) crissCrossStreakFrames++ else crissCrossStreakFrames = 0
-        val isCrissCrossNow = wristsCrossedNow || crissCrossStreakFrames >= 2
+        val isCrissCrossNow = wristsCrossedNow && crissCrossStreakFrames >= 2
 
         // 2. Side Swing (active skipping window, front-facing, both wrists clearly past hip + swinging)
         val hipMinX = min(lHip.x, rHip.x)
@@ -506,17 +506,10 @@ class KineticTrickCoach {
         prevAnkleSep = ankleSep
         prevAnkleSepVel = ankleSepVel
 
-        // 5. Classify Jump Move when a real Jump is accepted (Peak-Aligned v14!)
+        // 5. Classify Jump Move when a real Jump is accepted (Peak-Aligned v18!)
         if (jumpAccepted) {
             lastJumpAcceptedMs = nowMs
             baselineJumpCount++
-            if (jumpAmplitude > 0.01f) {
-                rollingJumpAmp = if (baselineJumpCount <= 2) {
-                    jumpAmplitude
-                } else {
-                    rollingJumpAmp * 0.85f + jumpAmplitude * 0.15f
-                }
-            }
 
             val audioBursts = countHighAudioBursts(audioHistory, jumpPeakTimeMs)
             val verifiedPasses = max(audioBursts, visualRopePassesInFlight)
@@ -530,6 +523,15 @@ class KineticTrickCoach {
                 (jumpAmplitude >= max(0.11f, rollingJumpAmp * 1.48f) && activeFlightMs >= 250L) ||
                     (jumpAmplitude >= max(0.10f, rollingJumpAmp * 1.38f) && verifiedPasses >= 2)
                 )
+
+            // v18 Fix: Freeze rollingJumpAmp baseline during DU/TU streaks so consecutive reps do not degrade!
+            if (!isDoubleUnder && !isTripleUnder && jumpAmplitude > 0.01f) {
+                rollingJumpAmp = if (baselineJumpCount <= 2) {
+                    jumpAmplitude
+                } else {
+                    rollingJumpAmp * 0.85f + jumpAmplitude * 0.15f
+                }
+            }
 
             // Peak-Aligned Window `[jumpPeakTimeMs - 110ms .. jumpPeakTimeMs + 110ms]`
             val isCrissCross = isCrissCrossNow || hadCrissCrossNearPeak(jumpPeakTimeMs)
@@ -561,9 +563,17 @@ class KineticTrickCoach {
 
             val recentShuffleHold = isShuffleMode && (nowMs - lastShuffleStepMs) <= 650L && pendingShuffleMove != null
             val isDoubleUnderCross = isDoubleUnder && isCrissCross
-            val isToad = isCrissCross && isHighKnees
-            val isEbCross = isCrissCross && lWrist != null && rWrist != null &&
-                abs(lWrist.z - rWrist.z) > 0.25f
+            // v18 Fix: True arm-under-leg TOAD geometry (wrist Y below raised knee Y)
+            val lKneeLm = frame.landmarks[BodyLandmark.LEFT_KNEE]
+            val rKneeLm = frame.landmarks[BodyLandmark.RIGHT_KNEE]
+            val hasArmUnderLeg = lWrist != null && rWrist != null && (
+                (rKneeLm != null && lWrist.y >= rKneeLm.y - torsoH * 0.12f) ||
+                    (lKneeLm != null && rWrist.y >= lKneeLm.y - torsoH * 0.12f)
+                )
+            val isToad = isCrissCross && isHighKnees && hasArmUnderLeg
+            // v18 Fix: Torso-normalized Z difference gated on hasWorld3D (never raw pixel Z)
+            val isEbCross = isCrissCross && frame.capabilities.hasWorld3D && lWrist != null && rWrist != null &&
+                (abs(lWrist.z - rWrist.z) / torsoH.coerceAtLeast(PoseFrame.MIN_TORSO_PX)) > 0.35f
             val isSkiers = hasAnkles && !isBoxerStep &&
                 abs(hipVx) > 0.45f && ankleSep < 0.22f &&
                 computeRecentHipShiftX(torsoH) >= 0.16f

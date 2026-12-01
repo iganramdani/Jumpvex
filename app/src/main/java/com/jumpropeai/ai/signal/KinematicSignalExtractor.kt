@@ -1,0 +1,255 @@
+package com.jumpropeai.ai.signal
+
+import com.jumpropeai.ai.BodyLandmark
+import com.jumpropeai.ai.LandmarkPoint
+import com.jumpropeai.ai.PoseFrame
+import java.security.MessageDigest
+import kotlin.math.abs
+import kotlin.math.acos
+import kotlin.math.hypot
+import kotlin.math.max
+import kotlin.math.min
+
+/**
+ * Canonical 20-channel AI Engine v18 feature vector aligned in `CLOCK_MONOTONIC` milliseconds.
+ * Shared bit-for-bit between Python VM `extract_poses.py` and Android/JVM Kotlin.
+ */
+data class FeatureFrame(
+    val timestampMs: Long,
+    val channels: FloatArray, // length == NUM_CHANNELS (20)
+    val torsoScalePx: Float,
+    val legScalePx: Float,
+    val meanDistalConf: Float,
+    val hasWorld3D: Boolean,
+    val isFrontFacing: Boolean
+) {
+    companion object {
+        const val NUM_CHANNELS = 20
+
+        val CHANNEL_NAMES: Array<String> = arrayOf(
+            "hipMidYNorm",            // 0
+            "shoulderMidYNorm",       // 1
+            "leftAnkleYNorm",         // 2
+            "rightAnkleYNorm",        // 3
+            "ankleDiffYNorm",         // 4
+            "leftKneeFlexRad",        // 5
+            "rightKneeFlexRad",       // 6
+            "kneeDiffYNorm",          // 7
+            "leftFootPitch",          // 8
+            "rightFootPitch",         // 9
+            "wristSpanNorm",          // 10
+            "wristCrossXNorm",        // 11
+            "wristDiffZNorm",         // 12 (0f when hasWorld3D == false)
+            "cameraYawRatio",         // 13
+            "torsoScaleRatio",        // 14
+            "meanDistalConf",         // 15
+            "audioHpssWhipFlux",      // 16
+            "audioLocalMadZ",         // 17
+            "opticalKneeAnkleEnergy", // 18
+            "opticalSubFootRopeEnergy"// 19
+        )
+
+        /** 8-byte SHA-256 prefix of the ordered channel names — verified in JVX8 header. */
+        val CHANNEL_SCHEMA_SHA256_PREFIX: ByteArray by lazy {
+            val md = MessageDigest.getInstance("SHA-256")
+            md.update(CHANNEL_NAMES.joinToString(",").toByteArray(Charsets.UTF_8))
+            md.digest().copyOf(8)
+        }
+    }
+}
+
+/**
+ * AI Engine v18 — Unified Pure-Kotlin Zero-GC Kinematic Signal Extractor.
+ *
+ * Replaces the 4x duplicated feature extraction across v17 (`JumpDetector`, `IjrcSpeedSprintEngine`,
+ * `KineticTrickCoach`, `NeuralVarEngine`). Applies distal landmark confidence gating (`>= 0.40f`)
+ * with single-frame dropout hold/interpolation, torso/leg scale normalization, foot-triangle pitch,
+ * knee flexion (`Δθ_knee`), and explicit `hasWorld3D == false` Z-channel masking.
+ */
+class KinematicSignalExtractor {
+
+    companion object {
+        const val DISTAL_MIN_CONF = 0.40f
+        const val CORE_MIN_CONF = 0.35f
+    }
+
+    private var smTorso = 120f
+    private var smLeg = 140f
+    private var smHipY = 0f
+    private var smShoulderY = 0f
+    private var smAnkleY = 0f
+    private var hasBaseline = false
+
+    private val lastValidY = FloatArray(BodyLandmark.entries.size)
+    private val lastValidX = FloatArray(BodyLandmark.entries.size)
+    private val lastValidZ = FloatArray(BodyLandmark.entries.size)
+    private val hasLastValid = BooleanArray(BodyLandmark.entries.size)
+    private val dropoutFrames = IntArray(BodyLandmark.entries.size)
+
+    fun reset() {
+        smTorso = 120f
+        smLeg = 140f
+        smHipY = 0f
+        smShoulderY = 0f
+        smAnkleY = 0f
+        hasBaseline = false
+        hasLastValid.fill(false)
+        dropoutFrames.fill(0)
+    }
+
+    fun extract(
+        frame: PoseFrame,
+        audioHpssWhipFlux: Float = 0f,
+        audioLocalMadZ: Float = 0f,
+        opticalKneeAnkleEnergy: Float = 0f,
+        opticalSubFootRopeEnergy: Float = 0f
+    ): FeatureFrame {
+        val ch = FloatArray(FeatureFrame.NUM_CHANNELS)
+        val effH = max(frame.imageHeight, 1).toFloat()
+        val has3D = frame.capabilities.hasWorld3D
+
+        val lSh = gated(frame, BodyLandmark.LEFT_SHOULDER, CORE_MIN_CONF)
+        val rSh = gated(frame, BodyLandmark.RIGHT_SHOULDER, CORE_MIN_CONF)
+        val lHip = gated(frame, BodyLandmark.LEFT_HIP, CORE_MIN_CONF)
+        val rHip = gated(frame, BodyLandmark.RIGHT_HIP, CORE_MIN_CONF)
+        val lKnee = gated(frame, BodyLandmark.LEFT_KNEE, DISTAL_MIN_CONF)
+        val rKnee = gated(frame, BodyLandmark.RIGHT_KNEE, DISTAL_MIN_CONF)
+        val lAnk = gated(frame, BodyLandmark.LEFT_ANKLE, DISTAL_MIN_CONF)
+        val rAnk = gated(frame, BodyLandmark.RIGHT_ANKLE, DISTAL_MIN_CONF)
+        val lHeel = gated(frame, BodyLandmark.LEFT_HEEL, DISTAL_MIN_CONF)
+        val rHeel = gated(frame, BodyLandmark.RIGHT_HEEL, DISTAL_MIN_CONF)
+        val lToe = gated(frame, BodyLandmark.LEFT_FOOT_INDEX, DISTAL_MIN_CONF)
+        val rToe = gated(frame, BodyLandmark.RIGHT_FOOT_INDEX, DISTAL_MIN_CONF)
+        val lWrist = gated(frame, BodyLandmark.LEFT_WRIST, DISTAL_MIN_CONF)
+        val rWrist = gated(frame, BodyLandmark.RIGHT_WRIST, DISTAL_MIN_CONF)
+
+        val shMidY = avg2(lSh?.y, rSh?.y, effH * 0.30f)
+        val hipMidY = avg2(lHip?.y, rHip?.y, shMidY + effH * 0.22f)
+        val rawTorso = max(abs(hipMidY - shMidY), PoseFrame.MIN_TORSO_PX)
+        val ankMidY = avg2(lAnk?.y, rAnk?.y, hipMidY + rawTorso * 1.15f)
+        val rawLeg = max(abs(ankMidY - hipMidY), rawTorso * 0.85f)
+
+        if (!hasBaseline) {
+            smTorso = rawTorso
+            smLeg = rawLeg
+            smHipY = hipMidY
+            smShoulderY = shMidY
+            smAnkleY = ankMidY
+            hasBaseline = true
+        } else {
+            smTorso = smTorso * 0.92f + rawTorso * 0.08f
+            smLeg = smLeg * 0.92f + rawLeg * 0.08f
+            // Slow baseline tracker (~1.2s EMA) so high-frequency jump/sprint AC oscillation is preserved
+            smHipY = smHipY * 0.96f + hipMidY * 0.04f
+            smShoulderY = smShoulderY * 0.96f + shMidY * 0.04f
+            smAnkleY = smAnkleY * 0.96f + ankMidY * 0.04f
+        }
+
+        val scale = max(smTorso, PoseFrame.MIN_TORSO_PX)
+        val legScale = max(smLeg, PoseFrame.MIN_TORSO_PX)
+
+        // AC-centered vertical signals (negative = upward jump / lift)
+        ch[0] = ((smHipY - hipMidY) / scale).coerceIn(-3f, 3f)
+        ch[1] = ((smShoulderY - shMidY) / scale).coerceIn(-3f, 3f)
+        ch[2] = if (lAnk != null) ((smAnkleY - lAnk.y) / legScale).coerceIn(-3f, 3f) else 0f
+        ch[3] = if (rAnk != null) ((smAnkleY - rAnk.y) / legScale).coerceIn(-3f, 3f) else 0f
+        ch[4] = if (lAnk != null && rAnk != null) ((lAnk.y - rAnk.y) / legScale).coerceIn(-2.5f, 2.5f) else 0f
+
+        // Knee flexion angles (Δθ_knee in radians, 0 = straight leg, >0 = bent)
+        ch[5] = kneeFlexionRad(lHip, lKnee, lAnk)
+        ch[6] = kneeFlexionRad(rHip, rKnee, rAnk)
+        ch[7] = if (lKnee != null && rKnee != null) ((lKnee.y - rKnee.y) / legScale).coerceIn(-2.5f, 2.5f) else 0f
+
+        // Foot-triangle pitch (toeY - heelY normalized by scale; detects Heel-Toe & Boxer Step)
+        ch[8] = if (lHeel != null && lToe != null) ((lToe.y - lHeel.y) / scale).coerceIn(-1.5f, 1.5f) else 0f
+        ch[9] = if (rHeel != null && rToe != null) ((rToe.y - rHeel.y) / scale).coerceIn(-1.5f, 1.5f) else 0f
+
+        // Upper-body wrist geometry (Criss-Cross, Side Swing, EB Cross)
+        val shSpan = if (lSh != null && rSh != null) max(abs(lSh.x - rSh.x), scale * 0.25f) else scale * 0.65f
+        val shSign = if (lSh != null && rSh != null && lSh.x < rSh.x) 1f else -1f
+        ch[10] = if (lWrist != null && rWrist != null) (abs(lWrist.x - rWrist.x) / shSpan).coerceIn(0f, 3.5f) else 1f
+        // Signed wrist crossing: < 0 means wrists crossed past midline relative to shoulder orientation
+        ch[11] = if (lWrist != null && rWrist != null) (((rWrist.x - lWrist.x) * shSign) / shSpan).coerceIn(-2.5f, 2.5f) else 1f
+        // Torso-normalized Z difference (explicitly 0f when hasWorld3D == false)
+        ch[12] = if (has3D && lWrist != null && rWrist != null) {
+            (lWrist.torsoNormalizedZ - rWrist.torsoNormalizedZ).coerceIn(-2.5f, 2.5f)
+        } else 0f
+
+        // Camera yaw estimate & scale
+        val yawRatio = if (lSh != null && rSh != null) (abs(lSh.x - rSh.x) / scale).coerceIn(0f, 2.0f) else 0.5f
+        ch[13] = yawRatio
+        ch[14] = (scale / effH).coerceIn(0.02f, 1.0f)
+
+        // Distal confidence summary
+        val distalConfs = floatArrayOf(
+            frame.landmarks[BodyLandmark.LEFT_ANKLE]?.confidence ?: 0f,
+            frame.landmarks[BodyLandmark.RIGHT_ANKLE]?.confidence ?: 0f,
+            frame.landmarks[BodyLandmark.LEFT_WRIST]?.confidence ?: 0f,
+            frame.landmarks[BodyLandmark.RIGHT_WRIST]?.confidence ?: 0f
+        )
+        val meanDistal = (distalConfs[0] + distalConfs[1] + distalConfs[2] + distalConfs[3]) * 0.25f
+        ch[15] = meanDistal.coerceIn(0f, 1f)
+
+        // Synchronized 200 Hz audio & optical-flow channels
+        ch[16] = audioHpssWhipFlux.coerceIn(0f, 4f)
+        ch[17] = audioLocalMadZ.coerceIn(-2f, 6f)
+        ch[18] = opticalKneeAnkleEnergy.coerceIn(0f, 6f)
+        ch[19] = opticalSubFootRopeEnergy.coerceIn(0f, 6f)
+
+        return FeatureFrame(
+            timestampMs = frame.timestampMs,
+            channels = ch,
+            torsoScalePx = scale,
+            legScalePx = legScale,
+            meanDistalConf = meanDistal,
+            hasWorld3D = has3D,
+            isFrontFacing = yawRatio >= 0.34f
+        )
+    }
+
+    private fun gated(frame: PoseFrame, lm: BodyLandmark, minConf: Float): LandmarkPoint? {
+        val idx = lm.ordinal
+        val p = frame.landmarks[lm]
+        if (p != null && p.confidence >= minConf && p.x.isFinite() && p.y.isFinite()) {
+            lastValidX[idx] = p.x
+            lastValidY[idx] = p.y
+            lastValidZ[idx] = p.torsoNormalizedZ
+            hasLastValid[idx] = true
+            dropoutFrames[idx] = 0
+            return p
+        }
+        // Single-frame dropout hold (prevents occluded-limb spikes without smearing long occlusions)
+        if (hasLastValid[idx] && dropoutFrames[idx] < 2) {
+            dropoutFrames[idx]++
+            return LandmarkPoint(
+                x = lastValidX[idx],
+                y = lastValidY[idx],
+                confidence = minConf,
+                z = 0f,
+                torsoNormalizedZ = lastValidZ[idx]
+            )
+        }
+        return null
+    }
+
+    private fun avg2(a: Float?, b: Float?, fallback: Float): Float = when {
+        a != null && b != null -> 0.5f * (a + b)
+        a != null -> a
+        b != null -> b
+        else -> fallback
+    }
+
+    private fun kneeFlexionRad(hip: LandmarkPoint?, knee: LandmarkPoint?, ankle: LandmarkPoint?): Float {
+        if (hip == null || knee == null || ankle == null) return 0f
+        val ax = hip.x - knee.x
+        val ay = hip.y - knee.y
+        val bx = ankle.x - knee.x
+        val by = ankle.y - knee.y
+        val mag = hypot(ax.toDouble(), ay.toDouble()) * hypot(bx.toDouble(), by.toDouble())
+        if (mag < 1e-4) return 0f
+        val cosTheta = ((ax * bx + ay * by) / mag).coerceIn(-1.0, 1.0)
+        val innerAngle = acos(cosTheta).toFloat()
+        // Convert interior angle (pi = straight) to flexion (0 = straight, >0 = bent)
+        return (Math.PI.toFloat() - innerAngle).coerceIn(0f, 2.6f)
+    }
+}

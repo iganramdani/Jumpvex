@@ -1,0 +1,65 @@
+id	file_name	width	height	duration_sec	gt_jumps	is_ijrc	athlete_group	notes
+VID_20261122_051817_914	VID_20261122_051817_914.mp4	720	1280	42.07	164	1	grp_1	30s competition speed-sprint @cenxiaolin1 (6.5-36.5s, ~328 RPM bent-over ankle sprint)
+VID_20261122_051924_969	VID_20261122_051924_969.mp4	720	1280	55.33	136	1	grp_2	30s competition speed-sprint @cenxiaolin1 (20.5-50.5s, ~272 RPM bent-over ankle sprint)
+VID_20261122_051943_160	VID_20261122_051943_160.mp4	720	1280	47.43	145	1	grp_3	30s competition speed-sprint @cenxiaolin1 (11.0-41.0s, ~290 RPM bent-over ankle sprint)
+VID_20261122_052607_947	VID_20261122_052607_947.mp4	720	1280	17.23	41	0	grp_4	Outdoor continuous skipping (0.3-15.4s); stop at 16s excluded
+VID_20261122_052613_168	VID_20261122_052613_168.mp4	720	1280	18.57	30	0	grp_5	Duplicate of 168: 30 real jumps + 29 feet-planted side swings excluded
+VID_20261122_052624_470	VID_20261122_052624_470.mp4	720	1280	16.00	36	0	grp_6	36 clean rhythmic jumps (0.2-14.1s); stops & walks toward camera at 14.5-16.0s (peak 37 excluded)
+VID_20261122_052629_070	VID_20261122_052629_070.mp4	720	1280	12.80	13	0	grp_7	Outdoor skipping (0.4-5.7s); headphones drop & bend 6-12.8s excluded
+VID_20261122_052646_683	VID_20261122_052646_683.mp4	720	1280	15.53	40	0	grp_0	Outdoor continuous skipping (0.4-14.9s)
+VID_20261122_052648_939	VID_20261122_052648_939.mp4	720	1280	14.37	36	0	grp_1	Outdoor rhythmic skipping (0.2-14.0s)
+VID_20261122_054122_000	VID_20261122_054122_000.mp4	720	1280	40.73	98	0	grp_2	Gym weighted-ankle skipping + 12 Double-Unders (0.2-36.7s); IG outro excluded
+VID_20261122_054258_297	VID_20261122_054258_297.mp4	720	1280	14.77	25	0	grp_3	Gym rhythmic skipping (0.5-10.4s); black IG outro 11-14.8s excluded
+VID_20261122_054319_730	VID_20261122_054319_730.mp4	720	1280	26.60	39	0	grp_4	2-clip gym video: 20 jumps clip 1 (0-11.1s) + 19 jumps clip 2 (11.6-22.2s); IG outro excluded
+VID_20261122_054403_520	VID_20261122_054403_520.mp4	720	1280	53.60	144	0	grp_5	Gym continuous fast skipping + high knees (0.2-49.3s); IG outro excluded
+VID_20261122_054519_197	VID_20261122_054519_197.mp4	720	1280	18.10	10	0	grp_6	6 warm-up hops (1.2-2.8s) + 3 setup/trick jumps (3.1, 4.1, 6.1s) + 1 slow-mo multi-under (8.2-13.1s); IG outro 14.8-18.1s
+VID_20261122_054959_748	VID_20261122_054959_748.mp4	720	1280	17.30	28	0	grp_7	Indoor footwork/cross skipping (0.2-10.9s); bow & IG outro 12-17.3s excluded
+VID_20261122_055036_328	VID_20261122_055036_328.mp4	720	1280	27.23	71	0	grp_0	Indoor continuous skipping with 1 brief pause at 14.5s (0.7-23.4s); IG outro excluded
+VID_20261122_055038_529	VID_20261122_055038_529.mp4	720	1280	17.27	23	0	grp_1	Outdoor skipping (1.2-10.4s); trip & walk 10.8-17.3s excluded
+VID_20261122_055205_353	VID_20261122_055205_353.mp4	720	1280	39.37	41	0	grp_2	Tutorial: 15 demo hops (0.7-15.7s) + 26 continuous skips (20.0-32.0s); walk/outro excluded
+VID_20261122_055318_178	VID_20261122_055318_178.mp4	720	1280	25.77	37	0	grp_3	2-clip gym combo: regular + Double-Unders + footwork (0.3-21.3s); IG outro excluded
+VID_20261122_055324_085	VID_20261122_055324_085.mp4	720	1280	22.63	28	0	grp_4	7 high jumps in clip 1 (0.5-4.7s) + 21 jumps in clip 2 (5.5-18.7s); IG outro 19.5-22.6s excluded
+VID_20261122_055328_443	VID_20261122_055328_443.mp4	720	1280	19.23	19	0	grp_5	Gym combo: 19 real jumps (5+6+8); 5 wide-stance side swings & IG outro excluded
+VID_20261122_055354_868	VID_20261122_055354_868.mp4	720	1280	20.17	26	0	grp_6	Gym alternating high/low jumps (0.6-15.6s); IG outro excluded
+VID_20261122_055415_506	VID_20261122_055415_506.mp4	720	1280	23.73	37	0	grp_7	Gym high-knee warm-up (22 hops 0.5-9.8s) + 15 Double-Unders (10.1-19.0s); IG outro excluded
+VID_20261122_055429_412	VID_20261122_055429_412.mp4	720	1280	24.93	46	0	grp_0	15 alternating high/low jumps (0.4-10.0s) + 31 rapid footwork hops (10.5-21.4s); black IG outro 22.0-24.9s excluded
+VID_20261122_055507_107	VID_20261122_055507_107.mp4	720	1280	16.37	26	0	grp_1	Indoor side-view footwork skipping (0.2-11.8s); IG outro excluded
+VID_20261122_055532_306	VID_20261122_055532_306.mp4	720	1280	20.93	27	0	grp_2	Indoor mat skipping (0.3-14.6s); IG outro excluded
+VID_20261122_055703_487	VID_20261122_055703_487.mp4	720	1280	18.23	42	0	grp_3	Outdoor night rope-flow/footwork skipping (0.1-14.0s); black IG outro excluded
+VID_20261122_060059_822	VID_20261122_060059_822.mp4	720	1280	15.10	26	0	grp_4	Duplicate of 822: 26 dance footwork skips (0.3-10.9s); IG outro excluded
+VID_20261122_111157_360	VID_20261122_111157_360.mp4	720	1280	26.43	54	0	grp_5	Boxing footwork Level 1-3 @alwaysghadi (13+19+22 = 54 jumps, 0.2-21.1s); bow & IG outro excluded
+VID_20261122_111219_148	VID_20261122_111219_148.mp4	720	1280	15.93	22	0	grp_6	Boxing footwork tutorial @alwaysghadi (0.6-10.6s, 22 jumps); IG outro excluded
+VID_20261122_111720_184	VID_20261122_111720_184.mp4	720	1280	28.80	41	0	grp_7	Outdoor single-unders + 11 Double-Unders + footwork (1.0-20.5s); walk & IG outro excluded
+VID_20261122_111819_109	VID_20261122_111819_109.mp4	720	1280	19.97	38	0	grp_0	Outdoor park mat skipping (1.3-15.1s); IG outro excluded
+VID_20261122_112203_489	VID_20261122_112203_489.mp4	720	1280	20.03	42	0	grp_1	2-person synchronized skipping (1.0-14.0s); IG outro excluded
+VID_20261123_034736_786	VID_20261123_034736_786.mp4	720	1280	30.93	72	0	grp_2	LED rope shuffle-dance skipping @violetta.konarevtseva (0.2-26.8s); IG outro 26.9-30.9s excluded
+VID_20261123_034742_675	VID_20261123_034742_675.mp4	720	1280	13.93	20	0	grp_3	2-person synchronized gym skipping (0.2-9.8s); IG outro 10.0-13.9s excluded
+VID_20261123_034752_989	VID_20261123_034752_989.mp4	720	1280	19.67	37	0	grp_4	Indoor side-profile skipping (0.2-15.4s); IG outro 15.7-19.7s excluded
+VID_20261123_035306_912	VID_20261123_035306_912.mp4	720	1280	23.77	59	0	grp_5	Outdoor mat skipping (0.2-19.5s); IG outro 19.7-23.8s excluded
+VID_20261123_035446_000	VID_20261123_035446_000.mp4	720	1280	21.07	26	0	grp_6	Side Cross + Swing Open tutorial @pulsesequel (1.0-16.5s); planted side swings & IG outro excluded
+VID_20261123_035703_026	VID_20261123_035703_026.mp4	720	1280	25.87	38	0	grp_7	Combo 1 indoor skipping (0.3-20.6s); IG outro 21.1-25.9s excluded
+VID_20261123_040113_716	VID_20261123_040113_716.mp4	720	1280	26.83	58	0	grp_0	Night yellow-rope dance skipping @violetta.konarevtseva (0.4-22.6s); IG outro 22.9-26.8s excluded
+VID_20261123_040134_878	VID_20261123_040134_878.mp4	720	1280	20.77	39	0	grp_1	Outdoor side-profile skipping @gautam_sharmaz (0.5-16.2s); IG outro 16.3-20.8s excluded
+VID_20261123_040328_280	VID_20261123_040328_280.mp4	720	1280	35.57	92	0	grp_2	Courtyard shuffle-dance skipping @dnevniknastii (0.3-31.5s, RN9=92); IG outro 31.6-35.6s excluded
+VID_20261123_040339_484	VID_20261123_040339_484.mp4	720	1280	43.70	95	0	grp_3	Level 3 rooftop high-knee skipping @gautam_sharmaz (0.2-38.0s); IG outro 38.3-43.7s excluded
+VID_20261123_040449_013	VID_20261123_040449_013.mp4	720	1280	40.97	108	0	grp_4	Boxer's footwork round-mat skipping (0.3-36.8s); IG outro 37.0-41.0s excluded
+VID_20261123_040453_610	VID_20261123_040453_610.mp4	720	1280	34.27	76	0	grp_5	Level 6 heavy-rope gym skipping @alwaysghadi (0.4-30.1s); IG outro 30.3-34.3s excluded
+VID_20261123_040631_603	VID_20261123_040631_603.mp4	720	1280	63.93	139	0	grp_6	Green beaded-rope continuous skipping @svenkristoper (0.3-59.6s); IG outro 59.9-63.9s excluded
+VID_20261123_040633_539	VID_20261123_040633_539.mp4	720	1280	31.87	61	0	grp_7	Side-profile feather-hop outdoor skipping @adeleleleeeee (0.6-27.5s); IG outro 27.9-31.9s excluded
+VID_20261123_040730_979	VID_20261123_040730_979.mp4	720	1280	56.30	108	0	grp_0	3-set gym combo skipping @alwaysghadi (0.2-52.0s); IG outro 52.3-56.3s excluded
+VID_20261123_040824_167	VID_20261123_040824_167.mp4	720	1280	26.73	43	0	grp_1	Yellow heavy-rope gym skipping @alwaysghadi (0.3-22.3s); IG outro 22.7-26.7s excluded
+VID_20261123_040935_458	VID_20261123_040935_458.mp4	720	1280	18.37	27	0	grp_2	Ropeless Boxing / Footwork Drill — Uzbekistan pendulum hops (0.3-13.8s); IG outro excluded
+VID_20261123_040943_357	VID_20261123_040943_357.mp4	720	1280	17.53	29	0	grp_3	Ropeless Boxing / Footwork Drill — agility ladder hops @boxercoachye (0.6-13.3s); IG outro excluded
+VID_20261123_041057_815	VID_20261123_041057_815.mp4	720	1280	17.33	32	0	grp_4	Ropeless Boxing / Footwork Drill — Uzbekistan ladder footwork (0.1-13.2s); IG outro excluded
+VID_20261123_041108_722	VID_20261123_041108_722.mp4	720	1280	45.63	96	0	grp_5	Ropeless Boxing / Footwork Drill — outdoor boxing pendulum hops (0.2-41.4s); IG outro excluded
+VID_20261123_041309_140	VID_20261123_041309_140.mp4	720	1280	13.97	26	0	grp_6	Yellow-rope trick tutorial @alwaysghadi (0.2-9.8s); IG outro 10.0-14.0s excluded
+VID_20261123_041415_375	VID_20261123_041415_375.mp4	720	1280	35.90	86	0	grp_7	Ropeless Boxing / Footwork Drill — studio footwork drill @alwaysghadi (0.3-31.4s); IG outro excluded
+VID_20261123_041423_990	VID_20261123_041423_990.mp4	720	1280	47.83	90	0	grp_0	Side Splits boxing footwork skipping @alwaysghadi (0.2-43.2s); IG outro 43.8-47.8s excluded
+VID_20261123_041533_326	VID_20261123_041533_326.mp4	720	1280	46.53	105	0	grp_1	Level 8 boxing footwork skipping @alwaysghadi (0.4-42.3s); IG outro 42.5-46.5s excluded
+VID_20261123_041631_919	VID_20261123_041631_919.mp4	720	1280	40.43	96	0	grp_2	Studio boxing footwork skipping @alwaysghadi (0.2-36.0s); IG outro 36.4-40.4s excluded
+VID_20261123_041635_192	VID_20261123_041635_192.mp4	720	1280	38.53	83	0	grp_3	Level 4 Toe-to-Toe skipping @alwaysghadi (0.4-33.8s); IG outro 34.2-38.5s excluded
+VID_20261123_041650_213	VID_20261123_041650_213.mp4	720	1280	44.90	92	0	grp_4	Studio rhythmic footwork skipping @alwaysghadi (0.1-40.5s); IG outro 40.9-44.9s excluded
+VID_20261123_041653_767	VID_20261123_041653_767.mp4	720	1280	19.53	32	0	grp_5	Studio footwork skipping @alwaysghadi (0.3-15.1s); IG outro 15.5-19.5s excluded
+VID_20261123_041828_251	VID_20261123_041828_251.mp4	720	1280	15.93	26	0	grp_6	Heel-Toe boxing footwork tutorial @alwaysghadi (0.6-11.4s); IG outro 11.7-15.9s excluded
+VID_20261123_080907_287	VID_20261123_080907_287.mp4	720	1280	25.63	51	0	grp_7	Side-profile shuffle skipping @sami.jumps (1.6-21.3s); IG outro 21.6-25.6s excluded
+VID_20261125_163053_520	VID_20261125_163053_520.mp4	720	1280	36.03	194	1	grp_0	IJRC 30s Stage Speed Sprint @D.LEE___1 (96 steps pre-trip + 98 steps post-trip = 194 steps / 97 Right-Foot Judge Score)

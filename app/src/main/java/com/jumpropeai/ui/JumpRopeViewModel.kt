@@ -551,7 +551,7 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
         val candidate = result.candidate
         val shouldPollBeatAudio = isCountingAllowed && useAudio && (nowMs - lastAudioBeatPollMs >= 500L)
 
-        val audioSnapshot = if (isCountingAllowed && useAudio && (candidate != null || shouldPollBeatAudio)) {
+        val audioSnapshot = if (isCountingAllowed && useAudio) {
             if (shouldPollBeatAudio) lastAudioBeatPollMs = nowMs
             stftAudioEngine.snapshotHistory()
         } else {

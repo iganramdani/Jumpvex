@@ -1,5 +1,7 @@
 package com.jumpropeai.ai
 
+import com.jumpropeai.ai.pose.PoseCapabilities
+
 enum class BodyLandmark {
     NOSE,
     LEFT_SHOULDER,
@@ -24,7 +26,10 @@ data class LandmarkPoint(
     val x: Float,
     val y: Float,
     val confidence: Float,
-    val z: Float = 0f
+    val z: Float = 0f,
+    val normalizedX: Float = 0f,
+    val normalizedY: Float = 0f,
+    val torsoNormalizedZ: Float = 0f
 )
 
 data class PoseFrame(
@@ -32,9 +37,12 @@ data class PoseFrame(
     val timestampMs: Long,
     val imageWidth: Int,
     val imageHeight: Int,
-    val isMirrored: Boolean
+    val isMirrored: Boolean,
+    val capabilities: PoseCapabilities = PoseCapabilities.DEFAULT
 ) {
     companion object {
+        const val MIN_TORSO_PX: Float = 24f
+
         val SKELETON_CONNECTIONS: List<Pair<BodyLandmark, BodyLandmark>> = listOf(
             BodyLandmark.LEFT_SHOULDER to BodyLandmark.RIGHT_SHOULDER,
             BodyLandmark.LEFT_SHOULDER to BodyLandmark.LEFT_ELBOW,
