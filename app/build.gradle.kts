@@ -12,19 +12,19 @@ android {
         applicationId = "com.jumpropeai"
         minSdk = 24
         targetSdk = 35
-        versionCode = 45
-        versionName = "8.0.1"
+        versionCode = 46
+        versionName = "8.1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
-        // AI Engine v18: 64-bit ARM only (Redmi Note 9 Helio G85 & modern Android devices)
+        // AI Engine v18.1: 64-bit ARM only (Redmi Note 9 Helio G85 & modern Android devices)
         ndk {
             abiFilters += listOf("arm64-v8a")
         }
     }
 
     androidResources {
-        noCompress += listOf("task", "onnx", "jvxmodel")
+        noCompress += listOf("task", "tflite", "onnx", "jvxmodel")
     }
 
     packaging {
@@ -124,7 +124,8 @@ dependencies {
     implementation("androidx.camera:camera-lifecycle:$cameraxVersion")
     implementation("androidx.camera:camera-view:$cameraxVersion")
 
-    // AI Engine v18: MediaPipe Pose Landmarker (Lite Live / Heavy Studio) + Ephemeral Studio ONNX Runtime
+    // AI Engine v18.1: Hybrid Pose Backbone (ML Kit Fast NV21 for Live/Studio Fast + MediaPipe Full 9 MB for Heavy VAR)
+    implementation("com.google.mlkit:pose-detection:18.0.0-beta5")
     implementation("com.google.mediapipe:tasks-vision:0.10.14")
     val onnxRuntimeVersion = "1.19.2"
     implementation("com.microsoft.onnxruntime:onnxruntime-android:$onnxRuntimeVersion")

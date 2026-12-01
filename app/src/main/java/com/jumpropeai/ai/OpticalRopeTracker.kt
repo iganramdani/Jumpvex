@@ -70,6 +70,11 @@ class OpticalRopeTracker {
         verifiedPassCount = 0
     }
 
+    /** Clears only the previous ROI luma snapshot on IDLE -> ACTIVE wake so stale luma is never diffed. */
+    fun resetPrevFrame() {
+        hasPrev = false
+    }
+
     /**
      * Extracts rotation-corrected Sub-Foot & Overhead-Arc Y-luma patches directly from an `NV21`
      * frame buffer and evaluates visual cable pass events in `< 180 µs` with Zero-GC!

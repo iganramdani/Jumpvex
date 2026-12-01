@@ -7,7 +7,7 @@ import com.jumpropeai.ai.signal.FeatureFrame
  *
  * Total 19 outputs:
  * - 5 event probabilities: `pJump`, `pLeftStep`, `pRightStep`, `pActive`, `pTrip`
- * - 4 arm topology logits: `[OPEN, CRISS_CROSS, EB_CROSS, SIDE_SWING]`
+ * - 4 arm topology logits: `[OPEN, CRISS_CROSS, RESERVED, SIDE_SWING]` (index 2 folded into `CRISS_CROSS`)
  * - 7 leg/foot pattern logits: `[REGULAR, BOXER, HIGH_KNEES, HEEL_TOE, SKIERS, TOAD, SHUFFLE]`
  * - 3 rope multiplicity logits: `[SINGLE, DOUBLE, TRIPLE]`
  */

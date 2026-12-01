@@ -133,8 +133,8 @@ class ProV6EngineTest {
     }
 
     @Test
-    fun kineticTrickCoachSupports20MovesAndTripAutopsy() {
-        assertEquals("Expected 20 calibrated v15 moves", 20, KineticMove.entries.size)
+    fun kineticTrickCoachSupports19MovesAndTripAutopsy() {
+        assertEquals("Expected 19 calibrated moves (EB_CROSS removed in v18.1)", 19, KineticMove.entries.size)
         val coach = KineticTrickCoach()
         val autopsy = coach.diagnoseTrip(nowMs = 5_000L)
         assertNotNull(autopsy.headline)

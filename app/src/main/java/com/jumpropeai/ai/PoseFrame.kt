@@ -38,7 +38,9 @@ data class PoseFrame(
     val imageWidth: Int,
     val imageHeight: Int,
     val isMirrored: Boolean,
-    val capabilities: PoseCapabilities = PoseCapabilities.DEFAULT
+    val capabilities: PoseCapabilities = PoseCapabilities.DEFAULT,
+    val isIdleSkipped: Boolean = false,
+    val inferenceMs: Float = 0f
 ) {
     companion object {
         const val MIN_TORSO_PX: Float = 24f

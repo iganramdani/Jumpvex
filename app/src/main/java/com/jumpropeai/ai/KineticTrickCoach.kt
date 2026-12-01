@@ -17,7 +17,6 @@ enum class KineticMove(val label: String, val isShuffle: Boolean = false) {
     TRIPLE_UNDER("Triple Under"),
     HIGH_KNEES("High Knees"),
     SIDE_SWING("Side Swing"),
-    EB_CROSS("EB Cross"),
     TOAD("Toad"),
     BACKWARD_SKIP("Backward Skip"),
     DOUBLE_UNDER_CROSS("DU Criss-Cross"),
@@ -571,9 +570,6 @@ class KineticTrickCoach {
                     (lKneeLm != null && rWrist.y >= lKneeLm.y - torsoH * 0.12f)
                 )
             val isToad = isCrissCross && isHighKnees && hasArmUnderLeg
-            // v18 Fix: Torso-normalized Z difference gated on hasWorld3D (never raw pixel Z)
-            val isEbCross = isCrissCross && frame.capabilities.hasWorld3D && lWrist != null && rWrist != null &&
-                (abs(lWrist.z - rWrist.z) / torsoH.coerceAtLeast(PoseFrame.MIN_TORSO_PX)) > 0.35f
             val isSkiers = hasAnkles && !isBoxerStep &&
                 abs(hipVx) > 0.45f && ankleSep < 0.22f &&
                 computeRecentHipShiftX(torsoH) >= 0.16f
@@ -590,7 +586,6 @@ class KineticTrickCoach {
                 isDoubleUnderCross -> KineticMove.DOUBLE_UNDER_CROSS
                 isDoubleUnder -> KineticMove.DOUBLE_UNDER
                 isToad -> KineticMove.TOAD
-                isEbCross -> KineticMove.EB_CROSS
                 isCrissCross -> KineticMove.CRISS_CROSS
                 isHighKnees -> KineticMove.HIGH_KNEES
                 isHeelToe -> KineticMove.HEEL_TOE

@@ -86,7 +86,7 @@ fun CameraPreview(
             cameraHolder.disposed = true
             runCatching { cameraHolder.provider?.unbindAll() }
             cameraHolder.provider = null
-            poseAnalyzer.close()
+            runCatching { analysisExecutor.execute { poseAnalyzer.close() } }
             analysisExecutor.shutdown()
         }
     }

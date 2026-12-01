@@ -2,6 +2,8 @@ package com.jumpropeai.video
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Matrix
 import android.media.AudioFormat
 import android.media.Image
 import android.media.MediaCodec
@@ -10,8 +12,13 @@ import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.net.Uri
 import com.jumpropeai.ai.pose.FrameInput
+import com.jumpropeai.ai.pose.GateDecision
+import com.jumpropeai.ai.pose.IdleFrameGate
 import com.jumpropeai.ai.pose.NativeRuntimeGuard
-import com.jumpropeai.ai.pose.StudioPoseProvider
+import com.jumpropeai.ai.pose.PoseProfile
+import com.jumpropeai.ai.pose.PoseProvider
+import com.jumpropeai.ai.pose.PoseProviderFactory
+import com.jumpropeai.ai.pose.PoseStrideInterpolator
 import com.jumpropeai.ai.AcousticFingerprint
 import com.jumpropeai.ai.BodyLandmark
 import com.jumpropeai.ai.FusionEngine
@@ -37,16 +44,16 @@ import com.jumpropeai.metrics.MetricsTracker
 import com.jumpropeai.metrics.RopeType
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.EnumMap
 import java.util.Locale
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -203,9 +210,11 @@ class VideoJumpAnalyzer(private val context: Context) {
             audioResolved = true
         }
 
+        val wallStartNs = System.nanoTime()
         val extractor = MediaExtractor()
         var codec: MediaCodec? = null
-        val studioPoseProvider = StudioPoseProvider(context, useHeavyModel = useHeavyVar)
+        val poseProfile = if (useHeavyVar) PoseProfile.STUDIO_HEAVY_VAR else PoseProfile.STUDIO_FAST
+        val poseProvider: PoseProvider = PoseProviderFactory.create(context, poseProfile)
 
         val jumpDetector = JumpDetector()
         val fusionEngine = FusionEngine()
@@ -223,7 +232,7 @@ class VideoJumpAnalyzer(private val context: Context) {
                 it.startSession(
                     context = context,
                     modeLabel = "Video Studio (${studioMode.label} • ${precisionTier.label})",
-                    sensorLabel = if (useHeavyVar) "Neural VAR v17 (Heavy Pose + Rope ROI + 200Hz HPSS)" else "Fast Hybrid v17",
+                    sensorLabel = poseProvider.capabilities.backendName,
                     filePrefix = "Video_${fileName.substringBeforeLast('.')}"
                 )
             }
@@ -235,6 +244,13 @@ class VideoJumpAnalyzer(private val context: Context) {
         val telemetryEvents = ArrayList<VideoTelemetryEvent>(512)
         val collectedPoses = ArrayList<PoseFrame>(1024)
         var lastDisplayedBitmap: Bitmap? = null
+
+        var totalDecodedFrames = 0
+        var pass0SkippedFrames = 0
+        var poseInferredFrames = 0
+        var sumPoseMs = 0f
+        var sourceFps = 30f
+        var poseStrided = false
 
         try {
             extractor.setDataSource(context, uri, null)
@@ -261,9 +277,14 @@ class VideoJumpAnalyzer(private val context: Context) {
                 10_000L
             }
             val rotationDegrees = if (videoFormat.containsKey(MediaFormat.KEY_ROTATION)) {
-                videoFormat.getInteger(MediaFormat.KEY_ROTATION)
+                ((videoFormat.getInteger(MediaFormat.KEY_ROTATION) % 360) + 360) % 360
             } else {
                 0
+            }
+            if (videoFormat.containsKey(MediaFormat.KEY_FRAME_RATE)) {
+                val fmtFps = runCatching { videoFormat.getInteger(MediaFormat.KEY_FRAME_RATE).toFloat() }
+                    .getOrElse { runCatching { videoFormat.getFloat(MediaFormat.KEY_FRAME_RATE) }.getOrDefault(30f) }
+                if (fmtFps in 10f..120f) sourceFps = fmtFps
             }
 
             videoFormat.setInteger(
@@ -278,60 +299,91 @@ class VideoJumpAnalyzer(private val context: Context) {
 
             metricsTracker.start(0L)
 
-            val bufferInfo = MediaCodec.BufferInfo()
-            var inputDone = false
-            var outputDone = false
-            var lastProcessedMs = -1000L
+            val minFrameStepMs = when (studioMode) {
+                VideoStudioMode.IJRC_COMPETITION -> 14L // Up to 60 FPS native
+                VideoStudioMode.AUTO_HYBRID -> 24L      // Full 30–40 FPS native
+                else -> 28L                             // Full 30 FPS native
+            }
+            val effectiveInputFps = minOf(sourceFps, 1000f / minFrameStepMs.toFloat())
+            val isRotated90or270 = rotationDegrees == 90 || rotationDegrees == 270
+
             var lastUiEmitWallMs = 0L
             var lastPreviewBitmapWallMs = 0L
             var lastFrameMs = 0L
 
-            // Double-buffered NV21 ping-pong: Decode(N+1) writes slot while ML Kit Pose(N) reads 1-slot!
-            val nv21Buffers = arrayOfNulls<ByteArray>(2)
-            var nv21Slot = 0
-            var yRowScratch: ByteArray? = null
-            var uRowScratch: ByteArray? = null
-            var vRowScratch: ByteArray? = null
-
-            // Zero-GC 2-slot Ping-Pong Preview & Pose Bitmaps (reused in-place via setPixels!)
-            var previewArgbBuffer: IntArray? = null
+            // Dedicated 2-slot UI preview pool (never shared with recycled pose slots!)
             val previewBitmaps = arrayOfNulls<Bitmap>(2)
             var previewBmpSlot = 0
-            var poseArgbBuffer: IntArray? = null
-            val poseBitmaps = arrayOfNulls<Bitmap>(2)
-            var poseBmpSlot = 0
+            var previewArgbBuffer: IntArray? = null
+            var lastKnownMove = KineticMove.REGULAR
 
-            data class PendingPoseFrame(
-                val poseDeferred: kotlinx.coroutines.Deferred<PoseFrame>,
-                val nv21: ByteArray,
-                val dsW: Int,
-                val dsH: Int,
-                val currentMs: Long,
-                val prevProcMs: Long,
-                val previewBmp: Bitmap?,
-                val wantUiEmit: Boolean
-            )
-            var pendingFrame: PendingPoseFrame? = null
+            fun processCompletedFrame(
+                poseFrame: PoseFrame,
+                nv21: ByteArray,
+                dsW: Int,
+                dsH: Int,
+                currentMs: Long,
+                prevProcMs: Long,
+                previewBmp: Bitmap?,
+                wantUiEmit: Boolean,
+                isHeartbeat: Boolean = false,
+                resetOpticalPrev: Boolean = false
+            ) {
+                if (previewBmp != null) {
+                    lastDisplayedBitmap = previewBmp
+                }
 
-            suspend fun drainPendingFrame(pending: PendingPoseFrame) {
-                ensureAudioReady()
-                val poseFrame = pending.poseDeferred.await()
-                val isRotated = rotationDegrees == 90 || rotationDegrees == 270
-                val effW = if (isRotated) pending.dsH else pending.dsW
-                val effH = if (isRotated) pending.dsW else pending.dsH
+                // Idle-skipped frames bypass downstream detectors to preserve EMA/PLL/VAR integrity
+                if (poseFrame.isIdleSkipped || isHeartbeat) {
+                    if (wantUiEmit) {
+                        val frac = 0.10f + 0.85f * (currentMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+                        onProgress(
+                            VideoAnalysisProgress(
+                                stage = if (poseFrame.isIdleSkipped) {
+                                    "Skipping idle frame (${(frac * 100).toInt()}%)"
+                                } else {
+                                    "Scanning (${(frac * 100).toInt()}%)"
+                                },
+                                fraction = frac,
+                                currentJumps = metricsTracker.jumpCount,
+                                currentTimeMs = currentMs,
+                                durationMs = durationMs,
+                                currentRpm = metricsTracker.getCurrentRpm(currentMs),
+                                estimatedCalories = metricsTracker.estimatedCalories,
+                                currentStreak = metricsTracker.getActiveStreak(currentMs),
+                                isAirborne = false,
+                                style = fusionEngine.latestStyle,
+                                currentMove = lastKnownMove,
+                                detectedBpm = beatSyncEngine.snapshot().detectedBpm,
+                                beatSyncScore = beatSyncEngine.snapshot().beatSyncScore,
+                                fingerprint = fusionEngine.currentFingerprint(),
+                                previewBitmap = lastDisplayedBitmap,
+                                latestPose = if (isHeartbeat) poseFrame else null
+                            )
+                        )
+                    }
+                    return
+                }
+
+                if (resetOpticalPrev) {
+                    opticalRopeTracker.resetPrevFrame()
+                }
+
+                val effW = if (isRotated90or270) dsH else dsW
+                val effH = if (isRotated90or270) dsW else dsH
                 if (collectedPoses.size < 18_000) {
                     collectedPoses.add(poseFrame)
                 }
 
                 val aiStartNs = if (videoLogger != null) System.nanoTime() else 0L
                 val det = jumpDetector.processFrame(poseFrame, isCountingActive = true)
-                plyometricAnalyzer.processFrame(timestampMs = pending.currentMs, isAirborne = det.isAirborne)
+                plyometricAnalyzer.processFrame(timestampMs = currentMs, isAirborne = det.isAirborne)
 
                 val ropeSignal = if (useHeavyVar) {
                     val sig = opticalRopeTracker.processNv21Frame(
-                        nv21 = pending.nv21,
-                        imgW = pending.dsW,
-                        imgH = pending.dsH,
+                        nv21 = nv21,
+                        imgW = dsW,
+                        imgH = dsH,
                         rotationDegrees = rotationDegrees,
                         effW = effW,
                         effH = effH,
@@ -339,7 +391,7 @@ class VideoJumpAnalyzer(private val context: Context) {
                         isAirborne = det.isAirborne
                     )
                     if (sig.ropePassConfirmed) {
-                        visualPassTimestamps.add(pending.currentMs)
+                        visualPassTimestamps.add(currentMs)
                     }
                     sig
                 } else {
@@ -361,8 +413,8 @@ class VideoJumpAnalyzer(private val context: Context) {
                     acceptedThisFrame = decision.acceptedJumps
                 }
 
-                if (hadAudio && (pending.currentMs / 500L) != (pending.prevProcMs.coerceAtLeast(0L) / 500L)) {
-                    beatSyncEngine.updateFromAudio(audioFlux100Hz, pending.currentMs)
+                if (hadAudio && (currentMs / 500L) != (prevProcMs.coerceAtLeast(0L) / 500L)) {
+                    beatSyncEngine.updateFromAudio(audioFlux100Hz, currentMs)
                 }
 
                 val kineticRes = kineticTrickCoach.processFrame(
@@ -372,23 +424,24 @@ class VideoJumpAnalyzer(private val context: Context) {
                     jumpAmplitude = cand?.amplitude ?: 0f,
                     audioHistory = audioFlux100Hz,
                     isShuffleMode = effectiveShuffle,
-                    jumpPeakTimeMs = cand?.peakTimeMs ?: pending.currentMs,
+                    jumpPeakTimeMs = cand?.peakTimeMs ?: currentMs,
                     visualRopePassesInFlight = ropeSignal.passesInCurrentFlight
                 )
+                lastKnownMove = kineticRes.currentMove
 
                 val lastEvMs = jumpTimestamps.lastOrNull() ?: -10_000L
                 val totalMovesThisFrame = when {
                     acceptedThisFrame > 0 -> acceptedThisFrame
-                    effectiveShuffle && kineticRes.shuffleStepDetected && (pending.currentMs - lastEvMs) >= 270L -> 1
+                    effectiveShuffle && kineticRes.shuffleStepDetected && (currentMs - lastEvMs) >= 270L -> 1
                     else -> 0
                 }
 
                 if (totalMovesThisFrame > 0) {
                     val prevEvMs = jumpTimestamps.lastOrNull() ?: 0L
                     val baseEventMs = if (cand != null) {
-                        (cand.peakTimeMs + 65L).coerceIn(prevEvMs + 1L, pending.currentMs.coerceAtLeast(prevEvMs + 1L))
+                        (cand.peakTimeMs + 65L).coerceIn(prevEvMs + 1L, currentMs.coerceAtLeast(prevEvMs + 1L))
                     } else {
-                        max(pending.currentMs, prevEvMs + 1L)
+                        max(currentMs, prevEvMs + 1L)
                     }
                     val spanAvailable = (baseEventMs - prevEvMs).coerceAtLeast(totalMovesThisFrame.toLong())
                     val stepSpacing = (spanAvailable / totalMovesThisFrame).coerceIn(1L, 150L)
@@ -410,7 +463,7 @@ class VideoJumpAnalyzer(private val context: Context) {
                         )
                     }
                     if (hadAudio) {
-                        beatSyncEngine.recordMoveOnBeat(cand?.peakTimeMs ?: pending.currentMs)
+                        beatSyncEngine.recordMoveOnBeat(cand?.peakTimeMs ?: currentMs)
                     }
                 }
 
@@ -418,15 +471,15 @@ class VideoJumpAnalyzer(private val context: Context) {
 
                 if (videoLogger != null) {
                     val aiUs = ((System.nanoTime() - aiStartNs) / 1000L).toInt().coerceAtLeast(1)
-                    val dtFps = if (pending.prevProcMs >= 0L && pending.currentMs > pending.prevProcMs) {
-                        (1000.0 / (pending.currentMs - pending.prevProcMs)).roundToInt()
+                    val dtFps = if (prevProcMs >= 0L && currentMs > prevProcMs) {
+                        (1000.0 / (currentMs - prevProcMs)).roundToInt()
                     } else {
                         30
                     }
                     val rt = Runtime.getRuntime()
                     val heapMb = ((rt.totalMemory() - rt.freeMemory()) / (1024L * 1024L)).toInt()
                     videoLogger.recordFrame(
-                        tsMs = pending.currentMs,
+                        tsMs = currentMs,
                         fps = dtFps,
                         aiUs = aiUs,
                         heapMb = heapMb,
@@ -449,25 +502,24 @@ class VideoJumpAnalyzer(private val context: Context) {
                         vYawR = kineticTrickCoach.lastVYawR,
                         neuralProb = liveNeural.combinedVarProb,
                         ropeVisEnergy = if (ropeSignal.ropePassConfirmed) 1f else 0f,
-                        cleanWhipEnergy = liveNeural.cleanWhipEnergy
+                        cleanWhipEnergy = liveNeural.cleanWhipEnergy,
+                        poseMs = poseFrame.inferenceMs
                     )
                 }
 
-                if (pending.previewBmp != null) {
-                    lastDisplayedBitmap = pending.previewBmp
-                }
-                if (pending.wantUiEmit) {
-                    val frac = 0.10f + 0.85f * (pending.currentMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+                if (wantUiEmit) {
+                    val frac = 0.10f + 0.85f * (currentMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+                    val modeTag = if (useHeavyVar) "Heavy VAR" else "Fast Hybrid"
                     onProgress(
                         VideoAnalysisProgress(
-                            stage = "Analyzing @ Full FPS (${(frac * 100).toInt()}%)",
+                            stage = "$modeTag (${(frac * 100).toInt()}%)",
                             fraction = frac,
                             currentJumps = metricsTracker.jumpCount,
-                            currentTimeMs = pending.currentMs,
+                            currentTimeMs = currentMs,
                             durationMs = durationMs,
-                            currentRpm = metricsTracker.getCurrentRpm(pending.currentMs),
+                            currentRpm = metricsTracker.getCurrentRpm(currentMs),
                             estimatedCalories = metricsTracker.estimatedCalories,
-                            currentStreak = metricsTracker.getActiveStreak(pending.currentMs),
+                            currentStreak = metricsTracker.getActiveStreak(currentMs),
                             isAirborne = det.isAirborne,
                             style = fusionEngine.latestStyle,
                             currentMove = kineticRes.currentMove,
@@ -481,185 +533,580 @@ class VideoJumpAnalyzer(private val context: Context) {
                 }
             }
 
-            while (!outputDone) {
-                ensureActive()
+            if (useHeavyVar) {
+                // =========================================================================
+                // HEAVY VAR v18.1: 5-Slot Channel Producer-Consumer + Direct <=320px ARGB
+                // + Inline IdleFrameGate + Budget-Aware PoseStrideInterpolator
+                // =========================================================================
+                ensureAudioReady()
+                val idleGate = IdleFrameGate(hadAudio = hadAudio, enabled = true)
+                val strideInterpolator = PoseStrideInterpolator(effectiveInputFps)
 
-                if (!inputDone) {
-                    val inIdx = codec.dequeueInputBuffer(5_000L)
-                    if (inIdx >= 0) {
-                        val inBuf = codec.getInputBuffer(inIdx)
-                        val sampleSize = if (inBuf != null) extractor.readSampleData(inBuf, 0) else -1
-                        if (sampleSize < 0) {
-                            codec.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
-                            inputDone = true
-                        } else {
-                            codec.queueInputBuffer(inIdx, 0, sampleSize, extractor.sampleTime, 0)
-                            extractor.advance()
-                        }
-                    }
+                class HeavyFrameSlot {
+                    var nv21: ByteArray = ByteArray(0)
+                    var argbScratch: IntArray? = null
+                    var poseBitmap: Bitmap? = null
+                    var dsW: Int = 0
+                    var dsH: Int = 0
+                    var currentMs: Long = 0L
+                    var prevProcMs: Long = -1000L
+                    var gateDecision: GateDecision = GateDecision.ACTIVE
                 }
 
-                val outIdx = codec.dequeueOutputBuffer(bufferInfo, 5_000L)
-                if (outIdx >= 0) {
-                    val isEos = (bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
-                    val currentMs = (bufferInfo.presentationTimeUs / 1000L).coerceAtLeast(0L)
+                val allSlots = Array(5) { HeavyFrameSlot() }
+                val freeSlots = Channel<HeavyFrameSlot>(5)
+                for (s in allSlots) freeSlots.trySend(s)
+                val workChannel = Channel<HeavyFrameSlot>(
+                    capacity = 2,
+                    onUndeliveredElement = { undelivered -> freeSlots.trySend(undelivered) }
+                )
 
-                    val minFrameStepMs = when (studioMode) {
-                        VideoStudioMode.IJRC_COMPETITION -> 14L // Up to 60 FPS native!
-                        VideoStudioMode.AUTO_HYBRID -> 24L      // Full 30–40 FPS native (zero 15 FPS aliasing!)
-                        else -> 28L                             // Full 30 FPS native
+                try {
+                    coroutineScope {
+                        // Stage 1 Producer: MediaCodec Decode + <=320px NV21 + IdleFrameGate + Unrotated ARGB
+                        launch(Dispatchers.Default) {
+                            val bufferInfo = MediaCodec.BufferInfo()
+                            var inputDone = false
+                            var outputDone = false
+                            var lastProcessedMs = -1000L
+                            var yRowScratch: ByteArray? = null
+                            var uRowScratch: ByteArray? = null
+                            var vRowScratch: ByteArray? = null
+                            var heldSlot: HeavyFrameSlot? = null
+                            try {
+                                while (!outputDone) {
+                                    ensureActive()
+                                    if (!inputDone) {
+                                        val inIdx = codec.dequeueInputBuffer(5_000L)
+                                        if (inIdx >= 0) {
+                                            val inBuf = codec.getInputBuffer(inIdx)
+                                            val sampleSize = if (inBuf != null) extractor.readSampleData(inBuf, 0) else -1
+                                            if (sampleSize < 0) {
+                                                codec.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                                                inputDone = true
+                                            } else {
+                                                codec.queueInputBuffer(inIdx, 0, sampleSize, extractor.sampleTime, 0)
+                                                extractor.advance()
+                                            }
+                                        }
+                                    }
+
+                                    val outIdx = codec.dequeueOutputBuffer(bufferInfo, 5_000L)
+                                    if (outIdx >= 0) {
+                                        val isEos = (bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
+                                        val currentMs = (bufferInfo.presentationTimeUs / 1000L).coerceAtLeast(0L)
+                                        val shouldProcess = !isEos && bufferInfo.size > 0 &&
+                                            (currentMs - lastProcessedMs >= minFrameStepMs)
+
+                                        if (shouldProcess) {
+                                            val prevProcMs = lastProcessedMs
+                                            lastProcessedMs = currentMs
+                                            lastFrameMs = currentMs
+                                            totalDecodedFrames++
+
+                                            val outputImage = runCatching { codec.getOutputImage(outIdx) }.getOrNull()
+                                            if (outputImage != null) {
+                                                val imgW = outputImage.width
+                                                val imgH = outputImage.height
+                                                val (dsStep, dsW, dsH) = computeHeavyEvenDims(imgW, imgH)
+                                                val neededSize = dsW * dsH * 3 / 2
+
+                                                val slot = freeSlots.receive()
+                                                heldSlot = slot
+                                                if (slot.nv21.size != neededSize) {
+                                                    slot.nv21 = ByteArray(neededSize)
+                                                }
+                                                if (dsStep == 1) {
+                                                    yuv420ToNv21(outputImage, slot.nv21)
+                                                } else {
+                                                    if (yRowScratch == null || yRowScratch!!.size < imgW) {
+                                                        yRowScratch = ByteArray(imgW)
+                                                    }
+                                                    val uvRowNeed = outputImage.planes[1].rowStride.coerceAtLeast(imgW)
+                                                    if (uRowScratch == null || uRowScratch!!.size < uvRowNeed) {
+                                                        uRowScratch = ByteArray(uvRowNeed)
+                                                        vRowScratch = ByteArray(uvRowNeed)
+                                                    }
+                                                    yuv420ToNv21Downsampled(
+                                                        image = outputImage,
+                                                        out = slot.nv21,
+                                                        step = dsStep,
+                                                        outW = dsW,
+                                                        outH = dsH,
+                                                        yRowBuf = yRowScratch!!,
+                                                        uRowBuf = uRowScratch!!,
+                                                        vRowBuf = vRowScratch!!
+                                                    )
+                                                }
+                                                outputImage.close()
+                                                codec.releaseOutputBuffer(outIdx, false)
+
+                                                val decision = idleGate.evaluate(
+                                                    timestampMs = currentMs,
+                                                    yPlane = slot.nv21,
+                                                    width = dsW,
+                                                    height = dsH,
+                                                    audioFlux200Hz = audioFlux200Hz
+                                                )
+                                                slot.dsW = dsW
+                                                slot.dsH = dsH
+                                                slot.currentMs = currentMs
+                                                slot.prevProcMs = prevProcMs
+                                                slot.gateDecision = decision
+
+                                                if (decision != GateDecision.SKIP_IDLE) {
+                                                    val (bmp, reusedArr) = nv21ToUnrotatedArgbBitmap(
+                                                        nv21 = slot.nv21,
+                                                        width = dsW,
+                                                        height = dsH,
+                                                        reuseArgb = slot.argbScratch,
+                                                        reuseBitmap = slot.poseBitmap
+                                                    )
+                                                    slot.argbScratch = reusedArr
+                                                    slot.poseBitmap = bmp
+                                                }
+
+                                                heldSlot = null
+                                                workChannel.send(slot)
+                                            } else {
+                                                codec.releaseOutputBuffer(outIdx, false)
+                                            }
+                                        } else {
+                                            codec.releaseOutputBuffer(outIdx, false)
+                                        }
+
+                                        if (isEos) outputDone = true
+                                    }
+                                }
+                            } finally {
+                                heldSlot?.let { freeSlots.trySend(it) }
+                                workChannel.close()
+                            }
+                        }
+
+                        // Stage 2 Consumer: StudioPoseProvider (GPU/CPU) + PoseStrideInterpolator + Downstream AI
+                        launch(Dispatchers.Default) {
+                            var lastInferredPose: PoseFrame? = null
+                            var pendingSkippedSlot: HeavyFrameSlot? = null
+                            var wasIdleBefore = false
+
+                            fun buildUiFlagsAndPreview(srcBmp: Bitmap?): Pair<Boolean, Bitmap?> {
+                                val nowWallMs = System.nanoTime() / 1_000_000L
+                                val wantPreview = srcBmp != null &&
+                                    ((nowWallMs - lastPreviewBitmapWallMs >= 160L) || lastDisplayedBitmap == null)
+                                val wantUi = wantPreview || (nowWallMs - lastUiEmitWallMs >= 120L)
+                                if (wantUi) lastUiEmitWallMs = nowWallMs
+                                val previewBmp = if (wantPreview) {
+                                    lastPreviewBitmapWallMs = nowWallMs
+                                    val copy = copyRotatedPreviewBitmap(
+                                        srcBmp = srcBmp!!,
+                                        rotationDegrees = rotationDegrees,
+                                        reusePreviewBmp = previewBitmaps[previewBmpSlot]
+                                    )
+                                    if (copy != null) {
+                                        previewBitmaps[previewBmpSlot] = copy
+                                        previewBmpSlot = 1 - previewBmpSlot
+                                    }
+                                    copy
+                                } else {
+                                    null
+                                }
+                                return wantUi to previewBmp
+                            }
+
+                            fun flushPendingSkippedWithAnchor(anchor: PoseFrame) {
+                                val skipped = pendingSkippedSlot ?: return
+                                pendingSkippedSlot = null
+                                try {
+                                    val heldPose = anchor.copy(timestampMs = skipped.currentMs, inferenceMs = 0f)
+                                    val (wantUi, previewBmp) = buildUiFlagsAndPreview(skipped.poseBitmap)
+                                    processCompletedFrame(
+                                        poseFrame = heldPose,
+                                        nv21 = skipped.nv21,
+                                        dsW = skipped.dsW,
+                                        dsH = skipped.dsH,
+                                        currentMs = skipped.currentMs,
+                                        prevProcMs = skipped.prevProcMs,
+                                        previewBmp = previewBmp,
+                                        wantUiEmit = wantUi,
+                                        resetOpticalPrev = false
+                                    )
+                                } finally {
+                                    freeSlots.trySend(skipped)
+                                }
+                            }
+
+                            try {
+                                for (slot in workChannel) {
+                                    val effW = if (isRotated90or270) slot.dsH else slot.dsW
+                                    val effH = if (isRotated90or270) slot.dsW else slot.dsH
+
+                                    when (slot.gateDecision) {
+                                        GateDecision.SKIP_IDLE -> {
+                                            try {
+                                                lastInferredPose?.let { flushPendingSkippedWithAnchor(it) }
+                                                wasIdleBefore = true
+                                                val idleFrame = PoseFrame(
+                                                    landmarks = emptyMap(),
+                                                    timestampMs = slot.currentMs,
+                                                    imageWidth = effW,
+                                                    imageHeight = effH,
+                                                    isMirrored = false,
+                                                    capabilities = poseProvider.capabilities,
+                                                    isIdleSkipped = true,
+                                                    inferenceMs = 0f
+                                                )
+                                                val (wantUi, _) = buildUiFlagsAndPreview(null)
+                                                processCompletedFrame(
+                                                    poseFrame = idleFrame,
+                                                    nv21 = slot.nv21,
+                                                    dsW = slot.dsW,
+                                                    dsH = slot.dsH,
+                                                    currentMs = slot.currentMs,
+                                                    prevProcMs = slot.prevProcMs,
+                                                    previewBmp = null,
+                                                    wantUiEmit = wantUi
+                                                )
+                                            } finally {
+                                                freeSlots.trySend(slot)
+                                            }
+                                        }
+
+                                        GateDecision.HEARTBEAT -> {
+                                            try {
+                                                lastInferredPose?.let { flushPendingSkippedWithAnchor(it) }
+                                                wasIdleBefore = true
+                                                val frameInput = FrameInput(
+                                                    timestampNs = slot.currentMs * 1_000_000L,
+                                                    width = effW,
+                                                    height = effH,
+                                                    rotationDegrees = rotationDegrees,
+                                                    isMirrored = false,
+                                                    bitmap = slot.poseBitmap,
+                                                    nv21 = slot.nv21,
+                                                    rawWidth = slot.dsW,
+                                                    rawHeight = slot.dsH
+                                                )
+                                                val hbPose = NativeRuntimeGuard.withNativeLock("STUDIO_POSE") {
+                                                    poseProvider.detect(frameInput)
+                                                }
+                                                poseInferredFrames++
+                                                sumPoseMs += hbPose.inferenceMs
+                                                val (wantUi, previewBmp) = buildUiFlagsAndPreview(slot.poseBitmap)
+                                                processCompletedFrame(
+                                                    poseFrame = hbPose,
+                                                    nv21 = slot.nv21,
+                                                    dsW = slot.dsW,
+                                                    dsH = slot.dsH,
+                                                    currentMs = slot.currentMs,
+                                                    prevProcMs = slot.prevProcMs,
+                                                    previewBmp = previewBmp,
+                                                    wantUiEmit = wantUi,
+                                                    isHeartbeat = true
+                                                )
+                                            } finally {
+                                                freeSlots.trySend(slot)
+                                            }
+                                        }
+
+                                        GateDecision.ACTIVE -> {
+                                            val skipForStride = strideInterpolator.shouldSkipInferenceForStride(
+                                                hasPreviousAnchor = lastInferredPose != null && !wasIdleBefore,
+                                                hasPendingSkipped = pendingSkippedSlot != null
+                                            )
+                                            if (skipForStride) {
+                                                pendingSkippedSlot = slot
+                                            } else {
+                                                try {
+                                                    val frameInput = FrameInput(
+                                                        timestampNs = slot.currentMs * 1_000_000L,
+                                                        width = effW,
+                                                        height = effH,
+                                                        rotationDegrees = rotationDegrees,
+                                                        isMirrored = false,
+                                                        bitmap = slot.poseBitmap,
+                                                        nv21 = slot.nv21,
+                                                        rawWidth = slot.dsW,
+                                                        rawHeight = slot.dsH
+                                                    )
+                                                    val poseFrame = NativeRuntimeGuard.withNativeLock("STUDIO_POSE") {
+                                                        poseProvider.detect(frameInput)
+                                                    }
+                                                    poseInferredFrames++
+                                                    sumPoseMs += poseFrame.inferenceMs
+                                                    strideInterpolator.recordInferenceMs(poseFrame.inferenceMs)
+
+                                                    // Interpolate any 1-frame lookahead strided slot in strict chronological order
+                                                    val skipped = pendingSkippedSlot
+                                                    if (skipped != null) {
+                                                        pendingSkippedSlot = null
+                                                        try {
+                                                            val midPose = PoseStrideInterpolator.interpolate(
+                                                                prev = lastInferredPose!!,
+                                                                next = poseFrame,
+                                                                targetTsMs = skipped.currentMs
+                                                            )
+                                                            val (midUi, midPreview) = buildUiFlagsAndPreview(skipped.poseBitmap)
+                                                            processCompletedFrame(
+                                                                poseFrame = midPose,
+                                                                nv21 = skipped.nv21,
+                                                                dsW = skipped.dsW,
+                                                                dsH = skipped.dsH,
+                                                                currentMs = skipped.currentMs,
+                                                                prevProcMs = skipped.prevProcMs,
+                                                                previewBmp = midPreview,
+                                                                wantUiEmit = midUi,
+                                                                resetOpticalPrev = false
+                                                            )
+                                                        } finally {
+                                                            freeSlots.trySend(skipped)
+                                                        }
+                                                    }
+
+                                                    val (wantUi, previewBmp) = buildUiFlagsAndPreview(slot.poseBitmap)
+                                                    processCompletedFrame(
+                                                        poseFrame = poseFrame,
+                                                        nv21 = slot.nv21,
+                                                        dsW = slot.dsW,
+                                                        dsH = slot.dsH,
+                                                        currentMs = slot.currentMs,
+                                                        prevProcMs = slot.prevProcMs,
+                                                        previewBmp = previewBmp,
+                                                        wantUiEmit = wantUi,
+                                                        resetOpticalPrev = wasIdleBefore
+                                                    )
+                                                    lastInferredPose = poseFrame
+                                                    wasIdleBefore = false
+                                                } finally {
+                                                    freeSlots.trySend(slot)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                // EOS flush of any final pending lookahead slot
+                                lastInferredPose?.let { flushPendingSkippedWithAnchor(it) }
+                            } catch (t: Throwable) {
+                                pendingSkippedSlot?.let { freeSlots.trySend(it) }
+                                pendingSkippedSlot = null
+                                workChannel.cancel()
+                                freeSlots.cancel()
+                                throw t
+                            }
+                        }
                     }
-                    val shouldProcess = !isEos && bufferInfo.size > 0 && (currentMs - lastProcessedMs >= minFrameStepMs)
+                } finally {
+                    workChannel.cancel()
+                    freeSlots.cancel()
+                    for (s in allSlots) {
+                        runCatching { s.poseBitmap?.recycle() }
+                        s.poseBitmap = null
+                    }
+                }
+                pass0SkippedFrames = idleGate.totalSkipped
+                poseStrided = strideInterpolator.isStrided
+            } else {
+                // =========================================================================
+                // FAST HYBRID v18.1: Zero-Copy NV21 -> MlKitFastPoseProvider (No ARGB_8888!)
+                // =========================================================================
+                val bufferInfo = MediaCodec.BufferInfo()
+                var inputDone = false
+                var outputDone = false
+                var lastProcessedMs = -1000L
 
-                    if (shouldProcess) {
-                        val prevProcMs = lastProcessedMs
-                        lastProcessedMs = currentMs
-                        lastFrameMs = currentMs
+                val nv21Buffers = arrayOfNulls<ByteArray>(2)
+                var nv21Slot = 0
+                var yRowScratch: ByteArray? = null
+                var uRowScratch: ByteArray? = null
+                var vRowScratch: ByteArray? = null
 
-                        val outputImage = runCatching { codec.getOutputImage(outIdx) }.getOrNull()
-                        if (outputImage != null) {
-                            val imgW = outputImage.width
-                            val imgH = outputImage.height
-                            val (dsStep, dsW, dsH) = computeDownsampledEvenDims(imgW, imgH)
-                            val neededSize = dsW * dsH * 3 / 2
+                data class PendingFastFrame(
+                    val poseDeferred: kotlinx.coroutines.Deferred<PoseFrame>,
+                    val nv21: ByteArray,
+                    val dsW: Int,
+                    val dsH: Int,
+                    val currentMs: Long,
+                    val prevProcMs: Long,
+                    val previewBmp: Bitmap?,
+                    val wantUiEmit: Boolean
+                )
+                var pendingFrame: PendingFastFrame? = null
 
-                            val slotBuf = nv21Buffers[nv21Slot]
-                            val nv21 = if (slotBuf != null && slotBuf.size == neededSize) {
-                                slotBuf
+                suspend fun drainFastPending(pending: PendingFastFrame) {
+                    ensureAudioReady()
+                    val poseFrame = pending.poseDeferred.await()
+                    poseInferredFrames++
+                    sumPoseMs += poseFrame.inferenceMs
+                    processCompletedFrame(
+                        poseFrame = poseFrame,
+                        nv21 = pending.nv21,
+                        dsW = pending.dsW,
+                        dsH = pending.dsH,
+                        currentMs = pending.currentMs,
+                        prevProcMs = pending.prevProcMs,
+                        previewBmp = pending.previewBmp,
+                        wantUiEmit = pending.wantUiEmit
+                    )
+                }
+
+                while (!outputDone) {
+                    ensureActive()
+
+                    if (!inputDone) {
+                        val inIdx = codec.dequeueInputBuffer(5_000L)
+                        if (inIdx >= 0) {
+                            val inBuf = codec.getInputBuffer(inIdx)
+                            val sampleSize = if (inBuf != null) extractor.readSampleData(inBuf, 0) else -1
+                            if (sampleSize < 0) {
+                                codec.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                                inputDone = true
                             } else {
-                                ByteArray(neededSize).also { nv21Buffers[nv21Slot] = it }
+                                codec.queueInputBuffer(inIdx, 0, sampleSize, extractor.sampleTime, 0)
+                                extractor.advance()
                             }
-                            if (dsStep == 1) {
-                                yuv420ToNv21(outputImage, nv21)
-                            } else {
-                                if (yRowScratch == null || yRowScratch!!.size < imgW) {
-                                    yRowScratch = ByteArray(imgW)
-                                }
-                                val uvRowNeed = outputImage.planes[1].rowStride.coerceAtLeast(imgW)
-                                if (uRowScratch == null || uRowScratch!!.size < uvRowNeed) {
-                                    uRowScratch = ByteArray(uvRowNeed)
-                                    vRowScratch = ByteArray(uvRowNeed)
-                                }
-                                yuv420ToNv21Downsampled(
-                                    image = outputImage,
-                                    out = nv21,
-                                    step = dsStep,
-                                    outW = dsW,
-                                    outH = dsH,
-                                    yRowBuf = yRowScratch!!,
-                                    uRowBuf = uRowScratch!!,
-                                    vRowBuf = vRowScratch!!
-                                )
-                            }
-                            outputImage.close()
-                            codec.releaseOutputBuffer(outIdx, false)
+                        }
+                    }
 
-                            // Overlap! While ML Kit Pose(N) ran in background during Decode(N+1),
-                            // drain Frame N now BEFORE submitting Frame N+1!
-                            pendingFrame?.let {
-                                drainPendingFrame(it)
-                                pendingFrame = null
-                            }
+                    val outIdx = codec.dequeueOutputBuffer(bufferInfo, 5_000L)
+                    if (outIdx >= 0) {
+                        val isEos = (bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
+                        val currentMs = (bufferInfo.presentationTimeUs / 1000L).coerceAtLeast(0L)
+                        val shouldProcess = !isEos && bufferInfo.size > 0 && (currentMs - lastProcessedMs >= minFrameStepMs)
 
-                            // Convert NV21 to upright rotated ARGB_8888 Bitmap (required by MediaPipe BitmapImageBuilder)
-                            val pSlotBmp = poseBitmaps[poseBmpSlot]
-                            val (poseBmp, reusedPoseArr) = nv21ToFastPreviewBitmap(
-                                nv21 = nv21,
-                                width = dsW,
-                                height = dsH,
-                                rotationDegrees = rotationDegrees,
-                                reuseArgb = poseArgbBuffer,
-                                reuseBitmap = pSlotBmp,
-                                config = Bitmap.Config.ARGB_8888
-                            )
-                            poseArgbBuffer = reusedPoseArr
-                            if (poseBmp != null) {
-                                poseBitmaps[poseBmpSlot] = poseBmp
-                                poseBmpSlot = 1 - poseBmpSlot
-                            }
-                            val frameInput = poseBmp?.let { bmp ->
-                                FrameInput(
+                        if (shouldProcess) {
+                            val prevProcMs = lastProcessedMs
+                            lastProcessedMs = currentMs
+                            lastFrameMs = currentMs
+                            totalDecodedFrames++
+
+                            val outputImage = runCatching { codec.getOutputImage(outIdx) }.getOrNull()
+                            if (outputImage != null) {
+                                val imgW = outputImage.width
+                                val imgH = outputImage.height
+                                val (dsStep, dsW, dsH) = computeDownsampledEvenDims(imgW, imgH)
+                                val neededSize = dsW * dsH * 3 / 2
+
+                                val slotBuf = nv21Buffers[nv21Slot]
+                                val nv21 = if (slotBuf != null && slotBuf.size == neededSize) {
+                                    slotBuf
+                                } else {
+                                    ByteArray(neededSize).also { nv21Buffers[nv21Slot] = it }
+                                }
+                                if (dsStep == 1) {
+                                    yuv420ToNv21(outputImage, nv21)
+                                } else {
+                                    if (yRowScratch == null || yRowScratch!!.size < imgW) {
+                                        yRowScratch = ByteArray(imgW)
+                                    }
+                                    val uvRowNeed = outputImage.planes[1].rowStride.coerceAtLeast(imgW)
+                                    if (uRowScratch == null || uRowScratch!!.size < uvRowNeed) {
+                                        uRowScratch = ByteArray(uvRowNeed)
+                                        vRowScratch = ByteArray(uvRowNeed)
+                                    }
+                                    yuv420ToNv21Downsampled(
+                                        image = outputImage,
+                                        out = nv21,
+                                        step = dsStep,
+                                        outW = dsW,
+                                        outH = dsH,
+                                        yRowBuf = yRowScratch!!,
+                                        uRowBuf = uRowScratch!!,
+                                        vRowBuf = vRowScratch!!
+                                    )
+                                }
+                                outputImage.close()
+                                codec.releaseOutputBuffer(outIdx, false)
+
+                                pendingFrame?.let {
+                                    drainFastPending(it)
+                                    pendingFrame = null
+                                }
+
+                                val effW = if (isRotated90or270) dsH else dsW
+                                val effH = if (isRotated90or270) dsW else dsH
+                                val frameInput = FrameInput(
                                     timestampNs = currentMs * 1_000_000L,
-                                    width = bmp.width,
-                                    height = bmp.height,
+                                    width = effW,
+                                    height = effH,
                                     rotationDegrees = rotationDegrees,
                                     isMirrored = false,
-                                    bitmap = bmp,
+                                    bitmap = null,
                                     nv21 = nv21,
                                     rawWidth = dsW,
                                     rawHeight = dsH
                                 )
-                            }
-                            val poseDeferred = async(Dispatchers.Default) {
-                                if (frameInput != null) {
+                                val poseDeferred = async(Dispatchers.Default) {
                                     NativeRuntimeGuard.withNativeLock("STUDIO_POSE") {
-                                        studioPoseProvider.detectWithSla(frameInput, sourceFps = 30f)
+                                        poseProvider.detect(frameInput)
                                     }
+                                }
+
+                                val nowWallMs = System.nanoTime() / 1_000_000L
+                                val wantPreviewBmp = (nowWallMs - lastPreviewBitmapWallMs >= 160L) || lastDisplayedBitmap == null
+                                val wantUiEmit = wantPreviewBmp || (nowWallMs - lastUiEmitWallMs >= 120L)
+                                if (wantUiEmit) lastUiEmitWallMs = nowWallMs
+                                val previewBmp = if (wantPreviewBmp) {
+                                    lastPreviewBitmapWallMs = nowWallMs
+                                    val slotBmp = previewBitmaps[previewBmpSlot]
+                                    val (bmp, reusedArr) = nv21ToFastPreviewBitmap(
+                                        nv21 = nv21,
+                                        width = dsW,
+                                        height = dsH,
+                                        rotationDegrees = rotationDegrees,
+                                        reuseArgb = previewArgbBuffer,
+                                        reuseBitmap = slotBmp
+                                    )
+                                    previewArgbBuffer = reusedArr
+                                    if (bmp != null) {
+                                        previewBitmaps[previewBmpSlot] = bmp
+                                        previewBmpSlot = 1 - previewBmpSlot
+                                    }
+                                    bmp
                                 } else {
-                                    PoseFrame(emptyMap(), currentMs, dsW, dsH, isMirrored = false)
+                                    null
                                 }
-                            }
 
-                            val nowWallMs = System.nanoTime() / 1_000_000L
-                            val wantPreviewBmp = (nowWallMs - lastPreviewBitmapWallMs >= 160L) || lastDisplayedBitmap == null
-                            val wantUiEmit = wantPreviewBmp || (nowWallMs - lastUiEmitWallMs >= 120L)
-                            if (wantUiEmit) lastUiEmitWallMs = nowWallMs
-                            val previewBmp = if (wantPreviewBmp) {
-                                lastPreviewBitmapWallMs = nowWallMs
-                                val slotBmp = previewBitmaps[previewBmpSlot]
-                                val (bmp, reusedArr) = nv21ToFastPreviewBitmap(
+                                pendingFrame = PendingFastFrame(
+                                    poseDeferred = poseDeferred,
                                     nv21 = nv21,
-                                    width = dsW,
-                                    height = dsH,
-                                    rotationDegrees = rotationDegrees,
-                                    reuseArgb = previewArgbBuffer,
-                                    reuseBitmap = slotBmp
+                                    dsW = dsW,
+                                    dsH = dsH,
+                                    currentMs = currentMs,
+                                    prevProcMs = prevProcMs,
+                                    previewBmp = previewBmp,
+                                    wantUiEmit = wantUiEmit
                                 )
-                                previewArgbBuffer = reusedArr
-                                if (bmp != null) {
-                                    previewBitmaps[previewBmpSlot] = bmp
-                                    previewBmpSlot = 1 - previewBmpSlot
-                                }
-                                bmp
+                                nv21Slot = 1 - nv21Slot
                             } else {
-                                null
+                                codec.releaseOutputBuffer(outIdx, false)
                             }
-
-                            pendingFrame = PendingPoseFrame(
-                                poseDeferred = poseDeferred,
-                                nv21 = nv21,
-                                dsW = dsW,
-                                dsH = dsH,
-                                currentMs = currentMs,
-                                prevProcMs = prevProcMs,
-                                previewBmp = previewBmp,
-                                wantUiEmit = wantUiEmit
-                            )
-                            nv21Slot = 1 - nv21Slot
                         } else {
                             codec.releaseOutputBuffer(outIdx, false)
                         }
-                    } else {
-                        codec.releaseOutputBuffer(outIdx, false)
-                    }
 
-                    if (isEos) {
-                        outputDone = true
+                        if (isEos) outputDone = true
                     }
                 }
+
+                pendingFrame?.let {
+                    drainFastPending(it)
+                    pendingFrame = null
+                }
+                ensureAudioReady()
             }
 
-            // Drain final pipelined frame + ensure audio is ready for post-decode IJRC & VAR passes
-            pendingFrame?.let {
-                drainPendingFrame(it)
-                pendingFrame = null
+            // Early native cleanup: release PoseProvider GPU/native buffers BEFORE offline IJRC & Neural VAR passes!
+            val resolvedCaps = poseProvider.capabilities
+            runCatching {
+                NativeRuntimeGuard.withNativeLock("STUDIO_POSE_CLOSE") {
+                    poseProvider.close()
+                }
             }
-            ensureAudioReady()
 
             val finalDur = maxOf(durationMs, lastFrameMs, 1000L)
             metricsTracker.pause(finalDur)
 
-            // Run AI Engine v16 Specialist IJRC Speed-Sprint & Rope Velocity Pass!
+            // Run AI Engine Specialist IJRC Speed-Sprint & Rope Velocity Pass!
             val runIjrcCheck = studioMode == VideoStudioMode.IJRC_COMPETITION || studioMode == VideoStudioMode.AUTO_HYBRID
             val ijrcSummary = if (runIjrcCheck && !effectiveShuffle) {
                 ijrcEngine.analyzeOfflineSession(
@@ -699,7 +1146,6 @@ class VideoJumpAnalyzer(private val context: Context) {
             }
 
             val totalJumps = metricsTracker.jumpCount
-            // Active-window Average RPM: prevents judge pre-start & celebration silence from cutting competition SPM in half!
             val activeSpanMs = when {
                 useIjrcResult && ijrcSummary.activeSprintDurationMs >= 1_000L ->
                     ijrcSummary.activeSprintDurationMs
@@ -769,10 +1215,10 @@ class VideoJumpAnalyzer(private val context: Context) {
             val finalBeatSnap = beatSyncEngine.snapshot()
             val (hlStart, hlEnd, hlSummary) = computePeakHighlightWindow(jumpTimestamps, finalDur)
             val activeEngineName = when {
-                useIjrcResult -> "IJRC-VAR-v17"
-                effectiveShuffle -> "Shuffle-VAR-v17"
-                useHeavyVar -> "Heavy-VAR-v17"
-                else -> "Fast-Hybrid-v17"
+                useIjrcResult -> "IJRC-VAR-v18.1 (${resolvedCaps.backendName})"
+                effectiveShuffle -> "Shuffle-VAR-v18.1 (${resolvedCaps.backendName})"
+                useHeavyVar -> "Heavy-VAR-v18.1 (${resolvedCaps.backendName})"
+                else -> "Fast-Hybrid-v18.1 (${resolvedCaps.backendName})"
             }
             val buzzerLabel = if (useIjrcResult && ijrcSummary.buzzerWindow.detected) {
                 String.format(
@@ -785,6 +1231,10 @@ class VideoJumpAnalyzer(private val context: Context) {
                 "None"
             }
             val finalTrips = if (useIjrcResult) ijrcSummary.detectedTrips else fusionEngine.totalTrips
+            val wallTimeMs = ((System.nanoTime() - wallStartNs) / 1_000_000L).coerceAtLeast(1L)
+            val realtimeFactor = wallTimeMs.toFloat() / finalDur.toFloat()
+            val meanPoseMs = if (poseInferredFrames > 0) sumPoseMs / poseInferredFrames else 0f
+
             videoLogger?.recordFinalSummary(
                 activeEngine = activeEngineName,
                 finalJumps = totalJumpsFinal,
@@ -794,7 +1244,17 @@ class VideoJumpAnalyzer(private val context: Context) {
                 buzzerWindowLabel = buzzerLabel,
                 trips = finalTrips,
                 visualRopePasses = visPassArr.size,
-                neuralConfPct = richSeries.meanNeuralConfidencePct
+                neuralConfPct = richSeries.meanNeuralConfidencePct,
+                poseBackend = resolvedCaps.backendName,
+                gpuFallbackReason = resolvedCaps.fallbackReason,
+                sourceFps = sourceFps,
+                poseStrided = poseStrided,
+                totalDecodedFrames = totalDecodedFrames,
+                pass0SkippedFrames = pass0SkippedFrames,
+                poseInferredFrames = poseInferredFrames,
+                meanPoseMs = meanPoseMs,
+                wallTimeMs = wallTimeMs,
+                realtimeFactor = realtimeFactor
             )
             val savedLogPath = videoLogger?.autoSaveToDebugFolder(context)
             val savedLogFile = videoLogger?.exportToFile(context)
@@ -840,7 +1300,7 @@ class VideoJumpAnalyzer(private val context: Context) {
             runCatching { extractor.release() }
             runCatching {
                 NativeRuntimeGuard.withNativeLock("STUDIO_POSE_CLOSE") {
-                    studioPoseProvider.close()
+                    poseProvider.close()
                 }
             }
         }
@@ -1102,6 +1562,121 @@ class VideoJumpAnalyzer(private val context: Context) {
             target
         }.getOrNull()
         return bmp to argb
+    }
+
+    /**
+     * Even-aligned `<= 320px` downsampling dimensions for Heavy VAR MediaPipe Full
+     * (BlazePose Full internally resizes to 256x256, so `<= 320px` preserves full landmark fidelity
+     * while cutting YUV->ARGB conversion and GPU upload cost by ~2.5x).
+     */
+    private fun computeHeavyEvenDims(imgW: Int, imgH: Int): Triple<Int, Int, Int> {
+        val maxSide = maxOf(imgW, imgH)
+        val step = maxOf(1, (maxSide + 319) / 320)
+        val dsW = ((imgW / step) and 1.inv()).coerceAtLeast(2)
+        val dsH = ((imgH / step) and 1.inv()).coerceAtLeast(2)
+        return Triple(step, dsW, dsH)
+    }
+
+    /**
+     * Sequential cache-friendly NV21 -> unrotated `ARGB_8888` conversion (zero scatter rotation!).
+     * Rotation is offloaded to MediaPipe via `ImageProcessingOptions.setRotationDegrees` and
+     * projected back to upright `(effW, effH)` inside `MediaPipeLandmarkMapper`.
+     */
+    private fun nv21ToUnrotatedArgbBitmap(
+        nv21: ByteArray,
+        width: Int,
+        height: Int,
+        reuseArgb: IntArray?,
+        reuseBitmap: Bitmap?
+    ): Pair<Bitmap?, IntArray?> {
+        if (width <= 0 || height <= 0) return null to reuseArgb
+        val totalPixels = width * height
+        if (nv21.size < totalPixels * 3 / 2) return null to reuseArgb
+
+        val argb = if (reuseArgb != null && reuseArgb.size >= totalPixels) {
+            reuseArgb
+        } else {
+            IntArray(totalPixels)
+        }
+
+        var dstIdx = 0
+        for (y in 0 until height) {
+            val yRowOffset = y * width
+            val uvRowOffset = totalPixels + (y shr 1) * width
+            for (x in 0 until width) {
+                val yVal = (nv21[yRowOffset + x].toInt() and 0xFF) - 16
+                val uvIdx = uvRowOffset + (x and 1.inv())
+                val v = (nv21[uvIdx].toInt() and 0xFF) - 128
+                val u = (nv21[uvIdx + 1].toInt() and 0xFF) - 128
+
+                val y1192 = if (yVal > 0) 1192 * yVal else 0
+                var r = (y1192 + 1634 * v) shr 10
+                var g = (y1192 - 833 * v - 400 * u) shr 10
+                var b = (y1192 + 2066 * u) shr 10
+                if (r < 0) r = 0 else if (r > 255) r = 255
+                if (g < 0) g = 0 else if (g > 255) g = 255
+                if (b < 0) b = 0 else if (b > 255) b = 255
+
+                argb[dstIdx++] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+            }
+        }
+
+        val bmp = runCatching {
+            val target = if (reuseBitmap != null && !reuseBitmap.isRecycled &&
+                reuseBitmap.isMutable && reuseBitmap.config == Bitmap.Config.ARGB_8888 &&
+                reuseBitmap.width == width && reuseBitmap.height == height
+            ) {
+                reuseBitmap
+            } else {
+                Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+            }
+            target.setPixels(argb, 0, width, 0, 0, width, height)
+            target
+        }.getOrNull()
+        return bmp to argb
+    }
+
+    /**
+     * Copies & rotates an unrotated Heavy VAR `poseBmp` into a dedicated UI preview `RGB_565` bitmap
+     * on the 160 ms UI cadence so Compose never reads a recycled producer slot.
+     */
+    private fun copyRotatedPreviewBitmap(
+        srcBmp: Bitmap,
+        rotationDegrees: Int,
+        reusePreviewBmp: Bitmap?
+    ): Bitmap? {
+        if (srcBmp.isRecycled) return null
+        val rot = ((rotationDegrees % 360) + 360) % 360
+        val outW = if (rot == 90 || rot == 270) srcBmp.height else srcBmp.width
+        val outH = if (rot == 90 || rot == 270) srcBmp.width else srcBmp.height
+        return runCatching {
+            val target = if (reusePreviewBmp != null && !reusePreviewBmp.isRecycled &&
+                reusePreviewBmp.isMutable && reusePreviewBmp.config == Bitmap.Config.RGB_565 &&
+                reusePreviewBmp.width == outW && reusePreviewBmp.height == outH
+            ) {
+                reusePreviewBmp
+            } else {
+                Bitmap.createBitmap(outW, outH, Bitmap.Config.RGB_565)
+            }
+            val canvas = Canvas(target)
+            val m = Matrix()
+            when (rot) {
+                90 -> {
+                    m.postRotate(90f)
+                    m.postTranslate(outW.toFloat(), 0f)
+                }
+                180 -> {
+                    m.postRotate(180f)
+                    m.postTranslate(outW.toFloat(), outH.toFloat())
+                }
+                270 -> {
+                    m.postRotate(270f)
+                    m.postTranslate(0f, outH.toFloat())
+                }
+            }
+            canvas.drawBitmap(srcBmp, m, null)
+            target
+        }.getOrNull()
     }
 
     /**

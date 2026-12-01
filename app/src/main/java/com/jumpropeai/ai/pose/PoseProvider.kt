@@ -4,6 +4,8 @@ import android.graphics.Bitmap
 import com.jumpropeai.ai.PoseFrame
 import java.util.concurrent.locks.ReentrantLock
 
+import android.media.Image
+
 enum class ExecutionTier {
     LIVE_REALTIME,
     STUDIO_MAX_ACCURACY
@@ -13,21 +15,23 @@ data class PoseCapabilities(
     val hasFootTriangle: Boolean,
     val hasWorld3D: Boolean,
     val maxFpsTarget: Int,
-    val backendName: String
+    val backendName: String,
+    val fallbackReason: String? = null
 ) {
     companion object {
         val DEFAULT = PoseCapabilities(
             hasFootTriangle = true,
-            hasWorld3D = true,
+            hasWorld3D = false,
             maxFpsTarget = 30,
-            backendName = "MEDIAPIPE_LITE_CPU"
+            backendName = "UNKNOWN"
         )
     }
 }
 
 /**
- * Zero-copy frame container carrying upright RGB Bitmap (for MediaPipe/ONNX Pose) alongside
- * optional raw NV21 Y-plane luma buffer (for zero-GC OpticalRopeTracker).
+ * Zero-copy frame container supporting native CameraX `MediaImage`, Video Studio `NV21`,
+ * and `Bitmap` (for MediaPipe Full Heavy VAR or smoke tests).
+ * `width` and `height` always represent upright effective dimensions (`effW`, `effH`).
  */
 data class FrameInput(
     val timestampNs: Long,
@@ -35,10 +39,11 @@ data class FrameInput(
     val height: Int,
     val rotationDegrees: Int,
     val isMirrored: Boolean,
-    val bitmap: Bitmap,
+    val bitmap: Bitmap? = null,
     val nv21: ByteArray? = null,
     val rawWidth: Int = width,
-    val rawHeight: Int = height
+    val rawHeight: Int = height,
+    val mediaImage: Image? = null
 )
 
 interface PoseProvider : AutoCloseable {

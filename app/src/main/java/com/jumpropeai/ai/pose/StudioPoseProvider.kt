@@ -1,59 +1,103 @@
 package com.jumpropeai.ai.pose
 
 import android.content.Context
+import android.util.Log
 import com.google.mediapipe.framework.image.BitmapImageBuilder
 import com.google.mediapipe.tasks.core.BaseOptions
 import com.google.mediapipe.tasks.core.Delegate
+import com.google.mediapipe.tasks.vision.core.ImageProcessingOptions
 import com.google.mediapipe.tasks.vision.core.RunningMode
 import com.google.mediapipe.tasks.vision.poselandmarker.PoseLandmarker
 import com.jumpropeai.ai.PoseFrame
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * AI Engine v18 — Ephemeral Tier-2 Video Studio Pose Provider (`MediaPipe Pose Landmarker Heavy`).
+ * AI Engine v18.1 — Ephemeral Tier-2 Video Studio Heavy VAR Pose Provider (`pose_landmarker_full.task`, 9 MB).
  *
- * Lifecycle invariant:
- * - Instantiated ephemerally per Video Studio analysis job inside `NativeRuntimeGuard`.
- * - Closed immediately (`close()`) BEFORE `StudioOnnxTemporalCore` is opened, ensuring MediaPipe
- *   and ONNX Runtime native buffers never overlap in RAM on 3–4 GB Helio G85 devices.
- * - Includes automatic 30 FPS pose stride enforcement on 60 FPS videos if inference exceeds
- *   `50 ms/frame` on-device (while keeping 60 FPS optical-flow + 200 Hz audio at full rate).
+ * Lifecycle & Thread-Safety Invariants:
+ * - Owns a dedicated single-thread `ExecutorService` (`"Jumpvex-MP-Full"`) so MediaPipe `Delegate.GPU`
+ *   creation, `detectForVideo()`, and `close()` always execute on the exact same thread (strict Mali-G52 EGL affinity).
+ * - Two-stage GPU -> CPU fallback: catches failures both during `createFromOptions(Delegate.GPU)` AND on
+ *   any frame until the first non-empty finite-landmark pose result, then trips a process-wide circuit breaker.
+ * - `NativeRuntimeGuard` must be acquired strictly on the caller side (never inside the executor) to avoid lock-ordering deadlocks.
+ * - Closed immediately after Video Studio decode drains (before `NeuralVarEngine.evaluateOfflineSequence`).
  */
 class StudioPoseProvider(
     context: Context,
-    useHeavyModel: Boolean = true
+    private val modelAssetPath: String = FULL_MODEL_ASSET
 ) : PoseProvider {
 
     companion object {
-        const val HEAVY_MODEL_ASSET = "models/pose_landmarker_heavy.task"
-        const val LITE_MODEL_ASSET = "models/pose_landmarker_lite.task"
-        const val HELIO_G85_60FPS_STRIDE_THRESHOLD_MS = 50.0
+        private const val TAG = "StudioPoseProvider"
+        const val FULL_MODEL_ASSET = "models/pose_landmarker_full.task"
+
+        @Volatile
+        var gpuDelegateFailedInProcess: Boolean = false
+            private set
+
+        @Volatile
+        var lastProcessGpuFallbackReason: String? = null
+            private set
     }
 
-    override val capabilities: PoseCapabilities = PoseCapabilities(
-        hasFootTriangle = true,
-        hasWorld3D = true,
-        maxFpsTarget = 60,
-        backendName = if (useHeavyModel) "MEDIAPIPE_HEAVY_CPU" else "MEDIAPIPE_LITE_STUDIO_CPU"
-    )
+    private val appContext: Context = context.applicationContext
+    private val executor: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "Jumpvex-MP-Full").apply { isDaemon = true }
+    }
+    private val closed = AtomicBoolean(false)
 
-    private val landmarker: PoseLandmarker
-    private var lastTimestampMs = -1L
-    private var lastPoseFrame: PoseFrame? = null
-    private var emaPoseMs = 0.0
-    private var frameCounter = 0
-    private var closed = false
+    @Volatile
+    private var landmarker: PoseLandmarker? = null
 
-    /** True once on-device inference exceeds 50 ms/frame on >= 50 FPS video, striding pose to 30 FPS. */
-    var isPoseStridedTo30Fps: Boolean = false
-        private set
+    @Volatile
+    private var activeCapabilities: PoseCapabilities
+
+    @Volatile
+    private var usingGpuDelegate: Boolean = false
+
+    @Volatile
+    private var gpuFirstNonEmptyVerified: Boolean = false
+
+    private var lastTimestampMs: Long = -1L
+
+    override val capabilities: PoseCapabilities
+        get() = activeCapabilities
+
+    val isGpuFallback: Boolean
+        get() = !usingGpuDelegate
+
+    val fallbackReason: String?
+        get() = activeCapabilities.fallbackReason
 
     init {
-        val modelAsset = if (useHeavyModel) HEAVY_MODEL_ASSET else LITE_MODEL_ASSET
+        activeCapabilities = PoseCapabilities(
+            hasFootTriangle = true,
+            hasWorld3D = true,
+            maxFpsTarget = 60,
+            backendName = "MEDIAPIPE_FULL_GPU"
+        )
+        // Create landmarker strictly on the dedicated single-thread executor for EGL affinity
+        val initFuture: Future<*> = executor.submit {
+            initLandmarkerOnPoseThread()
+        }
+        try {
+            initFuture.get(15L, TimeUnit.SECONDS)
+        } catch (t: Throwable) {
+            executor.shutdownNow()
+            throw RuntimeException("Failed to initialize StudioPoseProvider: ${t.message}", t)
+        }
+    }
+
+    private fun buildOptions(delegate: Delegate): PoseLandmarker.PoseLandmarkerOptions {
         val baseOptions = BaseOptions.builder()
-            .setModelAssetPath(modelAsset)
-            .setDelegate(Delegate.CPU)
+            .setModelAssetPath(modelAssetPath)
+            .setDelegate(delegate)
             .build()
-        val options = PoseLandmarker.PoseLandmarkerOptions.builder()
+        return PoseLandmarker.PoseLandmarkerOptions.builder()
             .setBaseOptions(baseOptions)
             .setRunningMode(RunningMode.VIDEO)
             .setNumPoses(1)
@@ -61,57 +105,143 @@ class StudioPoseProvider(
             .setMinPosePresenceConfidence(0.45f)
             .setMinTrackingConfidence(0.45f)
             .build()
-        landmarker = PoseLandmarker.createFromOptions(context.applicationContext, options)
     }
 
-    /**
-     * Runs Studio Pose detection with optional automatic 2x pose stride on 60 FPS clips when
-     * on-device latency exceeds 50 ms/frame (meeting the `<= 3x` video duration SLA on Helio G85).
-     */
-    fun detectWithSla(frame: FrameInput, sourceFps: Float): PoseFrame {
-        frameCounter++
-        val tsMs = (frame.timestampNs / 1_000_000L).let { if (it <= lastTimestampMs) lastTimestampMs + 1L else it }
-        if (sourceFps >= 50f && isPoseStridedTo30Fps && (frameCounter and 1) == 0 && lastPoseFrame != null) {
-            lastTimestampMs = tsMs
-            return lastPoseFrame!!.copy(timestampMs = tsMs)
+    private fun initLandmarkerOnPoseThread() {
+        if (!gpuDelegateFailedInProcess) {
+            try {
+                landmarker = PoseLandmarker.createFromOptions(appContext, buildOptions(Delegate.GPU))
+                usingGpuDelegate = true
+                gpuFirstNonEmptyVerified = false
+                activeCapabilities = PoseCapabilities(
+                    hasFootTriangle = true,
+                    hasWorld3D = true,
+                    maxFpsTarget = 60,
+                    backendName = "MEDIAPIPE_FULL_GPU",
+                    fallbackReason = null
+                )
+                return
+            } catch (t: Throwable) {
+                val reason = "init_gpu_failed:${t.javaClass.simpleName}:${t.message}"
+                Log.w(TAG, "GPU delegate init failed; falling back to CPU ($reason)")
+                gpuDelegateFailedInProcess = true
+                lastProcessGpuFallbackReason = reason
+            }
         }
-        val t0 = System.nanoTime()
-        val pose = detect(frame)
-        val dtMs = (System.nanoTime() - t0) / 1_000_000.0
-        emaPoseMs = if (emaPoseMs == 0.0) dtMs else emaPoseMs * 0.85 + dtMs * 0.15
-        if (sourceFps >= 50f && frameCounter >= 12 && emaPoseMs > HELIO_G85_60FPS_STRIDE_THRESHOLD_MS) {
-            isPoseStridedTo30Fps = true
-        }
-        lastPoseFrame = pose
-        return pose
+        rebuildCpuOnPoseThread(lastProcessGpuFallbackReason ?: "gpu_circuit_breaker")
+    }
+
+    private fun rebuildCpuOnPoseThread(reason: String) {
+        runCatching { landmarker?.close() }
+        landmarker = PoseLandmarker.createFromOptions(appContext, buildOptions(Delegate.CPU))
+        usingGpuDelegate = false
+        gpuFirstNonEmptyVerified = true
+        lastTimestampMs = -1L
+        activeCapabilities = PoseCapabilities(
+            hasFootTriangle = true,
+            hasWorld3D = true,
+            maxFpsTarget = 60,
+            backendName = "MEDIAPIPE_FULL_CPU_FALLBACK",
+            fallbackReason = reason
+        )
     }
 
     override fun detect(frame: FrameInput): PoseFrame {
-        if (closed) {
-            return PoseFrame(emptyMap(), frame.timestampNs / 1_000_000L, frame.width, frame.height, frame.isMirrored, capabilities)
+        val rawTsMs = frame.timestampNs / 1_000_000L
+        if (closed.get()) {
+            return PoseFrame(emptyMap(), rawTsMs, frame.width, frame.height, frame.isMirrored, activeCapabilities)
         }
-        var tsMs = frame.timestampNs / 1_000_000L
+        val bmp = frame.bitmap
+            ?: return PoseFrame(emptyMap(), rawTsMs, frame.width, frame.height, frame.isMirrored, activeCapabilities)
+
+        return try {
+            executor.submit<PoseFrame> {
+                detectOnPoseThread(frame, bmp, rawTsMs)
+            }.get(10L, TimeUnit.SECONDS)
+        } catch (t: Throwable) {
+            Log.w(TAG, "StudioPoseProvider detect interrupted/failed: ${t.javaClass.simpleName}: ${t.message}")
+            PoseFrame(emptyMap(), rawTsMs, frame.width, frame.height, frame.isMirrored, activeCapabilities)
+        }
+    }
+
+    private fun detectOnPoseThread(frame: FrameInput, bmp: android.graphics.Bitmap, rawTsMs: Long): PoseFrame {
+        if (closed.get()) {
+            return PoseFrame(emptyMap(), rawTsMs, frame.width, frame.height, frame.isMirrored, activeCapabilities)
+        }
+        val t0 = System.nanoTime()
+        var tsMs = rawTsMs
         if (tsMs <= lastTimestampMs) tsMs = lastTimestampMs + 1L
         lastTimestampMs = tsMs
 
-        val mpImage = BitmapImageBuilder(frame.bitmap).build()
-        val result = landmarker.detectForVideo(mpImage, tsMs)
-        val pose = MediaPipeLivePoseProvider.mapResultToPoseFrame(
+        val mpImage = BitmapImageBuilder(bmp).build()
+        val normRot = ((frame.rotationDegrees % 360) + 360) % 360
+        val imgOpts = if (normRot != 0) {
+            ImageProcessingOptions.builder().setRotationDegrees(normRot).build()
+        } else {
+            null
+        }
+
+        val currentLandmarker = landmarker
+            ?: return PoseFrame(emptyMap(), tsMs, frame.width, frame.height, frame.isMirrored, activeCapabilities)
+
+        val result = try {
+            val res = if (imgOpts != null) {
+                currentLandmarker.detectForVideo(mpImage, imgOpts, tsMs)
+            } else {
+                currentLandmarker.detectForVideo(mpImage, tsMs)
+            }
+            if (usingGpuDelegate && !gpuFirstNonEmptyVerified) {
+                if (!MediaPipeLandmarkMapper.hasFiniteLandmarks(res)) {
+                    throw IllegalStateException("non_finite_gpu_landmarks")
+                }
+                if (!res?.landmarks().isNullOrEmpty()) {
+                    gpuFirstNonEmptyVerified = true
+                }
+            }
+            res
+        } catch (t: Throwable) {
+            if (usingGpuDelegate) {
+                val reason = "runtime_gpu_failed:${t.javaClass.simpleName}:${t.message}"
+                Log.w(TAG, "GPU delegate failed at runtime; switching to CPU ($reason)")
+                gpuDelegateFailedInProcess = true
+                lastProcessGpuFallbackReason = reason
+                rebuildCpuOnPoseThread(reason)
+                lastTimestampMs = tsMs
+                val cpuLm = landmarker
+                if (cpuLm != null) {
+                    if (imgOpts != null) cpuLm.detectForVideo(mpImage, imgOpts, tsMs)
+                    else cpuLm.detectForVideo(mpImage, tsMs)
+                } else {
+                    null
+                }
+            } else {
+                Log.w(TAG, "CPU detectForVideo failed: ${t.javaClass.simpleName}: ${t.message}")
+                null
+            }
+        }
+
+        val dtMs = (System.nanoTime() - t0) / 1_000_000f
+        return MediaPipeLandmarkMapper.mapResultToPoseFrame(
             result = result,
             timestampMs = tsMs,
             imageWidth = frame.width,
             imageHeight = frame.height,
             isMirrored = frame.isMirrored,
-            capabilities = capabilities
+            capabilities = activeCapabilities,
+            rotationDegrees = normRot,
+            inferenceMs = dtMs
         )
-        lastPoseFrame = pose
-        return pose
     }
 
     override fun close() {
-        if (!closed) {
-            closed = true
-            runCatching { landmarker.close() }
+        if (closed.compareAndSet(false, true)) {
+            runCatching {
+                executor.submit {
+                    runCatching { landmarker?.close() }
+                    landmarker = null
+                }.get(3L, TimeUnit.SECONDS)
+            }
+            runCatching { executor.shutdown() }
         }
     }
 }

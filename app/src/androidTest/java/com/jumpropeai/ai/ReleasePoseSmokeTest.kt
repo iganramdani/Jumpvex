@@ -4,7 +4,7 @@ import android.graphics.Bitmap
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.jumpropeai.ai.pose.FrameInput
-import com.jumpropeai.ai.pose.MediaPipeLivePoseProvider
+import com.jumpropeai.ai.pose.MlKitFastPoseProvider
 import com.jumpropeai.ai.pose.NativeRuntimeGuard
 import com.jumpropeai.ai.pose.StudioPoseProvider
 import com.jumpropeai.ai.signal.FeatureFrame
@@ -16,7 +16,7 @@ import org.junit.runner.RunWith
 
 /**
  * On-device pre-release smoke test (`./gradlew connectedReleaseAndroidTest` on arm64-v8a).
- * Verifies MediaPipe Pose Landmarker Lite, sequential Studio Heavy Pose -> Studio ONNX Runtime,
+ * Verifies ML Kit Pose Fast, sequential Studio MediaPipe Full (GPU -> CPU fallback) -> Studio ONNX Runtime,
  * and JVX8 load cleanly in a minified release APK with zero mmap/noCompress/libc++_shared.so errors.
  */
 @RunWith(AndroidJUnit4::class)
@@ -28,11 +28,12 @@ class ReleasePoseSmokeTest {
         val bmp = Bitmap.createBitmap(256, 256, Bitmap.Config.ARGB_8888)
         val input = FrameInput(1_000_000_000L, 256, 256, 0, false, bmp)
 
-        // 1. Live MediaPipe Lite + JVX8
+        // 1. Live ML Kit Fast + JVX8
         NativeRuntimeGuard.withNativeLock("SMOKE_LIVE") {
-            MediaPipeLivePoseProvider(ctx).use { livePose ->
+            MlKitFastPoseProvider().use { livePose ->
                 val pf = livePose.detect(input)
                 assertTrue(pf.capabilities.hasFootTriangle)
+                assertTrue(pf.capabilities.backendName == "MLKIT_FAST_NV21")
             }
         }
         ctx.assets.open("models/live_causal_v18.jvxmodel").use { stream ->
@@ -40,10 +41,14 @@ class ReleasePoseSmokeTest {
             assertTrue(jvx8.loadStatus.loaded)
         }
 
-        // 2. Strict Sequential Studio Lifecycle: Pose close() BEFORE ONNX open()
+        // 2. Strict Sequential Studio Lifecycle: MediaPipe Full close() BEFORE ONNX open()
         NativeRuntimeGuard.withNativeLock("SMOKE_STUDIO_POSE") {
-            StudioPoseProvider(ctx, useHeavyModel = true).use { studioPose ->
-                studioPose.detect(input)
+            StudioPoseProvider(ctx).use { studioPose ->
+                val pf = studioPose.detect(input)
+                assertTrue(
+                    pf.capabilities.backendName == "MEDIAPIPE_FULL_GPU" ||
+                        pf.capabilities.backendName == "MEDIAPIPE_FULL_CPU_FALLBACK"
+                )
             }
         }
         NativeRuntimeGuard.withNativeLock("SMOKE_STUDIO_ONNX") {

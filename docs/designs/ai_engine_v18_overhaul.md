@@ -2,7 +2,7 @@
 
 * **Author:** iganramdani
 * **Date:** 2026-12-01
-* **Status:** Approved (Ready for Implementation)
+* **Status:** Approved (Sections 5.2 and 6.1 amended by [AI Engine v18.1 Hybrid Pose & Studio Speedup](./ai_engine_v18_1_hybrid_pose_speedup.md))
 
 ---
 

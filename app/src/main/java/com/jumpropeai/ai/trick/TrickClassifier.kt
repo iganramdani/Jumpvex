@@ -47,14 +47,12 @@ class TrickClassifier {
             KineticMove.SIDE_SWING,
             KineticMove.HEEL_TOE,
             KineticMove.SKIERS,
-            KineticMove.TOAD,
-            KineticMove.EB_CROSS
+            KineticMove.TOAD
         )
     }
 
     private val ringTs = LongArray(RING_SIZE)
     private val ringCrossed = BooleanArray(RING_SIZE)
-    private val ringEbZ = FloatArray(RING_SIZE)
     private val ringHighKnee = BooleanArray(RING_SIZE)
     private val ringToadGeom = BooleanArray(RING_SIZE)
     private val ringSideSwing = BooleanArray(RING_SIZE)
@@ -72,7 +70,6 @@ class TrickClassifier {
     fun reset() {
         ringTs.fill(0L)
         ringCrossed.fill(false)
-        ringEbZ.fill(0f)
         ringHighKnee.fill(false)
         ringToadGeom.fill(false)
         ringSideSwing.fill(false)
@@ -95,9 +92,6 @@ class TrickClassifier {
         val wristsCrossedNow = yawOk && ch[11] < -0.10f
         if (wristsCrossedNow) crissCrossStreakFrames++ else crissCrossStreakFrames = 0
         val debouncedCross = wristsCrossedNow && crissCrossStreakFrames >= 2
-
-        // Bug Fix #1: Torso-normalized Z difference gated on `hasWorld3D == true`
-        val ebZ = if (feature.hasWorld3D) abs(ch[12]) else 0f
 
         // High Knees: strong knee flexion or high vertical knee lift
         val highKnee = max(ch[5], ch[6]) > 1.05f || abs(ch[7]) > 0.28f
@@ -135,7 +129,6 @@ class TrickClassifier {
         val idx = ringCursor
         ringTs[idx] = feature.timestampMs
         ringCrossed[idx] = debouncedCross
-        ringEbZ[idx] = ebZ
         ringHighKnee[idx] = highKnee
         ringToadGeom[idx] = toadGeom
         ringSideSwing[idx] = sideSwing
@@ -157,7 +150,6 @@ class TrickClassifier {
         hasWorld3D: Boolean
     ): TrickPrediction {
         var hadCross = false
-        var maxEbZ = 0f
         var hadHighKnee = false
         var hadToad = false
         var hadSideSwing = false
@@ -168,7 +160,6 @@ class TrickClassifier {
         for (i in 0 until ringCount) {
             if (abs(ringTs[i] - jumpTimestampMs) <= PEAK_WINDOW_MS) {
                 if (ringCrossed[i]) hadCross = true
-                if (ringEbZ[i] > maxEbZ) maxEbZ = ringEbZ[i]
                 if (ringHighKnee[i]) hadHighKnee = true
                 if (ringToadGeom[i]) hadToad = true
                 if (ringSideSwing[i]) hadSideSwing = true
@@ -204,15 +195,15 @@ class TrickClassifier {
             }
         }
 
-        // Priority resolution across Tier-A 10 tricks + 3D-gated EB_CROSS disambiguator
+        // Priority resolution across Tier-A 10 tricks (arm logit index 2 folded into CRISS_CROSS)
         val scores = LinkedHashMap<KineticMove, Float>()
         scores[KineticMove.REGULAR] = 0.40f
         if (isTripleUnder) scores[KineticMove.TRIPLE_UNDER] = 0.94f
         if (isDoubleUnder) scores[KineticMove.DOUBLE_UNDER] = 0.90f
         if (hadToad) scores[KineticMove.TOAD] = 0.88f
-        if (hadCross && hasWorld3D && maxEbZ > 0.35f) {
-            scores[KineticMove.EB_CROSS] = 0.85f
-        } else if (hadCross || (neuralReady && armIdx == 1 && temporal.armLogits[1] > 1.1f)) {
+        val neuralCrossConfirm = neuralReady && (armIdx == 1 || armIdx == 2) &&
+            max(temporal.armLogits[1], temporal.armLogits[2]) > 1.1f
+        if (hadCross || neuralCrossConfirm) {
             scores[KineticMove.CRISS_CROSS] = 0.86f
         }
         if (hadSideSwing || (neuralReady && armIdx == 3 && temporal.armLogits[3] > 1.1f)) {

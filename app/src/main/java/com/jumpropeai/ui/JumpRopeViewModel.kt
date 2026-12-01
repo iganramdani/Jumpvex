@@ -665,7 +665,8 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
                     vYawR = kineticTrickCoach.lastVYawR,
                     neuralProb = liveNeural.combinedVarProb,
                     ropeVisEnergy = 0f,
-                    cleanWhipEnergy = liveNeural.cleanWhipEnergy
+                    cleanWhipEnergy = liveNeural.cleanWhipEnergy,
+                    poseMs = frame.inferenceMs
                 )
             }
             if (nowMs - lastPerfEmitMs >= 500L) {
@@ -894,7 +895,7 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
                 diagnosticLogger.startSession(
                     context = getApplication(),
                     modeLabel = config.shortLabel(),
-                    sensorLabel = _uiState.value.sensorMode.label,
+                    sensorLabel = "${_uiState.value.sensorMode.label} (MLKIT_FAST_NV21)",
                     filePrefix = "Live"
                 )
             }

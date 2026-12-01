@@ -79,11 +79,11 @@ class TrickClassifierV18Test {
     }
 
     @Test
-    fun diagonalAngleCrissCrossAndWorld3DGuardForEbCross() {
+    fun diagonalAngleAndArmLogitIndex2ClassifyAsCrissCross() {
         val clf = TrickClassifier()
         val ch = FloatArray(FeatureFrame.NUM_CHANNELS).apply {
             this[11] = -0.35f // crossed
-            this[12] = 0.05f  // small torso-normalized Z (not EB)
+            this[12] = 0.90f  // large torso-normalized Z (EB_CROSS removed in v18.1)
             this[13] = 0.28f  // 45-degree diagonal angle
         }
         for (k in 0..2) {
@@ -93,19 +93,16 @@ class TrickClassifierV18Test {
             clf.observeFrame(p, f)
         }
         val pred = clf.classifyJump(1033L, 0.16f, 170L, 1, 1, neutralTemporal(1033L), hasWorld3D = true)
-        assertEquals("45-degree diagonal Criss-Cross must classify as CRISS_CROSS (not EB_CROSS)", KineticMove.CRISS_CROSS, pred.top1)
+        assertEquals("Crossed arms with large Z must classify as CRISS_CROSS", KineticMove.CRISS_CROSS, pred.top1)
 
-        // When hasWorld3D == false, even large Z must not trigger EB_CROSS
-        val clf2D = TrickClassifier()
-        val ch2D = ch.copyOf().apply { this[12] = 0.90f }
-        for (k in 0..2) {
-            val ts = 2000L + k * 33L
-            val f = FeatureFrame(ts, ch2D, 120f, 140f, 0.9f, false, false)
-            val p = poseWith(ts, LandmarkPoint(300f, 500f, 0.9f), LandmarkPoint(200f, 500f, 0.9f), has3D = false)
-            clf2D.observeFrame(p, f)
-        }
-        val pred2D = clf2D.classifyJump(2033L, 0.16f, 170L, 1, 1, neutralTemporal(2033L), hasWorld3D = false)
-        assertEquals("hasWorld3D=false must fall back to CRISS_CROSS instead of EB_CROSS", KineticMove.CRISS_CROSS, pred2D.top1)
+        // Legacy neural arm logit index 2 (formerly EB_CROSS) must fold into CRISS_CROSS confirmation
+        val clfNeural = TrickClassifier()
+        val armLogitsIdx2 = floatArrayOf(0.1f, 0.2f, 2.0f, 0.1f)
+        val temporalIdx2 = TemporalOutput(
+            2033L, 0.9f, 0.4f, 0.4f, 0.9f, 0.01f, armLogitsIdx2, FloatArray(7), FloatArray(3), isDegradedFallback = false
+        )
+        val predNeural = clfNeural.classifyJump(2033L, 0.16f, 170L, 1, 1, temporalIdx2, hasWorld3D = false)
+        assertEquals("Arm logit index 2 must fold into CRISS_CROSS", KineticMove.CRISS_CROSS, predNeural.top1)
     }
 
     @Test

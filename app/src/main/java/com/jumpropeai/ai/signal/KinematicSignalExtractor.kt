@@ -164,7 +164,7 @@ class KinematicSignalExtractor {
         ch[8] = if (lHeel != null && lToe != null) ((lToe.y - lHeel.y) / scale).coerceIn(-1.5f, 1.5f) else 0f
         ch[9] = if (rHeel != null && rToe != null) ((rToe.y - rHeel.y) / scale).coerceIn(-1.5f, 1.5f) else 0f
 
-        // Upper-body wrist geometry (Criss-Cross, Side Swing, EB Cross)
+        // Upper-body wrist geometry (Criss-Cross, Side Swing)
         val shSpan = if (lSh != null && rSh != null) max(abs(lSh.x - rSh.x), scale * 0.25f) else scale * 0.65f
         val shSign = if (lSh != null && rSh != null && lSh.x < rSh.x) 1f else -1f
         ch[10] = if (lWrist != null && rWrist != null) (abs(lWrist.x - rWrist.x) / shSpan).coerceIn(0f, 3.5f) else 1f

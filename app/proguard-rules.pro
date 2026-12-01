@@ -1,4 +1,11 @@
-# Keep MediaPipe Tasks Vision & ONNX Runtime JNI bindings (AI Engine v18)
+# Keep ML Kit Pose Fast JNI bindings (AI Engine v18.1 Live + Studio Fast)
+-keep class com.google.mlkit.** { *; }
+-keep class com.google.android.gms.internal.mlkit_vision_pose_common.** { *; }
+-keep class com.google.android.gms.internal.mlkit_vision_pose_default.** { *; }
+-keep class com.google.android.libraries.vision.** { *; }
+-dontwarn com.google.mlkit.**
+
+# Keep MediaPipe Tasks Vision & ONNX Runtime JNI bindings (AI Engine v18.1 Heavy VAR)
 -keep class com.google.mediapipe.** { *; }
 -dontwarn com.google.mediapipe.**
 -dontwarn javax.lang.model.**
@@ -16,4 +23,4 @@
 -keep class com.jumpropeai.data.** { *; }
 -keep class com.jumpropeai.workout.** { *; }
 -keep class com.jumpropeai.metrics.RopeType { *; }
--keep class com.jumpropeai.ai.trick.KineticMove { *; }
+-keep class com.jumpropeai.ai.KineticMove { *; }

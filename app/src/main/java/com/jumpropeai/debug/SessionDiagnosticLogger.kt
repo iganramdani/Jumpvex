@@ -45,7 +45,7 @@ class SessionDiagnosticLogger {
         private const val HEADER =
             "ts_ms,fps,ai_us,heap_mb,jumps,airborne,move,form_score,bpm,sync_pct," +
                 "sh_ratio,ank_sep,ank_dy,kn_asym,vlx_vrx,hip_vx,hip_std,l_pitch,r_pitch,v_yaw_l,v_yaw_r," +
-                "neural_prob,rope_vis,clean_whip"
+                "neural_prob,rope_vis,clean_whip,pose_ms"
 
         fun pruneStaleSharedCache(context: Context) {
             runCatching {
@@ -199,7 +199,7 @@ class SessionDiagnosticLogger {
 
         val ts = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
         val headerBlock = buildString {
-            append("# Jumpvex Diagnostic Log (v17 Neural VAR)\n")
+            append("# Jumpvex Diagnostic Log (v18.1 Hybrid Pose)\n")
             append("# App: v${BuildConfig.VERSION_NAME} (code ${BuildConfig.VERSION_CODE})\n")
             append("# Device: ${Build.MANUFACTURER} ${Build.MODEL} (Android ${Build.VERSION.RELEASE}, SDK ${Build.VERSION.SDK_INT})\n")
             append("# Mode: $modeLabel | Sensor: $sensorLabel | Started: $ts\n")
@@ -238,7 +238,8 @@ class SessionDiagnosticLogger {
         vYawR: Float,
         neuralProb: Float = 0f,
         ropeVisEnergy: Float = 0f,
-        cleanWhipEnergy: Float = 0f
+        cleanWhipEnergy: Float = 0f,
+        poseMs: Float = 0f
     ) {
         chunkBuffer.append(tsMs).append(',')
             .append(fps).append(',')
@@ -263,7 +264,8 @@ class SessionDiagnosticLogger {
         appendFixed2(chunkBuffer, vYawR).append(',')
         appendFixed2(chunkBuffer, neuralProb).append(',')
         appendFixed2(chunkBuffer, ropeVisEnergy).append(',')
-        appendFixed2(chunkBuffer, cleanWhipEnergy).append('\n')
+        appendFixed2(chunkBuffer, cleanWhipEnergy).append(',')
+        appendFixed2(chunkBuffer, poseMs).append('\n')
 
         rowCount++
         bufferedRows++
@@ -292,7 +294,8 @@ class SessionDiagnosticLogger {
 
     /**
      * Appends the final authoritative session summary (including offline IJRC Speed-Sprint override,
-     * Right-Foot Judge Score, active-window RPM, IJRU Buzzer window, and Visual Rope Passes) before flushing.
+     * Right-Foot Judge Score, active-window RPM, IJRU Buzzer window, Visual Rope Passes, and v18.1
+     * Pose Backend / GPU Fallback / Idle-Skip / Realtime-Factor telemetry) before flushing.
      */
     fun recordFinalSummary(
         activeEngine: String,
@@ -303,7 +306,17 @@ class SessionDiagnosticLogger {
         buzzerWindowLabel: String = "None",
         trips: Int = 0,
         visualRopePasses: Int = 0,
-        neuralConfPct: Int = 0
+        neuralConfPct: Int = 0,
+        poseBackend: String = "",
+        gpuFallbackReason: String? = null,
+        sourceFps: Float = 0f,
+        poseStrided: Boolean = false,
+        totalDecodedFrames: Int = 0,
+        pass0SkippedFrames: Int = 0,
+        poseInferredFrames: Int = 0,
+        meanPoseMs: Float = 0f,
+        wallTimeMs: Long = 0L,
+        realtimeFactor: Float = 0f
     ) {
         chunkBuffer.append("# Final Summary: Engine=").append(activeEngine)
             .append(" | FinalJumps=").append(finalJumps)
@@ -313,7 +326,27 @@ class SessionDiagnosticLogger {
             .append(" | Buzzer=").append(buzzerWindowLabel)
             .append(" | Trips=").append(trips)
             .append(" | VisRopePasses=").append(visualRopePasses)
-            .append(" | NeuralConf=").append(neuralConfPct).append("%\n")
+            .append(" | NeuralConf=").append(neuralConfPct).append("%")
+        if (poseBackend.isNotBlank()) {
+            chunkBuffer.append(" | PoseBackend=").append(poseBackend)
+        }
+        if (!gpuFallbackReason.isNullOrBlank()) {
+            chunkBuffer.append(" | GpuFallback=").append(gpuFallbackReason)
+        }
+        if (totalDecodedFrames > 0 || wallTimeMs > 0L) {
+            chunkBuffer.append(" | SrcFPS=")
+            appendFixed2(chunkBuffer, sourceFps)
+            chunkBuffer.append(" | Strided=").append(poseStrided)
+                .append(" | Decoded=").append(totalDecodedFrames)
+                .append(" | IdleSkipped=").append(pass0SkippedFrames)
+                .append(" | PoseInferred=").append(poseInferredFrames)
+                .append(" | MeanPoseMs=")
+            appendFixed2(chunkBuffer, meanPoseMs)
+            chunkBuffer.append(" | WallMs=").append(wallTimeMs)
+                .append(" | RealtimeFactor=")
+            appendFixed2(chunkBuffer, realtimeFactor)
+        }
+        chunkBuffer.append('\n')
         bufferedRows++
         alreadyAutoSaved = false
     }
