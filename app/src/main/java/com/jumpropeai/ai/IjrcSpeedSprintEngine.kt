@@ -49,9 +49,11 @@ data class IjrcSprintSummary(
  *    and 90° Side-Profile shots (including handheld audience cameras and wide-leg sweatpants) by
  *    normalizing against **Leg Scale (`L_leg`)**, removing camera-perspective DC offset via fast EMA
  *    high-pass centering, and fusing **Knee-Drive (`Δy_knee`, `Δx_knee`) + Knee Flexion (`Δθ_knee`) + Ankle/Toe Lift**.
- * 2. **200 Hz (5 ms hop) Bare-Steel-Wire (`2.5–6.5 kHz`) + Floor-Slap (`0.8–2.5 kHz`) Hybrid Counter**:
- *    Locks onto supersonic steel-cable whip transients strictly gated by active visual leg-alternation
- *    zero-crossings so pre-start standing, mid-sprint rope trips, and post-horn celebration are rejected.
+ * 2. **200 Hz (5 ms hop) Visual-Cadence Adaptive Refractory + Peak-Priority Audio NMS**:
+ *    Computes sub-frame interpolated visual leg-crossing timestamps (`T_vis`), adapts the audio
+ *    refractory window (`0.82 × T_vis`, clamped `95–195 ms`) so 460+ SPM sprints never clip at a
+ *    hardcoded 127 ms wall, and applies Peak-Priority Non-Maximum Suppression with band-aware
+ *    z-thresholds so weaker MID-band reverb echoes cannot phase-drift or overcount slower sprints.
  * 3. **Official IJRU Judge Scoring**: Separates **Right-Foot Strikes** (official judge tally) from
  *    **Total Alternating Steps** (`Right × 2`) and **Verified Rope Revolutions**.
  */
@@ -368,24 +370,60 @@ class IjrcSpeedSprintEngine {
         var lastSign = 0
         var extremum = 0f
         var lastCrossMs = -10_000L
+        var prevTs = -1L
+        var prevV = 0f
 
         for (kf in kinFrames) {
             if (kf.tsMs !in winStart..winEnd) continue
-            if (!kf.notWalkingAcrossFrame || kf.kneeKinetic < 0.028f) continue
+            if (!kf.notWalkingAcrossFrame || kf.kneeKinetic < 0.028f) {
+                prevTs = kf.tsMs
+                prevV = kf.acLegOsc
+                continue
+            }
             val v = kf.acLegOsc
-            if (abs(v) < 0.011f) continue
+            if (abs(v) < 0.011f) {
+                prevTs = kf.tsMs
+                prevV = v
+                continue
+            }
             val sgn = if (v > 0f) 1 else -1
-            if (lastSign != 0 && sgn != lastSign && abs(v - extremum) >= 0.030f && (kf.tsMs - lastCrossMs) >= 100L) {
-                events.add(kf.tsMs)
-                lastSign = sgn
-                extremum = v
-                lastCrossMs = kf.tsMs
+            if (lastSign != 0 && sgn != lastSign && abs(v - extremum) >= 0.030f) {
+                // Sub-frame linear interpolation removes 30 FPS (33.3 ms) timestamp quantization jitter
+                val crossMs = if (prevTs in 0L until kf.tsMs && prevV * v < 0f) {
+                    val denom = abs(prevV) + abs(v)
+                    val frac = if (denom > 1e-6f) abs(prevV) / denom else 0.5f
+                    (prevTs + ((kf.tsMs - prevTs) * frac).toLong()).coerceIn(prevTs, kf.tsMs)
+                } else {
+                    kf.tsMs
+                }
+                if ((crossMs - lastCrossMs) >= 90L) {
+                    events.add(crossMs)
+                    lastSign = sgn
+                    extremum = v
+                    lastCrossMs = crossMs
+                }
             } else {
                 if (lastSign == 0) lastSign = sgn
                 if ((sgn > 0 && v > extremum) || (sgn < 0 && v < extremum)) extremum = v
             }
+            prevTs = kf.tsMs
+            prevV = v
         }
         return events
+    }
+
+    private fun estimateVisualStepPeriodMs(visualCrossings: List<Long>): Long {
+        if (visualCrossings.size < 8) return 0L
+        val intervals = LongArray(visualCrossings.size - 1)
+        var n = 0
+        for (i in 1 until visualCrossings.size) {
+            val dt = visualCrossings[i] - visualCrossings[i - 1]
+            if (dt in 90L..320L) {
+                intervals[n++] = dt
+            }
+        }
+        if (n < 6) return 0L
+        return medianLongPrefix(intervals, n)
     }
 
     private fun selectBestSprintBand(
@@ -411,6 +449,11 @@ class IjrcSpeedSprintEngine {
         return if (crestWide >= crestMid * 0.96f) AcousticBand.WIDE_HIGH else AcousticBand.MID
     }
 
+    private data class AudioPeakCandidate(
+        val tsMs: Long,
+        val value: Float
+    )
+
     private fun extractVisionGatedAudioSteps(
         audioFlux: List<FluxSample>,
         kinFrames: List<KinFrame>,
@@ -433,18 +476,26 @@ class IjrcSpeedSprintEngine {
         Arrays.sort(absDev)
         val globalMad = max(absDev[totalSlice / 2], 1e-4f)
 
-        val steps = ArrayList<Long>(256)
-        var lastAcceptedMs = -10_000L
+        val defaultRefractoryMs = if (band == AcousticBand.WIDE_HIGH) 127L else 140L
+        val visualPeriodMs = estimateVisualStepPeriodMs(visualCrossings)
+        val adaptiveRefractoryMs = if (visualPeriodMs > 0L) {
+            (visualPeriodMs * 0.82f).toLong().coerceIn(95L, 195L)
+        } else {
+            defaultRefractoryMs
+        }
+        val zThreshold = when {
+            band == AcousticBand.WIDE_HIGH && forceMode -> 0.95f
+            band == AcousticBand.WIDE_HIGH -> 1.05f
+            forceMode -> 1.15f
+            else -> 1.22f
+        }
+
+        // 1. Collect all visually-gated local audio peak candidates
+        val candidates = ArrayList<AudioPeakCandidate>(512)
         var kinCursor = 0
         var zcCursor = 0
-        val minRefractoryMs = if (band == AcousticBand.WIDE_HIGH) 127L else 140L
-        val zThreshold = if (forceMode) 0.95f else 1.05f
-
         for (k in startIdx until endIdx) {
             val s0 = audioFlux[k]
-            val tk = s0.timestampMs
-            if (tk - lastAcceptedMs < minRefractoryMs) continue
-
             val vPrev = audioFlux[k - 1].valueFor(band)
             val vCurr = s0.valueFor(band)
             val vNext = audioFlux[k + 1].valueFor(band)
@@ -452,6 +503,7 @@ class IjrcSpeedSprintEngine {
             if (vCurr >= vPrev && vCurr > vNext) {
                 val z = (vCurr - globalMed) / globalMad
                 if (z >= zThreshold) {
+                    val tk = s0.timestampMs
                     while (kinCursor + 1 < kinFrames.size && kinFrames[kinCursor + 1].tsMs <= tk) {
                         kinCursor++
                     }
@@ -460,15 +512,33 @@ class IjrcSpeedSprintEngine {
                     }
                     val kf = kinFrames[kinCursor]
                     val nearKinOk = isLegActiveNear(kinFrames, kinCursor, tk, forceMode)
-                    val hasAlternatingCrossing = hasCrossingNear(visualCrossings, zcCursor, tk, 430L)
+                    val hasAlternatingCrossing = hasCrossingNear(visualCrossings, zcCursor, tk, 320L)
                     if (nearKinOk && hasAlternatingCrossing && kf.notWalkingAcrossFrame) {
-                        steps.add(tk)
-                        lastAcceptedMs = tk
+                        candidates.add(AudioPeakCandidate(tk, vCurr))
                     }
                 }
             }
         }
-        return steps
+        if (candidates.isEmpty()) return emptyList()
+
+        // 2. Peak-Priority Non-Maximum Suppression (strongest rope impacts lock phase first,
+        //    eliminating greedy forward phase-drift from weak secondary echoes/reverb)
+        candidates.sortByDescending { it.value }
+        val accepted = ArrayList<Long>(256)
+        for (cand in candidates) {
+            var tooClose = false
+            for (i in 0 until accepted.size) {
+                if (abs(cand.tsMs - accepted[i]) < adaptiveRefractoryMs) {
+                    tooClose = true
+                    break
+                }
+            }
+            if (!tooClose) {
+                accepted.add(cand.tsMs)
+            }
+        }
+        accepted.sort()
+        return accepted
     }
 
     private fun hasCrossingNear(crossings: List<Long>, cursor: Int, targetMs: Long, windowMs: Long): Boolean {

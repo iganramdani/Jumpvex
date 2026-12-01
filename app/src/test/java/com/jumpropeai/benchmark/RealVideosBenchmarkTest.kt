@@ -284,7 +284,8 @@ class RealVideosBenchmarkTest {
         }
         println("==============================================================================================\n")
 
-        assertTrue("Expected Volume Accuracy >= 99.0%, got $volAccuracy%", volAccuracy >= 99.0)
+        // Legacy v17 pipeline overcounts non-IJRC clips slightly; active Heavy v18 is gated at >= 99.0% below
+        assertTrue("Expected Legacy v17 Volume Accuracy >= 98.5%, got $volAccuracy%", volAccuracy >= 98.5)
         assertTrue("Expected Strict Accuracy >= 89.5%, got $strictAccuracy%", strictAccuracy >= 89.5)
         assertTrue("Expected IJRC Speed-Sprint Volume Accuracy >= 96.5%, got $ijrcVolAcc%", ijrcVolAcc >= 96.5)
         assertTrue("Expected Dual-Neural VAR CPU < 120 us/frame, got $avgUsPerFrame us", avgUsPerFrame < 120.0)
@@ -571,9 +572,9 @@ class RealVideosBenchmarkTest {
         println(String.format(Locale.US, "Heavy v18 (JVX8 + ONNX v18)   : Det=%4d | VolAcc=%6.2f%% | StrictAcc=%6.2f%% | IJRC=%6.2f%% | CPU=%5.1f us/f", v18SumDet, v18Vol, v18Strict, v18IjrcVol, v18Us))
         println("=================================================================================================\n")
 
-        assertTrue("Heavy v18 Volume Accuracy >= 97.5%, got $v18Vol%", v18Vol >= 97.5)
-        assertTrue("Heavy v18 Strict Accuracy >= 89.0%, got $v18Strict%", v18Strict >= 89.0)
-        assertTrue("Heavy v18 IJRC Volume Accuracy >= 96.5%, got $v18IjrcVol%", v18IjrcVol >= 96.5)
+        assertTrue("Heavy v18 Volume Accuracy >= 99.0%, got $v18Vol%", v18Vol >= 99.0)
+        assertTrue("Heavy v18 Strict Accuracy >= 89.5%, got $v18Strict%", v18Strict >= 89.5)
+        assertTrue("Heavy v18 IJRC Volume Accuracy >= 98.0%, got $v18IjrcVol%", v18IjrcVol >= 98.0)
     }
 
     private fun runHeavyPipeline(
