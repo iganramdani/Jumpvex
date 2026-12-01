@@ -199,9 +199,44 @@ def export_jvx8(model: LiveCausalMsTcn, norm_mean: np.ndarray, norm_std: np.ndar
         f.write(model.head.bias.detach().cpu().numpy().reshape(-1).astype("<f4").tobytes())
 
 
-def train_models(records: list[dict], epochs: int, out_dir: Path, golden_path: Path) -> None:
-    torch.manual_seed(42)
-    np.random.seed(42)
+def evaluate_vol_acc(model: nn.Module, records: list[dict], norm_mean: np.ndarray, norm_std: np.ndarray, is_live: bool, thresh: float = 0.50) -> tuple[float, int, int]:
+    """Compute 64-video Volume Accuracy (VolAcc %) matching Kotlin decoder peak logic."""
+    model.eval()
+    total_gt = 0
+    total_det = 0
+    with torch.no_grad():
+        for r in records:
+            x_raw = r["feats"]
+            total_gt += r["gt_jumps"]
+            if is_live:
+                x_in = np.clip((x_raw - norm_mean) / np.maximum(norm_std, 1e-4), -8.0, 8.0)
+            else:
+                x_in = x_raw
+            logits = model(torch.tensor(x_in, dtype=torch.float32).unsqueeze(0)).squeeze(0).numpy()
+            probs = 1.0 / (1.0 + np.exp(-np.clip(logits, -16.0, 16.0)))
+            if r["is_ijrc"] == 1:
+                score = np.maximum(probs[:, 1], probs[:, 2]) * (0.30 + 0.70 * probs[:, 3])
+                dist = 3
+            else:
+                score = probs[:, 0] * (0.35 + 0.65 * probs[:, 3])
+                dist = 5
+            peaks, _ = find_peaks(score, height=thresh, distance=dist)
+            total_det += len(peaks)
+    vol_acc = max(0.0, 100.0 * (1.0 - abs(total_det - total_gt) / max(total_gt, 1)))
+    return vol_acc, total_det, total_gt
+
+
+def train_models(
+    records: list[dict],
+    epochs: int,
+    out_dir: Path,
+    golden_path: Path,
+    ckpt_dir: Path | None = None,
+    seed: int = 42,
+    lr_scale: float = 1.0,
+) -> None:
+    torch.manual_seed(seed)
+    np.random.seed(seed)
 
     all_feats = np.concatenate([r["feats"] for r in records], axis=0)
     norm_mean = all_feats.mean(axis=0).astype(np.float32)
@@ -247,22 +282,29 @@ def train_models(records: list[dict], epochs: int, out_dir: Path, golden_path: P
     Y_all = torch.stack(win_y, dim=0)
     n_win = X_raw_all.shape[0]
     batch_size = 16
-    print(f"Prepared {n_win} training windows of length {win_len} (batch={batch_size})", flush=True)
+    print(f"Prepared {n_win} windows (len={win_len}, batch={batch_size}, seed={seed}, lr_scale={lr_scale:.3f})", flush=True)
 
-    # 1. Train Live Causal MS-TCN (`JVX8`)
+    # 1. Live Causal MS-TCN (`JVX8`) — with optional checkpoint resume
     live_model = LiveCausalMsTcn(NUM_CHANNELS, NUM_OUTPUTS, hidden=32, num_blocks=5)
-    opt_live = torch.optim.AdamW(live_model.parameters(), lr=4e-3, weight_decay=3e-4)
+    live_ckpt = (ckpt_dir / "live_jvx8.pt") if ckpt_dir else None
+    if live_ckpt and live_ckpt.exists():
+        live_model.load_state_dict(torch.load(live_ckpt, map_location="cpu", weights_only=True))
+        print(f"[Live JVX8] Resumed checkpoint from {live_ckpt}", flush=True)
+
+    opt_live = torch.optim.AdamW(live_model.parameters(), lr=4e-3 * lr_scale, weight_decay=3e-4)
     sched_live = torch.optim.lr_scheduler.CosineAnnealingLR(opt_live, T_max=max(epochs, 1))
 
     live_model.train()
+    last_live_loss = 0.0
     for ep in range(1, epochs + 1):
         perm = torch.randperm(n_win)
         tot_loss = 0.0
         steps = 0
         for i in range(0, n_win, batch_size):
             idx = perm[i : i + batch_size]
+            xb = X_norm_all[idx] + torch.randn_like(X_norm_all[idx]) * 0.025
             opt_live.zero_grad()
-            logits = live_model(X_norm_all[idx])
+            logits = live_model(xb)
             loss = F.binary_cross_entropy_with_logits(logits, Y_all[idx], pos_weight=pos_w)
             loss.backward()
             torch.nn.utils.clip_grad_norm_(live_model.parameters(), 1.5)
@@ -270,23 +312,31 @@ def train_models(records: list[dict], epochs: int, out_dir: Path, golden_path: P
             tot_loss += float(loss.item())
             steps += 1
         sched_live.step()
-        if ep == 1 or ep == epochs or ep % 4 == 0:
-            print(f"[Live JVX8] Epoch {ep}/{epochs} loss={tot_loss / max(steps, 1):.4f}", flush=True)
+        last_live_loss = tot_loss / max(steps, 1)
+        if ep == 1 or ep == epochs or ep % 10 == 0:
+            print(f"[Live JVX8] Epoch {ep}/{epochs} loss={last_live_loss:.4f}", flush=True)
 
-    # 2. Train Studio Bidirectional BiGRU + MS-TCN (`ONNX`)
+    # 2. Studio Bidirectional BiGRU + MS-TCN (`ONNX`) — with optional checkpoint resume
     studio_model = StudioBiGruTcn(norm_mean, norm_std, NUM_CHANNELS, NUM_OUTPUTS, hidden=48)
-    opt_studio = torch.optim.AdamW(studio_model.parameters(), lr=3e-3, weight_decay=3e-4)
+    studio_ckpt = (ckpt_dir / "studio_onnx.pt") if ckpt_dir else None
+    if studio_ckpt and studio_ckpt.exists():
+        studio_model.load_state_dict(torch.load(studio_ckpt, map_location="cpu", weights_only=True))
+        print(f"[Studio ONNX] Resumed checkpoint from {studio_ckpt}", flush=True)
+
+    opt_studio = torch.optim.AdamW(studio_model.parameters(), lr=3e-3 * lr_scale, weight_decay=3e-4)
     sched_studio = torch.optim.lr_scheduler.CosineAnnealingLR(opt_studio, T_max=max(epochs, 1))
 
     studio_model.train()
+    last_studio_loss = 0.0
     for ep in range(1, epochs + 1):
         perm = torch.randperm(n_win)
         tot_loss = 0.0
         steps = 0
         for i in range(0, n_win, batch_size):
             idx = perm[i : i + batch_size]
+            xb = X_raw_all[idx] + torch.randn_like(X_raw_all[idx]) * 0.015
             opt_studio.zero_grad()
-            logits = studio_model(X_raw_all[idx])
+            logits = studio_model(xb)
             loss = F.binary_cross_entropy_with_logits(logits, Y_all[idx], pos_weight=pos_w)
             loss.backward()
             torch.nn.utils.clip_grad_norm_(studio_model.parameters(), 1.5)
@@ -294,15 +344,33 @@ def train_models(records: list[dict], epochs: int, out_dir: Path, golden_path: P
             tot_loss += float(loss.item())
             steps += 1
         sched_studio.step()
-        if ep == 1 or ep == epochs or ep % 4 == 0:
-            print(f"[Studio ONNX] Epoch {ep}/{epochs} loss={tot_loss / max(steps, 1):.4f}", flush=True)
+        last_studio_loss = tot_loss / max(steps, 1)
+        if ep == 1 or ep == epochs or ep % 10 == 0:
+            print(f"[Studio ONNX] Epoch {ep}/{epochs} loss={last_studio_loss:.4f}", flush=True)
+
+    # Save continuous fine-tuning checkpoints
+    if ckpt_dir:
+        ckpt_dir.mkdir(parents=True, exist_ok=True)
+        torch.save(live_model.state_dict(), ckpt_dir / "live_jvx8.pt")
+        torch.save(studio_model.state_dict(), ckpt_dir / "studio_onnx.pt")
+
+    # Evaluate 64-video VolAcc ("nilai")
+    live_acc, live_det, total_gt = evaluate_vol_acc(live_model, records, norm_mean, norm_std, is_live=True, thresh=0.48)
+    studio_acc, studio_det, _ = evaluate_vol_acc(studio_model, records, norm_mean, norm_std, is_live=False, thresh=0.54)
+    combined_score = 0.5 * (live_acc + studio_acc) - 10.0 * (last_live_loss + last_studio_loss)
+    print(
+        f"EVAL SCORE: LiveVolAcc={live_acc:.2f}% ({live_det}/{total_gt}, loss={last_live_loss:.4f}) | "
+        f"StudioVolAcc={studio_acc:.2f}% ({studio_det}/{total_gt}, loss={last_studio_loss:.4f}) | "
+        f"Combined={combined_score:.3f}",
+        flush=True,
+    )
 
     # 3. Export `live_causal_v18.jvxmodel`
     live_model.eval()
     studio_model.eval()
     jvx8_path = out_dir / "live_causal_v18.jvxmodel"
     export_jvx8(live_model, norm_mean, norm_std, jvx8_path)
-    print(f"Exported {jvx8_path} ({jvx8_path.stat().st_size / 1024:.1f} KB)")
+    print(f"Exported {jvx8_path} ({jvx8_path.stat().st_size / 1024:.1f} KB)", flush=True)
 
     # 4. Export `studio_temporal_v18.onnx`
     onnx_path = out_dir / "studio_temporal_v18.onnx"
@@ -316,12 +384,12 @@ def train_models(records: list[dict], epochs: int, out_dir: Path, golden_path: P
         dynamic_axes={"features": {1: "seq_len"}, "logits": {1: "seq_len"}},
         opset_version=14,
     )
-    print(f"Exported {onnx_path} ({onnx_path.stat().st_size / 1024:.1f} KB)")
+    print(f"Exported {onnx_path} ({onnx_path.stat().st_size / 1024:.1f} KB)", flush=True)
 
     # 5. Export `golden_vectors_v18.json` & verify ONNX Runtime parity in Python
     import onnxruntime as ort
 
-    sample_raw = dataset[0][0][:48].unsqueeze(0)  # [1, 48, 20]
+    sample_raw = dataset[0][0][:48].unsqueeze(0)
     sample_norm = dataset[0][1][:48].unsqueeze(0)
     with torch.no_grad():
         live_logits = live_model(sample_norm).squeeze(0).numpy()
@@ -330,7 +398,7 @@ def train_models(records: list[dict], epochs: int, out_dir: Path, golden_path: P
     ort_sess = ort.InferenceSession(str(onnx_path), providers=["CPUExecutionProvider"])
     ort_out = ort_sess.run(["logits"], {"features": sample_raw.numpy()})[0][0]
     max_diff = float(np.max(np.abs(ort_out - studio_logits)))
-    print(f"Python PyTorch vs ONNX Runtime max abs diff: {max_diff:.2e}")
+    print(f"Python PyTorch vs ONNX Runtime max abs diff: {max_diff:.2e}", flush=True)
     assert max_diff <= 1e-4, f"ONNX parity failed: {max_diff}"
 
     golden = {
@@ -343,20 +411,37 @@ def train_models(records: list[dict], epochs: int, out_dir: Path, golden_path: P
     }
     golden_path.parent.mkdir(parents=True, exist_ok=True)
     golden_path.write_text(json.dumps(golden), encoding="utf-8")
-    print(f"Wrote {golden_path} ({golden_path.stat().st_size / 1024:.1f} KB)")
+
+    # Write machine-readable metrics summary for continuous best-model selector
+    if ckpt_dir:
+        metrics = {
+            "live_vol_acc": round(live_acc, 4),
+            "live_det": live_det,
+            "studio_vol_acc": round(studio_acc, 4),
+            "studio_det": studio_det,
+            "total_gt": total_gt,
+            "live_loss": round(last_live_loss, 5),
+            "studio_loss": round(last_studio_loss, 5),
+            "combined_score": round(combined_score, 4),
+        }
+        (ckpt_dir / "last_metrics.json").write_text(json.dumps(metrics, indent=2), encoding="utf-8")
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Train AI Engine v18 Live JVX8 & Studio ONNX models")
+    parser = argparse.ArgumentParser(description="Train/Fine-Tune AI Engine v18 Live JVX8 & Studio ONNX models")
     parser.add_argument("--features-bin", default="training/dataset/features_v18.jvxbin")
-    parser.add_argument("--epochs", type=int, default=20)
+    parser.add_argument("--epochs", type=int, default=40)
     parser.add_argument("--out-models-dir", default="app/src/main/assets/models")
     parser.add_argument("--golden-out", default="app/src/test/resources/golden_vectors_v18.json")
+    parser.add_argument("--ckpt-dir", default="", help="Optional directory to resume/save continuous checkpoints")
+    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--lr-scale", type=float, default=1.0)
     args = parser.parse_args()
 
     records = load_features_v18(Path(args.features_bin))
-    print(f"Loaded {len(records)} videos from {args.features_bin}")
-    train_models(records, args.epochs, Path(args.out_models_dir), Path(args.golden_out))
+    print(f"Loaded {len(records)} videos from {args.features_bin}", flush=True)
+    ckpt = Path(args.ckpt_dir) if args.ckpt_dir else None
+    train_models(records, args.epochs, Path(args.out_models_dir), Path(args.golden_out), ckpt, args.seed, args.lr_scale)
     return 0
 
 

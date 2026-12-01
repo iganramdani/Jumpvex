@@ -61,6 +61,53 @@ class SessionDiagnosticLogger {
         }
 
         /**
+         * Persists a full crash/error diagnostic log (device info, ABI, app version, stage, filename,
+         * and full stack trace) to `Documents/Jumpvex/DebugLogs/Jumpvex_Error_<timestamp>.log` and Logcat.
+         */
+        fun saveErrorLog(
+            context: Context,
+            stage: String,
+            fileName: String,
+            throwable: Throwable
+        ): String? {
+            android.util.Log.e("JumpvexDiagnostics", "[$stage] Failed on $fileName", throwable)
+            val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+            val logName = "Jumpvex_Error_${stage}_${stamp}.log"
+            val payload = buildString {
+                appendLine("=== Jumpvex Full Error Diagnostic Log ===")
+                appendLine("Timestamp: ${SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US).format(Date())}")
+                appendLine("App Version: ${BuildConfig.VERSION_NAME} (code=${BuildConfig.VERSION_CODE}, debug=${BuildConfig.DEBUG})")
+                appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL} (Android ${Build.VERSION.RELEASE}, API ${Build.VERSION.SDK_INT})")
+                appendLine("ABIs: ${Build.SUPPORTED_ABIS.joinToString(", ")}")
+                appendLine("Stage: $stage")
+                appendLine("Target File: $fileName")
+                appendLine("Exception: ${throwable.javaClass.name}: ${throwable.message}")
+                appendLine()
+                appendLine("--- Full Stack Trace ---")
+                appendLine(throwable.stackTraceToString())
+            }
+            return runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    val values = ContentValues().apply {
+                        put(MediaStore.MediaColumns.DISPLAY_NAME, logName)
+                        put(MediaStore.MediaColumns.MIME_TYPE, "text/plain")
+                        put(MediaStore.MediaColumns.RELATIVE_PATH, RELATIVE_LOG_DIR)
+                    }
+                    val uri = context.contentResolver.insert(MediaStore.Files.getContentUri("external"), values)
+                    val outStream = if (uri != null) context.contentResolver.openOutputStream(uri) else null
+                    if (outStream != null) {
+                        outStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
+                        return@runCatching "$RELATIVE_LOG_DIR/$logName"
+                    }
+                }
+                val dir = File(context.getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS), "DebugLogs").apply { mkdirs() }
+                val outFile = File(dir, logName)
+                outFile.writeText(payload, Charsets.UTF_8)
+                outFile.absolutePath
+            }.getOrNull()
+        }
+
+        /**
          * Shares a single CSV log directly or bundles multiple batch CSV logs into a single
          * timestamped `.zip` archive in `cacheDir/shared_cards` for 1-tap sharing!
          */

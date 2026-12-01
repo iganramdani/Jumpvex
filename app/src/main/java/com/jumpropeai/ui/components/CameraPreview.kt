@@ -74,9 +74,18 @@ fun CameraPreview(
             onPoseFrame = { frame -> currentOnPoseFrame(frame) }
         )
     }
+    val cameraHolder = remember {
+        object {
+            var provider: ProcessCameraProvider? = null
+            @Volatile var disposed: Boolean = false
+        }
+    }
 
     DisposableEffect(Unit) {
         onDispose {
+            cameraHolder.disposed = true
+            runCatching { cameraHolder.provider?.unbindAll() }
+            cameraHolder.provider = null
             poseAnalyzer.close()
             analysisExecutor.shutdown()
         }
@@ -90,10 +99,11 @@ fun CameraPreview(
                     val cameraProvider = cameraProviderFuture.get()
                     cameraProvider.unbindAll()
 
-                    if (!isCameraActive) {
-                        // Audio-Only Ultra-Eco Mode: Camera completely off!
+                    if (cameraHolder.disposed || !isCameraActive) {
+                        // Disposed (switched to Studio/History) or Audio-Only Ultra-Eco: Camera off!
                         return@addListener
                     }
+                    cameraHolder.provider = cameraProvider
 
                     val resolutionSelector = ResolutionSelector.Builder()
                         .setResolutionStrategy(

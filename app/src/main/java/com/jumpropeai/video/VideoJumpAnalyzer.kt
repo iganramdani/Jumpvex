@@ -561,7 +561,7 @@ class VideoJumpAnalyzer(private val context: Context) {
                                 pendingFrame = null
                             }
 
-                            // Convert NV21 to upright rotated Bitmap (ping-pong reused) for MediaPipe StudioPoseProvider
+                            // Convert NV21 to upright rotated ARGB_8888 Bitmap (required by MediaPipe BitmapImageBuilder)
                             val pSlotBmp = poseBitmaps[poseBmpSlot]
                             val (poseBmp, reusedPoseArr) = nv21ToFastPreviewBitmap(
                                 nv21 = nv21,
@@ -569,7 +569,8 @@ class VideoJumpAnalyzer(private val context: Context) {
                                 height = dsH,
                                 rotationDegrees = rotationDegrees,
                                 reuseArgb = poseArgbBuffer,
-                                reuseBitmap = pSlotBmp
+                                reuseBitmap = pSlotBmp,
+                                config = Bitmap.Config.ARGB_8888
                             )
                             poseArgbBuffer = reusedPoseArr
                             if (poseBmp != null) {
@@ -1036,7 +1037,8 @@ class VideoJumpAnalyzer(private val context: Context) {
         height: Int,
         rotationDegrees: Int,
         reuseArgb: IntArray?,
-        reuseBitmap: Bitmap? = null
+        reuseBitmap: Bitmap? = null,
+        config: Bitmap.Config = Bitmap.Config.RGB_565
     ): Pair<Bitmap?, IntArray?> {
         if (width <= 0 || height <= 0) return null to reuseArgb
         val maxSide = maxOf(width, height)
@@ -1089,11 +1091,12 @@ class VideoJumpAnalyzer(private val context: Context) {
 
         val bmp = runCatching {
             val target = if (reuseBitmap != null && !reuseBitmap.isRecycled &&
-                reuseBitmap.isMutable && reuseBitmap.width == outW && reuseBitmap.height == outH
+                reuseBitmap.isMutable && reuseBitmap.config == config &&
+                reuseBitmap.width == outW && reuseBitmap.height == outH
             ) {
                 reuseBitmap
             } else {
-                Bitmap.createBitmap(outW, outH, Bitmap.Config.RGB_565)
+                Bitmap.createBitmap(outW, outH, config)
             }
             target.setPixels(argb, 0, outW, 0, 0, outW, outH)
             target

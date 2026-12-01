@@ -1347,7 +1347,11 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
                 } catch (ce: CancellationException) {
                     throw ce
                 } catch (e: Exception) {
-                    lastError = "Failed on $fileName: ${e.localizedMessage ?: "unsupported format"}"
+                    val savedErrLog = withContext(Dispatchers.IO) {
+                        SessionDiagnosticLogger.saveErrorLog(getApplication(), "VideoStudio", fileName, e)
+                    }
+                    val logSuffix = if (savedErrLog != null) "\nFull log saved: $savedErrLog" else ""
+                    lastError = "Failed on $fileName: ${e.localizedMessage ?: e.javaClass.simpleName}$logSuffix"
                 }
             }
 
