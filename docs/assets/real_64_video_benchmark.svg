@@ -19,7 +19,7 @@
 
   <!-- Left Panel: 64-Real-Video Ground-Truth Benchmark (Zero Synthetic Smartphone Tiers!) -->
   <text x="34" y="42" fill="#2EE59D" font-size="12" class="mono" letter-spacing="0.8">OFFICIAL REAL-VIDEO BENCHMARK • 64 VIDEOS • 3,767 VERIFIED JUMPS/STEPS</text>
-  <text x="34" y="70" fill="#F8FAFC" font-size="22" class="h1">AI Engine v17 Dual-Tier Neural VAR Suite</text>
+  <text x="34" y="70" fill="#F8FAFC" font-size="22" class="h1">AI Engine v18.1 Hybrid Pose &amp; Dual-Tier Neural VAR Suite</text>
 
   <!-- Row 1: All 64 Real Videos -->
   <g transform="translate(34, 102)">

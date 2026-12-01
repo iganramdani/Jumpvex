@@ -1,6 +1,6 @@
 # Jumpvex AI Engine v18.1: Hybrid Pose Backbone & `<= 1.2x` Studio Speedup — Design Document
 
-> **Status:** Reviewed & Resolved (Amends Sections 5.2 and 6.1 of [ai_engine_v18_overhaul.md](./ai_engine_v18_overhaul.md))
+> **Status:** Implemented (`v8.1.1` — Amends Sections 5.2 and 6.1 of [ai_engine_v18_overhaul.md](./ai_engine_v18_overhaul.md))
 > **Target Repository:** `iganramdani/Jumpvex` (`main`)
 > **Target Device:** Xiaomi Redmi Note 9 (MediaTek Helio G85, Mali-G52 MC2, 3–4 GB RAM, Android 12, `arm64-v8a`, 100% offline)
 

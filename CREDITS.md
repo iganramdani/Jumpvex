@@ -28,10 +28,20 @@ Every upstream library, algorithm, and community contribution below made it poss
 - **License:** Apache License 2.0
 - **Usage in Jumpvex:** Hardware-accelerated video rendering (`media3-transformer`, `media3-effect`, `media3-common` `1.4.1`) powering Jumpvex's `VideoFittedBitmapOverlay` and `DynamicTelemetryBitmapOverlay` live animated counter exports, plus frame-accurate `0.2x` slow-motion scrubbing.
 
-### Google ML Kit Pose Detection (BlazePose Fast & Heavy Accurate) — Google ML Kit & MediaPipe Teams
-- **Documentation:** https://developers.google.com/ml-kit/vision/pose-detection
+### Google ML Kit Pose Fast & MediaPipe Tasks Vision — Google ML Kit & MediaPipe Teams
+- **Documentation:** https://developers.google.com/ml-kit/vision/pose-detection & https://ai.google.dev/edge/mediapipe/solutions/vision/pose_landmarker
 - **Research Paper:** *BlazePose: On-device Real-time Body Pose tracking* (Bazarevsky et al., Google Research, 2020)
-- **Usage in Jumpvex:** Dual-tier on-device 2D & 3D skeletal landmark detection — `com.google.mlkit:pose-detection:18.0.0-beta5` (*Tier 1 Real-Time 30 FPS Live Camera*) and `com.google.mlkit:pose-detection-accurate:18.0.0-beta5` (*Tier 2 Heavy 3D Pose for Video Studio VAR*).
+- **Usage in Jumpvex:** Hybrid Pose Backbone — `com.google.mlkit:pose-detection:18.0.0-beta5` (*zero-copy `MediaImage`/`NV21` for Live Camera & Video Studio Fast*) and `com.google.mediapipe:tasks-vision:0.10.14` with `pose_landmarker_full.task` (*single-thread GPU/CPU fallback for Video Studio Heavy VAR*).
+
+### Microsoft ONNX Runtime — ONNX Runtime Contributors
+- **Repository:** https://github.com/microsoft/onnxruntime
+- **License:** MIT License
+- **Usage in Jumpvex:** Ephemeral on-device inference (`onnxruntime-android:1.19.2`) executing `studio_temporal_v18.onnx` (Bidirectional BiGRU + MS-TCN) inside `NativeRuntimeGuard` for Video Studio Heavy VAR.
+
+### PyTorch — PyTorch Contributors
+- **Repository:** https://github.com/pytorch/pytorch
+- **License:** BSD-3-Clause License
+- **Usage in Jumpvex:** VM-only multi-head training, `JVX8` binary export, and ONNX parity verification (`training/vm_pipeline/`).
 
 ### JUnit 4 & AndroidX Test — JUnit Team & Contributors
 - **Repository:** https://github.com/junit-team/junit4
@@ -47,8 +57,8 @@ Every upstream library, algorithm, and community contribution below made it poss
 
 ## 2. Scientific, DSP & Sport Standards
 
-- **Cooley–Tukey Radix-2 Fast Fourier Transform (1965) & Fitzgerald Harmonic-Percussive Source Separation (2010):** Basis of Jumpvex's pure-Kotlin Zero-GC 256-point 100/200 Hz STFT engine (`StftAudioEngine.kt`) and `NeuralAudioRopeIsolator.kt` time-axis median harmonic suppression.
-- **Multi-Stage Dilated Temporal Convolutional Networks (Lea et al., 2017; Farha & Gall, CVPR 2019):** Inspiration for Jumpvex's compact 5-fold cross-validated `CausalJumpTcnLite` and Bidirectional `NeuralVarEngine` (`.jvxmodel`).
+- **Cooley–Tukey Radix-2 Fast Fourier Transform (1965) & Fitzgerald Harmonic-Percussive Source Separation (2010):** Basis of Jumpvex's pure-Kotlin Zero-GC 256-point 100/200 Hz STFT engine (`StftAudioEngine.kt`) and `NeuralAudioRopeIsolator.kt` time-axis median harmonic suppression + 2.5 s local adaptive MAD.
+- **Multi-Stage Dilated Temporal Convolutional Networks & Bidirectional GRUs (Lea et al., 2017; Farha & Gall, CVPR 2019):** Basis for Jumpvex's AI Engine v18 `LiveCausalJvx8Core` (`live_causal_v18.jvxmodel`) and `StudioOnnxTemporalCore` (`studio_temporal_v18.onnx`).
 - **ACSM Compendium of Physical Activities (Ainsworth et al.):** Basis of Jumpvex's intensity-scaled jump rope MET calorie estimation (`MetricsTracker.kt`), adjusted by athlete body weight and rope resistance.
 - **International Jump Rope Union (IJRU):** Official competition timing & Right-Foot Judge standards inspiring Jumpvex's **30-Second Speed Sprint**, **3-Minute Endurance**, and `IjrcSpeedSprintEngine.kt`.
 

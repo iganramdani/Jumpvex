@@ -620,7 +620,7 @@
     .catch(() => {});
 })();
 
-// --- Interactive Engine & Pure Rust SIMD Explorer (v7.1.3) ---
+// --- Interactive AI Engine v18.1 Architecture Explorer (v8.1.1) ---
 (function initEngineExplorer() {
   const tabs = document.querySelectorAll(".engine-tab");
   const metricsEl = document.getElementById("engineMetrics");
@@ -632,36 +632,36 @@
 
   const DATA = {
     heavy: {
-      label: "ANDROID VIDEO STUDIO • HEAVY VAR (v7.1.3 PIPELINED)",
-      cmd: "Jumpvex-v7.1.3-release.apk → Video Studio → 🔬 Heavy VAR",
-      desc: "Strided 2×/4× NV21 downsampling + double-buffered async Decode||Pose + zero-GC ping-pong preview cuts Redmi Note 9 peak heap from 55 MB → 30 MB (-45%) and GC pauses from 371× → 164× (-55.8%) with 0.00% accuracy drift (143/143 jumps identical).",
+      label: "ANDROID VIDEO STUDIO • HEAVY VAR (v18.1 MEDIAPIPE FULL + ONNX)",
+      cmd: "Jumpvex-v8.1.1-release.apk → Video Studio → 🔬 Heavy VAR",
+      desc: "MediaPipe Pose Landmarker Full (9 MB, single-thread GPU -> auto CPU fallback) + 5-slot Channel double-buffering + direct <=320px YUV->ARGB + inline IdleFrameGate + ephemeral StudioOnnxTemporalCore (BiGRU + MS-TCN) achieves 99.60% VolAcc @ 56.7 µs/frame (-23.5% faster than v17).",
       bars: [
-        { k: "64-Video Accuracy (Zero Drift)", v: "143 / 143 jumps (100% match)", pct: 99 },
-        { k: "Peak Heap RAM Reduction", v: "30 MB (was 55 MB, -45%)", pct: 88 },
-        { k: "GC Pauses Cut (53.6s 1080p)", v: "164× (was 371×, -55.8%)", pct: 84 },
-        { k: "p99 Frame AI Latency", v: "9.34 ms (was 14.59 ms)", pct: 90 }
+        { k: "64-Video Volume Accuracy (Heavy v18)", v: "99.60% (3,752 / 3,767 jumps)", pct: 99 },
+        { k: "AI CPU Latency (vs 74.1 µs v17)", v: "56.7 µs / frame (-23.5%)", pct: 94 },
+        { k: "Strict / IJRC Speed-Sprint Acc", v: "90.26% Strict • 97.50% IJRC", pct: 93 },
+        { k: "Pose Backbone Footprint", v: "9.0 MB Full (was 30 MB Heavy)", pct: 90 }
       ]
     },
     fast: {
-      label: "ANDROID VIDEO STUDIO • FAST 30FPS (v7.1.3 PIPELINED)",
-      cmd: "Jumpvex-v7.1.3-release.apk → Video Studio → ⚡ Fast 30fps",
-      desc: "Blazing-fast batch scanning with 0.51 ms median AI latency, 3.62 ms p99, ZERO >50 ms lag spikes, and 59.8% fewer GC pauses on Xiaomi Redmi Note 9.",
+      label: "LIVE CAMERA & STUDIO FAST • ZERO-COPY ML KIT NV21 (v8.1.1)",
+      cmd: "Jumpvex-v8.1.1-release.apk → Live Camera / ⚡ Fast 30fps",
+      desc: "Zero-copy MediaImage (Live) and NV21 (Studio Fast) via ML Kit Pose Fast (STREAM_MODE) paired with 20-channel KinematicSignalExtractor and LiveCausalJvx8Core (live_causal_v18.jvxmodel). Verified at 19.65 ms/frame pose and 0.73x real-time factor on Redmi Note 9.",
       bars: [
-        { k: "Median AI Latency", v: "0.51 ms / frame", pct: 97 },
-        { k: "p99 / Max Spike", v: "3.62 ms / 15.16 ms (0 spikes >50ms)", pct: 95 },
-        { k: "GC Pauses Cut (53.6s 1080p)", v: "149× (was 371×, -59.8%)", pct: 90 },
-        { k: "Peak Heap RAM", v: "32 MB (-42%)", pct: 86 }
+        { k: "Redmi Note 9 Pose Latency", v: "19.65 ms / frame (zero-copy NV21)", pct: 96 },
+        { k: "36s IJRC Sprint Wall Time", v: "26.2 s (0.73x RealtimeFactor)", pct: 95 },
+        { k: "Live JVX8 Training VolAcc", v: "99.68% (3,779 / 3,767 jumps)", pct: 99 },
+        { k: "AI Fusion CPU Overhead", v: "< 0.4 ms / frame (Zero-GC)", pct: 98 }
       ]
     },
     rust: {
-      label: "1-COMMAND NON-ROOT ANDROID TERMUX (100% PURE RUST)",
-      cmd: "cd ~/Jumpvex && git pull && bash training/termux_train.sh",
-      desc: "Zero Python, zero NumPy, zero external crates! Loads 64 videos (53,785 frames) from features64.jvxbin in 8 ms, runs 5 parallel OS fold threads with 4×H SIMD GEMM, Asymmetric HID48×5 → HID32×5 Distillation, Sharp Peak TimeStretch, Temporal CutMix, Residual Dropout & EMA/SWA.",
+      label: "VM-ONLY PYTORCH TRAINING & PARITY PIPELINE (training/vm_pipeline/)",
+      cmd: "python3 training/vm_pipeline/train_v18.py --epochs 40",
+      desc: "Reproducible Linux VM PyTorch pipeline training multi-head Live Causal MS-TCN (JVX8) and Studio Bidirectional BiGRU + MS-TCN (ONNX) on the 20-channel features_v18.jvxbin dataset with automated golden-vector parity checks (atol <= 1e-4).",
       bars: [
-        { k: "64-Video VolAcc (after 2 rounds)", v: "99.71% (3,756 / 3,767)", pct: 99 },
-        { k: "Dataset Load Speed (JVXF)", v: "8.0 ms (53,785 frames)", pct: 98 },
-        { k: "Xeon 2-Core SIMD Speed", v: "410 seq-ep/s (HID24) • 161 (HID48×5)", pct: 92 },
-        { k: "External Dependencies", v: "0 crates • 0 Python • 100% Offline", pct: 100 }
+        { k: "Live Model (live_causal_v18.jvxmodel)", v: "29 KB • 99.68% LiveVolAcc", pct: 99 },
+        { k: "Studio Model (studio_temporal_v18.onnx)", v: "178 KB • 99.60% Heavy VAR", pct: 99 },
+        { k: "Canonical Feature Schema", v: "20-Ch Torso-Norm + 200Hz HPSS", pct: 96 },
+        { k: "Cross-Runtime Parity (JVM vs PyTorch)", v: "Verified < 1e-5 diff", pct: 100 }
       ]
     }
   };

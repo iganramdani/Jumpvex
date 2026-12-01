@@ -32,7 +32,7 @@
 
 | File | Usage |
 | :--- | :--- |
-| `hero_banner_dark.svg` / `hero_banner_light.svg` | Animated dark/light adaptive GitHub README hero banners (`v7.1.3`). |
+| `hero_banner_dark.svg` / `hero_banner_light.svg` | Animated dark/light adaptive GitHub README hero banners (`v8.1.1`). |
 | `real_64_video_benchmark.svg` | Vector 64-real-video benchmark & dual-tier neural VAR comparison chart. |
 | `jumpvex_logo.svg` / `jumpvex_logo.png` | Official Golden Ratio (`φ = 1.618`) `JV` monogram icon. |
 | `ui_live_ring_hud.jpg`, `ui_video_studio.jpg`, `ui_history_stats.jpg` | Real smartphone UI gallery screenshots. |

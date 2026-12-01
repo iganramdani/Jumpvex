@@ -13,7 +13,7 @@ body:
     attributes:
       label: Category
       options:
-        - "New Jump Rope Trick (e.g., EB Cross, Toad, Backward Skip, Skiers)"
+        - "New Jump Rope Trick (e.g., Toad, Backward Skip, Skiers, Mic Release)"
         - "New Shuffle / Footwork Move"
         - "Live Camera / Video Studio HUD"
         - "Phone-Only Sensors (Pocket IMU, Camera rPPG, Audio Pacemaker)"

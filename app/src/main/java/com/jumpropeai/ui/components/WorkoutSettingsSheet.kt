@@ -635,7 +635,7 @@ fun CategorizedWorkoutSettingsSheet(
 
                     ErgonomicSwitchCard(
                         icon = Icons.Rounded.GraphicEq,
-                        title = "AI Performance & Full CSV v17 Log",
+                        title = "AI Performance & Full CSV v18.1 Log",
                         subtitle = "Show live FPS/CPU/RAM badge & record session telemetry",
                         checked = uiState.isDiagnosticsEnabled,
                         onCheckedChange = {

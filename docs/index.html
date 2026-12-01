@@ -14,11 +14,11 @@
       <a class="brand" href="#top">
         <img src="assets/jumpvex_logo.svg" alt="Jumpvex JV Logo" />
         <span>JUMPVEX</span>
-        <span class="ver mono" id="navVersion">v7.1.3</span>
+        <span class="ver mono" id="navVersion">v8.1.1</span>
       </a>
       <div class="nav-links">
         <a href="#telemetry-lab">🔬 CSV Lab</a>
-        <a href="#engine-explorer">🦀 Engine &amp; Rust</a>
+        <a href="#engine-explorer">🧠 Engine v18.1</a>
         <a href="#kinematics-sandbox">🦴 Trick Sandbox</a>
         <a href="#physics-calc">📐 Physics &amp; Setup</a>
         <a href="https://github.com/iganramdani/Jumpvex" target="_blank" rel="noopener">GitHub Repo</a>
@@ -33,40 +33,40 @@
     <!-- Hero -->
     <section class="hero">
       <div>
-        <div class="pill mono"><span class="dot"></span> 100% OFFLINE • PURE RUST TRAINER • ZERO WEARABLES</div>
-        <h1>99.7%+ VAR Precision &amp;<br /><span>Pipelined 30 FPS</span> Dual-Engine</h1>
+        <div class="pill mono"><span class="dot"></span> 100% OFFLINE • HYBRID POSE + ONNX v18 • ZERO WEARABLES</div>
+        <h1>99.60% VAR Precision &amp;<br /><span>Hybrid Pose</span> Dual-Tier Engine</h1>
         <p>
           Open-source Android jump rope &amp; shuffle AI suite born on a budget Redmi Note 9 and benchmarked across 64 real videos —
-          fusing <strong>Heavy 3D Pose, Sub-Foot Visual Rope Tracking, Pipelined Zero-GC Decode, Pure Rust SIMD Training &amp; 200 Hz HPSS Audio</strong>.
+          fusing <strong>ML Kit Fast NV21, MediaPipe Full 9 MB (GPU/CPU), JVX8 + Ephemeral ONNX v18, Sub-Foot Rope Vision &amp; 200 Hz HPSS Audio</strong>.
           Inspect your session CSV logs right here in your browser — 100% client-side, zero uploads.
         </p>
         <div class="hero-actions">
           <a class="btn btn-primary" href="#telemetry-lab">🔬 Open CSV Telemetry Lab</a>
-          <a class="btn btn-ghost" href="#engine-explorer">🦀 Explore v7.1.3 &amp; Rust SIMD</a>
+          <a class="btn btn-ghost" href="#engine-explorer">🧠 Explore AI Engine v18.1</a>
           <a class="btn btn-ghost" href="https://github.com/iganramdani/Jumpvex/releases/latest" target="_blank" rel="noopener">📦 Latest Release APK</a>
         </div>
       </div>
 
       <div class="stat-grid">
         <div class="stat-card">
-          <div class="k mono">64-Video Benchmark</div>
-          <div class="v">99.71%</div>
-          <div class="s">64 real videos • 3,767 jumps</div>
+          <div class="k mono">Heavy v18 Benchmark</div>
+          <div class="v">99.60%</div>
+          <div class="s">64 real videos • 3,752 / 3,767 jumps</div>
         </div>
         <div class="stat-card">
-          <div class="k mono">Video Studio GC</div>
-          <div class="v cyan">-56% GC</div>
-          <div class="s">Peak heap 55 MB → 30 MB</div>
+          <div class="k mono">AI CPU Latency</div>
+          <div class="v cyan">56.7 µs/f</div>
+          <div class="s">-23.5% faster than Heavy v17</div>
         </div>
         <div class="stat-card">
-          <div class="k mono">VAR Bi-TCN F1</div>
-          <div class="v white">89.17%</div>
-          <div class="s">OutroFP slashed -42% to -51%</div>
+          <div class="k mono">Fast 30fps (Redmi 9)</div>
+          <div class="v white">0.73x</div>
+          <div class="s">19.65 ms/f zero-copy ML Kit NV21</div>
         </div>
         <div class="stat-card">
-          <div class="k mono">Termux Trainer</div>
-          <div class="v">Pure Rust</div>
-          <div class="s">0 crates • 0 Python • 8 ms load</div>
+          <div class="k mono">VM Training Stack</div>
+          <div class="v">PyTorch</div>
+          <div class="s">JVX8 Live + ONNX Studio • 20-Ch</div>
         </div>
       </div>
     </section>
@@ -88,7 +88,7 @@
       <div class="dropzone" id="dropzone">
         <div style="font-weight:700; font-size:1rem;">Drop a Jumpvex <code>.csv</code> log here</div>
         <div style="color:var(--muted); font-size:0.86rem; margin-top:4px;">
-          Supports AI Engine v14–v17 diagnostic logs (including <code>neural_prob</code>, <code>rope_vis</code>, <code>clean_whip</code> &amp; <code># Final Summary</code>)
+          Supports AI Engine v14–v18.1 diagnostic logs (including <code>neural_prob</code>, <code>rope_vis</code>, <code>clean_whip</code>, <code>pose_ms</code> &amp; <code># Final Summary</code>)
         </div>
         <div class="dropzone-actions">
           <label class="btn btn-primary btn-sm" for="csvFileInput">📂 Choose Local CSV File</label>
@@ -230,8 +230,8 @@
           <div class="release-box" id="releaseBox">
             <div>
               <div class="mono" style="font-size:0.76rem; color:var(--mint);">LATEST GITHUB RELEASE</div>
-              <div id="releaseTitle" style="font-weight:800; font-size:1.05rem;">Jumpvex v7.1.3 (Permanent Signing • Pipelined VAR)</div>
-              <div id="releaseMeta" style="font-size:0.82rem; color:var(--muted);">Android 7.0+ • 100% On-Device • Zero Package Conflicts • Free GPLv3</div>
+              <div id="releaseTitle" style="font-weight:800; font-size:1.05rem;">Jumpvex v8.1.1 (Hybrid Pose • AI Engine v18.1 ONNX+JVX8)</div>
+              <div id="releaseMeta" style="font-size:0.82rem; color:var(--muted);">Android 7.0+ (arm64-v8a) • 100% On-Device • Permanent Signing • Free GPLv3</div>
             </div>
             <a class="btn btn-primary btn-sm" id="releaseApkBtn" href="https://github.com/iganramdani/Jumpvex/releases/latest" target="_blank" rel="noopener">
               ⬇️ Download Release APK
@@ -241,22 +241,22 @@
       </div>
     </section>
 
-    <!-- Section 4: Interactive Engine, Pipelined Speedup & Pure Rust SIMD Explorer -->
+    <!-- Section 4: Interactive AI Engine v18.1 Architecture Explorer -->
     <section class="section" id="engine-explorer">
       <div class="section-head">
         <div>
-          <h2>🦀 Interactive Engine &amp; Pure Rust SIMD Architecture Explorer</h2>
+          <h2>🧠 Interactive AI Engine v18.1 Architecture Explorer</h2>
           <p>
-            Click any tier below to compare verified <strong>Redmi Note 9 (Helio G85)</strong> telemetry, zero-GC pipelining gains,
-            and our zero-dependency <strong>100% Pure Rust Asymmetric Push-to-Limit Trainer</strong>.
+            Click any tier below to compare verified <strong>Redmi Note 9 (Helio G85)</strong> telemetry, 64-video Heavy v18 vs v17 benchmarks,
+            and our <strong>VM PyTorch JVX8 + ONNX Pipeline</strong>.
           </p>
         </div>
       </div>
 
       <div class="engine-tabs" role="tablist">
-        <button class="engine-tab active" data-engine="heavy" type="button">🔬 Heavy VAR (v7.1.3)</button>
-        <button class="engine-tab" data-engine="fast" type="button">⚡ Fast 30fps (v7.1.3)</button>
-        <button class="engine-tab" data-engine="rust" type="button">🦀 Pure Rust HID48×5 → HID32×5</button>
+        <button class="engine-tab active" data-engine="heavy" type="button">🔬 Heavy VAR (v18 ONNX)</button>
+        <button class="engine-tab" data-engine="fast" type="button">⚡ Fast 30fps (ML Kit NV21)</button>
+        <button class="engine-tab" data-engine="rust" type="button">🔥 VM PyTorch Pipeline (JVX8+ONNX)</button>
       </div>
 
       <div class="engine-panel" id="enginePanel">
@@ -264,7 +264,7 @@
         <div class="engine-cmd-box">
           <div class="mono" style="font-size:0.74rem; color:var(--mint); margin-bottom:6px;" id="engineCmdLabel">RECOMMENDED WORKFLOW</div>
           <div class="engine-cmd-row">
-            <code id="engineCmdText">cd ~/Jumpvex &amp;&amp; git pull &amp;&amp; bash training/termux_train.sh</code>
+            <code id="engineCmdText">python3 training/vm_pipeline/train_v18.py --epochs 40</code>
             <button class="btn btn-ghost btn-sm" id="copyEngineCmdBtn" type="button">📋 Copy</button>
           </div>
           <div id="engineDesc" style="font-size:0.84rem; color:var(--muted); margin-top:10px; line-height:1.5;"></div>

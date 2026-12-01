@@ -128,14 +128,6 @@ Continuously verified by [`RealVideosBenchmarkTest.kt`](app/src/test/java/com/ju
   <img src="docs/assets/real_64_video_benchmark.svg" alt="Jumpvex 64-Real-Video Benchmark and Dual-Tier Neural VAR Chart" width="100%" />
 </div>
 
-### 📱 Real-Device Video Studio Telemetry (`Xiaomi Redmi Note 9`, 53.6s 1080p30 • `1,608` Frames)
-
-| Mode | Jumps Detected | Peak Heap RAM | GC Pauses | p99 AI Latency | Max Spike |
-| :--- | :---: | :---: | :---: | :---: | :---: |
-| `v7.1.1` Heavy VAR (Before) | `143` | `55 MB` | `371×` | `14.59 ms` | `169.24 ms` |
-| **`v7.1.3` Heavy VAR (Pipelined)** | **`143` (0% drift)** | **`30 MB` (-45%)** | **`164×` (-55.8%)** | **`9.34 ms` (-36%)** | `105.25 ms` |
-| **`v7.1.3` Fast 30fps (Pipelined)** | **`144`** | **`32 MB` (-42%)** | **`149×` (-59.8%)** | **`3.62 ms` (-75%)** | **`15.16 ms` (0 >50ms)** |
-
 <p align="center">
   🔬 <b>Want to inspect a real Redmi Note 9 session frame-by-frame?</b>
   <a href="https://iganramdani.github.io/Jumpvex/#telemetry-lab">Open it live in the Jumpvex Web Telemetry Lab →</a>
@@ -143,19 +135,19 @@ Continuously verified by [`RealVideosBenchmarkTest.kt`](app/src/test/java/com/ju
 
 ---
 
-## 🧠 AI Engine v17 Dual-Tier Neural VAR Architecture
+## 🧠 AI Engine v18.1 Hybrid Pose & Dual-Tier Architecture
 
 ```mermaid
 flowchart LR
-    CAM["📷 CameraX (30 FPS) / Pipelined Video<br/>(2x/4x Strided NV21 + Async Decode||Pose)"] --> T1["⚡ Tier 1: BlazePose Fast + CausalJumpTcnLite<br/>(Zero-GC Dynamic Ring • 4-5 Dilated Blocks)"]
-    CAM --> T2["🔬 Tier 2: BlazePose Heavy 3D + OpticalRopeTracker<br/>(Sub-Foot & Overhead NV21 Cable Pass)"]
-    MIC["🎙️ AudioRecord / Parallel 200 Hz PCM"] --> HPSS["🎵 StftAudioEngine + NeuralAudioRopeIsolator<br/>(17-Frame HPSS EDM Stripper + IJRU Horn)"]
-    T1 --> FUS["🧠 FusionEngine + Bidirectional NeuralVarEngine<br/>(Pure Rust SIMD Trained • 99.71% VolAcc)"]
-    T2 --> FUS
-    HPSS --> FUS
-    T2 --> IJRC["🏆 IjrcSpeedSprintEngine + RopeAngularVelocityEngine<br/>(Right-Foot Judge • Step vs Rope Curves • 5s Splits)"]
-    HPSS --> IJRC
-    FUS --> UI["🟢 1-Tap Live Cockpit • Sticky 4-Tab VAR Studio<br/>• Edge-Anchored Media3 HUD • Batch .ZIP Logs"]
+    CAM["📷 Live CameraX (Zero-Copy MediaImage)<br/>& Video Studio Fast (Zero-Copy NV21)"] --> T1["⚡ Tier 1: ML Kit Pose Fast (STREAM_MODE)<br/>+ LiveCausalJvx8Core (JVX8 • 99.68% LiveVolAcc)"]
+    VID["🎬 Video Studio Heavy VAR<br/>(5-Slot Channel + <=320px Direct ARGB + IdleFrameGate)"] --> T2["🔬 Tier 2: MediaPipe Pose Landmarker Full (9 MB)<br/>(Single-Thread GPU -> Auto CPU Fallback + StrideInterp)"]
+    MIC["🎙️ AudioRecord / Parallel 200 Hz PCM"] --> HPSS["🎵 StftAudioEngine + NeuralAudioRopeIsolator<br/>(17-Frame HPSS EDM Stripper + 2.5s Local MAD)"]
+    T1 --> SIG["📐 KinematicSignalExtractor (20-Ch)<br/>+ TrickClassifier v18 (19 Moves)"]
+    T2 --> SIG
+    HPSS --> SIG
+    SIG --> VAR["🧠 Ephemeral StudioOnnxTemporalCore<br/>(BiGRU + MS-TCN • 99.60% VolAcc @ 56.7 µs/f)"]
+    SIG --> IJRC["🏆 IjrcSpeedSprintEngine + OpticalRopeTracker<br/>(Right-Foot Judge • Sub-Foot Cable Pass • 5s Splits)"]
+    VAR --> UI["🟢 1-Tap Live Cockpit • Sticky 4-Tab VAR Studio<br/>• Edge-Anchored Media3 HUD • Batch .ZIP Logs"]
     IJRC --> UI
 ```
 
@@ -168,7 +160,7 @@ flowchart LR
 <br/>
 
 1. **Prop your phone** 2–3 meters away so both your head and feet fit inside the frame *(check your exact room distance in the [Web Framing Calculator](https://iganramdani.github.io/Jumpvex/#physics-calc))*.
-2. Check the **Smart Framing pill** at the top of the screen — once it turns Ice Mint (`Full body locked • Raise 1 hand to start`), you're perfectly aligned.
+2. Check the **Smart Framing pill** at the top of the screen — once it turns Ice Mint (`Full body locked • Raise 1 hand to start`), you're aligned.
 3. **Hands-Free Start:** Raise **one hand** for `1.2 seconds` (or enable **5m+ Double-Clap Start/Pause** in Settings) to start without walking back to your phone.
 4. **Calibrate Your Profile:** Open **Settings (⚙️)** to set **Body Weight (`35–150 kg`)**, **Rope Type**, **100–420 SPM Audio Pacemaker**, **Ghost Rival**, or **Camera rPPG Heart Rate Recovery**.
 
@@ -182,19 +174,19 @@ flowchart LR
 - **🎯 Target Jumps:** Quick presets or any custom count (`1 – 99,999` jumps) synced to the dynamic ring gauge.
 - **⏱️ Target Time:** Quick presets or custom **Minutes + Seconds** countdown timer.
 - **⚡ HIIT Interval:** Custom **Work**, **Rest**, and **Rounds** with live total duration preview and automatic English TTS phase cues.
-- **🕺 Shuffle & Tricks:** Counts both jump rope tricks and rhythmic Melbourne Shuffle / Ropeless Boxing steps synced to Music BPM.
+- **🕺 Shuffle & Tricks:** Counts both jump rope tricks (`19` calibrated moves) and rhythmic Melbourne Shuffle / Ropeless Boxing steps synced to Music BPM.
 - **🏆 IJRU 30s Sprint:** Official competition 30-second speed-sprint benchmark powered by 200 Hz bare-wire STFT + AC leg-drive tracking.
 - **🏆 IJRU 3m Endurance:** Official competition 3-minute endurance test tracking sustained cadence, form stability, and trips.
 
 </details>
 
 <details>
-<summary><b>🎬 4-Mode Video Studio, Velocity Charts &amp; Edge-Anchored Live HUD</b></summary>
+<summary><b>🎬 4-Mode Video Studio, Hybrid Pose &amp; Edge-Anchored Live HUD</b></summary>
 <br/>
 
 - **4 Specialist Studio Modes:** Choose **Auto Hybrid**, **IJRC Speed**, **Freestyle**, or **Shuffle** for single or unlimited batch videos at full native 30/60 FPS.
-- **v7.1.3 Pipelined Speedup:** Strided `2×/4×` NV21 downsampling + double-buffered async `Decode(N+1) || Pose(N)` + parallel 200 Hz audio STFT + zero-GC ping-pong preview cuts GC pauses by **56–60%** with **0% accuracy loss**.
-- **Edge-Anchored Live HUD Video Exporter:** Larger Golden-Ratio `JV` logo pinned strictly to the top-left corner across `720p/1080p/4K` & `9:16/16:9/1:1` with lowered jump counters and Media3 GPU rendering.
+- **v8.1.1 Hybrid Pose Speedup:** Zero-copy NV21 ML Kit Pose Fast (`0.73x` video duration on Redmi Note 9) for Fast 30fps, and single-thread MediaPipe Full 9 MB (GPU → auto CPU fallback) + 5-slot `Channel` double-buffering + `<= 320px` direct YUV→ARGB + inline `IdleFrameGate` + `PoseStrideInterpolator` + ephemeral `studio_temporal_v18.onnx` for Heavy VAR.
+- **Edge-Anchored Live HUD Video Exporter:** Golden-Ratio `JV` logo pinned strictly to the top-left corner across `720p/1080p/4K` & `9:16/16:9/1:1` with lowered jump counters and Media3 GPU rendering.
 
 </details>
 
@@ -207,11 +199,11 @@ flowchart LR
 git clone https://github.com/iganramdani/Jumpvex.git
 cd Jumpvex
 
-# Run all 45 unit tests (NeuralVarEngine, Edge-Anchored HUD, NV21 Downsampler & Benchmark)
-./gradlew testDebugUnitTest
+# Run AI Engine v18.1 unit tests + Heavy v18 vs v17 64-video benchmark
+./gradlew testDebugUnitTest --tests "com.jumpropeai.ai.*" --tests "com.jumpropeai.ProV6EngineTest" --tests "com.jumpropeai.benchmark.RealVideosBenchmarkTest.benchmarkHeavyV18VsV17On64RealVideos"
 
-# Build R8-minified, ARM-optimized Release APK (signed with permanent jumpvex-oss.jks)
-./gradlew assembleRelease -x lintVitalRelease
+# Build R8-minified, arm64-v8a offline Release APK (signed with permanent jumpvex-oss.jks)
+./gradlew assembleRelease
 
 # Build side-by-side Debug APK (com.jumpropeai.debug)
 ./gradlew assembleDebug
@@ -221,34 +213,35 @@ cd Jumpvex
 
 ---
 
-## 🗺️ Phone-Only Pro Roadmap (`v3.0` → `v7.1.3`)
+## 🗺️ Phone-Only Pro Roadmap (`v3.0` → `v8.1.1`)
 
 **100% Smartphone-Native & 100% Offline** — zero smartwatch, zero smart rope, zero cloud required. Want to build with us? [Open an Issue or PR](CONTRIBUTING.md)!
 
 - [x] **v3.0–v3.3:** Zero-GC `O(log N)` Vision + 100 Hz STFT Fusion, Heel-to-Toe Foot-Triangle, Shuffle Dance & Batch Video Studio
 - [x] **v4.0–v5.0 — Phone-Only Pro Suite & Arena:** Touchless Hand-Raise & 5m+ Double-Clap, Pocket 100 Hz IMU Mode, Rear-Camera + Torch rPPG Heart Rate & 60s HRR, Virtual Force-Plate (`Height cm`, `GCT ms`, `RSI`), Ghost Rival Pacer, 2P Split-Screen Battle & Web Telemetry Lab
 - [x] **v6.0–v6.1 (`v6.1.1`):** ART Baseline Profiles, `ThermalGovernor`, `IjrcSpeedSprintEngine` (`200 Hz` steel-wire STFT + IJRU horn + Right-Foot Judge Score), `RopeAngularVelocityEngine` & `100–420 SPM` Pacemaker
-- [x] **v7.0–v7.1 (`v7.1.3` Current) — Dual-Tier Neural VAR, Pipelined Zero-GC Video Studio & 100% Pure Rust Trainer:**
-  - Bundled **Heavy 3D Pose + Sub-Foot Visual Rope Tracker + HPSS 200 Hz Audio + 5-Fold MS-TCN (`89.17%` F1, `OutroFP` -42% to -51%)**
-  - **2×–3.5× Faster Video Studio (`v7.1.3`)** with **-56% GC & -45% Peak Heap** and **0% accuracy loss**
-  - **Edge-Anchored Top-Left Logo Watermark** across all resolutions + **Permanent Deterministic Signing (`jumpvex-oss.jks`)** + side-by-side `.debug` builds
-  - **100% Pure Rust Non-Root Termux Trainer (`HID48×5 → HID32×5`)** with zero external crates, zero Python, and `8 ms` binary dataset loading!
+- [x] **v7.0–v7.1 (`v7.1.3`):** Dual-Tier Neural VAR, Sub-Foot Visual Rope Tracker, Pipelined Video Studio, Edge-Anchored HUD Watermark & Permanent Deterministic Signing (`jumpvex-oss.jks`)
+- [x] **v8.0–v8.1 (`v8.1.1` Current) — AI Engine v18.1 Hybrid Pose, JVX8 + Ephemeral ONNX & VM PyTorch Pipeline:**
+  - **Hybrid Pose Backbone:** Zero-copy ML Kit Pose Fast (`MediaImage`/`NV21`, `19.65 ms/frame` on Redmi Note 9) for Live & Studio Fast + `pose_landmarker_full.task` (9 MB, single-thread `Delegate.GPU` → auto CPU fallback) for Heavy VAR
+  - **Active AI Engine v18 (`99.60%` VolAcc @ `56.7 µs/frame`):** 20-channel `KinematicSignalExtractor`, `LiveCausalJvx8Core` (`live_causal_v18.jvxmodel`), ephemeral `StudioOnnxTemporalCore` (`studio_temporal_v18.onnx`), and `TrickClassifier` (`19` moves, `EB_CROSS` removed)
+  - **`<= 1.2x` Heavy VAR Pipeline:** 5-slot `Channel` double-buffering, direct `<= 320px` sequential YUV→ARGB + native rotation, inline `IdleFrameGate`, `PoseStrideInterpolator`, early `poseProvider.close()`, and full `pose_ms` / `RealtimeFactor` CSV diagnostics
+  - **VM-Only PyTorch Pipeline (`training/vm_pipeline/`):** Replaced on-phone Termux/Rust trainer with reproducible PyTorch training and golden-vector `JVX8`/`ONNX` parity verification
 
 ---
 
-## 🦀 Train with the Community (1-Command 100% Pure Rust on Termux)
+## 🔥 Train with the Community (VM-Only PyTorch Pipeline)
 
-No PC, no root, no Python, and no NumPy needed! Train our **Asymmetric Push-to-Limit (`HID48×5 → HID32×5`)** Neural VAR directly on your Android phone inside **Termux** using the pre-bundled [`training/dataset/features64.jvxbin`](training/dataset/README.md) (`3.7 MB`, loads in `8 ms`):
+All feature extraction, multi-head PyTorch training, and `JVX8` / `ONNX` golden-vector parity verification run on any Linux VM using the bundled [`training/dataset/features_v18.jvxbin`](training/dataset/README.md) (`4.4 MB`, 64 real videos, 20-channel schema):
 
 ```bash
-# Inside Termux on non-rooted Android (auto-installs Rust, compiles native NEON binary, runs continuously)
 git clone https://github.com/iganramdani/Jumpvex.git
 cd Jumpvex
-bash training/termux_train.sh          # Full-speed continuous (Ctrl+C safe, wake-lock active)
-bash training/termux_train.sh --cool   # Adds 20s thermal cooldown between rounds
+pip install -r training/vm_pipeline/requirements.txt
+python3 training/vm_pipeline/train_v18.py --epochs 40
+python3 training/vm_pipeline/export_and_verify.py --check
 ```
 
-Best-only `.jvxmodel` weights + `best_metrics.txt` are atomically exported straight to **`Documents/Jumpvex/Models/`**! See [`training/README.md`](training/README.md) and [`training/rust_trainer/README.md`](training/rust_trainer/README.md) for full specs.
+See [`training/README.md`](training/README.md) and [`docs/designs/SITEMAP.md`](docs/designs/SITEMAP.md) for full architecture and dataset specifications.
 
 ---
 
@@ -263,13 +256,13 @@ Best-only `.jvxmodel` weights + `best_metrics.txt` are atomically exported strai
 <details>
 <summary><b>Does Jumpvex upload my camera feed, videos, or CSV logs to the internet?</b></summary>
 <br/>
-<b>Never.</b> 100% of pose detection (both Fast &amp; Heavy 3D), Visual Rope Tracking, Neural VAR MS-TCN, HPSS audio DSP, trick classification, video rendering, and even our <a href="https://iganramdani.github.io/Jumpvex/">Web Telemetry Lab</a> runs strictly on your own device. Internet permission is used <i>only</i> for the optional GitHub Releases update check.
+<b>Never.</b> 100% of pose detection (ML Kit Fast &amp; MediaPipe Full), Visual Rope Tracking, AI Engine v18 (<code>JVX8</code> &amp; <code>ONNX</code>), HPSS audio DSP, trick classification, video rendering, and our <a href="https://iganramdani.github.io/Jumpvex/">Web Telemetry Lab</a> run strictly on your own device. Internet permission is used <i>only</i> for the optional GitHub Releases update check.
 </details>
 
 <details>
 <summary><b>Will Jumpvex run smoothly on older / budget Android phones?</b></summary>
 <br/>
-Yes! Verified on a <b>Xiaomi Redmi Note 9 (Helio G85, Android 12)</b>: Tier 1 Live Camera runs at real-time <b>30 FPS</b> with Zero-GC <code>CausalJumpTcnLite</code>, and Tier 2 Video Studio (<code>v7.1.3</code>) runs at just <b>30 MB peak heap</b> (<code>0.51 ms</code> median AI in Fast 30fps, <code>1.47 ms</code> in Heavy VAR).
+Yes! Verified on a <b>Xiaomi Redmi Note 9 (Helio G85, Android 12, arm64-v8a)</b>: Live Camera &amp; Studio Fast run zero-copy <code>MLKIT_FAST_NV21</code> (<code>19.65 ms/frame</code> pose, <code>0.73x</code> Studio Fast wall time), while Heavy VAR runs <code>pose_landmarker_full.task</code> (9 MB, single-thread GPU with automatic CPU fallback) + <code>IdleFrameGate</code> + ephemeral <code>ONNX</code> (<code>56.7 µs/frame</code> AI CPU).
 </details>
 
 ---
@@ -281,13 +274,14 @@ Yes! Verified on a <b>Xiaomi Redmi Note 9 (Helio G85, Android 12)</b>: Tier 1 Li
 | Project / Organization | Role in Jumpvex | License |
 | :--- | :--- | :--- |
 | **[JetBrains & Kotlin Contributors](https://github.com/JetBrains/kotlin)** | Kotlin `2.0.21` language & `kotlinx.coroutines` structured concurrency | Apache-2.0 |
-| **[The Rust Project](https://www.rust-lang.org/)** | Zero-dependency Pure Rust SIMD Trainer (`training/rust_trainer/`) | MIT / Apache-2.0 |
 | **[Google AndroidX / Jetpack Team](https://github.com/androidx/androidx)** | Jetpack Compose, Material 3, CameraX `1.4.0`, Lifecycle & Core KTX | Apache-2.0 |
 | **[AndroidX Media3 Team](https://github.com/androidx/media)** | Hardware-accelerated `Media3 Transformer` & `BitmapOverlay` OpenGL video export | Apache-2.0 |
-| **[Google ML Kit & MediaPipe Team](https://developers.google.com/ml-kit/vision/pose-detection)** | Dual-Tier on-device 2D/3D BlazePose Fast & Heavy Accurate (`pose-detection-accurate`) | ML Kit Terms / Apache-2.0 |
+| **[Google ML Kit & MediaPipe Teams](https://ai.google.dev/edge/mediapipe/solutions/vision/pose_landmarker)** | Hybrid Pose Backbone: zero-copy ML Kit Pose Fast (`18.0.0-beta5`) & MediaPipe Pose Landmarker Full (`0.10.14`) | ML Kit Terms / Apache-2.0 |
+| **[Microsoft ONNX Runtime Team](https://github.com/microsoft/onnxruntime)** | Ephemeral on-device `onnxruntime-android` (`1.19.2`) inference for `studio_temporal_v18.onnx` | MIT |
+| **[PyTorch Team](https://github.com/pytorch/pytorch)** | VM-only multi-head training & ONNX export pipeline (`training/vm_pipeline/`) | BSD-3-Clause |
 | **[JUnit Team](https://github.com/junit-team/junit4)** | Unit & 64-video regression benchmark testing framework | EPL-1.0 |
 | **[Gradle & Android Gradle Plugin Teams](https://github.com/gradle/gradle)** | Build automation, R8 code shrinking & resource optimization | Apache-2.0 |
-| **DSP & Sports Science Standards** | Cooley–Tukey FFT, HPSS (Fitzgerald), Dilated MS-TCN, ACSM MET, & [IJRU](https://ijru.sport) competition rules | Public Standards |
+| **DSP & Sports Science Standards** | Cooley–Tukey FFT, HPSS (Fitzgerald), Dilated MS-TCN / BiGRU, ACSM MET, & [IJRU](https://ijru.sport) competition rules | Public Standards |
 | **Jump Rope & Footwork Community** | Athletes & creators including `@D.LEE___1` (IJRC 30s stage sprint), `@cenxiaolin1` (competition speed-sprint), `@alwaysghadi` (boxing footwork), and the `r/jumprope` & Melbourne Shuffle communities | Community Credit |
 
 ---
@@ -296,11 +290,11 @@ Yes! Verified on a <b>Xiaomi Redmi Note 9 (Helio G85, Android 12)</b>: Tier 1 Li
 
 <div align="center">
 
-[![Download Release APK](https://img.shields.io/badge/⬇️_Download_v7.1.3_Release_APK-2EE59D?style=for-the-badge&logo=android&logoColor=0D1321)](https://github.com/iganramdani/Jumpvex/releases/download/v7.1.3/Jumpvex-v7.1.3-release.apk)
+[![Download Release APK](https://img.shields.io/badge/⬇️_Download_v8.1.1_Release_APK-2EE59D?style=for-the-badge&logo=android&logoColor=0D1321)](https://github.com/iganramdani/Jumpvex/releases/tag/v8.1.1)
 &nbsp;
-[![Download Debug APK](https://img.shields.io/badge/🛠️_Download_v7.1.3_Debug_APK-151D2E?style=for-the-badge&logo=android&logoColor=2EE59D)](https://github.com/iganramdani/Jumpvex/releases/download/v7.1.3/Jumpvex-v7.1.3-debug.apk)
+[![View All Releases](https://img.shields.io/badge/📦_All_Releases_%26_Checksums-151D2E?style=for-the-badge&logo=github&logoColor=2EE59D)](https://github.com/iganramdani/Jumpvex/releases)
 
-<sub>Android 7.0+ (API 24+) • 100% On-Device Offline • Permanent Consistent Signing • Free &amp; Open-Source • <a href="https://github.com/iganramdani/Jumpvex/releases/tag/v7.1.3">View Full Release Notes &amp; SHA-256 Checksums</a></sub>
+<sub>Android 7.0+ (API 24+, <code>arm64-v8a</code>) • 100% On-Device Offline • Permanent Consistent Signing • Free &amp; Open-Source • <a href="https://github.com/iganramdani/Jumpvex/releases/tag/v8.1.1">View Release Notes &amp; SHA-256 Checksums</a></sub>
 
 </div>
 
@@ -314,5 +308,5 @@ Yes! Verified on a <b>Xiaomi Redmi Note 9 (Helio G85, Android 12)</b>: Tier 1 Li
 
 - ✅ **Allowed:** Free use, study, modification, and community Pull Requests.
 - 📜 **Attribution Required:** Any copy or fork **must preserve the original copyright notice** ([`NOTICE`](NOTICE)) and [`CREDITS.md`](CREDITS.md), and clearly document all modifications.
-- 🔒 **Anti-Plagiarism (*Strong Copyleft*):** Repackaging or monetizing **Jumpvex** (including AI Engine v17 Neural VAR, `.jvxmodel` weights, STFT/HPSS DSP, or UI) as a closed-source / proprietary app is strictly prohibited. All derivative works **must remain open-source under the same GPL-3.0 license**.
+- 🔒 **Anti-Plagiarism (*Strong Copyleft*):** Repackaging or monetizing **Jumpvex** (including AI Engine v18.1, `.jvxmodel` / `.onnx` weights, STFT/HPSS DSP, or UI) as a closed-source / proprietary app is strictly prohibited. All derivative works **must remain open-source under the same GPL-3.0 license**.
 - 🛡️ **Brand Protection:** The **Jumpvex** name and official visual identity belong to the original author; unofficial forks must use a distinct app name and package ID.

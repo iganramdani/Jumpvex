@@ -506,7 +506,7 @@ fun VideoAnalyzerScreen(
                                 )
                                 Spacer(Modifier.height(6.dp))
                                 Text(
-                                    text = "Pick 1 or multiple videos for Heavy 3D Pose, Sub-Foot Rope Vision, IJRC Judge Scoring, and Slow-Mo Telemetry.",
+                                    text = "Pick 1 or multiple videos for Hybrid Pose (MediaPipe Full / ML Kit Fast), Sub-Foot Rope Vision, IJRC Judge Scoring, and Slow-Mo Telemetry.",
                                     color = TextSecondary,
                                     fontSize = 13.sp,
                                     textAlign = TextAlign.Center,
@@ -750,7 +750,7 @@ fun VideoAnalyzerScreen(
                                         text = if (batchResults.size > 1) {
                                             "Export All ${batchResults.size} Logs as .ZIP"
                                         } else {
-                                            "Share v17 Telemetry Log (CSV)"
+                                            "Share v18.1 Telemetry Log (CSV)"
                                         },
                                         color = TextPrimary,
                                         fontSize = 15.sp,
