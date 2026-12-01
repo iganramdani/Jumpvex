@@ -5,7 +5,12 @@
 -keep class com.google.android.libraries.vision.** { *; }
 -dontwarn com.google.mlkit.**
 
-# Keep MediaPipe Tasks Vision & ONNX Runtime JNI bindings (AI Engine v18.1 Heavy VAR)
+# Keep MediaPipe Tasks Vision, Flogger (required by Graph.<clinit> stack walker), Protobuf & ONNX Runtime JNI bindings
+-keepattributes SourceFile,LineNumberTable
+-keep class com.google.common.flogger.** { *; }
+-dontwarn com.google.common.flogger.**
+-keep class com.google.protobuf.** { *; }
+-dontwarn com.google.protobuf.**
 -keep class com.google.mediapipe.** { *; }
 -dontwarn com.google.mediapipe.**
 -dontwarn javax.lang.model.**

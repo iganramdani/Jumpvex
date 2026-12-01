@@ -29,6 +29,7 @@ import com.jumpropeai.ai.JumpStyle
 import com.jumpropeai.ai.KineticMove
 import com.jumpropeai.ai.KineticTrickCoach
 import com.jumpropeai.ai.LandmarkPoint
+import com.jumpropeai.ai.NeuralFramePrediction
 import com.jumpropeai.ai.NeuralVarEngine
 import com.jumpropeai.ai.OpticalRopeTracker
 import com.jumpropeai.ai.PlyometricAnalyzer
@@ -36,8 +37,14 @@ import com.jumpropeai.ai.PlyometricSnapshot
 import com.jumpropeai.ai.PoseFrame
 import com.jumpropeai.ai.RichTelemetrySeries
 import com.jumpropeai.ai.RopeAngularVelocityEngine
+import com.jumpropeai.ai.signal.FeatureFrame
+import com.jumpropeai.ai.signal.KinematicSignalExtractor
+import com.jumpropeai.ai.temporal.LiveCausalJvx8Core
+import com.jumpropeai.ai.temporal.StudioOnnxTemporalCore
+import com.jumpropeai.ai.trick.TrickClassifier
 import com.jumpropeai.audio.BeatSyncEngine
 import com.jumpropeai.audio.FluxSample
+import com.jumpropeai.audio.NeuralAudioRopeIsolator
 import com.jumpropeai.audio.StftAudioEngine
 import com.jumpropeai.debug.SessionDiagnosticLogger
 import com.jumpropeai.metrics.MetricsTracker
@@ -220,7 +227,13 @@ class VideoJumpAnalyzer(private val context: Context) {
         val fusionEngine = FusionEngine()
         val kineticTrickCoach = KineticTrickCoach()
         val opticalRopeTracker = OpticalRopeTracker()
-        val causalTcn = NeuralVarEngine.CausalJumpTcnLite(context)
+        val signalExtractorV18 = KinematicSignalExtractor()
+        val liveJvx8Core = runCatching {
+            context.assets.open("models/live_causal_v18.jvxmodel").use { stream ->
+                LiveCausalJvx8Core.fromStream(stream, failLoudOnError = false)
+            }
+        }.getOrElse { LiveCausalJvx8Core.fromBytes(ByteArray(0), failLoudOnError = false) }
+        val trickClassifierV18 = TrickClassifier()
         val plyometricAnalyzer = PlyometricAnalyzer()
         val ijrcEngine = IjrcSpeedSprintEngine()
         val beatSyncEngine = BeatSyncEngine()
@@ -243,6 +256,8 @@ class VideoJumpAnalyzer(private val context: Context) {
         val visualPassTimestamps = ArrayList<Long>(512)
         val telemetryEvents = ArrayList<VideoTelemetryEvent>(512)
         val collectedPoses = ArrayList<PoseFrame>(1024)
+        val collectedFeatures = ArrayList<FeatureFrame>(1024)
+        val collectedAudioWhip = ArrayList<Float>(1024)
         var lastDisplayedBitmap: Bitmap? = null
 
         var totalDecodedFrames = 0
@@ -398,7 +413,36 @@ class VideoJumpAnalyzer(private val context: Context) {
                     com.jumpropeai.ai.OpticalRopeSignal()
                 }
 
-                val liveNeural = causalTcn.processLiveFrame(poseFrame, audioFlux100Hz)
+                val audioWhipNow = if (hadAudio && audioFlux100Hz.isNotEmpty()) {
+                    val idx = ((currentMs / 10L).toInt()).coerceIn(0, audioFlux100Hz.lastIndex)
+                    val s = audioFlux100Hz[idx]
+                    maxOf(s.wideHigh, s.high1)
+                } else {
+                    0f
+                }
+                val featV18 = signalExtractorV18.extract(
+                    frame = poseFrame,
+                    audioHpssWhipFlux = audioWhipNow,
+                    audioLocalMadZ = (audioWhipNow * 2.5f).coerceIn(0f, 6f),
+                    opticalKneeAnkleEnergy = ropeSignal.kneeAnkleOpticalEnergy,
+                    opticalSubFootRopeEnergy = ropeSignal.horizontalMotionEnergy
+                )
+                if (collectedFeatures.size < 18_000) {
+                    collectedFeatures.add(featV18)
+                    collectedAudioWhip.add(audioWhipNow)
+                }
+                trickClassifierV18.observeFrame(poseFrame, featV18)
+                val temporalV18 = liveJvx8Core.step(featV18)
+                val liveNeural = if (temporalV18 != null && !temporalV18.isDegradedFallback) {
+                    NeuralFramePrediction(
+                        jumpPeakProb = temporalV18.pJump,
+                        activeSkippingProb = temporalV18.pActive,
+                        combinedVarProb = (temporalV18.pJump * (0.45f + 0.55f * temporalV18.pActive)).coerceIn(0f, 1f),
+                        cleanWhipEnergy = audioWhipNow
+                    )
+                } else {
+                    NeuralFramePrediction(cleanWhipEnergy = audioWhipNow)
+                }
 
                 var acceptedThisFrame = 0
                 val cand = det.candidate
@@ -417,7 +461,7 @@ class VideoJumpAnalyzer(private val context: Context) {
                     beatSyncEngine.updateFromAudio(audioFlux100Hz, currentMs)
                 }
 
-                val kineticRes = kineticTrickCoach.processFrame(
+                val coachRes = kineticTrickCoach.processFrame(
                     frame = poseFrame,
                     isAirborne = det.isAirborne,
                     jumpAccepted = acceptedThisFrame > 0,
@@ -427,6 +471,20 @@ class VideoJumpAnalyzer(private val context: Context) {
                     jumpPeakTimeMs = cand?.peakTimeMs ?: currentMs,
                     visualRopePassesInFlight = ropeSignal.passesInCurrentFlight
                 )
+                val kineticRes = if (!effectiveShuffle && acceptedThisFrame > 0 && temporalV18 != null) {
+                    val v18Trick = trickClassifierV18.classifyJump(
+                        jumpTimestampMs = cand?.peakTimeMs ?: currentMs,
+                        jumpAmplitude = cand?.amplitude ?: 0f,
+                        flightMs = cand?.let { ((it.landTimeMs - it.peakTimeMs) * 2L).coerceIn(100L, 650L) } ?: 160L,
+                        audioBurstsInFlight = if (audioWhipNow > 0.25f) 1 else 0,
+                        visualRopePassesInFlight = ropeSignal.passesInCurrentFlight,
+                        temporal = temporalV18,
+                        hasWorld3D = poseFrame.capabilities.hasWorld3D
+                    )
+                    coachRes.copy(currentMove = v18Trick.top1)
+                } else {
+                    coachRes
+                }
                 lastKnownMove = kineticRes.currentMove
 
                 val lastEvMs = jumpTimestamps.lastOrNull() ?: -10_000L
@@ -1165,8 +1223,43 @@ class VideoJumpAnalyzer(private val context: Context) {
                 kineticTrickCoach.snapshotMoveCounts()
             }
 
-            val biNeuralPreds = if (useHeavyVar && collectedPoses.isNotEmpty()) {
-                NeuralVarEngine.evaluateOfflineSequence(collectedPoses, audioFlux200Hz, context)
+            val biNeuralPreds = if (useHeavyVar && collectedPoses.isNotEmpty() && collectedFeatures.isNotEmpty()) {
+                NativeRuntimeGuard.withNativeLock("STUDIO_ONNX") {
+                    runCatching {
+                        context.assets.open("models/studio_temporal_v18.onnx").use { stream ->
+                            StudioOnnxTemporalCore.fromStream(stream, failLoudOnError = false).use { onnx ->
+                                if (onnx.loadStatus.loaded) {
+                                    val temporals = onnx.analyzeSequence(collectedFeatures)
+                                    val cleanWhipAll = if (hadAudio && audioFlux200Hz.isNotEmpty()) {
+                                        NeuralAudioRopeIsolator.isolateCleanWhipSeries(audioFlux200Hz)
+                                    } else {
+                                        FloatArray(0)
+                                    }
+                                    Array(temporals.size) { idx ->
+                                        val t = temporals[idx]
+                                        val whip = if (cleanWhipAll.isNotEmpty()) {
+                                            val aIdx = ((collectedPoses[idx].timestampMs / 5L).toInt())
+                                                .coerceIn(0, cleanWhipAll.lastIndex)
+                                            cleanWhipAll[aIdx]
+                                        } else {
+                                            collectedAudioWhip.getOrElse(idx) { 0f }
+                                        }
+                                        NeuralFramePrediction(
+                                            jumpPeakProb = t.pJump,
+                                            activeSkippingProb = t.pActive,
+                                            combinedVarProb = (t.pJump * (0.45f + 0.55f * t.pActive)).coerceIn(0f, 1f),
+                                            cleanWhipEnergy = whip
+                                        )
+                                    }
+                                } else {
+                                    NeuralVarEngine.evaluateOfflineSequence(collectedPoses, audioFlux200Hz, context)
+                                }
+                            }
+                        }
+                    }.getOrElse {
+                        NeuralVarEngine.evaluateOfflineSequence(collectedPoses, audioFlux200Hz, context)
+                    }
+                }
             } else {
                 null
             }

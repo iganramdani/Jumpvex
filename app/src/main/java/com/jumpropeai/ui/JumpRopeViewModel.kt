@@ -19,10 +19,14 @@ import com.jumpropeai.ai.JumpDetector
 import com.jumpropeai.ai.JumpStyle
 import com.jumpropeai.ai.KineticMove
 import com.jumpropeai.ai.KineticTrickCoach
-import com.jumpropeai.ai.NeuralVarEngine
+import com.jumpropeai.ai.NeuralFramePrediction
 import com.jumpropeai.ai.PlyometricAnalyzer
 import com.jumpropeai.ai.PlyometricSnapshot
 import com.jumpropeai.ai.PoseFrame
+import com.jumpropeai.ai.signal.KinematicSignalExtractor
+import com.jumpropeai.ai.temporal.LiveCausalJvx8Core
+import com.jumpropeai.ai.temporal.TemporalOutput
+import com.jumpropeai.ai.trick.TrickClassifier
 import com.jumpropeai.ai.SplitBattleArenaEngine
 import com.jumpropeai.ai.TouchlessGestureController
 import com.jumpropeai.ai.TripAutopsyResult
@@ -183,7 +187,15 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
     private val prefs = application.getSharedPreferences("jumpvex_prefs", Context.MODE_PRIVATE)
     private val jumpDetector = JumpDetector()
     private val fusionEngine = FusionEngine()
-    private val liveCausalTcn = NeuralVarEngine.CausalJumpTcnLite(application.applicationContext)
+    private val liveSignalExtractorV18 = KinematicSignalExtractor()
+    private val liveJvx8Core: LiveCausalJvx8Core = runCatching {
+        application.applicationContext.assets.open("models/live_causal_v18.jvxmodel").use { stream ->
+            LiveCausalJvx8Core.fromStream(stream, failLoudOnError = false)
+        }
+    }.getOrElse { LiveCausalJvx8Core.fromBytes(ByteArray(0), failLoudOnError = false) }
+    private val liveTrickClassifierV18 = TrickClassifier()
+    private var latestLiveNeuralPred: NeuralFramePrediction = NeuralFramePrediction()
+    private var latestLiveTemporalV18: TemporalOutput? = null
     private val kineticTrickCoach = KineticTrickCoach()
     private val touchlessController = TouchlessGestureController()
     private val beatSyncEngine = BeatSyncEngine()
@@ -559,9 +571,29 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
         }
 
         val liveNeural = if (isCountingAllowed) {
-            liveCausalTcn.processLiveFrame(frame, audioSnapshot)
+            val latestAudioWhip = audioSnapshot.lastOrNull()?.let { maxOf(it.wideHigh, it.high1) } ?: 0f
+            val featV18 = liveSignalExtractorV18.extract(
+                frame = frame,
+                audioHpssWhipFlux = latestAudioWhip,
+                audioLocalMadZ = (latestAudioWhip * 2.5f).coerceIn(0f, 6f)
+            )
+            liveTrickClassifierV18.observeFrame(frame, featV18)
+            val temporalV18 = liveJvx8Core.step(featV18)
+            latestLiveTemporalV18 = temporalV18
+            val pred = if (temporalV18 != null && !temporalV18.isDegradedFallback) {
+                NeuralFramePrediction(
+                    jumpPeakProb = temporalV18.pJump,
+                    activeSkippingProb = temporalV18.pActive,
+                    combinedVarProb = (temporalV18.pJump * (0.45f + 0.55f * temporalV18.pActive)).coerceIn(0f, 1f),
+                    cleanWhipEnergy = latestAudioWhip
+                )
+            } else {
+                NeuralFramePrediction(cleanWhipEnergy = latestAudioWhip)
+            }
+            latestLiveNeuralPred = pred
+            pred
         } else {
-            liveCausalTcn.latestPrediction
+            latestLiveNeuralPred
         }
 
         if (candidate != null && isCountingAllowed) {
@@ -583,7 +615,7 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
         }
 
         val kineticRes = if (isCountingAllowed) {
-            kineticTrickCoach.processFrame(
+            val coachRes = kineticTrickCoach.processFrame(
                 frame = frame,
                 isAirborne = result.isAirborne,
                 jumpAccepted = jumpsAccepted > 0,
@@ -592,6 +624,21 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
                 isShuffleMode = isShuffleMode,
                 jumpPeakTimeMs = candidate?.peakTimeMs ?: nowMs
             )
+            val temporalV18 = latestLiveTemporalV18
+            if (!isShuffleMode && jumpsAccepted > 0 && temporalV18 != null) {
+                val v18Trick = liveTrickClassifierV18.classifyJump(
+                    jumpTimestampMs = candidate?.peakTimeMs ?: nowMs,
+                    jumpAmplitude = candidate?.amplitude ?: 0f,
+                    flightMs = candidate?.let { ((it.landTimeMs - it.peakTimeMs) * 2L).coerceIn(100L, 650L) } ?: 160L,
+                    audioBurstsInFlight = if (liveNeural.cleanWhipEnergy > 0.25f) 1 else 0,
+                    visualRopePassesInFlight = 0,
+                    temporal = temporalV18,
+                    hasWorld3D = frame.capabilities.hasWorld3D
+                )
+                coachRes.copy(currentMove = v18Trick.top1)
+            } else {
+                coachRes
+            }
         } else {
             null
         }
@@ -1062,7 +1109,11 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
 
         jumpDetector.reset()
         fusionEngine.reset()
-        liveCausalTcn.reset()
+        liveSignalExtractorV18.reset()
+        liveJvx8Core.reset()
+        liveTrickClassifierV18.reset()
+        latestLiveNeuralPred = NeuralFramePrediction()
+        latestLiveTemporalV18 = null
         kineticTrickCoach.reset()
         touchlessController.reset()
         beatSyncEngine.reset()
@@ -1127,7 +1178,11 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
         stftAudioEngine.stopLiveCapture()
         jumpDetector.reset()
         fusionEngine.reset()
-        liveCausalTcn.reset()
+        liveSignalExtractorV18.reset()
+        liveJvx8Core.reset()
+        liveTrickClassifierV18.reset()
+        latestLiveNeuralPred = NeuralFramePrediction()
+        latestLiveTemporalV18 = null
         kineticTrickCoach.reset()
         touchlessController.reset()
         beatSyncEngine.reset()

@@ -26,7 +26,7 @@ On-phone Termux and Pure Rust smartphone training have been retired. All feature
    ```
 
 ## Exported Artifacts
-- `app/src/main/assets/models/live_causal_v18.jvxmodel` — Pure-Kotlin Zero-GC `JVX8` Causal MS-TCN (`< 100 µs/frame`).
-- `app/src/main/assets/models/studio_temporal_v18.onnx` — Ephemeral Video Studio ONNX Bidirectional BiGRU + MS-TCN (30s chunked overlap-add, exact JVM CI parity).
+- `app/src/main/assets/models/live_causal_v18.jvxmodel` — Pure-Kotlin Zero-GC `JVX8` Causal MS-TCN (`99.68%` LiveVolAcc on 64-video training evaluation).
+- `app/src/main/assets/models/studio_temporal_v18.onnx` — Ephemeral Video Studio ONNX Bidirectional BiGRU + MS-TCN (`98.25%` StudioVolAcc standalone; **`99.60%` VolAcc @ `56.7 µs/frame`** integrated in Heavy VAR v18 vs `98.99%` @ `74.1 µs/frame` in Heavy v17).
 - `app/src/test/resources/golden_vectors_v18.json` — Cross-runtime parity vectors verified by `Jvx8AndOnnxParityTest`.
 - `training/dataset/features_v18.jvxbin` — Compact 20-channel binary dataset enabling unskipped JVM CI benchmarks.

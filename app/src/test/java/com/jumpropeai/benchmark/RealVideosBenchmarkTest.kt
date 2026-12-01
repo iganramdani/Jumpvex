@@ -444,4 +444,244 @@ class RealVideosBenchmarkTest {
         assertTrue("Live JVX8 detected count must be positive", totalLiveDet > 0)
         assertTrue("Studio ONNX detected count must be positive", totalStudioDet > 0)
     }
+
+    /**
+     * Head-to-head benchmark on all 64 real JumpRope videos comparing:
+     * - Heavy v18: `LiveCausalJvx8Core` + `KinematicSignalExtractor` + `StudioOnnxTemporalCore` (ONNX)
+     * - Heavy v17: `NeuralVarEngine.CausalJumpTcnLite` + `NeuralVarEngine.evaluateOfflineSequence` (`var_bitemporal_v7`)
+     */
+    @Test
+    fun benchmarkHeavyV18VsV17On64RealVideos() {
+        val manifestFile = File(benchDir, "manifest64.tsv")
+        Assume.assumeTrue("Local 64-video benchmark cache not present; skipping", manifestFile.exists())
+
+        val gtFile = listOf(
+            File("../ground_truth_all_videos.csv"),
+            File("ground_truth_all_videos.csv")
+        ).firstOrNull { it.exists() }
+        Assume.assumeTrue("ground_truth_all_videos.csv not found", gtFile != null)
+
+        val assetsDir = listOf(
+            File("src/main/assets/models"),
+            File("app/src/main/assets/models")
+        ).firstOrNull { it.exists() }
+        Assume.assumeTrue("assets/models not found", assetsDir != null)
+        val jvx8File = File(assetsDir!!, "live_causal_v18.jvxmodel")
+        val onnxFile = File(assetsDir, "studio_temporal_v18.onnx")
+        Assume.assumeTrue("v18 models not present", jvx8File.exists() && onnxFile.exists())
+
+        val gtMap = LinkedHashMap<String, Pair<Int, String>>()
+        gtFile!!.readLines().drop(1).forEach { line ->
+            if (line.isBlank()) return@forEach
+            val cols = parseCsvLine(line)
+            if (cols.size >= 7) {
+                gtMap[cols[2]] = (cols[4].toIntOrNull() ?: 0) to cols[6]
+            }
+        }
+
+        val liveJvx8 = com.jumpropeai.ai.temporal.LiveCausalJvx8Core.fromBytes(jvx8File.readBytes(), failLoudOnError = true)
+        val studioOnnx = com.jumpropeai.ai.temporal.StudioOnnxTemporalCore.fromBytes(onnxFile.readBytes(), failLoudOnError = true)
+
+        var totalVideos = 0
+        var totalFrames = 0L
+        var sumGt = 0
+        var v17SumDet = 0
+        var v17AbsErr = 0
+        var v17IjrcGt = 0
+        var v17IjrcDet = 0
+        var v17Ns = 0L
+
+        var v18SumDet = 0
+        var v18AbsErr = 0
+        var v18IjrcGt = 0
+        var v18IjrcDet = 0
+        var v18Ns = 0L
+
+        studioOnnx.use { onnx ->
+            for (line in manifestFile.readLines()) {
+                if (line.isBlank()) continue
+                val parts = line.split("\t")
+                if (parts.size < 7) continue
+                val fileName = parts[1]
+                val width = parts[2].toInt()
+                val height = parts[3].toInt()
+                val poseFile = File(parts[4])
+                val wavFile = File(parts[5])
+                val (gt, notes) = gtMap[fileName] ?: continue
+
+                val frames = loadPoseTsv(poseFile, width, height)
+                if (frames.isEmpty()) continue
+
+                val stft = StftAudioEngine()
+                var flux200: List<FluxSample> = emptyList()
+                if (wavFile.exists()) {
+                    val pcm = readWav16Mono(wavFile)
+                    if (pcm.size >= 1024) {
+                        flux200 = stft.processOfflinePcm(pcm, 16_000, highRes200Hz = true)
+                    }
+                }
+                val flux100 = if (flux200.isEmpty()) {
+                    emptyList()
+                } else {
+                    ArrayList<FluxSample>((flux200.size + 1) / 2).also { out ->
+                        for (i in flux200.indices step 2) out.add(flux200[i])
+                    }
+                }
+                val hadAudio = flux100.size >= 20
+                val isShuffle = notes.contains("Ropeless", ignoreCase = true)
+                val isIjrcClip = notes.contains("speed-sprint", ignoreCase = true) || notes.contains("IJRC", ignoreCase = true)
+
+                val t17 = System.nanoTime()
+                val det17 = runHeavyPipeline(frames, flux100, flux200, hadAudio, isShuffle, useV18 = false, liveJvx8 = null, studioOnnx = null)
+                v17Ns += (System.nanoTime() - t17)
+
+                val t18 = System.nanoTime()
+                val det18 = runHeavyPipeline(frames, flux100, flux200, hadAudio, isShuffle, useV18 = true, liveJvx8 = liveJvx8, studioOnnx = onnx)
+                v18Ns += (System.nanoTime() - t18)
+
+                totalVideos++
+                totalFrames += frames.size
+                sumGt += gt
+                v17SumDet += det17
+                v17AbsErr += abs(det17 - gt)
+                v18SumDet += det18
+                v18AbsErr += abs(det18 - gt)
+                if (isIjrcClip) {
+                    v17IjrcGt += gt
+                    v17IjrcDet += det17
+                    v18IjrcGt += gt
+                    v18IjrcDet += det18
+                }
+            }
+        }
+
+        val v17Vol = (1.0 - abs(v17SumDet - sumGt).toDouble() / sumGt.coerceAtLeast(1)) * 100.0
+        val v17Strict = (1.0 - v17AbsErr.toDouble() / sumGt.coerceAtLeast(1)) * 100.0
+        val v17IjrcVol = (1.0 - abs(v17IjrcDet - v17IjrcGt).toDouble() / v17IjrcGt.coerceAtLeast(1)) * 100.0
+        val v17Us = (v17Ns / 1000.0) / totalFrames.coerceAtLeast(1L)
+
+        val v18Vol = (1.0 - abs(v18SumDet - sumGt).toDouble() / sumGt.coerceAtLeast(1)) * 100.0
+        val v18Strict = (1.0 - v18AbsErr.toDouble() / sumGt.coerceAtLeast(1)) * 100.0
+        val v18IjrcVol = (1.0 - abs(v18IjrcDet - v18IjrcGt).toDouble() / v18IjrcGt.coerceAtLeast(1)) * 100.0
+        val v18Us = (v18Ns / 1000.0) / totalFrames.coerceAtLeast(1L)
+
+        println("\n==================== HEAVY VAR BENCHMARK: v18 (JVX8+ONNX) vs v17 (NeuralVar) ====================")
+        println(String.format(Locale.US, "Videos: %d | Frames: %d | Ground Truth Jumps: %d", totalVideos, totalFrames, sumGt))
+        println(String.format(Locale.US, "Heavy v17 (var_bitemporal_v7) : Det=%4d | VolAcc=%6.2f%% | StrictAcc=%6.2f%% | IJRC=%6.2f%% | CPU=%5.1f us/f", v17SumDet, v17Vol, v17Strict, v17IjrcVol, v17Us))
+        println(String.format(Locale.US, "Heavy v18 (JVX8 + ONNX v18)   : Det=%4d | VolAcc=%6.2f%% | StrictAcc=%6.2f%% | IJRC=%6.2f%% | CPU=%5.1f us/f", v18SumDet, v18Vol, v18Strict, v18IjrcVol, v18Us))
+        println("=================================================================================================\n")
+
+        assertTrue("Heavy v18 Volume Accuracy >= 97.5%, got $v18Vol%", v18Vol >= 97.5)
+        assertTrue("Heavy v18 Strict Accuracy >= 89.0%, got $v18Strict%", v18Strict >= 89.0)
+        assertTrue("Heavy v18 IJRC Volume Accuracy >= 96.5%, got $v18IjrcVol%", v18IjrcVol >= 96.5)
+    }
+
+    private fun runHeavyPipeline(
+        frames: List<PoseFrame>,
+        flux100: List<FluxSample>,
+        flux200: List<FluxSample>,
+        hadAudio: Boolean,
+        isRopelessFootwork: Boolean,
+        useV18: Boolean,
+        liveJvx8: com.jumpropeai.ai.temporal.LiveCausalJvx8Core?,
+        studioOnnx: com.jumpropeai.ai.temporal.StudioOnnxTemporalCore?
+    ): Int {
+        val jumpDetector = JumpDetector()
+        val fusionEngine = FusionEngine()
+        val trickCoach = com.jumpropeai.ai.KineticTrickCoach()
+        val ijrcEngine = IjrcSpeedSprintEngine()
+        val metrics = MetricsTracker()
+        val causalV7 = if (!useV18) com.jumpropeai.ai.NeuralVarEngine.CausalJumpTcnLite(null) else null
+        val extractorV18 = if (useV18) com.jumpropeai.ai.signal.KinematicSignalExtractor() else null
+        liveJvx8?.reset()
+
+        val collectedFeatures = ArrayList<com.jumpropeai.ai.signal.FeatureFrame>(frames.size)
+        val evTimes = ArrayList<Long>(256)
+        var lastMoveMs = -10_000L
+        metrics.start(0L)
+
+        for (fr in frames) {
+            val det = jumpDetector.processFrame(fr, isCountingActive = true)
+            val liveNeural = if (useV18 && extractorV18 != null && liveJvx8 != null) {
+                val whip = if (hadAudio && flux100.isNotEmpty()) {
+                    val idx = ((fr.timestampMs / 10L).toInt()).coerceIn(0, flux100.lastIndex)
+                    maxOf(flux100[idx].wideHigh, flux100[idx].high1)
+                } else 0f
+                val feat = extractorV18.extract(fr, audioHpssWhipFlux = whip, audioLocalMadZ = (whip * 2.5f).coerceIn(0f, 6f))
+                collectedFeatures.add(feat)
+                val tOut = liveJvx8.step(feat)
+                com.jumpropeai.ai.NeuralFramePrediction(
+                    jumpPeakProb = tOut.pJump,
+                    activeSkippingProb = tOut.pActive,
+                    combinedVarProb = (tOut.pJump * (0.45f + 0.55f * tOut.pActive)).coerceIn(0f, 1f),
+                    cleanWhipEnergy = whip
+                )
+            } else {
+                causalV7!!.processLiveFrame(fr, flux100)
+            }
+
+            val cand = det.candidate
+            var accepted = 0
+            if (cand != null) {
+                accepted = fusionEngine.evaluateCandidate(
+                    candidate = cand,
+                    audioHistory = flux100,
+                    useAudioFusion = hadAudio,
+                    neuralVarProb = liveNeural.combinedVarProb,
+                    neuralActiveProb = liveNeural.activeSkippingProb
+                ).acceptedJumps
+            }
+            val kinRes = if (isRopelessFootwork) {
+                trickCoach.processFrame(
+                    frame = fr,
+                    isAirborne = det.isAirborne,
+                    jumpAccepted = accepted > 0,
+                    jumpAmplitude = cand?.amplitude ?: 0f,
+                    audioHistory = flux100,
+                    isShuffleMode = true,
+                    jumpPeakTimeMs = cand?.peakTimeMs ?: fr.timestampMs
+                )
+            } else null
+            val totalMoves = when {
+                accepted > 0 -> accepted
+                isRopelessFootwork && kinRes?.shuffleStepDetected == true && (fr.timestampMs - lastMoveMs) >= 270L -> 1
+                else -> 0
+            }
+            repeat(totalMoves) {
+                val evMs = maxOf((evTimes.lastOrNull() ?: -1L) + 1L, cand?.peakTimeMs ?: fr.timestampMs)
+                metrics.recordJump(evMs)
+                evTimes.add(evMs)
+                lastMoveMs = evMs
+            }
+        }
+
+        val biPreds = if (useV18 && studioOnnx != null && collectedFeatures.isNotEmpty()) {
+            val temporals = studioOnnx.analyzeSequence(collectedFeatures)
+            Array(temporals.size) { idx ->
+                val t = temporals[idx]
+                com.jumpropeai.ai.NeuralFramePrediction(
+                    jumpPeakProb = t.pJump,
+                    activeSkippingProb = t.pActive,
+                    combinedVarProb = (t.pJump * (0.45f + 0.55f * t.pActive)).coerceIn(0f, 1f),
+                    cleanWhipEnergy = 0f
+                )
+            }
+        } else {
+            com.jumpropeai.ai.NeuralVarEngine.evaluateOfflineSequence(frames, flux200, null)
+        }
+
+        val rescued = if (!isRopelessFootwork && !jumpDetector.hadSpeedSprint) {
+            com.jumpropeai.ai.NeuralVarEngine.rescueMissedRhythmicJumps(frames, biPreds, evTimes)
+        } else emptyList()
+        val hybridCount = metrics.jumpCount + rescued.size
+
+        val ijrcSummary = if (!isRopelessFootwork) {
+            ijrcEngine.analyzeOfflineSession(frames, flux200, forceCompetitionMode = false)
+        } else com.jumpropeai.ai.IjrcSprintSummary()
+
+        val useIjrc = ijrcSummary.isCompetitionSprintDetected &&
+            (!jumpDetector.hadSpeedSprint || ijrcSummary.buzzerWindow.detected) &&
+            ijrcSummary.totalAlternatingSteps > hybridCount * 1.30
+        return if (useIjrc) ijrcSummary.totalAlternatingSteps else hybridCount
+    }
 }
