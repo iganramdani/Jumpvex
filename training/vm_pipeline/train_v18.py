@@ -318,6 +318,11 @@ def train_models(
     augment: bool = True,
     teacher_studio_pt: Path | None = None,
     hard_example_mining: bool = True,
+    focal_gamma: float = 0.0,
+    count_loss_weight: float = 0.0,
+    hem_boost: float = 1.5,
+    weight_noise: float = 0.0,
+    kd_weight: float = 0.28,
 ) -> None:
     torch.manual_seed(seed)
     np.random.seed(seed)
@@ -347,9 +352,9 @@ def train_models(
     pos_w[1] = 2.5  # Left step
     pos_w[2] = 2.5  # Right step
 
-    # Pre-cache all sliding windows into contiguous RAM tensors for fast AVX2/OneDNN batching
+    # Pre-cache overlapping sliding windows into contiguous RAM tensors (stride=96 for denser boundary coverage)
     win_len = 192
-    stride = 128
+    stride = 96
     win_raw, win_norm, win_y, win_vid_idx = [], [], [], []
     for vid_idx, (x_raw, x_n, y) in enumerate(dataset):
         t_len = x_raw.shape[0]
@@ -373,15 +378,26 @@ def train_models(
     win_vid_idx_arr = np.array(win_vid_idx, dtype=np.int64)
     n_win = X_raw_all.shape[0]
     print(
-        f"Prepared {n_win} RAM-cached windows (len={win_len}, batch={batch_size}, target={target}, "
-        f"seed={seed}, lr_scale={lr_scale:.3f}, ema={ema_decay}, aug={augment}, bf16={use_hw_bf16})",
+        f"Prepared {n_win} RAM-cached windows (len={win_len}, stride={stride}, batch={batch_size}, target={target}, "
+        f"seed={seed}, lr_scale={lr_scale:.3f}, ema={ema_decay}, aug={augment}, focal={focal_gamma}, "
+        f"cnt_w={count_loss_weight}, hem={hem_boost}, w_noise={weight_noise}, kd={kd_weight})",
         flush=True,
     )
 
     def make_hard_weights(per_vid_rel_err: list[float]) -> torch.Tensor:
-        w = np.array([1.0 + 1.5 * per_vid_rel_err[v] for v in win_vid_idx_arr], dtype=np.float32)
+        w = np.array([1.0 + hem_boost * per_vid_rel_err[v] for v in win_vid_idx_arr], dtype=np.float32)
         w = w / max(float(w.mean()), 1e-4)
         return torch.tensor(w, dtype=torch.float32)
+
+    def inject_weight_noise(model: nn.Module, noise_scale: float) -> None:
+        if noise_scale <= 0.0:
+            return
+        with torch.no_grad():
+            for p in model.parameters():
+                if p.is_floating_point() and p.numel() > 1:
+                    std = float(p.std().item())
+                    if std > 1e-6:
+                        p.add_(torch.randn_like(p) * (std * noise_scale))
 
     def run_ema_training(
         model: nn.Module,
@@ -392,8 +408,9 @@ def train_models(
         teacher_probs: torch.Tensor | None,
         tag: str,
     ) -> float:
+        inject_weight_noise(model, weight_noise)
         opt = torch.optim.AdamW(model.parameters(), lr=base_lr * lr_scale, weight_decay=3e-4)
-        sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=max(epochs, 1), eta_min=base_lr * lr_scale * 0.05)
+        sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=max(epochs, 1), eta_min=base_lr * lr_scale * 0.03)
         ema_state: dict[str, torch.Tensor] | None = None
         swa_start = max(1, epochs // 2)
         last_loss = 0.0
@@ -411,21 +428,35 @@ def train_models(
                 if augment:
                     xb, yb, tb = apply_biomechanical_augment(xb, yb, is_live=is_live, tb=tb)
                 else:
-                    xb = xb + torch.randn_like(xb) * (0.025 if is_live else 0.015)
+                    # Clean-polish mode: tiny jitter only so sharp peaks crystallize cleanly
+                    xb = xb + torch.randn_like(xb) * (0.006 if is_live else 0.004)
 
                 opt.zero_grad(set_to_none=True)
                 with torch.amp.autocast("cpu", dtype=torch.bfloat16, enabled=use_hw_bf16):
                     logits = model(xb)
                     bce_elem = F.binary_cross_entropy_with_logits(logits, yb, pos_weight=pos_w, reduction="none")
+                    if focal_gamma > 0.0:
+                        probs_f = torch.sigmoid(logits)
+                        pt = yb * probs_f + (1.0 - yb) * (1.0 - probs_f)
+                        bce_elem = bce_elem * torch.pow(torch.clamp(1.0 - pt, min=1e-4), focal_gamma)
                     if win_weights is not None:
                         wb = win_weights[idx].view(-1, 1, 1)
                         hard_loss = (bce_elem * wb).mean()
                     else:
                         hard_loss = bce_elem.mean()
-                    if tb is not None:
+
+                    if count_loss_weight > 0.0:
+                        # Differentiable soft-count calibration on jump/step heads (0,1,2)
+                        probs_ev = torch.sigmoid(logits[:, :, :3])
+                        pred_mass = probs_ev.sum(dim=1) / 1.90
+                        true_mass = yb[:, :, :3].sum(dim=1) / 1.90
+                        cnt_loss = F.smooth_l1_loss(pred_mass, true_mass) / 10.0
+                        hard_loss = hard_loss + count_loss_weight * cnt_loss
+
+                    if tb is not None and kd_weight > 0.0:
                         # Knowledge Distillation from Bidirectional Studio teacher on core 5 temporal heads
                         kd_loss = F.binary_cross_entropy_with_logits(logits[:, :, :5], tb[:, :, :5])
-                        loss = 0.72 * hard_loss + 0.28 * kd_loss
+                        loss = (1.0 - kd_weight) * hard_loss + kd_weight * kd_loss
                     else:
                         loss = hard_loss
                 loss.backward()
@@ -635,6 +666,11 @@ def main() -> int:
     parser.add_argument("--no-augment", action="store_true")
     parser.add_argument("--teacher-studio-pt", default="", help="Path to frozen best Studio .pt for Live Knowledge Distillation")
     parser.add_argument("--no-hard-mining", action="store_true")
+    parser.add_argument("--focal-gamma", type=float, default=0.0)
+    parser.add_argument("--count-loss-weight", type=float, default=0.0)
+    parser.add_argument("--hem-boost", type=float, default=1.5)
+    parser.add_argument("--weight-noise", type=float, default=0.0)
+    parser.add_argument("--kd-weight", type=float, default=0.28)
     args = parser.parse_args()
 
     records = load_features_v18(Path(args.features_bin))
@@ -655,6 +691,11 @@ def main() -> int:
         augment=not args.no_augment,
         teacher_studio_pt=teacher,
         hard_example_mining=not args.no_hard_mining,
+        focal_gamma=args.focal_gamma,
+        count_loss_weight=args.count_loss_weight,
+        hem_boost=args.hem_boost,
+        weight_noise=args.weight_noise,
+        kd_weight=args.kd_weight,
     )
     return 0
 
