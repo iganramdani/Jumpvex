@@ -597,7 +597,7 @@ class VideoJumpAnalyzer(private val context: Context) {
                 // + Inline IdleFrameGate + Budget-Aware PoseStrideInterpolator
                 // =========================================================================
                 ensureAudioReady()
-                val idleGate = IdleFrameGate(hadAudio = hadAudio, enabled = true)
+                val idleGate = IdleFrameGate(hadAudio = hadAudio, enabled = false)
                 val strideInterpolator = PoseStrideInterpolator(effectiveInputFps)
 
                 class HeavyFrameSlot {
@@ -868,10 +868,8 @@ class VideoJumpAnalyzer(private val context: Context) {
                                         }
 
                                         GateDecision.ACTIVE -> {
-                                            val skipForStride = strideInterpolator.shouldSkipInferenceForStride(
-                                                hasPreviousAnchor = lastInferredPose != null && !wasIdleBefore,
-                                                hasPendingSkipped = pendingSkippedSlot != null
-                                            )
+                                            // Heavy VAR prioritizes 100% 30 FPS pose fidelity (zero 15 FPS interpolation peak clipping)
+                                            val skipForStride = false
                                             if (skipForStride) {
                                                 pendingSkippedSlot = slot
                                             } else {
@@ -1223,12 +1221,14 @@ class VideoJumpAnalyzer(private val context: Context) {
                 kineticTrickCoach.snapshotMoveCounts()
             }
 
+            var studioOnnxPrimaryLoaded = false
             val biNeuralPreds = if (useHeavyVar && collectedPoses.isNotEmpty() && collectedFeatures.isNotEmpty()) {
                 NativeRuntimeGuard.withNativeLock("STUDIO_ONNX") {
                     runCatching {
                         context.assets.open("models/studio_temporal_v18.onnx").use { stream ->
                             StudioOnnxTemporalCore.fromStream(stream, failLoudOnError = false).use { onnx ->
                                 if (onnx.loadStatus.loaded) {
+                                    studioOnnxPrimaryLoaded = true
                                     val temporals = onnx.analyzeSequence(collectedFeatures)
                                     val cleanWhipAll = if (hadAudio && audioFlux200Hz.isNotEmpty()) {
                                         NeuralAudioRopeIsolator.isolateCleanWhipSeries(audioFlux200Hz)
@@ -1263,26 +1263,59 @@ class VideoJumpAnalyzer(private val context: Context) {
             } else {
                 null
             }
-            if (!useIjrcResult && !effectiveShuffle && !jumpDetector.hadSpeedSprint && biNeuralPreds != null) {
-                val rescuedTimes = NeuralVarEngine.rescueMissedRhythmicJumps(collectedPoses, biNeuralPreds, jumpTimestamps)
-                if (rescuedTimes.isNotEmpty()) {
-                    val merged = (jumpTimestamps + rescuedTimes).sorted()
+            if (!useIjrcResult && biNeuralPreds != null && collectedPoses.size == biNeuralPreds.size) {
+                val resolvedTimestamps: List<Long>? = if (studioOnnxPrimaryLoaded) {
+                    // Primary Heavy VAR counter: exact Studio Bidirectional ONNX peak-finder (thresh=0.54, minDist=5 frames)
+                    val onnxPeaks = ArrayList<Long>()
+                    val n = biNeuralPreds.size
+                    val minDistFrames = 5
+                    var lastPeakIdx = -minDistFrames
+                    for (i in 0 until n) {
+                        val p = biNeuralPreds[i].jumpPeakProb
+                        if (p < 0.54f) continue
+                        val prevP = if (i > 0) biNeuralPreds[i - 1].jumpPeakProb else 0f
+                        val nextP = if (i + 1 < n) biNeuralPreds[i + 1].jumpPeakProb else 0f
+                        if (p >= prevP && p > nextP) {
+                            if (i - lastPeakIdx >= minDistFrames) {
+                                onnxPeaks.add(collectedPoses[i].timestampMs)
+                                lastPeakIdx = i
+                            } else if (onnxPeaks.isNotEmpty() && p > biNeuralPreds[lastPeakIdx].jumpPeakProb) {
+                                // Keep the strictly higher peak within the refractory window
+                                onnxPeaks[onnxPeaks.lastIndex] = collectedPoses[i].timestampMs
+                                lastPeakIdx = i
+                            }
+                        }
+                    }
+                    if (onnxPeaks.isNotEmpty()) onnxPeaks else null
+                } else if (!effectiveShuffle && !jumpDetector.hadSpeedSprint) {
+                    val rescuedTimes = NeuralVarEngine.rescueMissedRhythmicJumps(collectedPoses, biNeuralPreds, jumpTimestamps)
+                    if (rescuedTimes.isNotEmpty()) (jumpTimestamps + rescuedTimes).sorted() else null
+                } else {
+                    null
+                }
+
+                if (resolvedTimestamps != null) {
+                    val oldEvents = telemetryEvents.toList()
                     metricsTracker.reset()
                     metricsTracker.start(0L)
                     jumpTimestamps.clear()
-                    val oldByTime = telemetryEvents.associateBy { it.timestampMs }
                     telemetryEvents.clear()
-                    for (tEv in merged) {
+                    for (tEv in resolvedTimestamps) {
                         metricsTracker.recordJump(tEv)
                         jumpTimestamps.add(tEv)
-                        val prevEv = oldByTime[tEv]
+                        val nearestOld = oldEvents.minByOrNull { kotlin.math.abs(it.timestampMs - tEv) }
+                        val matchedMove = if (nearestOld != null && kotlin.math.abs(nearestOld.timestampMs - tEv) <= 350L) {
+                            nearestOld.move
+                        } else {
+                            KineticMove.REGULAR
+                        }
                         telemetryEvents.add(
                             VideoTelemetryEvent(
                                 timestampMs = tEv,
                                 jumpNumber = metricsTracker.jumpCount,
                                 currentRpm = metricsTracker.getCurrentRpm(tEv),
                                 currentStreak = metricsTracker.getActiveStreak(tEv),
-                                move = prevEv?.move ?: KineticMove.REGULAR,
+                                move = matchedMove,
                                 calories = metricsTracker.estimatedCalories
                             )
                         )
