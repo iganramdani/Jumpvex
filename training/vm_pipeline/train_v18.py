@@ -323,7 +323,12 @@ def train_models(
     hem_boost: float = 1.5,
     weight_noise: float = 0.0,
     kd_weight: float = 0.28,
-) -> None:
+    use_sam: bool = False,
+    sam_rho: float = 0.04,
+    teacher_probs_cache: Path | None = None,
+    use_compile: bool = False,
+    optuna_trial=None,
+) -> dict:
     torch.manual_seed(seed)
     np.random.seed(seed)
     if hasattr(torch.backends, "mkldnn"):
@@ -409,11 +414,48 @@ def train_models(
         tag: str,
     ) -> float:
         inject_weight_noise(model, weight_noise)
+        train_fn = model
+        if use_compile and hasattr(torch, "compile"):
+            try:
+                train_fn = torch.compile(model)
+            except Exception as exc:
+                print(f"[{tag}] torch.compile unavailable ({exc}); using eager CPU", flush=True)
+                train_fn = model
+
         opt = torch.optim.AdamW(model.parameters(), lr=base_lr * lr_scale, weight_decay=3e-4)
         sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=max(epochs, 1), eta_min=base_lr * lr_scale * 0.03)
         ema_state: dict[str, torch.Tensor] | None = None
         swa_start = max(1, epochs // 2)
         last_loss = 0.0
+
+        def compute_batch_loss(xb: torch.Tensor, yb: torch.Tensor, tb: torch.Tensor | None, idx: torch.Tensor):
+            logits = train_fn(xb)
+            bce_elem = F.binary_cross_entropy_with_logits(logits, yb, pos_weight=pos_w, reduction="none")
+            if focal_gamma > 0.0:
+                probs_f = torch.sigmoid(logits)
+                pt = yb * probs_f + (1.0 - yb) * (1.0 - probs_f)
+                bce_elem = bce_elem * torch.pow(torch.clamp(1.0 - pt, min=1e-4), focal_gamma)
+            if win_weights is not None:
+                wb = win_weights[idx].view(-1, 1, 1)
+                hard_loss = (bce_elem * wb).mean()
+            else:
+                hard_loss = bce_elem.mean()
+
+            if count_loss_weight > 0.0:
+                probs_ev = torch.sigmoid(logits[:, :, :3])
+                yb_ev = yb[:, :, :3]
+                inter = (probs_ev * yb_ev).sum(dim=1)
+                denom = probs_ev.sum(dim=1) + yb_ev.sum(dim=1) + 1e-4
+                dice_loss = (1.0 - (2.0 * inter + 1e-4) / denom).mean()
+                hard_loss = hard_loss + count_loss_weight * dice_loss
+
+            if tb is not None and kd_weight > 0.0:
+                kd_loss = F.binary_cross_entropy_with_logits(logits[:, :, :5], tb[:, :, :5])
+                loss = (1.0 - kd_weight) * hard_loss + kd_weight * kd_loss
+            else:
+                loss = hard_loss
+            comparable_bce = F.binary_cross_entropy_with_logits(logits, yb, pos_weight=pos_w)
+            return loss, comparable_bce
 
         model.train()
         for ep in range(1, epochs + 1):
@@ -428,41 +470,38 @@ def train_models(
                 if augment:
                     xb, yb, tb = apply_biomechanical_augment(xb, yb, is_live=is_live, tb=tb)
                 else:
-                    # Clean-polish mode: tiny jitter only so sharp peaks crystallize cleanly
                     xb = xb + torch.randn_like(xb) * (0.006 if is_live else 0.004)
 
                 opt.zero_grad(set_to_none=True)
                 with torch.amp.autocast("cpu", dtype=torch.bfloat16, enabled=use_hw_bf16):
-                    logits = model(xb)
-                    bce_elem = F.binary_cross_entropy_with_logits(logits, yb, pos_weight=pos_w, reduction="none")
-                    if focal_gamma > 0.0:
-                        probs_f = torch.sigmoid(logits)
-                        pt = yb * probs_f + (1.0 - yb) * (1.0 - probs_f)
-                        bce_elem = bce_elem * torch.pow(torch.clamp(1.0 - pt, min=1e-4), focal_gamma)
-                    if win_weights is not None:
-                        wb = win_weights[idx].view(-1, 1, 1)
-                        hard_loss = (bce_elem * wb).mean()
-                    else:
-                        hard_loss = bce_elem.mean()
-
-                    if count_loss_weight > 0.0:
-                        # Scale-invariant Soft-Dice Peak Loss on jump/step heads (0,1,2):
-                        # sharpens true peaks and suppresses false-positive double-peaks without crushing recall!
-                        probs_ev = torch.sigmoid(logits[:, :, :3])
-                        yb_ev = yb[:, :, :3]
-                        inter = (probs_ev * yb_ev).sum(dim=1)
-                        denom = probs_ev.sum(dim=1) + yb_ev.sum(dim=1) + 1e-4
-                        dice_loss = (1.0 - (2.0 * inter + 1e-4) / denom).mean()
-                        hard_loss = hard_loss + count_loss_weight * dice_loss
-
-                    if tb is not None and kd_weight > 0.0:
-                        # Knowledge Distillation from Bidirectional Studio teacher on core 5 temporal heads
-                        kd_loss = F.binary_cross_entropy_with_logits(logits[:, :, :5], tb[:, :, :5])
-                        loss = (1.0 - kd_weight) * hard_loss + kd_weight * kd_loss
-                    else:
-                        loss = hard_loss
-                    comparable_bce = F.binary_cross_entropy_with_logits(logits, yb, pos_weight=pos_w)
+                    loss, comparable_bce = compute_batch_loss(xb, yb, tb, idx)
                 loss.backward()
+
+                if use_sam and sam_rho > 0.0:
+                    # Sharpness-Aware Minimization (SAM) step 1: ascend to worst-case neighbor
+                    with torch.no_grad():
+                        grad_norm = torch.norm(
+                            torch.stack([p.grad.norm(p=2) for p in model.parameters() if p.grad is not None]),
+                            p=2,
+                        )
+                        scale = sam_rho / (grad_norm + 1e-12)
+                        e_ws = []
+                        for p in model.parameters():
+                            if p.grad is None:
+                                e_ws.append(None)
+                            else:
+                                e_w = p.grad * scale
+                                p.add_(e_w)
+                                e_ws.append(e_w)
+                    opt.zero_grad(set_to_none=True)
+                    with torch.amp.autocast("cpu", dtype=torch.bfloat16, enabled=use_hw_bf16):
+                        loss2, _ = compute_batch_loss(xb, yb, tb, idx)
+                    loss2.backward()
+                    with torch.no_grad():
+                        for p, e_w in zip(model.parameters(), e_ws):
+                            if e_w is not None:
+                                p.sub_(e_w)
+
                 torch.nn.utils.clip_grad_norm_(model.parameters(), 1.5)
                 opt.step()
                 tot_loss += float(comparable_bce.item())
@@ -484,6 +523,17 @@ def train_models(
             last_loss = tot_loss / max(steps, 1)
             if ep == 1 or ep == epochs or ep % 10 == 0:
                 print(f"[{tag}] Epoch {ep}/{epochs} loss={last_loss:.4f}", flush=True)
+
+            # Optuna ASHA/Median mid-epoch pruning checkpoint (saves 2x-3x CPU on weak trials)
+            if optuna_trial is not None and ep in (18, 36, 54) and ep < epochs:
+                thresh = 0.48 if is_live else 0.54
+                iv, istr, _, _, _ = evaluate_metrics(model, records, norm_mean, norm_std, is_live, thresh)
+                inter_sc = 0.55 * istr + 0.45 * iv - 8.0 * last_loss
+                optuna_trial.report(inter_sc, step=ep)
+                if optuna_trial.should_prune():
+                    import optuna
+                    raise optuna.TrialPruned()
+                model.train()
 
         # Compare final raw weights vs EMA/SWA weights and keep the strictly smarter one
         if ema_state is not None:
@@ -534,22 +584,31 @@ def train_models(
     if train_live:
         # Optional Knowledge Distillation: Studio Bidirectional -> Live Causal
         teacher_probs = None
-        teacher_path = teacher_studio_pt if (teacher_studio_pt and teacher_studio_pt.exists()) else None
-        if teacher_path is not None or train_studio:
-            t_model = StudioBiGruTcn(norm_mean, norm_std, NUM_CHANNELS, NUM_OUTPUTS, hidden=48)
-            if teacher_path is not None:
-                t_model.load_state_dict(torch.load(teacher_path, map_location="cpu", weights_only=True))
-                print(f"[Live JVX8] Knowledge Distillation active from Studio teacher: {teacher_path}", flush=True)
-            else:
-                t_model.load_state_dict(studio_model.state_dict())
-                print("[Live JVX8] Knowledge Distillation active from freshly trained Studio teacher", flush=True)
-            t_model.eval()
-            with torch.no_grad():
-                t_chunks = []
-                for i in range(0, n_win, 128):
-                    t_logits = t_model(X_raw_all[i : i + 128])
-                    t_chunks.append(torch.sigmoid(t_logits[:, :, :5]))
-                teacher_probs = torch.cat(t_chunks, dim=0).contiguous()
+        if teacher_probs_cache and teacher_probs_cache.exists():
+            cached = torch.load(teacher_probs_cache, map_location="cpu", weights_only=True)
+            if isinstance(cached, torch.Tensor) and cached.shape[0] == n_win:
+                teacher_probs = cached.contiguous()
+                print(f"[Live JVX8] Loaded precomputed Studio teacher probs from {teacher_probs_cache} ({tuple(teacher_probs.shape)})", flush=True)
+        if teacher_probs is None:
+            teacher_path = teacher_studio_pt if (teacher_studio_pt and teacher_studio_pt.exists()) else None
+            if teacher_path is not None or train_studio:
+                t_model = StudioBiGruTcn(norm_mean, norm_std, NUM_CHANNELS, NUM_OUTPUTS, hidden=48)
+                if teacher_path is not None:
+                    t_model.load_state_dict(torch.load(teacher_path, map_location="cpu", weights_only=True))
+                    print(f"[Live JVX8] Knowledge Distillation active from Studio teacher: {teacher_path}", flush=True)
+                else:
+                    t_model.load_state_dict(studio_model.state_dict())
+                    print("[Live JVX8] Knowledge Distillation active from freshly trained Studio teacher", flush=True)
+                t_model.eval()
+                with torch.no_grad():
+                    t_chunks = []
+                    for i in range(0, n_win, 128):
+                        t_logits = t_model(X_raw_all[i : i + 128])
+                        t_chunks.append(torch.sigmoid(t_logits[:, :, :5]))
+                    teacher_probs = torch.cat(t_chunks, dim=0).contiguous()
+                if teacher_probs_cache:
+                    teacher_probs_cache.parent.mkdir(parents=True, exist_ok=True)
+                    torch.save(teacher_probs, teacher_probs_cache)
 
         live_weights = None
         if hard_example_mining and live_ckpt and live_ckpt.exists():
@@ -635,23 +694,24 @@ def train_models(
     golden_path.write_text(json.dumps(golden), encoding="utf-8")
 
     # Write machine-readable metrics summary for independent Live & Studio ratchets
+    metrics = {
+        "target": target,
+        "live_vol_acc": round(live_vol, 4),
+        "live_strict_acc": round(live_strict, 4),
+        "live_det": live_det,
+        "live_loss": round(last_live_loss, 5),
+        "live_score": round(live_score, 4),
+        "studio_vol_acc": round(studio_vol, 4),
+        "studio_strict_acc": round(studio_strict, 4),
+        "studio_det": studio_det,
+        "studio_loss": round(last_studio_loss, 5),
+        "studio_score": round(studio_score, 4),
+        "total_gt": total_gt,
+        "combined_score": round(combined_score, 4),
+    }
     if ckpt_dir:
-        metrics = {
-            "target": target,
-            "live_vol_acc": round(live_vol, 4),
-            "live_strict_acc": round(live_strict, 4),
-            "live_det": live_det,
-            "live_loss": round(last_live_loss, 5),
-            "live_score": round(live_score, 4),
-            "studio_vol_acc": round(studio_vol, 4),
-            "studio_strict_acc": round(studio_strict, 4),
-            "studio_det": studio_det,
-            "studio_loss": round(last_studio_loss, 5),
-            "studio_score": round(studio_score, 4),
-            "total_gt": total_gt,
-            "combined_score": round(combined_score, 4),
-        }
         (ckpt_dir / "last_metrics.json").write_text(json.dumps(metrics, indent=2), encoding="utf-8")
+    return metrics
 
 
 def main() -> int:
@@ -668,18 +728,23 @@ def main() -> int:
     parser.add_argument("--ema-decay", type=float, default=0.992)
     parser.add_argument("--no-augment", action="store_true")
     parser.add_argument("--teacher-studio-pt", default="", help="Path to frozen best Studio .pt for Live Knowledge Distillation")
+    parser.add_argument("--teacher-probs-cache", default="", help="Path to precomputed Studio teacher probs .pt tensor")
     parser.add_argument("--no-hard-mining", action="store_true")
     parser.add_argument("--focal-gamma", type=float, default=0.0)
     parser.add_argument("--count-loss-weight", type=float, default=0.0)
     parser.add_argument("--hem-boost", type=float, default=1.5)
     parser.add_argument("--weight-noise", type=float, default=0.0)
     parser.add_argument("--kd-weight", type=float, default=0.28)
+    parser.add_argument("--use-sam", action="store_true", help="Enable Sharpness-Aware Minimization (SAM)")
+    parser.add_argument("--sam-rho", type=float, default=0.04)
+    parser.add_argument("--compile", action="store_true", help="Enable torch.compile CPU kernel fusion")
     args = parser.parse_args()
 
     records = load_features_v18(Path(args.features_bin))
     print(f"Loaded {len(records)} videos from {args.features_bin}", flush=True)
     ckpt = Path(args.ckpt_dir) if args.ckpt_dir else None
     teacher = Path(args.teacher_studio_pt) if args.teacher_studio_pt else None
+    t_cache = Path(args.teacher_probs_cache) if args.teacher_probs_cache else None
     train_models(
         records=records,
         epochs=args.epochs,
@@ -699,6 +764,10 @@ def main() -> int:
         hem_boost=args.hem_boost,
         weight_noise=args.weight_noise,
         kd_weight=args.kd_weight,
+        use_sam=args.use_sam,
+        sam_rho=args.sam_rho,
+        teacher_probs_cache=t_cache,
+        use_compile=args.compile,
     )
     return 0
 
