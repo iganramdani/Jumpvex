@@ -1,5 +1,6 @@
 package com.jumpropeai.workout
 
+import com.jumpropeai.data.SessionSource
 import com.jumpropeai.data.WorkoutSession
 
 data class SkillNode(
@@ -24,23 +25,27 @@ data class AdaptiveWeekPlan(
  * Jumpvex v5.0 — AI-Verified Interactive Skill Tree DAG & 6-Week Adaptive Training Engine.
  *
  * Unlike manual checklist apps, every Skill Tree node unlocks ONLY when real on-device AI
- * workout sessions verify the physical reps, form score, and zero-trip streak criteria.
+ * Live Camera workout sessions verify the physical reps, form score, and zero-trip streak criteria.
  */
 object SkillAcademyEngine {
 
     fun evaluateSkillTree(sessions: List<WorkoutSession>): List<SkillNode> {
-        val totalJumps = sessions.sumOf { it.jumpCount }
-        val bestStreak = sessions.maxOfOrNull { it.bestStreak } ?: 0
-        val bestBoxerClean = sessions.filter { it.formScore >= 80 && it.trips == 0 }
+        val liveSessions = sessions.filter {
+            it.sessionSource == SessionSource.LIVE_CAMERA &&
+                !it.modeLabel.startsWith("Video •", ignoreCase = true)
+        }
+        val totalJumps = liveSessions.sumOf { it.jumpCount }
+        val bestStreak = liveSessions.maxOfOrNull { it.bestStreak } ?: 0
+        val bestBoxerClean = liveSessions.filter { it.formScore >= 80 && it.trips == 0 }
             .maxOfOrNull { it.moveBreakdown["Boxer Step"] ?: 0 } ?: 0
-        val totalCrissCross = sessions.sumOf { it.moveBreakdown["Criss-Cross"] ?: 0 }
-        val bestDuSession = sessions.maxOfOrNull { it.moveBreakdown["Double Under"] ?: 0 } ?: 0
-        val totalShuffle = sessions.sumOf {
+        val totalCrissCross = liveSessions.sumOf { it.moveBreakdown["Criss-Cross"] ?: 0 }
+        val bestDuSession = liveSessions.maxOfOrNull { it.moveBreakdown["Double Under"] ?: 0 } ?: 0
+        val totalShuffle = liveSessions.sumOf {
             (it.moveBreakdown["Running Man"] ?: 0) +
                 (it.moveBreakdown["T-Step"] ?: 0) +
                 (it.moveBreakdown["Charleston"] ?: 0)
         }
-        val best30s = sessions.filter { it.modeType == WorkoutModeType.IJRU_SPEED_30S }
+        val best30s = liveSessions.filter { it.modeType == WorkoutModeType.IJRU_SPEED_30S }
             .maxOfOrNull { it.jumpCount } ?: 0
 
         return listOf(

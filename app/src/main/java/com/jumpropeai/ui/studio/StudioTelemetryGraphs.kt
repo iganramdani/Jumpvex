@@ -1,0 +1,566 @@
+package com.jumpropeai.ui.studio
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.jumpropeai.ai.TelemetryChartPoint
+import com.jumpropeai.ai.RichTelemetrySeries
+import com.jumpropeai.ui.theme.DeepMidnight
+import com.jumpropeai.ui.theme.IceMint
+import com.jumpropeai.ui.theme.MidnightBorder
+import com.jumpropeai.ui.theme.MidnightElevated
+import com.jumpropeai.ui.theme.MidnightSurface
+import com.jumpropeai.ui.theme.TextPrimary
+import com.jumpropeai.ui.theme.TextSecondary
+import com.jumpropeai.video.VideoAnalysisResult
+import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.roundToInt
+
+private val SkyCyan = Color(0xFF38BDF8)
+private val CoralAlert = Color(0xFFFB7185)
+private val GoldAccent = Color(0xFFF59E0B)
+
+/**
+ * Peak-preserving min/max bucket decimation capping chart series to `<= maxPoints` (default 180)
+ * so 30 Hz scrubbing stays smooth on Mali-G52 without hiding high-frequency sprint peaks or trips.
+ */
+internal fun decimateTelemetryPeakPreserving(
+    points: List<TelemetryChartPoint>,
+    maxPoints: Int = 180
+): List<TelemetryChartPoint> {
+    if (points.size <= maxPoints || maxPoints < 4) return points
+    val buckets = maxPoints / 2
+    val out = ArrayList<TelemetryChartPoint>(buckets * 2)
+    val n = points.size
+    for (b in 0 until buckets) {
+        val start = (b * n) / buckets
+        val end = (((b + 1) * n) / buckets).coerceAtMost(n)
+        if (start >= end) continue
+        var minPt = points[start]
+        var maxPt = points[start]
+        var minKey = minPt.ropeRps + minPt.neuralVarProb
+        var maxKey = maxPt.ropeRps + maxPt.neuralVarProb
+        var hasTrip = minPt.isTripZone
+        var hasRopePass = minPt.visualRopePass
+        for (i in start + 1 until end) {
+            val p = points[i]
+            if (p.isTripZone) hasTrip = true
+            if (p.visualRopePass) hasRopePass = true
+            val k = p.ropeRps + p.neuralVarProb
+            if (k < minKey) {
+                minKey = k
+                minPt = p
+            }
+            if (k > maxKey) {
+                maxKey = k
+                maxPt = p
+            }
+        }
+        val first = if (minPt.timeMs <= maxPt.timeMs) minPt else maxPt
+        val second = if (minPt.timeMs <= maxPt.timeMs) maxPt else minPt
+        out.add(first.copy(isTripZone = first.isTripZone || hasTrip, visualRopePass = first.visualRopePass || hasRopePass))
+        if (second !== first) {
+            out.add(second)
+        }
+    }
+    return out
+}
+
+/**
+ * Upgraded Sub-Tab 2: Step Speed vs Rope Rotation Speed (decimated <= 180 pts, cached Path & area fill)
+ * + 5-Second Competition Pace Splits.
+ */
+@Composable
+fun StudioSpeedAndSplitsGraphs(
+    result: VideoAnalysisResult,
+    scrubTimeMs: Long,
+    onScrubTimeChanged: (Long) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val series: RichTelemetrySeries = result.telemetrySeries
+    var showPerMinute by remember { mutableStateOf(true) }
+    val decimated = remember(result) { decimateTelemetryPeakPreserving(series.points, 180) }
+    val cachedStepPath = remember(result) { Path() }
+    val cachedRopePath = remember(result) { Path() }
+    val cachedRopeFill = remember(result) { Path() }
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        if (decimated.size >= 4) {
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = MidnightSurface,
+                border = BorderStroke(1.dp, MidnightBorder),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(14.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Step Speed vs Rope Rotation",
+                                color = TextPrimary,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "Peak Rope ${(series.peakRopeRps * 60f).roundToInt()} RPM • Peak Step ${(series.peakStepSps * 60f).roundToInt()} SPM",
+                                color = TextSecondary,
+                                fontSize = 11.5.sp
+                            )
+                        }
+                        Surface(
+                            onClick = { showPerMinute = !showPerMinute },
+                            shape = CircleShape,
+                            color = MidnightElevated,
+                            border = BorderStroke(1.dp, IceMint.copy(alpha = 0.45f)),
+                            modifier = Modifier.defaultMinSize(minHeight = 36.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 11.dp)) {
+                                Text(
+                                    text = if (showPerMinute) "SPM / RPM" else "SPS / RPS",
+                                    color = IceMint,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.height(6.dp))
+
+                    val activePt = remember(series.points, scrubTimeMs) {
+                        val idx = ((scrubTimeMs.toFloat() / max(1L, result.durationMs)) * series.points.lastIndex)
+                            .roundToInt()
+                            .coerceIn(0, series.points.lastIndex)
+                        series.points[idx]
+                    }
+                    val unitMult = if (showPerMinute) 60f else 1f
+                    val stepLabel = if (showPerMinute) "${(activePt.stepSps * 60f).roundToInt()} SPM" else String.format(Locale.US, "%.2f SPS", activePt.stepSps)
+                    val ropeLabel = if (showPerMinute) "${(activePt.ropeRps * 60f).roundToInt()} RPM" else String.format(Locale.US, "%.2f RPS", activePt.ropeRps)
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("● Rope: $ropeLabel", color = IceMint, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Text("● Step: $stepLabel", color = SkyCyan, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
+
+                    Spacer(Modifier.height(8.dp))
+
+                    val maxRate = maxOf(series.peakRopeRps, series.peakStepSps, 3f) * unitMult * 1.12f
+                    val areaBrush = remember {
+                        Brush.verticalGradient(
+                            colors = listOf(IceMint.copy(alpha = 0.24f), Color.Transparent)
+                        )
+                    }
+                    var lastCanvasW by remember(result, showPerMinute) { mutableStateOf(-1f) }
+                    var lastCanvasH by remember(result, showPerMinute) { mutableStateOf(-1f) }
+
+                    Canvas(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(148.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(DeepMidnight)
+                            .pointerInput(result.durationMs) {
+                                detectTapGestures { offset ->
+                                    val frac = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                    onScrubTimeChanged((frac * result.durationMs).toLong())
+                                }
+                            }
+                            .pointerInput(result.durationMs) {
+                                detectHorizontalDragGestures { change, _ ->
+                                    change.consume()
+                                    val frac = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                    onScrubTimeChanged((frac * result.durationMs).toLong())
+                                }
+                            }
+                    ) {
+                        val w = size.width
+                        val h = size.height
+                        val padV = 12f
+                        val plotH = h - padV * 2f
+
+                        for (g in 1..3) {
+                            val gy = padV + plotH * (1f - g / 4f)
+                            drawLine(MidnightBorder.copy(alpha = 0.50f), Offset(0f, gy), Offset(w, gy), 1f)
+                        }
+
+                        if (w != lastCanvasW || h != lastCanvasH) {
+                            lastCanvasW = w
+                            lastCanvasH = h
+                            cachedStepPath.reset()
+                            cachedRopePath.reset()
+                            cachedRopeFill.reset()
+                            for (i in decimated.indices) {
+                                val x = (i.toFloat() / max(1, decimated.lastIndex)) * w
+                                val pt = decimated[i]
+                                val yStep = padV + plotH * (1f - ((pt.stepSps * unitMult) / maxRate).coerceIn(0f, 1f))
+                                val yRope = padV + plotH * (1f - ((pt.ropeRps * unitMult) / maxRate).coerceIn(0f, 1f))
+                                if (i == 0) {
+                                    cachedStepPath.moveTo(x, yStep)
+                                    cachedRopePath.moveTo(x, yRope)
+                                    cachedRopeFill.moveTo(x, h)
+                                    cachedRopeFill.lineTo(x, yRope)
+                                } else {
+                                    cachedStepPath.lineTo(x, yStep)
+                                    cachedRopePath.lineTo(x, yRope)
+                                    cachedRopeFill.lineTo(x, yRope)
+                                }
+                            }
+                            cachedRopeFill.lineTo(w, h)
+                            cachedRopeFill.close()
+                        }
+
+                        for (i in decimated.indices) {
+                            if (decimated[i].isTripZone) {
+                                val x = (i.toFloat() / max(1, decimated.lastIndex)) * w
+                                drawRect(
+                                    color = CoralAlert.copy(alpha = 0.18f),
+                                    topLeft = Offset(x - 2f, 0f),
+                                    size = Size(max(4f, w / decimated.size), h)
+                                )
+                            }
+                        }
+
+                        drawPath(path = cachedRopeFill, brush = areaBrush)
+                        drawPath(
+                            path = cachedStepPath,
+                            color = SkyCyan,
+                            style = Stroke(width = 3.0f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                        )
+                        drawPath(
+                            path = cachedRopePath,
+                            color = IceMint,
+                            style = Stroke(width = 3.6f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                        )
+
+                        val cursorX = ((scrubTimeMs.toFloat() / max(1L, result.durationMs)) * w).coerceIn(0f, w)
+                        drawLine(Color.White.copy(alpha = 0.92f), Offset(cursorX, 0f), Offset(cursorX, h), 2.2f)
+                        drawCircle(IceMint, radius = 4.5f, center = Offset(cursorX, padV))
+                    }
+                }
+            }
+        }
+
+        if (series.splits5s.isNotEmpty()) {
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = MidnightSurface,
+                border = BorderStroke(1.dp, MidnightBorder),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(14.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("5-Second Pace Splits", color = TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                        val dropTxt = if (series.fatigueDropPct >= 0f) {
+                            String.format(Locale.US, "Fatigue: -%.1f%%", series.fatigueDropPct)
+                        } else {
+                            String.format(Locale.US, "Negative Split: +%.1f%%", abs(series.fatigueDropPct))
+                        }
+                        Text(
+                            text = dropTxt,
+                            color = if (series.fatigueDropPct <= 12f) IceMint else GoldAccent,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+
+                    Spacer(Modifier.height(10.dp))
+
+                    val maxSplitSteps = (series.splits5s.maxOfOrNull { it.totalSteps } ?: 1).coerceAtLeast(1)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(104.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.Bottom
+                    ) {
+                        series.splits5s.take(8).forEach { sp ->
+                            val frac = (sp.totalSteps.toFloat() / maxSplitSteps.toFloat()).coerceIn(0.08f, 1f)
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Bottom
+                            ) {
+                                Text("${sp.totalSteps}", color = IceMint, fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold)
+                                Spacer(Modifier.height(3.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height((58f * frac).dp)
+                                        .clip(RoundedCornerShape(topStart = 6.dp, topEnd = 6.dp))
+                                        .background(IceMint.copy(alpha = 0.85f))
+                                )
+                                Spacer(Modifier.height(4.dp))
+                                Text(sp.label, color = TextSecondary, fontSize = 10.sp, textAlign = TextAlign.Center, maxLines = 1)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Upgraded Sub-Tab 3: VAR Neural Probability + Visual Rope Passes (decimated <= 180 pts, cached Path)
+ * + Zoomed ±2.5s Leg-Drive & Clean HPSS Whip Oscilloscope.
+ */
+@Composable
+fun StudioVarAndLegDriveGraphs(
+    result: VideoAnalysisResult,
+    scrubTimeMs: Long,
+    onScrubTimeChanged: (Long) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val series = result.telemetrySeries
+    val decimated = remember(result) { decimateTelemetryPeakPreserving(series.points, 180) }
+    val cachedProbPath = remember(result) { Path() }
+    val cachedProbFill = remember(result) { Path() }
+    val oscPath = remember(result) { Path() }
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        if (decimated.size >= 4) {
+            val activePt = remember(series.points, scrubTimeMs) {
+                val idx = ((scrubTimeMs.toFloat() / max(1L, result.durationMs)) * series.points.lastIndex)
+                    .roundToInt()
+                    .coerceIn(0, series.points.lastIndex)
+                series.points[idx]
+            }
+
+            // Card 1: VAR Neural Probability + Visual Rope Passes
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = MidnightSurface,
+                border = BorderStroke(1.dp, IceMint.copy(alpha = 0.45f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(14.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("VAR Neural Prob & Rope Passes", color = TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                            Text("Visual Passes: ${series.verifiedVisualRopePasses} • Mean Conf: ${series.meanNeuralConfidencePct}%", color = TextSecondary, fontSize = 11.5.sp)
+                        }
+                        Text(
+                            text = "P=${(activePt.neuralVarProb * 100f).roundToInt()}%",
+                            color = IceMint,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                    }
+
+                    Spacer(Modifier.height(8.dp))
+
+                    val probBrush = remember {
+                        Brush.verticalGradient(colors = listOf(IceMint.copy(alpha = 0.28f), Color.Transparent))
+                    }
+                    var lastW by remember(result) { mutableStateOf(-1f) }
+                    var lastH by remember(result) { mutableStateOf(-1f) }
+
+                    Canvas(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(126.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(DeepMidnight)
+                            .pointerInput(result.durationMs) {
+                                detectTapGestures { offset ->
+                                    val frac = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                    onScrubTimeChanged((frac * result.durationMs).toLong())
+                                }
+                            }
+                            .pointerInput(result.durationMs) {
+                                detectHorizontalDragGestures { change, _ ->
+                                    change.consume()
+                                    val frac = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                    onScrubTimeChanged((frac * result.durationMs).toLong())
+                                }
+                            }
+                    ) {
+                        val w = size.width
+                        val h = size.height
+                        val padV = 12f
+                        val plotH = h - padV * 2f
+
+                        val y50 = padV + plotH * 0.5f
+                        drawLine(MidnightBorder, Offset(0f, y50), Offset(w, y50), 1f)
+
+                        if (w != lastW || h != lastH) {
+                            lastW = w
+                            lastH = h
+                            cachedProbPath.reset()
+                            cachedProbFill.reset()
+                            for (i in decimated.indices) {
+                                val x = (i.toFloat() / max(1, decimated.lastIndex)) * w
+                                val yP = padV + plotH * (1f - decimated[i].neuralVarProb.coerceIn(0f, 1f))
+                                if (i == 0) {
+                                    cachedProbPath.moveTo(x, yP)
+                                    cachedProbFill.moveTo(x, h)
+                                    cachedProbFill.lineTo(x, yP)
+                                } else {
+                                    cachedProbPath.lineTo(x, yP)
+                                    cachedProbFill.lineTo(x, yP)
+                                }
+                            }
+                            cachedProbFill.lineTo(w, h)
+                            cachedProbFill.close()
+                        }
+
+                        for (i in decimated.indices) {
+                            if (decimated[i].visualRopePass) {
+                                val x = (i.toFloat() / max(1, decimated.lastIndex)) * w
+                                drawRect(
+                                    color = SkyCyan.copy(alpha = 0.85f),
+                                    topLeft = Offset(x - 1.5f, 4f),
+                                    size = Size(3f, 14f)
+                                )
+                            }
+                        }
+
+                        drawPath(path = cachedProbFill, brush = probBrush)
+                        drawPath(
+                            path = cachedProbPath,
+                            color = IceMint,
+                            style = Stroke(width = 3.2f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                        )
+
+                        val cursorX = ((scrubTimeMs.toFloat() / max(1L, result.durationMs)) * w).coerceIn(0f, w)
+                        drawLine(GoldAccent, Offset(cursorX, 0f), Offset(cursorX, h), 2.2f)
+                    }
+                }
+            }
+
+            // Card 2: Zoomed ±2.5s Leg-Drive & HPSS Clean-Whip Oscilloscope
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = MidnightSurface,
+                border = BorderStroke(1.dp, MidnightBorder),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(14.dp)) {
+                    Text("Leg-Drive & Clean-Whip (±2.5s Zoom)", color = TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                    Text("Gold = rope whip • Cyan = L/R knee-ankle drive", color = TextSecondary, fontSize = 11.5.sp)
+                    Spacer(Modifier.height(8.dp))
+
+                    Canvas(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(114.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(DeepMidnight)
+                    ) {
+                        val w = size.width
+                        val h = size.height
+                        val midY = h * 0.5f
+                        val winHalfMs = 2_500L
+                        val tLo = scrubTimeMs - winHalfMs
+                        val tHi = scrubTimeMs + winHalfMs
+
+                        drawLine(MidnightBorder, Offset(0f, midY), Offset(w, midY), 1f)
+
+                        oscPath.reset()
+                        var started = false
+                        for (pt in series.points) {
+                            if (pt.timeMs < tLo) continue
+                            if (pt.timeMs > tHi) break
+                            val x = ((pt.timeMs - tLo).toFloat() / (winHalfMs * 2f)) * w
+                            val barH = max(pt.cleanWhipEnergy, pt.whipEnergy) * (h * 0.82f)
+                            if (barH > 2f) {
+                                drawRect(
+                                    color = GoldAccent.copy(alpha = 0.44f),
+                                    topLeft = Offset(x - 2f, h - barH),
+                                    size = Size(4f, barH)
+                                )
+                            }
+                            val wy = midY - pt.legOscillator * (h * 0.40f)
+                            if (!started) {
+                                oscPath.moveTo(x, wy)
+                                started = true
+                            } else {
+                                oscPath.lineTo(x, wy)
+                            }
+                        }
+                        if (started) {
+                            drawPath(
+                                path = oscPath,
+                                color = SkyCyan,
+                                style = Stroke(width = 3.0f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                            )
+                        }
+
+                        for (ev in result.telemetryEvents) {
+                            if (ev.timestampMs < tLo) continue
+                            if (ev.timestampMs > tHi) break
+                            val x = ((ev.timestampMs - tLo).toFloat() / (winHalfMs * 2f)) * w
+                            val isRight = (ev.jumpNumber % 2 == 1)
+                            drawCircle(
+                                color = if (isRight) IceMint else SkyCyan,
+                                radius = if (isRight) 5.0f else 3.8f,
+                                center = Offset(x, if (isRight) h * 0.22f else h * 0.78f)
+                            )
+                        }
+
+                        drawLine(Color.White, Offset(w * 0.5f, 0f), Offset(w * 0.5f, h), 2f)
+                    }
+                }
+            }
+        }
+    }
+}

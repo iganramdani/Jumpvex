@@ -204,12 +204,16 @@ object WorkoutCardRenderer {
         presentationTimeMs: Long,
         totalDurationMs: Long,
         template: WatermarkTemplate,
-        overlayScale: Float
+        overlayScale: Float,
+        clearCanvas: Boolean = true,
+        reusableCanvas: Canvas? = null
     ) {
         val canvasW = targetBitmap.width
         val canvasH = targetBitmap.height
-        val canvas = Canvas(targetBitmap)
-        canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
+        val canvas = reusableCanvas ?: Canvas(targetBitmap)
+        if (clearCanvas) {
+            canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
+        }
 
         // O(log N) binary search for latest jump event at or before presentationTimeMs
         val idx = findLastEventAtOrBefore(events, presentationTimeMs)

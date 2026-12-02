@@ -501,6 +501,13 @@ fun SkillAcademyDialog(
                     color = TextSecondary,
                     fontSize = 12.sp
                 )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = "Calculated from Live Camera sessions only",
+                    color = IceMint,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
                 Spacer(Modifier.height(14.dp))
 
                 skillNodes.forEach { node ->

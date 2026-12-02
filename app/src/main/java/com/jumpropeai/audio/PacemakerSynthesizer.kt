@@ -41,6 +41,8 @@ class PacemakerSynthesizer(
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var loopJob: Job? = null
+    @Volatile
+    private var activeTrack: AudioTrack? = null
     private val normalClickPcm: ShortArray = synthesizeClick(freqHz = 1180.0, decay = 9.5)
     private val accentClickPcm: ShortArray = synthesizeClick(freqHz = 1960.0, decay = 7.0)
     private val zeroPcm = ShortArray(CHUNK_SILENCE_MAX)
@@ -50,32 +52,41 @@ class PacemakerSynthesizer(
         private set
 
     @Volatile
-    var targetRpm: Int = 160
+    var targetRpm: Int = 0
         private set
 
     fun configure(newMode: PacemakerMode, newRpm: Int) {
+        if (newMode == PacemakerMode.OFF || newRpm <= 0) {
+            mode = PacemakerMode.OFF
+            targetRpm = 0
+            stop()
+            return
+        }
         mode = newMode
-        targetRpm = newRpm.coerceIn(100, 420)
+        val maxRpm = if (newMode == PacemakerMode.IJRC_SPRINT) 500 else 300
+        targetRpm = newRpm.coerceIn(30, maxRpm)
     }
 
     fun start() {
         stop()
-        if (mode == PacemakerMode.OFF) return
+        if (mode == PacemakerMode.OFF || targetRpm <= 0) return
         loopJob = scope.launch {
             var beatIndex = 0
             var totalFramesWritten = 0L
             val track = buildAudioTrack() ?: return@launch
+            activeTrack = track
             try {
                 track.play()
-                while (isActive && mode != PacemakerMode.OFF) {
+                while (isActive && mode != PacemakerMode.OFF && targetRpm > 0) {
                     val elapsedSec = totalFramesWritten / SAMPLE_RATE.toLong()
                     val effectiveRpm = when (mode) {
                         PacemakerMode.SPEED_LADDER ->
-                            (targetRpm + (elapsedSec / 30L).toInt() * 15).coerceAtMost(420)
+                            (targetRpm + (elapsedSec / 30L).toInt() * 15).coerceIn(30, 300)
                         PacemakerMode.IJRC_SPRINT ->
-                            max(320, targetRpm)
-                        else -> targetRpm
+                            targetRpm.coerceIn(30, 500)
+                        else -> targetRpm.coerceIn(30, 300)
                     }
+                    if (effectiveRpm <= 0) break
                     val periodSamples = max(CLICK_SAMPLES + 64, (SAMPLE_RATE * 60.0 / effectiveRpm).roundToInt())
                     val isAccent = when (mode) {
                         PacemakerMode.DOUBLE_UNDER_DRILL -> (beatIndex % 5 == 4)
@@ -87,7 +98,7 @@ class PacemakerSynthesizer(
                     track.write(pcm, 0, pcm.size)
 
                     var remSilence = periodSamples - pcm.size
-                    while (remSilence > 0 && isActive && mode != PacemakerMode.OFF) {
+                    while (remSilence > 0 && isActive && mode != PacemakerMode.OFF && targetRpm > 0) {
                         val n = min(remSilence, CHUNK_SILENCE_MAX)
                         track.write(zeroPcm, 0, n)
                         remSilence -= n
@@ -97,6 +108,9 @@ class PacemakerSynthesizer(
                 }
             } catch (_: Exception) {
             } finally {
+                if (activeTrack === track) activeTrack = null
+                runCatching { track.pause() }
+                runCatching { track.flush() }
                 runCatching { track.stop() }
                 runCatching { track.release() }
             }
@@ -106,6 +120,13 @@ class PacemakerSynthesizer(
     fun stop() {
         loopJob?.cancel()
         loopJob = null
+        val track = activeTrack
+        activeTrack = null
+        if (track != null) {
+            runCatching { track.pause() }
+            runCatching { track.flush() }
+            runCatching { track.stop() }
+        }
     }
 
     private fun buildAudioTrack(): AudioTrack? = runCatching {

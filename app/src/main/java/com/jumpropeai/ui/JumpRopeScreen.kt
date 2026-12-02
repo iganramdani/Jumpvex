@@ -137,6 +137,10 @@ import com.jumpropeai.ui.components.VideoAnalyzerScreen
 import com.jumpropeai.ui.components.WorkoutModeSheet
 import com.jumpropeai.ui.theme.DeepMidnight
 import com.jumpropeai.ui.theme.IceMint
+import com.jumpropeai.data.SessionSource
+import com.jumpropeai.system.ThermalTier
+import com.jumpropeai.ui.components.LiveLogDialog
+import com.jumpropeai.ui.shared.SkeletonStyle
 import com.jumpropeai.ui.theme.IceMintGlow
 import com.jumpropeai.ui.theme.IceMintSoft
 import com.jumpropeai.ui.theme.MidnightBorder
@@ -147,9 +151,9 @@ import com.jumpropeai.ui.theme.TextPrimary
 import com.jumpropeai.ui.theme.TextSecondary
 import com.jumpropeai.update.AppReleaseInfo
 import com.jumpropeai.video.VideoTelemetryEvent
-import com.jumpropeai.workout.GhostProfile
 import com.jumpropeai.workout.HiitPhase
 import com.jumpropeai.workout.WorkoutModeType
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import java.util.Locale
 import kotlin.math.PI
@@ -168,7 +172,9 @@ private data class ShareCardRequest(
     val backdrop: Bitmap? = null,
     val styleLabel: String? = null,
     val sourceVideoUri: Uri? = null,
-    val telemetryEvents: List<VideoTelemetryEvent> = emptyList()
+    val telemetryEvents: List<VideoTelemetryEvent> = emptyList(),
+    val poseFrames: List<PoseFrame> = emptyList(),
+    val skeletonStyle: SkeletonStyle = SkeletonStyle.PRO_WIREFRAME
 )
 
 @Composable
@@ -179,6 +185,7 @@ fun JumpRopeScreen(viewModel: JumpRopeViewModel) {
 
     var selectedTab by remember { mutableStateOf(MainTab.LATIHAN) }
     var showSettingsSheet by remember { mutableStateOf(false) }
+    var showLiveLogDialog by remember { mutableStateOf(false) }
 
     val audioManager = remember { AudioFeedbackManager(context) }
     DisposableEffect(Unit) {
@@ -190,9 +197,10 @@ fun JumpRopeScreen(viewModel: JumpRopeViewModel) {
         }
     }
 
-    // Dim screen brightness in AMOLED Eco Mode or Audio-Only Eco Mode while running on Latihan tab
+    // Dim screen brightness strictly AFTER Play starts in AMOLED Eco or Audio-Only Eco Mode
+    val isRunningEco = uiState.isSessionRunning && uiState.isEcoMode
     val shouldDimScreen = selectedTab == MainTab.LATIHAN &&
-        (uiState.isEcoMode || (uiState.sensorMode == SensorMode.AUDIO_ONLY && uiState.isSessionRunning))
+        (isRunningEco || (uiState.sensorMode == SensorMode.AUDIO_ONLY && uiState.isSessionRunning))
     DisposableEffect(shouldDimScreen) {
         val window = context.findActivity()?.window
         if (window != null) {
@@ -266,7 +274,7 @@ fun JumpRopeScreen(viewModel: JumpRopeViewModel) {
 
     val showBottomNav = !(
         selectedTab == MainTab.LATIHAN &&
-            (uiState.isEcoMode || uiState.isCountingDown || (uiState.isSessionRunning && !uiState.isControlsVisible))
+            (isRunningEco || uiState.isCountingDown || uiState.isSessionRunning)
         )
 
     Column(
@@ -302,13 +310,13 @@ fun JumpRopeScreen(viewModel: JumpRopeViewModel) {
                         onToggleCamera = viewModel::toggleCamera,
                         onCycleSensorMode = viewModel::cycleSensorMode,
                         onCyclePacemakerMode = viewModel::cyclePacemakerMode,
-                        onCycleGhostProfile = viewModel::cycleGhostProfile,
                         onOpenHeartRateScanner = { viewModel.setHeartRateDialogVisible(true) },
                         onToggleSplitBattle = { viewModel.toggleBattleArena() },
                         onToggleEcoMode = viewModel::toggleEcoMode,
                         onToggleControls = viewModel::toggleControlsVisibility,
                         onOpenModeSheet = { viewModel.setShowModeSheet(true) },
                         onOpenSettings = { showSettingsSheet = true },
+                        onOpenLiveLog = { showLiveLogDialog = true },
                         onCycleBattleMode = viewModel::cycleBattleArenaMode,
                         onResetBattle = viewModel::resetBattleArena,
                         onCloseBattle = { viewModel.toggleBattleArena() }
@@ -326,6 +334,10 @@ fun JumpRopeScreen(viewModel: JumpRopeViewModel) {
                         onTogglePrecisionTier = viewModel::toggleStudioPrecisionTier,
                         onCancelAnalysis = viewModel::cancelVideoAnalysis,
                         onShareDebugLogs = { viewModel.shareVideoDebugLogs(context) },
+                        selectedSkeletonStyle = uiState.selectedSkeletonStyle,
+                        onSelectSkeletonStyle = viewModel::setSkeletonStyle,
+                        poseRenderMode = uiState.studioPoseRenderMode,
+                        onSelectPoseRenderMode = viewModel::setStudioPoseRenderMode,
                         progress = uiState.videoProgress,
                         result = uiState.videoResult,
                         errorMessage = uiState.videoError,
@@ -364,14 +376,17 @@ fun JumpRopeScreen(viewModel: JumpRopeViewModel) {
                                 detectedBpm = res.detectedBpm,
                                 comboCount = res.comboCount,
                                 ropeTypeLabel = uiState.ropeType.label,
-                                moveBreakdown = moveStrMap
+                                moveBreakdown = moveStrMap,
+                                sessionSource = SessionSource.VIDEO_STUDIO
                             )
                             shareCardTarget = ShareCardRequest(
                                 session = session,
                                 backdrop = res.finalPreviewBitmap,
                                 styleLabel = res.style.label,
                                 sourceVideoUri = res.sourceUri,
-                                telemetryEvents = res.telemetryEvents
+                                telemetryEvents = res.telemetryEvents,
+                                poseFrames = res.poseFrames,
+                                skeletonStyle = uiState.selectedSkeletonStyle
                             )
                         },
                         onSaveResultToHistory = { res ->
@@ -438,7 +453,6 @@ fun JumpRopeScreen(viewModel: JumpRopeViewModel) {
             onUpdateAthleteProfile = viewModel::updateAthleteProfile,
             onCyclePacemakerMode = viewModel::cyclePacemakerMode,
             onSetPacemakerRpm = viewModel::setPacemakerRpm,
-            onCycleGhostProfile = viewModel::cycleGhostProfile,
             onOpenHeartRateScanner = {
                 showSettingsSheet = false
                 viewModel.setHeartRateDialogVisible(true)
@@ -455,10 +469,13 @@ fun JumpRopeScreen(viewModel: JumpRopeViewModel) {
             onToggleAudio = viewModel::toggleAudio,
             onToggleEcoMode = {
                 viewModel.toggleEcoMode()
-                showSettingsSheet = false
             },
             onToggleAutoHideControls = viewModel::toggleAutoHideControls,
             onToggleDiagnostics = viewModel::toggleDiagnostics,
+            onOpenLiveLog = {
+                showSettingsSheet = false
+                showLiveLogDialog = true
+            },
             onExportDiagnosticLog = {
                 viewModel.exportAndShareDiagnosticLog(context)
             },
@@ -471,6 +488,16 @@ fun JumpRopeScreen(viewModel: JumpRopeViewModel) {
                 }
             },
             onDismiss = { showSettingsSheet = false }
+        )
+    }
+
+    if (showLiveLogDialog) {
+        LiveLogDialog(
+            isSessionRunning = uiState.isSessionRunning,
+            loggedRowCount = uiState.perfStats.loggedRows,
+            loadTailLines = { viewModel.loadLiveDiagnosticTailLines() },
+            onShareLogFile = { viewModel.exportAndShareDiagnosticLog(context) },
+            onDismiss = { showLiveLogDialog = false }
         )
     }
 
@@ -509,6 +536,8 @@ fun JumpRopeScreen(viewModel: JumpRopeViewModel) {
             styleLabel = req.styleLabel,
             sourceVideoUri = req.sourceVideoUri,
             telemetryEvents = req.telemetryEvents,
+            poseFrames = req.poseFrames,
+            initialSkeletonStyle = req.skeletonStyle,
             onDismiss = { shareCardTarget = null }
         )
     }
@@ -548,13 +577,13 @@ private fun DynamicRingLiveHud(
     onToggleCamera: () -> Unit,
     onCycleSensorMode: () -> Unit = {},
     onCyclePacemakerMode: () -> Unit = {},
-    onCycleGhostProfile: () -> Unit = {},
     onOpenHeartRateScanner: () -> Unit = {},
     onToggleSplitBattle: () -> Unit = {},
     onToggleEcoMode: () -> Unit,
     onToggleControls: () -> Unit,
     onOpenModeSheet: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenLiveLog: () -> Unit = {},
     onCycleBattleMode: () -> Unit = {},
     onResetBattle: () -> Unit = {},
     onCloseBattle: () -> Unit = {}
@@ -562,8 +591,10 @@ private fun DynamicRingLiveHud(
     val metrics = uiState.metrics
     val config = uiState.workoutConfig
     val progress = uiState.workoutProgress
-    val showControls = (!uiState.isSessionRunning || uiState.isControlsVisible) && !uiState.isCountingDown
-    val isPureBlackMode = uiState.isEcoMode ||
+    val isRunningEco = uiState.isSessionRunning && uiState.isEcoMode
+    val showTopCockpitBar = !uiState.isSessionRunning && !uiState.isCountingDown
+    val showPlayControls = (!uiState.isSessionRunning || uiState.isControlsVisible) && !uiState.isCountingDown
+    val isPureBlackMode = isRunningEco ||
         uiState.sensorMode == SensorMode.AUDIO_ONLY ||
         uiState.sensorMode == SensorMode.POCKET_IMU
 
@@ -601,7 +632,7 @@ private fun DynamicRingLiveHud(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null
             ) {
-                if (uiState.isSessionRunning && !uiState.isEcoMode && !uiState.isCountingDown) {
+                if (uiState.isSessionRunning && !isRunningEco && !uiState.isCountingDown) {
                     onToggleControls()
                 }
             }
@@ -610,9 +641,9 @@ private fun DynamicRingLiveHud(
         CameraPreview(
             lensFacing = uiState.lensFacing,
             isCameraActive = uiState.isCameraActive && isCameraAllowedOnTab,
-            isPreviewEnabled = !uiState.isEcoMode,
+            isPreviewEnabled = !isRunningEco,
             isSessionRunning = uiState.isSessionRunning,
-            isDynamicEcoLowFps = uiState.isEcoMode && uiState.recommendEcoLowFps,
+            isDynamicEcoLowFps = isRunningEco && uiState.recommendEcoLowFps,
             onPoseFrame = onPoseFrame,
             modifier = Modifier.fillMaxSize()
         )
@@ -622,15 +653,17 @@ private fun DynamicRingLiveHud(
             IsolatedPoseOverlay(
                 latestPoseFlow = latestPoseFlow,
                 isAirborne = metrics.isAirborne,
+                skeletonStyle = uiState.selectedSkeletonStyle,
                 modifier = Modifier.fillMaxSize()
             )
         }
 
-        // 3. Dedicated Pure AMOLED Eco Mode Overlay
-        if (uiState.isEcoMode) {
+        // 3. Dedicated Pure AMOLED Eco Mode Overlay (strictly post-Play!)
+        if (isRunningEco) {
             EcoModeOverlay(
                 uiState = uiState,
                 onToggleSession = onToggleSession,
+                onFinishSession = onFinishSession,
                 onExitEco = onToggleEcoMode
             )
             return@Box
@@ -642,10 +675,10 @@ private fun DynamicRingLiveHud(
                 .fillMaxSize()
                 .background(
                     Brush.verticalGradient(
-                        0.0f to DeepMidnight.copy(alpha = 0.72f),
+                        0.0f to DeepMidnight.copy(alpha = 0.56f),
                         0.28f to Color.Transparent,
                         0.68f to Color.Transparent,
-                        1.0f to DeepMidnight.copy(alpha = 0.88f)
+                        1.0f to DeepMidnight.copy(alpha = 0.72f)
                     )
                 )
         )
@@ -667,9 +700,9 @@ private fun DynamicRingLiveHud(
                 .padding(horizontal = 20.dp, vertical = 14.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // TOP BAR: Mode selector pill on left + 1-Tap Sensor Pill + Settings + Camera Flip on right
+            // TOP BAR: Visible in IDLE / PAUSED; collapses during active RUNNING_MINIMAL play!
             AnimatedVisibility(
-                visible = showControls,
+                visible = showTopCockpitBar,
                 enter = fadeIn(),
                 exit = fadeOut()
             ) {
@@ -682,7 +715,7 @@ private fun DynamicRingLiveHud(
                     Surface(
                         onClick = onOpenModeSheet,
                         shape = CircleShape,
-                        color = MidnightGlass,
+                        color = DeepMidnight.copy(alpha = 0.56f),
                         border = BorderStroke(1.dp, MidnightBorder),
                         modifier = Modifier.defaultMinSize(minHeight = 48.dp)
                     ) {
@@ -729,7 +762,7 @@ private fun DynamicRingLiveHud(
                             color = if (uiState.sensorMode == SensorMode.POCKET_IMU || uiState.sensorMode == SensorMode.AUDIO_ONLY) {
                                 IceMintSoft
                             } else {
-                                MidnightGlass
+                                DeepMidnight.copy(alpha = 0.56f)
                             },
                             border = BorderStroke(1.dp, IceMint.copy(alpha = 0.55f)),
                             modifier = Modifier.defaultMinSize(minHeight = 48.dp)
@@ -788,6 +821,26 @@ private fun DynamicRingLiveHud(
                 }
             }
 
+            // Thermal Warning Badge during Active Play (when WARM or HOT)
+            if (uiState.isSessionRunning && uiState.thermalTier != ThermalTier.COOL) {
+                val tint = if (uiState.thermalTier == ThermalTier.HOT) Color(0xFFFB7185) else Color(0xFFFFB020)
+                Surface(
+                    shape = CircleShape,
+                    color = DeepMidnight.copy(alpha = 0.64f),
+                    border = BorderStroke(1.dp, tint.copy(alpha = 0.65f))
+                ) {
+                    Text(
+                        text = "Thermal: ${if (uiState.thermalTier == ThermalTier.HOT) "Hot" else "Warm"}",
+                        color = tint,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                    )
+                }
+            }
+
             // 2-Player Split-Screen Battle Scoreboard (when active)
             if (uiState.battleState.isActive || uiState.battleState.winnerLabel != null) {
                 Spacer(Modifier.height(8.dp))
@@ -799,18 +852,19 @@ private fun DynamicRingLiveHud(
                 )
             }
 
-            // Optional Live AI Performance Monitor Pill (FPS • CPU µs • RAM • Logged Rows)
+            // Optional Live AI Performance Monitor Pill (tap to open full virtualized LiveLogDialog!)
             if (uiState.isDiagnosticsEnabled && !uiState.isCountingDown) {
                 Spacer(Modifier.height(8.dp))
                 val p = uiState.perfStats
                 val aiMsStr = String.format(Locale.US, "%.2fms", p.aiProcessUs / 1000.0)
                 Surface(
+                    onClick = onOpenLiveLog,
                     shape = CircleShape,
-                    color = DeepMidnight.copy(alpha = 0.72f),
-                    border = BorderStroke(1.dp, IceMint.copy(alpha = 0.35f))
+                    color = DeepMidnight.copy(alpha = 0.58f),
+                    border = BorderStroke(1.dp, IceMint.copy(alpha = 0.45f))
                 ) {
                     Text(
-                        text = "${p.liveFps} FPS  •  AI $aiMsStr  •  ${p.usedHeapMb}MB  •  LOG ${p.loggedRows}",
+                        text = "${p.liveFps} FPS • AI $aiMsStr • ${p.usedHeapMb}MB • LOG ${p.loggedRows} ↗",
                         color = IceMint,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Bold,
@@ -825,7 +879,7 @@ private fun DynamicRingLiveHud(
                 Spacer(Modifier.height(8.dp))
                 Surface(
                     shape = CircleShape,
-                    color = DeepMidnight.copy(alpha = 0.85f),
+                    color = DeepMidnight.copy(alpha = 0.64f),
                     border = BorderStroke(1.dp, IceMint.copy(alpha = 0.55f))
                 ) {
                     Text(
@@ -848,7 +902,7 @@ private fun DynamicRingLiveHud(
                     Spacer(Modifier.height(10.dp))
                     Surface(
                         shape = RoundedCornerShape(16.dp),
-                        color = DeepMidnight.copy(alpha = 0.85f),
+                        color = DeepMidnight.copy(alpha = 0.72f),
                         border = BorderStroke(1.dp, IceMint)
                     ) {
                         Column(
@@ -888,7 +942,7 @@ private fun DynamicRingLiveHud(
                     Spacer(Modifier.height(8.dp))
                     Surface(
                         shape = CircleShape,
-                        color = MidnightGlass,
+                        color = DeepMidnight.copy(alpha = 0.56f),
                         border = BorderStroke(
                             1.dp,
                             if (framing.isOptimal) IceMint.copy(alpha = 0.5f) else MidnightBorder
@@ -949,7 +1003,7 @@ private fun DynamicRingLiveHud(
                 }
                 Surface(
                     shape = CircleShape,
-                    color = MidnightGlass,
+                    color = DeepMidnight.copy(alpha = 0.56f),
                     border = BorderStroke(1.dp, IceMint.copy(alpha = 0.4f))
                 ) {
                     Text(
@@ -964,29 +1018,19 @@ private fun DynamicRingLiveHud(
                     )
                 }
 
-                // Live Ghost Rival Split & Plyometrics Force-Plate Strip
-                val showGhost = uiState.ghostProfile != GhostProfile.OFF && uiState.ghostSnapshot.statusText.isNotBlank()
+                // Live Plyometrics Force-Plate Strip
                 val showPlyo = uiState.plyometrics.avgJumpHeightCm > 0.2f && uiState.plyometrics.avgGctMs > 0
-                if (showGhost || showPlyo) {
+                if (showPlyo) {
                     Spacer(Modifier.height(6.dp))
-                    val proHudText = buildString {
-                        if (showGhost) append(uiState.ghostSnapshot.statusText)
-                        if (showGhost && showPlyo) append("  •  ")
-                        if (showPlyo) {
-                            append(
-                                String.format(
-                                    Locale.US,
-                                    "%.1fcm • %dms GCT • RSI %.2f",
-                                    uiState.plyometrics.avgJumpHeightCm,
-                                    uiState.plyometrics.avgGctMs,
-                                    uiState.plyometrics.reactiveStrengthIndex
-                                )
-                            )
-                        }
-                    }
                     Text(
-                        text = proHudText,
-                        color = if (showGhost && uiState.ghostSnapshot.deltaJumps < 0) Color(0xFFFB7185) else IceMint,
+                        text = String.format(
+                            Locale.US,
+                            "%.1fcm • %dms GCT • RSI %.2f",
+                            uiState.plyometrics.avgJumpHeightCm,
+                            uiState.plyometrics.avgGctMs,
+                            uiState.plyometrics.reactiveStrengthIndex
+                        ),
+                        color = IceMint,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
@@ -1020,15 +1064,14 @@ private fun DynamicRingLiveHud(
 
             Spacer(Modifier.weight(1f))
 
-            // v7.0 Pre-Workout Quick Dock (4 ergonomic >=48dp chips, auto-hidden while jumping!)
+            // v8.2 Pre-Workout Quick Dock (3 ergonomic >=48dp chips, Ghost removed, auto-hidden while jumping!)
             AnimatedVisibility(
-                visible = !uiState.isSessionRunning && showControls,
+                visible = !uiState.isSessionRunning && showPlayControls,
                 enter = fadeIn(),
                 exit = fadeOut()
             ) {
                 val haptics = LocalHapticFeedback.current
-                val paceActive = uiState.pacemakerMode != PacemakerMode.OFF
-                val ghostActive = uiState.ghostProfile != GhostProfile.OFF
+                val paceActive = uiState.pacemakerMode != PacemakerMode.OFF && uiState.pacemakerRpm > 0
                 val hrActive = uiState.heartRateSnapshot.currentBpm > 0
                 val battleActive = uiState.battleState.isActive
                 Row(
@@ -1045,22 +1088,6 @@ private fun DynamicRingLiveHud(
                         onClick = {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             onCyclePacemakerMode()
-                        },
-                        modifier = Modifier.weight(1f)
-                    )
-                    QuickDockChip(
-                        title = "Ghost",
-                        value = when (uiState.ghostProfile) {
-                            GhostProfile.OFF -> "Off"
-                            GhostProfile.CRUISER_160 -> "160 RPM"
-                            GhostProfile.BOXER_190 -> "190 RPM"
-                            GhostProfile.IJRU_WORLD_230 -> "230 RPM"
-                            GhostProfile.PERSONAL_BEST -> "PB"
-                        },
-                        active = ghostActive,
-                        onClick = {
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onCycleGhostProfile()
                         },
                         modifier = Modifier.weight(1f)
                     )
@@ -1087,7 +1114,7 @@ private fun DynamicRingLiveHud(
                 }
             }
 
-            // LOWER SYMMETRICAL STAT STRIP (more translucent when Skeleton Overlay is ON so feet stay clear!)
+            // LOWER SYMMETRICAL STAT STRIP (semi-transparent so athlete & feet remain visible)
             val timerMs = when (config.mode) {
                 WorkoutModeType.TARGET_TIME,
                 WorkoutModeType.HIIT,
@@ -1098,8 +1125,8 @@ private fun DynamicRingLiveHud(
 
             Surface(
                 shape = RoundedCornerShape(24.dp),
-                color = if (uiState.showSkeletonOverlay) DeepMidnight.copy(alpha = 0.52f) else MidnightGlass,
-                border = BorderStroke(1.dp, MidnightBorder.copy(alpha = if (uiState.showSkeletonOverlay) 0.6f else 1f)),
+                color = DeepMidnight.copy(alpha = 0.56f),
+                border = BorderStroke(1.dp, MidnightBorder.copy(alpha = 0.65f)),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
@@ -1155,7 +1182,7 @@ private fun DynamicRingLiveHud(
 
             // CIRCULAR PRIMARY PLAY/PAUSE BUTTON + SECONDARY COUNTDOWN / RESET & STOP BUTTONS
             AnimatedVisibility(
-                visible = showControls,
+                visible = showPlayControls,
                 enter = fadeIn(),
                 exit = fadeOut()
             ) {
@@ -1523,12 +1550,14 @@ private fun TwoToneBottomNavBar(
 private fun IsolatedPoseOverlay(
     latestPoseFlow: StateFlow<PoseFrame?>,
     isAirborne: Boolean,
+    skeletonStyle: SkeletonStyle = SkeletonStyle.PRO_WIREFRAME,
     modifier: Modifier = Modifier
 ) {
     val latestPose by latestPoseFlow.collectAsStateWithLifecycle()
     PoseOverlay(
         poseFrame = latestPose,
         isAirborne = isAirborne,
+        skeletonStyle = skeletonStyle,
         modifier = modifier
     )
 }
@@ -1537,8 +1566,18 @@ private fun IsolatedPoseOverlay(
 private fun EcoModeOverlay(
     uiState: JumpRopeUiState,
     onToggleSession: () -> Unit,
+    onFinishSession: () -> Unit,
     onExitEco: () -> Unit
 ) {
+    var isEcoAwake by remember { mutableStateOf(false) }
+
+    LaunchedEffect(isEcoAwake) {
+        if (isEcoAwake) {
+            delay(4_000L)
+            isEcoAwake = false
+        }
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -1546,7 +1585,9 @@ private fun EcoModeOverlay(
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null
-            ) { onExitEco() },
+            ) {
+                isEcoAwake = !isEcoAwake
+            },
         contentAlignment = Alignment.Center
     ) {
         Column(
@@ -1555,15 +1596,25 @@ private fun EcoModeOverlay(
         ) {
             Text(
                 text = "AMOLED ECO MODE",
-                color = IceMint.copy(alpha = 0.65f),
+                color = IceMint.copy(alpha = 0.55f),
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Bold,
                 letterSpacing = 2.sp
             )
+            if (uiState.thermalTier != ThermalTier.COOL) {
+                Spacer(Modifier.height(8.dp))
+                val tint = if (uiState.thermalTier == ThermalTier.HOT) Color(0xFFFB7185) else Color(0xFFFFB020)
+                Text(
+                    text = "Thermal: ${if (uiState.thermalTier == ThermalTier.HOT) "Hot" else "Warm"}",
+                    color = tint,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
             Spacer(Modifier.height(14.dp))
             Text(
                 text = "${uiState.metrics.jumpCount}",
-                color = IceMint.copy(alpha = 0.85f),
+                color = IceMint.copy(alpha = 0.78f),
                 fontSize = 84.sp,
                 fontWeight = FontWeight.ExtraBold,
                 style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = "tnum")
@@ -1571,31 +1622,68 @@ private fun EcoModeOverlay(
             Spacer(Modifier.height(8.dp))
             Text(
                 text = "${uiState.metrics.currentRpm} RPM  •  ${formatElapsedTimer(uiState.metrics.elapsedMs)}",
-                color = TextSecondary,
+                color = TextSecondary.copy(alpha = 0.75f),
                 fontSize = 15.sp,
                 style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = "tnum")
             )
-            Spacer(Modifier.height(36.dp))
-            Surface(
-                onClick = onToggleSession,
-                shape = CircleShape,
-                color = MidnightSurface,
-                border = BorderStroke(1.dp, IceMint.copy(alpha = 0.4f)),
-                modifier = Modifier.size(64.dp)
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = if (uiState.isSessionRunning) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                        contentDescription = null,
-                        tint = IceMint,
-                        modifier = Modifier.size(30.dp)
-                    )
+            Spacer(Modifier.height(34.dp))
+            AnimatedVisibility(visible = isEcoAwake, enter = fadeIn(), exit = fadeOut()) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(18.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Surface(
+                        onClick = onToggleSession,
+                        shape = CircleShape,
+                        color = MidnightSurface,
+                        border = BorderStroke(1.dp, IceMint.copy(alpha = 0.55f)),
+                        modifier = Modifier.size(60.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = if (uiState.isSessionRunning) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                contentDescription = "Pause",
+                                tint = IceMint,
+                                modifier = Modifier.size(28.dp)
+                            )
+                        }
+                    }
+                    Surface(
+                        onClick = onFinishSession,
+                        shape = CircleShape,
+                        color = MidnightSurface,
+                        border = BorderStroke(1.dp, Color(0xFFFB7185).copy(alpha = 0.65f)),
+                        modifier = Modifier.size(60.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.Stop,
+                                contentDescription = "Stop",
+                                tint = Color(0xFFFB7185),
+                                modifier = Modifier.size(26.dp)
+                            )
+                        }
+                    }
+                    Surface(
+                        onClick = onExitEco,
+                        shape = RoundedCornerShape(16.dp),
+                        color = MidnightSurface,
+                        border = BorderStroke(1.dp, MidnightBorder)
+                    ) {
+                        Text(
+                            text = "Exit Eco",
+                            color = TextPrimary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
+                        )
+                    }
                 }
             }
-            Spacer(Modifier.height(24.dp))
+            Spacer(Modifier.height(22.dp))
             Text(
-                text = "Tap anywhere to exit",
-                color = TextSecondary.copy(alpha = 0.6f),
+                text = if (isEcoAwake) "Controls auto-hide in 4s" else "Tap screen to reveal controls",
+                color = TextSecondary.copy(alpha = 0.52f),
                 fontSize = 12.sp
             )
         }

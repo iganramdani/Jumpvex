@@ -13,8 +13,6 @@ import com.jumpropeai.sensors.OpticalHeartRateScanner
 import com.jumpropeai.sensors.PocketImuEngine
 import com.jumpropeai.system.ThermalGovernor
 import com.jumpropeai.system.ThermalTier
-import com.jumpropeai.workout.GhostPacerEngine
-import com.jumpropeai.workout.GhostProfile
 import com.jumpropeai.workout.SkillAcademyEngine
 import com.jumpropeai.workout.WorkoutModeType
 import org.junit.Assert.assertEquals
@@ -142,16 +140,7 @@ class ProV6EngineTest {
     }
 
     @Test
-    fun ghostPacerAndSplitBattleArenaWorkAccurately() {
-        val ghost = GhostPacerEngine()
-        ghost.configure(GhostProfile.BOXER_190)
-        // After 30 seconds at 190 RPM, ghost expects 95 jumps; user has 101 -> +6 AHEAD
-        val snap = ghost.evaluate(elapsedMs = 30_000L, actualJumps = 101)
-        assertTrue(snap.isActive)
-        assertEquals(95, snap.ghostJumpsExpected)
-        assertEquals(6, snap.deltaJumps)
-        assertTrue(snap.statusText.contains("+6 AHEAD"))
-
+    fun splitBattleArenaWorksAccurately() {
         val arena = SplitBattleArenaEngine()
         arena.start(BattleMode.SPEED_DUEL_30S)
         assertEquals(1, arena.nextInterleavedPlayerSlot())

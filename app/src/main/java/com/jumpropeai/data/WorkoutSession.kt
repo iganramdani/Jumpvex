@@ -2,6 +2,23 @@ package com.jumpropeai.data
 
 import com.jumpropeai.workout.WorkoutModeType
 
+enum class SessionSource {
+    LIVE_CAMERA,
+    VIDEO_STUDIO,
+    NON_CAMERA;
+
+    companion object {
+        fun inferFromModeLabel(modeLabel: String): SessionSource {
+            return when {
+                modeLabel.startsWith("Video •", ignoreCase = true) -> VIDEO_STUDIO
+                modeLabel.contains("Pocket", ignoreCase = true) ||
+                    modeLabel.contains("Audio", ignoreCase = true) -> NON_CAMERA
+                else -> LIVE_CAMERA
+            }
+        }
+    }
+}
+
 data class WorkoutSession(
     val id: String,
     val timestampMillis: Long,
@@ -26,7 +43,9 @@ data class WorkoutSession(
     val avgRsi: Float = 0f,
     val postWorkoutBpm: Int = 0,
     val hrr60DropBpm: Int = 0,
-    val topTripCause: String = ""
+    val topTripCause: String = "",
+    // v8.2: Canonical origin for Live-Camera-only Skill Tree integrity
+    val sessionSource: SessionSource = SessionSource.LIVE_CAMERA
 )
 
 data class CumulativeStats(

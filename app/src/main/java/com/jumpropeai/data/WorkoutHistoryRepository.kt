@@ -149,11 +149,16 @@ class WorkoutHistoryRepository(
                         }
                     }
 
+                    val modeLabel = obj.optString("modeLabel", modeType.label)
+                    val sessionSource = obj.optString("sessionSource", "").takeIf { it.isNotBlank() }?.let { raw ->
+                        runCatching { SessionSource.valueOf(raw) }.getOrNull()
+                    } ?: SessionSource.inferFromModeLabel(modeLabel)
+
                     add(
                         WorkoutSession(
                             id = obj.getString("id"),
                             timestampMillis = obj.getLong("timestampMillis"),
-                            modeLabel = obj.optString("modeLabel", modeType.label),
+                            modeLabel = modeLabel,
                             modeType = modeType,
                             jumpCount = obj.getInt("jumpCount"),
                             durationMs = obj.getLong("durationMs"),
@@ -167,7 +172,8 @@ class WorkoutHistoryRepository(
                             detectedBpm = obj.optInt("detectedBpm", 0),
                             comboCount = obj.optInt("comboCount", 0),
                             ropeTypeLabel = obj.optString("ropeTypeLabel", "Speed Cable"),
-                            moveBreakdown = movesMap
+                            moveBreakdown = movesMap,
+                            sessionSource = sessionSource
                         )
                     )
                 }
@@ -203,6 +209,7 @@ class WorkoutHistoryRepository(
                     put("detectedBpm", s.detectedBpm)
                     put("comboCount", s.comboCount)
                     put("ropeTypeLabel", s.ropeTypeLabel)
+                    put("sessionSource", s.sessionSource.name)
                     if (movesObj.length() > 0) {
                         put("moveBreakdown", movesObj)
                     }

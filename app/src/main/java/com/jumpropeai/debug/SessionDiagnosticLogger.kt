@@ -388,6 +388,39 @@ class SessionDiagnosticLogger {
         }
     }
 
+    fun activeLogFile(): File? = activeCacheFile?.takeIf { it.exists() }
+
+    /**
+     * Flushes any pending in-memory rows and reads at most the last [maxLines] / [maxBytes]
+     * from [activeCacheFile] on [Dispatchers.IO] without allocating per-frame log buffers.
+     */
+    suspend fun flushAndReadTailLines(
+        maxLines: Int = 5_000,
+        maxBytes: Int = 1_048_576
+    ): List<String> = kotlinx.coroutines.withContext(Dispatchers.IO) {
+        flushChunkSync()
+        val file = activeCacheFile ?: return@withContext emptyList()
+        synchronized(fileLock) {
+            if (!file.exists()) return@withContext emptyList()
+            runCatching {
+                val len = file.length()
+                if (len <= 0L) return@runCatching emptyList<String>()
+                val readLen = minOf(len, maxBytes.toLong()).toInt()
+                val startOffset = len - readLen
+                val bytes = ByteArray(readLen)
+                java.io.RandomAccessFile(file, "r").use { raf ->
+                    raf.seek(startOffset)
+                    raf.readFully(bytes)
+                }
+                val text = String(bytes, Charsets.UTF_8)
+                val allLines = text.split('\n').let { lines ->
+                    if (startOffset > 0L && lines.size > 1) lines.drop(1) else lines
+                }.filter { it.isNotEmpty() }
+                if (allLines.size > maxLines) allLines.takeLast(maxLines) else allLines
+            }.getOrDefault(emptyList())
+        }
+    }
+
     fun exportToFile(context: Context): File? {
         if (rowCount == 0) return null
         flushChunkSync()

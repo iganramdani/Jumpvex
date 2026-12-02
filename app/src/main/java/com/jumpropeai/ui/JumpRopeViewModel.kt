@@ -52,6 +52,9 @@ import com.jumpropeai.system.ThermalGovernor
 import com.jumpropeai.system.ThermalTier
 import com.jumpropeai.update.AppReleaseInfo
 import com.jumpropeai.update.AppUpdateChecker
+import com.jumpropeai.data.SessionSource
+import com.jumpropeai.ui.shared.SkeletonStyle
+import com.jumpropeai.ui.shared.StudioPoseRenderMode
 import com.jumpropeai.update.UpdateCheckResult
 import com.jumpropeai.video.StudioPrecisionTier
 import com.jumpropeai.video.VideoAnalysisProgress
@@ -59,9 +62,6 @@ import com.jumpropeai.video.VideoAnalysisResult
 import com.jumpropeai.video.VideoJumpAnalyzer
 import com.jumpropeai.video.VideoStudioMode
 import com.jumpropeai.workout.AdaptiveWeekPlan
-import com.jumpropeai.workout.GhostPacerEngine
-import com.jumpropeai.workout.GhostPacerSnapshot
-import com.jumpropeai.workout.GhostProfile
 import com.jumpropeai.workout.HiitPhase
 import com.jumpropeai.workout.SkillAcademyEngine
 import com.jumpropeai.workout.SkillNode
@@ -116,11 +116,11 @@ data class JumpRopeUiState(
     val userWeightKg: Int = 65,
     val ropeType: RopeType = RopeType.SPEED_CABLE,
     val dailyGoalJumps: Int = 500,
-    // v4.2 - v6.1 Phone-Only Pro Suite (Zero Watch!)
+    // v4.2 - v8.2 Phone-Only Pro Suite (Zero Watch!)
     val pacemakerMode: PacemakerMode = PacemakerMode.OFF,
-    val pacemakerRpm: Int = 150,
-    val ghostProfile: GhostProfile = GhostProfile.OFF,
-    val ghostSnapshot: GhostPacerSnapshot = GhostPacerSnapshot(),
+    val pacemakerRpm: Int = 0,
+    val selectedSkeletonStyle: SkeletonStyle = SkeletonStyle.PRO_WIREFRAME,
+    val studioPoseRenderMode: StudioPoseRenderMode = StudioPoseRenderMode.VIDEO_AND_POSE,
     val plyometrics: PlyometricSnapshot = PlyometricSnapshot(),
     val tripAutopsy: TripAutopsyResult? = null,
     val heartRateSnapshot: HeartRateScanSnapshot = HeartRateScanSnapshot(),
@@ -204,7 +204,6 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
     private val diagnosticLogger = SessionDiagnosticLogger()
     private val videoAnalyzer = VideoJumpAnalyzer(application.applicationContext)
     private val plyometricAnalyzer = PlyometricAnalyzer()
-    private val ghostPacerEngine = GhostPacerEngine()
     private val pocketImuEngine = PocketImuEngine()
     private val opticalHrScanner = OpticalHeartRateScanner()
     private val splitBattleArena = SplitBattleArenaEngine()
@@ -338,32 +337,54 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
     fun cyclePacemakerMode() {
         val modes = PacemakerMode.entries
         val next = modes[(_uiState.value.pacemakerMode.ordinal + 1) % modes.size]
-        pacemakerSynthesizer.configure(next, _uiState.value.pacemakerRpm)
-        if (_uiState.value.isSessionRunning && next != PacemakerMode.OFF) {
+        val currentRpm = _uiState.value.pacemakerRpm
+        val nextRpm = when {
+            next == PacemakerMode.OFF -> 0
+            next == PacemakerMode.IJRC_SPRINT -> (if (currentRpm <= 0) 360 else currentRpm).coerceIn(30, 500)
+            else -> (if (currentRpm <= 0) 160 else currentRpm).coerceIn(30, 300)
+        }
+        pacemakerSynthesizer.configure(next, nextRpm)
+        if (_uiState.value.isSessionRunning && next != PacemakerMode.OFF && nextRpm > 0) {
             pacemakerSynthesizer.start()
         } else {
             pacemakerSynthesizer.stop()
         }
-        _uiState.update { it.copy(pacemakerMode = next) }
+        _uiState.update { it.copy(pacemakerMode = next, pacemakerRpm = nextRpm) }
     }
 
     fun setPacemakerRpm(rpm: Int) {
-        val clean = rpm.coerceIn(100, 420)
-        pacemakerSynthesizer.configure(_uiState.value.pacemakerMode, clean)
-        _uiState.update { it.copy(pacemakerRpm = clean) }
+        if (rpm <= 0) {
+            pacemakerSynthesizer.configure(PacemakerMode.OFF, 0)
+            pacemakerSynthesizer.stop()
+            _uiState.update { it.copy(pacemakerMode = PacemakerMode.OFF, pacemakerRpm = 0) }
+            return
+        }
+        val activeMode = if (_uiState.value.pacemakerMode == PacemakerMode.OFF) {
+            PacemakerMode.CADENCE_LOCK
+        } else {
+            _uiState.value.pacemakerMode
+        }
+        val maxRpm = if (activeMode == PacemakerMode.IJRC_SPRINT) 500 else 300
+        val clean = rpm.coerceIn(30, maxRpm)
+        pacemakerSynthesizer.configure(activeMode, clean)
+        if (_uiState.value.isSessionRunning) {
+            pacemakerSynthesizer.start()
+        } else {
+            pacemakerSynthesizer.stop()
+        }
+        _uiState.update { it.copy(pacemakerMode = activeMode, pacemakerRpm = clean) }
     }
 
-    fun cycleGhostProfile() {
-        val profiles = GhostProfile.entries
-        val next = profiles[(_uiState.value.ghostProfile.ordinal + 1) % profiles.size]
-        val pbRpm = _uiState.value.cumulativeStats.fastestPeakRpm.coerceIn(110, 320)
-        ghostPacerEngine.configure(next, pbRpm)
-        _uiState.update {
-            it.copy(
-                ghostProfile = next,
-                ghostSnapshot = ghostPacerEngine.evaluate(it.metrics.elapsedMs, it.metrics.jumpCount)
-            )
-        }
+    fun setSkeletonStyle(style: SkeletonStyle) {
+        _uiState.update { it.copy(selectedSkeletonStyle = style) }
+    }
+
+    fun setStudioPoseRenderMode(mode: StudioPoseRenderMode) {
+        _uiState.update { it.copy(studioPoseRenderMode = mode) }
+    }
+
+    suspend fun loadLiveDiagnosticTailLines(): List<String> {
+        return diagnosticLogger.flushAndReadTailLines()
     }
 
     fun setHeartRateDialogVisible(visible: Boolean) {
@@ -436,11 +457,9 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
                 jumpCount = metricsTracker.jumpCount,
                 elapsedMs = elapsedMs
             )
-            val ghostSnap = ghostPacerEngine.evaluate(elapsedMs, metricsTracker.jumpCount)
             _uiState.update { state ->
                 state.copy(
                     workoutProgress = progress,
-                    ghostSnapshot = ghostSnap,
                     currentMove = if (isDoubleUnder) KineticMove.DOUBLE_UNDER else KineticMove.REGULAR,
                     metrics = state.metrics.copy(
                         jumpCount = metricsTracker.jumpCount,
@@ -524,7 +543,7 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
         val currentState = _uiState.value
         if (currentState.sensorMode == SensorMode.AUDIO_ONLY) return
 
-        val needsSkeletonRender = currentState.showSkeletonOverlay && !currentState.isEcoMode
+        val needsSkeletonRender = currentState.showSkeletonOverlay && !(currentState.isSessionRunning && currentState.isEcoMode)
         if (needsSkeletonRender) {
             _latestPose.value = frame
         }
@@ -775,7 +794,6 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
         } else {
             currentState.plyometrics
         }
-        val ghostSnap = ghostPacerEngine.evaluate(elapsedMs, metricsTracker.jumpCount)
         val updatedBattle = if (currentState.battleState.isActive && isCountingAllowed) {
             val slot = splitBattleArena.nextInterleavedPlayerSlot()
             splitBattleArena.processPlayerFrame(slot, frame, elapsedMs)
@@ -796,7 +814,6 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
                 comboCount = kineticRes?.comboCount ?: state.comboCount,
                 formCoach = kineticRes?.formSnapshot ?: state.formCoach,
                 plyometrics = plyoSnap,
-                ghostSnapshot = ghostSnap,
                 battleState = updatedBattle,
                 tripAutopsy = autopsy,
                 beatSync = beatSnapshot,
@@ -968,7 +985,8 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
         if (_uiState.value.sensorMode == SensorMode.POCKET_IMU) {
             pocketImuHost.start()
         }
-        if (_uiState.value.pacemakerMode != PacemakerMode.OFF) {
+        if (_uiState.value.pacemakerMode != PacemakerMode.OFF && _uiState.value.pacemakerRpm > 0) {
+            pacemakerSynthesizer.configure(_uiState.value.pacemakerMode, _uiState.value.pacemakerRpm)
             pacemakerSynthesizer.start()
         }
         startTicker()
@@ -994,6 +1012,10 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
         val formSnap = kineticTrickCoach.currentFormSnapshot()
         val beatSnap = beatSyncEngine.snapshot()
         val plyoSnap = plyometricAnalyzer.snapshot()
+        val source = when (state.sensorMode) {
+            SensorMode.POCKET_IMU, SensorMode.AUDIO_ONLY -> SessionSource.NON_CAMERA
+            else -> SessionSource.LIVE_CAMERA
+        }
         return WorkoutSession(
             id = sessionId,
             timestampMillis = if (activeSessionStartEpochMs > 0L) activeSessionStartEpochMs else System.currentTimeMillis(),
@@ -1017,7 +1039,8 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
             avgRsi = plyoSnap.reactiveStrengthIndex,
             postWorkoutBpm = state.heartRateSnapshot.peakBpm,
             hrr60DropBpm = state.heartRateSnapshot.hrr60DropBpm,
-            topTripCause = state.tripAutopsy?.headline ?: ""
+            topTripCause = state.tripAutopsy?.headline ?: "",
+            sessionSource = source
         )
     }
 
@@ -1383,7 +1406,8 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
                             detectedBpm = result.detectedBpm,
                             comboCount = result.comboCount,
                             ropeTypeLabel = ropeType.label,
-                            moveBreakdown = moveStrMap
+                            moveBreakdown = moveStrMap,
+                            sessionSource = SessionSource.VIDEO_STUDIO
                         )
                         val savedPair = withContext(Dispatchers.IO) {
                             val list = historyRepository.upsertSession(autoSession)

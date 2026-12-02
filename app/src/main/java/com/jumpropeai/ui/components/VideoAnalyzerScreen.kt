@@ -67,6 +67,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.jumpropeai.ui.shared.SkeletonStyle
+import com.jumpropeai.ui.shared.StudioPoseRenderMode
 import com.jumpropeai.ui.theme.DangerSoft
 import com.jumpropeai.ui.theme.DeepMidnight
 import com.jumpropeai.ui.theme.IceMint
@@ -90,11 +92,8 @@ private enum class StudioResultSubTab(val label: String) {
 }
 
 /**
- * Jumpvex v7.0 — High-Usability Video Studio with:
- * - **Pinned Sticky Slow-Mo Video Player** at the top (never scrolls off-screen while scrubbing charts!)
- * - **1-Tap Precision Toggle** (`🔬 Heavy VAR` vs `⚡ Fast 30fps`) + **`Cancel Analysis`** button
- * - **4 Clean Segmented Sub-Tabs** (`Overview` • `Speed & Splits` • `VAR Rope` • `Tricks & ZIP`)
- * - **1-Tap CSV / Batch `.ZIP` Telemetry Exporter** & clear `"View in History →"` action
+ * Jumpvex v8.2 — High-Usability Video Studio with fit-inside pillarbox player,
+ * 5 zero-GC skeleton styles, upgraded telemetry graphs, and compact Overview & Logs.
  */
 @Composable
 fun VideoAnalyzerScreen(
@@ -107,6 +106,10 @@ fun VideoAnalyzerScreen(
     onTogglePrecisionTier: () -> Unit = {},
     onCancelAnalysis: () -> Unit = {},
     onShareDebugLogs: () -> Unit = {},
+    selectedSkeletonStyle: SkeletonStyle = SkeletonStyle.PRO_WIREFRAME,
+    onSelectSkeletonStyle: (SkeletonStyle) -> Unit = {},
+    poseRenderMode: StudioPoseRenderMode = StudioPoseRenderMode.VIDEO_AND_POSE,
+    onSelectPoseRenderMode: (StudioPoseRenderMode) -> Unit = {},
     progress: VideoAnalysisProgress?,
     result: VideoAnalysisResult?,
     errorMessage: String?,
@@ -339,7 +342,11 @@ fun VideoAnalyzerScreen(
                 scrubTimeMs = scrubTimeMs,
                 onScrubTimeChanged = { scrubTimeMs = it },
                 isPortrait = isPortraitVideo,
-                result = result
+                result = result,
+                selectedSkeletonStyle = selectedSkeletonStyle,
+                onSelectSkeletonStyle = onSelectSkeletonStyle,
+                poseRenderMode = poseRenderMode,
+                onSelectPoseRenderMode = onSelectPoseRenderMode
             )
             Spacer(Modifier.height(8.dp))
 
@@ -593,56 +600,62 @@ fun VideoAnalyzerScreen(
                             IjrcCompetitionScoreboardCard(ijrc)
                         }
 
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        // Compact 4-Metric Summary Strip
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = MidnightSurface,
+                            border = BorderStroke(1.dp, MidnightBorder),
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            StudioMetricCard(
-                                value = "${result.jumpCount}",
-                                label = if (isShuffleMode) "Total Moves" else "Total Jumps",
-                                icon = Icons.AutoMirrored.Rounded.DirectionsRun,
-                                modifier = Modifier.weight(1f)
-                            )
-                            StudioMetricCard(
-                                value = "${result.averageRpm}",
-                                label = "Active RPM",
-                                icon = Icons.Rounded.Speed,
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            StudioMetricCard(
-                                value = "${result.bestStreak}",
-                                label = "Best Streak",
-                                icon = Icons.Rounded.Bolt,
-                                modifier = Modifier.weight(1f)
-                            )
-                            StudioMetricCard(
-                                value = String.format(Locale.US, "%.0f kcal", result.estimatedCalories),
-                                label = "Calories",
-                                icon = Icons.Rounded.LocalFireDepartment,
-                                modifier = Modifier.weight(1f)
-                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 12.dp),
+                                horizontalArrangement = Arrangement.SpaceEvenly,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                CompactStudioStat(
+                                    value = "${result.jumpCount}",
+                                    label = if (isShuffleMode) "Moves" else "Jumps",
+                                    accent = IceMint,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                CompactStudioStat(
+                                    value = "${result.averageRpm}",
+                                    label = "RPM",
+                                    accent = TextPrimary,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                CompactStudioStat(
+                                    value = "${result.bestStreak}",
+                                    label = "Streak",
+                                    accent = TextPrimary,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                CompactStudioStat(
+                                    value = String.format(Locale.US, "%.0f", result.estimatedCalories),
+                                    label = "kcal",
+                                    accent = TextPrimary,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
                         }
 
                         if (batchResults.size > 1) {
                             Surface(
-                                shape = RoundedCornerShape(18.dp),
+                                shape = RoundedCornerShape(16.dp),
                                 color = MidnightSurface,
                                 border = BorderStroke(1.dp, MidnightBorder),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Column(
-                                    modifier = Modifier.padding(16.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
                                     Text(
                                         text = "Batch Summary (${batchResults.size} Videos)",
                                         color = TextPrimary,
-                                        fontSize = 14.sp,
+                                        fontSize = 13.sp,
                                         fontWeight = FontWeight.Bold
                                     )
                                     batchResults.forEachIndexed { index, item ->
@@ -654,7 +667,7 @@ fun VideoAnalyzerScreen(
                                             Text(
                                                 text = "${index + 1}. ${item.fileName}",
                                                 color = TextSecondary,
-                                                fontSize = 12.sp,
+                                                fontSize = 11.5.sp,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,
                                                 modifier = Modifier.weight(1f)
@@ -663,7 +676,7 @@ fun VideoAnalyzerScreen(
                                             Text(
                                                 text = "${item.jumpCount} • ${item.averageRpm} RPM",
                                                 color = IceMint,
-                                                fontSize = 12.sp,
+                                                fontSize = 11.5.sp,
                                                 fontWeight = FontWeight.SemiBold,
                                                 style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = "tnum")
                                             )
@@ -682,11 +695,11 @@ fun VideoAnalyzerScreen(
                             ),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(54.dp)
+                                .height(48.dp)
                         ) {
-                            Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text("Export Animated HUD Video & Card", fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                            Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(17.dp))
+                            Spacer(Modifier.width(7.dp))
+                            Text("Export Video & Skeleton Studio", fontSize = 14.sp, fontWeight = FontWeight.Bold)
                         }
 
                         OutlinedButton(
@@ -699,11 +712,11 @@ fun VideoAnalyzerScreen(
                             ),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(52.dp)
+                                .height(46.dp)
                         ) {
-                            Text("Auto-Saved • View in History", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                            Text("Auto-Saved • View in History", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
                             Spacer(Modifier.width(6.dp))
-                            Icon(Icons.AutoMirrored.Rounded.ArrowForward, contentDescription = null, tint = IceMint, modifier = Modifier.size(18.dp))
+                            Icon(Icons.AutoMirrored.Rounded.ArrowForward, contentDescription = null, tint = IceMint, modifier = Modifier.size(17.dp))
                         }
                     }
 
@@ -727,86 +740,97 @@ fun VideoAnalyzerScreen(
                         // 1-Tap Share CSV / Batch .ZIP Telemetry Card!
                         Surface(
                             onClick = onShareDebugLogs,
-                            shape = RoundedCornerShape(18.dp),
+                            shape = RoundedCornerShape(16.dp),
                             color = MidnightSurface,
                             border = BorderStroke(1.dp, IceMint.copy(alpha = 0.55f)),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .defaultMinSize(minHeight = 64.dp)
+                                .defaultMinSize(minHeight = 56.dp)
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Icon(
                                     imageVector = if (batchResults.size > 1) Icons.Rounded.FolderZip else Icons.Rounded.Share,
                                     contentDescription = null,
                                     tint = IceMint,
-                                    modifier = Modifier.size(24.dp)
+                                    modifier = Modifier.size(20.dp)
                                 )
-                                Spacer(Modifier.width(12.dp))
+                                Spacer(Modifier.width(10.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = if (batchResults.size > 1) {
                                             "Export All ${batchResults.size} Logs as .ZIP"
                                         } else {
-                                            "Share v18.1 Telemetry Log (CSV)"
+                                            "Share Telemetry Log (CSV)"
                                         },
                                         color = TextPrimary,
-                                        fontSize = 15.sp,
+                                        fontSize = 13.5.sp,
                                         fontWeight = FontWeight.Bold
                                     )
                                     Text(
-                                        text = result.savedDebugLogPath ?: "Includes neural_prob, rope_vis, clean_whip & # Final Summary",
+                                        text = result.savedDebugLogPath ?: "Includes neural_prob, rope_vis & # Final Summary",
                                         color = IceMint,
-                                        fontSize = 12.sp,
-                                        maxLines = 2,
+                                        fontSize = 11.sp,
+                                        maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }
                                 Surface(shape = CircleShape, color = IceMint) {
                                     Text(
-                                        text = if (batchResults.size > 1) "Share .ZIP" else "Share CSV",
+                                        text = if (batchResults.size > 1) "ZIP" else "CSV",
                                         color = DeepMidnight,
-                                        fontSize = 12.sp,
+                                        fontSize = 11.5.sp,
                                         fontWeight = FontWeight.ExtraBold,
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp)
                                     )
                                 }
                             }
                         }
 
+                        // Compact AI Form, Trick & Rhythm Card
                         if (result.formScore > 0 || result.moveCounts.isNotEmpty() || result.detectedBpm > 0) {
                             Surface(
-                                shape = RoundedCornerShape(18.dp),
+                                shape = RoundedCornerShape(16.dp),
                                 color = MidnightSurface,
                                 border = BorderStroke(1.dp, MidnightBorder),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Column(
-                                    modifier = Modifier.padding(16.dp),
-                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Text("AI Form, Tricks & Rhythm", color = TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Text(
+                                            text = "AI Form, Trick & Rhythm",
+                                            color = TextPrimary,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                                             if (result.detectedBpm > 0) {
                                                 Surface(shape = CircleShape, color = MidnightElevated) {
                                                     Row(
-                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
                                                         verticalAlignment = Alignment.CenterVertically
                                                     ) {
-                                                        Icon(Icons.Rounded.MusicNote, null, tint = IceMint, modifier = Modifier.size(12.dp))
+                                                        Icon(Icons.Rounded.MusicNote, null, tint = IceMint, modifier = Modifier.size(11.dp))
                                                         Spacer(Modifier.width(3.dp))
                                                         Text(
-                                                            text = if (result.beatSyncScore > 0) "${result.detectedBpm} BPM • ${result.beatSyncScore}%" else "${result.detectedBpm} BPM",
+                                                            text = "${result.detectedBpm} BPM",
                                                             color = TextPrimary,
-                                                            fontSize = 12.sp,
-                                                            fontWeight = FontWeight.Bold
+                                                            fontSize = 11.sp,
+                                                            fontWeight = FontWeight.Bold,
+                                                            maxLines = 1,
+                                                            softWrap = false
                                                         )
                                                     }
                                                 }
@@ -816,22 +840,30 @@ fun VideoAnalyzerScreen(
                                                     Text(
                                                         text = "Form ${result.formScore}%",
                                                         color = IceMint,
-                                                        fontSize = 12.sp,
+                                                        fontSize = 11.sp,
                                                         fontWeight = FontWeight.Bold,
-                                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                                        maxLines = 1,
+                                                        softWrap = false,
+                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                                                     )
                                                 }
                                             }
                                         }
                                     }
                                     if (result.formTip.isNotBlank()) {
-                                        Text(result.formTip, color = TextSecondary, fontSize = 12.sp)
+                                        Text(
+                                            text = result.formTip,
+                                            color = TextSecondary,
+                                            fontSize = 11.5.sp,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
                                     }
                                     if (result.moveCounts.isNotEmpty()) {
                                         @OptIn(ExperimentalLayoutApi::class)
                                         FlowRow(
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            verticalArrangement = Arrangement.spacedBy(5.dp)
                                         ) {
                                             result.moveCounts.entries.sortedByDescending { it.value }.forEach { (move, count) ->
                                                 Surface(
@@ -840,11 +872,11 @@ fun VideoAnalyzerScreen(
                                                     border = BorderStroke(1.dp, MidnightBorder)
                                                 ) {
                                                     Text(
-                                                        text = "${move.label} × $count",
+                                                        text = "${move.label} ×$count",
                                                         color = TextPrimary,
-                                                        fontSize = 12.sp,
+                                                        fontSize = 11.sp,
                                                         fontWeight = FontWeight.SemiBold,
-                                                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
+                                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
                                                     )
                                                 }
                                             }
@@ -857,9 +889,9 @@ fun VideoAnalyzerScreen(
                                                     Text(
                                                         text = "${result.comboCount} Combos",
                                                         color = IceMint,
-                                                        fontSize = 12.sp,
+                                                        fontSize = 11.sp,
                                                         fontWeight = FontWeight.Bold,
-                                                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
+                                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
                                                     )
                                                 }
                                             }
@@ -933,5 +965,35 @@ private fun StudioMetricCard(
             Spacer(Modifier.height(4.dp))
             Text(text = label, color = TextSecondary, fontSize = 12.sp, maxLines = 1)
         }
+    }
+}
+
+@Composable
+private fun CompactStudioStat(
+    value: String,
+    label: String,
+    accent: Color,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier.padding(horizontal = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text(
+            text = value,
+            color = accent,
+            fontSize = 19.sp,
+            fontWeight = FontWeight.ExtraBold,
+            style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = "tnum"),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Text(
+            text = label,
+            color = TextSecondary,
+            fontSize = 10.5.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1
+        )
     }
 }

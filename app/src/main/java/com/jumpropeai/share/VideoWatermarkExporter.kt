@@ -8,6 +8,9 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
+import android.graphics.PorterDuff
+import android.media.MediaExtractor
+import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
@@ -31,24 +34,42 @@ import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.ProgressHolder
 import androidx.media3.transformer.Transformer
 import com.google.common.collect.ImmutableList
+import com.jumpropeai.ai.PoseFrame
 import com.jumpropeai.data.WorkoutSession
 import com.jumpropeai.debug.SessionDiagnosticLogger
+import com.jumpropeai.ui.shared.SkeletonStyle
+import com.jumpropeai.ui.shared.SkeletonStyleRenderer
+import com.jumpropeai.ui.shared.findNearestPoseFrame
 import com.jumpropeai.video.VideoTelemetryEvent
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.roundToInt
 
+enum class ExportVisualMode(val label: String) {
+    VIDEO_CLEAN("Clean"),
+    VIDEO_FULL_POSE("Full Pose"),
+    VIDEO_CORNER_SKELETON("Corner PiP"),
+    SKELETON_ONLY("Skeleton Only")
+}
+
+enum class SkeletonBackdrop(val label: String, val colorInt: Int) {
+    BLACK_000000("Black", Color.BLACK),
+    CHROMA_GREEN_00FF00("Green Key", 0xFF00FF00.toInt())
+}
+
+data class VideoExportConfig(
+    val visualMode: ExportVisualMode = ExportVisualMode.VIDEO_CLEAN,
+    val skeletonStyle: SkeletonStyle = SkeletonStyle.PRO_WIREFRAME,
+    val skeletonBackdrop: SkeletonBackdrop = SkeletonBackdrop.BLACK_000000,
+    val showHud: Boolean = true,
+    val muteAudio: Boolean = false
+)
+
 /**
- * Hardware-accelerated video watermark exporter powered by Jetpack Media3 Transformer (v4.0).
- *
- * Supports TWO modes:
- * 1. **Dynamic Animated Telemetry HUD (`exportDynamicTelemetryVideo`)**:
- *    Increments the Jump Counter, Live RPM, Calories, Streak, and Active Trick Callout in real time
- *    synchronized to every jump timestamp in the video, reusing a single OpenGL texture & mutable Bitmap!
- * 2. **Static Summary Watermark (`exportWatermarkedVideo`)**:
- *    Burns a clean static summary card onto any chosen video at 1:1 fitted resolution.
+ * Hardware-accelerated video watermark & skeleton studio exporter powered by Jetpack Media3 Transformer (v8.2).
  */
 object VideoWatermarkExporter {
 
@@ -63,6 +84,8 @@ object VideoWatermarkExporter {
         totalDurationMs: Long,
         template: WatermarkTemplate,
         overlayScale: Float,
+        poseFrames: List<PoseFrame> = emptyList(),
+        exportConfig: VideoExportConfig = VideoExportConfig(),
         onProgress: (Int) -> Unit,
         onSuccess: (File, Boolean) -> Unit,
         onError: (String) -> Unit
@@ -70,12 +93,20 @@ object VideoWatermarkExporter {
         SessionDiagnosticLogger.pruneStaleSharedCache(context)
         val mainHandler = Handler(Looper.getMainLooper())
         val outDir = File(context.cacheDir, "shared_cards").apply { mkdirs() }
-        val outFile = File(outDir, "Jumpvex_LiveHUD_${System.currentTimeMillis()}.mp4")
+        val modeSlug = when (exportConfig.visualMode) {
+            ExportVisualMode.VIDEO_CLEAN -> "LiveHUD"
+            ExportVisualMode.VIDEO_FULL_POSE -> "PoseHUD"
+            ExportVisualMode.VIDEO_CORNER_SKELETON -> "CornerPiP"
+            ExportVisualMode.SKELETON_ONLY -> if (exportConfig.skeletonBackdrop == SkeletonBackdrop.CHROMA_GREEN_00FF00) "SkeletonGreen" else "SkeletonBlack"
+        }
+        val outFile = File(outDir, "Jumpvex_${modeSlug}_${System.currentTimeMillis()}.mp4")
 
         val fallbackSize = readVideoDisplaySize(context, sourceVideoUri)
         val dynamicOverlay = DynamicTelemetryBitmapOverlay(
             session = session,
             events = telemetryEvents,
+            poseFrames = poseFrames,
+            exportConfig = exportConfig,
             totalDurationMs = totalDurationMs.coerceAtLeast(1000L),
             template = template,
             userOverlayScale = overlayScale,
@@ -85,7 +116,9 @@ object VideoWatermarkExporter {
         val overlayEffect = OverlayEffect(ImmutableList.of(dynamicOverlay))
         val effects = Effects(emptyList(), listOf(overlayEffect))
 
+        val removeAudio = exportConfig.muteAudio || !hasMuxableAacAudioTrack(context, sourceVideoUri)
         val editedMediaItem = EditedMediaItem.Builder(MediaItem.fromUri(sourceVideoUri))
+            .setRemoveAudio(removeAudio)
             .setEffects(effects)
             .build()
 
@@ -98,6 +131,29 @@ object VideoWatermarkExporter {
             onSuccess = onSuccess,
             onError = onError
         )
+    }
+
+    /**
+     * Pre-scans the container via [MediaExtractor] to verify an MP4-muxable AAC (`audio/mp4a-latm`)
+     * track exists so Media3 Transformer never fails when exporting muted or non-AAC source clips.
+     */
+    private fun hasMuxableAacAudioTrack(context: Context, uri: Uri): Boolean {
+        val extractor = MediaExtractor()
+        return try {
+            extractor.setDataSource(context, uri, null)
+            for (i in 0 until extractor.trackCount) {
+                val fmt = extractor.getTrackFormat(i)
+                val mime = fmt.getString(MediaFormat.KEY_MIME) ?: continue
+                if (mime.equals("audio/mp4a-latm", ignoreCase = true)) {
+                    return true
+                }
+            }
+            false
+        } catch (_: Exception) {
+            false
+        } finally {
+            runCatching { extractor.release() }
+        }
     }
 
     @OptIn(UnstableApi::class)
@@ -136,7 +192,9 @@ object VideoWatermarkExporter {
             )
         }
 
+        val removeAudio = !hasMuxableAacAudioTrack(context, sourceVideoUri)
         val editedMediaItem = EditedMediaItem.Builder(mediaItemBuilder.build())
+            .setRemoveAudio(removeAudio)
             .setEffects(effects)
             .build()
 
@@ -200,15 +258,18 @@ object VideoWatermarkExporter {
     }
 
     /**
-     * Frame-accurate Dynamic Telemetry Media3 [BitmapOverlay]:
-     * Reuses a SINGLE mutable [Bitmap] across the entire video export and redraws at ~12.5 Hz (every 80ms)
-     * or immediately upon any jump timestamp. Media3's `getGenerationId()` check uploads to the GPU
-     * texture ONLY when the canvas actually redrew!
+     * Frame-accurate Dynamic Telemetry + Skeleton Studio Media3 [BitmapOverlay].
+     *
+     * Reuses a single capped (`<= 1080p`) [Bitmap], [Canvas], and [SkeletonStyleRenderer].
+     * Bypasses the 80 ms bucket throttle whenever pose rendering is active so skeleton layers
+     * animate smoothly at full video frame rate.
      */
     @UnstableApi
     private class DynamicTelemetryBitmapOverlay(
         private val session: WorkoutSession,
         private val events: List<VideoTelemetryEvent>,
+        private val poseFrames: List<PoseFrame>,
+        private val exportConfig: VideoExportConfig,
         private val totalDurationMs: Long,
         private val template: WatermarkTemplate,
         private val userOverlayScale: Float,
@@ -218,10 +279,26 @@ object VideoWatermarkExporter {
 
         private var configuredVideoSize: Size? = null
         private var reusableBitmap: Bitmap? = null
+        private var reusableCanvas: Canvas? = null
+        private val skeletonRenderer = SkeletonStyleRenderer()
+        private val fullDestRect = RectF()
+        private val cornerPipRect = RectF()
+        private val cornerInnerRect = RectF()
+        private val cornerBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xCC0D1321.toInt()
+            style = Paint.Style.FILL
+        }
+        private val cornerBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = SkeletonStyleRenderer.CHROMA_SAFE_MINT
+            style = Paint.Style.STROKE
+        }
         private var overlaySettings: OverlaySettings = OverlaySettings.Builder()
             .setAlphaScale(1.0f)
             .build()
         private var lastRenderedBucket: Long = Long.MIN_VALUE
+
+        private val isPoseActive: Boolean
+            get() = exportConfig.visualMode != ExportVisualMode.VIDEO_CLEAN && poseFrames.isNotEmpty()
 
         override fun configure(videoSize: Size) {
             super.configure(videoSize)
@@ -236,21 +313,85 @@ object VideoWatermarkExporter {
                 val h = configuredVideoSize?.height ?: fallbackVideoHeight
                 allocateCanvasForSize(w, h)
             }
+            val canvas = reusableCanvas ?: Canvas(bmp).also { reusableCanvas = it }
 
             val timeMs = (presentationTimeUs / 1000L).coerceAtLeast(0L)
-            // Redraw at ~12.5 Hz (80ms buckets) for smooth timer & pop decay while skipping redundant 60fps draws
-            val bucket = timeMs / 80L
+            val bucket = if (isPoseActive) presentationTimeUs else (timeMs / 80L)
             if (bucket != lastRenderedBucket) {
                 lastRenderedBucket = bucket
-                WorkoutCardRenderer.renderDynamicTelemetryFrame(
-                    targetBitmap = bmp,
-                    session = session,
-                    events = events,
-                    presentationTimeMs = timeMs,
-                    totalDurationMs = totalDurationMs,
-                    template = template,
-                    overlayScale = userOverlayScale
-                )
+
+                // 1. Backdrop / Clear
+                if (exportConfig.visualMode == ExportVisualMode.SKELETON_ONLY) {
+                    canvas.drawColor(exportConfig.skeletonBackdrop.colorInt, PorterDuff.Mode.SRC)
+                } else {
+                    canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
+                }
+
+                // 2. Skeleton layer (Full Pose, Skeleton Only, or Corner Skeleton PiP above watermark)
+                if (isPoseActive) {
+                    val pose = findNearestPoseFrame(poseFrames, timeMs, maxDeltaMs = 150L)
+                    if (pose != null) {
+                        val isAirborne = events.any { abs(it.timestampMs - timeMs) <= 110L }
+                        val w = bmp.width.toFloat()
+                        val h = bmp.height.toFloat()
+                        when (exportConfig.visualMode) {
+                            ExportVisualMode.VIDEO_FULL_POSE,
+                            ExportVisualMode.SKELETON_ONLY -> {
+                                fullDestRect.set(0f, 0f, w, h)
+                                skeletonRenderer.draw(
+                                    canvas = canvas,
+                                    frame = pose,
+                                    destRect = fullDestRect,
+                                    style = exportConfig.skeletonStyle,
+                                    isAirborne = isAirborne,
+                                    fitCenter = true
+                                )
+                            }
+                            ExportVisualMode.VIDEO_CORNER_SKELETON -> {
+                                // Place Corner Skeleton PiP cleanly above the bottom-right Jumpvex watermark safe-zone
+                                val pipW = w * 0.25f
+                                val pipH = (pipW * 1.42f).coerceAtMost(h * 0.36f)
+                                val marginRight = w * 0.035f
+                                val watermarkSafeBottom = max(h * 0.14f, 150f * (w / 1080f))
+                                val right = w - marginRight
+                                val left = right - pipW
+                                val bottom = (h - watermarkSafeBottom).coerceAtLeast(pipH + 16f)
+                                val top = (bottom - pipH).coerceAtLeast(16f)
+                                cornerPipRect.set(left, top, right, bottom)
+                                val cornerR = (w * 0.018f).coerceIn(8f, 24f)
+                                cornerBorderPaint.strokeWidth = (w * 0.0025f).coerceIn(1.5f, 4f)
+                                canvas.drawRoundRect(cornerPipRect, cornerR, cornerR, cornerBgPaint)
+                                canvas.drawRoundRect(cornerPipRect, cornerR, cornerR, cornerBorderPaint)
+                                val pad = pipW * 0.06f
+                                cornerInnerRect.set(left + pad, top + pad, right - pad, bottom - pad)
+                                skeletonRenderer.draw(
+                                    canvas = canvas,
+                                    frame = pose,
+                                    destRect = cornerInnerRect,
+                                    style = exportConfig.skeletonStyle,
+                                    isAirborne = isAirborne,
+                                    fitCenter = true
+                                )
+                            }
+                            ExportVisualMode.VIDEO_CLEAN -> Unit
+                        }
+                    }
+                }
+
+                // 3. Optional Telemetry HUD (clearCanvas = false preserves backdrop + skeleton!)
+                if (exportConfig.showHud) {
+                    WorkoutCardRenderer.renderDynamicTelemetryFrame(
+                        targetBitmap = bmp,
+                        session = session,
+                        events = events,
+                        presentationTimeMs = timeMs,
+                        totalDurationMs = totalDurationMs,
+                        template = template,
+                        overlayScale = userOverlayScale,
+                        clearCanvas = false,
+                        reusableCanvas = canvas
+                    )
+                }
             }
             return bmp
         }
@@ -261,6 +402,7 @@ object VideoWatermarkExporter {
             super.release()
             reusableBitmap?.let { if (!it.isRecycled) it.recycle() }
             reusableBitmap = null
+            reusableCanvas = null
             lastRenderedBucket = Long.MIN_VALUE
         }
 
@@ -282,6 +424,7 @@ object VideoWatermarkExporter {
             reusableBitmap?.let { old -> if (!old.isRecycled) old.recycle() }
             val fresh = Bitmap.createBitmap(canvasW, canvasH, Bitmap.Config.ARGB_8888)
             reusableBitmap = fresh
+            reusableCanvas = Canvas(fresh)
             lastRenderedBucket = Long.MIN_VALUE
             return fresh
         }

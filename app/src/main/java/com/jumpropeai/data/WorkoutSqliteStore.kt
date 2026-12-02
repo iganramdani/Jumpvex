@@ -21,7 +21,7 @@ class WorkoutSqliteStore(context: Context) : SQLiteOpenHelper(
 ) {
     companion object {
         private const val DB_NAME = "jumpvex_telemetry.db"
-        private const val DB_VERSION = 1
+        private const val DB_VERSION = 2
         private const val TABLE_SESSIONS = "workout_sessions"
     }
 
@@ -56,14 +56,37 @@ class WorkoutSqliteStore(context: Context) : SQLiteOpenHelper(
                 avg_rsi REAL NOT NULL DEFAULT 0,
                 post_bpm INTEGER NOT NULL DEFAULT 0,
                 hrr60_drop INTEGER NOT NULL DEFAULT 0,
-                top_trip_cause TEXT NOT NULL DEFAULT ''
+                top_trip_cause TEXT NOT NULL DEFAULT '',
+                session_source TEXT NOT NULL DEFAULT 'LIVE_CAMERA'
             )
             """.trimIndent()
         )
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_sessions_ts ON $TABLE_SESSIONS(timestamp_ms DESC)")
     }
 
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 2) {
+            db.beginTransaction()
+            try {
+                db.execSQL(
+                    "ALTER TABLE $TABLE_SESSIONS ADD COLUMN session_source TEXT NOT NULL DEFAULT 'LIVE_CAMERA'"
+                )
+                db.execSQL(
+                    """
+                    UPDATE $TABLE_SESSIONS
+                    SET session_source = CASE
+                        WHEN LOWER(mode_label) LIKE 'video •%' THEN 'VIDEO_STUDIO'
+                        WHEN LOWER(mode_label) LIKE '%pocket%' OR LOWER(mode_label) LIKE '%audio%' THEN 'NON_CAMERA'
+                        ELSE 'LIVE_CAMERA'
+                    END
+                    """.trimIndent()
+                )
+                db.setTransactionSuccessful()
+            } finally {
+                db.endTransaction()
+            }
+        }
+    }
 
     fun upsertSession(session: WorkoutSession) {
         val db = writableDatabase
@@ -96,6 +119,7 @@ class WorkoutSqliteStore(context: Context) : SQLiteOpenHelper(
             put("post_bpm", session.postWorkoutBpm)
             put("hrr60_drop", session.hrr60DropBpm)
             put("top_trip_cause", session.topTripCause)
+            put("session_source", session.sessionSource.name)
         }
         db.insertWithOnConflict(TABLE_SESSIONS, null, cv, SQLiteDatabase.CONFLICT_REPLACE)
     }
@@ -111,10 +135,19 @@ class WorkoutSqliteStore(context: Context) : SQLiteOpenHelper(
             "SELECT * FROM $TABLE_SESSIONS ORDER BY timestamp_ms DESC LIMIT ?",
             arrayOf(limit.toString())
         ).use { c ->
+            val sourceColIdx = c.getColumnIndex("session_source")
             while (c.moveToNext()) {
                 val modeType = runCatching {
                     WorkoutModeType.valueOf(c.getString(c.getColumnIndexOrThrow("mode_type")))
                 }.getOrDefault(WorkoutModeType.FREE)
+
+                val modeLabel = c.getString(c.getColumnIndexOrThrow("mode_label"))
+                val sessionSource = if (sourceColIdx >= 0 && !c.isNull(sourceColIdx)) {
+                    runCatching { SessionSource.valueOf(c.getString(sourceColIdx)) }
+                        .getOrElse { SessionSource.inferFromModeLabel(modeLabel) }
+                } else {
+                    SessionSource.inferFromModeLabel(modeLabel)
+                }
 
                 val movesMap = LinkedHashMap<String, Int>()
                 runCatching {
@@ -131,7 +164,7 @@ class WorkoutSqliteStore(context: Context) : SQLiteOpenHelper(
                     WorkoutSession(
                         id = c.getString(c.getColumnIndexOrThrow("id")),
                         timestampMillis = c.getLong(c.getColumnIndexOrThrow("timestamp_ms")),
-                        modeLabel = c.getString(c.getColumnIndexOrThrow("mode_label")),
+                        modeLabel = modeLabel,
                         modeType = modeType,
                         jumpCount = c.getInt(c.getColumnIndexOrThrow("jump_count")),
                         durationMs = c.getLong(c.getColumnIndexOrThrow("duration_ms")),
@@ -151,7 +184,8 @@ class WorkoutSqliteStore(context: Context) : SQLiteOpenHelper(
                         avgRsi = c.getFloat(c.getColumnIndexOrThrow("avg_rsi")),
                         postWorkoutBpm = c.getInt(c.getColumnIndexOrThrow("post_bpm")),
                         hrr60DropBpm = c.getInt(c.getColumnIndexOrThrow("hrr60_drop")),
-                        topTripCause = c.getString(c.getColumnIndexOrThrow("top_trip_cause"))
+                        topTripCause = c.getString(c.getColumnIndexOrThrow("top_trip_cause")),
+                        sessionSource = sessionSource
                     )
                 )
             }

@@ -536,7 +536,8 @@ private fun HistorySessionCard(
                     ) {
                         Surface(
                             shape = CircleShape,
-                            color = IceMint
+                            color = IceMint,
+                            modifier = Modifier.weight(1f, fill = false)
                         ) {
                             Text(
                                 text = session.modeLabel,
@@ -548,6 +549,23 @@ private fun HistorySessionCard(
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
                             )
                         }
+                        if (session.sessionSource == com.jumpropeai.data.SessionSource.VIDEO_STUDIO) {
+                            Surface(
+                                shape = CircleShape,
+                                color = MidnightElevated,
+                                border = BorderStroke(1.dp, IceMint.copy(alpha = 0.45f))
+                            ) {
+                                Text(
+                                    text = "Studio",
+                                    color = IceMint,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
                         if (session.formScore > 0) {
                             Surface(
                                 shape = CircleShape,
@@ -558,6 +576,8 @@ private fun HistorySessionCard(
                                     color = IceMint,
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    softWrap = false,
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                                 )
                             }

@@ -31,11 +31,17 @@ import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
@@ -44,22 +50,27 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.jumpropeai.BuildConfig
+import com.jumpropeai.audio.PacemakerMode
 import com.jumpropeai.metrics.RopeType
+import com.jumpropeai.system.ThermalTier
 import com.jumpropeai.ui.JumpRopeUiState
 import com.jumpropeai.ui.theme.DeepMidnight
 import com.jumpropeai.ui.theme.IceMint
@@ -92,7 +103,6 @@ fun CategorizedWorkoutSettingsSheet(
     onUpdateAthleteProfile: (Int, RopeType, Int) -> Unit,
     onCyclePacemakerMode: () -> Unit,
     onSetPacemakerRpm: (Int) -> Unit,
-    onCycleGhostProfile: () -> Unit,
     onOpenHeartRateScanner: () -> Unit,
     onOpenSkillAcademy: () -> Unit,
     onStartSplitBattle: () -> Unit,
@@ -101,6 +111,7 @@ fun CategorizedWorkoutSettingsSheet(
     onToggleEcoMode: () -> Unit,
     onToggleAutoHideControls: () -> Unit,
     onToggleDiagnostics: () -> Unit,
+    onOpenLiveLog: () -> Unit = {},
     onExportDiagnosticLog: () -> Boolean,
     onCheckForUpdates: () -> Unit,
     onDismiss: () -> Unit
@@ -108,6 +119,14 @@ fun CategorizedWorkoutSettingsSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val haptics = LocalHapticFeedback.current
     var selectedCategory by remember { mutableStateOf(SettingsCategory.ATHLETE) }
+    var ropeDropdownOpen by remember { mutableStateOf(false) }
+    var goalDropdownOpen by remember { mutableStateOf(false) }
+    var paceInputText by remember(uiState.pacemakerRpm) {
+        mutableStateOf(uiState.pacemakerRpm.toString())
+    }
+    LaunchedEffect(uiState.pacemakerRpm) {
+        paceInputText = uiState.pacemakerRpm.toString()
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -128,22 +147,41 @@ fun CategorizedWorkoutSettingsSheet(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
+                ) {
                     Icon(Icons.Rounded.Tune, contentDescription = null, tint = IceMint, modifier = Modifier.size(22.dp))
                     Spacer(Modifier.width(10.dp))
                     Text(
                         text = "Cockpit Settings",
                         color = TextPrimary,
-                        fontSize = 20.sp,
-                        fontWeight = FontWeight.Bold
+                        fontSize = 19.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
-                Text(
-                    text = "Thermal: ${uiState.thermalTier.label}",
-                    color = IceMint,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
+                val (thermalLabel, thermalTint) = when (uiState.thermalTier) {
+                    ThermalTier.COOL -> "Cool" to IceMint
+                    ThermalTier.WARM -> "Warm" to Color(0xFFFFB020)
+                    ThermalTier.HOT -> "Hot" to Color(0xFFFB7185)
+                }
+                Surface(
+                    shape = CircleShape,
+                    color = thermalTint.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, thermalTint.copy(alpha = 0.55f))
+                ) {
+                    Text(
+                        text = "Thermal: $thermalLabel",
+                        color = thermalTint,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                    )
+                }
             }
 
             // 3 Clean Category Segmented Tabs (>= 48dp touch height)
@@ -276,65 +314,115 @@ fun CategorizedWorkoutSettingsSheet(
                                 }
                             }
 
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text("Rope Type", color = TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                                FlowRow(
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    RopeType.entries.forEach { rope ->
-                                        val selected = uiState.ropeType == rope
-                                        Surface(
-                                            onClick = {
-                                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                onUpdateAthleteProfile(uiState.userWeightKg, rope, uiState.dailyGoalJumps)
-                                            },
-                                            shape = CircleShape,
-                                            color = if (selected) IceMint else MidnightElevated,
-                                            border = BorderStroke(1.dp, if (selected) IceMint else MidnightBorder),
-                                            modifier = Modifier.defaultMinSize(minHeight = 44.dp)
+                            // Compact 1-Button Rope Type & Daily Jump Goal Pickers
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Box(modifier = Modifier.weight(1f)) {
+                                    Surface(
+                                        onClick = {
+                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            ropeDropdownOpen = true
+                                        },
+                                        shape = RoundedCornerShape(14.dp),
+                                        color = MidnightElevated,
+                                        border = BorderStroke(1.dp, MidnightBorder),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .defaultMinSize(minHeight = 56.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
                                         ) {
-                                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 14.dp)) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text("Rope Type", color = TextSecondary, fontSize = 11.sp)
                                                 Text(
-                                                    text = rope.label,
-                                                    color = if (selected) DeepMidnight else TextPrimary,
-                                                    fontSize = 12.sp,
-                                                    fontWeight = FontWeight.Bold
+                                                    text = uiState.ropeType.label,
+                                                    color = IceMint,
+                                                    fontSize = 13.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
                                                 )
                                             }
+                                            Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = null, tint = TextSecondary, modifier = Modifier.size(18.dp))
+                                        }
+                                    }
+                                    DropdownMenu(
+                                        expanded = ropeDropdownOpen,
+                                        onDismissRequest = { ropeDropdownOpen = false }
+                                    ) {
+                                        RopeType.entries.forEach { rope ->
+                                            DropdownMenuItem(
+                                                text = {
+                                                    Text(
+                                                        text = rope.label,
+                                                        fontWeight = if (uiState.ropeType == rope) FontWeight.Bold else FontWeight.Normal,
+                                                        color = if (uiState.ropeType == rope) IceMint else TextPrimary
+                                                    )
+                                                },
+                                                onClick = {
+                                                    ropeDropdownOpen = false
+                                                    onUpdateAthleteProfile(uiState.userWeightKg, rope, uiState.dailyGoalJumps)
+                                                }
+                                            )
                                         }
                                     }
                                 }
-                            }
 
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text("Daily Jump Goal", color = TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    listOf(250 to "250", 500 to "500", 1000 to "1,000", 2000 to "2,000").forEach { (goal, label) ->
-                                        val selected = uiState.dailyGoalJumps == goal
-                                        Surface(
-                                            onClick = {
-                                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                onUpdateAthleteProfile(uiState.userWeightKg, uiState.ropeType, goal)
-                                            },
-                                            shape = RoundedCornerShape(12.dp),
-                                            color = if (selected) IceMintSoft else MidnightElevated,
-                                            border = BorderStroke(1.dp, if (selected) IceMint else MidnightBorder),
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .defaultMinSize(minHeight = 48.dp)
+                                Box(modifier = Modifier.weight(1f)) {
+                                    Surface(
+                                        onClick = {
+                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            goalDropdownOpen = true
+                                        },
+                                        shape = RoundedCornerShape(14.dp),
+                                        color = MidnightElevated,
+                                        border = BorderStroke(1.dp, MidnightBorder),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .defaultMinSize(minHeight = 56.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
                                         ) {
-                                            Box(contentAlignment = Alignment.Center) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text("Daily Goal", color = TextSecondary, fontSize = 11.sp)
                                                 Text(
-                                                    text = label,
-                                                    color = if (selected) IceMint else TextPrimary,
-                                                    fontSize = 12.sp,
-                                                    fontWeight = FontWeight.Bold
+                                                    text = "${uiState.dailyGoalJumps} jumps",
+                                                    color = IceMint,
+                                                    fontSize = 13.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
                                                 )
                                             }
+                                            Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = null, tint = TextSecondary, modifier = Modifier.size(18.dp))
+                                        }
+                                    }
+                                    DropdownMenu(
+                                        expanded = goalDropdownOpen,
+                                        onDismissRequest = { goalDropdownOpen = false }
+                                    ) {
+                                        listOf(250 to "250 jumps", 500 to "500 jumps", 1000 to "1,000 jumps", 2000 to "2,000 jumps", 3000 to "3,000 jumps").forEach { (goal, label) ->
+                                            DropdownMenuItem(
+                                                text = {
+                                                    Text(
+                                                        text = label,
+                                                        fontWeight = if (uiState.dailyGoalJumps == goal) FontWeight.Bold else FontWeight.Normal,
+                                                        color = if (uiState.dailyGoalJumps == goal) IceMint else TextPrimary
+                                                    )
+                                                },
+                                                onClick = {
+                                                    goalDropdownOpen = false
+                                                    onUpdateAthleteProfile(uiState.userWeightKg, uiState.ropeType, goal)
+                                                }
+                                            )
                                         }
                                     }
                                 }
@@ -437,79 +525,112 @@ fun CategorizedWorkoutSettingsSheet(
                         border = BorderStroke(1.dp, MidnightBorder),
                         modifier = Modifier.fillMaxWidth()
                     ) {
+                        val maxSpm = if (uiState.pacemakerMode == PacemakerMode.IJRC_SPRINT) 500 else 300
                         Column(
                             modifier = Modifier.padding(16.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
                             Text("Phone-Only Pro Suite (100% On-Device)", color = IceMint, fontSize = 14.sp, fontWeight = FontWeight.Bold)
 
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            Surface(
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onCyclePacemakerMode()
+                                },
+                                shape = RoundedCornerShape(14.dp),
+                                color = MidnightElevated,
+                                border = BorderStroke(1.dp, MidnightBorder),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 56.dp)
                             ) {
-                                Surface(
-                                    onClick = {
-                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        onCyclePacemakerMode()
-                                    },
-                                    shape = RoundedCornerShape(14.dp),
-                                    color = MidnightElevated,
-                                    border = BorderStroke(1.dp, MidnightBorder),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .defaultMinSize(minHeight = 56.dp)
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
-                                    Column(modifier = Modifier.padding(12.dp)) {
-                                        Text("Audio Pacemaker", color = TextSecondary, fontSize = 12.sp)
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("Audio Pacemaker (plays only while running)", color = TextSecondary, fontSize = 11.5.sp)
                                         Text(
-                                            text = "${uiState.pacemakerMode.label} (${uiState.pacemakerRpm})",
+                                            text = if (uiState.pacemakerMode == PacemakerMode.OFF || uiState.pacemakerRpm <= 0) {
+                                                "Off (0 SPM)"
+                                            } else {
+                                                "${uiState.pacemakerMode.label} • ${uiState.pacemakerRpm} SPM"
+                                            },
                                             color = IceMint,
-                                            fontSize = 13.sp,
+                                            fontSize = 13.5.sp,
                                             fontWeight = FontWeight.Bold,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
                                     }
-                                }
-
-                                Surface(
-                                    onClick = {
-                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        onCycleGhostProfile()
-                                    },
-                                    shape = RoundedCornerShape(14.dp),
-                                    color = MidnightElevated,
-                                    border = BorderStroke(1.dp, MidnightBorder),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .defaultMinSize(minHeight = 56.dp)
-                                ) {
-                                    Column(modifier = Modifier.padding(12.dp)) {
-                                        Text("Ghost Rival Pacer", color = TextSecondary, fontSize = 12.sp)
-                                        Text(
-                                            text = uiState.ghostProfile.label,
-                                            color = IceMint,
-                                            fontSize = 13.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
+                                    Text("Tap to cycle", color = TextSecondary, fontSize = 11.sp)
                                 }
                             }
 
-                            Column {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Text("Pacemaker Tempo (100–420 SPM)", color = TextSecondary, fontSize = 12.sp)
-                                    Text("${uiState.pacemakerRpm} SPM", color = IceMint, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                    Text(
+                                        text = if (uiState.pacemakerMode == PacemakerMode.IJRC_SPRINT) {
+                                            "IJRC Sprint Tempo (0 = Off, 30–500 SPM)"
+                                        } else {
+                                            "Custom Tempo (0 = Off, 30–300 SPM)"
+                                        },
+                                        color = TextSecondary,
+                                        fontSize = 11.5.sp
+                                    )
+                                    Text(
+                                        text = if (uiState.pacemakerRpm <= 0) "OFF" else "${uiState.pacemakerRpm} SPM",
+                                        color = IceMint,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    OutlinedTextField(
+                                        value = paceInputText,
+                                        onValueChange = { raw ->
+                                            val digits = raw.filter { it.isDigit() }.take(3)
+                                            paceInputText = digits
+                                        },
+                                        singleLine = true,
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                        label = { Text("SPM (0–$maxSpm)", fontSize = 11.sp) },
+                                        colors = OutlinedTextFieldDefaults.colors(
+                                            focusedBorderColor = IceMint,
+                                            unfocusedBorderColor = MidnightBorder,
+                                            focusedTextColor = TextPrimary,
+                                            unfocusedTextColor = TextPrimary
+                                        ),
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    OutlinedButton(
+                                        onClick = {
+                                            val parsed = paceInputText.toIntOrNull() ?: 0
+                                            onSetPacemakerRpm(parsed)
+                                        },
+                                        shape = RoundedCornerShape(12.dp),
+                                        border = BorderStroke(1.dp, IceMint),
+                                        modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                                    ) {
+                                        Text("Apply", color = IceMint, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                    }
                                 }
                                 Slider(
-                                    value = uiState.pacemakerRpm.toFloat(),
-                                    onValueChange = { onSetPacemakerRpm(it.roundToInt()) },
-                                    valueRange = 100f..420f,
+                                    value = uiState.pacemakerRpm.toFloat().coerceIn(0f, maxSpm.toFloat()),
+                                    onValueChange = { v ->
+                                        val rounded = v.roundToInt()
+                                        onSetPacemakerRpm(if (rounded < 15) 0 else rounded.coerceIn(30, maxSpm))
+                                    },
+                                    valueRange = 0f..maxSpm.toFloat(),
                                     colors = SliderDefaults.colors(
                                         thumbColor = IceMint,
                                         activeTrackColor = IceMint,
@@ -614,7 +735,7 @@ fun CategorizedWorkoutSettingsSheet(
                     ErgonomicSwitchCard(
                         icon = Icons.Rounded.Bedtime,
                         title = "AMOLED Eco Mode",
-                        subtitle = "Dim screen to pure black during active skipping",
+                        subtitle = "Pure black blackout automatically after Play starts",
                         checked = uiState.isEcoMode,
                         onCheckedChange = {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -635,7 +756,7 @@ fun CategorizedWorkoutSettingsSheet(
 
                     ErgonomicSwitchCard(
                         icon = Icons.Rounded.GraphicEq,
-                        title = "AI Performance & Full CSV v18.1 Log",
+                        title = "AI Performance & Full CSV Log",
                         subtitle = "Show live FPS/CPU/RAM badge & record session telemetry",
                         checked = uiState.isDiagnosticsEnabled,
                         onCheckedChange = {
@@ -645,6 +766,21 @@ fun CategorizedWorkoutSettingsSheet(
                     )
 
                     if (uiState.isDiagnosticsEnabled || uiState.perfStats.loggedRows > 0) {
+                        OutlinedButton(
+                            onClick = onOpenLiveLog,
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(1.dp, IceMint.copy(alpha = 0.65f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 48.dp)
+                        ) {
+                            Text(
+                                text = "View Full Live Diagnostic Log (${uiState.perfStats.loggedRows} rows)",
+                                color = IceMint,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
                         var logExportNote by remember { mutableStateOf<String?>(null) }
                         Surface(
                             onClick = {

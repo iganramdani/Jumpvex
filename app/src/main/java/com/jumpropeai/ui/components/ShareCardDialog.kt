@@ -64,11 +64,17 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.foundation.verticalScroll
+import com.jumpropeai.ai.PoseFrame
 import com.jumpropeai.data.WorkoutSession
 import com.jumpropeai.share.CardTheme
+import com.jumpropeai.share.ExportVisualMode
+import com.jumpropeai.share.SkeletonBackdrop
+import com.jumpropeai.share.VideoExportConfig
 import com.jumpropeai.share.VideoWatermarkExporter
 import com.jumpropeai.share.WatermarkTemplate
 import com.jumpropeai.share.WorkoutCardRenderer
+import com.jumpropeai.ui.shared.SkeletonStyle
 import com.jumpropeai.ui.theme.DangerSoft
 import com.jumpropeai.ui.theme.DeepMidnight
 import com.jumpropeai.ui.theme.IceMint
@@ -82,7 +88,7 @@ import com.jumpropeai.video.VideoTelemetryEvent
 import java.io.File
 
 /**
- * Jumpvex Share Card & Live Animated Telemetry Video Exporter Dialog (v4.0).
+ * Jumpvex Share Card & Live Animated Telemetry / Skeleton Studio Video Exporter Dialog (v8.2).
  */
 @Composable
 fun ShareCardDialog(
@@ -91,6 +97,8 @@ fun ShareCardDialog(
     styleLabel: String? = null,
     sourceVideoUri: Uri? = null,
     telemetryEvents: List<VideoTelemetryEvent> = emptyList(),
+    poseFrames: List<PoseFrame> = emptyList(),
+    initialSkeletonStyle: SkeletonStyle = SkeletonStyle.PRO_WIREFRAME,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -108,13 +116,22 @@ fun ShareCardDialog(
     var watermarkScale by remember { mutableFloatStateOf(1.0f) }
     var savedSuccess by remember(selectedTheme, selectedTemplate, watermarkScale, customPhoto) { mutableStateOf(false) }
 
+    // v8.2 Export Matrix State
+    var exportVisualMode by remember {
+        mutableStateOf(if (poseFrames.isNotEmpty()) ExportVisualMode.VIDEO_FULL_POSE else ExportVisualMode.VIDEO_CLEAN)
+    }
+    var exportSkeletonStyle by remember(initialSkeletonStyle) { mutableStateOf(initialSkeletonStyle) }
+    var exportBackdrop by remember { mutableStateOf(SkeletonBackdrop.BLACK_000000) }
+    var exportShowHud by remember { mutableStateOf(true) }
+    var exportMuteAudio by remember { mutableStateOf(false) }
+
     var isExportingVideo by remember { mutableStateOf(false) }
     var exportStatusLabel by remember { mutableStateOf("Applying watermark to video...") }
     var exportProgress by remember { mutableIntStateOf(0) }
     var exportedVideoFile by remember { mutableStateOf<File?>(null) }
     var exportError by remember { mutableStateOf<String?>(null) }
 
-    val hasLiveTelemetryVideo = sourceVideoUri != null && telemetryEvents.isNotEmpty()
+    val hasLiveTelemetryVideo = sourceVideoUri != null && (telemetryEvents.isNotEmpty() || poseFrames.isNotEmpty())
 
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -189,7 +206,9 @@ fun ShareCardDialog(
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(
-                modifier = Modifier.padding(16.dp),
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .padding(16.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
@@ -304,9 +323,9 @@ fun ShareCardDialog(
                 // Live Preview
                 Box(
                     modifier = Modifier
-                        .fillMaxWidth(0.66f)
+                        .fillMaxWidth(0.56f)
                         .aspectRatio(1080f / 1350f)
-                        .clip(RoundedCornerShape(18.dp))
+                        .clip(RoundedCornerShape(16.dp))
                 ) {
                     if (selectedTheme == CardTheme.TRANSPARENT_STICKER) {
                         CheckerboardBackground(modifier = Modifier.fillMaxSize())
@@ -319,55 +338,204 @@ fun ShareCardDialog(
                     )
                 }
 
-                // Dynamic Live-Counter Video Export CTA (when opened from analyzed Video Studio result!)
-                if (hasLiveTelemetryVideo && !isExportingVideo) {
-                    Button(
-                        onClick = {
-                            isExportingVideo = true
-                            exportStatusLabel = "Rendering live animated jump HUD..."
-                            exportProgress = 0
-                            exportedVideoFile = null
-                            exportError = null
-                            VideoWatermarkExporter.exportDynamicTelemetryVideo(
-                                context = context,
-                                sourceVideoUri = sourceVideoUri!!,
-                                session = session,
-                                telemetryEvents = telemetryEvents,
-                                totalDurationMs = session.durationMs,
-                                template = selectedTemplate,
-                                overlayScale = watermarkScale,
-                                onProgress = { pct -> exportProgress = pct },
-                                onSuccess = { outFile, savedToGallery ->
-                                    isExportingVideo = false
-                                    exportedVideoFile = outFile
-                                    Toast.makeText(
-                                        context,
-                                        if (savedToGallery) "Live HUD video saved to Movies/Jumpvex!" else "Live HUD video ready!",
-                                        Toast.LENGTH_LONG
-                                    ).show()
-                                },
-                                onError = { err ->
-                                    isExportingVideo = false
-                                    exportError = err
-                                }
-                            )
-                        },
-                        shape = CircleShape,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = IceMint,
-                            contentColor = DeepMidnight
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(44.dp)
+                // v8.2 Video Export Matrix Controls (when opened from analyzed Video Studio result!)
+                if (hasLiveTelemetryVideo) {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MidnightSurface,
+                        border = BorderStroke(1.dp, MidnightBorder),
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            text = "EXPORT LIVE ANIMATED VIDEO",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.ExtraBold
-                        )
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text("Video Export Studio", color = IceMint, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+
+                            // 4-Way Visual Mode Selector
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                ExportVisualMode.entries.forEach { mode ->
+                                    val enabled = mode == ExportVisualMode.VIDEO_CLEAN || poseFrames.isNotEmpty()
+                                    val selected = exportVisualMode == mode
+                                    Surface(
+                                        onClick = { if (enabled && !isExportingVideo) exportVisualMode = mode },
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = if (selected) IceMint else DeepMidnight,
+                                        border = BorderStroke(1.dp, if (selected) IceMint else MidnightBorder),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(vertical = 7.dp, horizontal = 3.dp)) {
+                                            Text(
+                                                text = mode.label,
+                                                color = if (selected) DeepMidnight else if (enabled) TextPrimary else TextSecondary.copy(alpha = 0.4f),
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Conditional 5-Style Skeleton Picker
+                            if (exportVisualMode != ExportVisualMode.VIDEO_CLEAN && poseFrames.isNotEmpty()) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    SkeletonStyle.entries.forEach { style ->
+                                        val selected = exportSkeletonStyle == style
+                                        Surface(
+                                            onClick = { if (!isExportingVideo) exportSkeletonStyle = style },
+                                            shape = RoundedCornerShape(9.dp),
+                                            color = if (selected) IceMintSoft else DeepMidnight,
+                                            border = BorderStroke(1.dp, if (selected) IceMint else MidnightBorder),
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(vertical = 6.dp, horizontal = 2.dp)) {
+                                                Text(
+                                                    text = style.label,
+                                                    color = if (selected) IceMint else TextSecondary,
+                                                    fontSize = 10.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    maxLines = 1
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Conditional Skeleton-Only Backdrop Picker (Black vs Chroma Green for editing)
+                            if (exportVisualMode == ExportVisualMode.SKELETON_ONLY) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    SkeletonBackdrop.entries.forEach { bg ->
+                                        val selected = exportBackdrop == bg
+                                        Surface(
+                                            onClick = { if (!isExportingVideo) exportBackdrop = bg },
+                                            shape = RoundedCornerShape(10.dp),
+                                            color = if (selected) IceMintSoft else DeepMidnight,
+                                            border = BorderStroke(1.dp, if (selected) IceMint else MidnightBorder),
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(vertical = 6.dp)) {
+                                                Text(
+                                                    text = "Backdrop: ${bg.label}",
+                                                    color = if (selected) IceMint else TextSecondary,
+                                                    fontSize = 10.5.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    maxLines = 1
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Independent HUD ON/OFF + Audio ON/Mute toggles
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Surface(
+                                    onClick = { if (!isExportingVideo) exportShowHud = !exportShowHud },
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (exportShowHud) IceMintSoft else DeepMidnight,
+                                    border = BorderStroke(1.dp, if (exportShowHud) IceMint else MidnightBorder),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(vertical = 7.dp)) {
+                                        Text(
+                                            text = if (exportShowHud) "HUD: ON" else "HUD: OFF",
+                                            color = if (exportShowHud) IceMint else TextSecondary,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                                Surface(
+                                    onClick = { if (!isExportingVideo) exportMuteAudio = !exportMuteAudio },
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (!exportMuteAudio) IceMintSoft else DeepMidnight,
+                                    border = BorderStroke(1.dp, if (!exportMuteAudio) IceMint else MidnightBorder),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(vertical = 7.dp)) {
+                                        Text(
+                                            text = if (exportMuteAudio) "Audio: MUTE" else "Audio: ON",
+                                            color = if (!exportMuteAudio) IceMint else TextSecondary,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (!isExportingVideo) {
+                        Button(
+                            onClick = {
+                                isExportingVideo = true
+                                exportStatusLabel = "Rendering ${exportVisualMode.label} MP4..."
+                                exportProgress = 0
+                                exportedVideoFile = null
+                                exportError = null
+                                VideoWatermarkExporter.exportDynamicTelemetryVideo(
+                                    context = context,
+                                    sourceVideoUri = sourceVideoUri!!,
+                                    session = session,
+                                    telemetryEvents = telemetryEvents,
+                                    totalDurationMs = session.durationMs,
+                                    template = selectedTemplate,
+                                    overlayScale = watermarkScale,
+                                    poseFrames = poseFrames,
+                                    exportConfig = VideoExportConfig(
+                                        visualMode = exportVisualMode,
+                                        skeletonStyle = exportSkeletonStyle,
+                                        skeletonBackdrop = exportBackdrop,
+                                        showHud = exportShowHud,
+                                        muteAudio = exportMuteAudio
+                                    ),
+                                    onProgress = { pct -> exportProgress = pct },
+                                    onSuccess = { outFile, savedToGallery ->
+                                        isExportingVideo = false
+                                        exportedVideoFile = outFile
+                                        Toast.makeText(
+                                            context,
+                                            if (savedToGallery) "Exported video saved to Movies/Jumpvex!" else "Exported video ready!",
+                                            Toast.LENGTH_LONG
+                                        ).show()
+                                    },
+                                    onError = { err ->
+                                        isExportingVideo = false
+                                        exportError = err
+                                    }
+                                )
+                            },
+                            shape = CircleShape,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = IceMint,
+                                contentColor = DeepMidnight
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(44.dp)
+                        ) {
+                            Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = "EXPORT STUDIO VIDEO",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                        }
                     }
                 }
 
