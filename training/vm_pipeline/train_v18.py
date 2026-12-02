@@ -446,12 +446,14 @@ def train_models(
                         hard_loss = bce_elem.mean()
 
                     if count_loss_weight > 0.0:
-                        # Differentiable soft-count calibration on jump/step heads (0,1,2)
+                        # Scale-invariant Soft-Dice Peak Loss on jump/step heads (0,1,2):
+                        # sharpens true peaks and suppresses false-positive double-peaks without crushing recall!
                         probs_ev = torch.sigmoid(logits[:, :, :3])
-                        pred_mass = probs_ev.sum(dim=1) / 1.90
-                        true_mass = yb[:, :, :3].sum(dim=1) / 1.90
-                        cnt_loss = F.smooth_l1_loss(pred_mass, true_mass) / 10.0
-                        hard_loss = hard_loss + count_loss_weight * cnt_loss
+                        yb_ev = yb[:, :, :3]
+                        inter = (probs_ev * yb_ev).sum(dim=1)
+                        denom = probs_ev.sum(dim=1) + yb_ev.sum(dim=1) + 1e-4
+                        dice_loss = (1.0 - (2.0 * inter + 1e-4) / denom).mean()
+                        hard_loss = hard_loss + count_loss_weight * dice_loss
 
                     if tb is not None and kd_weight > 0.0:
                         # Knowledge Distillation from Bidirectional Studio teacher on core 5 temporal heads
@@ -459,10 +461,11 @@ def train_models(
                         loss = (1.0 - kd_weight) * hard_loss + kd_weight * kd_loss
                     else:
                         loss = hard_loss
+                    comparable_bce = F.binary_cross_entropy_with_logits(logits, yb, pos_weight=pos_w)
                 loss.backward()
                 torch.nn.utils.clip_grad_norm_(model.parameters(), 1.5)
                 opt.step()
-                tot_loss += float(loss.item())
+                tot_loss += float(comparable_bce.item())
                 steps += 1
 
                 # Update EMA / SWA weights over second half of epochs
