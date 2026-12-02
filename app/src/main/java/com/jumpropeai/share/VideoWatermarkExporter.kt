@@ -37,6 +37,7 @@ import com.google.common.collect.ImmutableList
 import com.jumpropeai.ai.PoseFrame
 import com.jumpropeai.data.WorkoutSession
 import com.jumpropeai.debug.SessionDiagnosticLogger
+import com.jumpropeai.ui.shared.KenneyHeadAtlas
 import com.jumpropeai.ui.shared.SkeletonStyle
 import com.jumpropeai.ui.shared.SkeletonStyleRenderer
 import com.jumpropeai.ui.shared.findNearestPoseFrame
@@ -103,6 +104,7 @@ object VideoWatermarkExporter {
 
         val fallbackSize = readVideoDisplaySize(context, sourceVideoUri)
         val dynamicOverlay = DynamicTelemetryBitmapOverlay(
+            appContext = context.applicationContext,
             session = session,
             events = telemetryEvents,
             poseFrames = poseFrames,
@@ -266,6 +268,7 @@ object VideoWatermarkExporter {
      */
     @UnstableApi
     private class DynamicTelemetryBitmapOverlay(
+        private val appContext: Context,
         private val session: WorkoutSession,
         private val events: List<VideoTelemetryEvent>,
         private val poseFrames: List<PoseFrame>,
@@ -281,6 +284,7 @@ object VideoWatermarkExporter {
         private var reusableBitmap: Bitmap? = null
         private var reusableCanvas: Canvas? = null
         private val skeletonRenderer = SkeletonStyleRenderer()
+        private var atlasPrewarmed = false
         private val fullDestRect = RectF()
         private val cornerPipRect = RectF()
         private val cornerInnerRect = RectF()
@@ -302,12 +306,20 @@ object VideoWatermarkExporter {
 
         override fun configure(videoSize: Size) {
             super.configure(videoSize)
+            if (isPoseActive && !atlasPrewarmed) {
+                KenneyHeadAtlas.prewarmBlocking(appContext)
+                atlasPrewarmed = true
+            }
             if (configuredVideoSize == videoSize && reusableBitmap != null) return
             configuredVideoSize = videoSize
             allocateCanvasForSize(videoSize.width, videoSize.height)
         }
 
         override fun getBitmap(presentationTimeUs: Long): Bitmap {
+            if (isPoseActive && !atlasPrewarmed) {
+                KenneyHeadAtlas.prewarmBlocking(appContext)
+                atlasPrewarmed = true
+            }
             val bmp = reusableBitmap?.takeIf { !it.isRecycled } ?: run {
                 val w = configuredVideoSize?.width ?: fallbackVideoWidth
                 val h = configuredVideoSize?.height ?: fallbackVideoHeight

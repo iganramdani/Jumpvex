@@ -9,6 +9,8 @@ import android.view.Surface
 import android.view.TextureView
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -440,11 +442,13 @@ fun StudioVideoPlayer(
                 }
             }
 
-            // Row 2: 5-Style Skeleton Selector Bar (shown when pose layer is active)
+            // Row 2: Scrollable 8-Style Skeleton & Character Selector Bar (shown when pose layer is active)
             if (showPoseLayer) {
                 Spacer(Modifier.height(6.dp))
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
                     SkeletonStyle.entries.forEach { style ->
@@ -457,18 +461,16 @@ fun StudioVideoPlayer(
                             shape = RoundedCornerShape(10.dp),
                             color = if (selected) IceMintSoft else DeepMidnight,
                             border = BorderStroke(1.dp, if (selected) IceMint else MidnightBorder),
-                            modifier = Modifier
-                                .weight(1f)
-                                .defaultMinSize(minHeight = 32.dp)
+                            modifier = Modifier.defaultMinSize(minHeight = 32.dp)
                         ) {
-                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)) {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)) {
                                 Text(
                                     text = style.label,
                                     color = if (selected) IceMint else TextSecondary,
-                                    fontSize = 10.5.sp,
+                                    fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold,
                                     maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                    softWrap = false
                                 )
                             }
                         }

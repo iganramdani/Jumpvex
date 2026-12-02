@@ -380,11 +380,13 @@ fun ShareCardDialog(
                                 }
                             }
 
-                            // Conditional 5-Style Skeleton Picker
+                            // Conditional 8-Style Skeleton & Character Picker
                             if (exportVisualMode != ExportVisualMode.VIDEO_CLEAN && poseFrames.isNotEmpty()) {
                                 Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
                                 ) {
                                     SkeletonStyle.entries.forEach { style ->
                                         val selected = exportSkeletonStyle == style
@@ -392,16 +394,16 @@ fun ShareCardDialog(
                                             onClick = { if (!isExportingVideo) exportSkeletonStyle = style },
                                             shape = RoundedCornerShape(9.dp),
                                             color = if (selected) IceMintSoft else DeepMidnight,
-                                            border = BorderStroke(1.dp, if (selected) IceMint else MidnightBorder),
-                                            modifier = Modifier.weight(1f)
+                                            border = BorderStroke(1.dp, if (selected) IceMint else MidnightBorder)
                                         ) {
-                                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(vertical = 6.dp, horizontal = 2.dp)) {
+                                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(vertical = 6.dp, horizontal = 10.dp)) {
                                                 Text(
                                                     text = style.label,
                                                     color = if (selected) IceMint else TextSecondary,
-                                                    fontSize = 10.sp,
+                                                    fontSize = 10.5.sp,
                                                     fontWeight = FontWeight.Bold,
-                                                    maxLines = 1
+                                                    maxLines = 1,
+                                                    softWrap = false
                                                 )
                                             }
                                         }

@@ -1,0 +1,3 @@
+Assets sourced from Kenney.nl Toon Characters (github.com/shorepine/kenney).
+License: Creative Commons CC0 1.0 Universal (Public Domain).
+Zombie head palette hue-shifted to chroma-safe violet-slate for #00FF00 Green Key compatibility.
