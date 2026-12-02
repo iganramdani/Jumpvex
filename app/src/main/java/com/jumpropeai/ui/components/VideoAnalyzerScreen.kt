@@ -423,14 +423,8 @@ fun VideoAnalyzerScreen(
                                     modifier = Modifier.fillMaxSize()
                                 )
 
-                                if (isAnalyzing && progress?.latestPose != null) {
-                                    PoseOverlay(
-                                        poseFrame = progress.latestPose,
-                                        isAirborne = progress.isAirborne,
-                                        fitCenter = true,
-                                        modifier = Modifier.fillMaxSize()
-                                    )
-                                }
+                                // Skeleton overlay intentionally disabled during active VAR analysis so CPU/GPU
+                                // stay dedicated to MediaPipe Pose + ONNX inference (full skeleton renders in Studio Player).
 
                                 if (isAnalyzing && progress != null && liveJumpCount > 0) {
                                     val pillLabel = buildString {
