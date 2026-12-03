@@ -1,0 +1,20 @@
+---
+name: jumpvex-release-security
+description: R8/ProGuard keep rules, ABI verification, APK signing validation, and Git secret hygiene for Jumpvex releases.
+---
+
+# Jumpvex Release Security & Packaging Skill
+
+## Mandatory R8 / ProGuard Keep Rules (`assembleRelease`)
+Verify `app/proguard-rules.pro` protects JNI/reflection entry points before building `assembleRelease`:
+- **ONNX Runtime:** `-keep class ai.onnxruntime.** { *; }`
+- **MediaPipe:** `-keep class com.google.mediapipe.** { *; }`
+- **JVX8 Binary Model Loaders:** Preserve binary reader classes and native/buffer structs used to deserialize `*.jvx8` weights.
+
+## ABI & Signing Verification
+- **ABI Target:** Verify release APK contains `arm64-v8a` native libraries (`lib/arm64-v8a/`) for Redmi Note 9 / Helio G85 baseline.
+- **Signing Validation:** Validate release APK signature against `jumpvex-oss.jks` (`apksigner verify` or Gradle signing report).
+
+## Git & Secret Hygiene (Non-Negotiable)
+- **Strict Ban on Staging Secrets:** NEVER stage untracked `.jks` files (except tracked `app/jumpvex-oss.jks`), `keystore.properties`, `local.properties`, or raw video datasets.
+- Always stage explicit file paths (`git add <file>`), never `git add .` or `git add -A`.

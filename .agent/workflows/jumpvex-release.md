@@ -12,6 +12,7 @@ description: Run full RealVideosBenchmarkTest, verify Release Gate Metrics, buil
    - Redmi Note 9 Live `RealtimeFactor <= 0.80x` & `Camera2 LEGACY` safe fallback verified.
 3. Present the Release Gate scorecard in **Bahasa Indonesia** and **STOP to ask explicit user release approval**.
 4. Upon approval:
+   - **Load `.agent/skills/jumpvex-release-security/SKILL.md`** and verify R8/ProGuard keep rules (`ai.onnxruntime.*`, `com.google.mediapipe.*`, JVX8 loaders), `arm64-v8a` ABI, `jumpvex-oss.jks` signing, and secret hygiene.
    - Build Release & Debug APKs: `./gradlew assembleRelease assembleDebug`
    - Prepend all `[x]` completed items and final benchmark metrics to `CHANGELOG.md`.
    - Reset active tasks in `docs/Quick_Wins.md` to a clean template while **preserving the Rejected / Excluded section**.

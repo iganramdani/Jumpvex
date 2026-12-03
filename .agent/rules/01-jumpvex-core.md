@@ -19,10 +19,12 @@
 - **Excluded Items Lock:** NEVER implement any item listed under the **Rejected / Excluded** section of `docs/Quick_Wins.md`.
 
 ## Git Hygiene, Security & Cross-Account Relay
+- **Session Boot:** On every new chat thread, read `.agent/STATE.md` first instead of scanning full Git history or large docs.
 - Run `git status -s` before starting any workflow.
 - NEVER use `git add .` or `git add -A`. Always stage explicit modified file paths (`git add <file>`) to avoid staging untracked files or triggering unnecessary GitHub Actions.
 - NEVER stage `.jks` (except tracked `app/jumpvex-oss.jks`), `keystore.properties`, `local.properties`, or raw media/video datasets.
-- Upon passing tests (`Tests > 0`) for each individual ID / sub-phase, check `[x]` in `docs/Quick_Wins.md`, create an atomic commit `feat(v19): [ID] concise summary`, and **automatically run `git push origin main` immediately** (do not wait until the entire Phase ends).
+- **Automated v3.0 Audit Gate (Per ID):** Run `python3 .agent/scripts/check_zero_gc.py`, `python3 .agent/scripts/verify_schema_parity.py`, and `bash .agent/scripts/verify_gradle.sh "<test-filter>"` instead of raw verbose commands.
+- Upon passing tests (`Tests > 0`) for each individual ID / sub-phase, update `.agent/STATE.md`, check `[x]` in `docs/Quick_Wins.md`, create an atomic commit `feat(v19): [ID] concise summary`, and **automatically run `git push origin main` immediately** (do not wait until the entire Phase ends).
 - End every work response with a **3-Line Handover Status** in Bahasa Indonesia:
   1. ID terakhir yang di-commit & di-push
   2. ID berikutnya yang menunggu persetujuan
