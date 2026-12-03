@@ -103,6 +103,32 @@ Dokumen prioritas peningkatan **Jumpvex AI Engine v19**, **UI/UX Android**, dan 
 
 ---
 
-## 7. Sudah Selesai / Dikecualikan
-- **Selesai di `v8.3.2`:** Full 30 FPS Heavy VAR tanpa *15 FPS stride peak clipping* (`#2`), `IdleFrameGate` dimatikan di Heavy VAR (`#9`), dan `studio_temporal_v18.onnx` sebagai penghitung utama.
-- **Dikecualikan:** Kuantisasi ONNX INT8/FP16 (`178 KB` terlalu kecil, risiko turunkan Strict `98.51%`), Dynamic FPS saat *apex* (merusak *receptive field* temporal), Dual-Mic `UNPROCESSED` (fragmentasi HAL Android), dan *Boundary Offset Regression Head* (digantikan *Parabolic Peak Interpolation* `#30` tanpa ganti format model).
+## 7. Sudah Selesai & Daftar Lengkap Kritik yang Dikecualikan (Beserta Alasan Teknis)
+
+### A. Sudah Selesai di `v8.3.2`
+- **Peak Clipping oleh `PoseStrideInterpolator`:** Dimatikan di Heavy VAR (paksa full 30 FPS MediaPipe Full GPU, nol interpolasi 15 FPS).
+- **Kegagalan `IdleFrameGate` Memotong Frame Akhir:** Dimatikan di Heavy VAR agar ~2.25 detik (~68 frame) tidak lagi terbuang.
+- **Soft Gaussian Peak Targets & Penghitung Utama ONNX:** `train_v18.py` sudah memakai *Soft Gaussian* (`0.45 / 1.0 / 0.45`) dan `studio_temporal_v18.onnx` (`98.51% Strict / 100.0% Vol`) sudah menjadi penghitung utama Heavy VAR.
+
+### B. Dikecualikan / Ditolak (Beserta Alasan Teknis)
+1. **Kuantisasi ONNX ke INT8 / FP16 & NNAPI/QNN Provider:**
+   - *Alasan:* Model `studio_temporal_v18.onnx` hanya berukuran **178 KB** (~1–2% beban CPU; ~95% beban ada di MediaPipe Pose). Kuantisasi INT8 berisiko menurunkan *Strict Accuracy* `98.51%` demi penghematan waktu yang nyaris nol.
+2. **Dynamic FPS / Frame-Skipping Adaptif saat Fase Melayang (Apex) pada `>39°C`:**
+   - *Alasan:* Mengubah FPS naik-turun di tengah siklus lompatan merusak kontinuitas *receptive field* model temporal (`JVX8`/`ONNX`) dan berisiko mengulang *peak clipping*. Saat panas, lebih aman mematikan skeleton overlay atau menurunkan refresh UI.
+3. **Dual-Microphone (`AudioSource.UNPROCESSED`) untuk Spatial Noise Cancellation:**
+   - *Alasan:* Fragmentasi HAL Android sangat parah — mayoritas HP kelas menengah (termasuk MediaTek/Redmi) tidak mengekspos 2 kanal mikrofon independen ke aplikasi pihak ketiga. *High-Pass Wind Filter 80 Hz* + *Sub-Band Split* jauh lebih stabil di 100% perangkat.
+4. **Multi-Task Sub-Frame Boundary Offset Regression Head:**
+   - *Alasan:* Memaksa perubahan format biner `JVX8 → JVX9` dan *re-tuning* loss. Presisi sub-frame (ms) jauh lebih aman dicapai lewat **Parabolic Peak Interpolation** (`#30`, 5 baris kode, nol perubahan model).
+5. **Dynamic RoI Cropping Manual pada Buffer NV21 (`<= 320px`):**
+   - *Alasan:* MediaPipe & ML Kit *stream mode* sudah memiliki internal RoI tracker. Cropping manual NV21 berisiko memotong tangan/tali saat *wide swing* jika margin terlalu sempit.
+6. **Akselerometer Lantai (Getaran Mikro Hentakan Kaki saat HP Disandarkan di Lantai):**
+   - *Alasan:* Getaran lantai sangat tidak konsisten antar permukaan (keramik vs matras karet vs kayu) dan rentan memicu *false positive* saat HP bergoyang.
+7. **Auto-DND Sistem Penuh (`ACCESS_NOTIFICATION_POLICY`):**
+   - *Alasan:* Membutuhkan izin khusus sistem yang rumit bagi pengguna baru; digantikan dengan **WakeLock + Orientation Lock (`#15`)** + *Audio Focus Guard* yang langsung bekerja tanpa izin invasif.
+8. **Retroactive ONNX Look-Ahead 300 ms di Mode Live:**
+   - *Alasan:* Menjalankan ONNX secara kontinu bersamaan dengan ML Kit + CameraX di mode Live menambah beban CPU/panas; lebih bersih mengoptimalkan model causal `JVX8` (via Optuna v6 + Model Soups) untuk Live dan memakai ONNX penuh di Video Studio.
+9. **Harmonic Phase-Locked Loop (PLL) Visual Tali & Class-Balanced Temporal MixUp 19 Trik:**
+   - *Alasan:* Ditunda ke fase riset pasca-v19 karena membutuhkan anotasi sudut tali 3D dan dataset trik langka (*Triple Under*, *Toad*) yang cukup besar terlebih dahulu.
+10. **Automated ONNX F1-Score CI Gate per PR & Kontribusi Non-Coder (`CONTRIBUTING.md`):**
+    - *Alasan:* Ditunda ke fase komunitas setelah *Strict Hold-Out Test Set* (`#4`) dan *README Piramida Terbalik* (`#16`) selesai dibangun.
+
