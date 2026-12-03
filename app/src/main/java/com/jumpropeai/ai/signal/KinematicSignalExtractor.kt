@@ -71,6 +71,11 @@ class KinematicSignalExtractor {
     companion object {
         const val DISTAL_MIN_CONF = 0.40f
         const val CORE_MIN_CONF = 0.35f
+        const val NOMINAL_DT_NS = 33_333_333L
+        const val NOMINAL_DT_SEC = 1f / 30f
+        const val DT_DEVIATION_THRESHOLD = 0.20f
+        const val MAX_RESAMPLE_STEPS = 6
+        const val MAX_DERIVATIVE_DT_NS = 500_000_000L
     }
 
     private var smTorso = 120f
@@ -79,6 +84,29 @@ class KinematicSignalExtractor {
     private var smShoulderY = 0f
     private var smAnkleY = 0f
     private var hasBaseline = false
+
+    private var lastTimestampNs = Long.MIN_VALUE
+    private var prevHipNorm = 0f
+    private var prevAnkleNorm = 0f
+    private var prevHipVel = 0f
+    private var prevAnkleVel = 0f
+
+    var lastDtSec: Float = NOMINAL_DT_SEC
+        private set
+    var hipVelocityNormPerSec: Float = 0f
+        private set
+    var hipAccelNormPerSec2: Float = 0f
+        private set
+    var ankleVelocityNormPerSec: Float = 0f
+        private set
+    var ankleAccelNormPerSec2: Float = 0f
+        private set
+
+    private var hasPrevResample = false
+    private var prevRawTimestampNs = Long.MIN_VALUE
+    private var prevGridTimestampNs = Long.MIN_VALUE
+    private val prevChannels = FloatArray(FeatureFrame.NUM_CHANNELS)
+    private val resampleScratch = FloatArray(FeatureFrame.NUM_CHANNELS)
 
     private val lastValidY = FloatArray(BodyLandmark.entries.size)
     private val lastValidX = FloatArray(BodyLandmark.entries.size)
@@ -93,6 +121,21 @@ class KinematicSignalExtractor {
         smShoulderY = 0f
         smAnkleY = 0f
         hasBaseline = false
+        lastTimestampNs = Long.MIN_VALUE
+        prevHipNorm = 0f
+        prevAnkleNorm = 0f
+        prevHipVel = 0f
+        prevAnkleVel = 0f
+        lastDtSec = NOMINAL_DT_SEC
+        hipVelocityNormPerSec = 0f
+        hipAccelNormPerSec2 = 0f
+        ankleVelocityNormPerSec = 0f
+        ankleAccelNormPerSec2 = 0f
+        hasPrevResample = false
+        prevRawTimestampNs = Long.MIN_VALUE
+        prevGridTimestampNs = Long.MIN_VALUE
+        prevChannels.fill(0f)
+        resampleScratch.fill(0f)
         hasLastValid.fill(false)
         dropoutFrames.fill(0)
     }
@@ -102,7 +145,8 @@ class KinematicSignalExtractor {
         audioHpssWhipFlux: Float = 0f,
         audioLocalMadZ: Float = 0f,
         opticalKneeAnkleEnergy: Float = 0f,
-        opticalSubFootRopeEnergy: Float = 0f
+        opticalSubFootRopeEnergy: Float = 0f,
+        timestampNs: Long = frame.timestampMs * 1_000_000L
     ): FeatureFrame {
         val ch = FloatArray(FeatureFrame.NUM_CHANNELS)
         val effH = max(frame.imageHeight, 1).toFloat()
@@ -196,6 +240,34 @@ class KinematicSignalExtractor {
         ch[18] = opticalKneeAnkleEnergy.coerceIn(0f, 6f)
         ch[19] = opticalSubFootRopeEnergy.coerceIn(0f, 6f)
 
+        // [AI-03] Actual-dt velocity & acceleration derivatives (guarded against dt <= 0 or pause gaps)
+        val ankMidNorm = 0.5f * (ch[2] + ch[3])
+        if (lastTimestampNs != Long.MIN_VALUE) {
+            val dtNs = timestampNs - lastTimestampNs
+            if (dtNs in 1L..MAX_DERIVATIVE_DT_NS) {
+                val dtSec = dtNs * 1e-9f
+                val hipVel = (ch[0] - prevHipNorm) / dtSec
+                val ankVel = (ankMidNorm - prevAnkleNorm) / dtSec
+                hipAccelNormPerSec2 = (hipVel - prevHipVel) / dtSec
+                ankleAccelNormPerSec2 = (ankVel - prevAnkleVel) / dtSec
+                hipVelocityNormPerSec = hipVel
+                ankleVelocityNormPerSec = ankVel
+                prevHipVel = hipVel
+                prevAnkleVel = ankVel
+                lastDtSec = dtSec
+            } else {
+                hipVelocityNormPerSec = 0f
+                hipAccelNormPerSec2 = 0f
+                ankleVelocityNormPerSec = 0f
+                ankleAccelNormPerSec2 = 0f
+                prevHipVel = 0f
+                prevAnkleVel = 0f
+            }
+        }
+        lastTimestampNs = timestampNs
+        prevHipNorm = ch[0]
+        prevAnkleNorm = ankMidNorm
+
         return FeatureFrame(
             timestampMs = frame.timestampMs,
             channels = ch,
@@ -205,6 +277,70 @@ class KinematicSignalExtractor {
             hasWorld3D = has3D,
             isFrontFacing = yawRatio >= 0.34f
         )
+    }
+
+    /**
+     * [AI-03] Zero-GC streaming linear resampler onto the fixed 33.333 ms (30 FPS) temporal grid.
+     * When actual camera dt deviates > 20% from 33.333 ms (e.g. 20 FPS thermal throttling),
+     * linearly interpolates the 20-channel feature vector onto uniform 33.333 ms ticks so
+     * JVX8/ONNX MS-TCN/BiGRU receptive fields stay time-invariant.
+     */
+    fun extractResampledTo30Fps(
+        frame: PoseFrame,
+        timestampNs: Long = frame.timestampMs * 1_000_000L,
+        audioHpssWhipFlux: Float = 0f,
+        audioLocalMadZ: Float = 0f,
+        opticalKneeAnkleEnergy: Float = 0f,
+        opticalSubFootRopeEnergy: Float = 0f,
+        onGridFrame: (timestampNs: Long, channels: FloatArray) -> Unit
+    ): Int {
+        val current = extract(
+            frame = frame,
+            audioHpssWhipFlux = audioHpssWhipFlux,
+            audioLocalMadZ = audioLocalMadZ,
+            opticalKneeAnkleEnergy = opticalKneeAnkleEnergy,
+            opticalSubFootRopeEnergy = opticalSubFootRopeEnergy,
+            timestampNs = timestampNs
+        )
+        val ch = current.channels
+
+        if (!hasPrevResample) {
+            hasPrevResample = true
+            prevRawTimestampNs = timestampNs
+            prevGridTimestampNs = timestampNs
+            System.arraycopy(ch, 0, prevChannels, 0, FeatureFrame.NUM_CHANNELS)
+            onGridFrame(timestampNs, ch)
+            return 1
+        }
+
+        val dtNs = timestampNs - prevRawTimestampNs
+        if (dtNs <= 0L) return 0
+
+        val relDev = abs(dtNs - NOMINAL_DT_NS).toFloat() / NOMINAL_DT_NS.toFloat()
+        if (relDev <= DT_DEVIATION_THRESHOLD || dtNs > NOMINAL_DT_NS * (MAX_RESAMPLE_STEPS + 1)) {
+            prevRawTimestampNs = timestampNs
+            prevGridTimestampNs = timestampNs
+            System.arraycopy(ch, 0, prevChannels, 0, FeatureFrame.NUM_CHANNELS)
+            onGridFrame(timestampNs, ch)
+            return 1
+        }
+
+        var emitted = 0
+        var nextGridNs = prevGridTimestampNs + NOMINAL_DT_NS
+        while (nextGridNs <= timestampNs && emitted < MAX_RESAMPLE_STEPS) {
+            val alpha = ((nextGridNs - prevRawTimestampNs).toFloat() / dtNs.toFloat()).coerceIn(0f, 1f)
+            for (c in 0 until FeatureFrame.NUM_CHANNELS) {
+                resampleScratch[c] = prevChannels[c] + alpha * (ch[c] - prevChannels[c])
+            }
+            onGridFrame(nextGridNs, resampleScratch)
+            prevGridTimestampNs = nextGridNs
+            nextGridNs += NOMINAL_DT_NS
+            emitted++
+        }
+
+        prevRawTimestampNs = timestampNs
+        System.arraycopy(ch, 0, prevChannels, 0, FeatureFrame.NUM_CHANNELS)
+        return emitted
     }
 
     private fun gated(frame: PoseFrame, lm: BodyLandmark, minConf: Float): LandmarkPoint? {
