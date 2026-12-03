@@ -4,9 +4,13 @@
 - Always converse, explain plans, ask for approvals, and write handover summaries to the user in **Bahasa Indonesia**.
 - Keep all source code, Git commit messages, technical identifiers, and Android app UI strings in **International English**.
 
-## Human-in-the-Loop (Mandatory Approvals)
-- NEVER modify `docs/Quick_Wins.md` without presenting the proposed diff/additions and receiving explicit user approval first.
+## Human-in-the-Loop (Mandatory Approvals & Fast-Track)
+- NEVER modify `docs/Quick_Wins.md` without presenting the proposed diff/additions and receiving explicit user approval first (except checking `[x]` on an already approved ID).
 - NEVER write or modify production code without presenting a brief file & test plan and receiving user confirmation first.
+- **Explicit Fast-Track Rule:**
+  - If the user invokes `/jumpvex` WITHOUT execution keywords (e.g., `/jumpvex` or `/jumpvex Fase 2`), keep **Gate 1**: present the file & test plan in Bahasa Indonesia and ask for approval.
+  - If the user explicitly includes an execution keyword in their command (e.g., `/jumpvex eksekusi`, `/jumpvex gas`, `/jumpvex langsung`, or `[USER APPROVED]`), treat that command itself as pre-approved — skip the Gate 1 confirmation prompt and immediately execute the active Phase (`TDD RED -> GREEN -> Audit -> Commit -> git push origin main`).
+  - ALWAYS keep the mandatory approval gate for critical destructive actions (`git reset --hard`, `git push --force`, deleting files, or resetting `docs/Quick_Wins.md` during `/jumpvex-release`).
 
 ## Jumpvex Physics & Performance Laws
 - **Zero-GC Hot-Paths:** Enforce zero object allocation inside 30/60 FPS (`CameraX`) and 200 Hz (`AudioRecord`) hot-paths. Use pre-allocated primitive arrays (`FloatArray`, `IntArray`).

@@ -6,11 +6,14 @@ description: Unified smart orchestrator for Jumpvex Engine v19 roadmap execution
 
 Accepts `{{args}}` (optional: empty = next pending Phase, `Fase 1..3`, or single ID like `[SIG-02]`).
 
-## Gate 1 — Plan & Approval (Mandatory)
+## Gate 1 — Plan & Approval (Mandatory, with Explicit Fast-Track)
 1. Run `git status -s` to verify clean working tree.
 2. Read `docs/Quick_Wins.md` and map target `[ ]` items from `{{args}}` in strict dependency order (never touch items in **Rejected / Excluded**).
 3. Present a concise **File & Test Plan** in **Bahasa Indonesia** (target files, edge-case unit tests to write, expected impact).
-4. **STOP and ask explicit user approval** before writing or modifying any code.
+4. **Approval vs. Fast-Track:**
+   - **Default (no execution keyword, e.g., `/jumpvex` or `/jumpvex Fase 2`):** **STOP and ask explicit user approval** before writing or modifying any code.
+   - **Fast-Track (explicit execution keyword: `/jumpvex eksekusi`, `/jumpvex gas`, `/jumpvex langsung`, or `[USER APPROVED]`):** Treat as pre-approved — skip the Gate 1 confirmation prompt and immediately start the Execution Loop (`TDD RED -> GREEN -> Audit -> Commit -> git push origin main`).
+   - **Critical Destructive Actions:** ALWAYS stop and ask explicit approval before `git reset --hard`, `git push --force`, deleting files, or resetting `docs/Quick_Wins.md` during `/jumpvex-release`.
 
 ## Execution Loop (Per Target ID — Only After Approval)
 For each approved ID:
