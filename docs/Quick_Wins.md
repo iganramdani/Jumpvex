@@ -18,7 +18,7 @@ Sebelum Engine v19 dinyatakan siap rilis ke publik, seluruh kriteria berikut waj
 
 - **Fase 1 — Pondasi Waktu, Data & Stabilitas:** `[AI-04]` Strict Hold-Out Set → `[SIG-02]` Sinkronisasi Jam Tunggal (`elapsedRealtimeNanos` + `AudioRecord.getTimestamp()`) → `[AI-03]` Kompensasi `dt` Aktual → `[SIG-04]` Kalibrasi Skala Fisik & Framing Distance.
 - **Fase 2 — Ekstraksi Fitur & Model v19:** `[SIG-01]` One-Euro Filter → `[CAM-02]` Jerk Analysis (Trip) → `[AI-02]` Cross-Modal Gating → `[AI-06]` Sub-Band Audio Split + HPSS 9–11 Frame → `[AI-01]` Keypoint Dropout Augmentation → retrain & evaluasi di VPS.
-- **Fase 3 — Presisi Sub-Frame, Camera2Interop, UI & Repo:** `[CAM-05]` Parabolic Peak Interpolation → `[CAM-03]` Camera2Interop (60 FPS IJRU + Shutter 1/100s) → `[UI-01..05]` Pembenahan UI/UX & WakeLock/Orientation Lock → `[REPO-01..04]` Piramida Terbalik README & Web Demo.
+- **Fase 3 — Presisi Sub-Frame, Camera2Interop, UI & Repo:** `[CAM-05]` Parabolic Peak Interpolation → `[CAM-03]` Camera2Interop (60 FPS IJRU + Shutter 1/100s) → `[UI-01..06]` Pembenahan UI/UX, WakeLock & Core-First UX → `[REPO-01..05]` Piramida Terbalik README, Web Demo & Distribusi F-Droid/IzzyOnDroid.
 
 ---
 
@@ -72,6 +72,7 @@ Sebelum Engine v19 dinyatakan siap rilis ke publik, seluruh kriteria berikut waj
 - **`[UI-03]` Umpan Balik Tracking Lost:** Tambahkan bingkai tepi layar oranye lembut + peringatan suara singkat (*"Feet out of frame, step back"*) saat tubuh/kaki keluar dari kamera.
 - **`[UI-04]` Keamanan & Panduan Sinyal rPPG:** Tampilkan indikator stabilitas sinyal real-time (merah → hijau saat tekanan jari pas) dan matikan *torch/flash* otomatis tepat setelah 15 detik.
 - **`[UI-05]` WakeLock & Orientation Lock Saat Countdown 3-2-1:** Aktifkan `FLAG_KEEP_SCREEN_ON` + kunci orientasi otomatis (`ActivityInfo.SCREEN_ORIENTATION_LOCKED`) saat *countdown* 3-2-1 dimulai agar MIUI/HyperOS tidak meredupkan layar dan rotasi tak sengaja tidak memutus CameraX.
+- **`[UI-06]` Core-First UX & Peripheral Feature Freeze (Progressive Disclosure):** Bekukan penambahan fitur periferal baru selama siklus v19 dan pindahkan fitur sekunder (rPPG, 2P Battle, Pocket IMU, Ghost Rival) ke menu *Labs / Advanced* agar *Day-1 UX* pengguna baru fokus penuh pada 2 *core loop* utama (*1-Tap Live Workout* & *Video VAR Studio*) *(bergantung pada `[UI-01]`)*.
 
 ---
 
@@ -81,6 +82,7 @@ Sebelum Engine v19 dinyatakan siap rilis ke publik, seluruh kriteria berikut waj
 - **`[REPO-02]` Interactive Web Demo Tanpa Install APK:** Tambahkan tombol **"Try Live Sample Session in Browser"** di bagian atas `README.md` yang langsung membuka Web Telemetry Lab (GitHub Pages) dengan 1 contoh sesi IJRU 30s Sprint + grafik osiloskop VAR.
 - **`[REPO-03]` Distribusi Otomatis Obtainium & Release Notes 2-Bagian:** Tambahkan konfigurasi **Obtainium** di `README.md` dan pisahkan Release Notes menjadi **What's New (For Athletes)** dan **Technical Changelog**.
 - **`[REPO-04]` Rapikan Direktori Root Repo:** Pindahkan `ground_truth_all_videos.csv` dan `ground_truth_all_videos.json` dari root ke `training/dataset/` (serta sinkronkan path di script training).
+- **`[REPO-05]` Distribusi Ramah Non-Teknis (F-Droid / IzzyOnDroid Metadata):** Siapkan metadata *reproducible build* dan alur rilis untuk F-Droid / IzzyOnDroid agar pengguna non-teknis dapat menginstal serta memperbarui Jumpvex tanpa harus mengunduh APK manual dari GitHub Releases *(bergantung pada `[REPO-03]`)*.
 
 ---
 
