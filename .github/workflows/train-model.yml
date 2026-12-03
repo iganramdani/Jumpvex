@@ -1,0 +1,42 @@
+name: Train Jumpvex v19 Models
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'training/**'
+
+jobs:
+  train-and-verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+
+      - name: Install training dependencies
+        run: |
+          python3 -m pip install --upgrade pip
+          pip install -r training/vm_pipeline/requirements.txt
+
+      - name: Train models (40 epochs)
+        run: |
+          python3 training/vm_pipeline/train_v18.py --epochs 40
+
+      - name: Export & verify parity
+        run: |
+          python3 training/vm_pipeline/export_and_verify.py --check
+
+      - name: Upload trained models artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: jumpvex-v19-models
+          path: |
+            **/*.jvxmodel
+            **/*.onnx
+          if-no-files-found: warn

@@ -1,0 +1,32 @@
+---
+name: jumpvex-dsp-hardware
+description: Domain-specific DSP, Camera2 optics, AI kinematic constants, and free cloud training boundaries (GitHub Actions & Google Colab T4) for Jumpvex Engine v19.
+---
+
+# Jumpvex DSP, Hardware & Cloud-Training Domain Skill
+
+## Audio & DSP Constants
+- **Airborne Rope Whoosh Band:** `2.5 kHz – 7.0 kHz`
+- **Shoe Impact / Kick Drum Band:** `< 250 Hz`
+- **STFT Sampling Rate:** `200 Hz` (`5 ms` hop)
+- **Valid Rope-Whip-to-Foot-Landing Phase Lag:** `15 – 45 ms`
+
+## Camera & Optics Constants
+- **Max Exposure Time (`SENSOR_EXPOSURE_TIME`):** `<= 10 ms` (`1/100 s`) to prevent rope motion blur in `OpticalRopeTracker`.
+- **Camera2 LEGACY Safety:** Any `Camera2Interop` shutter/FPS override MUST check `INFO_SUPPORTED_HARDWARE_LEVEL` and fall back safely to Auto-AE on `LEGACY` devices without crashing.
+
+## AI & Kinematics Constants
+- **Fixed Temporal Grid:** `LiveCausalJvx8Core` and `StudioOnnxTemporalCore` operate on a fixed `33.3 ms` (`30 FPS`) grid. If actual frame `dt` deviates `> 20%`, apply lightweight linear resampling on the 20-channel feature vector before neural inference.
+- **IJRU Speed Sprint (`> 228 SPM` / `> 3.8 Hz`):** Left-right ankle vertical delta ($\Delta Y = Y_{\text{left\_ankle}} - Y_{\text{right\_ankle}}$) and `200 Hz` audio energy become primary cadence indicators over hip vertical displacement.
+
+## Free Cloud Training Boundary (Google & GitHub Accounts Only — No Paid VPS)
+- **Local Machine:** Run ONLY `python3 training/vm_pipeline/export_and_verify.py --check` or `--epochs 1` smoke tests.
+- **Full Training (`--epochs 40`):**
+  1. **GitHub Actions (Automated):** Push changes under `training/**` or trigger `.github/workflows/train-model.yml` via `workflow_dispatch` to download the `jumpvex-v19-models` artifact.
+  2. **Google Colab T4 GPU (Manual Fallback):** Output a ready-to-paste snippet for the user:
+     ```bash
+     !git clone https://github.com/iganramdani/Jumpvex.git && cd Jumpvex
+     !pip install -r training/vm_pipeline/requirements.txt
+     !python3 training/vm_pipeline/train_v18.py --epochs 40
+     !python3 training/vm_pipeline/export_and_verify.py --check
+     ```
