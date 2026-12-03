@@ -1,13 +1,17 @@
 #!/usr/bin/env python3
 """
-Jumpvex v3.0 — Scope-Aware Zero-GC Hot-Path Linter.
+Jumpvex v3.1 — Hardened Scope-Aware Zero-GC Hot-Path Linter.
 
-Inspects `git diff -U0 -- app/src/main/` on hot-path files (`Camera`, `OpticalRopeTracker`,
-`StftAudio`, `KinematicSignalExtractor`, `LiveCausal`) or any file containing `// @HotPath`.
-Tracks `{` / `}` brace depth line-by-line so class-level property declarations and `init {`
-/ `constructor` blocks are safely ignored, while strictly flagging forbidden allocations
-inside per-frame/audio functions (`analyze`, `process*`, `extract*`, `onAudio*`, `infer*`,
-`update*`, `compute*`) or any function preceded by `// @HotPath`.
+Inspects BOTH:
+  - `git diff HEAD -U0 -- app/src/main/` (staged + unstaged changes)
+  - `git ls-files --others --exclude-standard -- app/src/main/` (new untracked files)
+matching hot-path filenames (`Camera`, `OpticalRopeTracker`, `StftAudio`,
+`KinematicSignalExtractor`, `LiveCausal`) or containing `// @HotPath`.
+
+Tracks `{` / `}` brace depth AND Kotlin single-expression functions (`fun analyze(...) = ...`)
+so class properties and `init {` / `constructor` blocks are safely ignored, while strictly
+flagging forbidden allocations inside per-frame/audio functions (`analyze`, `process*`,
+`extract*`, `onAudio*`, `infer*`, `update*`, `compute*`) or any function preceded by `// @HotPath`.
 """
 
 import re
@@ -28,6 +32,7 @@ HOT_FUNC_RE = re.compile(
 )
 ANY_FUNC_RE = re.compile(r"\bfun\s+(?:<[^>]+>\s+)?([A-Za-z_]\w*)\s*\(")
 INIT_OR_CTOR_RE = re.compile(r"\b(init\s*\{|constructor\s*\()")
+SINGLE_EXPR_RE = re.compile(r"=\s*(?!.*\{)")
 
 FORBIDDEN_RE = re.compile(
     r"\b(ArrayList|HashMap|HashSet|mutableListOf|mutableMapOf|listOf|mapOf|setOf|String\.format|Regex|Pair|Triple)\s*\("
@@ -37,10 +42,16 @@ HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
 
 
 def get_changed_lines() -> dict[str, set[int]]:
-    """Return {filepath: set(1-based added line numbers)} from git diff."""
-    cmd = ["git", "diff", "-U0", "--", "app/src/main/"]
-    proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    """Return {filepath: set(1-based added/new line numbers)} for diff HEAD + untracked files."""
     changed: dict[str, set[int]] = {}
+
+    # 1. Staged + unstaged diff against HEAD
+    proc = subprocess.run(
+        ["git", "diff", "HEAD", "-U0", "--", "app/src/main/"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
     cur_file = None
     cur_line = 0
     for line in proc.stdout.splitlines():
@@ -54,6 +65,23 @@ def get_changed_lines() -> dict[str, set[int]]:
         elif line.startswith("+") and not line.startswith("+++") and cur_file:
             changed[cur_file].add(cur_line)
             cur_line += 1
+
+    # 2. New untracked files under app/src/main/
+    untracked = subprocess.run(
+        ["git", "ls-files", "--others", "--exclude-standard", "--", "app/src/main/"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    for rel in untracked.stdout.splitlines():
+        rel = rel.strip()
+        if not rel or not rel.endswith(".kt"):
+            continue
+        p = Path(rel)
+        if p.is_file():
+            total = len(p.read_text(encoding="utf-8", errors="ignore").splitlines())
+            changed[rel] = set(range(1, total + 1))
+
     return changed
 
 
@@ -78,6 +106,7 @@ def lint_file(path: Path, target_lines: set[int]) -> list[str]:
     brace_depth = 0
     in_hot_func = False
     hot_func_start_depth = -1
+    in_single_expr_hot = False
     in_ignored_block = False
     ignored_start_depth = -1
     pending_hot_annotation = False
@@ -92,20 +121,29 @@ def lint_file(path: Path, target_lines: set[int]) -> list[str]:
         open_braces = code.count("{")
         close_braces = code.count("}")
 
-        # Detect start of init/constructor (ignored) vs hot-path function
-        if not in_hot_func and not in_ignored_block:
+        # End single-expression hot function on blank line or next top-level declaration
+        if in_single_expr_hot and (
+            not code.strip()
+            or re.match(r"^\s*(?:private|internal|public|override|suspend|inline)?\s*(?:fun|val|var|class|object)\b", code)
+        ):
+            in_single_expr_hot = False
+
+        if not in_hot_func and not in_ignored_block and not in_single_expr_hot:
             if INIT_OR_CTOR_RE.search(code):
                 in_ignored_block = True
                 ignored_start_depth = brace_depth
                 pending_hot_annotation = False
             elif HOT_FUNC_RE.search(code) or (pending_hot_annotation and ANY_FUNC_RE.search(code)):
-                in_hot_func = True
-                hot_func_start_depth = brace_depth
+                if open_braces == 0 and SINGLE_EXPR_RE.search(code):
+                    in_single_expr_hot = True
+                else:
+                    in_hot_func = True
+                    hot_func_start_depth = brace_depth
                 pending_hot_annotation = False
             elif ANY_FUNC_RE.search(code):
                 pending_hot_annotation = False
 
-        if in_hot_func and not in_ignored_block and lineno in target_lines:
+        if (in_hot_func or in_single_expr_hot) and not in_ignored_block and lineno in target_lines:
             if FORBIDDEN_RE.search(code):
                 violations.append(f"{path.as_posix()}:{lineno}: {stripped}")
 

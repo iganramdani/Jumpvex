@@ -1,7 +1,7 @@
 # 03 — Token Efficiency Rules
 
 ## Surgical File & Diff Reading
-- **Compact State Boot:** On every new chat thread, read `.agent/STATE.md` first instead of scanning full Git history or large docs.
+- **Single Source of Truth (Compact State Boot):** On every new chat thread, read `.agent/STATE.md` first for fast context, then cross-check the first pending `- [ ]` item in `docs/Quick_Wins.md` (`docs/Quick_Wins.md` always overrides `STATE.md` if manually edited).
 - Use text search (`grep`/`rg`) to locate target functions, then read lines `1–60` (class properties) + `±50 lines` around the target function only.
 - For Git inspections, run `git diff --stat` first and inspect specific files with `git diff -U3 <file>`.
 - Never re-read files already in active context unless modified.

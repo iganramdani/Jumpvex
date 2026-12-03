@@ -19,12 +19,12 @@
 - **Excluded Items Lock:** NEVER implement any item listed under the **Rejected / Excluded** section of `docs/Quick_Wins.md`.
 
 ## Git Hygiene, Security & Cross-Account Relay
-- **Session Boot:** On every new chat thread, read `.agent/STATE.md` first instead of scanning full Git history or large docs.
+- **Single Source of Truth (Session Boot):** On every new chat thread, read `.agent/STATE.md` first for fast context, then cross-check the first pending `- [ ]` item in `docs/Quick_Wins.md` (`docs/Quick_Wins.md` always overrides `STATE.md` if manually edited).
 - Run `git status -s` before starting any workflow.
 - NEVER use `git add .` or `git add -A`. Always stage explicit modified file paths (`git add <file>`) to avoid staging untracked files or triggering unnecessary GitHub Actions.
 - NEVER stage `.jks` (except tracked `app/jumpvex-oss.jks`), `keystore.properties`, `local.properties`, or raw media/video datasets.
-- **Automated v3.0 Audit Gate (Per ID):** Run `python3 .agent/scripts/check_zero_gc.py`, `python3 .agent/scripts/verify_schema_parity.py`, and `bash .agent/scripts/verify_gradle.sh "<test-filter>"` instead of raw verbose commands.
-- Upon passing tests (`Tests > 0`) for each individual ID / sub-phase, update `.agent/STATE.md`, check `[x]` in `docs/Quick_Wins.md`, create an atomic commit `feat(v19): [ID] concise summary`, and **automatically run `git push origin main` immediately** (do not wait until the entire Phase ends).
+- **Automated v3.1 Verification Loop (Per ID):** Run `python3 .agent/scripts/check_zero_gc.py`, `python3 .agent/scripts/verify_schema_parity.py`, and `bash .agent/scripts/verify_gradle.sh "<test-filter>"` instead of raw verbose commands.
+- **Safe Auto-Push:** Upon passing tests (`Tests > 0`) for each individual ID / sub-phase, check `[x]` in `docs/Quick_Wins.md`, update `.agent/STATE.md`, create an atomic commit `feat(v19): [ID] concise summary`, and run `git pull --rebase origin main && git push origin main` (if rebase fails due to conflict, run `git rebase --abort` immediately and ask user help in Bahasa Indonesia).
 - End every work response with a **3-Line Handover Status** in Bahasa Indonesia:
   1. ID terakhir yang di-commit & di-push
   2. ID berikutnya yang menunggu persetujuan
