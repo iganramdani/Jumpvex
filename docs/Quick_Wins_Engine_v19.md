@@ -110,4 +110,32 @@ Dokumen ringkas prioritas peningkatan **Jumpvex AI Engine v19** berdasarkan audi
 24. **Active Learning Anonim — "Tandai Kesalahan Hitungan" (`Arch #27`)**
     - Tambahkan tombol ekspor *keypoint tensor* anonim (tanpa video wajah) + timestamp koreksi di Video Studio untuk mengumpulkan *edge-case* training v19 secara aman privasi.
 
+---
+
+## 7. Quick Wins — Skenario Ekstrem, Camera2Interop & Presisi Sub-Frame
+
+25. **Dynamic ROI Berbasis Keypoint Tumit (`OpticalRopeTracker`)**
+    - Geser kotak pindai tali mengikuti koordinat `heel`/`foot_index` (2–5 cm di bawah sol sepatu) di setiap frame agar tetap terkunci walau atlet bergeser maju/mundur.
+
+26. **Hardware Audio Timestamp (`AudioRecord.getTimestamp()`)**
+    - Lengkapi sinkronisasi jam tunggal (`#19`) dengan menghitung mundur *hardware clock* audio dari `AudioRecord.getTimestamp()` + `ImageProxy.imageInfo.timestamp` untuk memangkas jitter 15–40 ms.
+
+27. **Deteksi Trip Berbasis Jerk Analysis (Turunan Ketiga Ankle)**
+    - Tambahkan fitur *jerk* (perubahan akselerasi mendadak pada pergelangan kaki) untuk menolak *trip* secara instan tanpa menunggu jeda 1–2 detik.
+
+28. **Parabolic Peak Interpolation (Presisi Sub-Frame Tanpa Ganti Model)**
+    - Gunakan interpolasi parabolik 3 titik (`p[t-1], p[t], p[t+1]`) pada puncak probabilitas `JVX8`/`ONNX` untuk estimasi timestamp sub-frame (milidetik) dengan nol biaya training.
+
+29. **Audio Form Coaching Real-Time & Indikator Kontras Tali Pra-Latihan**
+    - Sambungkan asimetri *wrist/ankle* (`#22`) ke TTS ringan (*cooldown* 15–20 detik) dan tampilkan peringatan kontras tali sebelum mulai (*"Low rope contrast — using Pose + Audio mode"*).
+
+30. **Camera2Interop: Kunci 60 FPS di Mode IJRU Sprint & Shutter Maksimal 1/100s**
+    - Di mode IJRU 30s Sprint, minta `CONTROL_AE_TARGET_FPS_RANGE = [60, 60]` (480×360) agar lompatan >300 SPM tertangkap 10–12 frame.
+    - Di kondisi *low-light*, batasi `SENSOR_EXPOSURE_TIME <= 10 ms` (1/100s) dengan fallback aman ke Auto-AE untuk perangkat *Camera2 LEGACY* agar *motion blur* tali hilang tanpa menambah beban CPU.
+
+31. **Luma & Edge-Contrast Gate + Dataset "Skenario Neraka"**
+    - Tandai kanal `OpticalRopeTracker` sebagai *uncertain* saat kontras tepi ROI kaki terlalu rendah agar model tidak tertipu noise.
+    - Tambahkan 5–10 video skenario ekstrem (>300 SPM, ruangan gelap 50–150 lux, tali PVC + matras + musik bass keras) ke *strict hold-out* & dataset pengujian.
+
+
 
