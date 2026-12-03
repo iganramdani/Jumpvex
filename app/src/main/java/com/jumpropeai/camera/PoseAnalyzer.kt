@@ -12,6 +12,7 @@ import com.jumpropeai.ai.pose.NativeRuntimeGuard
 import com.jumpropeai.ai.pose.PoseProfile
 import com.jumpropeai.ai.pose.PoseProvider
 import com.jumpropeai.ai.pose.PoseProviderFactory
+import com.jumpropeai.sync.MonotonicClockSync
 
 /**
  * AI Engine v18.1 — Zero-Copy CameraX `ImageAnalysis.Analyzer` backed by `MlKitFastPoseProvider`
@@ -31,6 +32,7 @@ class PoseAnalyzer(
 ) : ImageAnalysis.Analyzer {
 
     private val provider: PoseProvider = PoseProviderFactory.create(context.applicationContext, PoseProfile.LIVE_FAST)
+    private val clockSync = MonotonicClockSync()
     private var frameSkipCounter = 0
 
     @Volatile
@@ -57,7 +59,10 @@ class PoseAnalyzer(
             val effH = if (normRot == 90 || normRot == 270) rawW else rawH
 
             val isMirrored = isFrontCameraProvider()
-            val timestampNs = SystemClock.elapsedRealtimeNanos()
+            val timestampNs = clockSync.resolveCameraTimestampNs(
+                imageTimestampNs = imageProxy.imageInfo.timestamp,
+                elapsedRealtimeNs = SystemClock.elapsedRealtimeNanos()
+            )
             val frameInput = FrameInput(
                 timestampNs = timestampNs,
                 width = effW,

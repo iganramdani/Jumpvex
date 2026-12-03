@@ -3,8 +3,11 @@ package com.jumpropeai.audio
 import android.annotation.SuppressLint
 import android.media.AudioFormat
 import android.media.AudioRecord
+import android.media.AudioTimestamp
 import android.media.MediaRecorder
+import android.os.Build
 import android.os.SystemClock
+import com.jumpropeai.sync.MonotonicClockSync
 import java.util.Arrays
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.PI
@@ -140,13 +143,27 @@ class StftAudioEngine(
         recordThread = Thread({
             val readBuf = ShortArray(hopSize)
             val frameRing = FloatArray(fftSize)
+            val audioTimestamp = AudioTimestamp()
+            val clockSync = MonotonicClockSync()
+            var totalFramesRead = 0L
             var filled = 0
             try {
                 recorder.startRecording()
                 while (isRecording.get()) {
                     val read = recorder.read(readBuf, 0, hopSize)
                     if (read <= 0) continue
-                    val nowMs = SystemClock.elapsedRealtime()
+                    totalFramesRead += read.toLong()
+                    val fallbackElapsedNs = SystemClock.elapsedRealtimeNanos()
+                    val hwValid = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N &&
+                        recorder.getTimestamp(audioTimestamp, AudioTimestamp.TIMEBASE_BOOTTIME) == AudioRecord.SUCCESS
+                    val nowMs = clockSync.resolveAudioTimestampMs(
+                        totalFramesRead = totalFramesRead,
+                        sampleRate = sampleRate,
+                        hwFramePosition = audioTimestamp.framePosition,
+                        hwNanoTime = audioTimestamp.nanoTime,
+                        hwValid = hwValid,
+                        fallbackElapsedNs = fallbackElapsedNs
+                    )
                     val muted = nowMs < echoMuteUntilMs
 
                     if (read < fftSize) {

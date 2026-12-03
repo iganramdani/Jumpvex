@@ -1,0 +1,104 @@
+package com.jumpropeai.sync
+
+import kotlin.math.abs
+
+/**
+ * [SIG-02] Unified Monotonic Clock Synchronizer (Zero-GC Hot-Path).
+ *
+ * Aligns both CameraX (`ImageProxy.imageInfo.timestamp`) and AudioRecord
+ * (`AudioRecord.getTimestamp(..., TIMEBASE_BOOTTIME)`) onto a single
+ * `SystemClock.elapsedRealtimeNanos()` (`CLOCK_BOOTTIME`) timebase with zero
+ * object allocations per frame.
+ */
+class MonotonicClockSync {
+
+    private var cameraDomainOffsetNs: Long = 0L
+    private var hasCameraDomainOffset: Boolean = false
+    private var lastCameraTimestampNs: Long = 0L
+
+    private var lastAudioTimestampMs: Long = 0L
+
+    fun reset() {
+        cameraDomainOffsetNs = 0L
+        hasCameraDomainOffset = false
+        lastCameraTimestampNs = 0L
+        lastAudioTimestampMs = 0L
+    }
+
+    /**
+     * Resolves a CameraX `imageInfo.timestamp` onto the `elapsedRealtimeNanos()` (`CLOCK_BOOTTIME`) domain.
+     *
+     * - If `imageTimestampNs <= 0`, falls back safely to `elapsedRealtimeNs`.
+     * - If the Camera2 HAL reports `CLOCK_MONOTONIC` (differs from `elapsedRealtimeNs` by > 500 ms),
+     *   locks a constant domain offset on the first frame so inter-frame sensor cadence (`dt`) is
+     *   preserved without scheduling jitter while staying aligned to `CLOCK_BOOTTIME`.
+     * - Guarantees strictly non-decreasing (monotonic) output.
+     */
+    fun resolveCameraTimestampNs(imageTimestampNs: Long, elapsedRealtimeNs: Long): Long {
+        val candidateNs = if (imageTimestampNs <= 0L) {
+            elapsedRealtimeNs
+        } else {
+            val rawDiffNs = elapsedRealtimeNs - imageTimestampNs
+            if (!hasCameraDomainOffset) {
+                cameraDomainOffsetNs = if (abs(rawDiffNs) > DOMAIN_MISMATCH_THRESHOLD_NS) rawDiffNs else 0L
+                hasCameraDomainOffset = true
+            }
+            imageTimestampNs + cameraDomainOffsetNs
+        }
+
+        val monotonicNs = if (lastCameraTimestampNs > 0L && candidateNs < lastCameraTimestampNs) {
+            lastCameraTimestampNs
+        } else {
+            candidateNs
+        }
+        lastCameraTimestampNs = monotonicNs
+        return monotonicNs
+    }
+
+    /**
+     * Resolves the exact hardware capture timestamp (in `elapsedRealtime` milliseconds) for the
+     * latest audio frame read from `AudioRecord`.
+     *
+     * Uses `AudioTimestamp.framePosition` + `AudioTimestamp.nanoTime` (`TIMEBASE_BOOTTIME`) and
+     * projects forward/backward by `(totalFramesRead - hwFramePosition) / sampleRate` to eliminate
+     * 15–40 ms OS thread scheduling jitter.
+     *
+     * Falls back monotonically to `fallbackElapsedNs / 1_000_000L` when HAL timestamp is unavailable.
+     */
+    fun resolveAudioTimestampMs(
+        totalFramesRead: Long,
+        sampleRate: Int,
+        hwFramePosition: Long,
+        hwNanoTime: Long,
+        hwValid: Boolean,
+        fallbackElapsedNs: Long
+    ): Long {
+        val candidateNs = if (hwValid && hwNanoTime > 0L && sampleRate > 0) {
+            val frameDelta = totalFramesRead - hwFramePosition
+            val deltaNs = (frameDelta * 1_000_000_000L) / sampleRate.toLong()
+            val projectedNs = hwNanoTime + deltaNs
+            // Sanity-guard against wildly corrupted HAL timestamps (> 2 s away from fallback)
+            if (abs(fallbackElapsedNs - projectedNs) <= MAX_HW_SANITY_DRIFT_NS) {
+                projectedNs
+            } else {
+                fallbackElapsedNs
+            }
+        } else {
+            fallbackElapsedNs
+        }
+
+        val candidateMs = candidateNs / 1_000_000L
+        val monotonicMs = if (lastAudioTimestampMs > 0L && candidateMs < lastAudioTimestampMs) {
+            lastAudioTimestampMs
+        } else {
+            candidateMs
+        }
+        lastAudioTimestampMs = monotonicMs
+        return monotonicMs
+    }
+
+    companion object {
+        private const val DOMAIN_MISMATCH_THRESHOLD_NS = 500_000_000L // 500 ms
+        private const val MAX_HW_SANITY_DRIFT_NS = 2_000_000_000L // 2 s
+    }
+}

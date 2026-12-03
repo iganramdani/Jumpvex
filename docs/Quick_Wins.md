@@ -37,7 +37,7 @@ Sebelum Engine v19 dinyatakan siap rilis ke publik, seluruh kriteria berikut waj
 ## 2. Quick Wins Sinyal, Sinkronisasi & Infrastruktur (`[SIG-*]`)
 
 - **`[SIG-01]` One-Euro Filter pada Keypoint Kaki:** Terapkan *Adaptive Low-Pass Filter* (halus saat diam, responsif saat lompat cepat) pada koordinat *ankle/heel* untuk menstabilkan **GCT ms** tanpa menambah latensi *(bergantung pada `[AI-03]`)*.
-- **`[SIG-02]` Sinkronisasi Jam Tunggal & Hardware Audio Timestamp:** Samakan seluruh timestamp `CameraX` dan `AudioRecord` menggunakan `SystemClock.elapsedRealtimeNanos()` + `AudioRecord.getTimestamp()` + `ImageProxy.imageInfo.timestamp` agar nol *clock drift* & memangkas jitter 15–40 ms.
+- [x] **`[SIG-02]` Sinkronisasi Jam Tunggal & Hardware Audio Timestamp:** Samakan seluruh timestamp `CameraX` dan `AudioRecord` menggunakan `SystemClock.elapsedRealtimeNanos()` + `AudioRecord.getTimestamp()` + `ImageProxy.imageInfo.timestamp` agar nol *clock drift* & memangkas jitter 15–40 ms.
 - **`[SIG-03]` High-Pass Wind Filter 80 Hz + Adaptive Noise Floor:** Tambahkan filter *high-pass* 80 Hz dan *noise floor gate* adaptif (2 detik diam) agar embusan angin *outdoor* tidak memicu puncak perkusif palsu.
 - **`[SIG-04]` Kalibrasi Skala Fisik Head-to-Ankle, Camera Pitch & Framing Distance Warning:**
   - Baca `TYPE_GRAVITY` saat sesi Live dimulai untuk kompensasi proyeksi vertikal $1 / \cos(\theta)$.
