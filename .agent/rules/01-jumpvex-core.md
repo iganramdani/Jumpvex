@@ -16,10 +16,10 @@
 
 ## Git Hygiene, Security & Cross-Account Relay
 - Run `git status -s` before starting any workflow.
-- NEVER use `git add .` or `git add -A`. Always stage explicit file paths.
+- NEVER use `git add .` or `git add -A`. Always stage explicit modified file paths (`git add <file>`) to avoid staging untracked files or triggering unnecessary GitHub Actions.
 - NEVER stage `.jks` (except tracked `app/jumpvex-oss.jks`), `keystore.properties`, `local.properties`, or raw media/video datasets.
-- Upon passing tests for 1 ID, check `[x]` in `docs/Quick_Wins.md` and create an atomic commit: `feat(v19): [ID] concise summary`.
+- Upon passing tests (`Tests > 0`) for each individual ID / sub-phase, check `[x]` in `docs/Quick_Wins.md`, create an atomic commit `feat(v19): [ID] concise summary`, and **automatically run `git push origin main` immediately** (do not wait until the entire Phase ends).
 - End every work response with a **3-Line Handover Status** in Bahasa Indonesia:
-  1. ID terakhir yang di-commit
+  1. ID terakhir yang di-commit & di-push
   2. ID berikutnya yang menunggu persetujuan
-  3. Pengingat menjalankan `git push` untuk backup akun
+  3. Status sinkronisasi `origin/main`
