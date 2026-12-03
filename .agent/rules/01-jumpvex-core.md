@@ -23,8 +23,9 @@
 - Run `git status -s` before starting any workflow.
 - NEVER use `git add .` or `git add -A`. Always stage explicit modified file paths (`git add <file>`) to avoid staging untracked files or triggering unnecessary GitHub Actions.
 - NEVER stage `.jks` (except tracked `app/jumpvex-oss.jks`), `keystore.properties`, `local.properties`, or raw media/video datasets.
-- **Automated v3.1 Verification Loop (Per ID):** Run `python3 .agent/scripts/check_zero_gc.py`, `python3 .agent/scripts/verify_schema_parity.py`, and `bash .agent/scripts/verify_gradle.sh "<test-filter>"` instead of raw verbose commands.
-- **Safe Auto-Push:** Upon passing tests (`Tests > 0`) for each individual ID / sub-phase, check `[x]` in `docs/Quick_Wins.md`, update `.agent/STATE.md`, create an atomic commit `feat(v19): [ID] concise summary`, and run `git pull --rebase origin main && git push origin main` (if rebase fails due to conflict, run `git rebase --abort` immediately and ask user help in Bahasa Indonesia).
+- **Automated v3.2 Verification Loop (Per ID):** Run `python3 .agent/scripts/check_zero_gc.py`, `python3 .agent/scripts/verify_schema_parity.py`, and `bash .agent/scripts/verify_gradle.sh "<test-filter>"` instead of raw verbose commands.
+- **Train-Serve Parity Gate:** Any signal/feature transform added to Kotlin (`[SIG-01]`, `[AI-06]`, etc.) MUST either mirror the exact transform in `training/vm_pipeline/extract_poses.py` or explicitly mark `Retrain Needed` in `.agent/STATE.md` to prevent silent domain shift between Live Android and ONNX/JVX8 training.
+- **Safe Auto-Push (Batch-Friendly):** Upon passing tests (`Tests > 0`) for each individual ID, check `[x]` in `docs/Quick_Wins.md`, update `.agent/STATE.md`, and create an atomic commit `feat(v19): [ID] concise summary`. Run `git pull --rebase origin main && git push origin main` once at the end of a Fast-Track phase (or immediately when stopping/on error) to avoid flooding GitHub Actions CI. If rebase fails due to conflict, run `git rebase --abort` immediately and ask user help in Bahasa Indonesia.
 - End every work response with a **3-Line Handover Status** in Bahasa Indonesia:
   1. ID terakhir yang di-commit & di-push
   2. ID berikutnya yang menunggu persetujuan

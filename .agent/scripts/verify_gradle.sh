@@ -36,6 +36,10 @@ PY
 
 echo "=== verify_gradle.sh ($TEST_FILTER) ==="
 grep -E "(FAILED|BUILD SUCCESSFUL|BUILD FAILED)" "$TMP_LOG" | tail -n 8 || true
+if [ "$GRADLE_EXIT" -ne 0 ] || [ "$FAILURES" -gt 0 ] || [ "$ERRORS" -gt 0 ]; then
+  echo "--- Diagnostics (last 20 error lines) ---"
+  grep -E "(e: file://|Could not resolve|FAILURE:|> .*|AssertionError|Exception:)" "$TMP_LOG" | tail -n 20 || true
+fi
 echo "Summary: tests_run=${TESTS_RUN}, failures=${FAILURES}, errors=${ERRORS}, skipped=${SKIPPED}, exit=${GRADLE_EXIT}"
 
 if [ "$GRADLE_EXIT" -ne 0 ] || [ "$BUILD_OK" -eq 0 ] || [ "$FAILURES" -gt 0 ] || [ "$ERRORS" -gt 0 ] || [ "$TESTS_RUN" -eq 0 ]; then

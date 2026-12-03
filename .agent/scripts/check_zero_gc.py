@@ -25,17 +25,21 @@ HOT_FILE_KEYWORDS = (
     "StftAudio",
     "KinematicSignalExtractor",
     "LiveCausal",
+    "Ijrc",
+    "OneEuro",
+    "JumpDetector",
+    "PhysicalScale",
 )
 
 HOT_FUNC_RE = re.compile(
-    r"\bfun\s+(?:<[^>]+>\s+)?(analyze\w*|process\w*|extract\w*|onAudio\w*|infer\w*|update\w*|compute\w*)\s*\("
+    r"\bfun\s+(?:<[^>]+>\s+)?(analyze\w*|process\w*|extract\w*|onAudio\w*|infer\w*|update\w*|compute\w*|filter\w*)\s*\("
 )
 ANY_FUNC_RE = re.compile(r"\bfun\s+(?:<[^>]+>\s+)?([A-Za-z_]\w*)\s*\(")
 INIT_OR_CTOR_RE = re.compile(r"\b(init\s*\{|constructor\s*\()")
 SINGLE_EXPR_RE = re.compile(r"=\s*(?!.*\{)")
 
 FORBIDDEN_RE = re.compile(
-    r"\b(ArrayList|HashMap|HashSet|mutableListOf|mutableMapOf|listOf|mapOf|setOf|String\.format|Regex|Pair|Triple)\s*\("
+    r"\b(ArrayList|HashMap|HashSet|mutableListOf|mutableMapOf|listOf|mapOf|setOf|FloatArray|IntArray|DoubleArray|floatArrayOf|intArrayOf|doubleArrayOf|String\.format|Regex|Pair|Triple)\s*\("
 )
 
 HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
