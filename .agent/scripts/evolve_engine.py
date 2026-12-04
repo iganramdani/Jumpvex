@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Jumpvex evolution engine: --context | --learn [note] | --promote-skill <domain> [note]."""
-import glob, os, re, sys, datetime
+import glob, os, re, subprocess, sys, datetime
 import xml.etree.ElementTree as ET
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
@@ -54,7 +54,6 @@ def read_mem():
 def context():
     mem = read_mem()
     out = ["# Jumpvex Briefing"]
-    out += [l for l in mem if l.startswith("- ") and ("Invariants" in l or True)][:0]
     inv = mem[mem.index("## Invariants & Traps") + 1:] if "## Invariants & Traps" in mem else []
     learned, hard = [], []
     for l in inv:
@@ -97,8 +96,19 @@ def learn(note):
     elif note:
         entries.append("- %s [%s] %s" % (d, domain(note), sanitize(note)))
     else:
-        return print("learn: nothing to record")
+        try:
+            note = subprocess.check_output(["git", "log", "-1", "--pretty=%s"], cwd=ROOT, text=True).strip()
+        except Exception:
+            note = ""
+        if not note:
+            return print("learn: nothing to record")
+        entries.append("- %s [%s] %s" % (d, domain(note), sanitize(note)))
     lines = read_mem()
+    strip = lambda l: re.sub(r"^- \d{4}-\d{2}-\d{2} ", "", l)
+    seen = {strip(l) for l in lines}
+    entries = [e for e in entries if strip(e) not in seen]
+    if not entries:
+        return print("learn: duplicate, skipped")
     if "## Learned (auto)" not in lines:
         lines.append("## Learned (auto)")
     lines += entries

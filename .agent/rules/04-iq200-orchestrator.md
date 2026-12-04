@@ -2,8 +2,8 @@
 Obeys `01`, `02`, `03`. Split every task into 3 phases; no extra user commands.
 
 ## Phase A — Sniper Recon
-- Run `python3 .agent/scripts/evolve_engine.py --context` (<= 20 lines).
-- Read `.agent/STATE.md` + first pending `- [ ]` in `docs/Quick_Wins.md`.
+- Read `.agent/STATE.md` first, then run `python3 .agent/scripts/evolve_engine.py --context` (<= 20 lines).
+- Read first pending `- [ ]` in `docs/Quick_Wins.md`.
 - Source: lines 1-60 + ±50 lines around target symbols only.
 
 ## Phase B — Surgical Builder
