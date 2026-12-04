@@ -20,10 +20,10 @@ Sebelum Engine v19 dinyatakan siap rilis ke publik, seluruh kriteria berikut waj
 
 - **Fase 1 — Pondasi Waktu, Data & Stabilitas:** `[AI-04]` Strict Hold-Out Set → `[SIG-02]` Sinkronisasi Jam Tunggal (`elapsedRealtimeNanos` + `AudioRecord.getTimestamp()`) → `[AI-03]` Kompensasi `dt` Aktual → `[SIG-04]` Kalibrasi Skala Fisik & Framing Distance.
 - **Fase 2 — Ekstraksi Fitur & Model v19:** `[SIG-01]` One-Euro Filter → `[CAM-02]` Jerk Analysis (Trip) → `[AI-02]` Cross-Modal Gating → `[AI-06]` Sub-Band Audio Split + HPSS 9–11 Frame → `[AI-01]` Keypoint Dropout Augmentation → retrain & evaluasi di VPS.
-- **Fase 3 — Presisi Sub-Frame, Camera2Interop, UI & Repo:** `[CAM-05]` Parabolic Peak Interpolation → `[CAM-03]` Camera2Interop (60 FPS IJRU + Shutter 1/100s) → `[UI-01..06]` Pembenahan UI/UX, WakeLock & Core-First UX → `[REPO-01..04]` Piramida Terbalik README, Web Demo & Distribusi F-Droid/IzzyOnDroid.
+- **Fase 3 — Presisi Sub-Frame, Camera2Interop, UI & Repo:** `[CAM-05]` Parabolic Peak Interpolation → `[CAM-03]` Camera2Interop (60 FPS IJRU + Shutter 1/100s) → `[UI-01..09]` Pembenahan UI/UX, Skeleton/Studio/Export HUD, WakeLock & Core-First UX → `[REPO-01..04]` Piramida Terbalik README, Web Demo & Distribusi F-Droid/IzzyOnDroid.
 
 - **v19.0 Core (Akurasi & Sinyal):** `[AI-04]` → `[AI-01]` → `[AI-02]` → `[AI-06]` → `[SIG-01]` → `[CAM-02]` → `[CAM-01]` → `[CAM-05]` → `[AI-05]` → retrain → Release Gate.
-- **v19.1 UX & Distribusi:** `[UI-01..06]`, `[REPO-01..04]`, `[SIG-07]`, `[SIG-08]`.
+- **v19.1 UX & Distribusi:** `[UI-01..09]`, `[REPO-01..04]`, `[SIG-07]`, `[SIG-08]`.
 - **v19.2 Opsional (hanya jika v19.0 lulus Release Gate):** `[CAM-03]` Camera2Interop, `[AI-07]` GRU (butuh JVX9).
 
 ---
@@ -79,6 +79,9 @@ Sebelum Engine v19 dinyatakan siap rilis ke publik, seluruh kriteria berikut waj
 - **`[UI-04]` Keamanan & Panduan Sinyal rPPG:** Tampilkan indikator stabilitas sinyal real-time (merah → hijau saat tekanan jari pas) dan matikan *torch/flash* otomatis tepat setelah 15 detik.
 - **`[UI-05]` WakeLock & Orientation Lock Saat Countdown 3-2-1:** Aktifkan `FLAG_KEEP_SCREEN_ON` + kunci orientasi otomatis (`ActivityInfo.SCREEN_ORIENTATION_LOCKED`) saat *countdown* 3-2-1 dimulai agar MIUI/HyperOS tidak meredupkan layar dan rotasi tak sengaja tidak memutus CameraX.
 - **`[UI-06]` Core-First UX & Peripheral Feature Freeze (Progressive Disclosure):** Bekukan penambahan fitur periferal baru selama siklus v19 dan pindahkan fitur sekunder (rPPG, 2P Battle, Pocket IMU, Ghost Rival) ke menu *Labs / Advanced* agar *Day-1 UX* pengguna baru fokus penuh pada 2 *core loop* utama (*1-Tap Live Workout* & *Video VAR Studio*) *(bergantung pada `[UI-01]`)*.
+- **`[UI-07]` Skeleton 2D Core-Chain, Anti-Swap & Hologram Bot:** Fokus render ke 12–14 titik rantai kinetik inti (hapus wajah/jari, zero-GC pre-allocated `FloatArray`), kunci mirroring (`1f - x` hanya Live kamera depan) + offset `ContentScale.Fit`, tambahkan *Kinematic Continuity Guard* (anti limb-swap), color-coding Kiri (`#2EE59D`) vs Kanan (`#38BDF8`) + alert asimetri/trip, serta opasitas 50% pada avatar 3D (*Hologram Bot*) *(bergantung pada `[SIG-01]`, `[SIG-06]`, `[CAM-02]`)*.
+- **`[UI-08]` Video Studio Ergonomics & Frame-Step VAR:** Sembunyikan baris skin avatar secara default (muncul saat `Bot` aktif), auto-hide sub-tab saat playback, tambah tombol `[-1 Frame]`/`[+1 Frame]` + *haptic tick* & marker trip/trik di timeline, urutkan 4 sub-tab prioritas atlet, dan hilangkan duplikasi persen analisis (`"Analyzing Video..."`) *(bergantung pada `[UI-01]`)*.
+- **`[UI-09]` Export Modal Separation, HUD Presets & Safe-Zone Watermark (Media3):** Ganti `"Transparent Sticker"` → `"PNG Sticker"` (`maxLines = 1, softWrap = false`), pisahkan konten tab `[Photo]` vs `[Video]`, sediakan 3 preset posisi HUD (*Top-Stack*, *Bottom-Card*, *Minimal Corner*) + preview 1 frame, opsi `720p Fast Share` vs `1080p HQ` + ETA, serta watermark *Intro & Milestone Only* dengan Safe-Zone Padding (`>=48dp` atas, `>=16dp` kiri pada 9:16).
 
 ---
 
