@@ -20,6 +20,12 @@ import sys
 from pathlib import Path
 
 HOT_FILE_KEYWORDS = (
+    "Native",
+    "Rust",
+    "Jni",
+    "Jerk",
+    "Filter",
+    "SubBand",
     "Camera",
     "OpticalRopeTracker",
     "StftAudio",
@@ -41,6 +47,8 @@ SINGLE_EXPR_RE = re.compile(r"=\s*(?!.*\{)")
 FORBIDDEN_RE = re.compile(
     r"\b(ArrayList|HashMap|HashSet|mutableListOf|mutableMapOf|listOf|mapOf|setOf|FloatArray|IntArray|DoubleArray|floatArrayOf|intArrayOf|doubleArrayOf|String\.format|Regex|Pair|Triple|StringBuilder)\s*\("
     r"|\.(?:toList|toMutableList)\s*\("
+    r"|\.copyOf\(|\.sliceArray\(|ByteBuffer\.allocate\("
+    r"|\bsuspend\s+fun\b"
     r"|\.(?:forEach|forEachIndexed|map|mapNotNull|filter|flatMap|associate|groupBy)\s*\{"
 )
 INTERP_RE = re.compile(r'"[^"]*\$[A-Za-z_{]')

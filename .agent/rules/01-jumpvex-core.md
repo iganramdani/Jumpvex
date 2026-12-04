@@ -14,8 +14,8 @@
 
 ## Jumpvex Physics & Performance Laws
 - **Zero-GC Hot-Paths:** Enforce zero object allocation inside 30/60 FPS (`CameraX`) and 200 Hz (`AudioRecord`) hot-paths. Use pre-allocated primitive arrays (`FloatArray`, `IntArray`).
-- **Hardware Baseline Target:** **Xiaomi Redmi Note 9 (Helio G85, `arm64-v8a`)** with Live `RealtimeFactor <= 0.80x`.
-- **33.3 ms Temporal Grid Continuity:** Temporal models (`JVX8` / `ONNX`) MUST stay locked to a **33.3 ms (30 FPS) grid**. Apply lightweight linear resampling if actual camera FPS drops >20% (`dt` deviation >20%).
+- **Hardware Baseline Target:** Universal arm64-v8a SoCs (baseline verified on Xiaomi Redmi Note 9 Helio G85, plus Tri-Cluster Prime/Performance/Efficiency topologies) with Live RealtimeFactor <= 0.80x.
+- **33.3 ms Temporal Grid Continuity:** Temporal models (`JVX8` / `ONNX`) MUST stay locked to a **33.3 ms (30 FPS) grid**. Apply lightweight linear resampling if actual camera FPS drops >20% (`dt` deviation >20%). OS thermal backpressure (`>= THERMAL_STATUS_MODERATE`) may throttle ONLY secondary UI redraws (`10–15 Hz`) and non-critical `OpticalRopeTracker` polling, NEVER skipping CameraX frames or breaking the `33.3 ms` AI grid.
 - **Excluded Items Lock:** NEVER implement any item listed under the **Rejected / Excluded** section of `docs/Quick_Wins.md`.
 
 ## Git Hygiene, Security & Cross-Account Relay

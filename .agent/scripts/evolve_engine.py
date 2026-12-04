@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Jumpvex evolution engine: --context | --learn [note] | --promote-skill <domain> [note]."""
-import glob, os, re, subprocess, sys, datetime
+import glob, os, re, subprocess, sys, datetime, time
 import xml.etree.ElementTree as ET
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
@@ -10,8 +10,8 @@ MAX = 60
 DOMAINS = [
     ("SchemaParity", r"schema|parity|channel|extract_poses|KinematicSignal"),
     ("Release/R8", r"r8|proguard|keep|apk|sign|release"),
-    ("DSP/Audio", r"dsp|audio|stft|whoosh|impact|lag|AudioRecord"),
-    ("Vision/Pose", r"pose|mlkit|mediapipe|camera|nv21|exposure|keypoint"),
+    ("DSP/Audio", r"dsp|audio|stft|whoosh|impact|lag|AudioRecord|hpss|subband"),
+    ("Vision/Pose", r"pose|mlkit|mediapipe|camera|nv21|exposure|keypoint|thermal|dvfs|dram|cache|neon|simd|throttle|jni|nan|race"),
     ("TemporalAI", r"temporal|onnx|jvx8|grid|resampl|model|dt"),
     ("UI/Media3", r"ui|compose|media3|export|screen|lifecycle"),
 ]
@@ -35,6 +35,8 @@ def domain(text):
 def failures():
     out = []
     for f in sorted(glob.glob(XMLS)):
+        if time.time() - os.path.getmtime(f) > 600:
+            continue
         try:
             for tc in ET.parse(f).getroot().iter("testcase"):
                 for k in ("failure", "error"):

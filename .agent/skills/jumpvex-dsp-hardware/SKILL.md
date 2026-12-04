@@ -30,3 +30,9 @@ description: Domain-specific DSP, Camera2 optics, AI kinematic constants, and fr
      !python3 training/vm_pipeline/train_v18.py --epochs 40
      !python3 training/vm_pipeline/export_and_verify.py --check
      ```
+
+## Thermal-Aware Systems Engineering (Universal arm64-v8a SoCs)
+- **DVFS & EAS Scheduler Sympathy ($P \propto C \cdot V^2 \cdot f$):** Race-to-Idle execution with contiguous primitive arrays (`FloatArray`/`IntArray`) or native Rust (`libjumpvex_core.so`); avoid sustained single-thread saturation or busy-wait spinlocks that trigger Prime/Big core voltage spikes.
+- **DRAM Bandwidth & Cache Hierarchy Law:** Keep hot-path working sets in L1/L2 cache; process NV21 Y-plane ROIs in-place (`<= 7.2 KB`), forbid full-frame `YUV -> ARGB/RGB` conversions in Live 30/60 FPS loops, and cap HPSS median windows at `9–11 frames`.
+- **CameraX Front-End Downscale Guard:** Force low-resolution `ImageAnalysis` streams (`480x360` or `640x480` with `STRATEGY_KEEP_ONLY_LATEST`) to prevent CPU software downscaling.
+- **OS Thermal Telemetry (`PowerManager.OnThermalStatusChangedListener`):** Throttle secondary HUD redraws to `10–15 Hz` at `>= THERMAL_STATUS_MODERATE` while keeping the `33.3 ms` AI grid intact.

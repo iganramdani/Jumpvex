@@ -9,6 +9,7 @@ description: R8/ProGuard keep rules, ABI verification, APK signing validation, a
 Verify `app/proguard-rules.pro` protects JNI/reflection entry points before building `assembleRelease`:
 - **ONNX Runtime:** `-keep class ai.onnxruntime.** { *; }`
 - **MediaPipe:** `-keep class com.google.mediapipe.** { *; }`
+- **JNI/Rust bridges:** `-keepclasseswithmembernames class * { native <methods>; }` (prevents `UnsatisfiedLinkError` in `assembleRelease`)
 - **JVX8 Binary Model Loaders:** Preserve binary reader classes and native/buffer structs used to deserialize `*.jvx8` weights.
 
 ## ABI & Signing Verification
