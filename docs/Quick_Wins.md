@@ -20,10 +20,10 @@ Sebelum Engine v19 dinyatakan siap rilis ke publik, seluruh kriteria berikut waj
 
 - **Fase 1 — Pondasi Waktu, Data & Stabilitas:** `[AI-04]` Strict Hold-Out Set → `[SIG-02]` Sinkronisasi Jam Tunggal (`elapsedRealtimeNanos` + `AudioRecord.getTimestamp()`) → `[AI-03]` Kompensasi `dt` Aktual → `[SIG-04]` Kalibrasi Skala Fisik & Framing Distance.
 - **Fase 2 — Ekstraksi Fitur & Model v19:** `[SIG-01]` One-Euro Filter → `[CAM-02]` Jerk Analysis (Trip) → `[AI-02]` Cross-Modal Gating → `[AI-06]` Sub-Band Audio Split + HPSS 9–11 Frame → `[AI-01]` Keypoint Dropout Augmentation → retrain & evaluasi di VPS.
-- **Fase 3 — Presisi Sub-Frame, Camera2Interop, UI & Repo:** `[CAM-05]` Parabolic Peak Interpolation → `[CAM-03]` Camera2Interop (60 FPS IJRU + Shutter 1/100s) → `[UI-01..06]` Pembenahan UI/UX, WakeLock & Core-First UX → `[REPO-01..05]` Piramida Terbalik README, Web Demo & Distribusi F-Droid/IzzyOnDroid.
+- **Fase 3 — Presisi Sub-Frame, Camera2Interop, UI & Repo:** `[CAM-05]` Parabolic Peak Interpolation → `[CAM-03]` Camera2Interop (60 FPS IJRU + Shutter 1/100s) → `[UI-01..06]` Pembenahan UI/UX, WakeLock & Core-First UX → `[REPO-01..04]` Piramida Terbalik README, Web Demo & Distribusi F-Droid/IzzyOnDroid.
 
 - **v19.0 Core (Akurasi & Sinyal):** `[AI-04]` → `[AI-01]` → `[AI-02]` → `[AI-06]` → `[SIG-01]` → `[CAM-02]` → `[CAM-01]` → `[CAM-05]` → `[AI-05]` → retrain → Release Gate.
-- **v19.1 UX & Distribusi:** `[UI-01..06]`, `[REPO-01..05]`, `[SIG-07]`, `[SIG-08]`.
+- **v19.1 UX & Distribusi:** `[UI-01..06]`, `[REPO-01..04]`, `[SIG-07]`, `[SIG-08]`.
 - **v19.2 Opsional (hanya jika v19.0 lulus Release Gate):** `[CAM-03]` Camera2Interop, `[AI-07]` GRU (butuh JVX9).
 
 ---
@@ -88,7 +88,6 @@ Sebelum Engine v19 dinyatakan siap rilis ke publik, seluruh kriteria berikut waj
 - **`[REPO-02]` Interactive Web Demo Tanpa Install APK:** Tambahkan tombol **"Try Live Sample Session in Browser"** di bagian atas `README.md` yang langsung membuka Web Telemetry Lab (GitHub Pages) dengan 1 contoh sesi IJRU 30s Sprint + grafik osiloskop VAR.
 - **`[REPO-03]` Distribusi Otomatis Obtainium & Release Notes 2-Bagian:** Tambahkan konfigurasi **Obtainium** di `README.md` dan pisahkan Release Notes menjadi **What's New (For Athletes)** dan **Technical Changelog**.
 - **`[REPO-04]` Rapikan Direktori Root Repo:** Pindahkan `ground_truth_all_videos.csv` dan `ground_truth_all_videos.json` dari root ke `training/dataset/` (serta sinkronkan path di script training).
-- **`[REPO-05]` Distribusi Ramah Non-Teknis (F-Droid / IzzyOnDroid Metadata):** Siapkan metadata *reproducible build* dan alur rilis untuk F-Droid / IzzyOnDroid agar pengguna non-teknis dapat menginstal serta memperbarui Jumpvex tanpa harus mengunduh APK manual dari GitHub Releases *(bergantung pada `[REPO-03]`)*.
 
 ---
 
