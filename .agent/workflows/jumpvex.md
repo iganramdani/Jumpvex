@@ -24,6 +24,7 @@ For each approved ID:
 4. **VERIFY:** Run filtered Gradle/Python verification commands. Confirm `Tests > 0` and `PASS`. On failure, run `python3 .agent/scripts/evolve_engine.py --learn`. (Abort after 3 consecutive failed attempts, run `git checkout -- .` on unstable files, and report to user.)
 5. **COMMIT:** Check `[x]` for the completed ID in `docs/Quick_Wins.md`, stage explicit file paths only, and commit:
    `feat(v19): [ID] concise summary`
+   Run python3 .agent/scripts/evolve_engine.py --learn and, if the fix introduces a reusable hardware, DSP, schema, UI, or R8 invariant, run python3 .agent/scripts/evolve_engine.py --promote-skill <domain> "<ID>: <concise rule>".
 
 ## Gate 2 — Auto-Trigger Release
 - When all `[ ]` items in `docs/Quick_Wins.md` are marked `[x]`, automatically invoke `/jumpvex-release`.
