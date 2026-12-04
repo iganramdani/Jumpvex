@@ -10,6 +10,8 @@ Sebelum Engine v19 dinyatakan siap rilis ke publik, seluruh kriteria berikut waj
 - **Strict Accuracy (Strict Hold-Out Set 15–20 Video Baru `[AI-04]`):** Minimal **`>= 94.0%`** pada video yang belum pernah disentuh training/Optuna.
 - **Volume & Strict Accuracy (115-Video Benchmark):** Studio terjaga di **`>= 99.5% Vol` / `>= 98.5% Strict`**; Live terjaga di **`>= 99.5% Vol` / `>= 94.0% Strict`** (nol regresi akibat `[AI-01]` Keypoint Dropout atau `[AI-06]` Audio Split).
 - **Latensi & Termal (Redmi Note 9 / Helio G85):** `RealtimeFactor <= 0.80x` pada mode Live, tanpa *thermal crash* selama sesi **IJRU 3-Minute Endurance**.
+- **Thermal FPS Telemetry (Redmi Note 9):** Selama 3 menit penuh, penurunan FPS akibat *thermal throttling* `<= 15%` dan FPS minimal `>= 25`.
+- **Train-Serve Parity:** Resampling, One-Euro, dan fitur baru identik antara Kotlin dan `training/vm_pipeline/extract_poses.py`.
 - **Zero Crash / Fallback Aman:** Uji khusus pada perangkat **Camera2 `LEGACY`** agar batas shutter speed 1/100s (`[CAM-03]`) fallback mulus ke Auto-AE tanpa *crash* kamera.
 
 ---
@@ -20,6 +22,10 @@ Sebelum Engine v19 dinyatakan siap rilis ke publik, seluruh kriteria berikut waj
 - **Fase 2 — Ekstraksi Fitur & Model v19:** `[SIG-01]` One-Euro Filter → `[CAM-02]` Jerk Analysis (Trip) → `[AI-02]` Cross-Modal Gating → `[AI-06]` Sub-Band Audio Split + HPSS 9–11 Frame → `[AI-01]` Keypoint Dropout Augmentation → retrain & evaluasi di VPS.
 - **Fase 3 — Presisi Sub-Frame, Camera2Interop, UI & Repo:** `[CAM-05]` Parabolic Peak Interpolation → `[CAM-03]` Camera2Interop (60 FPS IJRU + Shutter 1/100s) → `[UI-01..06]` Pembenahan UI/UX, WakeLock & Core-First UX → `[REPO-01..05]` Piramida Terbalik README, Web Demo & Distribusi F-Droid/IzzyOnDroid.
 
+- **v19.0 Core (Akurasi & Sinyal):** `[AI-04]` → `[AI-01]` → `[AI-02]` → `[AI-06]` → `[SIG-01]` → `[CAM-02]` → `[CAM-01]` → `[CAM-05]` → `[AI-05]` → retrain → Release Gate.
+- **v19.1 UX & Distribusi:** `[UI-01..06]`, `[REPO-01..05]`, `[SIG-07]`, `[SIG-08]`.
+- **v19.2 Opsional (hanya jika v19.0 lulus Release Gate):** `[CAM-03]` Camera2Interop, `[AI-07]` GRU (butuh JVX9).
+
 ---
 
 ## 1. Quick Wins AI & Training (`[AI-*]`)
@@ -28,9 +34,9 @@ Sebelum Engine v19 dinyatakan siap rilis ke publik, seluruh kriteria berikut waj
 - **`[AI-02]` Cross-Modal Gating Saat Trip (`IjrcSpeedSprintEngine`):** Wajibkan konfirmasi fase vertikal *hip*/*ankle* (*kinematic phase lock*) agar suara tali saat tersandung (*trip*) tidak dihitung sebagai lompatan sah.
 - [x] **`[AI-03]` Kompensasi Frame Drop Kamera dengan `dt` Aktual & Resampling 33.3 ms:** Hitung seluruh turunan kecepatan & akselerasi di `KinematicSignalExtractor` menggunakan selisih `timestampNs` aktual antar-frame. Jika `dt` aktual menyimpang `> 20%` dari `33.3 ms` (mis. turun ke 20 FPS saat HP panas), lakukan *linear resampling* ringan pada fitur 20-channel ke grid tetap `33.3 ms` sebelum masuk ke `JVX8`/`ONNX` agar *receptive field* MS-TCN/BiGRU tidak melar.
 - **`[AI-04]` Strict Hold-Out Test Set:** Pisahkan **15–20 video baru** (outdoor, low-light, sudut & subjek baru) sebagai *strict hold-out test set* yang tidak pernah disentuh Optuna/training, hanya dijalankan sekali sebelum rilis mayor.
-- **`[AI-05]` Domain Alignment ML Kit ↔ MediaPipe:** Tambahkan *Keypoint Affine Alignment* atau augmentasi jitter ML Kit agar fitur 20-channel Live/Fast 30fps sejajar dengan distribusi MediaPipe Heavy VAR.
+- **`[AI-05]` Mixed-Backbone Training:** Ekstrak fitur ML Kit dari 115 video dan campurkan dengan fitur MediaPipe dalam satu dataset training (Colab T4 / GitHub Actions) agar model invarian terhadap kedua backbone tanpa kode kompensasi di app. *Retrain Needed.*
 - **`[AI-06]` Sub-Band Audio Split (60–250 Hz vs 2.5–8 kHz) & HPSS 9–11 Frame:** Pisahkan benturan sepatu (rendah) dari desingan tali PVC/speed rope (tinggi) untuk akurasi Double Under di atas matras karet, sekaligus pangkas latensi HPSS ~40%.
-- **`[AI-07]` Memori Jangka Panjang `LiveCausalJvx9Core` & Fitur Trik Eksplisit:** Tambahkan 1 layer *lightweight causal GRU* (memori 10–15 detik) + fitur *Mid-Torso Cross Distance* & sudut lengan bawah untuk membedakan *Side Swing* vs *Criss-Cross*.
+- **`[AI-07]` Memori Jangka Pendek `LiveCausalJvx9Core` & Fitur Trik Eksplisit (v19.2):** Tambahkan 1 layer *lightweight causal GRU* dengan memori **2–3 detik** + *auto-reset* hidden state saat diam `> 1.0 detik` (mis. setelah trip), plus fitur *Mid-Torso Cross Distance* & sudut lengan bawah untuk membedakan *Side Swing* vs *Criss-Cross*.
 
 ---
 
@@ -44,10 +50,10 @@ Sebelum Engine v19 dinyatakan siap rilis ke publik, seluruh kriteria berikut waj
   - Kunci faktor piksel→mm dari rasio *head-to-ankle* 1 detik berdiri tegak, dan tampilkan peringatan pra-latihan *"Move closer (2–3m) for best rope tracking"* jika tinggi *bounding box* tubuh `< 35%` tinggi layar.
 - **`[SIG-05]` Kompensasi Bluetooth Audio Latency untuk Pacemaker:** Tambahkan opsi kalibrasi *Bluetooth Offset* (default `-150 ms` untuk TWS/earbuds) pada Audio Pacemaker (100–420 SPM) agar ketukan suara tetap sinkron dengan ketukan visual.
 - **`[SIG-06]` Bilateral Asymmetry Index Kiri-Kanan:** Hitung selisih tinggi puncak *ankle* dan amplitudo *wrist* kiri vs kanan sebagai metrik kualitas teknik & pencegahan cedera pasca-latihan.
-- **`[SIG-07]` Reusable `OrtSession`, Sidecar Telemetry Cache & SoC GPU Blacklist:**
+- **`[SIG-07]` Reusable `OrtSession`, Sidecar Telemetry Cache & SoC GPU Blacklist:** Format *sidecar*: biner datar `.jvxsidecar` bernama sama dengan video (header: versi skema, `dt` aktual, 20 channel), dibaca via `MappedByteBuffer`.
   - Pertahankan `OrtSession` selama layar Video Studio terbuka dan simpan *sidecar* pose/fitur saat rekam Live agar tidak mengekstrak ulang dari nol di Studio.
   - Arahkan GPU lawas (Mali/Adreno lama) langsung ke XNNPACK CPU tanpa jeda kompilasi shader.
-- **`[SIG-08]` Active Learning Anonim ("Tandai Kesalahan Hitungan"):** Tambahkan tombol ekspor *keypoint tensor* anonim (tanpa video wajah) + timestamp koreksi di Video Studio untuk mengumpulkan *edge-case* training v19 secara aman privasi.
+- **`[SIG-08]` Active Learning Anonim ("Tandai Kesalahan Hitungan"):** Tambahkan tombol ekspor *keypoint tensor* anonim (tanpa video wajah) + timestamp koreksi di Video Studio untuk mengumpulkan *edge-case* training v19 secara aman privasi. Ekspor sebagai file `.jvxfix` (±1,5 detik, 20-channel, ~3 KB, tanpa video) via Share Intent (GitHub Issue / Telegram), hanya setelah persetujuan pengguna; tanpa QR.
 
 ---
 
@@ -55,9 +61,9 @@ Sebelum Engine v19 dinyatakan siap rilis ke publik, seluruh kriteria berikut waj
 
 - **`[CAM-01]` Dynamic ROI Berbasis Keypoint Tumit + Temporal Differencing (`OpticalRopeTracker`):**
   - Geser kotak pindai tali mengikuti koordinat `heel`/`foot_index` (2–5 cm di bawah sol sepatu) di setiap frame.
-  - Gunakan `Frame[t] - Frame[t-1]` + *static background mask* 1 detik awal untuk menghilangkan *false positive* nat keramik sekaligus menangkap tali tipis yang *motion blur*.
+  - Gunakan `Frame[t] - Frame[t-1]` hanya pada **Y-plane (luma) NV21** di ROI tumit (~120×60 = 7.200 byte, tanpa konversi RGB, buffer dialokasikan di awal / zero-GC) + *static background mask* 1 detik awal untuk menghilangkan *false positive* nat keramik dan menangkap tali tipis yang *motion blur*.
 - **`[CAM-02]` Deteksi Trip Berbasis Jerk Analysis (Turunan Ketiga Ankle):** Tambahkan fitur *jerk* (perubahan akselerasi mendadak pada pergelangan kaki) untuk menolak *trip* secara instan tanpa menunggu jeda 1–2 detik *(bergantung pada `[AI-03]` & `[SIG-01]`)*.
-- **`[CAM-03]` Camera2Interop (60 FPS IJRU Sprint & Shutter Maksimal 1/100s):**
+- **`[CAM-03]` (v19.2, Opsional) Camera2Interop (60 FPS IJRU Sprint & Shutter Maksimal 1/100s):**
   - Di mode IJRU 30s Sprint, minta `CONTROL_AE_TARGET_FPS_RANGE = [60, 60]` (480×360) agar lompatan >300 SPM tertangkap 10–12 frame.
   - Di kondisi *low-light*, batasi `SENSOR_EXPOSURE_TIME <= 10 ms` (1/100s) dengan fallback aman ke Auto-AE untuk perangkat *Camera2 LEGACY*.
 - **`[CAM-04]` Luma & Edge-Contrast Gate + Dataset "Skenario Neraka":** Tandai kanal `OpticalRopeTracker` sebagai *uncertain* saat kontras tepi ROI kaki terlalu rendah, dan tambahkan 5–10 video skenario ekstrem (>300 SPM, ruangan gelap 50–150 lux, tali PVC + matras + musik bass keras) ke `[AI-04]`.
@@ -104,3 +110,4 @@ Sebelum Engine v19 dinyatakan siap rilis ke publik, seluruh kriteria berikut waj
 8. **Retroactive ONNX Look-Ahead 300 ms di Mode Live:** Menambah beban CPU/panas jika ONNX berjalan kontinu bersama ML Kit + CameraX; lebih bersih mengoptimalkan `JVX8` untuk Live dan ONNX penuh di Video Studio.
 9. **Harmonic Phase-Locked Loop (PLL) Visual Tali & Class-Balanced Temporal MixUp 19 Trik:** Ditunda ke fase riset pasca-v19 karena butuh anotasi sudut tali 3D dan dataset trik langka yang memadai.
 10. **Automated ONNX F1-Score CI Gate per PR & Kontribusi Non-Coder (`CONTRIBUTING.md`):** Ditunda ke fase komunitas setelah `[AI-04]` dan `[REPO-01]` selesai dibangun.
+11. **Audio STFT 400 Hz sebagai Pengganti 60 FPS:** Melanggar konstanta STFT 200 Hz (hop 5 ms) & hot-path zero-GC, serta menambah beban CPU/panas di Helio G85.
