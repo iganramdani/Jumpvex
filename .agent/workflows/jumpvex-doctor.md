@@ -11,4 +11,5 @@ description: Analyze user-provided .CSV or .ZIP Jumpvex telemetry to compute P95
    - Computes `P95 pose_ms`, mean/P95 `RealtimeFactor` (`pose_ms / 33.333`), frame count, and drop rate (`dt > 40 ms`).
    - Extracts only the **top 5 worst anomaly timestamps** (highest `pose_ms`, largest `dt` drop, or false-positive/trip spikes).
 3. Present a **<= 10-line diagnostic summary** in **Bahasa Indonesia**.
-4. Propose targeted remediation items via `/jumpvex-plan` (do not edit production code until approved).
+4. After diagnosing/fixing build or test failures, run `python3 .agent/scripts/evolve_engine.py --learn`.
+5. Propose targeted remediation items via `/jumpvex-plan` (do not edit production code until approved).

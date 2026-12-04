@@ -7,6 +7,7 @@ description: Unified smart orchestrator for Jumpvex Engine v19 roadmap execution
 Accepts `{{args}}` (optional: empty = next pending Phase, `Fase 1..3`, or single ID like `[SIG-02]`).
 
 ## Gate 1 — Plan & Approval (Mandatory, with Explicit Fast-Track)
+0. **Boot:** read `.agent/STATE.md` and run `python3 .agent/scripts/evolve_engine.py --context` (<= 20 lines).
 1. Run `git status -s` to verify clean working tree.
 2. Read `docs/Quick_Wins.md` and map target `[ ]` items from `{{args}}` in strict dependency order (never touch items in **Rejected / Excluded**).
 3. Present a concise **File & Test Plan** in **Bahasa Indonesia** (target files, edge-case unit tests to write, expected impact).
@@ -20,7 +21,7 @@ For each approved ID:
 1. **RED (Failing Test):** Write a targeted unit test asserting a real physical failure edge-case (no trivial assertions) and verify it fails.
 2. **GREEN (Minimal Implementation):** Implement the minimal production code fix obeying Zero-GC hot-path rules and `33.3 ms` temporal grid continuity.
 3. **AUDIT:** Run the `/jumpvex-audit` checklist on `git diff -U3`.
-4. **VERIFY:** Run filtered Gradle/Python verification commands. Confirm `Tests > 0` and `PASS`. (Abort after 3 consecutive failed attempts, run `git checkout -- .` on unstable files, and report to user.)
+4. **VERIFY:** Run filtered Gradle/Python verification commands. Confirm `Tests > 0` and `PASS`. After pass or fail, run `python3 .agent/scripts/evolve_engine.py --learn`. (Abort after 3 consecutive failed attempts, run `git checkout -- .` on unstable files, and report to user.)
 5. **COMMIT:** Check `[x]` for the completed ID in `docs/Quick_Wins.md`, stage explicit file paths only, and commit:
    `feat(v19): [ID] concise summary`
 

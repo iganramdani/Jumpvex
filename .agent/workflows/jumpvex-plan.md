@@ -12,5 +12,6 @@ Accepts `{{args}}` (new user critique, feature request, or bug report).
    - Zero-GC hot-path & Redmi Note 9 (`RealtimeFactor <= 0.80x`) constraints.
    - `33.3 ms` fixed temporal grid & `Camera2 LEGACY` safety.
    - Existing items and the **Rejected / Excluded** section in `docs/Quick_Wins.md`.
+   - Check `.agent/MEMORY.md` for prior regressions/lessons before proposing new IDs.
 3. Draft the proposed unique ID (`[AI-*]`, `[SIG-*]`, `[CAM-*]`, `[UI-*]`, or `[REPO-*]`), target Phase (`Fase 1..3`), dependency notes, and exact diff for `docs/Quick_Wins.md`.
 4. **STOP and ask explicit user approval in Bahasa Indonesia** before modifying `docs/Quick_Wins.md`.

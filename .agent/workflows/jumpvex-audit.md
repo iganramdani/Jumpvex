@@ -11,4 +11,5 @@ description: Audit recent Git changes for Zero-GC hot-path violations, 33.3ms gr
    - **33.3 ms Temporal Grid:** Do `LiveCausalJvx8Core` / `StudioOnnxTemporalCore` inputs preserve `33.3 ms` grid continuity (with linear resampling when `dt` deviates `> 20%`)?
    - **Redmi Note 9 Latency:** Could the change push Live `RealtimeFactor > 0.80x` on Helio G85 (`arm64-v8a`)?
    - **Camera2 LEGACY Fallback:** Does any `Camera2Interop` shutter/FPS configuration safely fall back to Auto-AE on `LEGACY` devices?
+   - Check `.agent/MEMORY.md` regressions against the diff.
 3. Report findings concisely in **Bahasa Indonesia** (`PASS` or exact file:line violations with minimal fix diffs).
