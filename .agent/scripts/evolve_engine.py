@@ -96,13 +96,7 @@ def learn(note):
     elif note:
         entries.append("- %s [%s] %s" % (d, domain(note), sanitize(note)))
     else:
-        try:
-            note = subprocess.check_output(["git", "log", "-1", "--pretty=%s"], cwd=ROOT, text=True).strip()
-        except Exception:
-            note = ""
-        if not note:
-            return print("learn: nothing to record")
-        entries.append("- %s [%s] %s" % (d, domain(note), sanitize(note)))
+        return print("learn: skipped (no test failure or explicit lesson note)")
     lines = read_mem()
     strip = lambda l: re.sub(r"^- \d{4}-\d{2}-\d{2} ", "", l)
     seen = {strip(l) for l in lines}

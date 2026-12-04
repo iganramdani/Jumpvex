@@ -39,8 +39,11 @@ INIT_OR_CTOR_RE = re.compile(r"\b(init\s*\{|constructor\s*\()")
 SINGLE_EXPR_RE = re.compile(r"=\s*(?!.*\{)")
 
 FORBIDDEN_RE = re.compile(
-    r"\b(ArrayList|HashMap|HashSet|mutableListOf|mutableMapOf|listOf|mapOf|setOf|FloatArray|IntArray|DoubleArray|floatArrayOf|intArrayOf|doubleArrayOf|String\.format|Regex|Pair|Triple)\s*\("
+    r"\b(ArrayList|HashMap|HashSet|mutableListOf|mutableMapOf|listOf|mapOf|setOf|FloatArray|IntArray|DoubleArray|floatArrayOf|intArrayOf|doubleArrayOf|String\.format|Regex|Pair|Triple|StringBuilder)\s*\("
+    r"|\.(?:toList|toMutableList)\s*\("
+    r"|\.(?:forEach|forEachIndexed|map|mapNotNull|filter|flatMap|associate|groupBy)\s*\{"
 )
+INTERP_RE = re.compile(r'"[^"]*\$[A-Za-z_{]')
 
 HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
 
@@ -98,6 +101,16 @@ def strip_comments_and_strings(line: str) -> str:
     return line
 
 
+def has_interpolation(line: str) -> bool:
+    """Detect Kotlin string templates; ignores comments and escaped \\$."""
+    t = line.strip()
+    if t.startswith(("//", "/*", "*")):
+        return False
+    t = t.replace("\\$", "")
+    t = re.sub(r'"(?:\\.|[^"\\])*"|//.*', lambda m: m.group(0) if m.group(0).startswith('"') else "", t)
+    return bool(INTERP_RE.search(t))
+
+
 def lint_file(path: Path, target_lines: set[int]) -> list[str]:
     if not path.is_file():
         return []
@@ -148,7 +161,7 @@ def lint_file(path: Path, target_lines: set[int]) -> list[str]:
                 pending_hot_annotation = False
 
         if (in_hot_func or in_single_expr_hot) and not in_ignored_block and lineno in target_lines:
-            if FORBIDDEN_RE.search(code):
+            if FORBIDDEN_RE.search(code) or has_interpolation(raw_line):
                 violations.append(f"{path.as_posix()}:{lineno}: {stripped}")
 
         brace_depth += open_braces - close_braces

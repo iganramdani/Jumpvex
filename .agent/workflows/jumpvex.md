@@ -21,10 +21,10 @@ For each approved ID:
 1. **RED (Failing Test):** Write a targeted unit test asserting a real physical failure edge-case (no trivial assertions) and verify it fails.
 2. **GREEN (Minimal Implementation):** Implement the minimal production code fix obeying Zero-GC hot-path rules and `33.3 ms` temporal grid continuity.
 3. **AUDIT:** Run the `/jumpvex-audit` checklist on `git diff -U3`.
-4. **VERIFY:** Run filtered Gradle/Python verification commands. Confirm `Tests > 0` and `PASS`. On failure, run `python3 .agent/scripts/evolve_engine.py --learn`. (Abort after 3 consecutive failed attempts, run `git checkout -- .` on unstable files, and report to user.)
+4. **VERIFY:** Run filtered Gradle/Python verification commands. Confirm `Tests > 0` and `PASS`. On failure, run `python3 .agent/scripts/evolve_engine.py --learn "<ID>: <lesson>"`. (Abort after 3 consecutive failed attempts, run `git checkout -- .` on unstable files, and report to user.)
 5. **COMMIT:** Check `[x]` for the completed ID in `docs/Quick_Wins.md`, stage explicit file paths only, and commit:
    `feat(v19): [ID] concise summary`
-   Run python3 .agent/scripts/evolve_engine.py --learn and, if the fix introduces a reusable hardware, DSP, schema, UI, or R8 invariant, run python3 .agent/scripts/evolve_engine.py --promote-skill <domain> "<ID>: <concise rule>".
+   Only if a non-obvious trap was solved, run `python3 .agent/scripts/evolve_engine.py --learn "<ID>: <trap>"`; and, if the fix introduces a reusable hardware, DSP, schema, UI, or R8 invariant, run python3 .agent/scripts/evolve_engine.py --promote-skill <domain> "<ID>: <concise rule>".
 
 ## Gate 2 — Auto-Trigger Release
 - When all `[ ]` items in `docs/Quick_Wins.md` are marked `[x]`, automatically invoke `/jumpvex-release`.
