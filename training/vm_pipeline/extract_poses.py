@@ -86,6 +86,55 @@ COINCIDENCE_WINDOW_FRAMES = 9
 SUBBAND_MIN_IMPACT_PERC = 0.015
 SUBBAND_MIN_WHOOSH_PERC = 0.003
 
+# [SIG-03] 80 Hz Butterworth High-Pass Wind Filter (mirrored with Rust libjumpvex_core & StftAudioEngine.kt)
+WIND_HPF_CUTOFF_HZ = 80.0
+
+
+def highpass_wind_filter(
+    samples: np.ndarray,
+    sample_rate: float,
+    cutoff_hz: float = WIND_HPF_CUTOFF_HZ,
+) -> np.ndarray:
+    """Mirror Rust `WindHighPassBiquad` via `jumpvex_core.py_highpass_wind_filter` with exact Python fallback."""
+    if len(samples) == 0:
+        return samples.astype(np.float32)
+    sr = float(sample_rate) if math.isfinite(sample_rate) and sample_rate >= 1000.0 else 16000.0
+    max_fc = 0.45 * sr
+    fc = min(float(cutoff_hz), max_fc) if math.isfinite(cutoff_hz) and cutoff_hz >= 1.0 else min(WIND_HPF_CUTOFF_HZ, max_fc)
+    if HAS_RUST_DSP and hasattr(_jvx_rust, "py_highpass_wind_filter"):
+        res = _jvx_rust.py_highpass_wind_filter(samples.astype(np.float32).tolist(), sr, fc)
+        return np.asarray(res, dtype=np.float32)
+
+    w0 = 2.0 * math.pi * fc / sr
+    cos_w0 = math.cos(w0)
+    sin_w0 = math.sin(w0)
+    alpha = sin_w0 / math.sqrt(2.0)
+    a0 = 1.0 + alpha
+    b0 = ((1.0 + cos_w0) * 0.5) / a0
+    b1 = (-(1.0 + cos_w0)) / a0
+    b2 = b0
+    a1 = (-2.0 * cos_w0) / a0
+    a2 = (1.0 - alpha) / a0
+
+    out = np.empty(len(samples), dtype=np.float32)
+    z1 = 0.0
+    z2 = 0.0
+    for i, raw_x in enumerate(samples):
+        x = float(raw_x) if math.isfinite(float(raw_x)) else 0.0
+        y = b0 * x + z1
+        z1 = b1 * x - a1 * y + z2
+        z2 = b2 * x - a2 * y
+        if abs(z1) < 1e-12:
+            z1 = 0.0
+        if abs(z2) < 1e-12:
+            z2 = 0.0
+        if not math.isfinite(y):
+            z1 = 0.0
+            z2 = 0.0
+            y = 0.0
+        out[i] = 0.0 if abs(y) < 1e-12 else float(y)
+    return out
+
 
 def one_euro_filter_series(
     values: list[float],
@@ -225,6 +274,8 @@ def compute_audio_200hz_features(wav_path: Path) -> tuple[np.ndarray, np.ndarray
             raw = raw.reshape(-1, n_ch).mean(axis=1)
     if len(raw) < 256:
         return np.zeros(0, np.float32), np.zeros(0, np.float32), np.zeros(0, np.float32)
+
+    raw = highpass_wind_filter(raw, float(sr), WIND_HPF_CUTOFF_HZ)
 
     hop = max(1, int(round(sr / 200.0)))
     n_fft = 256

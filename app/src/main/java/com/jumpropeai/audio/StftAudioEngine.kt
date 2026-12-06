@@ -76,10 +76,24 @@ class StftAudioEngine(
     private val doubleClapDetector = DoubleClapDetector()
     private val subBandStateBuf: ByteBuffer =
         ByteBuffer.allocateDirect(JumpvexNativeBridge.SUBBAND_STATE_BYTES).order(ByteOrder.LITTLE_ENDIAN)
+    private val windHpfStateBuf: ByteBuffer =
+        ByteBuffer.allocateDirect(JumpvexNativeBridge.WIND_HPF_STATE_BYTES).order(ByteOrder.LITTLE_ENDIAN)
+    private val windPcmDirectBuf: ByteBuffer =
+        ByteBuffer.allocateDirect(fftSize * 4).order(ByteOrder.LITTLE_ENDIAN)
+    private val offlineRing = FloatArray(fftSize)
 
     @Volatile
     var latestCoincidentJumpEnergy: Float = 0f
         private set
+
+    @Volatile
+    var adaptiveNoiseFloorThreshold: Float = 0f
+        private set
+
+    private var noiseFloorCalibFrames = 200
+    private var noiseFloorSamplesSeen = 0
+    private var noiseFloorMean = 0f
+    private var noiseFloorDevEma = 0f
 
     private val lock = Any()
     private val ringBuffer = ArrayDeque<FluxSample>(maxHistoryFrames + 16)
@@ -104,11 +118,19 @@ class StftAudioEngine(
         synchronized(lock) {
             ringBuffer.clear()
             prevLogMag.fill(0f)
+            offlineRing.fill(0f)
             hasPrevSpectrum = false
             for (i in 0 until JumpvexNativeBridge.SUBBAND_STATE_FLOATS) {
                 subBandStateBuf.putFloat(i * 4, 0f)
             }
+            windHpfStateBuf.putFloat(0, 0f)
+            windHpfStateBuf.putFloat(4, 0f)
             latestCoincidentJumpEnergy = 0f
+            adaptiveNoiseFloorThreshold = 0f
+            noiseFloorCalibFrames = 200
+            noiseFloorSamplesSeen = 0
+            noiseFloorMean = 0f
+            noiseFloorDevEma = 0f
             doubleClapDetector.reset()
             audioOnlyLastJumpMs = -10_000L
             audioOnlyPendingFirstMs = null
@@ -116,6 +138,37 @@ class StftAudioEngine(
             audioOnlyIntervalCount = 0
             audioOnlyPrevFlux = 0f
             audioOnlyPrev2Flux = 0f
+        }
+    }
+
+    private fun applyWindHpf(
+        src: FloatArray,
+        srcOffset: Int,
+        count: Int,
+        dst: FloatArray,
+        dstOffset: Int
+    ) {
+        var remaining = count
+        var sOff = srcOffset
+        var dOff = dstOffset
+        while (remaining > 0) {
+            val chunk = min(remaining, fftSize)
+            for (i in 0 until chunk) {
+                windPcmDirectBuf.putFloat(i * 4, src[sOff + i])
+            }
+            JumpvexNativeBridge.highPassWindFilterDirect(
+                pcmDirect = windPcmDirectBuf,
+                stateDirect = windHpfStateBuf,
+                count = chunk,
+                sampleRate = sampleRate.toFloat(),
+                cutoffHz = JumpvexNativeBridge.WIND_HPF_DEFAULT_CUTOFF_HZ
+            )
+            for (i in 0 until chunk) {
+                dst[dOff + i] = windPcmDirectBuf.getFloat(i * 4)
+            }
+            sOff += chunk
+            dOff += chunk
+            remaining -= chunk
         }
     }
 
@@ -185,8 +238,20 @@ class StftAudioEngine(
                         System.arraycopy(frameRing, read, frameRing, 0, fftSize - read)
                     }
                     val startDst = max(0, fftSize - read)
-                    for (i in 0 until min(read, fftSize)) {
-                        frameRing[startDst + i] = if (muted) 0f else readBuf[i] * (1f / 32768f)
+                    val copyLen = min(read, fftSize)
+                    for (i in 0 until copyLen) {
+                        val sVal = if (muted) 0f else readBuf[i] * (1f / 32768f)
+                        windPcmDirectBuf.putFloat(i * 4, sVal)
+                    }
+                    JumpvexNativeBridge.highPassWindFilterDirect(
+                        pcmDirect = windPcmDirectBuf,
+                        stateDirect = windHpfStateBuf,
+                        count = copyLen,
+                        sampleRate = sampleRate.toFloat(),
+                        cutoffHz = JumpvexNativeBridge.WIND_HPF_DEFAULT_CUTOFF_HZ
+                    )
+                    for (i in 0 until copyLen) {
+                        frameRing[startDst + i] = windPcmDirectBuf.getFloat(i * 4)
                     }
                     filled = min(fftSize, filled + read)
                     if (filled >= fftSize) {
@@ -240,6 +305,7 @@ class StftAudioEngine(
         highRes200Hz: Boolean = false
     ): List<FluxSample> {
         reset()
+        noiseFloorCalibFrames = if (highRes200Hz) 400 else 200
         val resampled = if (pcmSampleRate == sampleRate) {
             pcm
         } else {
@@ -248,13 +314,18 @@ class StftAudioEngine(
         val stepHop = if (highRes200Hz) hopSize / 2 else hopSize // 80 samples (5ms) vs 160 samples (10ms)
         val dtMs = if (highRes200Hz) 5L else 10L
         val results = ArrayList<FluxSample>(max(1, resampled.size / stepHop))
-        val windowBuf = FloatArray(fftSize)
-        var offset = 0
-        var frameIdx = 0L
+        if (resampled.size < fftSize) return results
+
+        applyWindHpf(resampled, 0, fftSize, offlineRing, 0)
+        results.add(processFftFrame(offlineRing, 0L))
+        var offset = stepHop
+        var frameIdx = 1L
         while (offset + fftSize <= resampled.size) {
-            System.arraycopy(resampled, offset, windowBuf, 0, fftSize)
+            System.arraycopy(offlineRing, stepHop, offlineRing, 0, fftSize - stepHop)
+            val tailStart = offset + fftSize - stepHop
+            applyWindHpf(resampled, tailStart, stepHop, offlineRing, fftSize - stepHop)
             val tsMs = frameIdx * dtMs
-            results.add(processFftFrame(windowBuf, tsMs))
+            results.add(processFftFrame(offlineRing, tsMs))
             offset += stepHop
             frameIdx++
         }
@@ -275,6 +346,8 @@ class StftAudioEngine(
         private val dtMs = if (highRes200Hz) 5L else 10L
         private var srcPos = 0.0
         private val ring16k = FloatArray(fftSize)
+        private val streamBuf = FloatArray(fftSize)
+        private var streamBufLen = 0
         private var ringCount = 0
         private var hopAccum = 0
         private var frameIdx = 0L
@@ -282,13 +355,30 @@ class StftAudioEngine(
 
         init {
             reset()
+            noiseFloorCalibFrames = if (highRes200Hz) 400 else 200
+        }
+
+        private fun appendStreamSample(s: Float) {
+            streamBuf[streamBufLen++] = s
+            if (streamBufLen >= fftSize) {
+                flushStreamBuf()
+            }
+        }
+
+        private fun flushStreamBuf() {
+            if (streamBufLen <= 0) return
+            applyWindHpf(streamBuf, 0, streamBufLen, streamBuf, 0)
+            for (i in 0 until streamBufLen) {
+                push16kSample(streamBuf[i])
+            }
+            streamBufLen = 0
         }
 
         fun feedMonoChunk(chunk: FloatArray, length: Int) {
             if (length <= 0) return
             if (inSr == sampleRate) {
                 for (i in 0 until length) {
-                    push16kSample(chunk[i])
+                    appendStreamSample(chunk[i])
                 }
                 return
             }
@@ -304,7 +394,7 @@ class StftAudioEngine(
                     wSum += w
                 }
                 val filtered = if (wSum > 0f) acc / wSum else chunk[center]
-                push16kSample(filtered)
+                appendStreamSample(filtered)
                 srcPos += step
             }
             srcPos -= length.toDouble()
@@ -331,7 +421,10 @@ class StftAudioEngine(
             }
         }
 
-        fun finish(): List<FluxSample> = outFlux
+        fun finish(): List<FluxSample> {
+            flushStreamBuf()
+            return outFlux
+        }
     }
 
     fun snapshotHistory(): List<FluxSample> = synchronized(lock) { ringBuffer.toList() }
@@ -379,7 +472,9 @@ class StftAudioEngine(
 
         val bassVal = if (cntBass > 0) sumBass / cntBass else 0f
         val whooshVal = if (cntWhoosh > 0) sumWhoosh / cntWhoosh else 0f
-        var coincidentEnergy = 0f
+        var rawCoincident = 0f
+        var impPerc = 0f
+        var whoPerc = 0f
         if (hadPrev && JumpvexNativeBridge.hpssSubBandStepDirect(
                 stateDirect = subBandStateBuf,
                 impactFlux = bassVal,
@@ -390,8 +485,32 @@ class StftAudioEngine(
                 minWhooshPerc = 0.003f
             )
         ) {
-            coincidentEnergy = subBandStateBuf.getFloat(JumpvexNativeBridge.SUBBAND_STATE_OUT_GATED_OFFSET)
+            impPerc = subBandStateBuf.getFloat(JumpvexNativeBridge.SUBBAND_STATE_OUT_IMPACT_OFFSET)
+            whoPerc = subBandStateBuf.getFloat(JumpvexNativeBridge.SUBBAND_STATE_OUT_WHOOSH_OFFSET)
+            rawCoincident = subBandStateBuf.getFloat(JumpvexNativeBridge.SUBBAND_STATE_OUT_GATED_OFFSET)
         }
+
+        // [SIG-03] 2-second adaptive noise floor estimation & wind gust suppression
+        val floorSignal = if (hadPrev) max(rawCoincident, 0.35f * (impPerc + whoPerc)) else 0f
+        val curThresh = if (noiseFloorSamplesSeen == 0) 0f else (noiseFloorMean + 3.0f * noiseFloorDevEma).coerceAtLeast(0f)
+        val isTransientSpike = noiseFloorSamplesSeen >= 25 && floorSignal > (curThresh * 2.5f + 0.05f)
+        if (hadPrev && !isTransientSpike) {
+            if (noiseFloorSamplesSeen < noiseFloorCalibFrames) {
+                val nSeen = (noiseFloorSamplesSeen + 1).toFloat()
+                val delta = floorSignal - noiseFloorMean
+                noiseFloorMean += delta / nSeen
+                val dev = abs(floorSignal - noiseFloorMean)
+                noiseFloorDevEma += (dev - noiseFloorDevEma) / nSeen
+                noiseFloorSamplesSeen++
+            } else if (floorSignal <= curThresh * 1.5f + 0.01f) {
+                noiseFloorMean += 0.02f * (floorSignal - noiseFloorMean)
+                val dev = abs(floorSignal - noiseFloorMean)
+                noiseFloorDevEma += 0.02f * (dev - noiseFloorDevEma)
+            }
+        }
+        val activeFloor = if (noiseFloorSamplesSeen == 0) 0f else (noiseFloorMean + 3.0f * noiseFloorDevEma).coerceAtLeast(0f)
+        adaptiveNoiseFloorThreshold = if (abs(activeFloor) < 1e-12f) 0f else activeFloor
+        val coincidentEnergy = (rawCoincident - adaptiveNoiseFloorThreshold).coerceAtLeast(0f)
         latestCoincidentJumpEnergy = coincidentEnergy
 
         val broadFloor = if (cntBroadLinear > 0) sumBroadLinear / cntBroadLinear else 0f

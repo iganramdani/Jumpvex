@@ -663,6 +663,154 @@ pub fn evaluate_optical_roi_diff(
 }
 
 // ============================================================================
+// [SIG-03] 80 Hz High-Pass Wind Filter + 2s Idle Adaptive Noise Floor Gate
+// ============================================================================
+pub const WIND_HPF_DEFAULT_CUTOFF_HZ: f32 = 80.0;
+
+#[derive(Clone, Copy, Debug)]
+pub struct WindHighPassBiquad {
+    b0: f32,
+    b1: f32,
+    b2: f32,
+    a1: f32,
+    a2: f32,
+    pub z1: f32,
+    pub z2: f32,
+}
+
+impl WindHighPassBiquad {
+    pub fn new(sample_rate: f32, cutoff_hz: f32) -> Self {
+        let sr = if sample_rate.is_finite() && sample_rate >= 1000.0 {
+            sample_rate
+        } else {
+            16_000.0
+        };
+        let max_fc = 0.45 * sr;
+        let fc = if cutoff_hz.is_finite() && cutoff_hz >= 1.0 {
+            cutoff_hz.min(max_fc)
+        } else {
+            WIND_HPF_DEFAULT_CUTOFF_HZ.min(max_fc)
+        };
+        let w0 = TAU * fc / sr;
+        let cos_w0 = w0.cos();
+        let sin_w0 = w0.sin();
+        let alpha = sin_w0 * std::f32::consts::FRAC_1_SQRT_2;
+        let a0 = 1.0 + alpha;
+        let b0 = ((1.0 + cos_w0) * 0.5) / a0;
+        let b1 = (-(1.0 + cos_w0)) / a0;
+        let b2 = b0;
+        let a1 = (-2.0 * cos_w0) / a0;
+        let a2 = (1.0 - alpha) / a0;
+        Self {
+            b0,
+            b1,
+            b2,
+            a1,
+            a2,
+            z1: 0.0,
+            z2: 0.0,
+        }
+    }
+
+    #[inline]
+    pub fn process_sample(&mut self, sample: f32) -> f32 {
+        if !self.z1.is_finite() || !self.z2.is_finite() {
+            self.z1 = 0.0;
+            self.z2 = 0.0;
+        }
+        let x = if sample.is_finite() { sample } else { 0.0 };
+        let y = self.b0 * x + self.z1;
+        self.z1 = flush_denormal(self.b1 * x - self.a1 * y + self.z2);
+        self.z2 = flush_denormal(self.b2 * x - self.a2 * y);
+        if y.is_finite() {
+            flush_denormal(y)
+        } else {
+            self.z1 = 0.0;
+            self.z2 = 0.0;
+            0.0
+        }
+    }
+}
+
+pub fn highpass_wind_filter_in_place(
+    samples: &mut [f32],
+    sample_rate: f32,
+    cutoff_hz: f32,
+    z1: &mut f32,
+    z2: &mut f32,
+) {
+    let mut biquad = WindHighPassBiquad::new(sample_rate, cutoff_hz);
+    biquad.z1 = if z1.is_finite() { flush_denormal(*z1) } else { 0.0 };
+    biquad.z2 = if z2.is_finite() { flush_denormal(*z2) } else { 0.0 };
+    for s in samples.iter_mut() {
+        *s = biquad.process_sample(*s);
+    }
+    *z1 = biquad.z1;
+    *z2 = biquad.z2;
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct AdaptiveNoiseFloorGate {
+    calib_frames: usize,
+    samples_seen: usize,
+    mean: f32,
+    dev_ema: f32,
+}
+
+impl AdaptiveNoiseFloorGate {
+    pub const fn new(calib_frames: usize) -> Self {
+        let safe_calib = if calib_frames > 0 { calib_frames } else { 200 };
+        Self {
+            calib_frames: safe_calib,
+            samples_seen: 0,
+            mean: 0.0,
+            dev_ema: 0.0,
+        }
+    }
+
+    pub fn reset(&mut self) {
+        self.samples_seen = 0;
+        self.mean = 0.0;
+        self.dev_ema = 0.0;
+    }
+
+    #[inline]
+    pub fn threshold(&self) -> f32 {
+        if self.samples_seen == 0 {
+            0.0
+        } else {
+            flush_denormal((self.mean + 3.0 * self.dev_ema).max(0.0))
+        }
+    }
+
+    pub fn observe_and_gate(&mut self, energy: f32) -> f32 {
+        let e = if energy.is_finite() && energy > 0.0 {
+            flush_denormal(energy)
+        } else {
+            0.0
+        };
+        let cur_thresh = self.threshold();
+        let is_transient_spike = self.samples_seen >= 25 && e > (cur_thresh * 2.5 + 0.05);
+        if !is_transient_spike {
+            if self.samples_seen < self.calib_frames {
+                let n = (self.samples_seen + 1) as f32;
+                let delta = e - self.mean;
+                self.mean = flush_denormal(self.mean + delta / n);
+                let dev = (e - self.mean).abs();
+                self.dev_ema = flush_denormal(self.dev_ema + (dev - self.dev_ema) / n);
+                self.samples_seen += 1;
+            } else if e <= cur_thresh * 1.5 + 0.01 {
+                self.mean = flush_denormal(self.mean + 0.02 * (e - self.mean));
+                let dev = (e - self.mean).abs();
+                self.dev_ema = flush_denormal(self.dev_ema + 0.02 * (dev - self.dev_ema));
+            }
+        }
+        let gated = (e - self.threshold()).max(0.0);
+        flush_denormal(gated)
+    }
+}
+
+// ============================================================================
 // Android JNI Bindings (Package: com.jumpropeai.nativebridge) — Zero-Panic
 // ============================================================================
 #[cfg(feature = "android")]
@@ -1130,6 +1278,74 @@ mod android_jni {
         });
         res.unwrap_or(-4)
     }
+
+    /// Zero-GC in-place 80 Hz Butterworth high-pass wind filter over DirectByteBuffers ([SIG-03]).
+    #[no_mangle]
+    pub extern "system" fn Java_com_jumpropeai_nativebridge_JumpvexNativeBridge_nativeHighPassWindFilterDirect(
+        env: JNIEnv,
+        _class: JClass,
+        pcm_buf: JByteBuffer,
+        state_buf: JByteBuffer,
+        count: jint,
+        sample_rate: jfloat,
+        cutoff_hz: jfloat,
+    ) -> jint {
+        if count <= 0 {
+            return 0;
+        }
+        let n = count as usize;
+        let req_bytes = match n.checked_mul(std::mem::size_of::<f32>()) {
+            Some(bytes) => bytes,
+            None => return -3,
+        };
+        let state_bytes = 2 * std::mem::size_of::<f32>();
+
+        let pcm_ptr = match env.get_direct_buffer_address(&pcm_buf) {
+            Ok(ptr) if !ptr.is_null() => ptr,
+            _ => return -1,
+        };
+        let state_ptr = match env.get_direct_buffer_address(&state_buf) {
+            Ok(ptr) if !ptr.is_null() => ptr,
+            _ => return -2,
+        };
+
+        let pcm_cap = env.get_direct_buffer_capacity(&pcm_buf).unwrap_or(0);
+        let state_cap = env.get_direct_buffer_capacity(&state_buf).unwrap_or(0);
+        if pcm_cap < req_bytes || state_cap < state_bytes {
+            return -3;
+        }
+
+        let pcm_addr = pcm_ptr as usize;
+        let state_addr = state_ptr as usize;
+        if ranges_overlap_sizes(pcm_addr, req_bytes, state_addr, state_bytes) {
+            return -5;
+        }
+
+        let res = catch_unwind(|| {
+            let pcm_ro = pcm_addr as *const u8;
+            let pcm_rw = pcm_addr as *mut u8;
+            let state_ro = state_addr as *const u8;
+            let state_rw = state_addr as *mut u8;
+
+            let mut biquad = WindHighPassBiquad::new(sample_rate, cutoff_hz);
+            let z1_init = unsafe { read_le_f32(state_ro, 0) };
+            let z2_init = unsafe { read_le_f32(state_ro, 1) };
+            biquad.z1 = if z1_init.is_finite() { flush_denormal(z1_init) } else { 0.0 };
+            biquad.z2 = if z2_init.is_finite() { flush_denormal(z2_init) } else { 0.0 };
+
+            for i in 0..n {
+                let x = unsafe { read_le_f32(pcm_ro, i) };
+                let y = biquad.process_sample(x);
+                unsafe { write_le_f32(pcm_rw, i, y) };
+            }
+            unsafe {
+                write_le_f32(state_rw, 0, biquad.z1);
+                write_le_f32(state_rw, 1, biquad.z2);
+            }
+            n as jint
+        });
+        res.unwrap_or(-4)
+    }
 }
 
 // ============================================================================
@@ -1191,11 +1407,22 @@ mod python_bindings {
         (out_imp, out_who, out_gated)
     }
 
+    #[pyfunction]
+    #[pyo3(signature = (samples, sample_rate=16000.0, cutoff_hz=80.0))]
+    fn py_highpass_wind_filter(samples: Vec<f32>, sample_rate: f32, cutoff_hz: f32) -> Vec<f32> {
+        let mut out = samples;
+        let mut z1 = 0.0f32;
+        let mut z2 = 0.0f32;
+        highpass_wind_filter_in_place(&mut out, sample_rate, cutoff_hz, &mut z1, &mut z2);
+        out
+    }
+
     #[pymodule]
     fn jumpvex_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
         m.add_function(wrap_pyfunction!(py_interpolate_peak_ms, m)?)?;
         m.add_function(wrap_pyfunction!(py_one_euro_filter_series, m)?)?;
         m.add_function(wrap_pyfunction!(py_hpss_subband_isolate, m)?)?;
+        m.add_function(wrap_pyfunction!(py_highpass_wind_filter, m)?)?;
         Ok(())
     }
 }
@@ -1491,5 +1718,65 @@ mod tests {
         assert!(!out.is_flicker_suppressed);
         assert!(out.streak_energy > 90.0, "Expected strong cable streak, got {}", out.streak_energy);
         assert!(out.edge_contrast > 5.0);
+    }
+
+    #[test]
+    fn test_wind_highpass_80hz_attenuates_25hz_and_preserves_120hz_and_4khz() {
+        let sr = 16_000.0f32;
+        let n = 16_000usize;
+        let mut wind = vec![0.0f32; n];
+        let mut imp = vec![0.0f32; n];
+        let mut who = vec![0.0f32; n];
+        for i in 0..n {
+            let t = i as f32 / sr;
+            wind[i] = 0.8 * (TAU * 25.0 * t).sin();
+            imp[i] = 0.7 * (TAU * 120.0 * t).sin();
+            who[i] = 0.7 * (TAU * 4000.0 * t).sin();
+        }
+        let rms = |buf: &[f32]| -> f32 {
+            let slice = &buf[n / 4..];
+            let sum: f32 = slice.iter().map(|&v| v * v).sum();
+            (sum / slice.len() as f32).sqrt()
+        };
+        let wind_in_rms = rms(&wind);
+        let imp_in_rms = rms(&imp);
+        let who_in_rms = rms(&who);
+
+        let (mut z1, mut z2) = (0.0f32, 0.0f32);
+        highpass_wind_filter_in_place(&mut wind, sr, 80.0, &mut z1, &mut z2);
+        z1 = 0.0;
+        z2 = 0.0;
+        highpass_wind_filter_in_place(&mut imp, sr, 80.0, &mut z1, &mut z2);
+        z1 = 0.0;
+        z2 = 0.0;
+        highpass_wind_filter_in_place(&mut who, sr, 80.0, &mut z1, &mut z2);
+
+        assert!(rms(&wind) / wind_in_rms < 0.12);
+        assert!(rms(&imp) / imp_in_rms > 0.85);
+        assert!(rms(&who) / who_in_rms > 0.98);
+
+        // NaN guard
+        let mut dirty = [0.2f32, f32::NAN, f32::INFINITY, -0.1f32];
+        highpass_wind_filter_in_place(&mut dirty, sr, 80.0, &mut z1, &mut z2);
+        assert!(dirty.iter().all(|v| v.is_finite()));
+    }
+
+    #[test]
+    fn test_adaptive_noise_floor_gates_wind_gusts_after_2s_idle() {
+        let mut gate = AdaptiveNoiseFloorGate::new(200);
+        // 2 seconds (200 frames @ 100 Hz) of steady + fluctuating outdoor wind noise
+        for i in 0..200 {
+            let ambient = 0.020 + if (i & 1) == 0 { 0.004 } else { -0.004 };
+            let out = gate.observe_and_gate(ambient);
+            if i >= 20 {
+                assert!(out < 0.015, "Idle wind at frame {} should be near 0, got {}", i, out);
+            }
+        }
+        assert!(gate.threshold() > 0.025);
+        // Moderate wind gust <= threshold gets gated to 0.0
+        assert_eq!(gate.observe_and_gate(0.028), 0.0);
+        // Real jump impact+whoosh burst clearly passes above noise floor
+        let jump_out = gate.observe_and_gate(0.35);
+        assert!(jump_out > 0.25, "Real jump must clear noise floor, got {}", jump_out);
     }
 }

@@ -5,6 +5,9 @@ import java.nio.ByteOrder
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.sin
+import kotlin.math.sqrt
 
 object JumpvexNativeBridge {
     const val HPSS_MIN_WINDOW = 9
@@ -29,6 +32,9 @@ object JumpvexNativeBridge {
     const val OPTICAL_OUT_EDGE_CONTRAST_OFFSET = 19 * 4
     const val OPTICAL_OUT_FLICKER_RATIO_OFFSET = 20 * 4
     const val OPTICAL_OUT_FLICKER_SUPPRESSED_OFFSET = 21 * 4
+
+    const val WIND_HPF_DEFAULT_CUTOFF_HZ = 80.0f
+    const val WIND_HPF_STATE_BYTES = 8
 
     private val isNativeLoaded = AtomicBoolean(false)
     private val hpssMedianScratch: ThreadLocal<FloatArray> = ThreadLocal.withInitial {
@@ -567,6 +573,78 @@ object JumpvexNativeBridge {
         return true
     }
 
+    /**
+     * Zero-GC in-place 80 Hz Butterworth 2nd-order high-pass wind filter ([SIG-03]).
+     */
+    fun highPassWindFilterDirect(
+        pcmDirect: ByteBuffer,
+        stateDirect: ByteBuffer,
+        count: Int,
+        sampleRate: Float = 16_000.0f,
+        cutoffHz: Float = WIND_HPF_DEFAULT_CUTOFF_HZ
+    ): Boolean {
+        if (count <= 0) return count == 0
+        if (!pcmDirect.isDirect || !stateDirect.isDirect || pcmDirect === stateDirect) return false
+        val reqBytes = count.toLong() * 4L
+        if (pcmDirect.capacity().toLong() < reqBytes || stateDirect.capacity() < WIND_HPF_STATE_BYTES) {
+            return false
+        }
+        val isLittleEndian = pcmDirect.order() == ByteOrder.LITTLE_ENDIAN &&
+            stateDirect.order() == ByteOrder.LITTLE_ENDIAN
+        if (isNativeLoaded.get() && isLittleEndian) {
+            val status = nativeHighPassWindFilterDirect(pcmDirect, stateDirect, count, sampleRate, cutoffHz)
+            if (status == count) return true
+            if (status == -5) return false
+        }
+
+        val sr = if (sampleRate.isFinite() && sampleRate >= 1000.0f) sampleRate else 16_000.0f
+        val maxFc = 0.45f * sr
+        val fc = if (cutoffHz.isFinite() && cutoffHz >= 1.0f) {
+            if (cutoffHz < maxFc) cutoffHz else maxFc
+        } else {
+            if (WIND_HPF_DEFAULT_CUTOFF_HZ < maxFc) WIND_HPF_DEFAULT_CUTOFF_HZ else maxFc
+        }
+        val w0 = (2.0 * PI * fc.toDouble() / sr.toDouble()).toFloat()
+        val cosW0 = cos(w0.toDouble()).toFloat()
+        val sinW0 = sin(w0.toDouble()).toFloat()
+        val alpha = sinW0 * (1.0 / sqrt(2.0)).toFloat()
+        val a0 = 1.0f + alpha
+        val b0 = ((1.0f + cosW0) * 0.5f) / a0
+        val b1 = (-(1.0f + cosW0)) / a0
+        val b2 = b0
+        val a1 = (-2.0f * cosW0) / a0
+        val a2 = (1.0f - alpha) / a0
+
+        val z1Init = stateDirect.getFloat(0)
+        val z2Init = stateDirect.getFloat(4)
+        var z1 = if (z1Init.isFinite()) flushDenormal(z1Init) else 0.0f
+        var z2 = if (z2Init.isFinite()) flushDenormal(z2Init) else 0.0f
+
+        for (i in 0 until count) {
+            val byteOff = i * 4
+            if (!z1.isFinite() || !z2.isFinite()) {
+                z1 = 0.0f
+                z2 = 0.0f
+            }
+            val raw = pcmDirect.getFloat(byteOff)
+            val x = if (raw.isFinite()) raw else 0.0f
+            val y = b0 * x + z1
+            z1 = flushDenormal(b1 * x - a1 * y + z2)
+            z2 = flushDenormal(b2 * x - a2 * y)
+            val out = if (y.isFinite()) {
+                flushDenormal(y)
+            } else {
+                z1 = 0.0f
+                z2 = 0.0f
+                0.0f
+            }
+            pcmDirect.putFloat(byteOff, out)
+        }
+        stateDirect.putFloat(0, z1)
+        stateDirect.putFloat(4, z2)
+        return true
+    }
+
     @JvmStatic
     private external fun nativeInterpolatePeakMs(
         yPrev: Float,
@@ -622,5 +700,14 @@ object JumpvexNativeBridge {
         height: Int,
         learnStaticMask: Boolean,
         dtMs: Float
+    ): Int
+
+    @JvmStatic
+    private external fun nativeHighPassWindFilterDirect(
+        pcmBuf: ByteBuffer,
+        stateBuf: ByteBuffer,
+        count: Int,
+        sampleRate: Float,
+        cutoffHz: Float
     ): Int
 }

@@ -46,7 +46,8 @@ Sebelum Engine v19 dinyatakan siap rilis ke publik via **GitHub Releases** (`arm
   - [x] **`[CAM-01]`** Dynamic ROI Tumit + Temporal Differencing di **Rust (`libjumpvex_core.so`)**
   - [x] **`[CAM-04]`** Luma & Edge-Contrast Gate *(Luma/Contrast Gate complete; 5–10 extreme scenario videos tracked under `[AI-04]`)*
   - [x] **`[CAM-05]`** Parabolic Peak Interpolation (Presisi Sub-Frame & `Rope-to-Landing ms`)
-  - [ ] **`[SIG-03]`** High-Pass Wind Filter 80 Hz + Adaptive Noise Floor *(Next Pending ID)*, `[SIG-05]`, `[SIG-06]`, `[SIG-07]`, `[SIG-08]`
+  - [x] **`[SIG-03]`** High-Pass Wind Filter 80 Hz + Adaptive Noise Floor
+  - [ ] **`[SIG-05]`** Bluetooth Audio Latency Compensation *(Next Pending ID)*, `[SIG-06]`, `[SIG-07]`, `[SIG-08]`
   - [ ] `[UI-01..09]` Pembenahan UI/UX, 3D Rope Phase Arc, Skeleton/Studio/Export HUD, WakeLock & Core-First UX
   - [ ] `[REPO-01..04]` Piramida Terbalik `README.md`, Web Telemetry Lab Demo & Rilis GitHub Releases
   - [ ] *(v19.2 Opsional — hanya setelah v19.0 lulus Release Gate)* `[CAM-03]` Camera2Interop (60 FPS IJRU + Shutter 1/100s) & `[AI-07]` `LiveCausalJvx9Core` GRU
@@ -75,7 +76,7 @@ Sebelum Engine v19 dinyatakan siap rilis ke publik via **GitHub Releases** (`arm
   - Wire `JumpvexNativeBridge.filterSeriesDirect` ke `KinematicSignalExtractor.kt` untuk `LEFT_ANKLE`, `RIGHT_ANKLE`, `LEFT_HEEL`, dan `RIGHT_HEEL` menggunakan pre-allocated `DirectByteBuffer` pools (Zero-GC; guard anti-denormal `< 1e-12f` & `dt <= 0`) untuk menstabilkan **GCT ms** dan meredam *jitter* pose tanpa menambah latensi *(bergantung pada `[AI-03]`)*.
   - **Mandatory Parity Gate:** Mirror parameter `OneEuroFilter` (`min_cutoff`, `beta`, `d_cutoff`) melalui `jumpvex_core.py_one_euro_filter_series` di `training/vm_pipeline/extract_poses.py` dan verifikasi via `python3 .agent/scripts/verify_schema_parity.py`.
 - [x] **`[SIG-02]` Sinkronisasi Jam Tunggal & Hardware Audio Timestamp:** Samakan seluruh timestamp `CameraX` dan `AudioRecord` di `MonotonicClockSync.kt` menggunakan `SystemClock.elapsedRealtimeNanos()` + `AudioRecord.getTimestamp()` + `ImageProxy.imageInfo.timestamp` agar nol *clock drift* & memangkas jitter 15–40 ms.
-- [ ] **`[SIG-03]` High-Pass Wind Filter 80 Hz + Adaptive Noise Floor:** Tambahkan filter *high-pass* 80 Hz di Rust (`libjumpvex_core.so`) dan *noise floor gate* adaptif (2 detik diam) agar embusan angin *outdoor* tidak memicu puncak perkusif palsu.
+- [x] **`[SIG-03]` High-Pass Wind Filter 80 Hz + Adaptive Noise Floor:** Tambahkan filter *high-pass* 80 Hz di Rust (`libjumpvex_core.so`) dan *noise floor gate* adaptif (2 detik diam) agar embusan angin *outdoor* tidak memicu puncak perkusif palsu.
 - [x] **`[SIG-04]` Kalibrasi Skala Fisik Head-to-Ankle, Camera Pitch & Framing Distance Warning:**
   - Baca `TYPE_GRAVITY` saat sesi Live dimulai di `PhysicalScaleCalibrator.kt` untuk kompensasi proyeksi vertikal `1 / cos(theta)` (clamped `<= 45 deg`).
   - Kunci faktor `mmPerPixel` dari rasio *head-to-ankle* 1 detik berdiri tegak, dan tampilkan peringatan pra-latihan *"Move closer (2-3m) for best rope tracking"* jika tinggi *bounding box* tubuh `< 35%` tinggi layar.
