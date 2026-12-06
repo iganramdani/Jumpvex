@@ -5,12 +5,20 @@ import android.media.MediaPlayer
 import android.media.PlaybackParams
 import android.net.Uri
 import android.os.Build
+import android.view.HapticFeedbackConstants
 import android.view.Surface
 import android.view.TextureView
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -24,6 +32,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -35,7 +44,6 @@ import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -43,19 +51,25 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.min
 import androidx.compose.ui.unit.sp
@@ -79,15 +93,12 @@ import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.max
 
+private val TripMarkerCoral = Color(0xFFFB7185)
+private val TrickMarkerGold = Color(0xFFF59E0B)
+
 /**
- * Jumpvex v8.2 — Fit-Inside Pillarbox Video Studio Player.
- *
- * - Locks both [TextureView] and [PoseOverlay] inside a single [BoxWithConstraints] fitted
- *   box computed from the video's upright aspect ratio (`fitW = min(maxW, maxH * aspect)`),
- *   preventing horizontal stretching on `9:16` portrait and width overflow on `16:9` landscape.
- * - Explicitly releases the native [Surface] in `onSurfaceTextureDestroyed`.
- * - 1-button playback speed dropdown (`0.25x`, `0.5x`, `0.75x`, `1.0x`; `0.2x` removed).
- * - 3-mode pose toggle (`Video`, `Skeleton`, `Both`) + 5-style skeleton selector bar.
+ * Jumpvex v19 ([UI-08]) — Fit-Inside Pillarbox Video Studio Player with Frame-Step VAR,
+ * Trip/Trick Timeline Markers + Haptic Tick, Bot-gated Avatar Skin Bar, & Playback Sub-Tab Callback.
  */
 @Composable
 fun StudioVideoPlayer(
@@ -102,9 +113,11 @@ fun StudioVideoPlayer(
     onSelectSkeletonStyle: (SkeletonStyle) -> Unit = {},
     poseRenderMode: StudioPoseRenderMode = StudioPoseRenderMode.VIDEO_AND_POSE,
     onSelectPoseRenderMode: (StudioPoseRenderMode) -> Unit = {},
+    onPlaybackStateChanged: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val view = LocalView.current
     val haptics = LocalHapticFeedback.current
     var mediaPlayer by remember(sourceUri) { mutableStateOf<MediaPlayer?>(null) }
     var activeSurface by remember(sourceUri) { mutableStateOf<Surface?>(null) }
@@ -113,6 +126,60 @@ fun StudioVideoPlayer(
     var playbackSpeed by remember { mutableFloatStateOf(0.5f) }
     var speedMenuExpanded by remember { mutableStateOf(false) }
     var isExpandedPlayer by remember { mutableStateOf(false) }
+
+    var lastAvatarStyle by remember {
+        mutableStateOf(
+            if (StudioErgonomics.isBotAvatarStyle(selectedSkeletonStyle)) {
+                selectedSkeletonStyle
+            } else {
+                SkeletonStyle.CYBER_ROBOT
+            }
+        )
+    }
+    if (StudioErgonomics.isBotAvatarStyle(selectedSkeletonStyle) && lastAvatarStyle != selectedSkeletonStyle) {
+        lastAvatarStyle = selectedSkeletonStyle
+    }
+    val isBotActive = StudioErgonomics.isBotAvatarStyle(selectedSkeletonStyle)
+
+    val frameStepMs = remember(poseFrames) {
+        StudioErgonomics.inferFrameStepMs(poseFrames)
+    }
+    val timelineMarkers = remember(result, durationMs) {
+        StudioErgonomics.extractTimelineMarkers(
+            durationMs = durationMs,
+            events = result?.telemetryEvents.orEmpty(),
+            points = result?.telemetrySeries?.points.orEmpty()
+        )
+    }
+
+    val currentScrubTimeState by rememberUpdatedState(scrubTimeMs)
+    val currentMarkersState by rememberUpdatedState(timelineMarkers)
+    val currentOnScrubChanged by rememberUpdatedState(onScrubTimeChanged)
+
+    fun triggerTickHaptic() {
+        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+    }
+
+    fun pauseIfPlaying() {
+        if (isPlaying) {
+            runCatching { mediaPlayer?.pause() }
+            isPlaying = false
+        }
+    }
+
+    fun stepFrame(deltaFrames: Int) {
+        pauseIfPlaying()
+        val next = StudioErgonomics.stepFrameTimestampMs(
+            currentMs = scrubTimeMs,
+            durationMs = durationMs,
+            deltaFrames = deltaFrames,
+            frameStepMs = frameStepMs
+        )
+        triggerTickHaptic()
+        onScrubTimeChanged(next)
+        if (isPrepared) mediaPlayer?.seekToSafe(next)
+    }
 
     // Determine upright aspect ratio from pose frames or preview bitmap (fallback 9:16 or 16:9)
     val videoAspect = remember(poseFrames, result, isPortrait) {
@@ -127,8 +194,13 @@ fun StudioVideoPlayer(
         raw.coerceIn(0.4f, 2.5f)
     }
 
+    LaunchedEffect(isPlaying) {
+        onPlaybackStateChanged(isPlaying)
+    }
+
     DisposableEffect(sourceUri) {
         onDispose {
+            onPlaybackStateChanged(false)
             isPrepared = false
             runCatching { mediaPlayer?.stop() }
             runCatching { mediaPlayer?.release() }
@@ -156,9 +228,17 @@ fun StudioVideoPlayer(
     val nearEvent = remember(result, scrubTimeMs) {
         result?.telemetryEvents?.firstOrNull { abs(it.timestampMs - scrubTimeMs) <= 120L }
     }
+    val nearMarker = remember(timelineMarkers, scrubTimeMs) {
+        timelineMarkers.firstOrNull { abs(it.timestampMs - scrubTimeMs) <= 140L }
+    }
 
     val showVideoLayer = poseRenderMode != StudioPoseRenderMode.SKELETON_ONLY
     val showPoseLayer = poseRenderMode != StudioPoseRenderMode.VIDEO_ONLY
+    val showAvatarSkinBar = StudioErgonomics.shouldShowAvatarSkinBar(
+        poseRenderMode = poseRenderMode,
+        selectedStyle = selectedSkeletonStyle,
+        botToggleEnabled = isBotActive
+    )
 
     Surface(
         shape = RoundedCornerShape(18.dp),
@@ -168,9 +248,9 @@ fun StudioVideoPlayer(
     ) {
         Column(modifier = Modifier.padding(8.dp)) {
             val containerHeight = if (isPortrait) {
-                if (isExpandedPlayer) 340.dp else 264.dp
+                if (isExpandedPlayer) 326.dp else 248.dp
             } else {
-                if (isExpandedPlayer) 268.dp else 204.dp
+                if (isExpandedPlayer) 260.dp else 196.dp
             }
 
             // Fit-Inside Pillarbox Container
@@ -254,19 +334,39 @@ fun StudioVideoPlayer(
                     }
                 }
 
-                // Top-left live timestamp + Jump # pill
+                // Top-left live timestamp + Jump # / Trip / Trick pill
                 Surface(
                     shape = CircleShape,
-                    color = DeepMidnight.copy(alpha = 0.80f),
-                    border = BorderStroke(1.dp, IceMint.copy(alpha = 0.5f)),
+                    color = DeepMidnight.copy(alpha = 0.82f),
+                    border = BorderStroke(
+                        1.dp,
+                        when (nearMarker?.type) {
+                            TimelineMarkerType.TRIP -> TripMarkerCoral.copy(alpha = 0.8f)
+                            TimelineMarkerType.TRICK -> TrickMarkerGold.copy(alpha = 0.8f)
+                            null -> IceMint.copy(alpha = 0.5f)
+                        }
+                    ),
                     modifier = Modifier
                         .align(Alignment.TopStart)
                         .padding(6.dp)
                 ) {
                     val jumpTag = nearEvent?.let { " • #${it.jumpNumber}" } ?: ""
+                    val markerTag = nearMarker?.let { " • ${it.label}" } ?: ""
+                    val pillColor = when (nearMarker?.type) {
+                        TimelineMarkerType.TRIP -> TripMarkerCoral
+                        TimelineMarkerType.TRICK -> TrickMarkerGold
+                        null -> IceMint
+                    }
                     Text(
-                        text = String.format(Locale.US, "%.2fs / %.1fs%s", scrubTimeMs / 1000.0, durationMs / 1000.0, jumpTag),
-                        color = IceMint,
+                        text = String.format(
+                            Locale.US,
+                            "%.2fs / %.1fs%s%s",
+                            scrubTimeMs / 1000.0,
+                            durationMs / 1000.0,
+                            jumpTag,
+                            markerTag
+                        ),
+                        color = pillColor,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
@@ -278,11 +378,11 @@ fun StudioVideoPlayer(
                 // Top-right Expand/Compact pill
                 Surface(
                     onClick = {
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        triggerTickHaptic()
                         isExpandedPlayer = !isExpandedPlayer
                     },
                     shape = CircleShape,
-                    color = DeepMidnight.copy(alpha = 0.80f),
+                    color = DeepMidnight.copy(alpha = 0.82f),
                     border = BorderStroke(1.dp, MidnightBorder),
                     modifier = Modifier
                         .align(Alignment.TopEnd)
@@ -300,9 +400,155 @@ fun StudioVideoPlayer(
                 }
             }
 
-            Spacer(Modifier.height(7.dp))
+            Spacer(Modifier.height(6.dp))
 
-            // Row 1: Play/Pause, ±1 Frame Step, 1-Button Speed Dropdown, and 3-Mode Pose Toggle
+            // Interactive VAR Timeline with Trip & Trick Markers + Haptic Tick on Marker Crossing
+            val tripTrianglePath = remember { Path() }
+            var dragPrevMs by remember { mutableLongStateOf(0L) }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(DeepMidnight)
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Canvas(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(28.dp)
+                            .pointerInput(durationMs) {
+                                detectTapGestures { offset ->
+                                    if (durationMs <= 0L) return@detectTapGestures
+                                    pauseIfPlaying()
+                                    val frac = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                    val nextMs = (frac * durationMs).toLong().coerceIn(0L, durationMs)
+                                    val prevMs = currentScrubTimeState
+                                    val tappedNear = currentMarkersState.firstOrNull {
+                                        abs(it.timestampMs - nextMs) <= 180L
+                                    }
+                                    val targetMs = tappedNear?.timestampMs ?: nextMs
+                                    if (tappedNear != null || StudioErgonomics.findCrossedMarker(prevMs, targetMs, currentMarkersState) != null) {
+                                        triggerTickHaptic()
+                                    }
+                                    currentOnScrubChanged(targetMs)
+                                    if (isPrepared) mediaPlayer?.seekToSafe(targetMs)
+                                }
+                            }
+                            .pointerInput(durationMs) {
+                                detectHorizontalDragGestures(
+                                    onDragStart = {
+                                        pauseIfPlaying()
+                                        dragPrevMs = currentScrubTimeState
+                                    },
+                                    onHorizontalDrag = { change, _ ->
+                                        change.consume()
+                                        if (durationMs <= 0L) return@detectHorizontalDragGestures
+                                        val frac = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                        val nextMs = (frac * durationMs).toLong().coerceIn(0L, durationMs)
+                                        if (StudioErgonomics.findCrossedMarker(dragPrevMs, nextMs, currentMarkersState) != null) {
+                                            triggerTickHaptic()
+                                        }
+                                        dragPrevMs = nextMs
+                                        currentOnScrubChanged(nextMs)
+                                    }
+                                )
+                            }
+                    ) {
+                        val w = size.width
+                        val h = size.height
+                        val trackH = 6f
+                        val trackTop = (h - trackH) * 0.5f
+                        val progressFrac = if (durationMs > 0L) {
+                            (scrubTimeMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+                        } else {
+                            0f
+                        }
+
+                        // Background track
+                        drawRoundRect(
+                            color = MidnightElevated,
+                            topLeft = Offset(0f, trackTop),
+                            size = Size(w, trackH)
+                        )
+                        // Active progress fill
+                        drawRoundRect(
+                            color = IceMint.copy(alpha = 0.72f),
+                            topLeft = Offset(0f, trackTop),
+                            size = Size(w * progressFrac, trackH)
+                        )
+
+                        // Trip (Coral triangle) & Trick (Gold dot) markers
+                        for (marker in timelineMarkers) {
+                            val mx = (marker.fraction * w).coerceIn(4f, w - 4f)
+                            if (marker.type == TimelineMarkerType.TRIP) {
+                                tripTrianglePath.reset()
+                                tripTrianglePath.moveTo(mx, trackTop - 9f)
+                                tripTrianglePath.lineTo(mx - 5f, trackTop - 1f)
+                                tripTrianglePath.lineTo(mx + 5f, trackTop - 1f)
+                                tripTrianglePath.close()
+                                drawPath(tripTrianglePath, color = TripMarkerCoral)
+                                drawLine(
+                                    color = TripMarkerCoral,
+                                    start = Offset(mx, trackTop),
+                                    end = Offset(mx, trackTop + trackH),
+                                    strokeWidth = 2.5f
+                                )
+                            } else {
+                                drawCircle(
+                                    color = TrickMarkerGold,
+                                    radius = 4.2f,
+                                    center = Offset(mx, trackTop + trackH + 6f)
+                                )
+                            }
+                        }
+
+                        // Scrubber playhead handle
+                        val headX = (progressFrac * w).coerceIn(6f, w - 6f)
+                        drawLine(
+                            color = Color.White,
+                            start = Offset(headX, 2f),
+                            end = Offset(headX, h - 2f),
+                            strokeWidth = 2.4f
+                        )
+                        drawCircle(
+                            color = IceMint,
+                            radius = 6f,
+                            center = Offset(headX, h * 0.5f)
+                        )
+                    }
+
+                    if (timelineMarkers.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            val tripCount = timelineMarkers.count { it.type == TimelineMarkerType.TRIP }
+                            val trickCount = timelineMarkers.count { it.type == TimelineMarkerType.TRICK }
+                            Text(
+                                text = "● $trickCount Tricks  ▲ $tripCount Trips",
+                                color = TextSecondary,
+                                fontSize = 10.sp,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                            Text(
+                                text = "${frameStepMs}ms/frame",
+                                color = IceMint.copy(alpha = 0.85f),
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(6.dp))
+
+            // Row 1: [-1 Frame], Play/Pause, [+1 Frame], & Speed Dropdown (>= 48dp touch height)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -310,25 +556,42 @@ fun StudioVideoPlayer(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
-                    IconButton(
-                        onClick = {
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            val next = (scrubTimeMs - 33L).coerceAtLeast(0L)
-                            onScrubTimeChanged(next)
-                            if (isPrepared) mediaPlayer?.seekToSafe(next)
-                        },
-                        modifier = Modifier.size(36.dp)
+                    Surface(
+                        onClick = { stepFrame(-1) },
+                        shape = RoundedCornerShape(10.dp),
+                        color = MidnightElevated,
+                        border = BorderStroke(1.dp, MidnightBorder),
+                        modifier = Modifier.defaultMinSize(minHeight = 48.dp)
                     ) {
-                        Icon(Icons.Rounded.SkipPrevious, contentDescription = "-1 Frame", tint = TextPrimary, modifier = Modifier.size(20.dp))
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.SkipPrevious,
+                                contentDescription = "-1 Frame",
+                                tint = TextPrimary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "-1 Frame",
+                                color = TextPrimary,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
                     }
 
                     Surface(
                         onClick = {
                             val mp = mediaPlayer ?: return@Surface
                             if (!isPrepared) return@Surface
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            triggerTickHaptic()
                             if (isPlaying) {
                                 runCatching { mp.pause() }
                                 isPlaying = false
@@ -340,139 +603,221 @@ fun StudioVideoPlayer(
                         },
                         shape = CircleShape,
                         color = IceMint,
-                        modifier = Modifier.size(38.dp)
+                        modifier = Modifier.size(48.dp)
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
                                 imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                                 contentDescription = if (isPlaying) "Pause" else "Play",
                                 tint = DeepMidnight,
-                                modifier = Modifier.size(22.dp)
+                                modifier = Modifier.size(24.dp)
                             )
                         }
                     }
 
-                    IconButton(
-                        onClick = {
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            val next = (scrubTimeMs + 33L).coerceAtMost(max(1L, durationMs))
-                            onScrubTimeChanged(next)
-                            if (isPrepared) mediaPlayer?.seekToSafe(next)
-                        },
-                        modifier = Modifier.size(36.dp)
+                    Surface(
+                        onClick = { stepFrame(1) },
+                        shape = RoundedCornerShape(10.dp),
+                        color = MidnightElevated,
+                        border = BorderStroke(1.dp, MidnightBorder),
+                        modifier = Modifier.defaultMinSize(minHeight = 48.dp)
                     ) {
-                        Icon(Icons.Rounded.SkipNext, contentDescription = "+1 Frame", tint = TextPrimary, modifier = Modifier.size(20.dp))
-                    }
-
-                    // 1-Button Speed Dropdown (0.25x, 0.5x, 0.75x, 1.0x — 0.2x removed)
-                    Box {
-                        Surface(
-                            onClick = { speedMenuExpanded = true },
-                            shape = RoundedCornerShape(10.dp),
-                            color = MidnightElevated,
-                            border = BorderStroke(1.dp, IceMint.copy(alpha = 0.5f)),
-                            modifier = Modifier.defaultMinSize(minHeight = 36.dp)
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = formatSpeedLabel(playbackSpeed),
-                                    color = IceMint,
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
-                                Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = null, tint = IceMint, modifier = Modifier.size(14.dp))
-                            }
-                        }
-                        DropdownMenu(
-                            expanded = speedMenuExpanded,
-                            onDismissRequest = { speedMenuExpanded = false }
-                        ) {
-                            listOf(0.25f, 0.5f, 0.75f, 1.0f).forEach { spd ->
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(
-                                            text = formatSpeedLabel(spd),
-                                            fontWeight = if (playbackSpeed == spd) FontWeight.Bold else FontWeight.Normal,
-                                            color = if (playbackSpeed == spd) IceMint else TextPrimary
-                                        )
-                                    },
-                                    onClick = {
-                                        speedMenuExpanded = false
-                                        playbackSpeed = spd
-                                        if (isPlaying && isPrepared) {
-                                            mediaPlayer?.let { applySpeedSafe(it, spd) }
-                                        }
-                                    }
-                                )
-                            }
+                            Text(
+                                text = "+1 Frame",
+                                color = TextPrimary,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                            Icon(
+                                imageVector = Icons.Rounded.SkipNext,
+                                contentDescription = "+1 Frame",
+                                tint = TextPrimary,
+                                modifier = Modifier.size(16.dp)
+                            )
                         }
                     }
                 }
 
-                // 3-Mode Pose Toggle: Video | Skeleton | Both
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    StudioPoseRenderMode.entries.forEach { mode ->
-                        val selected = poseRenderMode == mode
-                        Surface(
-                            onClick = {
-                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onSelectPoseRenderMode(mode)
-                            },
-                            shape = RoundedCornerShape(10.dp),
-                            color = if (selected) IceMint else MidnightElevated,
-                            border = BorderStroke(1.dp, if (selected) IceMint else MidnightBorder),
-                            modifier = Modifier.defaultMinSize(minHeight = 34.dp)
+                // 1-Button Speed Dropdown (0.25x, 0.5x, 0.75x, 1.0x)
+                Box {
+                    Surface(
+                        onClick = { speedMenuExpanded = true },
+                        shape = RoundedCornerShape(10.dp),
+                        color = MidnightElevated,
+                        border = BorderStroke(1.dp, IceMint.copy(alpha = 0.5f)),
+                        modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)) {
-                                Text(
-                                    text = mode.label,
-                                    color = if (selected) DeepMidnight else TextSecondary,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
-                            }
+                            Text(
+                                text = formatSpeedLabel(playbackSpeed),
+                                color = IceMint,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                            Icon(
+                                imageVector = Icons.Rounded.KeyboardArrowDown,
+                                contentDescription = null,
+                                tint = IceMint,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
+                    }
+                    DropdownMenu(
+                        expanded = speedMenuExpanded,
+                        onDismissRequest = { speedMenuExpanded = false }
+                    ) {
+                        listOf(0.25f, 0.5f, 0.75f, 1.0f).forEach { spd ->
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = formatSpeedLabel(spd),
+                                        fontWeight = if (playbackSpeed == spd) FontWeight.Bold else FontWeight.Normal,
+                                        color = if (playbackSpeed == spd) IceMint else TextPrimary
+                                    )
+                                },
+                                onClick = {
+                                    speedMenuExpanded = false
+                                    playbackSpeed = spd
+                                    if (isPlaying && isPrepared) {
+                                        mediaPlayer?.let { applySpeedSafe(it, spd) }
+                                    }
+                                }
+                            )
                         }
                     }
                 }
             }
 
-            // Row 2: Scrollable 8-Style Skeleton & Character Selector Bar (shown when pose layer is active)
-            if (showPoseLayer) {
-                Spacer(Modifier.height(6.dp))
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                ) {
-                    SkeletonStyle.entries.forEach { style ->
-                        val selected = selectedSkeletonStyle == style
-                        Surface(
-                            onClick = {
-                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onSelectSkeletonStyle(style)
-                            },
-                            shape = RoundedCornerShape(10.dp),
-                            color = if (selected) IceMintSoft else DeepMidnight,
-                            border = BorderStroke(1.dp, if (selected) IceMint else MidnightBorder),
-                            modifier = Modifier.defaultMinSize(minHeight = 32.dp)
-                        ) {
-                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)) {
-                                Text(
-                                    text = style.label,
-                                    color = if (selected) IceMint else TextSecondary,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    softWrap = false
+            Spacer(Modifier.height(6.dp))
+
+            // Row 2: 3-Mode Pose Toggle (Video | Skeleton | Both) + Bot Toggle
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                StudioPoseRenderMode.entries.forEach { mode ->
+                    val selected = poseRenderMode == mode
+                    Surface(
+                        onClick = {
+                            triggerTickHaptic()
+                            onSelectPoseRenderMode(mode)
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (selected) IceMint else MidnightElevated,
+                        border = BorderStroke(1.dp, if (selected) IceMint else MidnightBorder),
+                        modifier = Modifier
+                            .weight(1f)
+                            .defaultMinSize(minHeight = 48.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp)) {
+                            Text(
+                                text = mode.label,
+                                color = if (selected) DeepMidnight else TextSecondary,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+                }
+
+                // Bot Toggle (reveals avatar skins row when active)
+                Surface(
+                    onClick = {
+                        if (showPoseLayer) {
+                            triggerTickHaptic()
+                            onSelectSkeletonStyle(
+                                StudioErgonomics.toggleBotMode(
+                                    currentStyle = selectedSkeletonStyle,
+                                    lastAvatarStyle = lastAvatarStyle
                                 )
+                            )
+                        }
+                    },
+                    shape = RoundedCornerShape(10.dp),
+                    color = when {
+                        !showPoseLayer -> DeepMidnight
+                        isBotActive -> IceMintSoft
+                        else -> MidnightElevated
+                    },
+                    border = BorderStroke(
+                        1.dp,
+                        when {
+                            !showPoseLayer -> MidnightBorder.copy(alpha = 0.5f)
+                            isBotActive -> IceMint
+                            else -> MidnightBorder
+                        }
+                    ),
+                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
+                        Text(
+                            text = "Bot",
+                            color = when {
+                                !showPoseLayer -> TextSecondary.copy(alpha = 0.45f)
+                                isBotActive -> IceMint
+                                else -> TextPrimary
+                            },
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+            }
+
+            // Row 3: Avatar Skin Bar — Hidden by default; reveals only when Bot & pose layer are active
+            AnimatedVisibility(
+                visible = showAvatarSkinBar,
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut()
+            ) {
+                Column {
+                    Spacer(Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        StudioErgonomics.AVATAR_SKIN_STYLES.forEach { style ->
+                            val selected = selectedSkeletonStyle == style
+                            Surface(
+                                onClick = {
+                                    triggerTickHaptic()
+                                    lastAvatarStyle = style
+                                    onSelectSkeletonStyle(style)
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (selected) IceMintSoft else DeepMidnight,
+                                border = BorderStroke(1.dp, if (selected) IceMint else MidnightBorder),
+                                modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
+                                    Text(
+                                        text = style.label,
+                                        color = if (selected) IceMint else TextSecondary,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
                             }
                         }
                     }

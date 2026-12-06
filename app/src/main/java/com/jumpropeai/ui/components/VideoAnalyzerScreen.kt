@@ -1,8 +1,13 @@
 package com.jumpropeai.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -77,6 +82,8 @@ import androidx.compose.ui.unit.sp
 import com.jumpropeai.debug.CorrectionLabel
 import com.jumpropeai.ui.shared.SkeletonStyle
 import com.jumpropeai.ui.shared.StudioPoseRenderMode
+import com.jumpropeai.ui.studio.StudioErgonomics
+import com.jumpropeai.ui.studio.StudioResultSubTab
 import com.jumpropeai.ui.theme.DangerSoft
 import com.jumpropeai.ui.theme.DeepMidnight
 import com.jumpropeai.ui.theme.IceMint
@@ -92,15 +99,8 @@ import com.jumpropeai.video.VideoAnalysisResult
 import com.jumpropeai.video.VideoStudioMode
 import java.util.Locale
 
-private enum class StudioResultSubTab(val label: String) {
-    OVERVIEW("Overview"),
-    SPEED("Speed"),
-    VAR_ROPE("VAR Rope"),
-    TRICKS_LOGS("Logs")
-}
-
 /**
- * Jumpvex v8.2 — High-Usability Video Studio with fit-inside pillarbox player,
+ * Jumpvex v19 ([UI-08]) — High-Usability Video Studio with fit-inside pillarbox player,
  * 5 zero-GC skeleton styles, upgraded telemetry graphs, and compact Overview & Logs.
  */
 @Composable
@@ -134,6 +134,7 @@ fun VideoAnalyzerScreen(
     val haptics = LocalHapticFeedback.current
     var scrubTimeMs by remember(result) { mutableLongStateOf(0L) }
     var activeSubTab by remember(result) { mutableStateOf(StudioResultSubTab.OVERVIEW) }
+    var isVideoPlaying by remember(result) { mutableStateOf(false) }
     var showFixConsentDialog by remember(result) { mutableStateOf(false) }
 
     val activeBitmap = when {
@@ -356,44 +357,54 @@ fun VideoAnalyzerScreen(
                 selectedSkeletonStyle = selectedSkeletonStyle,
                 onSelectSkeletonStyle = onSelectSkeletonStyle,
                 poseRenderMode = poseRenderMode,
-                onSelectPoseRenderMode = onSelectPoseRenderMode
+                onSelectPoseRenderMode = onSelectPoseRenderMode,
+                onPlaybackStateChanged = { isVideoPlaying = it }
             )
             Spacer(Modifier.height(8.dp))
 
-            // 4 Segmented Telemetry Sub-Tabs (>= 44dp touch height)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            // 4 Segmented Telemetry Sub-Tabs in Athlete Priority order (auto-hidden during playback)
+            AnimatedVisibility(
+                visible = StudioErgonomics.shouldShowSubTabs(isVideoPlaying),
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut()
             ) {
-                StudioResultSubTab.entries.forEach { tab ->
-                    val selected = activeSubTab == tab
-                    Surface(
-                        onClick = {
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            activeSubTab = tab
-                        },
-                        shape = RoundedCornerShape(12.dp),
-                        color = if (selected) IceMint else MidnightSurface,
-                        border = BorderStroke(1.dp, if (selected) IceMint else MidnightBorder),
-                        modifier = Modifier
-                            .weight(1f)
-                            .defaultMinSize(minHeight = 44.dp)
+                Column {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 4.dp)) {
-                            Text(
-                                text = tab.label,
-                                color = if (selected) DeepMidnight else TextSecondary,
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                textAlign = TextAlign.Center,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                        StudioErgonomics.ATHLETE_PRIORITY_SUB_TABS.forEach { tab ->
+                            val selected = activeSubTab == tab
+                            Surface(
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    activeSubTab = tab
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (selected) IceMint else MidnightSurface,
+                                border = BorderStroke(1.dp, if (selected) IceMint else MidnightBorder),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .defaultMinSize(minHeight = 48.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 4.dp)) {
+                                    Text(
+                                        text = tab.label,
+                                        color = if (selected) DeepMidnight else TextSecondary,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        textAlign = TextAlign.Center,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
                         }
                     }
+                    Spacer(Modifier.height(8.dp))
                 }
             }
-            Spacer(Modifier.height(8.dp))
         }
 
         // 4. Independent Scrollable Detail Region Below the Pinned Video Player!
@@ -560,7 +571,7 @@ fun VideoAnalyzerScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = progress?.stage ?: "Processing video...",
+                                text = StudioErgonomics.formatAnalysisStageLabel(progress?.stage),
                                 color = TextPrimary,
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.SemiBold,
@@ -732,171 +743,9 @@ fun VideoAnalyzerScreen(
                         )
                     }
 
-                    StudioResultSubTab.VAR_ROPE -> {
-                        VarRopeAndWaveTabPanel(
-                            result = result,
-                            scrubTimeMs = scrubTimeMs,
-                            onScrubTimeChanged = { scrubTimeMs = it }
-                        )
-                    }
-
-                    StudioResultSubTab.TRICKS_LOGS -> {
-                        // [UI-01] Move raw .ZIP/.CSV telemetry logs behind a ⋮ Developer / Export Data menu
-                        var devExportMenuExpanded by remember { mutableStateOf(false) }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "Session Tools",
-                                color = TextSecondary,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            Box {
-                                IconButton(onClick = { devExportMenuExpanded = true }) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.MoreVert,
-                                        contentDescription = "Developer / Export Data",
-                                        tint = TextPrimary
-                                    )
-                                }
-                                DropdownMenu(
-                                    expanded = devExportMenuExpanded,
-                                    onDismissRequest = { devExportMenuExpanded = false }
-                                ) {
-                                    DropdownMenuItem(
-                                        text = {
-                                            Text(
-                                                text = if (batchResults.size > 1) {
-                                                    "Developer: Export All ${batchResults.size} Logs (.ZIP)"
-                                                } else {
-                                                    "Developer: Export Telemetry Log (.CSV)"
-                                                }
-                                            )
-                                        },
-                                        leadingIcon = {
-                                            Icon(
-                                                imageVector = if (batchResults.size > 1) Icons.Rounded.FolderZip else Icons.Rounded.Share,
-                                                contentDescription = null,
-                                                tint = IceMint
-                                            )
-                                        },
-                                        onClick = {
-                                            devExportMenuExpanded = false
-                                            onShareDebugLogs()
-                                        }
-                                    )
-                                }
-                            }
-                        }
-
-                        // [SIG-08] Privacy-preserving Active Learning telemetry fix (.jvxfix)
-                        if (result.featureFrames.isNotEmpty()) {
-                            Surface(
-                                onClick = {
-                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    showFixConsentDialog = true
-                                },
-                                shape = RoundedCornerShape(16.dp),
-                                color = MidnightSurface,
-                                border = BorderStroke(1.dp, MidnightBorder),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .defaultMinSize(minHeight = 56.dp)
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.BugReport,
-                                        contentDescription = null,
-                                        tint = IceMint,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                    Spacer(Modifier.width(10.dp))
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = "Report Count Error (.jvxfix)",
-                                            color = TextPrimary,
-                                            fontSize = 13.5.sp,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                        Text(
-                                            text = "Export anonymous +-1.5s 20-ch keypoints (~3 KB, no video/face)",
-                                            color = TextSecondary,
-                                            fontSize = 11.sp,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                    Surface(shape = CircleShape, color = IceMintSoft) {
-                                        Text(
-                                            text = "FIX",
-                                            color = IceMint,
-                                            fontSize = 11.5.sp,
-                                            fontWeight = FontWeight.ExtraBold,
-                                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp)
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
-                        if (showFixConsentDialog) {
-                            AlertDialog(
-                                onDismissRequest = { showFixConsentDialog = false },
-                                containerColor = MidnightElevated,
-                                titleContentColor = TextPrimary,
-                                textContentColor = TextSecondary,
-                                title = {
-                                    Text(
-                                        text = "Share Anonymous Count Fix (.jvxfix)?",
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 16.sp
-                                    )
-                                },
-                                text = {
-                                    Text(
-                                        text = "This exports ONLY a +-1.5 s window around ${scrubTimeMs.coerceAtLeast(0L)} ms as 20-channel normalized numeric keypoints (~3 KB, GZIP). Zero video frames, zero facial/image data, and zero personal identifiers are included. Select the error type to share via Android Share Sheet (e.g., GitHub Issue):",
-                                        fontSize = 13.sp,
-                                        lineHeight = 18.sp
-                                    )
-                                },
-                                confirmButton = {
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        TextButton(
-                                            onClick = {
-                                                val center = scrubTimeMs.coerceAtLeast(0L)
-                                                showFixConsentDialog = false
-                                                onExportActiveLearningFix(center, CorrectionLabel.MISSED_JUMP, true)
-                                            }
-                                        ) {
-                                            Text("Missed Jump", color = IceMint, fontWeight = FontWeight.Bold)
-                                        }
-                                        TextButton(
-                                            onClick = {
-                                                val center = scrubTimeMs.coerceAtLeast(0L)
-                                                showFixConsentDialog = false
-                                                onExportActiveLearningFix(center, CorrectionLabel.FALSE_POSITIVE, true)
-                                            }
-                                        ) {
-                                            Text("False Positive", color = DangerSoft, fontWeight = FontWeight.Bold)
-                                        }
-                                    }
-                                },
-                                dismissButton = {
-                                    TextButton(onClick = { showFixConsentDialog = false }) {
-                                        Text("Cancel", color = TextSecondary)
-                                    }
-                                }
-                            )
-                        }
-
-                        // Compact AI Form, Trick & Rhythm Card
-                        if (result.formScore > 0 || result.moveCounts.isNotEmpty() || result.detectedBpm > 0) {
+                    StudioResultSubTab.TRICKS -> {
+                        val hasTricksOrForm = result.formScore > 0 || result.moveCounts.isNotEmpty() || result.detectedBpm > 0
+                        if (hasTricksOrForm) {
                             Surface(
                                 shape = RoundedCornerShape(16.dp),
                                 color = MidnightSurface,
@@ -1005,12 +854,199 @@ fun VideoAnalyzerScreen(
                                     }
                                 }
                             }
+                        } else {
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = MidnightSurface,
+                                border = BorderStroke(1.dp, MidnightBorder),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(
+                                        text = "Trick & Form Summary",
+                                        color = TextPrimary,
+                                        fontSize = 13.5.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = "Steady ${result.jumpCount}-jump session (${result.trips} trips). Switch to Freestyle or Shuffle mode to classify combos and footwork tricks.",
+                                        color = TextSecondary,
+                                        fontSize = 12.sp,
+                                        lineHeight = 17.sp
+                                    )
+                                }
+                            }
                         }
 
                         if (result.telemetryEvents.isNotEmpty()) {
                             VideoSlowMoInspectorCard(
                                 events = result.telemetryEvents,
                                 onJumpToTimestampMs = { scrubTimeMs = it }
+                            )
+                        }
+                    }
+
+                    StudioResultSubTab.VAR_LAB -> {
+                        VarRopeAndWaveTabPanel(
+                            result = result,
+                            scrubTimeMs = scrubTimeMs,
+                            onScrubTimeChanged = { scrubTimeMs = it }
+                        )
+
+                        // [SIG-08] Privacy-preserving Active Learning telemetry fix (.jvxfix)
+                        if (result.featureFrames.isNotEmpty()) {
+                            Surface(
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    showFixConsentDialog = true
+                                },
+                                shape = RoundedCornerShape(16.dp),
+                                color = MidnightSurface,
+                                border = BorderStroke(1.dp, MidnightBorder),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 56.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.BugReport,
+                                        contentDescription = null,
+                                        tint = IceMint,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Spacer(Modifier.width(10.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Report Count Error (.jvxfix)",
+                                            color = TextPrimary,
+                                            fontSize = 13.5.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Text(
+                                            text = "Export anonymous +-1.5s 20-ch keypoints (~3 KB, no video/face)",
+                                            color = TextSecondary,
+                                            fontSize = 11.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    Surface(shape = CircleShape, color = IceMintSoft) {
+                                        Text(
+                                            text = "FIX",
+                                            color = IceMint,
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        // [UI-01] Move raw .ZIP/.CSV telemetry logs behind a ⋮ Developer / Export Data menu
+                        var devExportMenuExpanded by remember { mutableStateOf(false) }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Developer / Export Data",
+                                color = TextSecondary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Box {
+                                IconButton(onClick = { devExportMenuExpanded = true }) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.MoreVert,
+                                        contentDescription = "Developer / Export Data",
+                                        tint = TextPrimary
+                                    )
+                                }
+                                DropdownMenu(
+                                    expanded = devExportMenuExpanded,
+                                    onDismissRequest = { devExportMenuExpanded = false }
+                                ) {
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = if (batchResults.size > 1) {
+                                                    "Developer: Export All ${batchResults.size} Logs (.ZIP)"
+                                                } else {
+                                                    "Developer: Export Telemetry Log (.CSV)"
+                                                }
+                                            )
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = if (batchResults.size > 1) Icons.Rounded.FolderZip else Icons.Rounded.Share,
+                                                contentDescription = null,
+                                                tint = IceMint
+                                            )
+                                        },
+                                        onClick = {
+                                            devExportMenuExpanded = false
+                                            onShareDebugLogs()
+                                        }
+                                    )
+                                }
+                            }
+                        }
+
+                        if (showFixConsentDialog) {
+                            AlertDialog(
+                                onDismissRequest = { showFixConsentDialog = false },
+                                containerColor = MidnightElevated,
+                                titleContentColor = TextPrimary,
+                                textContentColor = TextSecondary,
+                                title = {
+                                    Text(
+                                        text = "Share Anonymous Count Fix (.jvxfix)?",
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 16.sp
+                                    )
+                                },
+                                text = {
+                                    Text(
+                                        text = "This exports ONLY a +-1.5 s window around ${scrubTimeMs.coerceAtLeast(0L)} ms as 20-channel normalized numeric keypoints (~3 KB, GZIP). Zero video frames, zero facial/image data, and zero personal identifiers are included. Select the error type to share via Android Share Sheet (e.g., GitHub Issue):",
+                                        fontSize = 13.sp,
+                                        lineHeight = 18.sp
+                                    )
+                                },
+                                confirmButton = {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        TextButton(
+                                            onClick = {
+                                                val center = scrubTimeMs.coerceAtLeast(0L)
+                                                showFixConsentDialog = false
+                                                onExportActiveLearningFix(center, CorrectionLabel.MISSED_JUMP, true)
+                                            }
+                                        ) {
+                                            Text("Missed Jump", color = IceMint, fontWeight = FontWeight.Bold)
+                                        }
+                                        TextButton(
+                                            onClick = {
+                                                val center = scrubTimeMs.coerceAtLeast(0L)
+                                                showFixConsentDialog = false
+                                                onExportActiveLearningFix(center, CorrectionLabel.FALSE_POSITIVE, true)
+                                            }
+                                        ) {
+                                            Text("False Positive", color = DangerSoft, fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                },
+                                dismissButton = {
+                                    TextButton(onClick = { showFixConsentDialog = false }) {
+                                        Text("Cancel", color = TextSecondary)
+                                    }
+                                }
                             )
                         }
                     }

@@ -236,9 +236,9 @@ class VideoJumpAnalyzer(private val context: Context) {
         onProgress(
             VideoAnalysisProgress(
                 stage = if (useHeavyVar) {
-                    "Heavy VAR Pose + Audio pipelining..."
+                    "Preparing Pro Precision..."
                 } else {
-                    "Fast 30fps Hybrid AI pipelining..."
+                    "Preparing Quick Scan..."
                 },
                 fraction = 0.05f,
                 currentJumps = 0
@@ -405,11 +405,7 @@ class VideoJumpAnalyzer(private val context: Context) {
                         val frac = 0.10f + 0.85f * (currentMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
                         onProgress(
                             VideoAnalysisProgress(
-                                stage = if (poseFrame.isIdleSkipped) {
-                                    "Skipping idle frame (${(frac * 100).toInt()}%)"
-                                } else {
-                                    "Scanning (${(frac * 100).toInt()}%)"
-                                },
+                                stage = "Analyzing Video...",
                                 fraction = frac,
                                 currentJumps = metricsTracker.jumpCount,
                                 currentTimeMs = currentMs,
@@ -622,10 +618,9 @@ class VideoJumpAnalyzer(private val context: Context) {
 
                 if (wantUiEmit) {
                     val frac = 0.10f + 0.85f * (currentMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
-                    val modeTag = if (useHeavyVar) "Heavy VAR" else "Fast Hybrid"
                     onProgress(
                         VideoAnalysisProgress(
-                            stage = "$modeTag (${(frac * 100).toInt()}%)",
+                            stage = "Analyzing Video...",
                             fraction = frac,
                             currentJumps = metricsTracker.jumpCount,
                             currentTimeMs = currentMs,

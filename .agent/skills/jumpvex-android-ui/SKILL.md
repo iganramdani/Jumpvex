@@ -18,3 +18,6 @@ description: Android UI/UX design system, workout lifecycle guards, and Media3 v
 
 ## Media3 Video Export & Watermark
 - **Golden-Ratio Top-Left Watermark:** Align the Jumpvex watermark to the top-left golden-ratio safe inset across all export resolutions (`720p`, `1080p`, `4K`) and aspect ratios (`9:16`, `16:9`, `1:1`), scaling proportionally to the shorter edge.
+
+## Promoted Fixes
+- [UI-08]: Hide Video Studio avatar skin bar until Bot is active, auto-hide sub-tabs during playback, pause playback on +/-1 frame step with haptic tick, and strip duplicate % from analysis stage labels
