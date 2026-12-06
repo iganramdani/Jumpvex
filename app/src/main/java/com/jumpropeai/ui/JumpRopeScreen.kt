@@ -118,7 +118,9 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.jumpropeai.BuildConfig
 import com.jumpropeai.ai.DetectorStatus
+import androidx.compose.foundation.border
 import com.jumpropeai.ai.FramingStatus
+import com.jumpropeai.system.TrackingLostFeedbackController
 import com.jumpropeai.ai.PoseFrame
 import com.jumpropeai.audio.AudioFeedbackManager
 import com.jumpropeai.audio.PacemakerMode
@@ -688,11 +690,24 @@ private fun DynamicRingLiveHud(
         )
 
         // 5. Camera-Free Minimalist Backdrop (Audio-Only or Pocket IMU)
-        if (uiState.sensorMode == SensorMode.AUDIO_ONLY || uiState.sensorMode == SensorMode.POCKET_IMU) {
+        val isCameraSensorActive = uiState.sensorMode != SensorMode.AUDIO_ONLY &&
+            uiState.sensorMode != SensorMode.POCKET_IMU
+        if (!isCameraSensorActive) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(DeepMidnight)
+            )
+        }
+
+        // 5b. [UI-03] Soft Orange Screen-Edge Border when feet/body are out of frame
+        val isTrackingLost = !uiState.isCountingDown &&
+            TrackingLostFeedbackController.isTrackingLost(uiState.framingStatus, isCameraActive = isCameraSensorActive)
+        if (isTrackingLost) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .border(BorderStroke(6.dp, Color(0xFFFF9F43).copy(alpha = 0.72f)))
             )
         }
 

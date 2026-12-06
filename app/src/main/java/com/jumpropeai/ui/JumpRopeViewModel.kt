@@ -29,6 +29,7 @@ import com.jumpropeai.ai.temporal.TemporalOutput
 import com.jumpropeai.ai.trick.TrickClassifier
 import com.jumpropeai.ai.SplitBattleArenaEngine
 import com.jumpropeai.ai.TouchlessGestureController
+import com.jumpropeai.system.TrackingLostFeedbackController
 import com.jumpropeai.ai.TripAutopsyResult
 import com.jumpropeai.audio.AudioCue
 import com.jumpropeai.audio.BeatSyncEngine
@@ -201,6 +202,7 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
     private var latestLiveTemporalV18: TemporalOutput? = null
     private val kineticTrickCoach = KineticTrickCoach()
     private val touchlessController = TouchlessGestureController()
+    private val trackingLostController = TrackingLostFeedbackController()
     private val beatSyncEngine = BeatSyncEngine()
     private val stftAudioEngine = StftAudioEngine()
     private val metricsTracker = MetricsTracker()
@@ -588,6 +590,23 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
             _audioCues.tryEmit(AudioCue.GestureTriggered(starting = willStart))
             toggleSession()
             return
+        }
+
+        // [UI-03] Tracking Lost Voice Alert (debounced, Zero-GC)
+        val isCameraActive = currentState.sensorMode != SensorMode.AUDIO_ONLY &&
+            currentState.sensorMode != SensorMode.POCKET_IMU
+        if (currentState.isSessionRunning && !currentState.isCountingDown && isCameraActive) {
+            val lostCue = trackingLostController.evaluateVoiceCue(
+                nowMs = nowMs,
+                framingStatus = touchlessState.framingStatus,
+                isCameraActive = true
+            )
+            if (lostCue != null) {
+                notifySpeakerPlayed(1_200L)
+                _audioCues.tryEmit(AudioCue.TrackingLost(lostCue))
+            }
+        } else {
+            trackingLostController.reset()
         }
 
         var jumpsAccepted = 0

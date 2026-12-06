@@ -15,6 +15,7 @@ sealed interface AudioCue {
     data object HiitRestStart : AudioCue
     data object CountdownTick : AudioCue
     data class WorkoutCompleted(val totalJumps: Int) : AudioCue
+    data class TrackingLost(val message: String) : AudioCue
 }
 
 /**
@@ -81,6 +82,11 @@ class AudioFeedbackManager(context: Context) {
             is AudioCue.WorkoutCompleted -> {
                 toneGenerator?.startTone(ToneGenerator.TONE_PROP_BEEP2, 260)
                 speak("Workout complete! ${cue.totalJumps} jumps. Great job!")
+            }
+
+            is AudioCue.TrackingLost -> {
+                toneGenerator?.startTone(ToneGenerator.TONE_PROP_NACK, 120)
+                speak(cue.message)
             }
         }
     }
