@@ -50,8 +50,8 @@ Sebelum Engine v19 dinyatakan siap rilis ke publik via **GitHub Releases** (`arm
   - [x] **`[SIG-05]`** Bluetooth Audio Latency Compensation (`-150 ms`)
   - [x] **`[SIG-06]`** Bilateral Asymmetry Index
   - [x] **`[SIG-07]`** Reusable `OrtSession`, Sidecar Telemetry Cache & SoC GPU Blacklist
-  - [ ] **`[SIG-08]`** Active Learning Anonim *(Next Pending ID)*
-  - [ ] `[UI-01..09]` Pembenahan UI/UX, 3D Rope Phase Arc, Skeleton/Studio/Export HUD, WakeLock & Core-First UX
+  - [x] **`[SIG-08]`** Active Learning Anonim
+  - [ ] **`[UI-01..09]`** Pembenahan UI/UX, 3D Rope Phase Arc, Skeleton/Studio/Export HUD, WakeLock & Core-First UX *(Next Pending ID: `[UI-01]`)*
   - [ ] `[REPO-01..04]` Piramida Terbalik `README.md`, Web Telemetry Lab Demo & Rilis GitHub Releases
   - [ ] *(v19.2 Opsional — hanya setelah v19.0 lulus Release Gate)* `[CAM-03]` Camera2Interop (60 FPS IJRU + Shutter 1/100s) & `[AI-07]` `LiveCausalJvx9Core` GRU
 
@@ -88,7 +88,7 @@ Sebelum Engine v19 dinyatakan siap rilis ke publik via **GitHub Releases** (`arm
 - [x] **`[SIG-07]` Reusable `OrtSession`, Sidecar Telemetry Cache & SoC GPU Blacklist:** Format *sidecar*: biner datar `.jvxsidecar` bernama sama dengan video (header: versi skema, `dt` aktual, 20 channel), dibaca via `MappedByteBuffer`.
   - Pertahankan `OrtSession` selama layar Video Studio terbuka dan simpan *sidecar* pose/fitur saat rekam Live agar tidak mengekstrak ulang dari nol di Studio.
   - Arahkan GPU lawas (Mali/Adreno lama) langsung ke XNNPACK CPU tanpa jeda kompilasi shader.
-- [ ] **`[SIG-08]` Active Learning Anonim ("Tandai Kesalahan Hitungan / False Positive"):** Tambahkan tombol ekspor *keypoint tensor* anonim (tanpa video wajah) + label koreksi (*Missed Jump* vs *False Positive*) di Video Studio untuk mengumpulkan *edge-case* training v19 secara aman privasi. Ekspor sebagai file `.jvxfix` (`+-1.5 detik`, 20-channel, `~3 KB`, tanpa video) via Android Share Sheet (GitHub Issue), hanya setelah persetujuan pengguna.
+- [x] **`[SIG-08]` Active Learning Anonim ("Tandai Kesalahan Hitungan / False Positive"):** Tambahkan tombol ekspor *keypoint tensor* anonim (tanpa video wajah) + label koreksi (*Missed Jump* vs *False Positive*) di Video Studio untuk mengumpulkan *edge-case* training v19 secara aman privasi. Ekspor sebagai file `.jvxfix` (`+-1.5 detik`, 20-channel, `~3 KB`, tanpa video) via Android Share Sheet (GitHub Issue), hanya setelah persetujuan pengguna.
 
 ---
 

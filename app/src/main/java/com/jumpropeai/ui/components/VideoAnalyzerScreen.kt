@@ -30,6 +30,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.automirrored.rounded.DirectionsRun
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.FolderZip
 import androidx.compose.material.icons.rounded.LocalFireDepartment
@@ -38,6 +39,7 @@ import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.UploadFile
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -45,6 +47,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -67,6 +70,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.jumpropeai.debug.CorrectionLabel
 import com.jumpropeai.ui.shared.SkeletonStyle
 import com.jumpropeai.ui.shared.StudioPoseRenderMode
 import com.jumpropeai.ui.theme.DangerSoft
@@ -106,6 +110,7 @@ fun VideoAnalyzerScreen(
     onTogglePrecisionTier: () -> Unit = {},
     onCancelAnalysis: () -> Unit = {},
     onShareDebugLogs: () -> Unit = {},
+    onExportActiveLearningFix: (centerTimestampMs: Long, label: CorrectionLabel, userConsentConfirmed: Boolean) -> Unit = { _, _, _ -> },
     selectedSkeletonStyle: SkeletonStyle = SkeletonStyle.PRO_WIREFRAME,
     onSelectSkeletonStyle: (SkeletonStyle) -> Unit = {},
     poseRenderMode: StudioPoseRenderMode = StudioPoseRenderMode.VIDEO_AND_POSE,
@@ -125,6 +130,7 @@ fun VideoAnalyzerScreen(
     val haptics = LocalHapticFeedback.current
     var scrubTimeMs by remember(result) { mutableLongStateOf(0L) }
     var activeSubTab by remember(result) { mutableStateOf(StudioResultSubTab.OVERVIEW) }
+    var showFixConsentDialog by remember(result) { mutableStateOf(false) }
 
     val activeBitmap = when {
         isAnalyzing -> progress?.previewBitmap
@@ -781,6 +787,109 @@ fun VideoAnalyzerScreen(
                                     )
                                 }
                             }
+                        }
+
+                        // [SIG-08] Privacy-preserving Active Learning telemetry fix (.jvxfix)
+                        if (result.featureFrames.isNotEmpty()) {
+                            Surface(
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    showFixConsentDialog = true
+                                },
+                                shape = RoundedCornerShape(16.dp),
+                                color = MidnightSurface,
+                                border = BorderStroke(1.dp, MidnightBorder),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 56.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.BugReport,
+                                        contentDescription = null,
+                                        tint = IceMint,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Spacer(Modifier.width(10.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Report Count Error (.jvxfix)",
+                                            color = TextPrimary,
+                                            fontSize = 13.5.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Text(
+                                            text = "Export anonymous +-1.5s 20-ch keypoints (~3 KB, no video/face)",
+                                            color = TextSecondary,
+                                            fontSize = 11.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    Surface(shape = CircleShape, color = IceMintSoft) {
+                                        Text(
+                                            text = "FIX",
+                                            color = IceMint,
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        if (showFixConsentDialog) {
+                            AlertDialog(
+                                onDismissRequest = { showFixConsentDialog = false },
+                                containerColor = MidnightElevated,
+                                titleContentColor = TextPrimary,
+                                textContentColor = TextSecondary,
+                                title = {
+                                    Text(
+                                        text = "Share Anonymous Count Fix (.jvxfix)?",
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 16.sp
+                                    )
+                                },
+                                text = {
+                                    Text(
+                                        text = "This exports ONLY a +-1.5 s window around ${scrubTimeMs.coerceAtLeast(0L)} ms as 20-channel normalized numeric keypoints (~3 KB, GZIP). Zero video frames, zero facial/image data, and zero personal identifiers are included. Select the error type to share via Android Share Sheet (e.g., GitHub Issue):",
+                                        fontSize = 13.sp,
+                                        lineHeight = 18.sp
+                                    )
+                                },
+                                confirmButton = {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        TextButton(
+                                            onClick = {
+                                                val center = scrubTimeMs.coerceAtLeast(0L)
+                                                showFixConsentDialog = false
+                                                onExportActiveLearningFix(center, CorrectionLabel.MISSED_JUMP, true)
+                                            }
+                                        ) {
+                                            Text("Missed Jump", color = IceMint, fontWeight = FontWeight.Bold)
+                                        }
+                                        TextButton(
+                                            onClick = {
+                                                val center = scrubTimeMs.coerceAtLeast(0L)
+                                                showFixConsentDialog = false
+                                                onExportActiveLearningFix(center, CorrectionLabel.FALSE_POSITIVE, true)
+                                            }
+                                        ) {
+                                            Text("False Positive", color = DangerSoft, fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                },
+                                dismissButton = {
+                                    TextButton(onClick = { showFixConsentDialog = false }) {
+                                        Text("Cancel", color = TextSecondary)
+                                    }
+                                }
+                            )
                         }
 
                         // Compact AI Form, Trick & Rhythm Card

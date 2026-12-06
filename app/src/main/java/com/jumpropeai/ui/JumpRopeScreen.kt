@@ -334,6 +334,9 @@ fun JumpRopeScreen(viewModel: JumpRopeViewModel) {
                         onTogglePrecisionTier = viewModel::toggleStudioPrecisionTier,
                         onCancelAnalysis = viewModel::cancelVideoAnalysis,
                         onShareDebugLogs = { viewModel.shareVideoDebugLogs(context) },
+                        onExportActiveLearningFix = { centerMs, label, consented ->
+                            viewModel.exportActiveLearningFix(context, centerMs, label, consented)
+                        },
                         selectedSkeletonStyle = uiState.selectedSkeletonStyle,
                         onSelectSkeletonStyle = viewModel::setSkeletonStyle,
                         poseRenderMode = uiState.studioPoseRenderMode,

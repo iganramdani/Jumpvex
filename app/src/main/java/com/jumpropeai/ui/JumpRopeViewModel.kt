@@ -40,6 +40,8 @@ import com.jumpropeai.data.CumulativeStats
 import com.jumpropeai.data.WorkoutHistoryRepository
 import com.jumpropeai.data.WorkoutSession
 import com.jumpropeai.data.WorkoutSqliteStore
+import com.jumpropeai.debug.ActiveLearningFixExporter
+import com.jumpropeai.debug.CorrectionLabel
 import com.jumpropeai.debug.PerfStats
 import com.jumpropeai.debug.SessionDiagnosticLogger
 import com.jumpropeai.metrics.MetricsTracker
@@ -1323,6 +1325,24 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
             state.videoResult?.debugLogFile?.let { add(it) }
         }
         return SessionDiagnosticLogger.shareLogsOrBatchZip(context, files)
+    }
+
+    fun exportActiveLearningFix(
+        context: Context,
+        centerTimestampMs: Long,
+        label: CorrectionLabel,
+        userConsentConfirmed: Boolean
+    ): Boolean {
+        if (!userConsentConfirmed) return false
+        val features = _uiState.value.videoResult?.featureFrames.orEmpty()
+        if (features.isEmpty()) return false
+        return ActiveLearningFixExporter.exportAndShare(
+            context = context,
+            features = features,
+            centerTimestampMs = centerTimestampMs,
+            label = label,
+            userConsentConfirmed = true
+        ) != null
     }
 
     fun analyzeMp4Video(uri: Uri, fileName: String) {
