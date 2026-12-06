@@ -18,7 +18,11 @@ import android.os.Environment
 import android.provider.MediaStore
 import androidx.core.content.FileProvider
 import com.jumpropeai.ai.KineticMove
+import com.jumpropeai.ai.PoseFrame
 import com.jumpropeai.data.WorkoutSession
+import com.jumpropeai.ui.shared.KenneyHeadAtlas
+import com.jumpropeai.ui.shared.SkeletonStyle
+import com.jumpropeai.ui.shared.SkeletonStyleRenderer
 import com.jumpropeai.video.VideoTelemetryEvent
 import java.io.File
 import java.io.FileOutputStream
@@ -26,11 +30,14 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 enum class CardTheme(val label: String) {
     DARK_POSTER("Dark Poster"),
-    TRANSPARENT_STICKER("Transparent Sticker"),
+    TRANSPARENT_STICKER("PNG Sticker"),
     PHOTO_BACKDROP("Photo Backdrop")
 }
 
@@ -102,9 +109,7 @@ internal data class EdgeAnchoredHudLayout(
 
 /**
  * Resolution-independent edge-anchored HUD layout for dynamic video exports across EVERY aspect ratio
- * (9:16, 9:20, 4:5, 1:1, 16:9) and resolution (720p, 1080p, 4K):
- * - Pins the larger Golden-Ratio `JV` logo + `JUMPVEX` header strictly to the TOP-LEFT corner.
- * - Anchors jump counts & telemetry cleanly near the BOTTOM edge so the athlete stays unobstructed.
+ * (9:16, 9:20, 4:5, 1:1, 16:9) and resolution (720p, 1080p, 4K) with 9:16 safe-zone padding (>= 48dp top, >= 16dp left).
  */
 internal fun computeEdgeAnchoredHudLayout(
     canvasW: Int,
@@ -117,9 +122,10 @@ internal fun computeEdgeAnchoredHudLayout(
     val sliderClamped = overlayScale.coerceIn(0.60f, 1.30f)
     val userMult = 0.78f + ((sliderClamped - 0.60f) / 0.70f) * 0.34f // 0.78x .. 1.12x (1.0 -> ~0.97x)
     val unitScale = (shortSide / 1080f) * userMult
-    val marginX = (w * 0.044f).coerceAtLeast(24f * unitScale)
-    val marginTop = (h * 0.038f).coerceAtLeast(24f * unitScale)
-    val marginBottom = (h * 0.034f).coerceAtLeast(24f * unitScale)
+    val safe = VideoExportPolicy.computeSafeZonePadding(canvasW, canvasH)
+    val marginX = maxOf(w * 0.044f, 24f * unitScale, safe.leftPx)
+    val marginTop = maxOf(h * 0.038f, 24f * unitScale, safe.topPx)
+    val marginBottom = maxOf(h * 0.034f, 24f * unitScale, safe.bottomPx)
     val logoSize = 88f * unitScale
     val bottomAnchorY = h - marginBottom
     return EdgeAnchoredHudLayout(
@@ -206,7 +212,10 @@ object WorkoutCardRenderer {
         template: WatermarkTemplate,
         overlayScale: Float,
         clearCanvas: Boolean = true,
-        reusableCanvas: Canvas? = null
+        reusableCanvas: Canvas? = null,
+        hudPreset: HudPositionPreset = HudPositionPreset.BOTTOM_CARD,
+        watermarkMode: WatermarkVisibilityMode = WatermarkVisibilityMode.INTRO_AND_MILESTONE,
+        styleLabel: String? = null
     ) {
         val canvasW = targetBitmap.width
         val canvasH = targetBitmap.height
@@ -215,28 +224,31 @@ object WorkoutCardRenderer {
             canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
         }
 
+        val hasEvents = events.isNotEmpty()
         // O(log N) binary search for latest jump event at or before presentationTimeMs
-        val idx = findLastEventAtOrBefore(events, presentationTimeMs)
+        val idx = if (hasEvents) findLastEventAtOrBefore(events, presentationTimeMs) else -1
         val latestEv = if (idx >= 0) events[idx] else null
-        val liveJumps = latestEv?.jumpNumber ?: 0
+        val liveJumps = if (hasEvents) (latestEv?.jumpNumber ?: 0) else session.jumpCount
         val sinceJumpMs = if (latestEv != null) (presentationTimeMs - latestEv.timestampMs) else 10_000L
         val liveRpm = when {
+            !hasEvents -> session.averageRpm
             latestEv == null -> 0
             sinceJumpMs > 3_000L -> 0
             else -> latestEv.currentRpm
         }
         val liveStreak = when {
+            !hasEvents -> session.bestStreak
             latestEv == null -> 0
             sinceJumpMs > 2_400L -> 0
             else -> latestEv.currentStreak
         }
-        val liveCalories = latestEv?.calories ?: 0.0
-        val liveMoveLabel = if (latestEv != null && sinceJumpMs <= 1_800L) {
-            latestEv.move.label.uppercase(Locale.US)
-        } else {
-            "LIVE AI"
+        val liveCalories = if (hasEvents) (latestEv?.calories ?: 0.0) else session.estimatedCalories
+        val liveMoveLabel = when {
+            !hasEvents -> buildTrickOrStyleTag(session, styleLabel)
+            latestEv != null && sinceJumpMs <= 1_800L -> latestEv.move.label.uppercase(Locale.US)
+            else -> "LIVE AI"
         }
-        val popBoost = if (sinceJumpMs in 0L..180L) {
+        val popBoost = if (hasEvents && sinceJumpMs in 0L..180L) {
             1f - (sinceJumpMs / 180f)
         } else {
             0f
@@ -246,19 +258,30 @@ object WorkoutCardRenderer {
         } else {
             0f
         }
+        val effectiveDurationMs = if (hasEvents) {
+            presentationTimeMs.coerceAtMost(totalDurationMs)
+        } else {
+            session.durationMs.coerceAtLeast(0L)
+        }
+        val watermarkAlpha = VideoExportPolicy.computeWatermarkAlpha(
+            mode = watermarkMode,
+            presentationTimeMs = presentationTimeMs,
+            totalDurationMs = totalDurationMs,
+            events = events
+        )
 
-        // True edge-anchored HUD across EVERY resolution & aspect ratio (9:16, 9:20, 4:5, 1:1, 16:9, 4K):
-        // Larger JV logo pinned strictly to TOP-LEFT; jump counters & stats anchored slightly lower at BOTTOM.
         drawEdgeAnchoredDynamicHud(
             canvas = canvas,
             canvasW = canvasW,
             canvasH = canvasH,
             template = template,
+            hudPreset = hudPreset,
+            watermarkAlpha = watermarkAlpha,
             overlayScale = overlayScale,
             jumpCount = liveJumps,
             rpm = liveRpm,
             peakRpm = session.peakRpm,
-            durationMs = presentationTimeMs.coerceAtMost(totalDurationMs),
+            durationMs = effectiveDurationMs,
             calories = liveCalories,
             streak = liveStreak,
             timestampMillis = session.timestampMillis,
@@ -268,34 +291,181 @@ object WorkoutCardRenderer {
         )
     }
 
+    /**
+     * Renders a fast 1-frame Video Export preview showing the selected [HudPositionPreset],
+     * Safe-Zone top-left watermark, visual mode, and skeleton overlay before launching Media3.
+     */
+    fun renderVideoHudPreviewFrame(
+        context: Context,
+        session: WorkoutSession,
+        backdropBitmap: Bitmap? = null,
+        poseFrames: List<PoseFrame> = emptyList(),
+        telemetryEvents: List<VideoTelemetryEvent> = emptyList(),
+        exportConfig: VideoExportConfig = VideoExportConfig(),
+        template: WatermarkTemplate = WatermarkTemplate.MINIMAL_STRAVA,
+        overlayScale: Float = 1.0f,
+        styleLabel: String? = null
+    ): Bitmap {
+        val samplePose = poseFrames.firstOrNull { it.imageWidth > 0 && it.imageHeight > 0 }
+        val aspect = when {
+            backdropBitmap != null && !backdropBitmap.isRecycled && backdropBitmap.height > 0 ->
+                (backdropBitmap.width.toFloat() / backdropBitmap.height.toFloat()).coerceIn(0.45f, 2.2f)
+            samplePose != null ->
+                (samplePose.imageWidth.toFloat() / samplePose.imageHeight.toFloat()).coerceIn(0.45f, 2.2f)
+            else -> 9f / 16f
+        }
+        val (outW, outH) = if (aspect <= 1f) {
+            val w = 540
+            val h = (w / aspect).roundToInt().coerceIn(540, 960)
+            w to h
+        } else {
+            val w = 640
+            val h = (w / aspect).roundToInt().coerceIn(320, 640)
+            w to h
+        }
+
+        val bmp = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+
+        when {
+            exportConfig.visualMode == ExportVisualMode.SKELETON_ONLY -> {
+                canvas.drawColor(exportConfig.skeletonBackdrop.colorInt, PorterDuff.Mode.SRC)
+            }
+            backdropBitmap != null && !backdropBitmap.isRecycled -> {
+                drawCenterCropBitmap(canvas, backdropBitmap, outW, outH)
+            }
+            else -> {
+                drawDarkPosterBackground(canvas, outW, outH)
+            }
+        }
+
+        val isPoseActive = exportConfig.visualMode != ExportVisualMode.VIDEO_CLEAN && poseFrames.isNotEmpty()
+        if (isPoseActive) {
+            KenneyHeadAtlas.prewarmBlocking(context.applicationContext)
+            val repPose = poseFrames[poseFrames.size / 2]
+            val isAirborne = telemetryEvents.any { abs(it.timestampMs - repPose.timestampMs) <= 110L }
+            val renderer = SkeletonStyleRenderer()
+            val w = outW.toFloat()
+            val h = outH.toFloat()
+            when (exportConfig.visualMode) {
+                ExportVisualMode.VIDEO_FULL_POSE,
+                ExportVisualMode.SKELETON_ONLY -> {
+                    renderer.draw(
+                        canvas = canvas,
+                        frame = repPose,
+                        destRect = RectF(0f, 0f, w, h),
+                        style = exportConfig.skeletonStyle,
+                        isAirborne = isAirborne,
+                        fitCenter = true,
+                        isLiveFrontCamera = false
+                    )
+                }
+                ExportVisualMode.VIDEO_CORNER_SKELETON -> {
+                    val pipW = w * 0.25f
+                    val pipH = (pipW * 1.42f).coerceAtMost(h * 0.36f)
+                    val marginRight = w * 0.035f
+                    val watermarkSafeBottom = max(h * 0.14f, 150f * (w / 1080f))
+                    val right = w - marginRight
+                    val left = right - pipW
+                    val bottom = (h - watermarkSafeBottom).coerceAtLeast(pipH + 16f)
+                    val top = (bottom - pipH).coerceAtLeast(16f)
+                    val pipRect = RectF(left, top, right, bottom)
+                    val cornerR = (w * 0.018f).coerceIn(8f, 24f)
+                    canvas.drawRoundRect(pipRect, cornerR, cornerR, glassFillPaint(204, 13, 19, 33))
+                    canvas.drawRoundRect(
+                        pipRect,
+                        cornerR,
+                        cornerR,
+                        strokePaint((w * 0.0025f).coerceIn(1.5f, 4f), SkeletonStyleRenderer.CHROMA_SAFE_MINT)
+                    )
+                    val pad = pipW * 0.06f
+                    renderer.draw(
+                        canvas = canvas,
+                        frame = repPose,
+                        destRect = RectF(left + pad, top + pad, right - pad, bottom - pad),
+                        style = exportConfig.skeletonStyle,
+                        isAirborne = isAirborne,
+                        fitCenter = true,
+                        isLiveFrontCamera = false
+                    )
+                }
+                ExportVisualMode.VIDEO_CLEAN -> Unit
+            }
+        }
+
+        if (exportConfig.showHud) {
+            val totalDur = session.durationMs.coerceAtLeast(3_000L)
+            val previewTimeMs = if (telemetryEvents.isNotEmpty()) {
+                1_200L.coerceAtMost(totalDur)
+            } else {
+                1_000L
+            }
+            renderDynamicTelemetryFrame(
+                targetBitmap = bmp,
+                session = session,
+                events = telemetryEvents,
+                presentationTimeMs = previewTimeMs,
+                totalDurationMs = totalDur,
+                template = template,
+                overlayScale = overlayScale,
+                clearCanvas = false,
+                reusableCanvas = canvas,
+                hudPreset = exportConfig.hudPreset,
+                watermarkMode = exportConfig.watermarkMode,
+                styleLabel = styleLabel
+            )
+        }
+        return bmp
+    }
+
     private fun drawTopLeftBrandHeader(
         canvas: Canvas,
         canvasW: Float,
         layout: EdgeAnchoredHudLayout,
-        rightTag: String?
+        rightTag: String?,
+        watermarkAlpha: Float = 1.0f
     ) {
+        if (watermarkAlpha <= 0.01f) return
         val s = layout.unitScale
         val logoSize = layout.logoSize
         val left = layout.marginX
         val top = layout.marginTop
 
-        drawJumpvexLogoBadge(canvas, left, top, logoSize)
-        val wordX = left + logoSize + 20f * s
-        val baselineY = top + logoSize * 0.66f
-        canvas.drawText(
-            "JUMPVEX",
-            wordX,
-            baselineY,
-            textPaint(40f * s, COLOR_ICE_MINT, Typeface.BOLD, letterSpace = 0.08f)
-        )
-
-        if (!rightTag.isNullOrBlank()) {
-            canvas.drawText(
-                rightTag,
-                canvasW - layout.marginX,
-                baselineY - 2f * s,
-                textPaint(24f * s, Color.argb(225, 248, 250, 252), Typeface.BOLD, Paint.Align.RIGHT)
+        val needsLayer = watermarkAlpha < 0.99f
+        val saveCount = if (needsLayer) {
+            canvas.saveLayerAlpha(
+                0f,
+                0f,
+                canvasW,
+                top + logoSize + 24f * s,
+                (watermarkAlpha * 255f).roundToInt().coerceIn(0, 255)
             )
+        } else {
+            -1
+        }
+        try {
+            drawJumpvexLogoBadge(canvas, left, top, logoSize)
+            val wordX = left + logoSize + 20f * s
+            val baselineY = top + logoSize * 0.66f
+            canvas.drawText(
+                "JUMPVEX",
+                wordX,
+                baselineY,
+                textPaint(40f * s, COLOR_ICE_MINT, Typeface.BOLD, letterSpace = 0.08f)
+            )
+
+            if (!rightTag.isNullOrBlank()) {
+                canvas.drawText(
+                    rightTag,
+                    canvasW - layout.marginX,
+                    baselineY - 2f * s,
+                    textPaint(24f * s, Color.argb(225, 248, 250, 252), Typeface.BOLD, Paint.Align.RIGHT)
+                )
+            }
+        } finally {
+            if (saveCount >= 0) {
+                canvas.restoreToCount(saveCount)
+            }
         }
     }
 
@@ -304,6 +474,8 @@ object WorkoutCardRenderer {
         canvasW: Int,
         canvasH: Int,
         template: WatermarkTemplate,
+        hudPreset: HudPositionPreset,
+        watermarkAlpha: Float,
         overlayScale: Float,
         jumpCount: Int,
         rpm: Int,
@@ -329,10 +501,103 @@ object WorkoutCardRenderer {
             .uppercase(Locale.US)
         val rightTag = if (badgeSubtitle.isNotBlank()) "$dateStr • $badgeSubtitle" else dateStr
 
+        when (hudPreset) {
+            HudPositionPreset.TOP_STACK -> {
+                drawTopLeftBrandHeader(canvas, w, layout, rightTag, watermarkAlpha)
+
+                val p = VideoExportPolicy.computeHudPresetRect(canvasW, canvasH, HudPositionPreset.TOP_STACK, overlayScale)
+                val card = RectF(p.left, p.top, p.right, p.bottom)
+                val cornerR = (28f * s).coerceIn(14f, 36f)
+                canvas.drawRoundRect(card, cornerR, cornerR, glassFillPaint(156, 13, 19, 33))
+                canvas.drawRoundRect(card, cornerR, cornerR, strokePaint((2.4f * s).coerceAtLeast(1.5f), Color.argb(185, 46, 229, 157)))
+
+                val countText = jumpCount.toString()
+                val heroColor = if (jumpPopBoost > 0.25f) COLOR_ICE_MINT else COLOR_FROST_WHITE
+                val heroSize = minOf(108f * s, card.height() * 0.56f)
+                val heroPaint = textPaint(heroSize, heroColor, Typeface.BOLD)
+                val leftPad = card.left + 26f * s
+                val heroY = card.top + heroSize * 0.98f + 10f * s
+                canvas.drawText(countText, leftPad, heroY, heroPaint)
+
+                val countW = heroPaint.measureText(countText)
+                val rpmText = "$rpm RPM"
+                canvas.drawText(
+                    "JUMPS • $rpmText",
+                    leftPad,
+                    card.bottom - 20f * s,
+                    textPaint(24f * s, COLOR_ICE_MINT, Typeface.BOLD, letterSpace = 0.08f)
+                )
+
+                val rightEdge = card.right - 26f * s
+                if (card.width() > countW + 260f * s) {
+                    val rows = listOf(
+                        "DURATION" to formatDuration(durationMs),
+                        "KCAL" to String.format(Locale.US, "%.1f", calories),
+                        "STREAK" to "$streak"
+                    )
+                    val rowStep = (card.height() - 36f * s) / 3f
+                    rows.forEachIndexed { idx, (k, v) ->
+                        val ry = card.top + 40f * s + idx * rowStep
+                        canvas.drawText(
+                            "$k  $v",
+                            rightEdge,
+                            ry,
+                            textPaint(24f * s, COLOR_FROST_WHITE, Typeface.BOLD, Paint.Align.RIGHT)
+                        )
+                    }
+                }
+                return
+            }
+
+            HudPositionPreset.MINIMAL_CORNER -> {
+                drawTopLeftBrandHeader(canvas, w, layout, rightTag = null, watermarkAlpha = watermarkAlpha)
+
+                val p = VideoExportPolicy.computeHudPresetRect(canvasW, canvasH, HudPositionPreset.MINIMAL_CORNER, overlayScale)
+                val pill = RectF(p.left, p.top, p.right, p.bottom)
+                val cornerR = (26f * s).coerceIn(12f, 34f)
+                canvas.drawRoundRect(pill, cornerR, cornerR, glassFillPaint(165, 13, 19, 33))
+                canvas.drawRoundRect(pill, cornerR, cornerR, strokePaint((2.2f * s).coerceAtLeast(1.5f), Color.argb(180, 46, 229, 157)))
+
+                val pad = (12f * s).coerceAtLeast(6f)
+                val badgeW = minOf(132f * s, pill.width() * 0.36f)
+                val badge = RectF(pill.left + pad, pill.top + pad, pill.left + pad + badgeW, pill.bottom - pad)
+                canvas.drawRoundRect(badge, cornerR * 0.65f, cornerR * 0.65f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = COLOR_ICE_MINT })
+                canvas.drawText(
+                    jumpCount.toString(),
+                    badge.centerX(),
+                    badge.centerY() + 10f * s,
+                    textPaint((46f + jumpPopBoost * 4f) * s, COLOR_DEEP_MIDNIGHT, Typeface.BOLD, Paint.Align.CENTER, shadow = false)
+                )
+                canvas.drawText(
+                    "JUMPS",
+                    badge.centerX(),
+                    badge.bottom - 10f * s,
+                    textPaint(13f * s, COLOR_DEEP_MIDNIGHT, Typeface.BOLD, Paint.Align.CENTER, shadow = false)
+                )
+
+                val tx = badge.right + 16f * s
+                canvas.drawText(
+                    badgeSubtitle,
+                    tx,
+                    pill.top + pill.height() * 0.36f,
+                    textPaint(16f * s, COLOR_ICE_MINT, Typeface.BOLD, letterSpace = 0.06f)
+                )
+                canvas.drawText(
+                    "$rpm RPM • ${formatDuration(durationMs)}",
+                    tx,
+                    pill.top + pill.height() * 0.72f,
+                    textPaint(22f * s, COLOR_FROST_WHITE, Typeface.BOLD)
+                )
+                return
+            }
+
+            HudPositionPreset.BOTTOM_CARD -> Unit
+        }
+
         when (template) {
             WatermarkTemplate.MINIMAL_STRAVA -> {
                 // Larger JV logo strictly in TOP-LEFT corner on every video resolution
-                drawTopLeftBrandHeader(canvas, w, layout, rightTag)
+                drawTopLeftBrandHeader(canvas, w, layout, rightTag, watermarkAlpha)
 
                 // Lowered bottom-anchored telemetry block (numbers sit cleanly near bottom edge)
                 val labelRowY = bottomY
@@ -405,7 +670,7 @@ object WorkoutCardRenderer {
                 }
 
                 // Larger JV logo strictly in TOP-LEFT corner
-                drawTopLeftBrandHeader(canvas, w, layout, rightTag = null)
+                drawTopLeftBrandHeader(canvas, w, layout, rightTag = null, watermarkAlpha = watermarkAlpha)
 
                 // Compact live status pill aligned cleanly at TOP-RIGHT
                 val pillText = "$badgeSubtitle • $rpm RPM"
@@ -466,7 +731,7 @@ object WorkoutCardRenderer {
             }
 
             WatermarkTemplate.NIKE_EDITORIAL -> {
-                drawTopLeftBrandHeader(canvas, w, layout, rightTag)
+                drawTopLeftBrandHeader(canvas, w, layout, rightTag, watermarkAlpha)
 
                 val boxW = (440f * s).coerceAtMost(w * 0.48f)
                 val boxH = 204f * s
@@ -503,7 +768,7 @@ object WorkoutCardRenderer {
             }
 
             WatermarkTemplate.ACTIVITY_RING -> {
-                drawTopLeftBrandHeader(canvas, w, layout, rightTag)
+                drawTopLeftBrandHeader(canvas, w, layout, rightTag, watermarkAlpha)
 
                 val panelH = 336f * s
                 val panelW = (w - 2f * mX).coerceAtMost(960f * s)
@@ -552,7 +817,7 @@ object WorkoutCardRenderer {
             }
 
             WatermarkTemplate.CORNER_STAMP -> {
-                drawTopLeftBrandHeader(canvas, w, layout, rightTag = null)
+                drawTopLeftBrandHeader(canvas, w, layout, rightTag = null, watermarkAlpha = watermarkAlpha)
 
                 val pillW = (700f * s).coerceAtMost(w - 2f * mX)
                 val pillH = 186f * s
@@ -1092,10 +1357,10 @@ object WorkoutCardRenderer {
         }
     }
 
-    private fun drawDarkPosterBackground(canvas: Canvas) {
+    private fun drawDarkPosterBackground(canvas: Canvas, dstW: Int = WIDTH, dstH: Int = HEIGHT) {
         val bgPaint = Paint().apply {
             shader = LinearGradient(
-                0f, 0f, WIDTH.toFloat(), HEIGHT.toFloat(),
+                0f, 0f, dstW.toFloat(), dstH.toFloat(),
                 intArrayOf(
                     Color.parseColor("#0D1321"),
                     Color.parseColor("#151D2E"),
@@ -1105,7 +1370,7 @@ object WorkoutCardRenderer {
                 Shader.TileMode.CLAMP
             )
         }
-        canvas.drawRect(0f, 0f, WIDTH.toFloat(), HEIGHT.toFloat(), bgPaint)
+        canvas.drawRect(0f, 0f, dstW.toFloat(), dstH.toFloat(), bgPaint)
     }
 
     private fun drawSubtleTemplateScrim(canvas: Canvas, template: WatermarkTemplate) {

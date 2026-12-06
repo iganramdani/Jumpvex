@@ -64,3 +64,4 @@ Target `aarch64-linux-android`.
 - [SIG-06]: Compute Zero-GC Bilateral Asymmetry Index for left/right ankle lift and wrist amplitude in PlyometricAnalyzer.
 - [SIG-07]: Reuse OrtSession across Studio runs, cache 20-ch features in MappedByteBuffer .jvxsidecar (JVXS), and route legacy Mali/Adreno/Helio GPUs to XNNPACK via SocGpuBlacklist.
 - [CAM-05]: Apply 3-point parabolic peak interpolation (JumpvexNativeBridge.interpolatePeakMs) on 30/60 FPS & 200 Hz peaks to resolve Rope-to-Landing ms.
+- [UI-09]: Separate Export Modal into Photo vs Video tabs, enforce >=48dp top and >=16dp left safe-zone padding on 9:16 Media3 exports, gate brand watermark to Intro & Milestones by default, and scale 720p/1080p via Media3

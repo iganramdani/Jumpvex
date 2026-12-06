@@ -20,12 +20,14 @@ import android.os.Looper
 import android.provider.MediaStore
 import androidx.annotation.OptIn
 import androidx.core.content.FileProvider
+import androidx.media3.common.Effect
 import androidx.media3.common.MediaItem
 import androidx.media3.common.util.Size
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.BitmapOverlay
 import androidx.media3.effect.OverlayEffect
 import androidx.media3.effect.OverlaySettings
+import androidx.media3.effect.Presentation
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.EditedMediaItem
 import androidx.media3.transformer.Effects
@@ -66,11 +68,14 @@ data class VideoExportConfig(
     val skeletonStyle: SkeletonStyle = SkeletonStyle.PRO_WIREFRAME,
     val skeletonBackdrop: SkeletonBackdrop = SkeletonBackdrop.BLACK_000000,
     val showHud: Boolean = true,
-    val muteAudio: Boolean = false
+    val muteAudio: Boolean = false,
+    val hudPreset: HudPositionPreset = HudPositionPreset.BOTTOM_CARD,
+    val resolutionPreset: ExportResolutionPreset = ExportResolutionPreset.FAST_SHARE_720P,
+    val watermarkMode: WatermarkVisibilityMode = WatermarkVisibilityMode.INTRO_AND_MILESTONE
 )
 
 /**
- * Hardware-accelerated video watermark & skeleton studio exporter powered by Jetpack Media3 Transformer (v8.2).
+ * Hardware-accelerated video watermark & skeleton studio exporter powered by Jetpack Media3 Transformer (v19).
  */
 object VideoWatermarkExporter {
 
@@ -100,9 +105,15 @@ object VideoWatermarkExporter {
             ExportVisualMode.VIDEO_CORNER_SKELETON -> "CornerPiP"
             ExportVisualMode.SKELETON_ONLY -> if (exportConfig.skeletonBackdrop == SkeletonBackdrop.CHROMA_GREEN_00FF00) "SkeletonGreen" else "SkeletonBlack"
         }
-        val outFile = File(outDir, "Jumpvex_${modeSlug}_${System.currentTimeMillis()}.mp4")
+        val resTag = if (exportConfig.resolutionPreset == ExportResolutionPreset.FAST_SHARE_720P) "720p" else "1080p"
+        val outFile = File(outDir, "Jumpvex_${modeSlug}_${resTag}_${System.currentTimeMillis()}.mp4")
 
         val fallbackSize = readVideoDisplaySize(context, sourceVideoUri)
+        val (targetW, targetH) = VideoExportPolicy.computeTargetExportDimensions(
+            sourceW = fallbackSize.first,
+            sourceH = fallbackSize.second,
+            preset = exportConfig.resolutionPreset
+        )
         val dynamicOverlay = DynamicTelemetryBitmapOverlay(
             appContext = context.applicationContext,
             session = session,
@@ -112,11 +123,24 @@ object VideoWatermarkExporter {
             totalDurationMs = totalDurationMs.coerceAtLeast(1000L),
             template = template,
             userOverlayScale = overlayScale,
-            fallbackVideoWidth = fallbackSize.first,
-            fallbackVideoHeight = fallbackSize.second
+            fallbackVideoWidth = targetW,
+            fallbackVideoHeight = targetH
         )
         val overlayEffect = OverlayEffect(ImmutableList.of(dynamicOverlay))
-        val effects = Effects(emptyList(), listOf(overlayEffect))
+        val videoEffects = mutableListOf<Effect>()
+        if (fallbackSize.first > 0 && fallbackSize.second > 0 &&
+            (targetW != fallbackSize.first || targetH != fallbackSize.second)
+        ) {
+            videoEffects.add(
+                Presentation.createForWidthAndHeight(
+                    targetW,
+                    targetH,
+                    Presentation.LAYOUT_SCALE_TO_FIT
+                )
+            )
+        }
+        videoEffects.add(overlayEffect)
+        val effects = Effects(emptyList(), videoEffects)
 
         val removeAudio = exportConfig.muteAudio || !hasMuxableAacAudioTrack(context, sourceVideoUri)
         val editedMediaItem = EditedMediaItem.Builder(MediaItem.fromUri(sourceVideoUri))
@@ -401,7 +425,9 @@ object VideoWatermarkExporter {
                         template = template,
                         overlayScale = userOverlayScale,
                         clearCanvas = false,
-                        reusableCanvas = canvas
+                        reusableCanvas = canvas,
+                        hudPreset = exportConfig.hudPreset,
+                        watermarkMode = exportConfig.watermarkMode
                     )
                 }
             }
@@ -419,10 +445,11 @@ object VideoWatermarkExporter {
         }
 
         private fun allocateCanvasForSize(videoW: Int, videoH: Int): Bitmap {
-            val effW = if (videoW > 0) videoW else 1080
-            val effH = if (videoH > 0) videoH else 1920
+            val effW = if (videoW > 0) videoW else fallbackVideoWidth.coerceAtLeast(1)
+            val effH = if (videoH > 0) videoH else fallbackVideoHeight.coerceAtLeast(1)
+            val maxDim = exportConfig.resolutionPreset.maxLongEdgePx.coerceAtMost(MAX_OVERLAY_DIM)
             val maxSide = max(effW, effH)
-            val downscale = if (maxSide > MAX_OVERLAY_DIM) MAX_OVERLAY_DIM.toFloat() / maxSide else 1.0f
+            val downscale = if (maxSide > maxDim) maxDim.toFloat() / maxSide else 1.0f
             val canvasW = (effW * downscale).roundToInt().coerceAtLeast(1)
             val canvasH = (effH * downscale).roundToInt().coerceAtLeast(1)
 
