@@ -46,6 +46,10 @@ jobs:
         run: |
           python3 -m unittest discover -s training/vm_pipeline -p "test_*.py" -v
 
+      - name: Verify [AI-04] hold-out integrity & zero leakage
+        run: |
+          python3 training/vm_pipeline/eval_holdout.py --check-only
+
       - name: Extract mixed-backbone 115-video dataset (MediaPipe + ML Kit)
         run: |
           python3 training/vm_pipeline/extract_poses.py --mixed-backbone --out-bin training/dataset/features_v19_mixed.jvxbin --out-manifest training/dataset/manifest_v19_mixed.tsv

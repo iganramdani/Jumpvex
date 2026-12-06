@@ -32,7 +32,7 @@ Sebelum Engine v19 dinyatakan siap rilis ke publik via **GitHub Releases** (`arm
   - [x] `[SIG-02]` Sinkronisasi Jam Tunggal (`MonotonicClockSync.kt` — `elapsedRealtimeNanos` + `AudioRecord.getTimestamp()` + `ImageProxy.imageInfo.timestamp`)
   - [x] `[AI-03]` Kompensasi Frame Drop Kamera dengan `dt` Aktual & Resampling `33.3 ms` (`KinematicSignalExtractor.kt`)
   - [x] `[SIG-04]` Kalibrasi Skala Fisik Head-to-Ankle, Camera Pitch & Framing Distance Warning (`PhysicalScaleCalibrator.kt`)
-  - [ ] `[AI-04]` Strict Hold-Out Test Set *(menunggu 15–20 video baru + segmen negatif non-lompatan; tidak memblokir pekerjaan sinyal Fase 2)*
+  - [x] `[AI-04]` Strict Hold-Out Test Set *(21 video + klip negatif non-lompatan, leak guard & Release Gate verifier `eval_holdout.py` aktif di CI)*
 
 - **Fase 2 — Ekstraksi Fitur, Rust DSP & Model v19:**
   - [x] **`[SIG-01]`** One-Euro Filter pada Keypoint Kaki *(bergantung pada `[AI-03]`)*
@@ -64,7 +64,7 @@ Sebelum Engine v19 dinyatakan siap rilis ke publik via **GitHub Releases** (`arm
   - Wajibkan konfirmasi fase vertikal *hip*/*ankle* terkalibrasi `[SIG-04]` (*minimum vertical lift* `>= 1.5 cm` + *refractory cooldown* `>= 100 ms` / batas fisik `600 SPM`) sebelum mengesahkan puncak probabilitas.
   - Mencegah *false positive* dari ayunan tangan/tali saat berdiri diam (*standing rope twirl*), tepuk tangan, atau suara tali menghantam kaki saat tersandung (*trip*).
 - [x] **`[AI-03]` Kompensasi Frame Drop Kamera dengan `dt` Aktual & Resampling 33.3 ms:** Hitung seluruh turunan kecepatan & akselerasi di `KinematicSignalExtractor.kt` menggunakan selisih `timestampNs` aktual antar-frame. Jika `dt` aktual menyimpang `> 20%` dari `33.3 ms` (mis. turun ke 20 FPS saat HP panas), lakukan *linear resampling* ringan pada fitur 20-channel ke grid tetap `33.3 ms` sebelum masuk ke `JVX8`/`ONNX` agar *receptive field* MS-TCN/BiGRU tidak melar.
-- [ ] **`[AI-04]` Strict Hold-Out Test Set (Positif + Negatif):** Pisahkan **15–20 video baru** (outdoor, low-light, sudut & subjek baru, termasuk segmen diam/jalan/ambil HP/ayun tali tanpa lompat) sebagai *strict hold-out test set* yang tidak pernah disentuh Optuna/training, hanya dijalankan sekali sebelum rilis mayor.
+- [x] **`[AI-04]` Strict Hold-Out Test Set (Positif + Negatif):** Pisahkan **15–20 video baru** (outdoor, low-light, sudut & subjek baru, termasuk segmen diam/jalan/ambil HP/ayun tali tanpa lompat) sebagai *strict hold-out test set* yang tidak pernah disentuh Optuna/training, hanya dijalankan sekali sebelum rilis mayor. *(21 video di `manifest_holdout20.tsv` + `ground_truth_holdout20.csv`, diverifikasi oleh `training/vm_pipeline/eval_holdout.py` & `test_eval_holdout.py`).*
 - [x] **`[AI-05]` Mixed-Backbone Training:** Ekstrak fitur ML Kit dari 115 video dan campurkan dengan fitur MediaPipe dalam satu dataset training (**GitHub Actions `.github/workflows/train-model.yml`** atau **Google Colab T4 GPU**) agar model invarian terhadap kedua backbone tanpa kode kompensasi berat di app. *(Retrain Needed).*
 - [x] **`[AI-06]` Sub-Band Audio Split (60–250 Hz vs 2.5–8 kHz) & HPSS 9–11 Frame di Rust (`libjumpvex_core.so`):**
   - Implementasikan pemisahan pita energi benturan sepatu (`60–250 Hz`) vs desingan tali (`2.5–8 kHz`) dan *ring-buffer* HPSS `9–11 frame` di **`app/src/main/rust/`** (Zero-GC static buffers, tanpa `unwrap()` di JNI) dengan parity ketat terhadap `extract_poses.py`.

@@ -1,0 +1,204 @@
+#!/usr/bin/env python3
+"""[AI-04] Strict Hold-Out Test Set leak guard, parity verifier, and Release Gate evaluator."""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import json
+import sys
+from pathlib import Path
+from typing import Any
+
+TRAINING_MANIFESTS = (
+    "manifest_v18.tsv",
+    "manifest64.tsv",
+    "manifest_new51.tsv",
+)
+TRAINING_GT_CSV = "ground_truth_all_videos.csv"
+HOLDOUT_MANIFEST = "manifest_holdout20.tsv"
+HOLDOUT_GT_CSV = "ground_truth_holdout20.csv"
+
+
+def _read_manifest_rows(path: Path) -> list[list[str]]:
+    rows: list[list[str]] = []
+    with path.open("r", encoding="utf-8", newline="") as handle:
+        for line in handle:
+            stripped = line.strip()
+            if not stripped:
+                continue
+            rows.append(stripped.split("\t"))
+    return rows
+
+
+def verify_zero_leakage(dataset_dir: Path) -> list[str]:
+    """Ensure zero hold-out videos appear in any training manifest or training GT CSV."""
+    holdout_path = dataset_dir / HOLDOUT_MANIFEST
+    if not holdout_path.exists():
+        raise FileNotFoundError(f"Missing hold-out manifest: {holdout_path}")
+
+    holdout_keys: set[str] = set()
+    for cols in _read_manifest_rows(holdout_path):
+        if len(cols) >= 2:
+            holdout_keys.add(cols[0].strip())
+            holdout_keys.add(cols[1].strip())
+
+    leaks: set[str] = set()
+    for name in TRAINING_MANIFESTS:
+        mpath = dataset_dir / name
+        if not mpath.exists():
+            continue
+        for cols in _read_manifest_rows(mpath):
+            for col in cols[:2]:
+                val = col.strip()
+                if val in holdout_keys:
+                    leaks.add(f"{name}:{val}")
+
+    gt_all_path = dataset_dir / TRAINING_GT_CSV
+    if gt_all_path.exists():
+        with gt_all_path.open("r", encoding="utf-8", newline="") as handle:
+            reader = csv.DictReader(handle)
+            for row in reader:
+                fname = (row.get("filename") or "").strip()
+                if fname in holdout_keys:
+                    leaks.add(f"{TRAINING_GT_CSV}:{fname}")
+
+    return sorted(leaks)
+
+
+def load_holdout_entries(dataset_dir: Path) -> list[dict[str, Any]]:
+    """Load and validate 1-to-1 parity between manifest_holdout20.tsv and ground_truth_holdout20.csv."""
+    manifest_path = dataset_dir / HOLDOUT_MANIFEST
+    gt_path = dataset_dir / HOLDOUT_GT_CSV
+    if not manifest_path.exists():
+        raise FileNotFoundError(f"Missing hold-out manifest: {manifest_path}")
+    if not gt_path.exists():
+        raise FileNotFoundError(f"Missing hold-out ground truth: {gt_path}")
+
+    gt_by_filename: dict[str, dict[str, Any]] = {}
+    with gt_path.open("r", encoding="utf-8", newline="") as handle:
+        reader = csv.DictReader(handle)
+        for row in reader:
+            fname = (row.get("filename") or "").strip()
+            if not fname:
+                continue
+            gt_by_filename[fname] = {
+                "gt_jumps": int(row["ground_truth_jumps"]),
+                "notes": (row.get("notes") or "").strip(),
+            }
+
+    entries: list[dict[str, Any]] = []
+    seen_filenames: set[str] = set()
+    for cols in _read_manifest_rows(manifest_path):
+        if len(cols) < 7:
+            raise ValueError(f"Malformed manifest row (expected 7 cols): {cols}")
+        stem, filename, w, h, pose_rel, wav_rel, dur_s = [c.strip() for c in cols[:7]]
+        if filename not in gt_by_filename:
+            raise ValueError(f"Hold-out manifest video missing from {HOLDOUT_GT_CSV}: {filename}")
+        seen_filenames.add(filename)
+        gt_info = gt_by_filename[filename]
+        entries.append(
+            {
+                "stem": stem,
+                "filename": filename,
+                "width": int(w),
+                "height": int(h),
+                "pose_rel": pose_rel,
+                "wav_rel": wav_rel,
+                "duration_s": float(dur_s),
+                "gt_jumps": gt_info["gt_jumps"],
+                "notes": gt_info["notes"],
+            }
+        )
+
+    extra_gt = sorted(set(gt_by_filename.keys()) - seen_filenames)
+    if extra_gt:
+        raise ValueError(f"Extra videos in {HOLDOUT_GT_CSV} missing from {HOLDOUT_MANIFEST}: {extra_gt}")
+
+    return entries
+
+
+def evaluate_release_gate(
+    results: list[dict[str, Any]],
+    min_strict_acc: float = 94.0,
+    max_neg_fp: int = 0,
+) -> dict[str, Any]:
+    """Compute hold-out Strict/Volume accuracy & Anti-Ghost-Jump ceiling."""
+    total_gt = sum(int(r["gt_jumps"]) for r in results)
+    total_pred = sum(int(r["pred_jumps"]) for r in results)
+    total_abs_err = sum(abs(int(r["pred_jumps"]) - int(r["gt_jumps"])) for r in results)
+
+    if total_gt <= 0:
+        strict_acc = 100.0 if total_abs_err == 0 else 0.0
+        vol_acc = 100.0 if total_pred == 0 else 0.0
+    else:
+        strict_acc = max(0.0, 100.0 * (1.0 - total_abs_err / total_gt))
+        vol_acc = max(0.0, 100.0 * (1.0 - abs(total_pred - total_gt) / total_gt))
+
+    neg_preds = [int(r["pred_jumps"]) for r in results if int(r["gt_jumps"]) == 0]
+    max_negative_fp = max(neg_preds) if neg_preds else 0
+
+    passed = (strict_acc >= min_strict_acc) and (max_negative_fp <= max_neg_fp)
+    return {
+        "passed": passed,
+        "videos": len(results),
+        "total_gt": total_gt,
+        "total_pred": total_pred,
+        "total_abs_err": total_abs_err,
+        "vol_acc": round(vol_acc, 4),
+        "strict_acc": round(strict_acc, 4),
+        "max_negative_fp": max_negative_fp,
+        "min_strict_acc": min_strict_acc,
+        "max_neg_fp_allowed": max_neg_fp,
+    }
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="[AI-04] Strict Hold-Out Gate verifier")
+    parser.add_argument(
+        "--dataset-dir",
+        type=Path,
+        default=Path(__file__).resolve().parents[1] / "dataset",
+        help="Path to training/dataset directory",
+    )
+    parser.add_argument(
+        "--predictions-json",
+        type=Path,
+        default=None,
+        help="Optional JSON file mapping filename -> pred_jumps to score against Release Gate",
+    )
+    parser.add_argument(
+        "--check-only",
+        action="store_true",
+        help="Only verify zero data leakage and manifest/GT parity",
+    )
+    args = parser.parse_args(argv)
+
+    leaks = verify_zero_leakage(args.dataset_dir)
+    if leaks:
+        print(f"HOLD-OUT LEAKAGE DETECTED ({len(leaks)}): {leaks}", file=sys.stderr)
+        return 1
+
+    entries = load_holdout_entries(args.dataset_dir)
+    neg_count = sum(1 for e in entries if e["gt_jumps"] == 0)
+    print(f"[AI-04] HOLD-OUT INTEGRITY PASS: {len(entries)} videos ({neg_count} negative), 0 leaks.")
+
+    if args.check_only or args.predictions_json is None:
+        return 0
+
+    preds = json.loads(args.predictions_json.read_text(encoding="utf-8"))
+    scored = [
+        {
+            "filename": e["filename"],
+            "gt_jumps": e["gt_jumps"],
+            "pred_jumps": int(preds[e["filename"]]),
+        }
+        for e in entries
+    ]
+    summary = evaluate_release_gate(scored)
+    print(json.dumps(summary, indent=2))
+    return 0 if summary["passed"] else 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

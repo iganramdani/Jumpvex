@@ -69,3 +69,4 @@ Target `aarch64-linux-android`.
 - [AI-02]: Enforce >= 1.5 cm calibrated ankle-lift kinematic phase lock and >= 100 ms physical refractory gate.
 - [AI-03]: Compute kinematic derivatives with actual dt and linear-resample onto the locked 33.3 ms (30 FPS) grid when dt drifts > 20%.
 - [AI-04]: Validate model generalization against the 21-video strict hold-out dataset and manual ground truth in training/dataset.
+- [AI-04]: Enforce zero-leakage hold-out guard (manifest_holdout20.tsv vs training manifests) and 0-FP negative clip gate via eval_holdout.py
