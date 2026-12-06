@@ -163,9 +163,9 @@ def run_onnx_holdout_inference(
     import numpy as np
     import onnxruntime as ort
     from scipy.signal import find_peaks
-    from train_v18 import load_features_bin
+    from train_v18 import load_features_v18
 
-    records = load_features_bin(features_bin)
+    records = load_features_v18(features_bin)
     rec_by_name = {r["file_name"]: r for r in records}
     sess = ort.InferenceSession(str(studio_onnx), providers=["CPUExecutionProvider"])
     in_name = sess.get_inputs()[0].name
