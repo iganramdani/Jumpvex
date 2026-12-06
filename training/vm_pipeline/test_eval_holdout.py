@@ -51,6 +51,56 @@ class TestAi04StrictHoldoutGate(unittest.TestCase):
         ghost_res = eval_holdout.evaluate_release_gate(ghost_jump)
         self.assertFalse(ghost_res["passed"], "Gate must fail when a 0-jump negative clip triggers false jumps")
 
+    def test_kinematic_jump_gate_rejects_monotonic_walk_and_twirl_accepts_ballistic_jump(self) -> None:
+        import eval_holdout
+
+        def _make_win(hip_vals: list[float], l_ank: list[float], r_ank: list[float], conf: float) -> list[list[float]]:
+            win = []
+            for h, la, ra in zip(hip_vals, l_ank, r_ank):
+                row = [0.0] * 20
+                row[0] = h
+                row[2] = la
+                row[3] = ra
+                row[15] = conf
+                win.append(row)
+            return win
+
+        # 1. Monotonic walk-up / bend-down ramp (hip & ankle drift 0.12 linearly -> NO bounce reversal)
+        walk_win = _make_win(
+            [0.015 * i for i in range(9)],
+            [0.0175 * i for i in range(9)],
+            [0.0175 * i for i in range(9)],
+            0.90,
+        )
+        self.assertFalse(
+            eval_holdout.passes_kinematic_jump_gate(walk_win),
+            "Monotonic camera walk-up / bend-down drift must be rejected by bidirectional bounce gate",
+        )
+
+        # 2. Standing rope twirl / mic release micro-bob (hip bounce 0.015 < min_hip_lift)
+        twirl_win = _make_win(
+            [0.0, 0.005, 0.010, 0.015, 0.015, 0.010, 0.005, 0.0, 0.0],
+            [0.0, 0.01, 0.02, 0.04, 0.05, 0.03, 0.01, 0.0, 0.0],
+            [0.0, 0.0, 0.005, 0.01, 0.01, 0.005, 0.0, 0.0, 0.0],
+            0.88,
+        )
+        self.assertFalse(
+            eval_holdout.passes_kinematic_jump_gate(twirl_win),
+            "Standing rope twirl without ballistic hip bounce must be rejected",
+        )
+
+        # 3. Real ballistic jump (upward rise + downward landing around apex)
+        jump_win = _make_win(
+            [0.0, -0.02, -0.05, -0.08, -0.09, -0.07, -0.04, -0.01, 0.0],
+            [0.0, -0.03, -0.07, -0.11, -0.12, -0.09, -0.05, -0.01, 0.0],
+            [0.0, -0.03, -0.06, -0.10, -0.11, -0.08, -0.04, -0.01, 0.0],
+            0.85,
+        )
+        self.assertTrue(
+            eval_holdout.passes_kinematic_jump_gate(jump_win),
+            "Real ballistic jump with bidirectional hip & ankle prominence must pass",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

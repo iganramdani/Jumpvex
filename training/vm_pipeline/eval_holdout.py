@@ -153,6 +153,47 @@ def evaluate_release_gate(
     }
 
 
+def _bidirectional_prominence(series: list[float]) -> float:
+    """Return bidirectional bounce prominence around an interior extremum (0.0 for monotonic drift)."""
+    n = len(series)
+    if n < 3:
+        return 0.0
+    min_idx = min(range(n), key=lambda i: series[i])
+    max_idx = max(range(n), key=lambda i: series[i])
+    prom_min = 0.0
+    if 0 < min_idx < n - 1:
+        left_hi = max(series[:min_idx])
+        right_hi = max(series[min_idx + 1 :])
+        prom_min = min(left_hi - series[min_idx], right_hi - series[min_idx])
+    prom_max = 0.0
+    if 0 < max_idx < n - 1:
+        left_lo = min(series[:max_idx])
+        right_lo = min(series[max_idx + 1 :])
+        prom_max = min(series[max_idx] - left_lo, series[max_idx] - right_lo)
+    return max(0.0, prom_min, prom_max)
+
+
+def passes_kinematic_jump_gate(
+    win: Any,
+    min_kinematic_lift: float = 0.035,
+    min_hip_lift: float = 0.030,
+    min_distal_conf: float = 0.40,
+) -> bool:
+    """[AI-02]/[CAM-02] Distal confidence + bidirectional hip/ankle bounce prominence gate."""
+    n = len(win)
+    if n < 3:
+        return False
+    distal_conf = sum(float(row[15]) for row in win) / float(n)
+    if distal_conf < min_distal_conf:
+        return False
+    hip_prom = _bidirectional_prominence([float(row[0]) for row in win])
+    if hip_prom < min_hip_lift:
+        return False
+    l_ank_prom = _bidirectional_prominence([float(row[2]) for row in win])
+    r_ank_prom = _bidirectional_prominence([float(row[3]) for row in win])
+    return max(l_ank_prom, r_ank_prom) >= min_kinematic_lift
+
+
 def run_onnx_holdout_inference(
     features_bin: Path,
     studio_onnx: Path,
@@ -192,21 +233,19 @@ def run_onnx_holdout_inference(
             dist = 5
         peaks, _ = find_peaks(score, height=thresh, distance=dist)
 
-        # [AI-02]/[CAM-02] Distal confidence + bilateral hip-lift coherence gate:
+        # [AI-02]/[CAM-02] Distal confidence + bidirectional hip/ankle bounce prominence gate:
         # ch0=hipMidYNorm, ch2=leftAnkleYNorm, ch3=rightAnkleYNorm, ch15=meanDistalConf.
         if (min_kinematic_lift > 0.0 or min_hip_lift > 0.0 or min_distal_conf > 0.0) and len(peaks) > 0:
             gated_peaks = []
             for p in peaks:
                 lo = max(0, int(p) - 4)
                 hi = min(t_len, int(p) + 5)
-                win = x_raw[lo:hi]
-                distal_conf = float(np.mean(win[:, 15]))
-                if distal_conf < min_distal_conf:
-                    continue
-                hip_exc = float(np.ptp(win[:, 0]))
-                l_ank_exc = float(np.ptp(win[:, 2]))
-                r_ank_exc = float(np.ptp(win[:, 3]))
-                if hip_exc >= min_hip_lift and max(l_ank_exc, r_ank_exc) >= min_kinematic_lift:
+                if passes_kinematic_jump_gate(
+                    x_raw[lo:hi],
+                    min_kinematic_lift=min_kinematic_lift,
+                    min_hip_lift=min_hip_lift,
+                    min_distal_conf=min_distal_conf,
+                ):
                     gated_peaks.append(int(p))
             pred_jumps = len(gated_peaks)
         else:

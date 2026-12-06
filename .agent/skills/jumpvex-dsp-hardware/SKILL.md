@@ -70,3 +70,4 @@ Target `aarch64-linux-android`.
 - [AI-03]: Compute kinematic derivatives with actual dt and linear-resample onto the locked 33.3 ms (30 FPS) grid when dt drifts > 20%.
 - [AI-04]: Validate model generalization against the 21-video strict hold-out dataset and manual ground truth in training/dataset.
 - [AI-04]: Enforce zero-leakage hold-out guard (manifest_holdout20.tsv vs training manifests) and 0-FP negative clip gate via eval_holdout.py
+- [AI-04]/[AI-02]: Gate candidate jump peaks with bidirectional hip/ankle bounce prominence instead of raw ptp to reject monotonic camera walk-ups and standing rope twirls
