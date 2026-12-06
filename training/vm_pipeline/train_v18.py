@@ -251,12 +251,14 @@ def apply_biomechanical_augment(
     p_foot_dropout: float = 0.15,
     p_hard_negative: float = 0.10,
     p_mlkit_mask: float = 0.0,
+    p_audio_dropout: float = 0.25,
+    p_audio_noise: float = 0.15,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
     """
     GPU/CPU-vectorized biomechanical augmentation simulating real smartphone conditions:
     1. Random 2:1 Frame-Drop Linear Interpolation (simulates Redmi Note 9 PoseStrideInterpolator)
     2. Random Time-Stretch (0.90x - 1.10x cadence perturbation)
-    3. Random Audio Channel Dropout (channels 16..17 zeroed for muted / loud-EDM resilience)
+    3. Random Audio Channel Dropout & Uncorrelated Music/Beat Noise (channels 16..17 for muted / loud-EDM resilience)
     4. Calibrated Gaussian landmark jitter
     5. [AI-01] Random Ankle/Foot Keypoint Dropout (loose pants / skirt occlusion resilience)
     6. [AI-01] Hard Negative-Class Synthesis (rope twirl, walking, bending down)
@@ -291,11 +293,30 @@ def apply_biomechanical_augment(
             # Fill odd frames with linear midpoint of adjacent even frames
             x_aug[stride_mask, 1 : 2 * mid.shape[1] : 2, :] = mid
 
-    # 3. Random audio dropout on ~15% of batch items (channels 16, 17)
-    aud_mask = torch.rand(bsz) < 0.15
+    # 3a. Random audio-modality dropout (channels 16, 17 zeroed for muted / no-mic resilience)
+    aud_mask = (torch.rand(bsz) < p_audio_dropout) if p_audio_dropout > 0.0 else torch.zeros(bsz, dtype=torch.bool)
     if aud_mask.any() and ch >= 18:
         x_aug[aud_mask, :, 16] = zero_active[16]
         x_aug[aud_mask, :, 17] = zero_active[17]
+
+    # 3b. Uncorrelated music/beat noise injection on channels 16, 17 (prevents over-reliance on rhythmic audio)
+    aud_noise_mask = (~aud_mask) & (
+        (torch.rand(bsz) < p_audio_noise) if p_audio_noise > 0.0 else torch.zeros(bsz, dtype=torch.bool)
+    )
+    if aud_noise_mask.any() and ch >= 18:
+        t_grid_a = torch.arange(t_len, dtype=xb.dtype, device=xb.device) * (1.0 / 30.0)
+        for b in aud_noise_mask.nonzero(as_tuple=False).flatten().tolist():
+            bpm_hz = float(np.random.uniform(1.6, 3.2))  # ~96-192 BPM music beat
+            phase = 2.0 * np.pi * bpm_hz * t_grid_a + float(np.random.uniform(0.0, 2.0 * np.pi))
+            amp = float(np.random.uniform(0.25, 1.40))
+            beat_rms = amp * torch.clamp(torch.sin(phase), min=0.0).pow(2) + torch.abs(torch.randn(t_len, dtype=xb.dtype, device=xb.device)) * 0.15
+            beat_mad = beat_rms * float(np.random.uniform(0.6, 1.3))
+            if use_norm:
+                x_aug[b, :, 16] = torch.clamp((beat_rms - safe_mean[16]) / safe_std[16], -8.0, 8.0)
+                x_aug[b, :, 17] = torch.clamp((beat_mad - safe_mean[17]) / safe_std[17], -8.0, 8.0)
+            else:
+                x_aug[b, :, 16] = beat_rms
+                x_aug[b, :, 17] = beat_mad
 
     # 4. Random mild temporal stretch (0.90x - 1.10x) on ~20% of batch items
     stretch_mask = torch.rand(bsz) < 0.20
