@@ -19,3 +19,4 @@ no,drive_id,filename,duration_s,ground_truth_jumps,method,notes
 18,16LvWQ4JJqcGCRT-1rcMhO-2gNA3sDlNy,Video by noah.woody12 [DZaCrp9uKRS].mp4,15.0,48,Pose Curve + Visual Spot-Check,Active skipping 0.4-14.7s (~225 BPM); fast footwork/boxer-step cadence
 19,1jYgV-FWPOT32qkXsXLmkTXGL0WLBYqSV,Video by noah.woody12 [DgkuhAQRh8K].mp4,16.6,44,Pose Curve + Visual Spot-Check,Active skipping 0.4-16.4s (~163 BPM)
 20,1rG59ywgFnm09IBz2b1deO4gmpoXjs_H4,Video by rezaa.3214 [DgjiQgnM5Jj].mp4,12.9,28,Pose Curve + Visual Spot-Check,Active skipping 0.2-12.6s (~138 BPM)
+21,1cnAtl8Uh3KY5T5uMIAF76rQKQT-Oh1ee,Video by hj.vladimir.putin [DgnK2CrzTU8].mp4,956.8,1093,Pose Curve + Periodicity + Visual Spot-Check,Multi-session outdoor compilation (33 active skipping bouts; 541.7s active at ~121 BPM; excludes camera walk-ups/rope untangling/empty-frame breaks/close-up legs)
