@@ -453,6 +453,7 @@ fun JumpRopeScreen(viewModel: JumpRopeViewModel) {
             onUpdateAthleteProfile = viewModel::updateAthleteProfile,
             onCyclePacemakerMode = viewModel::cyclePacemakerMode,
             onSetPacemakerRpm = viewModel::setPacemakerRpm,
+            onSetPacemakerBluetoothOffsetMs = viewModel::setPacemakerBluetoothOffsetMs,
             onOpenHeartRateScanner = {
                 showSettingsSheet = false
                 viewModel.setHeartRateDialogVisible(true)

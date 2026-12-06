@@ -119,6 +119,7 @@ data class JumpRopeUiState(
     // v4.2 - v8.2 Phone-Only Pro Suite (Zero Watch!)
     val pacemakerMode: PacemakerMode = PacemakerMode.OFF,
     val pacemakerRpm: Int = 0,
+    val pacemakerBluetoothOffsetMs: Int = 0,
     val selectedSkeletonStyle: SkeletonStyle = SkeletonStyle.PRO_WIREFRAME,
     val studioPoseRenderMode: StudioPoseRenderMode = StudioPoseRenderMode.VIDEO_AND_POSE,
     val plyometrics: PlyometricSnapshot = PlyometricSnapshot(),
@@ -227,6 +228,10 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
         RopeType.valueOf(prefs.getString(KEY_ROPE_TYPE, RopeType.SPEED_CABLE.name) ?: RopeType.SPEED_CABLE.name)
     }.getOrDefault(RopeType.SPEED_CABLE)
 
+    private val initialPacemakerBtOffsetMs = PacemakerSynthesizer.clampBluetoothOffsetMs(
+        prefs.getInt(KEY_PACEMAKER_BT_OFFSET_MS, 0)
+    )
+
     private val _uiState = MutableStateFlow(
         JumpRopeUiState(
             startCountdownDurationSec = prefs.getInt(KEY_START_COUNTDOWN_SEC, 3),
@@ -235,7 +240,8 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
             isGestureControlEnabled = prefs.getBoolean(KEY_GESTURE_ENABLED, true),
             userWeightKg = initialWeightKg,
             ropeType = initialRopeType,
-            dailyGoalJumps = prefs.getInt(KEY_DAILY_GOAL_JUMPS, 500).coerceIn(50, 20_000)
+            dailyGoalJumps = prefs.getInt(KEY_DAILY_GOAL_JUMPS, 500).coerceIn(50, 20_000),
+            pacemakerBluetoothOffsetMs = initialPacemakerBtOffsetMs
         )
     )
     val uiState: StateFlow<JumpRopeUiState> = _uiState.asStateFlow()
@@ -267,6 +273,7 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
 
     init {
         metricsTracker.updateAthleteProfile(initialWeightKg.toDouble(), initialRopeType)
+        pacemakerSynthesizer.setBluetoothOffsetMs(initialPacemakerBtOffsetMs)
         viewModelScope.launch(Dispatchers.IO) {
             SessionDiagnosticLogger.pruneStaleSharedCache(application.applicationContext)
             val loaded = historyRepository.loadSessions()
@@ -301,6 +308,7 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
         private const val KEY_USER_WEIGHT_KG = "user_weight_kg"
         private const val KEY_ROPE_TYPE = "rope_type"
         private const val KEY_DAILY_GOAL_JUMPS = "daily_goal_jumps"
+        private const val KEY_PACEMAKER_BT_OFFSET_MS = "pacemaker_bluetooth_offset_ms"
     }
 
     fun onAudioPermissionResult(granted: Boolean) {
@@ -373,6 +381,13 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
             pacemakerSynthesizer.stop()
         }
         _uiState.update { it.copy(pacemakerMode = activeMode, pacemakerRpm = clean) }
+    }
+
+    fun setPacemakerBluetoothOffsetMs(offsetMs: Int) {
+        val clean = PacemakerSynthesizer.clampBluetoothOffsetMs(offsetMs)
+        pacemakerSynthesizer.setBluetoothOffsetMs(clean)
+        prefs.edit().putInt(KEY_PACEMAKER_BT_OFFSET_MS, clean).apply()
+        _uiState.update { it.copy(pacemakerBluetoothOffsetMs = clean) }
     }
 
     fun setSkeletonStyle(style: SkeletonStyle) {

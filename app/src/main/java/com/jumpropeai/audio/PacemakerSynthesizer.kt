@@ -7,6 +7,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlin.math.PI
@@ -25,18 +26,38 @@ enum class PacemakerMode(val label: String) {
 }
 
 /**
- * Jumpvex v6.1 — Sample-Accurate Procedural PCM Audio Pacemaker (`±0.05 ms` precision, 0 KB assets!).
+ * Jumpvex v6.1 / v19 — Sample-Accurate Procedural PCM Audio Pacemaker (`±0.05 ms` precision, 0 KB assets!).
  *
  * Eliminates coroutine `delay()` jitter by writing exact silent PCM sample spans directly into the
- * hardware `AudioTrack` ring stream — supporting `100` up to `420 SPM` for IJRC Speed Sprint training!
+ * hardware `AudioTrack` ring stream — supporting `100` up to `420–500 SPM` for IJRC Speed Sprint training
+ * with optional Bluetooth TWS audio latency compensation (`-300..0 ms`, default `-150 ms`).
  */
 class PacemakerSynthesizer(
-    private val onTickPlayed: (Long) -> Unit = {}
+    private val onTickPlayed: (Long) -> Unit = {},
+    private val onVisualBeat: (beatIndex: Int, isAccent: Boolean, effectiveRpm: Int) -> Unit = { _, _, _ -> }
 ) {
-    private companion object {
-        const val SAMPLE_RATE = 22_050
-        const val CLICK_SAMPLES = 440 // ~20 ms crisp percussive woodblock
-        const val CHUNK_SILENCE_MAX = 2048
+    companion object {
+        private const val SAMPLE_RATE = 22_050
+        private const val CLICK_SAMPLES = 440 // ~20 ms crisp percussive woodblock
+        private const val CHUNK_SILENCE_MAX = 2048
+
+        const val DEFAULT_BLUETOOTH_OFFSET_MS = -150
+        const val MIN_BLUETOOTH_OFFSET_MS = -300
+        const val MAX_BLUETOOTH_OFFSET_MS = 0
+
+        fun clampBluetoothOffsetMs(offsetMs: Int): Int =
+            offsetMs.coerceIn(MIN_BLUETOOTH_OFFSET_MS, MAX_BLUETOOTH_OFFSET_MS)
+
+        fun computeVisualBeatDelayMs(bluetoothOffsetMs: Int): Long =
+            (-clampBluetoothOffsetMs(bluetoothOffsetMs)).toLong()
+
+        fun computeAlignedVisualTimestampMs(audioDispatchMs: Long, bluetoothOffsetMs: Int): Long =
+            audioDispatchMs + computeVisualBeatDelayMs(bluetoothOffsetMs)
+
+        fun computePeriodSamples(effectiveRpm: Int): Int {
+            val safeRpm = effectiveRpm.coerceIn(30, 500)
+            return max(CLICK_SAMPLES + 64, (SAMPLE_RATE * 60.0 / safeRpm).roundToInt())
+        }
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -54,6 +75,14 @@ class PacemakerSynthesizer(
     @Volatile
     var targetRpm: Int = 0
         private set
+
+    @Volatile
+    var bluetoothOffsetMs: Int = 0
+        private set
+
+    fun setBluetoothOffsetMs(offsetMs: Int) {
+        bluetoothOffsetMs = clampBluetoothOffsetMs(offsetMs)
+    }
 
     fun configure(newMode: PacemakerMode, newRpm: Int) {
         if (newMode == PacemakerMode.OFF || newRpm <= 0) {
@@ -87,7 +116,7 @@ class PacemakerSynthesizer(
                         else -> targetRpm.coerceIn(30, 300)
                     }
                     if (effectiveRpm <= 0) break
-                    val periodSamples = max(CLICK_SAMPLES + 64, (SAMPLE_RATE * 60.0 / effectiveRpm).roundToInt())
+                    val periodSamples = computePeriodSamples(effectiveRpm)
                     val isAccent = when (mode) {
                         PacemakerMode.DOUBLE_UNDER_DRILL -> (beatIndex % 5 == 4)
                         PacemakerMode.IJRC_SPRINT -> (beatIndex % 2 == 0) // Right-foot IJRC accent!
@@ -95,6 +124,18 @@ class PacemakerSynthesizer(
                     }
                     val pcm = if (isAccent) accentClickPcm else normalClickPcm
                     onTickPlayed(30L)
+                    val visualDelayMs = computeVisualBeatDelayMs(bluetoothOffsetMs)
+                    val currentBeat = beatIndex
+                    if (visualDelayMs > 0L) {
+                        launch {
+                            delay(visualDelayMs)
+                            if (isActive && mode != PacemakerMode.OFF && targetRpm > 0) {
+                                onVisualBeat(currentBeat, isAccent, effectiveRpm)
+                            }
+                        }
+                    } else {
+                        onVisualBeat(currentBeat, isAccent, effectiveRpm)
+                    }
                     track.write(pcm, 0, pcm.size)
 
                     var remSilence = periodSamples - pcm.size

@@ -69,6 +69,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.jumpropeai.BuildConfig
 import com.jumpropeai.audio.PacemakerMode
+import com.jumpropeai.audio.PacemakerSynthesizer
 import com.jumpropeai.metrics.RopeType
 import com.jumpropeai.system.ThermalTier
 import com.jumpropeai.ui.JumpRopeUiState
@@ -103,6 +104,7 @@ fun CategorizedWorkoutSettingsSheet(
     onUpdateAthleteProfile: (Int, RopeType, Int) -> Unit,
     onCyclePacemakerMode: () -> Unit,
     onSetPacemakerRpm: (Int) -> Unit,
+    onSetPacemakerBluetoothOffsetMs: (Int) -> Unit = {},
     onOpenHeartRateScanner: () -> Unit,
     onOpenSkillAcademy: () -> Unit,
     onStartSplitBattle: () -> Unit,
@@ -631,6 +633,89 @@ fun CategorizedWorkoutSettingsSheet(
                                         onSetPacemakerRpm(if (rounded < 15) 0 else rounded.coerceIn(30, maxSpm))
                                     },
                                     valueRange = 0f..maxSpm.toFloat(),
+                                    colors = SliderDefaults.colors(
+                                        thumbColor = IceMint,
+                                        activeTrackColor = IceMint,
+                                        inactiveTrackColor = MidnightElevated
+                                    )
+                                )
+                            }
+
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "Bluetooth Audio Offset (TWS Sync)",
+                                        color = TextSecondary,
+                                        fontSize = 11.5.sp
+                                    )
+                                    Text(
+                                        text = if (uiState.pacemakerBluetoothOffsetMs == 0) {
+                                            "Wired (0 ms)"
+                                        } else {
+                                            "${uiState.pacemakerBluetoothOffsetMs} ms"
+                                        },
+                                        color = IceMint,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            onSetPacemakerBluetoothOffsetMs(0)
+                                        },
+                                        shape = RoundedCornerShape(12.dp),
+                                        border = BorderStroke(
+                                            1.dp,
+                                            if (uiState.pacemakerBluetoothOffsetMs == 0) IceMint else MidnightBorder
+                                        ),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .defaultMinSize(minHeight = 48.dp)
+                                    ) {
+                                        Text(
+                                            text = "Wired 0ms",
+                                            color = if (uiState.pacemakerBluetoothOffsetMs == 0) IceMint else TextSecondary,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            onSetPacemakerBluetoothOffsetMs(PacemakerSynthesizer.DEFAULT_BLUETOOTH_OFFSET_MS)
+                                        },
+                                        shape = RoundedCornerShape(12.dp),
+                                        border = BorderStroke(
+                                            1.dp,
+                                            if (uiState.pacemakerBluetoothOffsetMs == PacemakerSynthesizer.DEFAULT_BLUETOOTH_OFFSET_MS) IceMint else MidnightBorder
+                                        ),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .defaultMinSize(minHeight = 48.dp)
+                                    ) {
+                                        Text(
+                                            text = "Bluetooth -150ms",
+                                            color = if (uiState.pacemakerBluetoothOffsetMs == PacemakerSynthesizer.DEFAULT_BLUETOOTH_OFFSET_MS) IceMint else TextSecondary,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                                Slider(
+                                    value = uiState.pacemakerBluetoothOffsetMs.toFloat().coerceIn(-300f, 0f),
+                                    onValueChange = { v ->
+                                        onSetPacemakerBluetoothOffsetMs(v.roundToInt().coerceIn(-300, 0))
+                                    },
+                                    valueRange = -300f..0f,
                                     colors = SliderDefaults.colors(
                                         thumbColor = IceMint,
                                         activeTrackColor = IceMint,
