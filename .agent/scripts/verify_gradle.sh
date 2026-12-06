@@ -3,7 +3,7 @@ set -euo pipefail
 
 MODE="green"
 AUTO_LEARN=1
-if [ "${JUMPVEX_NO_LEARN:-0}" = "1" ]; then
+if [ "${JUMPVEX_NO_LEARN:-0}" = "1" ] || [ "${JUMPVEX_SWARM_WORKER:-0}" = "1" ]; then
   AUTO_LEARN=0
 fi
 
@@ -13,7 +13,7 @@ while [ $# -gt 0 ]; do
       MODE="red"
       shift
       ;;
-    --no-learn)
+    --no-learn|--swarm-worker)
       AUTO_LEARN=0
       shift
       ;;
@@ -23,7 +23,7 @@ while [ $# -gt 0 ]; do
       ;;
     -*)
       echo "Unknown option: $1"
-      echo "Usage: bash .agent/scripts/verify_gradle.sh [--red] [--no-learn] <test-filter>"
+      echo "Usage: bash .agent/scripts/verify_gradle.sh [--red] [--no-learn|--swarm-worker] <test-filter>"
       exit 1
       ;;
     *)
@@ -33,7 +33,7 @@ while [ $# -gt 0 ]; do
 done
 
 if [ $# -lt 1 ]; then
-  echo "Usage: bash .agent/scripts/verify_gradle.sh [--red] [--no-learn] <test-filter>"
+  echo "Usage: bash .agent/scripts/verify_gradle.sh [--red] [--no-learn|--swarm-worker] <test-filter>"
   exit 1
 fi
 
@@ -41,6 +41,13 @@ TEST_FILTER="$1"
 XML_DIR="app/build/test-results/testDebugUnitTest"
 TMP_LOG="$(mktemp)"
 trap 'rm -f "$TMP_LOG"' EXIT
+
+if command -v flock >/dev/null 2>&1; then
+  REPO_HASH="$(printf '%s' "$PWD" | md5sum | cut -d' ' -f1)"
+  LOCK_FILE="${JUMPVEX_GRADLE_LOCK:-/tmp/jumpvex-gradle-${REPO_HASH}.lock}"
+  exec 9>"$LOCK_FILE"
+  flock 9
+fi
 
 rm -rf "$XML_DIR"
 

@@ -1,12 +1,20 @@
 #!/usr/bin/env python3
 """Jumpvex evolution engine: --context | --status | --learn [note] | --promote-skill <domain|auto> [note]."""
+import contextlib
 import datetime
 import glob
+import hashlib
 import os
 import re
 import sys
+import tempfile
 import time
 import xml.etree.ElementTree as ET
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - non-POSIX fallback
+    fcntl = None
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 MEM = os.path.join(ROOT, ".agent", "MEMORY.md")
@@ -14,6 +22,35 @@ STATE = os.path.join(ROOT, ".agent", "STATE.md")
 SKILLS_ROOT = os.path.join(ROOT, ".agent", "skills")
 XMLS = os.path.join(ROOT, "app", "build", "test-results", "testDebugUnitTest", "TEST-*.xml")
 MAX = 60
+
+
+@contextlib.contextmanager
+def _state_lock():
+    """Serialize concurrent Swarm/multi-agent mutations without dirtying git."""
+    key = hashlib.sha256(os.path.abspath(ROOT).encode("utf-8")).hexdigest()[:16]
+    lock_path = os.path.join(tempfile.gettempdir(), f"jumpvex-evolve-{key}.lock")
+    with open(lock_path, "a+", encoding="utf-8") as lock_file:
+        if fcntl is not None:
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            if fcntl is not None:
+                fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+
+
+def _atomic_write(path, content):
+    parent = os.path.dirname(os.path.abspath(path))
+    os.makedirs(parent, exist_ok=True)
+    fd, tmp_path = tempfile.mkstemp(prefix=".jvx_tmp_", dir=parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(content)
+        os.replace(tmp_path, path)
+    except Exception:
+        if os.path.exists(tmp_path):
+            os.unlink(tmp_path)
+        raise
 
 DOMAINS = [
     ("SchemaParity", r"schema|parity|channel|extract_poses|KinematicSignal|jvxbin"),
@@ -211,37 +248,36 @@ def compact(lines):
 def learn(note=""):
     note = (note or "").strip()
     d = datetime.date.today().isoformat()
-    entries = []
-    if note:
-        entries.append("- %s [%s] %s" % (d, domain(note), sanitize(note, 150)))
-    else:
-        fl = failures()
-        if not fl:
-            print("learn: skipped (no test failure or explicit lesson note)")
+    with _state_lock():
+        entries = []
+        if note:
+            entries.append("- %s [%s] %s" % (d, domain(note), sanitize(note, 150)))
+        else:
+            fl = failures()
+            if not fl:
+                print("learn: skipped (no test failure or explicit lesson note)")
+                return 0
+            by = {}
+            for n, m in fl:
+                by.setdefault(domain(n + m), []).append((n, m))
+            for dom, items in list(by.items())[:3]:
+                n, m = items[0]
+                entries.append("- %s [%s] x%d %s: %s" % (
+                    d, dom, len(items), sanitize(n.split(".")[-1])[:40], sanitize(m)[:60]
+                ))
+        lines = read_mem()
+        strip = lambda l: re.sub(r"^- \d{4}-\d{2}-\d{2} ", "", l)
+        seen = {strip(l) for l in lines}
+        entries = [e for e in entries if strip(e) not in seen]
+        if not entries:
+            print("learn: duplicate, skipped")
             return 0
-        by = {}
-        for n, m in fl:
-            by.setdefault(domain(n + m), []).append((n, m))
-        for dom, items in list(by.items())[:3]:
-            n, m = items[0]
-            entries.append("- %s [%s] x%d %s: %s" % (
-                d, dom, len(items), sanitize(n.split(".")[-1])[:40], sanitize(m)[:60]
-            ))
-    lines = read_mem()
-    strip = lambda l: re.sub(r"^- \d{4}-\d{2}-\d{2} ", "", l)
-    seen = {strip(l) for l in lines}
-    entries = [e for e in entries if strip(e) not in seen]
-    if not entries:
-        print("learn: duplicate, skipped")
-        return 0
-    if "## Learned (auto)" not in lines:
-        lines.append("## Learned (auto)")
-    lines += entries
-    os.makedirs(os.path.dirname(MEM), exist_ok=True)
-    with open(MEM, "w", encoding="utf-8") as f:
-        f.write("\n".join(compact(lines)) + "\n")
-    print("learn: +%d entries, MEMORY.md %d lines" % (len(entries), min(len(lines), MAX)))
-    return len(entries)
+        if "## Learned (auto)" not in lines:
+            lines.append("## Learned (auto)")
+        lines += entries
+        _atomic_write(MEM, "\n".join(compact(lines)) + "\n")
+        print("learn: +%d entries, MEMORY.md %d lines" % (len(entries), min(len(lines), MAX)))
+        return len(entries)
 
 
 def _prune_promoted_from_memory(rule):
@@ -262,8 +298,7 @@ def _prune_promoted_from_memory(rule):
         else:
             kept.append(l)
     if removed:
-        with open(MEM, "w", encoding="utf-8") as f:
-            f.write("\n".join(header + kept) + "\n")
+        _atomic_write(MEM, "\n".join(header + kept) + "\n")
     return removed
 
 
@@ -271,31 +306,30 @@ def promote(dom, note=""):
     note = (note or "").strip()
     name = resolve_skill_name(dom, note)
     p = os.path.join(SKILLS_ROOT, name, "SKILL.md")
-    os.makedirs(os.path.dirname(p), exist_ok=True)
     rule = sanitize(note, 220) if note else "Verified fix promoted from MEMORY.md (%s)." % dom
     line = "- " + rule
     norm = lambda s: re.sub(r"\s+", " ", s.strip()).lower()
     rel = os.path.relpath(p, ROOT)
-    if os.path.exists(p):
-        t = _read_text(p)
-        existing = {norm(l) for l in t.splitlines() if l.lstrip().startswith("- ")}
-        if norm(line) in existing:
-            print("promote: duplicate, skipped (%s)" % rel)
-            return False
-        if "## Promoted Fixes" not in t:
-            t = t.rstrip() + "\n\n## Promoted Fixes\n"
-        t = t.rstrip() + "\n" + line + "\n"
-    else:
-        t = (
-            "---\nname: %s\ndescription: Auto-scaffolded Jumpvex skill for %s.\n---\n\n"
-            "# %s\n\n## Promoted Fixes\n%s\n" % (name, dom, name, line)
-        )
-    with open(p, "w", encoding="utf-8") as f:
-        f.write(t)
-    pruned = _prune_promoted_from_memory(rule)
-    suffix = " (pruned %d from MEMORY.md)" % pruned if pruned else ""
-    print("promote: +1 -> %s%s" % (rel, suffix))
-    return True
+    with _state_lock():
+        if os.path.exists(p):
+            t = _read_text(p)
+            existing = {norm(l) for l in t.splitlines() if l.lstrip().startswith("- ")}
+            if norm(line) in existing:
+                print("promote: duplicate, skipped (%s)" % rel)
+                return False
+            if "## Promoted Fixes" not in t:
+                t = t.rstrip() + "\n\n## Promoted Fixes\n"
+            t = t.rstrip() + "\n" + line + "\n"
+        else:
+            t = (
+                "---\nname: %s\ndescription: Auto-scaffolded Jumpvex skill for %s.\n---\n\n"
+                "# %s\n\n## Promoted Fixes\n%s\n" % (name, dom, name, line)
+            )
+        _atomic_write(p, t)
+        pruned = _prune_promoted_from_memory(rule)
+        suffix = " (pruned %d from MEMORY.md)" % pruned if pruned else ""
+        print("promote: +1 -> %s%s" % (rel, suffix))
+        return True
 
 
 def main():
