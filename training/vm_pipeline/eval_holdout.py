@@ -166,7 +166,7 @@ def run_onnx_holdout_inference(
     from train_v18 import load_features_v18
 
     records = load_features_v18(features_bin)
-    rec_by_name = {r["file_name"]: r for r in records}
+    rec_by_name = {r["name"]: r for r in records}
     sess = ort.InferenceSession(str(studio_onnx), providers=["CPUExecutionProvider"])
     in_name = sess.get_inputs()[0].name
 
