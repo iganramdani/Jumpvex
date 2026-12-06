@@ -4,6 +4,12 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
+enum class RppgSignalStability {
+    NO_SIGNAL,
+    ADJUST_PRESSURE,
+    OPTIMAL
+}
+
 data class HeartRateScanSnapshot(
     val currentBpm: Int = 0,
     val peakBpm: Int = 0,
@@ -13,6 +19,9 @@ data class HeartRateScanSnapshot(
     val elapsedSec: Int = 0,
     val isFingerDetected: Boolean = false,
     val latestWaveSample: Float = 0f,
+    val signalStability: RppgSignalStability = RppgSignalStability.NO_SIGNAL,
+    val isTorchAutoOff: Boolean = false,
+    val torchRemainingSec: Int = OpticalHeartRateScanner.TORCH_AUTO_OFF_SEC,
     val statusMessage: String = "Place fingertip gently over rear camera lens"
 )
 
@@ -25,11 +34,13 @@ data class HeartRateScanSnapshot(
  */
 class OpticalHeartRateScanner {
 
-    private companion object {
-        const val MIN_IBI_MS = 272L    // 220 BPM ceiling
-        const val MAX_IBI_MS = 1333L   // 45 BPM floor
-        const val IBI_BUF_SIZE = 16
-        const val MIN_RED_THRESHOLD = 110f
+    companion object {
+        const val TORCH_AUTO_OFF_MS = 15_000L
+        const val TORCH_AUTO_OFF_SEC = 15
+        private const val MIN_IBI_MS = 272L    // 220 BPM ceiling
+        private const val MAX_IBI_MS = 1333L   // 45 BPM floor
+        private const val IBI_BUF_SIZE = 16
+        private const val MIN_RED_THRESHOLD = 110f
     }
 
     // DC-removal high-pass + smoothing low-pass (Zero-GC)
@@ -39,6 +50,7 @@ class OpticalHeartRateScanner {
     private var prevPrevSignal = 0f
     private var signalVarEma = 0.0001f
 
+    private var torchStartMs = -1L
     private var scanStartMs = -1L
     private var lastPeakMs = -1L
     private var initialStableBpm = 0
@@ -46,6 +58,7 @@ class OpticalHeartRateScanner {
     private var latestBpm = 0
 
     private val ibiRing = LongArray(IBI_BUF_SIZE)
+    private val medianScratch = LongArray(IBI_BUF_SIZE)
     private var ibiHead = 0
     private var ibiCount = 0
 
@@ -55,6 +68,7 @@ class OpticalHeartRateScanner {
         prevSignal = 0f
         prevPrevSignal = 0f
         signalVarEma = 0.0001f
+        torchStartMs = -1L
         scanStartMs = -1L
         lastPeakMs = -1L
         initialStableBpm = 0
@@ -72,17 +86,38 @@ class OpticalHeartRateScanner {
         meanGreen: Float,
         timestampMs: Long
     ): HeartRateScanSnapshot {
-        val fingerPresent = meanRed >= MIN_RED_THRESHOLD && meanRed > meanGreen * 1.15f
+        if (torchStartMs < 0L) {
+            torchStartMs = timestampMs
+        }
+        val torchElapsedMs = (timestampMs - torchStartMs).coerceAtLeast(0L)
+        val isTorchAutoOff = torchElapsedMs >= TORCH_AUTO_OFF_MS
+        val torchRemainingSec = if (isTorchAutoOff) {
+            0
+        } else {
+            (((TORCH_AUTO_OFF_MS - torchElapsedMs) + 999L) / 1000L).toInt().coerceIn(0, TORCH_AUTO_OFF_SEC)
+        }
+
+        val inputsFinite = meanRed.isFinite() && meanGreen.isFinite()
+        val fingerPresent = inputsFinite && meanRed >= MIN_RED_THRESHOLD && meanRed > meanGreen * 1.15f
         if (!fingerPresent) {
+            val noFingerMsg = if (isTorchAutoOff) {
+                "Torch auto-off after 15s for LED safety"
+            } else {
+                "Cover rear camera lens + flash with your fingertip"
+            }
             return HeartRateScanSnapshot(
                 currentBpm = latestBpm,
                 peakBpm = peakBpm,
                 hrr60DropBpm = computeHrr60(),
                 readinessScore = computeReadinessScore(),
                 signalQualityPct = 0,
-                elapsedSec = if (scanStartMs > 0L) ((timestampMs - scanStartMs) / 1000L).toInt() else 0,
+                elapsedSec = if (scanStartMs >= 0L) ((timestampMs - scanStartMs).coerceAtLeast(0L) / 1000L).toInt() else 0,
                 isFingerDetected = false,
-                statusMessage = "Cover rear camera lens + flash with your fingertip"
+                latestWaveSample = 0f,
+                signalStability = RppgSignalStability.NO_SIGNAL,
+                isTorchAutoOff = isTorchAutoOff,
+                torchRemainingSec = torchRemainingSec,
+                statusMessage = noFingerMsg
             )
         }
 
@@ -133,12 +168,20 @@ class OpticalHeartRateScanner {
         prevPrevSignal = prevSignal
         prevSignal = smoothSignal
 
-        val elapsedSec = ((timestampMs - scanStartMs) / 1000L).toInt().coerceAtLeast(0)
+        val elapsedSec = ((timestampMs - scanStartMs).coerceAtLeast(0L) / 1000L).toInt()
         val quality = ((ibiCount.toFloat() / 6f).coerceIn(0f, 1f) * 100f).roundToInt()
+        val isOverSaturated = meanRed > 248f && std < 0.0005f
+        val stability = when {
+            isOverSaturated -> RppgSignalStability.ADJUST_PRESSURE
+            ibiCount >= 4 -> RppgSignalStability.OPTIMAL
+            else -> RppgSignalStability.ADJUST_PRESSURE
+        }
         val msg = when {
+            isTorchAutoOff && latestBpm > 0 -> "Scan complete: $latestBpm BPM • Torch auto-off (15s safety)"
+            isTorchAutoOff -> "Torch auto-off after 15s for LED safety"
+            isOverSaturated -> "Pressing too hard • Lighten fingertip pressure"
             ibiCount < 4 -> "Hold still... locking optical pulse ($elapsedSec s)"
-            elapsedSec < 60 -> "Pulse locked: $latestBpm BPM • Keep steady for 60s HRR ($elapsedSec/60s)"
-            else -> "60s Recovery Complete! HRR-60 Drop: ${computeHrr60()} BPM"
+            else -> "Signal optimal: $latestBpm BPM • Steady pulse"
         }
 
         val normWave = (smoothSignal / (std * 2.4f)).coerceIn(-1f, 1f)
@@ -150,7 +193,10 @@ class OpticalHeartRateScanner {
             signalQualityPct = quality,
             elapsedSec = elapsedSec,
             isFingerDetected = true,
-            latestWaveSample = normWave,
+            latestWaveSample = if (normWave.isFinite()) normWave else 0f,
+            signalStability = stability,
+            isTorchAutoOff = isTorchAutoOff,
+            torchRemainingSec = torchRemainingSec,
             statusMessage = msg
         )
     }
@@ -179,9 +225,8 @@ class OpticalHeartRateScanner {
 
     private fun computeMedianIbi(): Long {
         if (ibiCount == 0) return 0L
-        val temp = LongArray(ibiCount)
-        for (i in 0 until ibiCount) temp[i] = ibiRing[i]
-        temp.sort()
-        return temp[ibiCount / 2]
+        for (i in 0 until ibiCount) medianScratch[i] = ibiRing[i]
+        medianScratch.sort(0, ibiCount)
+        return medianScratch[ibiCount / 2]
     }
 }

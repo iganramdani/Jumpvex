@@ -68,11 +68,15 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.camera.core.Camera
 import com.jumpropeai.ai.BattleArenaState
 import com.jumpropeai.ai.BattleMode
 import com.jumpropeai.data.WorkoutSession
 import com.jumpropeai.sensors.HeartRateScanSnapshot
+import com.jumpropeai.sensors.OpticalHeartRateScanner
+import com.jumpropeai.sensors.RppgSignalStability
 import com.jumpropeai.ui.theme.DeepMidnight
+import kotlinx.coroutines.delay
 import com.jumpropeai.ui.theme.IceMint
 import com.jumpropeai.ui.theme.IceMintSoft
 import com.jumpropeai.ui.theme.MidnightBorder
@@ -109,11 +113,40 @@ fun OpticalHeartRateDialog(
     val waveRing = remember { FloatArray(90) }
     var waveHead by remember { mutableIntStateOf(0) }
     var waveTick by remember { mutableIntStateOf(0) }
+    var cameraRef by remember { mutableStateOf<Camera?>(null) }
+    var torchActive by remember { mutableStateOf(true) }
+
+    val stabilityColor = when (snapshot.signalStability) {
+        RppgSignalStability.NO_SIGNAL -> Color(0xFFEF4444)
+        RppgSignalStability.ADJUST_PRESSURE -> Color(0xFFF59E0B)
+        RppgSignalStability.OPTIMAL -> IceMint
+    }
+    val stabilityLabel = when (snapshot.signalStability) {
+        RppgSignalStability.NO_SIGNAL -> "No Signal • Cover lens gently"
+        RppgSignalStability.ADJUST_PRESSURE -> "Stabilizing • Lighten pressure & hold still"
+        RppgSignalStability.OPTIMAL -> "Signal Optimal • Steady pulse"
+    }
 
     LaunchedEffect(snapshot.elapsedSec, snapshot.latestWaveSample, snapshot.isFingerDetected) {
         waveRing[waveHead] = if (snapshot.isFingerDetected) snapshot.latestWaveSample else 0f
         waveHead = (waveHead + 1) % waveRing.size
         waveTick++
+    }
+
+    // [UI-04] Hard 15-second torch auto-off safety timer (protects fingertip & LED)
+    LaunchedEffect(cameraRef) {
+        val cam = cameraRef ?: return@LaunchedEffect
+        delay(OpticalHeartRateScanner.TORCH_AUTO_OFF_MS)
+        runCatching { cam.cameraControl.enableTorch(false) }
+        torchActive = false
+    }
+
+    // Also mirror scanner's deterministic 15s auto-off flag immediately
+    LaunchedEffect(snapshot.isTorchAutoOff, cameraRef) {
+        if (snapshot.isTorchAutoOff) {
+            runCatching { cameraRef?.cameraControl?.enableTorch(false) }
+            torchActive = false
+        }
     }
 
     // Bind Rear Camera + Torch LED strictly while this dialog is open
@@ -156,11 +189,16 @@ fun OpticalHeartRateDialog(
                     CameraSelector.DEFAULT_BACK_CAMERA,
                     analysis
                 )
+                cameraRef = cam
+                torchActive = true
                 cam.cameraControl.enableTorch(true)
             }
         }, mainExecutor)
 
         onDispose {
+            runCatching { cameraRef?.cameraControl?.enableTorch(false) }
+            cameraRef = null
+            torchActive = false
             runCatching { boundProvider?.unbindAll() }
             executor.shutdown()
         }
@@ -187,7 +225,7 @@ fun OpticalHeartRateDialog(
                         Icon(
                             imageVector = Icons.Rounded.Favorite,
                             contentDescription = null,
-                            tint = IceMint,
+                            tint = stabilityColor,
                             modifier = Modifier.size(20.dp)
                         )
                         Spacer(Modifier.width(8.dp))
@@ -205,11 +243,41 @@ fun OpticalHeartRateDialog(
 
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    text = "Rear Lens + Torch Active • 100% Phone-Only",
-                    color = IceMint,
+                    text = if (torchActive && !snapshot.isTorchAutoOff) {
+                        "Rear Lens + Torch Active (${snapshot.torchRemainingSec}s) • 100% Phone-Only"
+                    } else {
+                        "Torch Auto-Off (15s Safety) • Scan Complete"
+                    },
+                    color = if (torchActive && !snapshot.isTorchAutoOff) IceMint else Color(0xFFF59E0B),
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold
                 )
+                Spacer(Modifier.height(8.dp))
+
+                // [UI-04] Real-time rPPG Signal Stability Indicator (Red -> Amber -> Green)
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = stabilityColor.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, stabilityColor.copy(alpha = 0.65f))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .background(stabilityColor, CircleShape)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = stabilityLabel,
+                            color = stabilityColor,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
                 Spacer(Modifier.height(14.dp))
 
                 Surface(
@@ -217,7 +285,7 @@ fun OpticalHeartRateDialog(
                     color = DeepMidnight,
                     border = BorderStroke(
                         width = 2.dp,
-                        color = if (snapshot.isFingerDetected) IceMint else MidnightBorder
+                        color = stabilityColor
                     ),
                     modifier = Modifier.size(124.dp)
                 ) {
@@ -227,7 +295,7 @@ fun OpticalHeartRateDialog(
                     ) {
                         Text(
                             text = if (snapshot.currentBpm > 0) "${snapshot.currentBpm}" else "--",
-                            color = if (snapshot.isFingerDetected) IceMint else TextPrimary,
+                            color = if (snapshot.isFingerDetected) stabilityColor else TextPrimary,
                             fontSize = 40.sp,
                             fontWeight = FontWeight.ExtraBold
                         )
@@ -275,7 +343,7 @@ fun OpticalHeartRateDialog(
                             }
                             drawPath(
                                 path = path,
-                                color = if (snapshot.isFingerDetected) IceMint else TextSecondary.copy(alpha = 0.45f),
+                                color = if (snapshot.isFingerDetected) stabilityColor else TextSecondary.copy(alpha = 0.45f),
                                 style = Stroke(width = 2.2.dp.toPx(), cap = StrokeCap.Round)
                             )
                         }

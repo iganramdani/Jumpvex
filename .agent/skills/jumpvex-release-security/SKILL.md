@@ -23,3 +23,4 @@ Verify `app/proguard-rules.pro` protects JNI/reflection entry points before buil
 
 ## Promoted Fixes
 - [SIG-08]: .jvxfix active-learning export MUST slice strictly to +-1.5s (20-ch GZIP ~3 KB, zero video/face/PII) and require userConsentConfirmed == true before write/share.
+- [UI-04]: rPPG scanner must enforce 15s torch auto-off safety timer and real-time red->amber->green signal stability indicator.
