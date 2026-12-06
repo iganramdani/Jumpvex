@@ -27,3 +27,9 @@ All public copy (README, release notes, topics, landing page) is written in **In
 ## 4. Strict Evidence Lock
 - Every accuracy, speed, or latency number (`99.5%+` volume accuracy, `RealtimeFactor <= 0.80x` on Helio G85) MUST match verified metrics in `.agent/STATE.md` and `.agent/MEMORY.md`.
 - Never fabricate metrics, user counts, or testimonials.
+
+## Promoted Fixes
+- [REPO-01]: Maintain inverted-pyramid README with max 4 badges and link architecture details to docs/ARCHITECTURE.md.
+- [REPO-02]: Keep interactive browser demo auto-load working via ?sample=ijru30s query parameter.
+- [REPO-03]: Publish official GitHub Releases with structured 2-part release notes (user highlights + technical verification).
+- [REPO-04]: Keep ground truth files centralized under training/dataset and keep all training/eval script paths synced.

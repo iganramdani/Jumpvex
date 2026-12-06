@@ -21,3 +21,9 @@ description: Android UI/UX design system, workout lifecycle guards, and Media3 v
 
 ## Promoted Fixes
 - [UI-08]: Hide Video Studio avatar skin bar until Bot is active, auto-hide sub-tabs during playback, pause playback on +/-1 frame step with haptic tick, and strip duplicate % from analysis stage labels
+- [UI-01]: Render 3D rope catenary phase arc, Athlete HUD metrics, and athlete-friendly Studio labels without allocating in the draw loop.
+- [UI-02]: Throttle secondary UI rendering to 10-15 Hz under thermal stress while keeping AI inference locked to 33.3 ms and AudioFormCoach responsive.
+- [UI-03]: Show soft orange border overlay and debounced step-back voice alert on tracking loss.
+- [UI-05]: Enforce WakeLock and orientation lock during active jump workouts to prevent screen sleep or mid-session rotation resets.
+- [UI-06]: Keep Core-First UX Labs layout focused on primary jump metrics before secondary diagnostics.
+- [UI-07]: Render Core-Chain 2D skeleton and Hologram Bot overlay with pre-allocated reusable buffers.
