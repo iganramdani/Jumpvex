@@ -64,7 +64,7 @@ jobs:
         env:
           TRAIN_EPOCHS: ${{ github.event_name == 'workflow_dispatch' && inputs.epochs || '40' }}
         run: |
-          python3 training/vm_pipeline/train_v18.py --features-bin training/dataset/features_v19_mixed.jvxbin --mixed-backbone --epochs "${TRAIN_EPOCHS}"
+          python3 training/vm_pipeline/train_v18.py --features-bin training/dataset/features_v19_mixed.jvxbin --mixed-backbone --epochs "${TRAIN_EPOCHS}" --focal-gamma 1.5 --count-loss-weight 0.15
 
       - name: Export & verify parity
         run: |
@@ -80,11 +80,13 @@ jobs:
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             python3 training/vm_pipeline/eval_holdout.py \
               --features-bin training/dataset/features_holdout20.jvxbin \
-              --studio-onnx app/src/main/assets/models/studio_temporal_v18.onnx
+              --studio-onnx app/src/main/assets/models/studio_temporal_v18.onnx \
+              --verbose
           else
             python3 training/vm_pipeline/eval_holdout.py \
               --features-bin training/dataset/features_holdout20.jvxbin \
-              --studio-onnx app/src/main/assets/models/studio_temporal_v18.onnx || true
+              --studio-onnx app/src/main/assets/models/studio_temporal_v18.onnx \
+              --verbose || true
           fi
 
       - name: Upload trained models artifact

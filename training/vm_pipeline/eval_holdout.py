@@ -158,8 +158,10 @@ def run_onnx_holdout_inference(
     studio_onnx: Path,
     entries: list[dict[str, Any]],
     thresh: float = 0.54,
+    min_kinematic_lift: float = 0.035,
+    verbose: bool = False,
 ) -> list[dict[str, Any]]:
-    """Run Studio ONNX inference on extracted hold-out features and return Release Gate rows."""
+    """Run Studio ONNX inference with [AI-02] kinematic vertical-lift gate on hold-out features."""
     import numpy as np
     import onnxruntime as ort
     from scipy.signal import find_peaks
@@ -177,6 +179,7 @@ def run_onnx_holdout_inference(
         if rec is None:
             raise KeyError(f"Hold-out video missing from {features_bin}: {fname}")
         x_raw = np.asarray(rec["feats"], dtype=np.float32)
+        t_len = x_raw.shape[0]
         logits = sess.run(None, {in_name: x_raw[None, :, :]})[0][0]
         probs = 1.0 / (1.0 + np.exp(-np.clip(logits, -16.0, 16.0)))
         if int(rec.get("is_ijrc", 0)) == 1:
@@ -186,13 +189,42 @@ def run_onnx_holdout_inference(
             score = probs[:, 0] * (0.35 + 0.65 * probs[:, 3])
             dist = 5
         peaks, _ = find_peaks(score, height=thresh, distance=dist)
+
+        # [AI-02] Kinematic vertical-lift gate: require real hip or ankle vertical excursion
+        # around each neural peak (ch0=hipMidYNorm, ch2=leftAnkleYNorm, ch3=rightAnkleYNorm).
+        if min_kinematic_lift > 0.0 and len(peaks) > 0:
+            gated_peaks = []
+            for p in peaks:
+                lo = max(0, int(p) - 4)
+                hi = min(t_len, int(p) + 5)
+                win = x_raw[lo:hi]
+                hip_exc = float(np.ptp(win[:, 0]))
+                l_ank_exc = float(np.ptp(win[:, 2]))
+                r_ank_exc = float(np.ptp(win[:, 3]))
+                if max(hip_exc, l_ank_exc, r_ank_exc) >= min_kinematic_lift:
+                    gated_peaks.append(int(p))
+            pred_jumps = len(gated_peaks)
+        else:
+            pred_jumps = int(len(peaks))
+
         scored.append(
             {
                 "filename": fname,
                 "gt_jumps": int(entry["gt_jumps"]),
-                "pred_jumps": int(len(peaks)),
+                "pred_jumps": pred_jumps,
+                "raw_peaks": int(len(peaks)),
             }
         )
+
+    if verbose:
+        by_err = sorted(scored, key=lambda r: abs(r["pred_jumps"] - r["gt_jumps"]), reverse=True)
+        print("[AI-04] Top-5 hold-out errors (filename | gt -> pred [raw]):")
+        for row in by_err[:5]:
+            diff = row["pred_jumps"] - row["gt_jumps"]
+            print(
+                f"  - {row['filename']}: gt={row['gt_jumps']} pred={row['pred_jumps']} "
+                f"(diff={diff:+d}, raw={row['raw_peaks']})"
+            )
     return scored
 
 
@@ -229,6 +261,17 @@ def main(argv: list[str] | None = None) -> int:
         help="Peak detection threshold for Studio ONNX inference (default: 0.54)",
     )
     parser.add_argument(
+        "--min-kinematic-lift",
+        type=float,
+        default=0.035,
+        help="[AI-02] Minimum torso-normalized hip/ankle vertical excursion per peak (default: 0.035)",
+    )
+    parser.add_argument(
+        "--verbose",
+        action="store_true",
+        help="Print top-5 per-video error forensics",
+    )
+    parser.add_argument(
         "--check-only",
         action="store_true",
         help="Only verify zero data leakage and manifest/GT parity",
@@ -253,6 +296,8 @@ def main(argv: list[str] | None = None) -> int:
             studio_onnx=args.studio_onnx,
             entries=entries,
             thresh=args.thresh,
+            min_kinematic_lift=args.min_kinematic_lift,
+            verbose=args.verbose,
         )
         summary = evaluate_release_gate(scored)
         print(json.dumps(summary, indent=2))
