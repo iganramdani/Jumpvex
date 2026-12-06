@@ -117,7 +117,7 @@ Sebelum Engine v19 dinyatakan siap rilis ke publik via **GitHub Releases** (`arm
   - Render busur tali catenary 3D kontinu (`Front / Side / Top`) di `SkeletonStyleRenderer.kt` yang digerakkan oleh `RopePhaseKalmanSolver` (`theta`, `omega`).
   - Tampilkan indikator **Athlete HUD** bersih (`ON PACE FOR ...`, `RHYTHM %`, dan `Rope-to-Landing ms`) di `JumpRopeScreen.kt` dan `StudioTelemetryGraphs.kt`, sambil membatasi osiloskop probabilitas neural mentah di dalam tab Telemetry Lab.
   - Ganti label Video Studio: `Fast 30fps` -> `Quick Scan (Battery Saver)` dan `Heavy VAR` -> `Pro Precision (Ref Mode)`; pindahkan ekspor `.ZIP Logs` mentah ke menu titik tiga (`⋮`) *Developer / Export Data*.
-- [~] **`[UI-02]` Glanceability Jarak 2–3 Meter, Audio Form Coaching & Thermal Secondary Render Throttling:**
+- [x] **`[UI-02]` Glanceability Jarak 2–3 Meter, Audio Form Coaching & Thermal Secondary Render Throttling:**
   - Perbesar angka lompatan utama dengan kontras AMOLED (`#0D1321` / `#000000` + IceMint `#2EE59D`) dan sambungkan asimetri *wrist/ankle* (`[SIG-06]`) ke TTS ringan (*cooldown* 15–20 detik) + indikator kontras tali pra-latihan.
   - Perluas `ThermalGovernor.kt` agar saat Android melaporkan `THERMAL_STATUS_MODERATE` (`> 39°C` di Helio G85), *redraw* kanvas sekunder di-throttle ke `10–15 Hz` sementara grid inferensi AI tetap terkunci pada `33.3 ms` (tanpa dynamic AI frame-skipping).
 - [ ] **`[UI-03]` Umpan Balik Tracking Lost:** Tambahkan bingkai tepi layar oranye lembut + peringatan suara singkat (*"Feet out of frame, step back"*) saat tubuh/kaki keluar dari kamera.

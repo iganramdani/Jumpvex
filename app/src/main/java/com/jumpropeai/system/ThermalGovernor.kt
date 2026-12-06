@@ -4,10 +4,28 @@ import android.content.Context
 import android.os.Build
 import android.os.PowerManager
 
-enum class ThermalTier(val label: String, val recommendEcoFps: Boolean, val disableGlowEffects: Boolean) {
-    COOL("Cool", false, false),
-    WARM("Warm (Auto-Eco)", true, false),
-    HOT("Hot (Thermal Guard)", true, true)
+enum class ThermalTier(
+    val label: String,
+    val recommendEcoFps: Boolean,
+    val disableGlowEffects: Boolean,
+    val secondaryRenderHz: Int,
+    val aiInferenceGridMs: Float = 33.333f
+) {
+    COOL("Cool", false, false, secondaryRenderHz = 30),
+    WARM("Warm (Auto-Eco)", true, false, secondaryRenderHz = 15),
+    HOT("Hot (Thermal Guard)", true, true, secondaryRenderHz = 10);
+
+    val secondaryRenderIntervalMs: Long
+        get() = (1_000L / secondaryRenderHz.coerceAtLeast(1))
+
+    /**
+     * Zero-GC gate for secondary UI canvases (graphs, HUD trails, glow overlays).
+     * Never skips AI temporal grid frames (locked at 33.333 ms).
+     */
+    fun shouldRenderSecondaryCanvas(nowMs: Long, lastRenderMs: Long): Boolean {
+        if (lastRenderMs <= 0L || nowMs < lastRenderMs) return true
+        return (nowMs - lastRenderMs) >= secondaryRenderIntervalMs
+    }
 }
 
 /**
