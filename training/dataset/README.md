@@ -21,7 +21,7 @@
 | **`manifest64.tsv`** | `7 KB` | Frozen 64-video official benchmark index (`3,767` human-verified jumps/steps). |
 | **`poses/*.tsv`** | `~62 MB` | 115 per-frame 17-landmark BlazePose streams (`ts_ms` and canonical coordinates) extracted from real jump rope & IJRC videos. |
 | **`wavs/*.wav`** | `~97 MB` | 113 mono 16 kHz PCM audio tracks used for 200 Hz Harmonic-Percussive Spectral Separation (HPSS) and 2.5 s local adaptive MAD. |
-| **[`../../ground_truth_all_videos.csv`](../../ground_truth_all_videos.csv)** | `5 KB` | Official 64-video human-verified ground-truth counts (`3,767` total jumps, including IJRC 30s Speed Sprint). |
+| **[`ground_truth_all_videos.csv`](./ground_truth_all_videos.csv)** / **[`ground_truth_all_videos.json`](./ground_truth_all_videos.json)** | `5 KB` | Official 64-video human-verified ground-truth counts (`3,767` total jumps, including IJRC 30s Speed Sprint). |
 | **`ground_truth_new51_pseudo.csv`** | `5 KB` | Labels for the 51 newly added videos (`2,124` jumps: manual counts `95` & `79` for the 2 new IJRC sprints + Heavy v18 Dual-Tier teacher labels for the remaining 49 clips). |
 
 ---

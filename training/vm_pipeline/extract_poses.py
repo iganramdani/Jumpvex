@@ -559,7 +559,7 @@ def write_features_v18_jvxbin(out_path: Path, records: list[dict]) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description="Extract 20-channel FeatureFrame cache (features_v18.jvxbin)")
     parser.add_argument("--dataset-dir", default="training/dataset")
-    parser.add_argument("--gt-csv", default="ground_truth_all_videos.csv")
+    parser.add_argument("--gt-csv", default="training/dataset/ground_truth_all_videos.csv")
     parser.add_argument("--extra-gt-csv", default="training/dataset/ground_truth_new51_pseudo.csv")
     parser.add_argument("--manifest", default="")
     parser.add_argument("--out-bin", default="training/dataset/features_v18.jvxbin")

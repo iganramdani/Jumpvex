@@ -42,10 +42,10 @@ class RealVideosBenchmarkTest {
     @Test
     fun groundTruthDatasetHasAll64VerifiedRealVideos() {
         val gtCsv = listOf(
-            File("../ground_truth_all_videos.csv"),
-            File("ground_truth_all_videos.csv")
+            File("../training/dataset/ground_truth_all_videos.csv"),
+            File("training/dataset/ground_truth_all_videos.csv")
         ).firstOrNull { it.exists() }
-        assertTrue("ground_truth_all_videos.csv must exist in repository root", gtCsv != null)
+        assertTrue("training/dataset/ground_truth_all_videos.csv must exist", gtCsv != null)
 
         val rows = gtCsv!!.readLines().drop(1).filter { it.isNotBlank() }
         assertTrue("Expected exactly 64 real benchmark videos, got ${rows.size}", rows.size == 64)
@@ -63,10 +63,10 @@ class RealVideosBenchmarkTest {
         Assume.assumeTrue("Local 64-video benchmark cache not present; skipping", manifestFile.exists())
 
         val gtFile = listOf(
-            File("../ground_truth_all_videos.csv"),
-            File("ground_truth_all_videos.csv")
+            File("../training/dataset/ground_truth_all_videos.csv"),
+            File("training/dataset/ground_truth_all_videos.csv")
         ).firstOrNull { it.exists() }
-        Assume.assumeTrue("ground_truth_all_videos.csv not found", gtFile != null)
+        Assume.assumeTrue("training/dataset/ground_truth_all_videos.csv not found", gtFile != null)
 
         val gtMap = LinkedHashMap<String, Pair<Int, String>>()
         gtFile!!.readLines().drop(1).forEach { line ->
@@ -457,10 +457,10 @@ class RealVideosBenchmarkTest {
         Assume.assumeTrue("Local 64-video benchmark cache not present; skipping", manifestFile.exists())
 
         val gtFile = listOf(
-            File("../ground_truth_all_videos.csv"),
-            File("ground_truth_all_videos.csv")
+            File("../training/dataset/ground_truth_all_videos.csv"),
+            File("training/dataset/ground_truth_all_videos.csv")
         ).firstOrNull { it.exists() }
-        Assume.assumeTrue("ground_truth_all_videos.csv not found", gtFile != null)
+        Assume.assumeTrue("training/dataset/ground_truth_all_videos.csv not found", gtFile != null)
 
         val assetsDir = listOf(
             File("src/main/assets/models"),

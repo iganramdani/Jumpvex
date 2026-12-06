@@ -52,7 +52,7 @@ Sebelum Engine v19 dinyatakan siap rilis ke publik via **GitHub Releases** (`arm
   - [x] **`[SIG-07]`** Reusable `OrtSession`, Sidecar Telemetry Cache & SoC GPU Blacklist
   - [x] **`[SIG-08]`** Active Learning Anonim
   - [x] **`[UI-01..09]`** Pembenahan UI/UX, 3D Rope Phase Arc, Skeleton/Studio/Export HUD, WakeLock & Core-First UX *(Semua item `[UI-01..09]` selesai)*
-  - [ ] `[REPO-01..04]` Piramida Terbalik `README.md`, Web Telemetry Lab Demo & Rilis GitHub Releases
+  - [x] **`[REPO-01..04]`** Piramida Terbalik `README.md`, Web Telemetry Lab Demo & Rilis GitHub Releases *(Semua item `[REPO-01..04]` selesai)*
   - [ ] *(v19.2 Opsional — hanya setelah v19.0 lulus Release Gate)* `[CAM-03]` Camera2Interop (60 FPS IJRU + Shutter 1/100s) & `[AI-07]` `LiveCausalJvx9Core` GRU
 
 ---
@@ -132,10 +132,10 @@ Sebelum Engine v19 dinyatakan siap rilis ke publik via **GitHub Releases** (`arm
 
 ## 5. Quick Wins Repositori GitHub (`[REPO-*]`)
 
-- [ ] **`[REPO-01]` Piramida Terbalik `README.md` & Maksimal 4 Badge:** 3 kalimat bahasa manusia + tombol **Download Latest APK** besar + GIF demo singkat (5–8 detik) + maksimal 4 badge bersih di atas; pindahkan detail arsitektur AI & Rust ke `docs/ARCHITECTURE.md`.
-- [ ] **`[REPO-02]` Interactive Web Demo Tanpa Install APK:** Tambahkan tombol **"Try Live Sample Session in Browser"** di bagian atas `README.md` yang langsung membuka Web Telemetry Lab (GitHub Pages) dengan 1 contoh sesi IJRU 30s Sprint + grafik osiloskop VAR.
-- [ ] **`[REPO-03]` Distribusi Resmi GitHub Releases & Release Notes 2-Bagian:** Pertahankan distribusi resmi Android melalui **GitHub Releases** (`arm64-v8a`, bertanda tangan `jumpvex-oss.jks` + `SHA256SUMS.txt` + auto-update via `AppUpdateChecker.kt`) dan pisahkan Release Notes menjadi **What's New (For Athletes)** dan **Technical Changelog**, dengan nol referensi ke distributor APK pihak ketiga.
-- [ ] **`[REPO-04]` Rapikan Direktori Root Repo:** Pindahkan `ground_truth_all_videos.csv` dan `ground_truth_all_videos.json` dari root ke `training/dataset/` (serta sinkronkan path di script training dan `RealVideosBenchmarkTest.kt`).
+- [x] **`[REPO-01]` Piramida Terbalik `README.md` & Maksimal 4 Badge:** 3 kalimat bahasa manusia + tombol **Download Latest APK** besar + GIF demo singkat (5–8 detik) + maksimal 4 badge bersih di atas; pindahkan detail arsitektur AI & Rust ke `docs/ARCHITECTURE.md`.
+- [x] **`[REPO-02]` Interactive Web Demo Tanpa Install APK:** Tambahkan tombol **"Try Live Sample Session in Browser"** di bagian atas `README.md` yang langsung membuka Web Telemetry Lab (GitHub Pages) dengan 1 contoh sesi IJRU 30s Sprint + grafik osiloskop VAR.
+- [x] **`[REPO-03]` Distribusi Resmi GitHub Releases & Release Notes 2-Bagian:** Pertahankan distribusi resmi Android melalui **GitHub Releases** (`arm64-v8a`, bertanda tangan `jumpvex-oss.jks` + `SHA256SUMS.txt` + auto-update via `AppUpdateChecker.kt`) dan pisahkan Release Notes menjadi **What's New (For Athletes)** dan **Technical Changelog**, dengan nol referensi ke distributor APK pihak ketiga.
+- [x] **`[REPO-04]` Rapikan Direktori Root Repo:** Pindahkan `ground_truth_all_videos.csv` dan `ground_truth_all_videos.json` dari root ke `training/dataset/` (serta sinkronkan path di script training dan `RealVideosBenchmarkTest.kt`).
 
 ---
 
