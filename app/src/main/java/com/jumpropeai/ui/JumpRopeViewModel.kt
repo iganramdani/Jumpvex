@@ -802,9 +802,10 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
             currentState.tripAutopsy
         }
         val plyoSnap = if (isCountingAllowed) {
-            plyometricAnalyzer.processFrame(
+            plyometricAnalyzer.processPoseFrame(
                 timestampMs = nowMs,
-                isAirborne = result.isAirborne
+                isAirborne = result.isAirborne,
+                poseFrame = frame
             )
         } else {
             currentState.plyometrics

@@ -1,6 +1,9 @@
 package com.jumpropeai.ai
 
 import kotlin.math.abs
+import kotlin.math.hypot
+import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
 
 data class PlyometricSnapshot(
@@ -10,17 +13,21 @@ data class PlyometricSnapshot(
     val avgGctMs: Int = 0,
     val reactiveStrengthIndex: Float = 0f,
     val lrSymmetryPct: Int = 100,
-    val efficiencyLabel: String = "Calibrating Force-Plate..."
+    val efficiencyLabel: String = "Calibrating Force-Plate...",
+    val anklePeakAsymmetryPct: Float = 0f,
+    val wristAmplitudeAsymmetryPct: Float = 0f,
+    val bilateralAsymmetryIndexPct: Float = 0f,
+    val dominantSide: String = "Balanced"
 )
 
 /**
- * Jumpvex v4.5 — Virtual Plyometric Force-Plate (Zero-GC).
+ * Jumpvex v4.5 / v19 — Virtual Plyometric Force-Plate & Bilateral Asymmetry Tracker (Zero-GC).
  *
  * Derives sports-science lab metrics strictly from smartphone camera + 100 Hz audio timestamps:
  * - Flight Time (t_f, ms) & Ballistic Jump Height: h = (1/8) * g * t_f^2 (cm)
  * - Ground Contact Time (GCT, ms) between consecutive airborne phases
  * - Reactive Strength Index: RSI = h(m) / GCT(s)
- * - Left / Right foot-lift symmetry (0–100%) to flag shin-splint overload risk.
+ * - Bilateral Asymmetry Index (`[SIG-06]`): Left vs Right peak ankle lift + wrist circle amplitude.
  */
 class PlyometricAnalyzer {
 
@@ -45,6 +52,39 @@ class PlyometricAnalyzer {
     private var gctHead = 0
     private var gctCount = 0
 
+    private val ankleAsymRing = FloatArray(RING_SIZE)
+    private var ankleAsymHead = 0
+    private var ankleAsymCount = 0
+
+    private val wristAsymRing = FloatArray(RING_SIZE)
+    private var wristAsymHead = 0
+    private var wristAsymCount = 0
+
+    private val sideBiasRing = FloatArray(RING_SIZE)
+    private var sideBiasHead = 0
+    private var sideBiasCount = 0
+
+    private var hasLeftAnkleBase = false
+    private var hasRightAnkleBase = false
+    private var baseLeftAnkleY = 0f
+    private var baseRightAnkleY = 0f
+    private var flightMaxLeftLift = 0f
+    private var flightMaxRightLift = 0f
+
+    private var hasLeftWristCycle = false
+    private var lWristMinY = 0f
+    private var lWristMaxY = 0f
+    private var lWristMinX = 0f
+    private var lWristMaxX = 0f
+    private var hasLeftWristX = false
+
+    private var hasRightWristCycle = false
+    private var rWristMinY = 0f
+    private var rWristMaxY = 0f
+    private var rWristMinX = 0f
+    private var rWristMaxX = 0f
+    private var hasRightWristX = false
+
     private var symSum = 0f
     private var symCount = 0
 
@@ -59,6 +99,22 @@ class PlyometricAnalyzer {
         heightCount = 0
         gctHead = 0
         gctCount = 0
+        ankleAsymHead = 0
+        ankleAsymCount = 0
+        wristAsymHead = 0
+        wristAsymCount = 0
+        sideBiasHead = 0
+        sideBiasCount = 0
+        hasLeftAnkleBase = false
+        hasRightAnkleBase = false
+        baseLeftAnkleY = 0f
+        baseRightAnkleY = 0f
+        flightMaxLeftLift = 0f
+        flightMaxRightLift = 0f
+        hasLeftWristCycle = false
+        hasRightWristCycle = false
+        hasLeftWristX = false
+        hasRightWristX = false
         symSum = 0f
         symCount = 0
         lastHeightCm = 0f
@@ -66,18 +122,146 @@ class PlyometricAnalyzer {
     }
 
     /**
-     * Feeds airborne state & left/right ankle heights per frame (Zero-GC).
+     * Convenience Zero-GC entry point extracting normalized Left/Right ankle & wrist coordinates from [PoseFrame].
+     */
+    fun processPoseFrame(
+        timestampMs: Long,
+        isAirborne: Boolean,
+        poseFrame: PoseFrame
+    ): PlyometricSnapshot {
+        val h = poseFrame.imageHeight
+        val w = poseFrame.imageWidth
+        if (h <= 0 || w <= 0) {
+            return processFrame(timestampMs = timestampMs, isAirborne = isAirborne)
+        }
+        val invH = 1f / h.toFloat()
+        val invW = 1f / w.toFloat()
+        val lAnk = poseFrame.landmarks[BodyLandmark.LEFT_ANKLE]
+        val rAnk = poseFrame.landmarks[BodyLandmark.RIGHT_ANKLE]
+        val lWri = poseFrame.landmarks[BodyLandmark.LEFT_WRIST]
+        val rWri = poseFrame.landmarks[BodyLandmark.RIGHT_WRIST]
+
+        val lAnkY = if (lAnk != null && lAnk.y.isFinite()) lAnk.y * invH else Float.NaN
+        val rAnkY = if (rAnk != null && rAnk.y.isFinite()) rAnk.y * invH else Float.NaN
+        val lWriY = if (lWri != null && lWri.y.isFinite()) lWri.y * invH else Float.NaN
+        val rWriY = if (rWri != null && rWri.y.isFinite()) rWri.y * invH else Float.NaN
+        val lWriX = if (lWri != null && lWri.x.isFinite()) lWri.x * invW else Float.NaN
+        val rWriX = if (rWri != null && rWri.x.isFinite()) rWri.x * invW else Float.NaN
+
+        return processFrame(
+            timestampMs = timestampMs,
+            isAirborne = isAirborne,
+            leftAnkleY = lAnkY,
+            rightAnkleY = rAnkY,
+            leftWristY = lWriY,
+            rightWristY = rWriY,
+            leftWristX = lWriX,
+            rightWristX = rWriX
+        )
+    }
+
+    /**
+     * Feeds airborne state & left/right ankle and wrist positions per frame (Zero-GC).
      */
     fun processFrame(
         timestampMs: Long,
         isAirborne: Boolean,
         leftAnkleY: Float = Float.NaN,
         rightAnkleY: Float = Float.NaN,
-        bodyHeightNorm: Float = 0.45f
+        bodyHeightNorm: Float = 0.45f,
+        leftWristY: Float = Float.NaN,
+        rightWristY: Float = Float.NaN,
+        leftWristX: Float = Float.NaN,
+        rightWristX: Float = Float.NaN
     ): PlyometricSnapshot {
+        if (!isAirborne) {
+            if (leftAnkleY.isFinite()) {
+                baseLeftAnkleY = if (!hasLeftAnkleBase) {
+                    hasLeftAnkleBase = true
+                    leftAnkleY
+                } else {
+                    baseLeftAnkleY + 0.25f * (leftAnkleY - baseLeftAnkleY)
+                }
+            }
+            if (rightAnkleY.isFinite()) {
+                baseRightAnkleY = if (!hasRightAnkleBase) {
+                    hasRightAnkleBase = true
+                    rightAnkleY
+                } else {
+                    baseRightAnkleY + 0.25f * (rightAnkleY - baseRightAnkleY)
+                }
+            }
+        } else {
+            if (hasLeftAnkleBase && leftAnkleY.isFinite()) {
+                val liftL = (baseLeftAnkleY - leftAnkleY).coerceAtLeast(0f)
+                if (liftL > flightMaxLeftLift) flightMaxLeftLift = liftL
+            }
+            if (hasRightAnkleBase && rightAnkleY.isFinite()) {
+                val liftR = (baseRightAnkleY - rightAnkleY).coerceAtLeast(0f)
+                if (liftR > flightMaxRightLift) flightMaxRightLift = liftR
+            }
+        }
+
+        if (leftWristY.isFinite()) {
+            if (!hasLeftWristCycle) {
+                hasLeftWristCycle = true
+                lWristMinY = leftWristY
+                lWristMaxY = leftWristY
+                if (leftWristX.isFinite()) {
+                    hasLeftWristX = true
+                    lWristMinX = leftWristX
+                    lWristMaxX = leftWristX
+                } else {
+                    hasLeftWristX = false
+                }
+            } else {
+                lWristMinY = min(lWristMinY, leftWristY)
+                lWristMaxY = max(lWristMaxY, leftWristY)
+                if (leftWristX.isFinite()) {
+                    if (!hasLeftWristX) {
+                        hasLeftWristX = true
+                        lWristMinX = leftWristX
+                        lWristMaxX = leftWristX
+                    } else {
+                        lWristMinX = min(lWristMinX, leftWristX)
+                        lWristMaxX = max(lWristMaxX, leftWristX)
+                    }
+                }
+            }
+        }
+        if (rightWristY.isFinite()) {
+            if (!hasRightWristCycle) {
+                hasRightWristCycle = true
+                rWristMinY = rightWristY
+                rWristMaxY = rightWristY
+                if (rightWristX.isFinite()) {
+                    hasRightWristX = true
+                    rWristMinX = rightWristX
+                    rWristMaxX = rightWristX
+                } else {
+                    hasRightWristX = false
+                }
+            } else {
+                rWristMinY = min(rWristMinY, rightWristY)
+                rWristMaxY = max(rWristMaxY, rightWristY)
+                if (rightWristX.isFinite()) {
+                    if (!hasRightWristX) {
+                        hasRightWristX = true
+                        rWristMinX = rightWristX
+                        rWristMaxX = rightWristX
+                    } else {
+                        rWristMinX = min(rWristMinX, rightWristX)
+                        rWristMaxX = max(rWristMaxX, rightWristX)
+                    }
+                }
+            }
+        }
+
         if (isAirborne && !wasAirborne) {
             // Takeoff edge
             takeoffMs = timestampMs
+            flightMaxLeftLift = 0f
+            flightMaxRightLift = 0f
             if (lastLandingMs > 0L) {
                 val gct = (timestampMs - lastLandingMs).toInt()
                 if (gct in MIN_GCT_MS..MAX_GCT_MS) {
@@ -100,10 +284,49 @@ class PlyometricAnalyzer {
                 heightHead = (heightHead + 1) % RING_SIZE
                 if (heightCount < RING_SIZE) heightCount++
             }
+
+            if (flightMaxLeftLift > 1e-4f || flightMaxRightLift > 1e-4f) {
+                val denom = max(flightMaxLeftLift, flightMaxRightLift).coerceAtLeast(1e-4f)
+                val asym = (100f * abs(flightMaxLeftLift - flightMaxRightLift) / denom).coerceIn(0f, 100f)
+                val bias = ((flightMaxLeftLift - flightMaxRightLift) / denom).coerceIn(-1f, 1f)
+                ankleAsymRing[ankleAsymHead] = asym
+                ankleAsymHead = (ankleAsymHead + 1) % RING_SIZE
+                if (ankleAsymCount < RING_SIZE) ankleAsymCount++
+
+                sideBiasRing[sideBiasHead] = bias
+                sideBiasHead = (sideBiasHead + 1) % RING_SIZE
+                if (sideBiasCount < RING_SIZE) sideBiasCount++
+            }
+            if (hasLeftWristCycle && hasRightWristCycle) {
+                val spanLY = lWristMaxY - lWristMinY
+                val spanLX = if (hasLeftWristX) lWristMaxX - lWristMinX else 0f
+                val ampL = hypot(spanLX, spanLY)
+                val spanRY = rWristMaxY - rWristMinY
+                val spanRX = if (hasRightWristX) rWristMaxX - rWristMinX else 0f
+                val ampR = hypot(spanRX, spanRY)
+                if (ampL > 1e-4f || ampR > 1e-4f) {
+                    val wDenom = max(ampL, ampR).coerceAtLeast(1e-4f)
+                    val wAsym = (100f * abs(ampL - ampR) / wDenom).coerceIn(0f, 100f)
+                    val wBias = ((ampL - ampR) / wDenom).coerceIn(-1f, 1f)
+                    wristAsymRing[wristAsymHead] = wAsym
+                    wristAsymHead = (wristAsymHead + 1) % RING_SIZE
+                    if (wristAsymCount < RING_SIZE) wristAsymCount++
+
+                    sideBiasRing[sideBiasHead] = wBias
+                    sideBiasHead = (sideBiasHead + 1) % RING_SIZE
+                    if (sideBiasCount < RING_SIZE) sideBiasCount++
+                }
+            }
+            flightMaxLeftLift = 0f
+            flightMaxRightLift = 0f
+            hasLeftWristCycle = false
+            hasRightWristCycle = false
+            hasLeftWristX = false
+            hasRightWristX = false
         }
         wasAirborne = isAirborne
 
-        if (isAirborne && !leftAnkleY.isNaN() && !rightAnkleY.isNaN() && bodyHeightNorm > 0.1f) {
+        if (isAirborne && leftAnkleY.isFinite() && rightAnkleY.isFinite() && bodyHeightNorm > 0.1f) {
             val asymRatio = abs(leftAnkleY - rightAnkleY) / bodyHeightNorm
             val frameSym = (100f - asymRatio * 420f).coerceIn(45f, 100f)
             symSum += frameSym
@@ -132,6 +355,38 @@ class PlyometricAnalyzer {
 
         val sym = if (symCount > 0) (symSum / symCount).roundToInt().coerceIn(0, 100) else 100
 
+        val avgAnkleAsym = if (ankleAsymCount > 0) {
+            var s = 0f
+            for (i in 0 until ankleAsymCount) s += ankleAsymRing[i]
+            (s / ankleAsymCount).coerceIn(0f, 100f)
+        } else 0f
+
+        val avgWristAsym = if (wristAsymCount > 0) {
+            var s = 0f
+            for (i in 0 until wristAsymCount) s += wristAsymRing[i]
+            (s / wristAsymCount).coerceIn(0f, 100f)
+        } else 0f
+
+        val compositeAsym = when {
+            ankleAsymCount > 0 && wristAsymCount > 0 ->
+                (0.60f * avgAnkleAsym + 0.40f * avgWristAsym).coerceIn(0f, 100f)
+            ankleAsymCount > 0 -> avgAnkleAsym
+            wristAsymCount > 0 -> avgWristAsym
+            else -> 0f
+        }
+
+        val meanBias = if (sideBiasCount > 0) {
+            var s = 0f
+            for (i in 0 until sideBiasCount) s += sideBiasRing[i]
+            s / sideBiasCount
+        } else 0f
+
+        val domSide = when {
+            meanBias > 0.10f -> "Left"
+            meanBias < -0.10f -> "Right"
+            else -> "Balanced"
+        }
+
         val label = when {
             heightCount < 3 -> "Calibrating Force-Plate..."
             avgGct in 1..155 && avgH <= 6.5f -> "Elite Elastic Spring (GCT ${avgGct}ms)"
@@ -147,7 +402,11 @@ class PlyometricAnalyzer {
             avgGctMs = avgGct,
             reactiveStrengthIndex = rsi,
             lrSymmetryPct = sym,
-            efficiencyLabel = label
+            efficiencyLabel = label,
+            anklePeakAsymmetryPct = avgAnkleAsym,
+            wristAmplitudeAsymmetryPct = avgWristAsym,
+            bilateralAsymmetryIndexPct = compositeAsym,
+            dominantSide = domSide
         )
     }
 }

@@ -394,7 +394,11 @@ class VideoJumpAnalyzer(private val context: Context) {
 
                 val aiStartNs = if (videoLogger != null) System.nanoTime() else 0L
                 val det = jumpDetector.processFrame(poseFrame, isCountingActive = true)
-                plyometricAnalyzer.processFrame(timestampMs = currentMs, isAirborne = det.isAirborne)
+                plyometricAnalyzer.processPoseFrame(
+                    timestampMs = currentMs,
+                    isAirborne = det.isAirborne,
+                    poseFrame = poseFrame
+                )
 
                 val ropeSignal = if (useHeavyVar) {
                     val sig = opticalRopeTracker.processNv21Frame(
