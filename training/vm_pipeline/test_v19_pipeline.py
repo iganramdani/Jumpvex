@@ -122,5 +122,98 @@ class TestV19PipelineAI01(unittest.TestCase):
         self.assertTrue(torch.isfinite(t_aug).all().item())
 
 
+class TestV19PipelineAI05(unittest.TestCase):
+    def test_ai05_mlkit_domain_projection_masks_3d_z_and_preserves_20ch_schema(self):
+        import numpy as np
+
+        t_len = 90
+        ts = np.arange(t_len, dtype=np.int64) * 33
+        feats = np.zeros((t_len, extract_poses.NUM_CHANNELS), dtype=np.float32)
+        phase = np.linspace(0.0, 6.0 * np.pi, t_len, dtype=np.float32)
+        feats[:, 0] = 0.25 * np.maximum(0.0, np.sin(phase))
+        feats[:, 2] = 0.22 * np.maximum(0.0, np.sin(phase))
+        feats[:, 3] = 0.22 * np.maximum(0.0, np.sin(phase))
+        feats[:, 12] = 0.65 * np.cos(phase)  # non-zero MediaPipe 3D wrist Z delta
+        feats[:, 15] = 0.82
+
+        mlkit_feats = extract_poses.synthesize_mlkit_domain_features(ts, feats, seed=42)
+        self.assertEqual(mlkit_feats.shape, (t_len, extract_poses.NUM_CHANNELS))
+        self.assertTrue(np.isfinite(mlkit_feats).all())
+        self.assertAlmostEqual(float(np.abs(mlkit_feats[:, 12]).max()), 0.0, places=6)
+        self.assertGreaterEqual(float(mlkit_feats[:, 15].min()), 0.0)
+        self.assertLessEqual(float(mlkit_feats[:, 15].max()), 1.0)
+
+    def test_ai05_jvf8_mixed_backbone_roundtrip_preserves_has_3d_flag(self):
+        import tempfile
+        import numpy as np
+
+        with tempfile.TemporaryDirectory() as tmp:
+            bin_path = Path(tmp) / "mixed.jvxbin"
+            ts = np.arange(32, dtype=np.int64) * 33
+            f_mp = np.ones((32, extract_poses.NUM_CHANNELS), dtype=np.float32) * 0.2
+            f_ml = f_mp.copy()
+            f_ml[:, 12] = 0.0
+            records = [
+                {"name": "clip1.mp4", "ts": ts, "feats": f_mp, "gt_jumps": 4, "is_ijrc": 0, "has_3d": 1},
+                {"name": "clip1.mp4#mlkit", "ts": ts, "feats": f_ml, "gt_jumps": 4, "is_ijrc": 0, "has_3d": 0},
+            ]
+            extract_poses.write_features_v18_jvxbin(bin_path, records)
+            loaded = train_v18.load_features_v18(bin_path)
+            self.assertEqual(len(loaded), 2)
+            self.assertIs(loaded[0]["has_3d"], True)
+            self.assertIs(loaded[1]["has_3d"], False)
+            self.assertEqual(loaded[1]["name"], "clip1.mp4#mlkit")
+
+    def test_ai05_train_mixed_backbone_smoke_and_split_metrics(self):
+        import json
+        import tempfile
+        import numpy as np
+        import export_and_verify
+
+        t_len = 120
+        ts = np.arange(t_len, dtype=np.int64) * 33
+        phase = np.linspace(0.0, 12.0 * np.pi, t_len, dtype=np.float32)
+        base = np.zeros((t_len, extract_poses.NUM_CHANNELS), dtype=np.float32)
+        base[:, 0] = 0.30 * np.maximum(0.0, np.sin(phase))
+        base[:, 2] = 0.25 * np.maximum(0.0, np.sin(phase))
+        base[:, 3] = 0.25 * np.maximum(0.0, np.sin(phase))
+        base[:, 12] = 0.45 * np.sin(phase)
+        base[:, 13] = 0.65
+        base[:, 14] = 0.30
+        base[:, 15] = 0.90
+        base[:, 16] = 0.25 * np.maximum(0.0, np.sin(phase))
+        base[:, 17] = 1.20 * np.maximum(0.0, np.sin(phase))
+
+        ml_feats = extract_poses.synthesize_mlkit_domain_features(ts, base, seed=7)
+        records = [
+            {"name": "v1.mp4", "ts": ts, "feats": base.copy(), "gt_jumps": 6, "is_ijrc": 0, "has_3d": True},
+            {"name": "v2.mp4", "ts": ts, "feats": base.copy(), "gt_jumps": 6, "is_ijrc": 0, "has_3d": True},
+            {"name": "v1.mp4#mlkit", "ts": ts, "feats": ml_feats.copy(), "gt_jumps": 6, "is_ijrc": 0, "has_3d": False},
+            {"name": "v2.mp4#mlkit", "ts": ts, "feats": ml_feats.copy(), "gt_jumps": 6, "is_ijrc": 0, "has_3d": False},
+        ]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            out_dir = tmp_dir / "models"
+            golden_path = tmp_dir / "golden_vectors_v18.json"
+            ckpt_dir = tmp_dir / "ckpt"
+            metrics = train_v18.train_models(
+                records=records,
+                epochs=1,
+                out_dir=out_dir,
+                golden_path=golden_path,
+                ckpt_dir=ckpt_dir,
+                batch_size=4,
+                mixed_backbone=True,
+            )
+            metrics_file = ckpt_dir / "last_metrics.json"
+            self.assertTrue(metrics_file.exists())
+            parsed = json.loads(metrics_file.read_text(encoding="utf-8"))
+            for key in ("live_vol_acc", "studio_vol_acc", "mlkit_live_vol_acc", "mlkit_studio_vol_acc"):
+                self.assertIn(key, metrics)
+                self.assertIn(key, parsed)
+            self.assertEqual(export_and_verify.verify(out_dir, golden_path), 0)
+
+
 if __name__ == "__main__":
     unittest.main()

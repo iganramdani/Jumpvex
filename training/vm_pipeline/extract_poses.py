@@ -289,7 +289,7 @@ def knee_flexion_rad(hip, knee, ank) -> float:
 
 
 def extract_20ch_from_pose_tsv(
-    pose_path: Path, wav_path: Path, eff_w: int, eff_h: int
+    pose_path: Path, wav_path: Path, eff_w: int, eff_h: int, has_world_3d: bool = True
 ) -> tuple[np.ndarray, np.ndarray]:
     """Extract (timestamps_ms[T], features[T, 20]) matching Kotlin `KinematicSignalExtractor`."""
     aud_ts, aud_whip, aud_mad = compute_audio_200hz_features(wav_path)
@@ -432,7 +432,7 @@ def extract_20ch_from_pose_tsv(
         sh_sign = 1.0 if (l_sh and r_sh and l_sh[0] < r_sh[0]) else -1.0
         ch[10] = np.clip(abs(l_wr[0] - r_wr[0]) / sh_span, 0.0, 3.5) if (l_wr and r_wr) else 1.0
         ch[11] = np.clip(((r_wr[0] - l_wr[0]) * sh_sign) / sh_span, -2.5, 2.5) if (l_wr and r_wr) else 1.0
-        ch[12] = np.clip((l_wr[2] - r_wr[2]) / scale, -2.5, 2.5) if (l_wr and r_wr) else 0.0
+        ch[12] = np.clip((l_wr[2] - r_wr[2]) / scale, -2.5, 2.5) if (has_world_3d and l_wr and r_wr) else 0.0
         ch[13] = np.clip(abs(l_sh[0] - r_sh[0]) / scale, 0.0, 2.0) if (l_sh and r_sh) else 0.5
         ch[14] = np.clip(scale / max(eff_h, 1), 0.02, 1.0)
 
@@ -456,6 +456,36 @@ def extract_20ch_from_pose_tsv(
     return ts_arr, feats
 
 
+def synthesize_mlkit_domain_features(ts: np.ndarray, mp_feats: np.ndarray, seed: int = 42) -> np.ndarray:
+    """
+    [AI-05] Project MediaPipe 20-channel features into the ML Kit Pose Fast (`STREAM_MODE`,
+    `hasWorld3D = false`) domain so Live JVX8 & Studio ONNX learn cross-backbone invariance.
+    """
+    out = np.array(mp_feats, dtype=np.float32, copy=True)
+    if out.ndim != 2 or out.shape[0] == 0 or out.shape[1] != NUM_CHANNELS:
+        return out
+
+    out = np.nan_to_num(out, nan=0.0, posinf=6.0, neginf=-6.0)
+    # 1. Exact ML Kit Pose Fast parity: mask 3D wristDiffZNorm to 0.0
+    out[:, 12] = 0.0
+
+    # 2. Causal 1-frame STREAM_MODE EMA smoothing on distal ankle/foot signals
+    alpha = 0.82
+    for t in range(1, out.shape[0]):
+        for c in (2, 3, 4, 8, 9):
+            out[t, c] = alpha * out[t, c] + (1.0 - alpha) * out[t - 1, c]
+
+    # 3. Calibrated ML Kit spatial quantization jitter
+    rng = np.random.default_rng(seed)
+    out[:, 2:10] += rng.normal(0.0, 0.015, size=(out.shape[0], 8)).astype(np.float32)
+    out[:, 0:2] += rng.normal(0.0, 0.008, size=(out.shape[0], 2)).astype(np.float32)
+
+    # 4. Remap meanDistalConf toward ML Kit inFrameLikelihood distribution
+    out[:, 15] = np.clip(0.15 + 0.85 * np.sqrt(np.clip(out[:, 15], 0.0, 1.0)), 0.0, 1.0)
+    out[:, 12] = 0.0
+    return out.astype(np.float32)
+
+
 def write_features_v18_jvxbin(out_path: Path, records: list[dict]) -> None:
     """Write compact Little-Endian `JVF8` binary dataset for fast JVM CI + PyTorch training."""
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -469,7 +499,8 @@ def write_features_v18_jvxbin(out_path: Path, records: list[dict]) -> None:
             f.write(name_b)
             ts = rec["ts"]
             feats = rec["feats"]
-            f.write(struct.pack("<IIIB", len(ts), rec["gt_jumps"], rec["is_ijrc"], 1))
+            has_3d_byte = 1 if rec.get("has_3d", 1) else 0
+            f.write(struct.pack("<IIIB", len(ts), rec["gt_jumps"], rec["is_ijrc"], has_3d_byte))
             f.write(ts.astype("<i8").tobytes())
             f.write(feats.astype("<f4").tobytes())
 
@@ -482,9 +513,12 @@ def main() -> int:
     parser.add_argument("--manifest", default="")
     parser.add_argument("--out-bin", default="training/dataset/features_v18.jvxbin")
     parser.add_argument("--out-manifest", default="training/dataset/manifest_v18.tsv")
+    parser.add_argument("--mixed-backbone", action="store_true", help="Emit paired MediaPipe + ML Kit domain records")
+    parser.add_argument("--mlkit-poses-dir", default="training/dataset/poses_mlkit")
     args = parser.parse_args()
 
     ds_dir = Path(args.dataset_dir)
+    mlkit_poses_dir = Path(args.mlkit_poses_dir)
     gt_map = {}
 
     def load_gt_csv(csv_path: Path):
@@ -519,12 +553,30 @@ def main() -> int:
         if fname not in gt_map:
             continue
         gt, is_ijrc, notes = gt_map[fname]
-        ts, feats = extract_20ch_from_pose_tsv(ds_dir / pose_rel, ds_dir / wav_rel, int(w), int(h))
+        ts, feats = extract_20ch_from_pose_tsv(ds_dir / pose_rel, ds_dir / wav_rel, int(w), int(h), has_world_3d=True)
         if len(ts) == 0:
             continue
-        records.append({"name": fname, "ts": ts, "feats": feats, "gt_jumps": gt, "is_ijrc": is_ijrc})
+        records.append({"name": fname, "ts": ts, "feats": feats, "gt_jumps": gt, "is_ijrc": is_ijrc, "has_3d": 1})
         athlete_group = f"grp_{idx % 8}"
         manifest_lines.append(f"{vid_id}\t{fname}\t{w}\t{h}\t{dur}\t{gt}\t{is_ijrc}\t{athlete_group}\t{notes}")
+
+        if args.mixed_backbone:
+            mlkit_tsv = mlkit_poses_dir / f"{Path(pose_rel).stem}.tsv"
+            if mlkit_tsv.exists():
+                ml_ts, ml_feats = extract_20ch_from_pose_tsv(
+                    mlkit_tsv, ds_dir / wav_rel, int(w), int(h), has_world_3d=False
+                )
+            else:
+                ml_ts, ml_feats = ts, synthesize_mlkit_domain_features(ts, feats, seed=42 + idx)
+            if len(ml_ts) > 0:
+                records.append({
+                    "name": f"{fname}#mlkit",
+                    "ts": ml_ts,
+                    "feats": ml_feats,
+                    "gt_jumps": gt,
+                    "is_ijrc": is_ijrc,
+                    "has_3d": 0,
+                })
 
     write_features_v18_jvxbin(Path(args.out_bin), records)
     Path(args.out_manifest).write_text("\n".join(manifest_lines) + "\n", encoding="utf-8")

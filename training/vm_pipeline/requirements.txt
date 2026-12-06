@@ -1,5 +1,5 @@
 torch==2.5.1
-mediapipe==0.10.14
+mediapipe==0.10.21
 onnx==1.17.0
 onnxruntime==1.19.2
 opencv-python-headless==4.10.0.84

@@ -22,6 +22,10 @@ jobs:
       - name: Set up Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
+      - name: Run Rust unit tests
+        run: |
+          cargo test --manifest-path app/src/main/rust/Cargo.toml
+
       - name: Install training dependencies
         run: |
           python3 -m pip install --upgrade pip
@@ -38,9 +42,17 @@ jobs:
         run: |
           python3 .agent/scripts/verify_schema_parity.py
 
-      - name: Train models (40 epochs)
+      - name: Run Python pipeline unit tests
         run: |
-          python3 training/vm_pipeline/train_v18.py --epochs 40
+          python3 -m unittest discover -s training/vm_pipeline -p "test_*.py" -v
+
+      - name: Extract mixed-backbone 115-video dataset (MediaPipe + ML Kit)
+        run: |
+          python3 training/vm_pipeline/extract_poses.py --mixed-backbone --out-bin training/dataset/features_v19_mixed.jvxbin --out-manifest training/dataset/manifest_v19_mixed.tsv
+
+      - name: Train models (40 epochs, mixed-backbone)
+        run: |
+          python3 training/vm_pipeline/train_v18.py --features-bin training/dataset/features_v19_mixed.jvxbin --mixed-backbone --epochs 40
 
       - name: Export & verify parity
         run: |

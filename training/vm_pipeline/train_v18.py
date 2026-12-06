@@ -250,6 +250,7 @@ def apply_biomechanical_augment(
     norm_std: torch.Tensor | None = None,
     p_foot_dropout: float = 0.15,
     p_hard_negative: float = 0.10,
+    p_mlkit_mask: float = 0.0,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
     """
     GPU/CPU-vectorized biomechanical augmentation simulating real smartphone conditions:
@@ -396,6 +397,14 @@ def apply_biomechanical_augment(
                 x_aug[b, s0:s1, c_idx] = zero_active[c_idx]
             x_aug[b, s0:s1, 15] = low_conf_val
 
+    # 7. [AI-05] ML Kit Pose Fast domain masking (ch[12] wristDiffZNorm = 0 + mild distal leg jitter)
+    mlkit_mask = (~neg_mask) & (
+        (torch.rand(bsz) < p_mlkit_mask) if p_mlkit_mask > 0.0 else torch.zeros(bsz, dtype=torch.bool)
+    )
+    if mlkit_mask.any() and ch > 12:
+        x_aug[mlkit_mask, :, 12] = zero_active[12]
+        x_aug[mlkit_mask, :, 2:10] += torch.randn_like(x_aug[mlkit_mask, :, 2:10]) * 0.012
+
     return x_aug, y_aug, t_aug
 
 
@@ -422,6 +431,7 @@ def train_models(
     sam_rho: float = 0.04,
     teacher_probs_cache: Path | None = None,
     use_compile: bool = False,
+    mixed_backbone: bool = False,
     optuna_trial=None,
 ) -> dict:
     torch.manual_seed(seed)
@@ -572,6 +582,7 @@ def train_models(
                         tb=tb,
                         norm_mean=norm_mean_t if is_live else None,
                         norm_std=norm_std_t if is_live else None,
+                        p_mlkit_mask=0.50 if mixed_backbone else 0.0,
                     )
                 else:
                     xb = xb + torch.randn_like(xb) * (0.006 if is_live else 0.004)
@@ -731,9 +742,24 @@ def train_models(
         if train_studio:
             torch.save(studio_model.state_dict(), ckpt_dir / "studio_onnx.pt")
 
-    # Evaluate Strict Per-Video Accuracy + Volume Accuracy
-    live_vol, live_strict, live_det, total_gt, _ = evaluate_metrics(live_model, records, norm_mean, norm_std, is_live=True, thresh=0.48)
-    studio_vol, studio_strict, studio_det, _, _ = evaluate_metrics(studio_model, records, norm_mean, norm_std, is_live=False, thresh=0.54)
+    # Evaluate Strict Per-Video Accuracy + Volume Accuracy (MediaPipe primary + optional ML Kit split)
+    mp_records = [r for r in records if not r["name"].endswith("#mlkit")]
+    if not mp_records:
+        mp_records = records
+    mlkit_records = [r for r in records if r["name"].endswith("#mlkit")]
+    if mixed_backbone and not mlkit_records:
+        mlkit_records = [
+            {
+                **r,
+                "name": f"{r['name']}#mlkit",
+                "has_3d": False,
+                "feats": np.where(np.arange(NUM_CHANNELS) == 12, 0.0, r["feats"]).astype(np.float32),
+            }
+            for r in mp_records
+        ]
+
+    live_vol, live_strict, live_det, total_gt, _ = evaluate_metrics(live_model, mp_records, norm_mean, norm_std, is_live=True, thresh=0.48)
+    studio_vol, studio_strict, studio_det, _, _ = evaluate_metrics(studio_model, mp_records, norm_mean, norm_std, is_live=False, thresh=0.54)
 
     live_score = 0.55 * live_strict + 0.45 * live_vol - 8.0 * last_live_loss
     studio_score = 0.55 * studio_strict + 0.45 * studio_vol - 8.0 * last_studio_loss
@@ -744,6 +770,26 @@ def train_models(
         f"Combined={combined_score:.3f}",
         flush=True,
     )
+
+    mlkit_metrics: dict = {}
+    if mlkit_records:
+        ml_live_vol, ml_live_strict, ml_live_det, ml_gt, _ = evaluate_metrics(
+            live_model, mlkit_records, norm_mean, norm_std, is_live=True, thresh=0.48
+        )
+        ml_st_vol, ml_st_strict, ml_st_det, _, _ = evaluate_metrics(
+            studio_model, mlkit_records, norm_mean, norm_std, is_live=False, thresh=0.54
+        )
+        print(
+            f"MLKIT DOMAIN EVAL: Live(Strict={ml_live_strict:.2f}%, Vol={ml_live_vol:.2f}%, {ml_live_det}/{ml_gt}) | "
+            f"Studio(Strict={ml_st_strict:.2f}%, Vol={ml_st_vol:.2f}%, {ml_st_det}/{ml_gt})",
+            flush=True,
+        )
+        mlkit_metrics = {
+            "mlkit_live_vol_acc": round(ml_live_vol, 4),
+            "mlkit_live_strict_acc": round(ml_live_strict, 4),
+            "mlkit_studio_vol_acc": round(ml_st_vol, 4),
+            "mlkit_studio_strict_acc": round(ml_st_strict, 4),
+        }
 
     live_model.eval()
     studio_model.eval()
@@ -800,6 +846,7 @@ def train_models(
     # Write machine-readable metrics summary for independent Live & Studio ratchets
     metrics = {
         "target": target,
+        "mixed_backbone": bool(mixed_backbone),
         "live_vol_acc": round(live_vol, 4),
         "live_strict_acc": round(live_strict, 4),
         "live_det": live_det,
@@ -812,6 +859,7 @@ def train_models(
         "studio_score": round(studio_score, 4),
         "total_gt": total_gt,
         "combined_score": round(combined_score, 4),
+        **mlkit_metrics,
     }
     if ckpt_dir:
         (ckpt_dir / "last_metrics.json").write_text(json.dumps(metrics, indent=2), encoding="utf-8")
@@ -821,6 +869,7 @@ def train_models(
 def main() -> int:
     parser = argparse.ArgumentParser(description="Train/Fine-Tune AI Engine v18 Live JVX8 & Studio ONNX models")
     parser.add_argument("--features-bin", default="training/dataset/features_v18.jvxbin")
+    parser.add_argument("--extra-features-bin", default="", help="Optional extra .jvxbin (e.g., ML Kit domain) to merge")
     parser.add_argument("--epochs", type=int, default=40)
     parser.add_argument("--out-models-dir", default="app/src/main/assets/models")
     parser.add_argument("--golden-out", default="app/src/test/resources/golden_vectors_v18.json")
@@ -842,9 +891,14 @@ def main() -> int:
     parser.add_argument("--use-sam", action="store_true", help="Enable Sharpness-Aware Minimization (SAM)")
     parser.add_argument("--sam-rho", type=float, default=0.04)
     parser.add_argument("--compile", action="store_true", help="Enable torch.compile CPU kernel fusion")
+    parser.add_argument("--mixed-backbone", action="store_true", help="Enable ML Kit + MediaPipe mixed-backbone invariance")
     args = parser.parse_args()
 
     records = load_features_v18(Path(args.features_bin))
+    if args.extra_features_bin and Path(args.extra_features_bin).exists():
+        extra = load_features_v18(Path(args.extra_features_bin))
+        records.extend(extra)
+        print(f"Merged {len(extra)} extra records from {args.extra_features_bin}", flush=True)
     print(f"Loaded {len(records)} videos from {args.features_bin}", flush=True)
     ckpt = Path(args.ckpt_dir) if args.ckpt_dir else None
     teacher = Path(args.teacher_studio_pt) if args.teacher_studio_pt else None
@@ -872,6 +926,7 @@ def main() -> int:
         sam_rho=args.sam_rho,
         teacher_probs_cache=t_cache,
         use_compile=args.compile,
+        mixed_backbone=args.mixed_backbone,
     )
     return 0
 
