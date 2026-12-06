@@ -303,11 +303,42 @@
     drawOscilloscope();
   }
 
-  async function loadSampleCsv() {
+  const sampleSessionBanner = document.getElementById('sampleSessionBanner');
+  const SAMPLE_SESSIONS = {
+    ijru30s: {
+      file: 'sample_redmi_note9.csv',
+      label: 'IJRU 30s Sprint Sample (Xiaomi Redmi Note 9 • Heavy VAR)'
+    }
+  };
+
+  function setSampleBanner(message) {
+    if (!sampleSessionBanner) return;
+    if (!message) {
+      sampleSessionBanner.hidden = true;
+      sampleSessionBanner.innerHTML = '';
+      return;
+    }
+    sampleSessionBanner.hidden = false;
+    sampleSessionBanner.innerHTML = `<div class="meta-chip mono" style="border-color:rgba(46,229,157,0.45); color:#2ee59d;">${message}</div>`;
+  }
+
+  async function loadSampleCsv(sampleKey = 'ijru30s', opts = {}) {
+    const entry = SAMPLE_SESSIONS[sampleKey] || SAMPLE_SESSIONS.ijru30s;
     try {
-      const resp = await fetch('sample_redmi_note9.csv');
+      const resp = await fetch(entry.file);
       if (!resp.ok) throw new Error('Sample fetch failed');
       loadCsvText(await resp.text());
+      if (opts.bannerText) {
+        setSampleBanner(opts.bannerText);
+      } else if (opts.fromQuery) {
+        setSampleBanner(`⚡ Live Sample Loaded: <strong>${entry.label}</strong>`);
+      }
+      if (opts.scrollToLab) {
+        const labEl = document.getElementById('telemetry-lab');
+        if (labEl && typeof labEl.scrollIntoView === 'function') {
+          labEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }
+      }
     } catch (e) {
       hoverReadout.textContent = 'Could not load sample CSV: ' + e.message;
     }
@@ -316,6 +347,7 @@
   csvFileInput.addEventListener('change', e => {
     const file = e.target.files && e.target.files[0];
     if (!file) return;
+    setSampleBanner('');
     file.text().then(loadCsvText);
   });
   dropzone.addEventListener('dragover', e => { e.preventDefault(); dropzone.classList.add('dragover'); });
@@ -324,9 +356,12 @@
     e.preventDefault();
     dropzone.classList.remove('dragover');
     const file = e.dataTransfer.files && e.dataTransfer.files[0];
-    if (file) file.text().then(loadCsvText);
+    if (file) {
+      setSampleBanner('');
+      file.text().then(loadCsvText);
+    }
   });
-  loadSampleBtn.addEventListener('click', loadSampleCsv);
+  loadSampleBtn.addEventListener('click', () => loadSampleCsv('ijru30s', { fromQuery: true }));
   zoomSlider.addEventListener('input', drawOscilloscope);
 
   function handleInspectClientX(clientX) {
@@ -366,8 +401,31 @@
     });
   });
 
-  // Auto-load real Redmi Note 9 sample on startup!
-  loadSampleCsv();
+  // Auto-load sample session on startup (supports ?sample=ijru30s with safe fallback)
+  (function initSampleFromQuery() {
+    let rawSample = '';
+    try {
+      const params = new URLSearchParams(window.location.search || '');
+      rawSample = (params.get('sample') || '').trim().toLowerCase();
+    } catch (_) {
+      rawSample = '';
+    }
+
+    if (!rawSample) {
+      loadSampleCsv('ijru30s', { fromQuery: false, scrollToLab: false });
+      return;
+    }
+
+    if (Object.prototype.hasOwnProperty.call(SAMPLE_SESSIONS, rawSample)) {
+      loadSampleCsv(rawSample, { fromQuery: true, scrollToLab: true });
+    } else {
+      loadSampleCsv('ijru30s', {
+        fromQuery: false,
+        scrollToLab: false,
+        bannerText: `ℹ️ Unknown sample "${rawSample.replace(/[<>&"']/g, '')}" — loaded default <strong>IJRU 30s Sprint Sample</strong>.`
+      });
+    }
+  })();
 
   // =========================================================================
   // 2. INTERACTIVE TRICK KINEMATICS & ±110ms PEAK-ALIGNED SANDBOX
