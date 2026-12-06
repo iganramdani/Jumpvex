@@ -1,0 +1,21 @@
+no,drive_id,filename,duration_s,ground_truth_jumps,method,notes
+1,1-7nsr_uukNBvQA-lrkiB652xGZbsyAl4,VID_20261203_124313_121.mp4,29.3,73,Pose Curve + Visual Spot-Check,Active skipping 0.4-24.7s (~180 BPM); phone recording (trailing outro/stop excluded)
+2,1fTQCOjdoftrY1mD-AxFIHnzdj59dVc8H,VID_20261205_231602_013.mp4,22.7,48,Pose Curve + Visual Spot-Check,Active skipping 0.4-17.6s (~180 BPM); phone recording (trailing outro/stop excluded)
+3,1VuDJ4dW1JDWztBNVfeFC8o7FqEH61Ina,VID_20261205_231652_278.mp4,27.6,28,Pose Curve + Visual Spot-Check,Active skipping 3.7-23.1s (~82 BPM); phone recording (trailing outro/stop excluded)
+4,1mH4CY4MDpZxRdLc6zsx2RzURulvTQpw4,VID_20261205_231808_397.mp4,19.5,29,Pose Curve + Visual Spot-Check,Active skipping 0.7-15.4s (~120 BPM); phone recording (trailing outro/stop excluded)
+5,1v3WygkxsunRgQB0BSpWDN3lXZoBpxmck,VID_20261205_231940_799.mp4,56.8,151,Pose Curve + Visual Spot-Check,Active skipping 0.7-52.8s (~180 BPM); phone recording (trailing outro/stop excluded)
+6,1vQFYRVW7Tl9bs5j1WNuNsMy86rBX0tj3,Video by julia.the.skiing.rabbit [DetOaYOtFCn].mp4,14.5,0,Visual Inspection + Pose Curve,Negative/non-jump clip: standing rope twirls & mic releases on gravel (0 jumps)
+7,1sMfAKhlOgNDu4SVAtCHyghd9ltgIbQpv,Video by jumpropeat50 [DfJ1VW5gMSw].mp4,18.6,46,Pose Curve + Visual Spot-Check,Active skipping 0.1-18.2s (~163 BPM)
+8,1E_QDqo-hwXxa9xB1VtnQoCqFsDf1sFLz,Video by jumpropeat50 [DfVS_AFgPC6].mp4,16.7,48,Pose Curve + Visual Spot-Check,Active skipping 0.5-16.6s (~164 BPM)
+9,1WVt3MncL288EIbThY-pX7PV466rqlzEG,Video by jumpropeat50 [DfabYnrgjXc].mp4,20.5,52,Pose Curve + Visual Spot-Check,Active skipping 0.3-20.3s (~163 BPM)
+10,1pkyzBATNCg79sKaWrYlKdEABI0W8Ppfy,Video by jumpropeat50 [DfnR_dfA9gy].mp4,25.0,58,Pose Curve + Visual Spot-Check,Active skipping 0.3-24.7s (~150 BPM)
+11,15o_5BHNzs34FOQ_0zJjkS3PUIfMRNAzz,Video by jumpropeat50 [DfsgftSAsjF].mp4,20.5,51,Pose Curve + Visual Spot-Check,Active skipping 0.5-20.3s (~150 BPM)
+12,1DvH7dPLGDk8QRr4zhY0L3WW0WyZTJjCU,Video by jumpropeat50 [DgLKLPogn-l].mp4,15.4,35,Pose Curve + Visual Spot-Check,Active skipping 0.3-15.2s (~150 BPM)
+13,1MXqgq_MipOxXpWNiYVs6-4D_ZSFeIGcR,Video by jumpropeat50 [Dgf1BhOAc5O].mp4,20.2,54,Pose Curve + Visual Spot-Check,Active skipping 0.4-19.7s (~164 BPM)
+14,1E4yDKDche6dVd4GVF6rz4QGLgGnMS6yi,Video by lukas.ncj [DfkZbNatLwg].mp4,21.8,40,Pose Curve + Visual Spot-Check,Active skipping 0.2-21.7s (~100 BPM)
+15,1PaXLymRXZwYDfshVgtOlb2u6g60ffQV1,Video by nawatobichanpuru [DgkEF-NxB8u].mp4,15.5,21,Pose Curve + Visual Spot-Check,Active skipping 0.8-14.2s (~171 BPM); freestyle with out-of-frame walk (~6.6s) & high tuck/flip jumps
+16,1pXrSEvQyCYjH8IzA_BKcVhPA45GceEyV,Video by noah.woody12 [DY9viJ8uRpf].mp4,18.0,35,Pose Curve + Visual Spot-Check,Active skipping 0.7-16.4s (~150 BPM)
+17,1bB8nbPM_BmR5YzE_B9ylvN9AwojK1hHX,Video by noah.woody12 [DZ5GaQEuEgt].mp4,19.1,63,Pose Curve + Visual Spot-Check,Active skipping 0.2-18.9s (~225 BPM); fast footwork/boxer-step cadence
+18,16LvWQ4JJqcGCRT-1rcMhO-2gNA3sDlNy,Video by noah.woody12 [DZaCrp9uKRS].mp4,15.0,48,Pose Curve + Visual Spot-Check,Active skipping 0.4-14.7s (~225 BPM); fast footwork/boxer-step cadence
+19,1jYgV-FWPOT32qkXsXLmkTXGL0WLBYqSV,Video by noah.woody12 [DgkuhAQRh8K].mp4,16.6,44,Pose Curve + Visual Spot-Check,Active skipping 0.4-16.4s (~163 BPM)
+20,1rG59ywgFnm09IBz2b1deO4gmpoXjs_H4,Video by rezaa.3214 [DgjiQgnM5Jj].mp4,12.9,28,Pose Curve + Visual Spot-Check,Active skipping 0.2-12.6s (~138 BPM)
