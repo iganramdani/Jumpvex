@@ -246,6 +246,10 @@ def apply_biomechanical_augment(
     yb: torch.Tensor,
     is_live: bool,
     tb: torch.Tensor | None = None,
+    norm_mean: torch.Tensor | None = None,
+    norm_std: torch.Tensor | None = None,
+    p_foot_dropout: float = 0.15,
+    p_hard_negative: float = 0.10,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
     """
     GPU/CPU-vectorized biomechanical augmentation simulating real smartphone conditions:
@@ -253,11 +257,25 @@ def apply_biomechanical_augment(
     2. Random Time-Stretch (0.90x - 1.10x cadence perturbation)
     3. Random Audio Channel Dropout (channels 16..17 zeroed for muted / loud-EDM resilience)
     4. Calibrated Gaussian landmark jitter
+    5. [AI-01] Random Ankle/Foot Keypoint Dropout (loose pants / skirt occlusion resilience)
+    6. [AI-01] Hard Negative-Class Synthesis (rope twirl, walking, bending down)
     """
     bsz, t_len, ch = xb.shape
     x_aug = xb.clone()
     y_aug = yb.clone()
     t_aug = tb.clone() if tb is not None else None
+
+    use_norm = is_live and norm_mean is not None and norm_std is not None
+    if use_norm:
+        safe_mean = norm_mean.to(dtype=xb.dtype, device=xb.device)
+        safe_std = torch.clamp(norm_std.to(dtype=xb.dtype, device=xb.device), min=1e-4)
+        zero_active = torch.clamp((0.0 - safe_mean) / safe_std, -8.0, 8.0)
+        low_conf_val = float(torch.clamp((0.20 - safe_mean[15]) / safe_std[15], -8.0, 8.0).item()) if ch > 15 else 0.20
+    else:
+        safe_mean = None
+        safe_std = None
+        zero_active = torch.zeros(ch, dtype=xb.dtype, device=xb.device)
+        low_conf_val = 0.20
 
     # 1. Gaussian sensor jitter
     noise_std = 0.022 if is_live else 0.014
@@ -275,7 +293,8 @@ def apply_biomechanical_augment(
     # 3. Random audio dropout on ~15% of batch items (channels 16, 17)
     aud_mask = torch.rand(bsz) < 0.15
     if aud_mask.any() and ch >= 18:
-        x_aug[aud_mask, :, 16:18] = 0.0
+        x_aug[aud_mask, :, 16] = zero_active[16]
+        x_aug[aud_mask, :, 17] = zero_active[17]
 
     # 4. Random mild temporal stretch (0.90x - 1.10x) on ~20% of batch items
     stretch_mask = torch.rand(bsz) < 0.20
@@ -300,6 +319,82 @@ def apply_biomechanical_augment(
                 t_aug[stretch_mask] = ts_r[:, :, :t_len].transpose(1, 2)
             else:
                 t_aug[stretch_mask] = F.pad(ts_r, (0, t_len - new_t)).transpose(1, 2)
+
+    # 5. [AI-01] Hard Negative-Class Synthesis (standing rope twirl / arm swing, walking, bending down)
+    neg_mask = (torch.rand(bsz) < p_hard_negative) if p_hard_negative > 0.0 else torch.zeros(bsz, dtype=torch.bool)
+    if neg_mask.any() and ch >= 20:
+        t_grid = torch.arange(t_len, dtype=xb.dtype, device=xb.device) * (1.0 / 30.0)
+        for b in neg_mask.nonzero(as_tuple=False).flatten().tolist():
+            raw_ep = torch.zeros((t_len, ch), dtype=xb.dtype, device=xb.device)
+            raw_ep[:, 13] = 0.70  # cameraYawRatio
+            raw_ep[:, 14] = 0.28  # torsoScaleRatio
+            raw_ep[:, 15] = 0.88  # meanDistalConf
+            archetype = int(torch.randint(0, 3, (1,)).item())
+            if archetype == 0:
+                # Standing rope twirl / arm swing without vertical jump
+                freq = float(np.random.uniform(1.8, 4.0))
+                phase = 2.0 * np.pi * freq * t_grid + float(np.random.uniform(0.0, 2.0 * np.pi))
+                raw_ep[:, 10] = 0.85 + 0.45 * torch.sin(phase)
+                raw_ep[:, 11] = 0.65 * torch.cos(phase)
+                raw_ep[:, 12] = 0.35 * torch.sin(phase)
+                raw_ep[:, 16] = 0.30 * torch.clamp(torch.sin(phase), min=0.0)
+                raw_ep[:, 17] = 0.80 * raw_ep[:, 16]
+                raw_ep[:, 19] = 0.50 * torch.abs(torch.cos(phase))
+                raw_ep[:, 0] = 0.008 * torch.sin(phase)
+                raw_ep[:, 2] = 0.006 * torch.sin(phase)
+                raw_ep[:, 3] = 0.006 * torch.sin(phase)
+            elif archetype == 1:
+                # Walking / stepping in place (alternating knees/ankles, planted hips, no whip)
+                freq = float(np.random.uniform(0.8, 1.8))
+                phase = 2.0 * np.pi * freq * t_grid + float(np.random.uniform(0.0, 2.0 * np.pi))
+                l_step = torch.clamp(torch.sin(phase), min=0.0) * 0.14
+                r_step = torch.clamp(-torch.sin(phase), min=0.0) * 0.14
+                raw_ep[:, 2] = l_step
+                raw_ep[:, 3] = r_step
+                raw_ep[:, 4] = r_step - l_step
+                raw_ep[:, 5] = 0.15 + 0.55 * torch.clamp(torch.sin(phase), min=0.0)
+                raw_ep[:, 6] = 0.15 + 0.55 * torch.clamp(-torch.sin(phase), min=0.0)
+                raw_ep[:, 7] = 0.50 * (r_step - l_step)
+                raw_ep[:, 0] = 0.018 * torch.sin(2.0 * phase)
+                raw_ep[:, 18] = 0.40 * torch.abs(torch.cos(phase))
+            else:
+                # Bending down / picking up phone or rope
+                env = 0.5 * (1.0 - torch.cos(2.0 * np.pi * torch.linspace(0.0, 1.0, t_len, dtype=xb.dtype, device=xb.device)))
+                raw_ep[:, 0] = -0.75 * env
+                raw_ep[:, 1] = -1.10 * env
+                raw_ep[:, 5] = 0.15 + 1.15 * env
+                raw_ep[:, 6] = 0.15 + 1.15 * env
+                raw_ep[:, 10] = 0.55
+                raw_ep[:, 12] = 0.40 * env
+
+            raw_ep.add_(torch.randn_like(raw_ep) * 0.006)
+            if use_norm:
+                x_aug[b] = torch.clamp((raw_ep - safe_mean) / safe_std, -8.0, 8.0)
+            else:
+                x_aug[b] = raw_ep
+            y_aug[b, :, :] = 0.0
+            if t_aug is not None:
+                t_aug[b, :, :] = 0.0
+
+    # 6. [AI-01] Random Ankle/Foot Keypoint Dropout (only on non-negative samples; preserves jump targets)
+    drop_mask = (~neg_mask) & (
+        (torch.rand(bsz) < p_foot_dropout) if p_foot_dropout > 0.0 else torch.zeros(bsz, dtype=torch.bool)
+    )
+    if drop_mask.any() and ch >= 16 and t_len > 0:
+        for b in drop_mask.nonzero(as_tuple=False).flatten().tolist():
+            span = max(1, int(round(float(np.random.uniform(0.40, 1.0)) * t_len)))
+            s0 = int(torch.randint(0, max(1, t_len - span + 1), (1,)).item())
+            s1 = min(t_len, s0 + span)
+            mode = int(torch.randint(0, 3, (1,)).item())
+            if mode == 0:
+                cols = (2, 4, 8)
+            elif mode == 1:
+                cols = (3, 4, 9)
+            else:
+                cols = (2, 3, 4, 8, 9)
+            for c_idx in cols:
+                x_aug[b, s0:s1, c_idx] = zero_active[c_idx]
+            x_aug[b, s0:s1, 15] = low_conf_val
 
     return x_aug, y_aug, t_aug
 
@@ -340,6 +435,8 @@ def train_models(
     all_feats = np.concatenate([r["feats"] for r in records], axis=0)
     norm_mean = all_feats.mean(axis=0).astype(np.float32)
     norm_std = np.maximum(all_feats.std(axis=0), 1e-3).astype(np.float32)
+    norm_mean_t = torch.tensor(norm_mean, dtype=torch.float32)
+    norm_std_t = torch.tensor(norm_std, dtype=torch.float32)
 
     dataset = []
     for r in records:
@@ -468,7 +565,14 @@ def train_models(
                 yb = Y_all[idx]
                 tb = teacher_probs[idx] if teacher_probs is not None else None
                 if augment:
-                    xb, yb, tb = apply_biomechanical_augment(xb, yb, is_live=is_live, tb=tb)
+                    xb, yb, tb = apply_biomechanical_augment(
+                        xb,
+                        yb,
+                        is_live=is_live,
+                        tb=tb,
+                        norm_mean=norm_mean_t if is_live else None,
+                        norm_std=norm_std_t if is_live else None,
+                    )
                 else:
                     xb = xb + torch.randn_like(xb) * (0.006 if is_live else 0.004)
 
