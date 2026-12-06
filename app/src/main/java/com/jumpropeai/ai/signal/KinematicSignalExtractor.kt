@@ -3,6 +3,9 @@ package com.jumpropeai.ai.signal
 import com.jumpropeai.ai.BodyLandmark
 import com.jumpropeai.ai.LandmarkPoint
 import com.jumpropeai.ai.PoseFrame
+import com.jumpropeai.nativebridge.JumpvexNativeBridge
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.security.MessageDigest
 import kotlin.math.abs
 import kotlin.math.acos
@@ -76,6 +79,16 @@ class KinematicSignalExtractor {
         const val DT_DEVIATION_THRESHOLD = 0.20f
         const val MAX_RESAMPLE_STEPS = 6
         const val MAX_DERIVATIVE_DT_NS = 500_000_000L
+
+        // [SIG-01] Adaptive One-Euro Filter parameters (mirrored in training/vm_pipeline/extract_poses.py)
+        const val ONE_EURO_MIN_CUTOFF = 1.2f
+        const val ONE_EURO_BETA = 0.05f
+        const val ONE_EURO_D_CUTOFF = 1.0f
+        const val ONE_EURO_WINDOW = 16
+        private const val FOOT_SLOT_L_ANKLE = 0
+        private const val FOOT_SLOT_R_ANKLE = 1
+        private const val FOOT_SLOT_L_HEEL = 2
+        private const val FOOT_SLOT_R_HEEL = 3
     }
 
     private var smTorso = 120f
@@ -108,6 +121,14 @@ class KinematicSignalExtractor {
     private val prevChannels = FloatArray(FeatureFrame.NUM_CHANNELS)
     private val resampleScratch = FloatArray(FeatureFrame.NUM_CHANNELS)
 
+    // [SIG-01] Pre-allocated DirectByteBuffer pools for Zero-GC JNI One-Euro filtering (4 foot channels)
+    private val footInBuffers = Array(4) {
+        ByteBuffer.allocateDirect(ONE_EURO_WINDOW * 4).order(ByteOrder.LITTLE_ENDIAN)
+    }
+    private val footOutBuffer: ByteBuffer =
+        ByteBuffer.allocateDirect(ONE_EURO_WINDOW * 4).order(ByteOrder.LITTLE_ENDIAN)
+    private val footCounts = IntArray(4)
+
     private val lastValidY = FloatArray(BodyLandmark.entries.size)
     private val lastValidX = FloatArray(BodyLandmark.entries.size)
     private val lastValidZ = FloatArray(BodyLandmark.entries.size)
@@ -136,6 +157,7 @@ class KinematicSignalExtractor {
         prevGridTimestampNs = Long.MIN_VALUE
         prevChannels.fill(0f)
         resampleScratch.fill(0f)
+        footCounts.fill(0)
         hasLastValid.fill(false)
         dropoutFrames.fill(0)
     }
@@ -167,10 +189,22 @@ class KinematicSignalExtractor {
         val lWrist = gated(frame, BodyLandmark.LEFT_WRIST, DISTAL_MIN_CONF)
         val rWrist = gated(frame, BodyLandmark.RIGHT_WRIST, DISTAL_MIN_CONF)
 
+        // [SIG-01] Adaptive One-Euro Filter on foot keypoints (Zero-GC DirectByteBuffer pool)
+        val filterDtSec = if (lastTimestampNs != Long.MIN_VALUE) {
+            val dtNs = timestampNs - lastTimestampNs
+            if (dtNs in 1L..MAX_DERIVATIVE_DT_NS) dtNs * 1e-9f else NOMINAL_DT_SEC
+        } else {
+            NOMINAL_DT_SEC
+        }
+        val lAnkY = if (lAnk != null) filterFootY(FOOT_SLOT_L_ANKLE, lAnk.y, filterDtSec) else null
+        val rAnkY = if (rAnk != null) filterFootY(FOOT_SLOT_R_ANKLE, rAnk.y, filterDtSec) else null
+        val lHeelY = if (lHeel != null) filterFootY(FOOT_SLOT_L_HEEL, lHeel.y, filterDtSec) else null
+        val rHeelY = if (rHeel != null) filterFootY(FOOT_SLOT_R_HEEL, rHeel.y, filterDtSec) else null
+
         val shMidY = avg2(lSh?.y, rSh?.y, effH * 0.30f)
         val hipMidY = avg2(lHip?.y, rHip?.y, shMidY + effH * 0.22f)
         val rawTorso = max(abs(hipMidY - shMidY), PoseFrame.MIN_TORSO_PX)
-        val ankMidY = avg2(lAnk?.y, rAnk?.y, hipMidY + rawTorso * 1.15f)
+        val ankMidY = avg2(lAnkY, rAnkY, hipMidY + rawTorso * 1.15f)
         val rawLeg = max(abs(ankMidY - hipMidY), rawTorso * 0.85f)
 
         if (!hasBaseline) {
@@ -195,9 +229,9 @@ class KinematicSignalExtractor {
         // AC-centered vertical signals (negative = upward jump / lift)
         ch[0] = ((smHipY - hipMidY) / scale).coerceIn(-3f, 3f)
         ch[1] = ((smShoulderY - shMidY) / scale).coerceIn(-3f, 3f)
-        ch[2] = if (lAnk != null) ((smAnkleY - lAnk.y) / legScale).coerceIn(-3f, 3f) else 0f
-        ch[3] = if (rAnk != null) ((smAnkleY - rAnk.y) / legScale).coerceIn(-3f, 3f) else 0f
-        ch[4] = if (lAnk != null && rAnk != null) ((lAnk.y - rAnk.y) / legScale).coerceIn(-2.5f, 2.5f) else 0f
+        ch[2] = if (lAnkY != null) ((smAnkleY - lAnkY) / legScale).coerceIn(-3f, 3f) else 0f
+        ch[3] = if (rAnkY != null) ((smAnkleY - rAnkY) / legScale).coerceIn(-3f, 3f) else 0f
+        ch[4] = if (lAnkY != null && rAnkY != null) ((lAnkY - rAnkY) / legScale).coerceIn(-2.5f, 2.5f) else 0f
 
         // Knee flexion angles (Δθ_knee in radians, 0 = straight leg, >0 = bent)
         ch[5] = kneeFlexionRad(lHip, lKnee, lAnk)
@@ -205,8 +239,8 @@ class KinematicSignalExtractor {
         ch[7] = if (lKnee != null && rKnee != null) ((lKnee.y - rKnee.y) / legScale).coerceIn(-2.5f, 2.5f) else 0f
 
         // Foot-triangle pitch (toeY - heelY normalized by scale; detects Heel-Toe & Boxer Step)
-        ch[8] = if (lHeel != null && lToe != null) ((lToe.y - lHeel.y) / scale).coerceIn(-1.5f, 1.5f) else 0f
-        ch[9] = if (rHeel != null && rToe != null) ((rToe.y - rHeel.y) / scale).coerceIn(-1.5f, 1.5f) else 0f
+        ch[8] = if (lHeelY != null && lToe != null) ((lToe.y - lHeelY) / scale).coerceIn(-1.5f, 1.5f) else 0f
+        ch[9] = if (rHeelY != null && rToe != null) ((rToe.y - rHeelY) / scale).coerceIn(-1.5f, 1.5f) else 0f
 
         // Upper-body wrist geometry (Criss-Cross, Side Swing)
         val shSpan = if (lSh != null && rSh != null) max(abs(lSh.x - rSh.x), scale * 0.25f) else scale * 0.65f
@@ -387,5 +421,35 @@ class KinematicSignalExtractor {
         val innerAngle = acos(cosTheta).toFloat()
         // Convert interior angle (pi = straight) to flexion (0 = straight, >0 = bent)
         return (Math.PI.toFloat() - innerAngle).coerceIn(0f, 2.6f)
+    }
+
+    private fun filterFootY(slot: Int, rawY: Float, dtSec: Float): Float {
+        if (!rawY.isFinite()) return 0f
+        val safeY = if (abs(rawY) < 1e-12f) 0f else rawY
+        val safeDt = if (dtSec.isFinite() && dtSec > 1e-6f) dtSec else NOMINAL_DT_SEC
+        val inBuf = footInBuffers[slot]
+        var count = footCounts[slot]
+        if (count < ONE_EURO_WINDOW) {
+            inBuf.putFloat(count * 4, safeY)
+            count++
+            footCounts[slot] = count
+        } else {
+            for (i in 0 until ONE_EURO_WINDOW - 1) {
+                inBuf.putFloat(i * 4, inBuf.getFloat((i + 1) * 4))
+            }
+            inBuf.putFloat((ONE_EURO_WINDOW - 1) * 4, safeY)
+        }
+        val ok = JumpvexNativeBridge.filterSeriesDirect(
+            inputDirect = inBuf,
+            outputDirect = footOutBuffer,
+            count = count,
+            dtSec = safeDt,
+            minCutoff = ONE_EURO_MIN_CUTOFF,
+            beta = ONE_EURO_BETA,
+            dCutoff = ONE_EURO_D_CUTOFF
+        )
+        if (!ok) return safeY
+        val filtered = footOutBuffer.getFloat((count - 1) * 4)
+        return if (filtered.isFinite()) filtered else safeY
     }
 }

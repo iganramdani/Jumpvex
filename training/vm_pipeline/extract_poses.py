@@ -74,6 +74,65 @@ MIN_TORSO_PX = 24.0
 DISTAL_MIN_CONF = 0.40
 CORE_MIN_CONF = 0.35
 
+# [SIG-01] Adaptive One-Euro Filter parameters (mirrored with KinematicSignalExtractor.kt & Rust libjumpvex_core)
+ONE_EURO_MIN_CUTOFF = 1.2
+ONE_EURO_BETA = 0.05
+ONE_EURO_D_CUTOFF = 1.0
+ONE_EURO_FOOT_LANDMARKS = ("LEFT_ANKLE", "RIGHT_ANKLE", "LEFT_HEEL", "RIGHT_HEEL")
+
+try:
+    import jumpvex_core as _jumpvex_core
+except ImportError:
+    _jumpvex_core = None
+
+
+def one_euro_filter_series(
+    values: list[float],
+    dt_sec: float,
+    min_cutoff: float = ONE_EURO_MIN_CUTOFF,
+    beta: float = ONE_EURO_BETA,
+    d_cutoff: float = ONE_EURO_D_CUTOFF,
+) -> list[float]:
+    """Mirror Rust `OneEuroFilter` via `jumpvex_core.py_one_euro_filter_series` with exact Python fallback."""
+    if not values:
+        return []
+    if _jumpvex_core is not None and hasattr(_jumpvex_core, "py_one_euro_filter_series"):
+        return list(_jumpvex_core.py_one_euro_filter_series(values, dt_sec, min_cutoff, beta, d_cutoff))
+    safe_min_cutoff = min_cutoff if (math.isfinite(min_cutoff) and min_cutoff > 1e-6) else 1.0
+    safe_beta = beta if (math.isfinite(beta) and beta >= 0.0) else 0.0
+    safe_d_cutoff = d_cutoff if (math.isfinite(d_cutoff) and d_cutoff > 1e-6) else 1.0
+    tau = 2.0 * math.pi
+    out: list[float] = []
+    initialized = False
+    x_prev = 0.0
+    dx_prev = 0.0
+    for x in values:
+        if not math.isfinite(x):
+            out.append(x_prev if initialized else 0.0)
+            continue
+        if not initialized or not math.isfinite(dt_sec) or dt_sec <= 1e-6:
+            x_prev = 0.0 if abs(x) < 1e-12 else x
+            dx_prev = 0.0
+            initialized = True
+            out.append(x_prev)
+            continue
+        r_d = tau * safe_d_cutoff * dt_sec
+        a_d = max(0.0, min(1.0, r_d / (r_d + 1.0))) if (math.isfinite(r_d) and r_d > 0.0) else 0.0
+        dx = (x - x_prev) / dt_sec
+        dx_hat = a_d * dx + (1.0 - a_d) * dx_prev
+        if abs(dx_hat) < 1e-12:
+            dx_hat = 0.0
+        cutoff = safe_min_cutoff + safe_beta * abs(dx_hat)
+        r = tau * cutoff * dt_sec
+        a = max(0.0, min(1.0, r / (r + 1.0))) if (math.isfinite(r) and r > 0.0) else 0.0
+        x_hat = a * x + (1.0 - a) * x_prev
+        if abs(x_hat) < 1e-12:
+            x_hat = 0.0
+        out.append(x_hat)
+        x_prev = x_hat
+        dx_prev = dx_hat
+    return out
+
 # Landmark order in poses/*.tsv (17 landmarks x 4: x, y, z, conf)
 LM_NAMES = [
     "NOSE", "LEFT_SHOULDER", "RIGHT_SHOULDER", "LEFT_ELBOW", "RIGHT_ELBOW",
@@ -200,6 +259,25 @@ def extract_20ch_from_pose_tsv(
     t_len = len(rows)
     if t_len == 0:
         return np.zeros(0, np.int64), np.zeros((0, NUM_CHANNELS), np.float32)
+
+    # [SIG-01] Mirror Kotlin/Rust One-Euro Filter on foot landmark Y series
+    if t_len >= 2:
+        dts = [(rows[i][0] - rows[i - 1][0]) * 1e-3 for i in range(1, t_len) if rows[i][0] > rows[i - 1][0]]
+        dt_sec = float(np.median(dts)) if dts else (1.0 / 30.0)
+    else:
+        dt_sec = 1.0 / 30.0
+    for lm_name in ONE_EURO_FOOT_LANDMARKS:
+        idx = LM_IDX[lm_name]
+        y_idx = idx * 4 + 1
+        c_idx = idx * 4 + 3
+        raw_ys = [
+            r[2][y_idx] if (r[2][c_idx] >= DISTAL_MIN_CONF and math.isfinite(r[2][y_idx])) else float("nan")
+            for r in rows
+        ]
+        filt_ys = one_euro_filter_series(raw_ys, dt_sec)
+        for i, fy in enumerate(filt_ys):
+            if rows[i][2][c_idx] >= DISTAL_MIN_CONF and math.isfinite(fy):
+                rows[i][2][y_idx] = fy
 
     ts_arr = np.zeros(t_len, dtype=np.int64)
     feats = np.zeros((t_len, NUM_CHANNELS), dtype=np.float32)

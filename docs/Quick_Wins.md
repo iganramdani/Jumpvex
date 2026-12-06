@@ -35,8 +35,8 @@ Sebelum Engine v19 dinyatakan siap rilis ke publik via **GitHub Releases** (`arm
   - [ ] `[AI-04]` Strict Hold-Out Test Set *(menunggu 15–20 video baru + segmen negatif non-lompatan; tidak memblokir pekerjaan sinyal Fase 2)*
 
 - **Fase 2 — Ekstraksi Fitur, Rust DSP & Model v19:**
-  - [ ] **`[SIG-01]`** One-Euro Filter pada Keypoint Kaki *(Next Pending ID — bergantung pada `[AI-03]`)*
-  - [ ] `[CAM-02]` Deteksi Trip & Tolak False Positive Berbasis Jerk Analysis *(bergantung pada `[AI-03]` & `[SIG-01]`)*
+  - [x] **`[SIG-01]`** One-Euro Filter pada Keypoint Kaki *(bergantung pada `[AI-03]`)*
+  - [ ] **`[CAM-02]`** Deteksi Trip & Tolak False Positive Berbasis Jerk Analysis *(Next Pending ID — bergantung pada `[AI-03]` & `[SIG-01]`)*
   - [ ] `[AI-02]` Cross-Modal Gating & Kinematic Phase Lock *(bergantung pada `[SIG-04]`, `[SIG-01]`, `[CAM-02]`)*
   - [ ] `[AI-06]` Sub-Band Audio Split (60–250 Hz vs 2.5–8 kHz) & HPSS 9–11 Frame di **Rust (`libjumpvex_core.so`)**
   - [ ] `[AI-01]` Keypoint Dropout & Negative-Class Augmentation (`training/vm_pipeline/train_v18.py`)
@@ -71,7 +71,7 @@ Sebelum Engine v19 dinyatakan siap rilis ke publik via **GitHub Releases** (`arm
 
 ## 2. Quick Wins Sinyal, Sinkronisasi & Infrastruktur (`[SIG-*]`)
 
-- [ ] **`[SIG-01]` Adaptive One-Euro Filter (`OneEuroFilter` in Rust + JNI + PyO3) *(Next Pending ID)*:**
+- [x] **`[SIG-01]` Adaptive One-Euro Filter (`OneEuroFilter` in Rust + JNI + PyO3):**
   - Wire `JumpvexNativeBridge.filterSeriesDirect` ke `KinematicSignalExtractor.kt` untuk `LEFT_ANKLE`, `RIGHT_ANKLE`, `LEFT_HEEL`, dan `RIGHT_HEEL` menggunakan pre-allocated `DirectByteBuffer` pools (Zero-GC; guard anti-denormal `< 1e-12f` & `dt <= 0`) untuk menstabilkan **GCT ms** dan meredam *jitter* pose tanpa menambah latensi *(bergantung pada `[AI-03]`)*.
   - **Mandatory Parity Gate:** Mirror parameter `OneEuroFilter` (`min_cutoff`, `beta`, `d_cutoff`) melalui `jumpvex_core.py_one_euro_filter_series` di `training/vm_pipeline/extract_poses.py` dan verifikasi via `python3 .agent/scripts/verify_schema_parity.py`.
 - [x] **`[SIG-02]` Sinkronisasi Jam Tunggal & Hardware Audio Timestamp:** Samakan seluruh timestamp `CameraX` dan `AudioRecord` di `MonotonicClockSync.kt` menggunakan `SystemClock.elapsedRealtimeNanos()` + `AudioRecord.getTimestamp()` + `ImageProxy.imageInfo.timestamp` agar nol *clock drift* & memangkas jitter 15–40 ms.
