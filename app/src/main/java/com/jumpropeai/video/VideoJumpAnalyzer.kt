@@ -37,6 +37,7 @@ import com.jumpropeai.ai.PlyometricSnapshot
 import com.jumpropeai.ai.PoseFrame
 import com.jumpropeai.ai.RichTelemetrySeries
 import com.jumpropeai.ai.RopeAngularVelocityEngine
+import com.jumpropeai.ai.decoder.RopeToLandingEstimator
 import com.jumpropeai.ai.signal.FeatureFrame
 import com.jumpropeai.ai.signal.KinematicSignalExtractor
 import com.jumpropeai.ai.temporal.LiveCausalJvx8Core
@@ -49,6 +50,7 @@ import com.jumpropeai.audio.StftAudioEngine
 import com.jumpropeai.debug.SessionDiagnosticLogger
 import com.jumpropeai.metrics.MetricsTracker
 import com.jumpropeai.metrics.RopeType
+import com.jumpropeai.nativebridge.JumpvexNativeBridge
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
@@ -1263,10 +1265,12 @@ class VideoJumpAnalyzer(private val context: Context) {
             } else {
                 null
             }
+            var onnxSubFramePeaks: List<Double>? = null
             if (!useIjrcResult && biNeuralPreds != null && collectedPoses.size == biNeuralPreds.size) {
                 val resolvedTimestamps: List<Long>? = if (studioOnnxPrimaryLoaded) {
-                    // Primary Heavy VAR counter: exact Studio Bidirectional ONNX peak-finder (thresh=0.54, minDist=5 frames)
+                    // Primary Heavy VAR counter: Studio Bidirectional ONNX peak-finder + parabolic sub-frame refinement ([CAM-05])
                     val onnxPeaks = ArrayList<Long>()
+                    val subPeaks = ArrayList<Double>()
                     val n = biNeuralPreds.size
                     val minDistFrames = 5
                     var lastPeakIdx = -minDistFrames
@@ -1276,16 +1280,33 @@ class VideoJumpAnalyzer(private val context: Context) {
                         val prevP = if (i > 0) biNeuralPreds[i - 1].jumpPeakProb else 0f
                         val nextP = if (i + 1 < n) biNeuralPreds[i + 1].jumpPeakProb else 0f
                         if (p >= prevP && p > nextP) {
+                            val stepMs = if (i in 1 until n - 1) {
+                                ((collectedPoses[i + 1].timestampMs - collectedPoses[i - 1].timestampMs) * 0.5)
+                                    .coerceIn(5.0, 100.0)
+                            } else {
+                                33.3333
+                            }
+                            val refinedMs = JumpvexNativeBridge.interpolatePeakMs(
+                                yPrev = prevP,
+                                yCurr = p,
+                                yNext = nextP,
+                                frameTimestampMs = collectedPoses[i].timestampMs.toDouble(),
+                                frameStepMs = stepMs
+                            )
+                            val roundedMs = kotlin.math.round(refinedMs).toLong()
                             if (i - lastPeakIdx >= minDistFrames) {
-                                onnxPeaks.add(collectedPoses[i].timestampMs)
+                                onnxPeaks.add(roundedMs)
+                                subPeaks.add(refinedMs)
                                 lastPeakIdx = i
                             } else if (onnxPeaks.isNotEmpty() && p > biNeuralPreds[lastPeakIdx].jumpPeakProb) {
                                 // Keep the strictly higher peak within the refractory window
-                                onnxPeaks[onnxPeaks.lastIndex] = collectedPoses[i].timestampMs
+                                onnxPeaks[onnxPeaks.lastIndex] = roundedMs
+                                subPeaks[subPeaks.lastIndex] = refinedMs
                                 lastPeakIdx = i
                             }
                         }
                     }
+                    if (subPeaks.isNotEmpty()) onnxSubFramePeaks = subPeaks
                     if (onnxPeaks.isNotEmpty()) onnxPeaks else null
                 } else if (!effectiveShuffle && !jumpDetector.hadSpeedSprint) {
                     val rescuedTimes = NeuralVarEngine.rescueMissedRhythmicJumps(collectedPoses, biNeuralPreds, jumpTimestamps)
@@ -1327,7 +1348,7 @@ class VideoJumpAnalyzer(private val context: Context) {
             val avgRpmFinal = if (totalJumpsFinal > 0) (totalJumpsFinal * 60_000.0 / activeSpanMs).roundToInt() else 0
             val visPassArr = visualPassTimestamps.toLongArray()
 
-            val richSeries = RopeAngularVelocityEngine.buildTelemetrySeries(
+            val baseRichSeries = RopeAngularVelocityEngine.buildTelemetrySeries(
                 durationMs = finalDur,
                 poseFrames = collectedPoses,
                 audioFlux = audioFlux200Hz,
@@ -1335,6 +1356,17 @@ class VideoJumpAnalyzer(private val context: Context) {
                 ijrcSummary = if (useIjrcResult) ijrcSummary else null,
                 neuralPredictions = biNeuralPreds,
                 visualPassTimestampsMs = visPassArr
+            )
+            val jumpSubMs = onnxSubFramePeaks ?: jumpTimestamps.map { it.toDouble() }
+            val r2lSummary = RopeToLandingEstimator.computeLatencies(
+                poses = collectedPoses,
+                audioFlux200Hz = audioFlux200Hz,
+                jumpTimestampsMs = jumpSubMs
+            )
+            val richSeries = baseRichSeries.copy(
+                meanRopeToLandingMs = r2lSummary.meanLatencyMs,
+                medianRopeToLandingMs = r2lSummary.medianLatencyMs,
+                ropeToLandingSamplesMs = r2lSummary.perJumpLatencyMs
             )
 
             val formSnap = kineticTrickCoach.currentFormSnapshot()

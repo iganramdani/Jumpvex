@@ -3,8 +3,10 @@ package com.jumpropeai.ai.decoder
 import com.jumpropeai.ai.signal.FeatureFrame
 import com.jumpropeai.ai.signal.PhysicalScaleCalibrator
 import com.jumpropeai.ai.temporal.TemporalOutput
+import com.jumpropeai.nativebridge.JumpvexNativeBridge
 import kotlin.math.abs
 import kotlin.math.max
+import kotlin.math.roundToLong
 
 data class IjrcSprintSummaryV18(
     val rightFootJudgeScore: Int,
@@ -65,6 +67,7 @@ class IjrcSprintDecoder(
     private var prevStepScore = 0f
     private var prevPrevStepScore = 0f
     private var prevTs = 0L
+    private var prevPrevTs = 0L
     private var prevRightBias = 0f
     private var prevAudioZ = 0f
     private var prevOptE = 0f
@@ -91,6 +94,7 @@ class IjrcSprintDecoder(
         prevStepScore = 0f
         prevPrevStepScore = 0f
         prevTs = 0L
+        prevPrevTs = 0L
         prevRightBias = 0f
         prevAudioZ = 0f
         prevOptE = 0f
@@ -160,6 +164,7 @@ class IjrcSprintDecoder(
             lastWasRightFoot = false
             prevPrevStepScore = 0f
             prevStepScore = 0f
+            prevPrevTs = 0L
             prevTs = ts
             prevPrevLiftMm = 0f
             prevLiftMm = 0f
@@ -204,12 +209,26 @@ class IjrcSprintDecoder(
             // Cluster intra-step whip+slap acoustic doublets (40–75 ms apart) into a single step
             val isDoubletCluster = dt in 1L..DOUBLET_CLUSTER_MAX_MS && (prevTs - lastRawAudioPulseMs) <= DOUBLET_CLUSTER_MAX_MS
             if (!isDoubletCluster && dt >= MIN_ALTERNATING_REFRACTORY_MS) {
+                val stepMs = if (prevPrevTs > 0L && prevTs > prevPrevTs) {
+                    (prevTs - prevPrevTs).toDouble().coerceIn(5.0, 100.0)
+                } else {
+                    33.3333
+                }
+                val refinedMs = JumpvexNativeBridge.interpolatePeakMs(
+                    yPrev = prevPrevStepScore,
+                    yCurr = prevStepScore,
+                    yNext = fusedScore,
+                    frameTimestampMs = prevTs.toDouble(),
+                    frameStepMs = stepMs
+                )
+                val roundedMs = refinedMs.roundToLong()
+
                 // Explicit right-foot attribution anchored by phase bias & alternating transition
                 val isRight = when {
                     abs(prevRightBias) >= 0.18f -> prevRightBias > 0f
                     else -> !lastWasRightFoot
                 }
-                lastStepMs = prevTs
+                lastStepMs = roundedMs
                 if (prevAudioZ > 1.2f) lastRawAudioPulseMs = prevTs
                 lastWasRightFoot = isRight
                 totalSteps++
@@ -221,16 +240,18 @@ class IjrcSprintDecoder(
                     else -> StepSource.VISION
                 }
                 event = DecodedEvent(
-                    timestampMs = prevTs,
+                    timestampMs = roundedMs,
                     isRightFoot = isRight,
                     confidence = prevStepScore.coerceIn(0f, 1f),
-                    source = src
+                    source = src,
+                    subFrameTimestampMs = refinedMs
                 )
             }
         }
 
         prevPrevStepScore = prevStepScore
         prevStepScore = fusedScore
+        prevPrevTs = prevTs
         prevTs = ts
         prevRightBias = rightBias
         prevAudioZ = audioZ

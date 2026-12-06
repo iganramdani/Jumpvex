@@ -1,9 +1,15 @@
 package com.jumpropeai.ai.decoder
 
+import com.jumpropeai.ai.BodyLandmark
+import com.jumpropeai.ai.PoseFrame
 import com.jumpropeai.ai.signal.FeatureFrame
 import com.jumpropeai.ai.signal.PhysicalScaleCalibrator
 import com.jumpropeai.ai.temporal.TemporalOutput
+import com.jumpropeai.audio.FluxSample
+import com.jumpropeai.nativebridge.JumpvexNativeBridge
 import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToLong
 
 enum class SessionMode {
     AUTO,
@@ -26,8 +32,152 @@ data class DecodedEvent(
     val source: StepSource,
     val jumpAmplitude: Float = 0f,
     val flightMs: Long = 0L,
-    val isTrip: Boolean = false
+    val isTrip: Boolean = false,
+    val subFrameTimestampMs: Double = timestampMs.toDouble(),
+    val ropeToLandingMs: Float = Float.NaN
 )
+
+data class RopeToLandingSummary(
+    val perJumpLatencyMs: FloatArray = FloatArray(0),
+    val meanLatencyMs: Float = Float.NaN,
+    val medianLatencyMs: Float = Float.NaN,
+    val validPairs: Int = 0
+)
+
+object RopeToLandingEstimator {
+
+    private fun ankleYAt(pose: PoseFrame): Float {
+        val lAnk = pose.landmarks[BodyLandmark.LEFT_ANKLE] ?: pose.landmarks[BodyLandmark.LEFT_HEEL]
+        val rAnk = pose.landmarks[BodyLandmark.RIGHT_ANKLE] ?: pose.landmarks[BodyLandmark.RIGHT_HEEL]
+        val ly = lAnk?.y?.takeIf { it.isFinite() }
+        val ry = rAnk?.y?.takeIf { it.isFinite() }
+        return when {
+            ly != null && ry != null -> 0.5f * (ly + ry)
+            ly != null -> ly
+            ry != null -> ry
+            else -> Float.NaN
+        }
+    }
+
+    fun computeLatencies(
+        poses: List<PoseFrame>,
+        audioFlux200Hz: List<FluxSample>,
+        jumpTimestampsMs: List<Double>
+    ): RopeToLandingSummary {
+        if (poses.size < 3 || audioFlux200Hz.size < 3 || jumpTimestampsMs.isEmpty()) {
+            return RopeToLandingSummary()
+        }
+        val collected = ArrayList<Float>(jumpTimestampsMs.size)
+        for (tJump in jumpTimestampsMs) {
+            if (!tJump.isFinite()) continue
+            val landWinStart = tJump - 120.0
+            val landWinEnd = tJump + 180.0
+            var bestPoseIdx = -1
+            var bestAnkleY = Float.NEGATIVE_INFINITY
+
+            for (i in 1 until poses.size - 1) {
+                val ts = poses[i].timestampMs.toDouble()
+                if (ts < landWinStart || ts > landWinEnd) continue
+                val yPrev = ankleYAt(poses[i - 1])
+                val yCurr = ankleYAt(poses[i])
+                val yNext = ankleYAt(poses[i + 1])
+                if (!yPrev.isFinite() || !yCurr.isFinite() || !yNext.isFinite()) continue
+                if (yCurr >= yPrev && yCurr > yNext && yCurr > min(yPrev, yNext)) {
+                    if (yCurr > bestAnkleY) {
+                        bestAnkleY = yCurr
+                        bestPoseIdx = i
+                    }
+                }
+            }
+            if (bestPoseIdx < 0) continue
+
+            val pPrev = poses[bestPoseIdx - 1]
+            val pCurr = poses[bestPoseIdx]
+            val pNext = poses[bestPoseIdx + 1]
+            val poseStepMs = if (pNext.timestampMs > pPrev.timestampMs) {
+                ((pNext.timestampMs - pPrev.timestampMs) * 0.5).coerceIn(5.0, 100.0)
+            } else {
+                33.3333
+            }
+            val tLandMs = JumpvexNativeBridge.interpolatePeakMs(
+                yPrev = ankleYAt(pPrev),
+                yCurr = ankleYAt(pCurr),
+                yNext = ankleYAt(pNext),
+                frameTimestampMs = pCurr.timestampMs.toDouble(),
+                frameStepMs = poseStepMs
+            )
+
+            val ropeWinStart = tLandMs - 80.0
+            val ropeWinEnd = tLandMs + 20.0
+            var hasCoincident = false
+            for (j in 0 until audioFlux200Hz.size) {
+                val ft = audioFlux200Hz[j].timestampMs.toDouble()
+                if (ft in ropeWinStart..ropeWinEnd && audioFlux200Hz[j].coincidentJumpEnergy > 0f) {
+                    hasCoincident = true
+                    break
+                }
+            }
+            var bestAudioIdx = -1
+            var bestAudioEnergy = 0f
+            for (j in 1 until audioFlux200Hz.size - 1) {
+                val ft = audioFlux200Hz[j].timestampMs.toDouble()
+                if (ft < ropeWinStart || ft > ropeWinEnd) continue
+                val sPrev = audioFlux200Hz[j - 1]
+                val sCurr = audioFlux200Hz[j]
+                val sNext = audioFlux200Hz[j + 1]
+                val ePrev = if (hasCoincident) sPrev.coincidentJumpEnergy else max(sPrev.whooshHigh, sPrev.wideHigh)
+                val eCurr = if (hasCoincident) sCurr.coincidentJumpEnergy else max(sCurr.whooshHigh, sCurr.wideHigh)
+                val eNext = if (hasCoincident) sNext.coincidentJumpEnergy else max(sNext.whooshHigh, sNext.wideHigh)
+                if (eCurr > 0f && eCurr >= ePrev && eCurr > eNext && eCurr > bestAudioEnergy) {
+                    bestAudioEnergy = eCurr
+                    bestAudioIdx = j
+                }
+            }
+            if (bestAudioIdx < 0) continue
+
+            val aPrev = audioFlux200Hz[bestAudioIdx - 1]
+            val aCurr = audioFlux200Hz[bestAudioIdx]
+            val aNext = audioFlux200Hz[bestAudioIdx + 1]
+            val ePrev = if (hasCoincident) aPrev.coincidentJumpEnergy else max(aPrev.whooshHigh, aPrev.wideHigh)
+            val eCurr = if (hasCoincident) aCurr.coincidentJumpEnergy else max(aCurr.whooshHigh, aCurr.wideHigh)
+            val eNext = if (hasCoincident) aNext.coincidentJumpEnergy else max(aNext.whooshHigh, aNext.wideHigh)
+            val audioStepMs = if (aNext.timestampMs > aPrev.timestampMs) {
+                ((aNext.timestampMs - aPrev.timestampMs) * 0.5).coerceIn(2.0, 25.0)
+            } else {
+                5.0
+            }
+            val tRopeMs = JumpvexNativeBridge.interpolatePeakMs(
+                yPrev = ePrev,
+                yCurr = eCurr,
+                yNext = eNext,
+                frameTimestampMs = aCurr.timestampMs.toDouble(),
+                frameStepMs = audioStepMs
+            )
+
+            val latencyMs = (tLandMs - tRopeMs).toFloat()
+            if (latencyMs.isFinite() && latencyMs in -10f..120f) {
+                collected.add(latencyMs)
+            }
+        }
+        if (collected.isEmpty()) {
+            return RopeToLandingSummary()
+        }
+        val arr = FloatArray(collected.size) { collected[it] }
+        var sum = 0.0
+        for (v in arr) sum += v.toDouble()
+        val mean = (sum / arr.size).toFloat()
+        val sorted = arr.copyOf()
+        sorted.sort()
+        val mid = sorted.size / 2
+        val median = if ((sorted.size and 1) == 1) sorted[mid] else 0.5f * (sorted[mid - 1] + sorted[mid])
+        return RopeToLandingSummary(
+            perJumpLatencyMs = arr,
+            meanLatencyMs = mean,
+            medianLatencyMs = median,
+            validPairs = arr.size
+        )
+    }
+}
 
 interface ModeDecoder {
     fun reset()
@@ -37,8 +187,8 @@ interface ModeDecoder {
 
 /**
  * Unified standard jump decoder for Regular / Freestyle / Shuffle sessions.
- * Combines neural `pJump` & `pActive` with calibrated kinematic hip/ankle phase lock (`>= 1.5 cm`)
- * and physical refractory cooldown gating (`>= 100 ms`).
+ * Combines neural `pJump` & `pActive` with calibrated kinematic hip/ankle phase lock (`>= 1.5 cm`),
+ * physical refractory cooldown gating (`>= 100 ms`), and sub-frame parabolic peak interpolation (`[CAM-05]`).
  */
 class StandardSkipDecoder(
     private var scaleCalibrator: PhysicalScaleCalibrator? = null
@@ -61,6 +211,7 @@ class StandardSkipDecoder(
     private var prevProb = 0f
     private var prevPrevProb = 0f
     private var prevTs = 0L
+    private var prevPrevTs = 0L
     private var prevHipLift = 0f
     private var prevLiftMm = 0f
     private var prevPrevLiftMm = 0f
@@ -78,6 +229,7 @@ class StandardSkipDecoder(
         prevProb = 0f
         prevPrevProb = 0f
         prevTs = 0L
+        prevPrevTs = 0L
         prevHipLift = 0f
         prevLiftMm = 0f
         prevPrevLiftMm = 0f
@@ -111,6 +263,7 @@ class StandardSkipDecoder(
             lastTripMs = ts
             prevPrevProb = 0f
             prevProb = 0f
+            prevPrevTs = 0L
             prevTs = ts
             prevHipLift = feature.channels[0]
             prevPrevLiftMm = 0f
@@ -160,24 +313,39 @@ class StandardSkipDecoder(
             prevProb > p &&
             (prevTs - lastJumpMs) >= MIN_JUMP_REFRACTORY_MS
         ) {
-            lastJumpMs = prevTs
+            val stepMs = if (prevPrevTs > 0L && prevTs > prevPrevTs) {
+                (prevTs - prevPrevTs).toDouble().coerceIn(5.0, 100.0)
+            } else {
+                33.3333
+            }
+            val refinedMs = JumpvexNativeBridge.interpolatePeakMs(
+                yPrev = prevPrevProb,
+                yCurr = prevProb,
+                yNext = p,
+                frameTimestampMs = prevTs.toDouble(),
+                frameStepMs = stepMs
+            )
+            val roundedMs = refinedMs.roundToLong()
+            lastJumpMs = roundedMs
             val src = when {
                 feature.channels[17] > 1.4f && prevHipLift > 0.06f -> StepSource.FUSED
                 feature.channels[17] > 1.6f -> StepSource.AUDIO
                 else -> StepSource.VISION
             }
             event = DecodedEvent(
-                timestampMs = prevTs,
+                timestampMs = roundedMs,
                 isRightFoot = true,
                 confidence = prevProb,
                 source = src,
                 jumpAmplitude = max(0f, prevHipLift),
-                flightMs = lastFlightMs
+                flightMs = lastFlightMs,
+                subFrameTimestampMs = refinedMs
             )
         }
 
         prevPrevProb = prevProb
         prevProb = p
+        prevPrevTs = prevTs
         prevTs = ts
         prevHipLift = hipLift
         prevPrevLiftMm = prevLiftMm
@@ -231,7 +399,17 @@ class StandardSkipDecoder(
                 pCur > pNext &&
                 (f.timestampMs - lastMs) >= MIN_JUMP_REFRACTORY_MS
             ) {
-                lastMs = f.timestampMs
+                val stepMs = ((features[i + 1].timestampMs - features[i - 1].timestampMs) * 0.5)
+                    .coerceIn(5.0, 100.0)
+                val refinedMs = JumpvexNativeBridge.interpolatePeakMs(
+                    yPrev = pPrev,
+                    yCurr = pCur,
+                    yNext = pNext,
+                    frameTimestampMs = f.timestampMs.toDouble(),
+                    frameStepMs = stepMs
+                )
+                val roundedMs = refinedMs.roundToLong()
+                lastMs = roundedMs
                 val src = when {
                     f.channels[17] > 1.3f && f.channels[0] > 0.05f -> StepSource.FUSED
                     f.channels[17] > 1.5f -> StepSource.AUDIO
@@ -239,12 +417,13 @@ class StandardSkipDecoder(
                 }
                 events.add(
                     DecodedEvent(
-                        timestampMs = f.timestampMs,
+                        timestampMs = roundedMs,
                         isRightFoot = true,
                         confidence = pCur,
                         source = src,
                         jumpAmplitude = max(0f, f.channels[0]),
-                        flightMs = 0L
+                        flightMs = 0L,
+                        subFrameTimestampMs = refinedMs
                     )
                 )
             }

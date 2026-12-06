@@ -37,7 +37,10 @@ data class RichTelemetrySeries(
     val peakRopeRps: Float = 0f,
     val totalRopeTurns: Int = 0,
     val verifiedVisualRopePasses: Int = 0,
-    val meanNeuralConfidencePct: Int = 0
+    val meanNeuralConfidencePct: Int = 0,
+    val meanRopeToLandingMs: Float = Float.NaN,
+    val medianRopeToLandingMs: Float = Float.NaN,
+    val ropeToLandingSamplesMs: FloatArray = FloatArray(0)
 )
 
 /**
