@@ -1,22 +1,12 @@
 # 02 — Anti-False-Positive Verification Rules
 
-## Mandatory `Tests > 0`
-- NEVER treat Gradle `BUILD SUCCESSFUL` as passing if `0 tests completed` (silent test skip). Always verify executed test count > 0.
+## [CRITICAL / BLOCKING] Verification Gates
+- **Mandatory `Tests > 0`:** NEVER treat Gradle `BUILD SUCCESSFUL` as pass if `0 tests completed`. Always use `bash .agent/scripts/verify_gradle.sh`.
+- **Anti-Trivial Assertions:** Assert physical failure edge-cases (e.g., clock drift `> 40 ms`, `dt <= 0` resampling, `0` jumps on rope trip). NEVER write trivial `assertNotNull` or `assertTrue(x >= 0)`.
+- **Reproduce-First Falsification:** Write 1 failing edge-case unit test (`dt <= 0`, `NaN`/`Inf`, drift `> 40 ms`, Camera2 `LEGACY` null) BEFORE patching.
+- **Concurrency & Numerical Guards:** Prevent torn reads across `CameraX` / `AudioRecord` / Compose UI and dangling JNI pointers. Guard divisions, `acos`/`sqrt`, and filters against `/0` & `NaN` propagation.
+- **Blast-Radius Check:** Verify adjacent paths (Live / Studio Fast / Heavy VAR) preserve `01` Train-Serve Parity & `33.3 ms` grid.
 
-## Anti-Trivial Assertions
-- Every new unit test MUST assert specific physical failure edge-cases (e.g., audio-camera timestamp drift > 40 ms, `dt` resampling accuracy, or 0 counted jumps during a rope trip).
-- NEVER write trivial assertions such as mere `assertNotNull` or `assertTrue(x >= 0)`.
-
-## Root-Cause First & Minimal Diff
-- State the root cause in `<= 2` sentences before fixing any bug or regression.
-- Modify only target lines; do not reformat or refactor unrelated code.
-
-## 3x Retry Stop
-- Abort after **3 consecutive failed attempts** on a single ID.
-- Run `git checkout -- .` on unstable files and report the 3 attempted approaches plus error logs to the user.
-
-## Bug-Hunting & Root-Cause Taxonomy
-- **Reproduce-First Falsification:** Never patch a symptom without first writing a deterministic unit test that triggers the exact failure state (`dt <= 0`, `NaN`/`Inf`, clock drift `>40 ms`, or Camera2 `LEGACY` null capability).
-- **Cross-Boundary & Concurrency Guards:** Audit thread-safety between CameraX `ImageAnalysis` executor, `AudioRecord` thread, and Compose UI state (preventing torn reads on shared primitive buffers and dangling pointers across JNI boundaries).
-- **Silent Numerical Corruption Prevention:** Guard all DSP/kinematic divisions, `acos`/`sqrt`, and One-Euro/resampling equations against division-by-zero and `NaN` propagation that silently poison downstream JVX8/ONNX tensors without throwing exceptions.
-- **Blast-Radius & Regression Check:** Before closing any bug fix, verify adjacent paths (Live vs. Studio Fast vs. Heavy VAR) so fixing one mode does not break train-serve parity or `33.3 ms` temporal grid alignment.
+## [WORKFLOW] Debugging Discipline
+- **Root-Cause First & Minimal Diff:** State root cause in `<= 2` sentences; edit target lines only (no unrelated refactors).
+- **3x Retry Stop:** Abort after 3 consecutive failures on 1 ID -> `git checkout -- .` on unstable files -> report 3 attempts + error logs in Bahasa Indonesia.

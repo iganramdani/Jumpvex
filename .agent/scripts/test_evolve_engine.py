@@ -178,6 +178,28 @@ class TestEvolveEngine(unittest.TestCase):
         self.assertIn("Covered IDs: 2/3", out)
         self.assertIn("Uncovered IDs: [UI-01]", out)
 
+    def test_learn_preserves_up_to_150_chars_without_truncation(self):
+        note = "[SIG-07]: Legacy Mali-G52/Adreno 3xx-612 & Helio G85 GPUs stall on MediaPipe GPU; force XNNPACK via SocGpuBlacklist."
+        self.assertGreater(len(note), 110)
+        self.assertLessEqual(len(note), 150)
+        with contextlib.redirect_stdout(io.StringIO()):
+            added = evolve_engine.learn(note)
+        self.assertEqual(added, 1)
+        self.assertIn("SocGpuBlacklist.", evolve_engine._read_text(self.mem_path))
+
+    def test_promote_prunes_matching_learned_entry_from_memory(self):
+        with contextlib.redirect_stdout(io.StringIO()):
+            evolve_engine.learn("[SIG-07]: Force XNNPACK via SocGpuBlacklist on legacy GPUs.")
+            evolve_engine.learn("[AI-05]: Keep mediapipe==0.10.21 for Py3.12 CI.")
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            changed = evolve_engine.promote("auto", "[SIG-07]: Force XNNPACK via SocGpuBlacklist on legacy GPUs.")
+        self.assertTrue(changed)
+        self.assertIn("pruned 1 from MEMORY.md", buf.getvalue())
+        mem = evolve_engine._read_text(self.mem_path)
+        self.assertNotIn("[SIG-07]", mem)
+        self.assertIn("[AI-05]", mem)
+
 
 if __name__ == "__main__":
     unittest.main()

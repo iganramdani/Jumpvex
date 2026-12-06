@@ -68,7 +68,7 @@ SKILL_ALIASES = {
 }
 
 
-def sanitize(s, max_len=110):
+def sanitize(s, max_len=150):
     s = re.sub(r"(/home|/Users|/root)/[^\s:'\"]+", "<path>", s)
     s = re.sub(r"[A-Za-z]:\\[^\s:'\"]+", "<path>", s)
     s = re.sub(r"(ghp_|github_pat_|sk-|AKIA)[A-Za-z0-9_\-]{8,}", "<secret>", s)
@@ -213,7 +213,7 @@ def learn(note=""):
     d = datetime.date.today().isoformat()
     entries = []
     if note:
-        entries.append("- %s [%s] %s" % (d, domain(note), sanitize(note, 110)))
+        entries.append("- %s [%s] %s" % (d, domain(note), sanitize(note, 150)))
     else:
         fl = failures()
         if not fl:
@@ -244,6 +244,29 @@ def learn(note=""):
     return len(entries)
 
 
+def _prune_promoted_from_memory(rule):
+    lines = read_mem()
+    if "## Learned (auto)" not in lines:
+        return 0
+    idx = lines.index("## Learned (auto)")
+    header, learned = lines[:idx + 1], lines[idx + 1:]
+    ids = set(re.findall(r"\[[A-Z]+-\d+\]", rule))
+    norm_rule = re.sub(r"\s+", " ", rule.strip()).lower()
+    kept = []
+    removed = 0
+    for l in learned:
+        norm_l = re.sub(r"\s+", " ", l.strip()).lower()
+        line_ids = set(re.findall(r"\[[A-Z]+-\d+\]", l))
+        if (ids and ids & line_ids) or (norm_rule and norm_rule in norm_l):
+            removed += 1
+        else:
+            kept.append(l)
+    if removed:
+        with open(MEM, "w", encoding="utf-8") as f:
+            f.write("\n".join(header + kept) + "\n")
+    return removed
+
+
 def promote(dom, note=""):
     note = (note or "").strip()
     name = resolve_skill_name(dom, note)
@@ -269,7 +292,9 @@ def promote(dom, note=""):
         )
     with open(p, "w", encoding="utf-8") as f:
         f.write(t)
-    print("promote: +1 -> %s" % rel)
+    pruned = _prune_promoted_from_memory(rule)
+    suffix = " (pruned %d from MEMORY.md)" % pruned if pruned else ""
+    print("promote: +1 -> %s%s" % (rel, suffix))
     return True
 
 
