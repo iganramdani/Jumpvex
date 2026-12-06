@@ -43,8 +43,8 @@ Sebelum Engine v19 dinyatakan siap rilis ke publik via **GitHub Releases** (`arm
   - [x] **`[AI-05]`** Mixed-Backbone Training (ML Kit + MediaPipe 115 video) -> Retrain & Evaluasi via **GitHub Actions (`.github/workflows/train-model.yml`) / Google Colab T4 GPU**
 
 - **Fase 3 — Presisi Sub-Frame, Rust Optical Rope, UI/UX & Repo:**
-  - [ ] **`[CAM-01]`** Dynamic ROI Tumit + Temporal Differencing di **Rust (`libjumpvex_core.so`)** *(Next Pending ID)*
-  - [ ] `[CAM-04]` Luma & Edge-Contrast Gate + Dataset Skenario Ekstrem
+  - [x] **`[CAM-01]`** Dynamic ROI Tumit + Temporal Differencing di **Rust (`libjumpvex_core.so`)**
+  - [ ] **`[CAM-04]`** Luma & Edge-Contrast Gate + Dataset Skenario Ekstrem *(Next Pending ID)*
   - [ ] `[CAM-05]` Parabolic Peak Interpolation (Presisi Sub-Frame & `Rope-to-Landing ms`)
   - [ ] `[SIG-05]`, `[SIG-06]`, `[SIG-07]`, `[SIG-08]`
   - [ ] `[UI-01..09]` Pembenahan UI/UX, 3D Rope Phase Arc, Skeleton/Studio/Export HUD, WakeLock & Core-First UX
@@ -90,7 +90,7 @@ Sebelum Engine v19 dinyatakan siap rilis ke publik via **GitHub Releases** (`arm
 
 ## 3. Quick Wins Kamera, Rust Optical Rope & Presisi Sub-Frame (`[CAM-*]`)
 
-- [ ] **`[CAM-01]` Dynamic ROI Berbasis Keypoint Tumit + Temporal Differencing & 50/60 Hz AC Flicker Suppression di Rust (`libjumpvex_core.so`):**
+- [x] **`[CAM-01]` Dynamic ROI Berbasis Keypoint Tumit + Temporal Differencing & 50/60 Hz AC Flicker Suppression di Rust (`libjumpvex_core.so`):**
   - Geser kotak pindai tali mengikuti koordinat `heel`/`foot_index` (2–5 cm di bawah sol sepatu) di setiap frame.
   - Eksekusi `Frame[t] - Frame[t-1]` langsung di **Rust (`app/src/main/rust/`)** via `DirectByteBuffer` hanya pada **Y-plane (luma) NV21** di ROI tumit (`<= 120x60 = 7.200 byte`, tanpa konversi RGB, buffer pre-allocated / zero-GC) + *static background mask* 1 detik awal untuk menutupi nat keramik lantai.
   - **False Positive Guard:** Terapkan *temporal band-stop* (menolak kedipan lampu AC 50/60 Hz indoor & bayangan lambat) serta wajibkan korelasi fase dengan puncak vertikal tumit.

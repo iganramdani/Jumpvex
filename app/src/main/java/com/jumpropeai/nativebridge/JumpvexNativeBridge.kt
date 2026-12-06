@@ -17,9 +17,31 @@ object JumpvexNativeBridge {
     const val SUBBAND_STATE_OUT_GATED_OFFSET = 46 * 4
     const val SUBBAND_STATE_OUT_COINCIDENT_OFFSET = 47 * 4
 
+    const val OPTICAL_ROI_MAX_W = 120
+    const val OPTICAL_ROI_MAX_H = 60
+    const val OPTICAL_ROI_MAX_BYTES = OPTICAL_ROI_MAX_W * OPTICAL_ROI_MAX_H
+    const val OPTICAL_FLICKER_HISTORY = 8
+    const val OPTICAL_STATE_FLOATS = 32
+    const val OPTICAL_STATE_BYTES = OPTICAL_STATE_FLOATS * 4
+    const val OPTICAL_OUT_STREAK_OFFSET = 16 * 4
+    const val OPTICAL_OUT_RAW_DIFF_OFFSET = 17 * 4
+    const val OPTICAL_OUT_MEAN_LUMA_OFFSET = 18 * 4
+    const val OPTICAL_OUT_EDGE_CONTRAST_OFFSET = 19 * 4
+    const val OPTICAL_OUT_FLICKER_RATIO_OFFSET = 20 * 4
+    const val OPTICAL_OUT_FLICKER_SUPPRESSED_OFFSET = 21 * 4
+
     private val isNativeLoaded = AtomicBoolean(false)
     private val hpssMedianScratch: ThreadLocal<FloatArray> = ThreadLocal.withInitial {
         FloatArray(HPSS_MAX_WINDOW)
+    }
+    private val opticalRowScratch: ThreadLocal<FloatArray> = ThreadLocal.withInitial {
+        FloatArray(OPTICAL_ROI_MAX_H)
+    }
+    private val opticalSortScratch: ThreadLocal<FloatArray> = ThreadLocal.withInitial {
+        FloatArray(OPTICAL_ROI_MAX_H)
+    }
+    private val opticalRowAvgScratch: ThreadLocal<FloatArray> = ThreadLocal.withInitial {
+        FloatArray(OPTICAL_ROI_MAX_H)
     }
 
     init {
@@ -354,6 +376,197 @@ object JumpvexNativeBridge {
         return true
     }
 
+    /**
+     * Zero-GC, Zero-Copy NV21 Y-plane ROI temporal differencing & 50/60 Hz AC flicker guard ([CAM-01]).
+     */
+    fun evalOpticalRoiDirect(
+        currDirect: ByteBuffer,
+        prevDirect: ByteBuffer,
+        bgMaskDirect: ByteBuffer,
+        stateDirect: ByteBuffer,
+        width: Int,
+        height: Int,
+        learnStaticMask: Boolean,
+        dtMs: Float = 33.333f
+    ): Boolean {
+        if (width <= 0 || height <= 0 || width > OPTICAL_ROI_MAX_W || height > OPTICAL_ROI_MAX_H) {
+            return false
+        }
+        val len = width * height
+        if (!currDirect.isDirect || !prevDirect.isDirect || !bgMaskDirect.isDirect || !stateDirect.isDirect) {
+            return false
+        }
+        if (bgMaskDirect === currDirect || bgMaskDirect === prevDirect || bgMaskDirect === stateDirect ||
+            stateDirect === currDirect || stateDirect === prevDirect
+        ) {
+            return false
+        }
+        if (currDirect.capacity() < len ||
+            prevDirect.capacity() < len ||
+            bgMaskDirect.capacity() < len ||
+            stateDirect.capacity() < OPTICAL_STATE_BYTES
+        ) {
+            return false
+        }
+        if (isNativeLoaded.get() && stateDirect.order() == ByteOrder.LITTLE_ENDIAN) {
+            val status = nativeEvalOpticalRoiDirect(
+                currDirect,
+                prevDirect,
+                bgMaskDirect,
+                stateDirect,
+                width,
+                height,
+                learnStaticMask,
+                dtMs
+            )
+            if (status == 1) return true
+            if (status == -5) return false
+        }
+
+        val rowSigned = opticalRowScratch.get() ?: return false
+        val rowSort = opticalSortScratch.get() ?: return false
+        val rowAvgs = opticalRowAvgScratch.get() ?: return false
+
+        var currSum = 0.0f
+        var prevSum = 0.0f
+        var edgeSum = 0.0f
+        for (r in 0 until height) {
+            val rowOff = r * width
+            for (c in 0 until width) {
+                val p = rowOff + c
+                val cur = currDirect.get(p).toInt() and 0xFF
+                val prv = prevDirect.get(p).toInt() and 0xFF
+                currSum += cur.toFloat()
+                prevSum += prv.toFloat()
+                val dx = if (c > 0) abs(cur - (currDirect.get(p - 1).toInt() and 0xFF)) else 0
+                val dy = if (r > 0) abs(cur - (currDirect.get(p - width).toInt() and 0xFF)) else 0
+                val edge = dx + dy
+                if (r > 0 && c > 0) {
+                    edgeSum += edge.toFloat()
+                }
+                if (learnStaticMask && edge >= 28) {
+                    val v = if (edge > 255) 255 else edge
+                    val curMask = bgMaskDirect.get(p).toInt() and 0xFF
+                    if (v > curMask) bgMaskDirect.put(p, v.toByte())
+                    if (c > 0 && v > (bgMaskDirect.get(p - 1).toInt() and 0xFF)) bgMaskDirect.put(p - 1, v.toByte())
+                    if (c + 1 < width && v > (bgMaskDirect.get(p + 1).toInt() and 0xFF)) bgMaskDirect.put(p + 1, v.toByte())
+                    if (r > 0 && v > (bgMaskDirect.get(p - width).toInt() and 0xFF)) bgMaskDirect.put(p - width, v.toByte())
+                    if (r + 1 < height && v > (bgMaskDirect.get(p + width).toInt() and 0xFF)) bgMaskDirect.put(p + width, v.toByte())
+                }
+            }
+        }
+
+        val currMean = currSum / len.toFloat()
+        val prevMean = prevSum / len.toFloat()
+        val edgeDenom = if (width > 1 && height > 1) ((width - 1) * (height - 1)).toFloat() else len.toFloat()
+        val edgeContrast = flushDenormal(edgeSum / edgeDenom)
+
+        for (r in 0 until height) {
+            val rowOff = r * width
+            var sSum = 0
+            for (c in 0 until width) {
+                val p = rowOff + c
+                sSum += (currDirect.get(p).toInt() and 0xFF) - (prevDirect.get(p).toInt() and 0xFF)
+            }
+            val rs = sSum.toFloat() / width.toFloat()
+            rowSigned[r] = rs
+            rowSort[r] = rs
+        }
+        for (i in 1 until height) {
+            val key = rowSort[i]
+            var j = i
+            while (j > 0 && rowSort[j - 1] > key) {
+                rowSort[j] = rowSort[j - 1]
+                j--
+            }
+            rowSort[j] = key
+        }
+        val mid = height ushr 1
+        val medianSignedDelta = if ((height and 1) == 1) rowSort[mid] else 0.5f * (rowSort[mid - 1] + rowSort[mid])
+        val medianDeltaRound = if (medianSignedDelta.isFinite()) kotlin.math.round(medianSignedDelta).toInt() else 0
+
+        val globalDelta = currMean - prevMean
+        var head = (stateDirect.getInt(8 * 4) and 0x7FFF_FFFF) % OPTICAL_FLICKER_HISTORY
+        var count = stateDirect.getInt(9 * 4).coerceIn(0, OPTICAL_FLICKER_HISTORY)
+        stateDirect.putFloat(head * 4, if (globalDelta.isFinite()) globalDelta else 0.0f)
+        head = (head + 1) % OPTICAL_FLICKER_HISTORY
+        if (count < OPTICAL_FLICKER_HISTORY) count++
+        val active = count.coerceAtMost(OPTICAL_FLICKER_HISTORY)
+
+        var signFlips = 0
+        if (active >= 2) {
+            val firstPos = (head + OPTICAL_FLICKER_HISTORY - active) % OPTICAL_FLICKER_HISTORY
+            var prevD = stateDirect.getFloat(firstPos * 4)
+            for (idx in 1 until active) {
+                val pos = (head + OPTICAL_FLICKER_HISTORY - active + idx) % OPTICAL_FLICKER_HISTORY
+                val curD = stateDirect.getFloat(pos * 4)
+                if (prevD * curD < -16.0f) {
+                    signFlips++
+                }
+                prevD = curD
+            }
+        }
+
+        var peakRow = 0.0f
+        var secondRow = 0.0f
+        var meanRow = 0.0f
+        var totalCentered = 0.0f
+        for (r in 0 until height) {
+            val rowOff = r * width
+            var rowAcc = 0.0f
+            for (c in 0 until width) {
+                val p = rowOff + c
+                val d = ((currDirect.get(p).toInt() and 0xFF) - (prevDirect.get(p).toInt() and 0xFF)) - medianDeltaRound
+                var mag = abs(d).toFloat()
+                if ((bgMaskDirect.get(p).toInt() and 0xFF) >= 28) {
+                    mag *= 0.25f
+                }
+                rowAcc += mag
+            }
+            totalCentered += rowAcc
+            val rAvg = rowAcc / width.toFloat()
+            rowAvgs[r] = rAvg
+            meanRow += rAvg
+            if (rAvg > peakRow) {
+                secondRow = peakRow
+                peakRow = rAvg
+            } else if (rAvg > secondRow) {
+                secondRow = rAvg
+            }
+        }
+        meanRow /= height.toFloat()
+        val rawDiffEnergy = flushDenormal(totalCentered / len.toFloat())
+
+        var broadRows = 0
+        if (peakRow > 1.0f) {
+            val thresh = 0.45f * peakRow
+            for (r in 0 until height) {
+                if (rowAvgs[r] >= thresh) broadRows++
+            }
+        }
+        val top2 = 0.65f * peakRow + 0.35f * secondRow
+        val rawStreak = flushDenormal((top2 - meanRow * 0.38f).coerceAtLeast(0.0f))
+        val safeDt = if (dtMs.isFinite() && dtMs > 0.0f) dtMs else 33.333f
+        if (safeDt < 0.0f) return false
+        val flickerRatio = flushDenormal((abs(globalDelta) / (abs(globalDelta) + rawStreak + 1e-4f)).coerceIn(0.0f, 1.0f))
+
+        val broadBand = peakRow > 1.0f && broadRows * 3 > height
+        val isAcOscillation = signFlips >= 3
+        val isFlickerSuppressed = (isAcOscillation && (broadBand || rawStreak < 12.0f)) ||
+            (abs(globalDelta) >= 10.0f && rawStreak < 6.0f)
+        val streakEnergy = if (isFlickerSuppressed) 0.0f else rawStreak
+
+        stateDirect.putInt(8 * 4, head)
+        stateDirect.putInt(9 * 4, count)
+        stateDirect.putFloat(OPTICAL_OUT_STREAK_OFFSET, streakEnergy)
+        stateDirect.putFloat(OPTICAL_OUT_RAW_DIFF_OFFSET, rawDiffEnergy)
+        stateDirect.putFloat(OPTICAL_OUT_MEAN_LUMA_OFFSET, flushDenormal(currMean))
+        stateDirect.putFloat(OPTICAL_OUT_EDGE_CONTRAST_OFFSET, edgeContrast)
+        stateDirect.putFloat(OPTICAL_OUT_FLICKER_RATIO_OFFSET, flickerRatio)
+        stateDirect.putFloat(OPTICAL_OUT_FLICKER_SUPPRESSED_OFFSET, if (isFlickerSuppressed) 1.0f else 0.0f)
+        return true
+    }
+
     @JvmStatic
     private external fun nativeInterpolatePeakMs(
         yPrev: Float,
@@ -397,5 +610,17 @@ object JumpvexNativeBridge {
         coincidenceWindow: Int,
         minImpactPerc: Float,
         minWhooshPerc: Float
+    ): Int
+
+    @JvmStatic
+    private external fun nativeEvalOpticalRoiDirect(
+        currBuf: ByteBuffer,
+        prevBuf: ByteBuffer,
+        bgMaskBuf: ByteBuffer,
+        stateBuf: ByteBuffer,
+        width: Int,
+        height: Int,
+        learnStaticMask: Boolean,
+        dtMs: Float
     ): Int
 }

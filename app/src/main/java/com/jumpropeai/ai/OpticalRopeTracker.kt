@@ -1,5 +1,8 @@
 package com.jumpropeai.ai
 
+import com.jumpropeai.nativebridge.JumpvexNativeBridge
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -11,22 +14,22 @@ data class OpticalRopeSignal(
     val ropePassConfirmed: Boolean = false,
     val verifiedPassCount: Int = 0,
     val passesInCurrentFlight: Int = 0,
-    val kneeAnkleOpticalEnergy: Float = 0f
+    val kneeAnkleOpticalEnergy: Float = 0f,
+    val flickerSuppressed: Boolean = false,
+    val roiMeanLuma: Float = 0f,
+    val roiEdgeContrast: Float = 0f,
+    val isOpticalUncertain: Boolean = false
 )
 
 /**
- * Jumpvex v7.0 — Rotation-Aware Dual-Zone Visual Rope & Sub-Foot Cable Tracker (Zero-GC).
+ * Jumpvex v19 — Rotation-Aware Dual-Zone Visual Rope & Sub-Heel Cable Tracker (Zero-GC + Rust DSP).
  *
- * Solves the #1 blind spot of pose-only jump rope counters: seeing the actual cable!
- * 1. **Zero-Copy Portrait Rotation Mapper (`0° / 90° / 180° / 270°`)**: Maps rotated ML Kit
- *    landmarks `(effW, effH)` directly back into the raw sensor `NV21` Y-luma plane `(imgW, imgH)`
- *    without copying or rotating the full-resolution video frame.
- * 2. **Dual-Zone High-Contrast Streak Kernel**:
- *    - **Sub-Foot Clearance ROI (`80x24`)**: Spots thin horizontal cable streaks passing beneath
- *      the athlete's shoes (`LEFT/RIGHT_FOOT_INDEX` & `ANKLE`) during airborne flight.
- *    - **Overhead Crown Arc ROI (`64x20`)**: Spots cable apex streaks above `NOSE` for muted videos.
- * 3. **Per-Flight Multi-Under Counter (`1x / 2x DU / 3x TU`)**: Counts verified visual passes
- *    within a single airborne window for VAR-grade Double & Triple Under confirmation.
+ * 1. **Dynamic Heel-Anchored ROI (`<= 7.2 KB`)**: Tracks `LEFT/RIGHT_HEEL` (with fallback to
+ *    `FOOT_INDEX` / `ANKLE`) directly in raw sensor `NV21` Y-luma space without YUV->RGB conversion.
+ * 2. **Rust / Zero-Copy DirectByteBuffer Differencing (`[CAM-01]`)**: Evaluates `Frame[t] - Frame[t-1]`
+ *    with 1-second static floor tile grout masking, median ambient subtraction, and 50/60 Hz AC flicker guard.
+ * 3. **Heel Phase Correlation & Multi-Under Counter (`1x / 2x DU / 3x TU`)**: Requires airborne state,
+ *    flicker-clean signal, and calibrated heel lift when supplied.
  */
 class OpticalRopeTracker {
 
@@ -39,12 +42,22 @@ class OpticalRopeTracker {
         const val ARC_H = 20
         const val ARC_SIZE = ARC_W * ARC_H
 
+        const val MIN_HEEL_PHASE_LIFT_NORM = 0.015f
+        private const val STATIC_MASK_CALIB_WINDOW_MS = 1_000L
         private const val MIN_WHIP_STREAK_ENERGY = 13.5f
         private const val REFRACTORY_MS = 95L
     }
 
     private val subFootBuf = ByteArray(ROI_SIZE)
-    private val prevLuma = ByteArray(ROI_SIZE)
+    private val subFootCurrDirect: ByteBuffer =
+        ByteBuffer.allocateDirect(ROI_SIZE).order(ByteOrder.LITTLE_ENDIAN)
+    private val subFootPrevDirect: ByteBuffer =
+        ByteBuffer.allocateDirect(ROI_SIZE).order(ByteOrder.LITTLE_ENDIAN)
+    private val subFootBgMaskDirect: ByteBuffer =
+        ByteBuffer.allocateDirect(ROI_SIZE).order(ByteOrder.LITTLE_ENDIAN)
+    private val subFootStateDirect: ByteBuffer =
+        ByteBuffer.allocateDirect(JumpvexNativeBridge.OPTICAL_STATE_BYTES).order(ByteOrder.LITTLE_ENDIAN)
+
     private val arcBuf = ByteArray(ARC_SIZE)
     private val prevArcLuma = ByteArray(ARC_SIZE)
 
@@ -52,6 +65,8 @@ class OpticalRopeTracker {
     private var baselineEnergyEma = 4.0f
     private var baselineArcEma = 3.5f
     private var lastPassMs = -10_000L
+    private var lastTimestampMs = Long.MIN_VALUE
+    private var staticCalibStartMs = Long.MIN_VALUE
     private var wasAirborne = false
     private var currentFlightPasses = 0
     private var lastCompletedFlightPasses = 0
@@ -64,20 +79,30 @@ class OpticalRopeTracker {
         baselineEnergyEma = 4.0f
         baselineArcEma = 3.5f
         lastPassMs = -10_000L
+        lastTimestampMs = Long.MIN_VALUE
+        staticCalibStartMs = Long.MIN_VALUE
         wasAirborne = false
         currentFlightPasses = 0
         lastCompletedFlightPasses = 0
         verifiedPassCount = 0
+        for (i in 0 until ROI_SIZE) {
+            subFootBgMaskDirect.put(i, 0)
+            subFootPrevDirect.put(i, 0)
+        }
+        for (i in 0 until JumpvexNativeBridge.OPTICAL_STATE_FLOATS) {
+            subFootStateDirect.putFloat(i * 4, 0f)
+        }
     }
 
     /** Clears only the previous ROI luma snapshot on IDLE -> ACTIVE wake so stale luma is never diffed. */
     fun resetPrevFrame() {
         hasPrev = false
+        lastTimestampMs = Long.MIN_VALUE
     }
 
     /**
-     * Extracts rotation-corrected Sub-Foot & Overhead-Arc Y-luma patches directly from an `NV21`
-     * frame buffer and evaluates visual cable pass events in `< 180 µs` with Zero-GC!
+     * Extracts rotation-corrected Heel-Tracked & Overhead-Arc Y-luma patches directly from an `NV21`
+     * frame buffer and evaluates visual cable pass events in Rust/DirectByteBuffer with Zero-GC!
      */
     fun processNv21Frame(
         nv21: ByteArray,
@@ -87,16 +112,21 @@ class OpticalRopeTracker {
         effW: Int,
         effH: Int,
         poseFrame: PoseFrame,
-        isAirborne: Boolean
+        isAirborne: Boolean,
+        heelVerticalLiftNorm: Float = Float.NaN
     ): OpticalRopeSignal {
         val yPlaneLen = imgW * imgH
         if (imgW <= 8 || imgH <= 8 || effW <= 8 || effH <= 8 || nv21.size < yPlaneLen) {
             return OpticalRopeSignal(verifiedPassCount = verifiedPassCount)
         }
 
-        val lToe = poseFrame.landmarks[BodyLandmark.LEFT_FOOT_INDEX] ?: poseFrame.landmarks[BodyLandmark.LEFT_ANKLE]
-        val rToe = poseFrame.landmarks[BodyLandmark.RIGHT_FOOT_INDEX] ?: poseFrame.landmarks[BodyLandmark.RIGHT_ANKLE]
-        if (lToe == null && rToe == null) {
+        val lHeel = poseFrame.landmarks[BodyLandmark.LEFT_HEEL]
+            ?: poseFrame.landmarks[BodyLandmark.LEFT_FOOT_INDEX]
+            ?: poseFrame.landmarks[BodyLandmark.LEFT_ANKLE]
+        val rHeel = poseFrame.landmarks[BodyLandmark.RIGHT_HEEL]
+            ?: poseFrame.landmarks[BodyLandmark.RIGHT_FOOT_INDEX]
+            ?: poseFrame.landmarks[BodyLandmark.RIGHT_ANKLE]
+        if (lHeel == null && rHeel == null) {
             return OpticalRopeSignal(verifiedPassCount = verifiedPassCount)
         }
 
@@ -119,23 +149,23 @@ class OpticalRopeTracker {
         val torsoScale = max(abs(hipY - shY), effH * 0.08f)
 
         val footCenterX = when {
-            lToe != null && rToe != null -> 0.5f * (lToe.x + rToe.x)
-            lToe != null -> lToe.x
-            else -> rToe!!.x
+            lHeel != null && rHeel != null -> 0.5f * (lHeel.x + rHeel.x)
+            lHeel != null -> lHeel.x
+            else -> rHeel!!.x
         }
         val maxFootY = when {
-            lToe != null && rToe != null -> max(lToe.y, rToe.y)
-            lToe != null -> lToe.y
-            else -> rToe!!.y
+            lHeel != null && rHeel != null -> max(lHeel.y, rHeel.y)
+            lHeel != null -> lHeel.y
+            else -> rHeel!!.y
         }
 
-        // Sub-foot clearance zone: from slightly above toes down to floor contact band (safe edge-clamped!)
+        // Dynamic sub-heel clearance zone: 2–5 cm below shoe sole (safe edge-clamped!)
         val maxX0 = (effW - 5).coerceAtLeast(0)
         val maxY0 = (effH - 5).coerceAtLeast(0)
         val subX0 = (footCenterX - torsoScale * 0.75f).roundToInt().coerceIn(0, maxX0)
         val subX1 = (footCenterX + torsoScale * 0.75f).roundToInt().coerceIn((subX0 + 4).coerceAtMost(effW - 1), effW - 1)
-        val subY0 = (maxFootY - torsoScale * 0.06f).roundToInt().coerceIn(0, maxY0)
-        val subY1 = (maxFootY + torsoScale * 0.26f).roundToInt().coerceIn((subY0 + 4).coerceAtMost(effH - 1), effH - 1)
+        val subY0 = (maxFootY - torsoScale * 0.02f).roundToInt().coerceIn(0, maxY0)
+        val subY1 = (maxFootY + torsoScale * 0.24f).roundToInt().coerceIn((subY0 + 4).coerceAtMost(effH - 1), effH - 1)
 
         sampleRotatedLumaPatch(
             nv21 = nv21,
@@ -181,23 +211,24 @@ class OpticalRopeTracker {
         val arcStreak = computeDirectionalCableStreak(arcBuf, prevArcLuma, ARC_W, ARC_H, hasPrev)
         System.arraycopy(arcBuf, 0, prevArcLuma, 0, ARC_SIZE)
 
-        val baseSig = processSubToeLumaRoi(
+        return processSubToeLumaRoi(
             lumaRoi = subFootBuf,
             timestampMs = poseFrame.timestampMs,
             isAirborne = isAirborne,
-            arcStreakRaw = arcStreak
+            arcStreakRaw = arcStreak,
+            heelVerticalLiftNorm = heelVerticalLiftNorm
         )
-        return baseSig
     }
 
     /**
-     * Direct entry point for unit tests & pre-cropped grayscale `ROI_W x ROI_H` sub-toe buffers.
+     * Direct entry point for unit tests & pre-cropped grayscale `ROI_W x ROI_H` sub-heel buffers.
      */
     fun processSubToeLumaRoi(
         lumaRoi: ByteArray,
         timestampMs: Long,
         isAirborne: Boolean,
-        arcStreakRaw: Float = 0f
+        arcStreakRaw: Float = 0f,
+        heelVerticalLiftNorm: Float = Float.NaN
     ): OpticalRopeSignal {
         if (lumaRoi.size < ROI_SIZE) return OpticalRopeSignal(verifiedPassCount = verifiedPassCount)
 
@@ -205,22 +236,88 @@ class OpticalRopeTracker {
             currentFlightPasses = 0
         }
 
+        if (!isAirborne && staticCalibStartMs == Long.MIN_VALUE) {
+            staticCalibStartMs = timestampMs
+        }
+
+        for (i in 0 until ROI_SIZE) {
+            subFootCurrDirect.put(i, lumaRoi[i])
+        }
+
         if (!hasPrev) {
-            System.arraycopy(lumaRoi, 0, prevLuma, 0, ROI_SIZE)
+            for (i in 0 until ROI_SIZE) {
+                subFootPrevDirect.put(i, lumaRoi[i])
+            }
+            if (!isAirborne) {
+                JumpvexNativeBridge.evalOpticalRoiDirect(
+                    currDirect = subFootCurrDirect,
+                    prevDirect = subFootPrevDirect,
+                    bgMaskDirect = subFootBgMaskDirect,
+                    stateDirect = subFootStateDirect,
+                    width = ROI_W,
+                    height = ROI_H,
+                    learnStaticMask = true,
+                    dtMs = 33.333f
+                )
+            }
             hasPrev = true
+            lastTimestampMs = timestampMs
             wasAirborne = isAirborne
             return OpticalRopeSignal(verifiedPassCount = verifiedPassCount)
         }
 
-        val streakScore = computeDirectionalCableStreak(lumaRoi, prevLuma, ROI_W, ROI_H, true)
-        System.arraycopy(lumaRoi, 0, prevLuma, 0, ROI_SIZE)
+        val dtMs = if (lastTimestampMs != Long.MIN_VALUE && timestampMs > lastTimestampMs) {
+            (timestampMs - lastTimestampMs).toFloat().coerceIn(5f, 200f)
+        } else {
+            33.333f
+        }
+        lastTimestampMs = timestampMs
+
+        val learnStaticMask = !isAirborne &&
+            staticCalibStartMs != Long.MIN_VALUE &&
+            (timestampMs - staticCalibStartMs) in 0L..STATIC_MASK_CALIB_WINDOW_MS
+
+        val evalOk = JumpvexNativeBridge.evalOpticalRoiDirect(
+            currDirect = subFootCurrDirect,
+            prevDirect = subFootPrevDirect,
+            bgMaskDirect = subFootBgMaskDirect,
+            stateDirect = subFootStateDirect,
+            width = ROI_W,
+            height = ROI_H,
+            learnStaticMask = learnStaticMask,
+            dtMs = dtMs
+        )
+        for (i in 0 until ROI_SIZE) {
+            subFootPrevDirect.put(i, lumaRoi[i])
+        }
+
+        val streakScore = if (evalOk) {
+            subFootStateDirect.getFloat(JumpvexNativeBridge.OPTICAL_OUT_STREAK_OFFSET)
+        } else {
+            0f
+        }
+        val meanLuma = if (evalOk) {
+            subFootStateDirect.getFloat(JumpvexNativeBridge.OPTICAL_OUT_MEAN_LUMA_OFFSET)
+        } else {
+            0f
+        }
+        val edgeContrast = if (evalOk) {
+            subFootStateDirect.getFloat(JumpvexNativeBridge.OPTICAL_OUT_EDGE_CONTRAST_OFFSET)
+        } else {
+            0f
+        }
+        val flickerSuppressed = evalOk &&
+            subFootStateDirect.getFloat(JumpvexNativeBridge.OPTICAL_OUT_FLICKER_SUPPRESSED_OFFSET) > 0.5f
 
         val threshold = (baselineEnergyEma * 2.25f).coerceAtLeast(MIN_WHIP_STREAK_ENERGY)
         val arcThreshold = (baselineArcEma * 2.35f).coerceAtLeast(12.5f)
         val subPass = streakScore >= threshold
         val arcAssist = arcStreakRaw >= arcThreshold && streakScore >= threshold * 0.72f
+        val heelPhaseOk = !heelVerticalLiftNorm.isFinite() || heelVerticalLiftNorm >= MIN_HEEL_PHASE_LIFT_NORM
 
         val passDetected = isAirborne &&
+            !flickerSuppressed &&
+            heelPhaseOk &&
             (subPass || arcAssist) &&
             (timestampMs - lastPassMs) >= REFRACTORY_MS
 
@@ -228,7 +325,7 @@ class OpticalRopeTracker {
             lastPassMs = timestampMs
             verifiedPassCount++
             currentFlightPasses++
-        } else {
+        } else if (!flickerSuppressed) {
             baselineEnergyEma += 0.05f * (streakScore.coerceAtLeast(1f) - baselineEnergyEma)
             if (arcStreakRaw > 0f) {
                 baselineArcEma += 0.05f * (arcStreakRaw.coerceAtLeast(1f) - baselineArcEma)
@@ -246,7 +343,10 @@ class OpticalRopeTracker {
             overheadArcEnergy = arcStreakRaw,
             ropePassConfirmed = passDetected,
             verifiedPassCount = verifiedPassCount,
-            passesInCurrentFlight = reportedFlightPasses
+            passesInCurrentFlight = reportedFlightPasses,
+            flickerSuppressed = flickerSuppressed,
+            roiMeanLuma = meanLuma,
+            roiEdgeContrast = edgeContrast
         )
     }
 

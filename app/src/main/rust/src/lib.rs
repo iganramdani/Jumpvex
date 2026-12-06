@@ -461,13 +461,215 @@ pub fn hpss_subband_isolate_batch(
 }
 
 // ============================================================================
+// [CAM-01] Zero-GC NV21 Y-Plane Optical ROI Diff & 50/60 Hz AC Flicker Guard
+// ============================================================================
+pub const OPTICAL_ROI_MAX_W: usize = 120;
+pub const OPTICAL_ROI_MAX_H: usize = 60;
+pub const OPTICAL_ROI_MAX_BYTES: usize = OPTICAL_ROI_MAX_W * OPTICAL_ROI_MAX_H;
+pub const OPTICAL_FLICKER_HISTORY: usize = 8;
+pub const OPTICAL_STATE_FLOATS: usize = 32;
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct OpticalRoiEvalResult {
+    pub streak_energy: f32,
+    pub raw_diff_energy: f32,
+    pub mean_luma: f32,
+    pub edge_contrast: f32,
+    pub flicker_ratio: f32,
+    pub is_flicker_suppressed: bool,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn evaluate_optical_roi_diff(
+    curr_y: &[u8],
+    prev_y: &[u8],
+    bg_mask: &mut [u8],
+    w: usize,
+    h: usize,
+    learn_static_mask: bool,
+    luma_delta_hist: &mut [f32; OPTICAL_FLICKER_HISTORY],
+    hist_head: &mut usize,
+    hist_count: &mut usize,
+    dt_ms: f32,
+) -> OpticalRoiEvalResult {
+    if w == 0 || h == 0 || w > OPTICAL_ROI_MAX_W || h > OPTICAL_ROI_MAX_H {
+        return OpticalRoiEvalResult::default();
+    }
+    let len = w * h;
+    if curr_y.len() < len || prev_y.len() < len || bg_mask.len() < len {
+        return OpticalRoiEvalResult::default();
+    }
+
+    let mut curr_sum = 0.0f32;
+    let mut prev_sum = 0.0f32;
+    let mut edge_sum = 0.0f32;
+
+    for r in 0..h {
+        let row_off = r * w;
+        for c in 0..w {
+            let p = row_off + c;
+            let cur = curr_y[p] as i32;
+            curr_sum += cur as f32;
+            prev_sum += prev_y[p] as f32;
+            let dx = if c > 0 { (cur - curr_y[p - 1] as i32).abs() } else { 0 };
+            let dy = if r > 0 { (cur - curr_y[p - w] as i32).abs() } else { 0 };
+            let edge = dx + dy;
+            if r > 0 && c > 0 {
+                edge_sum += edge as f32;
+            }
+            if learn_static_mask && edge >= 28 {
+                let val = edge.min(255) as u8;
+                bg_mask[p] = bg_mask[p].max(val);
+                if c > 0 {
+                    bg_mask[p - 1] = bg_mask[p - 1].max(val);
+                }
+                if c + 1 < w {
+                    bg_mask[p + 1] = bg_mask[p + 1].max(val);
+                }
+                if r > 0 {
+                    bg_mask[p - w] = bg_mask[p - w].max(val);
+                }
+                if r + 1 < h {
+                    bg_mask[p + w] = bg_mask[p + w].max(val);
+                }
+            }
+        }
+    }
+
+    let curr_mean = curr_sum / (len as f32);
+    let prev_mean = prev_sum / (len as f32);
+    let edge_denom = if w > 1 && h > 1 {
+        ((w - 1) * (h - 1)) as f32
+    } else {
+        len as f32
+    };
+    let edge_contrast = flush_denormal(edge_sum / edge_denom);
+
+    let mut row_signed = [0.0f32; OPTICAL_ROI_MAX_H];
+    for r in 0..h {
+        let row_off = r * w;
+        let mut s_sum = 0i32;
+        for c in 0..w {
+            let p = row_off + c;
+            s_sum += curr_y[p] as i32 - prev_y[p] as i32;
+        }
+        row_signed[r] = s_sum as f32 / (w as f32);
+    }
+    let median_signed_delta = {
+        let mut sort_buf = row_signed;
+        for i in 1..h {
+            let key = sort_buf[i];
+            let mut j = i;
+            while j > 0 && sort_buf[j - 1] > key {
+                sort_buf[j] = sort_buf[j - 1];
+                j -= 1;
+            }
+            sort_buf[j] = key;
+        }
+        let mid = h / 2;
+        if (h & 1) == 1 {
+            sort_buf[mid]
+        } else {
+            0.5 * (sort_buf[mid - 1] + sort_buf[mid])
+        }
+    };
+    let median_delta_round = median_signed_delta.round() as i32;
+
+    let global_delta = curr_mean - prev_mean;
+    let h_idx = *hist_head % OPTICAL_FLICKER_HISTORY;
+    luma_delta_hist[h_idx] = if global_delta.is_finite() { global_delta } else { 0.0 };
+    *hist_head = (h_idx + 1) % OPTICAL_FLICKER_HISTORY;
+    if *hist_count < OPTICAL_FLICKER_HISTORY {
+        *hist_count += 1;
+    }
+    let active = (*hist_count).min(OPTICAL_FLICKER_HISTORY);
+
+    let mut sign_flips = 0usize;
+    if active >= 2 {
+        let first_pos = (*hist_head + OPTICAL_FLICKER_HISTORY - active) % OPTICAL_FLICKER_HISTORY;
+        let mut prev_d = luma_delta_hist[first_pos];
+        for idx in 1..active {
+            let pos = (*hist_head + OPTICAL_FLICKER_HISTORY - active + idx) % OPTICAL_FLICKER_HISTORY;
+            let cur_d = luma_delta_hist[pos];
+            if prev_d * cur_d < -16.0 {
+                sign_flips += 1;
+            }
+            prev_d = cur_d;
+        }
+    }
+
+    let mut row_avgs = [0.0f32; OPTICAL_ROI_MAX_H];
+    let mut peak_row = 0.0f32;
+    let mut second_row = 0.0f32;
+    let mut mean_row = 0.0f32;
+    let mut total_centered = 0.0f32;
+
+    for r in 0..h {
+        let row_off = r * w;
+        let mut row_acc = 0.0f32;
+        for c in 0..w {
+            let p = row_off + c;
+            let d = (curr_y[p] as i32 - prev_y[p] as i32) - median_delta_round;
+            let mut mag = d.abs() as f32;
+            if bg_mask[p] >= 28 {
+                mag *= 0.25;
+            }
+            row_acc += mag;
+        }
+        total_centered += row_acc;
+        let r_avg = row_acc / (w as f32);
+        row_avgs[r] = r_avg;
+        mean_row += r_avg;
+        if r_avg > peak_row {
+            second_row = peak_row;
+            peak_row = r_avg;
+        } else if r_avg > second_row {
+            second_row = r_avg;
+        }
+    }
+    mean_row /= h as f32;
+    let raw_diff_energy = flush_denormal(total_centered / (len as f32));
+
+    let mut broad_rows = 0usize;
+    if peak_row > 1.0 {
+        let thresh = 0.45 * peak_row;
+        for &r_avg in row_avgs.iter().take(h) {
+            if r_avg >= thresh {
+                broad_rows += 1;
+            }
+        }
+    }
+    let top2 = 0.65 * peak_row + 0.35 * second_row;
+    let raw_streak = flush_denormal((top2 - mean_row * 0.38).max(0.0));
+    let _safe_dt = if dt_ms.is_finite() && dt_ms > 0.0 { dt_ms } else { 33.333 };
+    let flicker_ratio = flush_denormal(
+        (global_delta.abs() / (global_delta.abs() + raw_streak + 1e-4)).clamp(0.0, 1.0),
+    );
+
+    let broad_band = peak_row > 1.0 && broad_rows * 3 > h;
+    let is_ac_oscillation = sign_flips >= 3;
+    let is_flicker_suppressed = (is_ac_oscillation && (broad_band || raw_streak < 12.0))
+        || (global_delta.abs() >= 10.0 && raw_streak < 6.0);
+    let streak_energy = if is_flicker_suppressed { 0.0 } else { raw_streak };
+
+    OpticalRoiEvalResult {
+        streak_energy,
+        raw_diff_energy,
+        mean_luma: flush_denormal(curr_mean),
+        edge_contrast,
+        flicker_ratio,
+        is_flicker_suppressed,
+    }
+}
+
+// ============================================================================
 // Android JNI Bindings (Package: com.jumpropeai.nativebridge) — Zero-Panic
 // ============================================================================
 #[cfg(feature = "android")]
 mod android_jni {
     use super::*;
     use jni::objects::{JByteBuffer, JClass};
-    use jni::sys::{jdouble, jfloat, jint};
+    use jni::sys::{jboolean, jdouble, jfloat, jint};
     use jni::JNIEnv;
     use std::panic::catch_unwind;
 
@@ -810,6 +1012,124 @@ mod android_jni {
         });
         res.unwrap_or(-4)
     }
+
+    #[inline]
+    fn ranges_overlap_sizes(a: usize, len_a: usize, b: usize, len_b: usize) -> bool {
+        a < b.saturating_add(len_b) && b < a.saturating_add(len_a)
+    }
+
+    /// Zero-GC, Zero-Copy NV21 Y-plane ROI temporal diff & 50/60 Hz AC flicker guard ([CAM-01]).
+    #[no_mangle]
+    #[allow(clippy::too_many_arguments)]
+    pub extern "system" fn Java_com_jumpropeai_nativebridge_JumpvexNativeBridge_nativeEvalOpticalRoiDirect(
+        env: JNIEnv,
+        _class: JClass,
+        curr_buf: JByteBuffer,
+        prev_buf: JByteBuffer,
+        bg_mask_buf: JByteBuffer,
+        state_buf: JByteBuffer,
+        width: jint,
+        height: jint,
+        learn_static_mask: jboolean,
+        dt_ms: jfloat,
+    ) -> jint {
+        if width <= 0 || height <= 0 {
+            return -3;
+        }
+        let w = width as usize;
+        let h = height as usize;
+        if w > OPTICAL_ROI_MAX_W || h > OPTICAL_ROI_MAX_H {
+            return -3;
+        }
+        let len = match w.checked_mul(h) {
+            Some(v) => v,
+            None => return -3,
+        };
+        let state_bytes = OPTICAL_STATE_FLOATS * std::mem::size_of::<f32>();
+
+        let curr_ptr = match env.get_direct_buffer_address(&curr_buf) {
+            Ok(ptr) if !ptr.is_null() => ptr as *const u8,
+            _ => return -1,
+        };
+        let prev_ptr = match env.get_direct_buffer_address(&prev_buf) {
+            Ok(ptr) if !ptr.is_null() => ptr as *const u8,
+            _ => return -1,
+        };
+        let bg_ptr = match env.get_direct_buffer_address(&bg_mask_buf) {
+            Ok(ptr) if !ptr.is_null() => ptr,
+            _ => return -2,
+        };
+        let state_ptr = match env.get_direct_buffer_address(&state_buf) {
+            Ok(ptr) if !ptr.is_null() => ptr,
+            _ => return -2,
+        };
+
+        let curr_cap = env.get_direct_buffer_capacity(&curr_buf).unwrap_or(0);
+        let prev_cap = env.get_direct_buffer_capacity(&prev_buf).unwrap_or(0);
+        let bg_cap = env.get_direct_buffer_capacity(&bg_mask_buf).unwrap_or(0);
+        let state_cap = env.get_direct_buffer_capacity(&state_buf).unwrap_or(0);
+        if curr_cap < len || prev_cap < len || bg_cap < len || state_cap < state_bytes {
+            return -3;
+        }
+
+        let curr_addr = curr_ptr as usize;
+        let prev_addr = prev_ptr as usize;
+        let bg_addr = bg_ptr as usize;
+        let state_addr = state_ptr as usize;
+        if ranges_overlap_sizes(bg_addr, len, curr_addr, len)
+            || ranges_overlap_sizes(bg_addr, len, prev_addr, len)
+            || ranges_overlap_sizes(bg_addr, len, state_addr, state_bytes)
+            || ranges_overlap_sizes(state_addr, state_bytes, curr_addr, len)
+            || ranges_overlap_sizes(state_addr, state_bytes, prev_addr, len)
+        {
+            return -5;
+        }
+
+        let learn = learn_static_mask != 0;
+        let res = catch_unwind(|| {
+            let curr_slice = unsafe { std::slice::from_raw_parts(curr_addr as *const u8, len) };
+            let prev_slice = unsafe { std::slice::from_raw_parts(prev_addr as *const u8, len) };
+            let bg_slice = unsafe { std::slice::from_raw_parts_mut(bg_addr as *mut u8, len) };
+            let state_ro = state_addr as *const u8;
+            let state_rw = state_addr as *mut u8;
+
+            let mut hist = [0.0f32; OPTICAL_FLICKER_HISTORY];
+            for (k, slot) in hist.iter_mut().enumerate() {
+                *slot = unsafe { read_le_f32(state_ro, k) };
+            }
+            let mut head = (unsafe { read_le_u32(state_ro, 8) } as usize) % OPTICAL_FLICKER_HISTORY;
+            let mut count = (unsafe { read_le_u32(state_ro, 9) } as usize).min(OPTICAL_FLICKER_HISTORY);
+
+            let out = evaluate_optical_roi_diff(
+                curr_slice,
+                prev_slice,
+                bg_slice,
+                w,
+                h,
+                learn,
+                &mut hist,
+                &mut head,
+                &mut count,
+                dt_ms,
+            );
+
+            for (k, &v) in hist.iter().enumerate() {
+                unsafe { write_le_f32(state_rw, k, v) };
+            }
+            unsafe {
+                write_le_u32(state_rw, 8, head as u32);
+                write_le_u32(state_rw, 9, count as u32);
+                write_le_f32(state_rw, 16, out.streak_energy);
+                write_le_f32(state_rw, 17, out.raw_diff_energy);
+                write_le_f32(state_rw, 18, out.mean_luma);
+                write_le_f32(state_rw, 19, out.edge_contrast);
+                write_le_f32(state_rw, 20, out.flicker_ratio);
+                write_le_f32(state_rw, 21, if out.is_flicker_suppressed { 1.0 } else { 0.0 });
+            }
+            1
+        });
+        res.unwrap_or(-4)
+    }
 }
 
 // ============================================================================
@@ -1051,5 +1371,125 @@ mod tests {
         let denorm_out = ring.step(1e-20, 1e-20, 9, 9, 0.02, 0.02);
         assert_eq!(denorm_out.impact_perc, 0.0);
         assert_eq!(denorm_out.whoosh_perc, 0.0);
+    }
+
+    #[test]
+    fn test_optical_roi_rejects_50_60hz_ac_flicker_and_static_tile_grout() {
+        let w = 80usize;
+        let h = 24usize;
+        let mut bg_mask = [0u8; 1920];
+        let mut hist = [0.0f32; OPTICAL_FLICKER_HISTORY];
+        let mut head = 0usize;
+        let mut count = 0usize;
+
+        // 1. Static tile grout lines learned in initial calibration window
+        let mut tile_a = [158u8; 1920];
+        let mut tile_b = [158u8; 1920];
+        for r in 0..h {
+            for c in 0..w {
+                if r % 10 == 0 || c % 16 == 0 {
+                    tile_a[r * w + c] = 108;
+                }
+                if (r + 1) % 10 == 0 || (c + 1) % 16 == 0 {
+                    tile_b[r * w + c] = 108;
+                }
+            }
+        }
+        evaluate_optical_roi_diff(
+            &tile_a,
+            &tile_a,
+            &mut bg_mask,
+            w,
+            h,
+            true,
+            &mut hist,
+            &mut head,
+            &mut count,
+            33.3,
+        );
+        let jitter_masked = evaluate_optical_roi_diff(
+            &tile_b,
+            &tile_a,
+            &mut bg_mask,
+            w,
+            h,
+            false,
+            &mut hist,
+            &mut head,
+            &mut count,
+            33.3,
+        );
+        assert!(jitter_masked.streak_energy < 13.5, "Grout jitter streak_energy too high: {}", jitter_masked.streak_energy);
+
+        // 2. 50/60 Hz aliased AC illumination oscillation across frames
+        let mut hist_ac = [0.0f32; OPTICAL_FLICKER_HISTORY];
+        let mut head_ac = 0usize;
+        let mut count_ac = 0usize;
+        let mut mask_ac = [0u8; 1920];
+        let mut frame_prev = [95u8; 1920];
+        let mut frame_curr = [95u8; 1920];
+        let mut last_out = OpticalRoiEvalResult::default();
+        for i in 1..=10 {
+            let bright = (i & 1) == 1;
+            for r in 0..h {
+                let v = if r < h / 2 {
+                    if bright { 142 } else { 74 }
+                } else if bright {
+                    122
+                } else {
+                    82
+                };
+                for c in 0..w {
+                    frame_curr[r * w + c] = v;
+                }
+            }
+            last_out = evaluate_optical_roi_diff(
+                &frame_curr,
+                &frame_prev,
+                &mut mask_ac,
+                w,
+                h,
+                false,
+                &mut hist_ac,
+                &mut head_ac,
+                &mut count_ac,
+                33.3,
+            );
+            frame_prev = frame_curr;
+        }
+        assert!(last_out.is_flicker_suppressed);
+        assert_eq!(last_out.streak_energy, 0.0);
+    }
+
+    #[test]
+    fn test_optical_roi_detects_thin_cable_streak_under_ambient_shift() {
+        let w = 80usize;
+        let h = 24usize;
+        let prev = [80u8; 1920];
+        let mut curr = [92u8; 1920]; // +12 uniform ambient shift across entire ROI
+        for r in 10..=12 {
+            for c in 0..w {
+                curr[r * w + c] = 225;
+            }
+        }
+        let mut bg_mask = [0u8; 1920];
+        let mut hist = [0.0f32; OPTICAL_FLICKER_HISTORY];
+        let mut head = 0usize;
+        let mut count = 0usize;
+        let out = evaluate_optical_roi_diff(
+            &curr,
+            &prev,
+            &mut bg_mask,
+            w,
+            h,
+            false,
+            &mut hist,
+            &mut head,
+            &mut count,
+            33.3,
+        );
+        assert!(!out.is_flicker_suppressed);
+        assert!(out.streak_energy > 90.0, "Expected strong cable streak, got {}", out.streak_energy);
+        assert!(out.edge_contrast > 5.0);
     }
 }
