@@ -1,6 +1,7 @@
 package com.jumpropeai.ai.decoder
 
 import com.jumpropeai.ai.signal.FeatureFrame
+import com.jumpropeai.ai.signal.PhysicalScaleCalibrator
 import com.jumpropeai.ai.temporal.TemporalOutput
 import kotlin.math.abs
 import kotlin.math.max
@@ -22,18 +23,21 @@ data class IjrcSprintSummaryV18(
  * Fixes all v17 `IjrcSpeedSprintEngine` limitations:
  * - Works in BOTH Live streaming (`processFrame`) and Studio batch (`finalizeBatch`).
  * - Supports 30s Speed Sprint, 180s Endurance Sprint, and untrimmed practice clips (no 30s-only gate).
- * - Lowers alternating-step refractory to `95 ms` (~630 SPM) with `40–75 ms` whip-vs-slap doublet
- *   clustering to prevent acoustic double-counting.
+ * - Enforces physical `100 ms` alternating-step refractory (`<= 600 SPM`) with `40–75 ms` whip-vs-slap
+ *   doublet clustering to prevent acoustic double-counting.
  * - Replaces naive `i % 2 == 0` parity with explicit left/right leg phase attribution (`pRightStep`
  *   vs. `pLeftStep` + confidence-filtered ankle/knee velocity) and trip-reset resynchronization.
  * - Emits `audioDegradedNyquistRisk` when pre-sprint ambient SNR < 6 dB.
  */
 class IjrcSprintDecoder(
-    private val targetDurationMs: Long = 30_000L // 30_000L for 30s, 180_000L for 180s, 0L for practice
+    private val targetDurationMs: Long = 30_000L, // 30_000L for 30s, 180_000L for 180s, 0L for practice
+    private var scaleCalibrator: PhysicalScaleCalibrator? = null
 ) : ModeDecoder {
 
     companion object {
-        const val MIN_ALTERNATING_REFRACTORY_MS = 95L
+        const val MIN_ALTERNATING_REFRACTORY_MS = 100L
+        const val MIN_CALIBRATED_LIFT_MM = 15.0f
+        private const val DEFAULT_LEG_HEIGHT_MM = PhysicalScaleCalibrator.DEFAULT_ATHLETE_HEIGHT_MM * 0.50f
         const val DOUBLET_CLUSTER_MAX_MS = 75L
         const val DEGRADED_AUDIO_SNR_THRESHOLD_DB = 6.0f
         const val STEP_PROB_THRESHOLD = 0.44f
@@ -64,8 +68,14 @@ class IjrcSprintDecoder(
     private var prevRightBias = 0f
     private var prevAudioZ = 0f
     private var prevOptE = 0f
+    private var prevLiftMm = 0f
+    private var prevPrevLiftMm = 0f
     private var lastTripMs = -10_000L
     private var prevBlockedByWalk = false
+
+    fun bindScaleCalibrator(calibrator: PhysicalScaleCalibrator?) {
+        scaleCalibrator = calibrator
+    }
 
     override fun reset() {
         rightFootCount = 0
@@ -84,8 +94,29 @@ class IjrcSprintDecoder(
         prevRightBias = 0f
         prevAudioZ = 0f
         prevOptE = 0f
+        prevLiftMm = 0f
+        prevPrevLiftMm = 0f
         lastTripMs = -10_000L
         prevBlockedByWalk = false
+    }
+
+    private fun computeVerticalLiftMm(feature: FeatureFrame): Float {
+        val ch = feature.channels
+        val torso = if (feature.torsoScalePx.isFinite()) feature.torsoScalePx else 0f
+        val leg = if (feature.legScalePx.isFinite()) feature.legScalePx else 0f
+        val hipPx = if (ch[0].isFinite() && ch[0] > 0f) ch[0] * torso else 0f
+        val lAnkPx = if (ch[2].isFinite() && ch[2] > 0f) ch[2] * leg else 0f
+        val rAnkPx = if (ch[3].isFinite() && ch[3] > 0f) ch[3] * leg else 0f
+        val altAnkPx = if (ch[4].isFinite()) abs(ch[4]) * leg else 0f
+        val liftPx = maxOf(hipPx, lAnkPx, rAnkPx, altAnkPx)
+        val cal = scaleCalibrator
+        val mm = if (cal != null) {
+            if (cal.isLocked) cal.pixelsToMm(liftPx)
+            else cal.pixelsToMm(liftPx) * cal.pitchCompensationFactor
+        } else {
+            liftPx * (DEFAULT_LEG_HEIGHT_MM / max(leg, 24f))
+        }
+        return if (mm.isFinite()) mm else 0f
     }
 
     fun updateAmbientSnr(snrDb: Float) {
@@ -130,6 +161,8 @@ class IjrcSprintDecoder(
             prevPrevStepScore = 0f
             prevStepScore = 0f
             prevTs = ts
+            prevPrevLiftMm = 0f
+            prevLiftMm = 0f
             prevBlockedByWalk = true
             if (emitTrip) {
                 tripCount++
@@ -146,6 +179,7 @@ class IjrcSprintDecoder(
 
         val audioZ = feature.channels[17]
         val optE = feature.channels[18]
+        val currLiftMm = computeVerticalLiftMm(feature)
         val neuralStep = max(temporal.pLeftStep, temporal.pRightStep) * (0.30f + 0.70f * temporal.pActive)
 
         // Fuse 200 Hz audio local MAD + knee-to-ankle optical-flow energy + neural step probability
@@ -159,7 +193,9 @@ class IjrcSprintDecoder(
 
         var event: DecodedEvent? = null
         val blocked = prevBlockedByWalk || feature.isWalkingStepFlag || (prevTs - lastTripMs) <= 220L
+        val hasCalibratedLift = maxOf(prevPrevLiftMm, prevLiftMm, currLiftMm) >= MIN_CALIBRATED_LIFT_MM
         if (!blocked &&
+            hasCalibratedLift &&
             prevStepScore >= STEP_PROB_THRESHOLD &&
             prevStepScore >= prevPrevStepScore &&
             prevStepScore > fusedScore
@@ -199,6 +235,8 @@ class IjrcSprintDecoder(
         prevRightBias = rightBias
         prevAudioZ = audioZ
         prevOptE = optE
+        prevPrevLiftMm = prevLiftMm
+        prevLiftMm = currLiftMm
         prevBlockedByWalk = feature.isWalkingStepFlag
         return event
     }

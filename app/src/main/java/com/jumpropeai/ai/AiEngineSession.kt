@@ -9,6 +9,7 @@ import com.jumpropeai.ai.decoder.StandardSkipDecoder
 import com.jumpropeai.ai.pose.ExecutionTier
 import com.jumpropeai.ai.signal.FeatureFrame
 import com.jumpropeai.ai.signal.KinematicSignalExtractor
+import com.jumpropeai.ai.signal.PhysicalScaleCalibrator
 import com.jumpropeai.ai.temporal.TemporalCore
 import com.jumpropeai.ai.temporal.TemporalOutput
 import com.jumpropeai.ai.trick.TrickClassifier
@@ -36,12 +37,13 @@ class AiEngineSession(
 ) : AutoCloseable {
 
     val signalExtractor = KinematicSignalExtractor()
+    val scaleCalibrator = PhysicalScaleCalibrator()
     val trickClassifier = TrickClassifier()
 
     val decoder: ModeDecoder = when (mode) {
-        SessionMode.IJRU_SPEED_30S -> IjrcSprintDecoder(targetDurationMs = 30_000L)
-        SessionMode.IJRU_ENDURANCE_180S -> IjrcSprintDecoder(targetDurationMs = 180_000L)
-        else -> StandardSkipDecoder()
+        SessionMode.IJRU_SPEED_30S -> IjrcSprintDecoder(targetDurationMs = 30_000L, scaleCalibrator = scaleCalibrator)
+        SessionMode.IJRU_ENDURANCE_180S -> IjrcSprintDecoder(targetDurationMs = 180_000L, scaleCalibrator = scaleCalibrator)
+        else -> StandardSkipDecoder(scaleCalibrator = scaleCalibrator)
     }
 
     var totalEvents: Int = 0
@@ -49,6 +51,7 @@ class AiEngineSession(
 
     fun reset() {
         signalExtractor.reset()
+        scaleCalibrator.reset()
         trickClassifier.reset()
         temporalCore.reset()
         decoder.reset()

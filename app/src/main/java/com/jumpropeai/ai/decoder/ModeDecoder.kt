@@ -1,7 +1,9 @@
 package com.jumpropeai.ai.decoder
 
 import com.jumpropeai.ai.signal.FeatureFrame
+import com.jumpropeai.ai.signal.PhysicalScaleCalibrator
 import com.jumpropeai.ai.temporal.TemporalOutput
+import kotlin.math.max
 
 enum class SessionMode {
     AUTO,
@@ -35,12 +37,18 @@ interface ModeDecoder {
 
 /**
  * Unified standard jump decoder for Regular / Freestyle / Shuffle sessions.
- * Combines neural `pJump` & `pActive` with kinematic hip/ankle prominence and cooldown gating.
+ * Combines neural `pJump` & `pActive` with calibrated kinematic hip/ankle phase lock (`>= 1.5 cm`)
+ * and physical refractory cooldown gating (`>= 100 ms`).
  */
-class StandardSkipDecoder : ModeDecoder {
+class StandardSkipDecoder(
+    private var scaleCalibrator: PhysicalScaleCalibrator? = null
+) : ModeDecoder {
 
     companion object {
         private const val MIN_JUMP_REFRACTORY_MS = 165L
+        const val MIN_PHYSICAL_REFRACTORY_MS = 100L
+        const val MIN_CALIBRATED_LIFT_MM = 15.0f
+        private const val DEFAULT_LEG_HEIGHT_MM = PhysicalScaleCalibrator.DEFAULT_ATHLETE_HEIGHT_MM * 0.50f
         private const val POST_TRIP_COOLDOWN_MS = 220L
         private const val TRIP_COOLDOWN_DEDUP_MS = 450L
         private const val PROB_THRESHOLD_LIVE = 0.48f
@@ -54,9 +62,15 @@ class StandardSkipDecoder : ModeDecoder {
     private var prevPrevProb = 0f
     private var prevTs = 0L
     private var prevHipLift = 0f
+    private var prevLiftMm = 0f
+    private var prevPrevLiftMm = 0f
     private var prevBlockedByTripOrWalk = false
     private var airborneStartMs = -1L
     private var lastFlightMs = 0L
+
+    fun bindScaleCalibrator(calibrator: PhysicalScaleCalibrator?) {
+        scaleCalibrator = calibrator
+    }
 
     override fun reset() {
         lastJumpMs = -10_000L
@@ -65,9 +79,29 @@ class StandardSkipDecoder : ModeDecoder {
         prevPrevProb = 0f
         prevTs = 0L
         prevHipLift = 0f
+        prevLiftMm = 0f
+        prevPrevLiftMm = 0f
         prevBlockedByTripOrWalk = false
         airborneStartMs = -1L
         lastFlightMs = 0L
+    }
+
+    private fun computeVerticalLiftMm(feature: FeatureFrame): Float {
+        val ch = feature.channels
+        val torso = if (feature.torsoScalePx.isFinite()) feature.torsoScalePx else 0f
+        val leg = if (feature.legScalePx.isFinite()) feature.legScalePx else 0f
+        val hipPx = if (ch[0].isFinite() && ch[0] > 0f) ch[0] * torso else 0f
+        val lAnkPx = if (ch[2].isFinite() && ch[2] > 0f) ch[2] * leg else 0f
+        val rAnkPx = if (ch[3].isFinite() && ch[3] > 0f) ch[3] * leg else 0f
+        val liftPx = maxOf(hipPx, lAnkPx, rAnkPx)
+        val cal = scaleCalibrator
+        val mm = if (cal != null) {
+            if (cal.isLocked) cal.pixelsToMm(liftPx)
+            else cal.pixelsToMm(liftPx) * cal.pitchCompensationFactor
+        } else {
+            liftPx * (DEFAULT_LEG_HEIGHT_MM / max(leg, 24f))
+        }
+        return if (mm.isFinite()) mm else 0f
     }
 
     override fun processFrame(feature: FeatureFrame, temporal: TemporalOutput): DecodedEvent? {
@@ -79,6 +113,8 @@ class StandardSkipDecoder : ModeDecoder {
             prevProb = 0f
             prevTs = ts
             prevHipLift = feature.channels[0]
+            prevPrevLiftMm = 0f
+            prevLiftMm = 0f
             prevBlockedByTripOrWalk = true
             airborneStartMs = -1L
             return if (emitTrip) {
@@ -95,6 +131,7 @@ class StandardSkipDecoder : ModeDecoder {
         }
 
         val hipLift = feature.channels[0]
+        val currLiftMm = computeVerticalLiftMm(feature)
         val isAirborneNow = hipLift > 0.08f
         if (isAirborneNow && airborneStartMs < 0L) {
             airborneStartMs = ts
@@ -114,8 +151,10 @@ class StandardSkipDecoder : ModeDecoder {
         val blocked = prevBlockedByTripOrWalk ||
             feature.isWalkingStepFlag ||
             (prevTs - lastTripMs) <= POST_TRIP_COOLDOWN_MS
-        // 3-point local peak detector on causal probability stream
+        val hasCalibratedLift = maxOf(prevPrevLiftMm, prevLiftMm, currLiftMm) >= MIN_CALIBRATED_LIFT_MM
+        // 3-point local peak detector on causal probability stream + calibrated kinematic phase lock
         if (!blocked &&
+            hasCalibratedLift &&
             prevProb >= PROB_THRESHOLD_LIVE &&
             prevProb >= prevPrevProb &&
             prevProb > p &&
@@ -132,7 +171,7 @@ class StandardSkipDecoder : ModeDecoder {
                 isRightFoot = true,
                 confidence = prevProb,
                 source = src,
-                jumpAmplitude = kotlin.math.max(0f, prevHipLift),
+                jumpAmplitude = max(0f, prevHipLift),
                 flightMs = lastFlightMs
             )
         }
@@ -141,6 +180,8 @@ class StandardSkipDecoder : ModeDecoder {
         prevProb = p
         prevTs = ts
         prevHipLift = hipLift
+        prevPrevLiftMm = prevLiftMm
+        prevLiftMm = currLiftMm
         prevBlockedByTripOrWalk = feature.isWalkingStepFlag
         return event
     }
@@ -175,6 +216,12 @@ class StandardSkipDecoder : ModeDecoder {
             if (f.isWalkingStepFlag || (f.timestampMs - batchLastTripMs) <= POST_TRIP_COOLDOWN_MS) {
                 continue
             }
+            val liftPrev = computeVerticalLiftMm(features[i - 1])
+            val liftCur = computeVerticalLiftMm(f)
+            val liftNext = computeVerticalLiftMm(features[i + 1])
+            if (maxOf(liftPrev, liftCur, liftNext) < MIN_CALIBRATED_LIFT_MM) {
+                continue
+            }
             val pPrev = temporals[i - 1].pJump * (0.35f + 0.65f * temporals[i - 1].pActive)
             val pCur = t.pJump * (0.35f + 0.65f * t.pActive)
             val pNext = temporals[i + 1].pJump * (0.35f + 0.65f * temporals[i + 1].pActive)
@@ -196,7 +243,7 @@ class StandardSkipDecoder : ModeDecoder {
                         isRightFoot = true,
                         confidence = pCur,
                         source = src,
-                        jumpAmplitude = kotlin.math.max(0f, f.channels[0]),
+                        jumpAmplitude = max(0f, f.channels[0]),
                         flightMs = 0L
                     )
                 )

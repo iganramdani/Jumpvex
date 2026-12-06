@@ -1,5 +1,6 @@
 package com.jumpropeai.ai
 
+import com.jumpropeai.ai.signal.PhysicalScaleCalibrator
 import com.jumpropeai.audio.AcousticBand
 import com.jumpropeai.audio.FluxSample
 import java.util.Arrays
@@ -51,7 +52,7 @@ data class IjrcSprintSummary(
  *    high-pass centering, and fusing **Knee-Drive (`Δy_knee`, `Δx_knee`) + Knee Flexion (`Δθ_knee`) + Ankle/Toe Lift**.
  * 2. **200 Hz (5 ms hop) Visual-Cadence Adaptive Refractory + Peak-Priority Audio NMS**:
  *    Computes sub-frame interpolated visual leg-crossing timestamps (`T_vis`), adapts the audio
- *    refractory window (`0.82 × T_vis`, clamped `95–195 ms`) so 460+ SPM sprints never clip at a
+ *    refractory window (`0.82 × T_vis`, clamped `100–195 ms` / `<= 600 SPM`) so fast sprints never clip at a
  *    hardcoded 127 ms wall, and applies Peak-Priority Non-Maximum Suppression with band-aware
  *    z-thresholds so weaker MID-band reverb echoes cannot phase-drift or overcount slower sprints.
  * 3. **Official IJRU Judge Scoring**: Separates **Right-Foot Strikes** (official judge tally) from
@@ -65,18 +66,20 @@ class IjrcSpeedSprintEngine {
         val kneeKinetic: Float,
         val bodyBounceSmall: Boolean,
         val isForwardSprintPosture: Boolean,
-        val notWalkingAcrossFrame: Boolean
+        val notWalkingAcrossFrame: Boolean,
+        val verticalAnkleLiftMm: Float = 0f
     )
 
     fun analyzeOfflineSession(
         poseFrames: List<PoseFrame>,
         audioFlux200Hz: List<FluxSample>,
-        forceCompetitionMode: Boolean = false
+        forceCompetitionMode: Boolean = false,
+        scaleCalibrator: PhysicalScaleCalibrator? = null
     ): IjrcSprintSummary {
         if (poseFrames.size < 12) return IjrcSprintSummary()
 
         val buzzer = detectCompetitionBuzzerWindow(audioFlux200Hz)
-        val kinFrames = extractKinematicSprintTrace(poseFrames)
+        val kinFrames = extractKinematicSprintTrace(poseFrames, scaleCalibrator)
         if (kinFrames.isEmpty()) return IjrcSprintSummary(buzzerWindow = buzzer)
 
         var sprintPostureFrames = 0
@@ -279,7 +282,10 @@ class IjrcSpeedSprintEngine {
         )
     }
 
-    private fun extractKinematicSprintTrace(poseFrames: List<PoseFrame>): List<KinFrame> {
+    private fun extractKinematicSprintTrace(
+        poseFrames: List<PoseFrame>,
+        scaleCalibrator: PhysicalScaleCalibrator? = null
+    ): List<KinFrame> {
         val out = ArrayList<KinFrame>(poseFrames.size)
         var emaOsc = 0f
         var prevAcOsc = 0f
@@ -346,6 +352,16 @@ class IjrcSpeedSprintEngine {
             val bodyBounceSmall = bounceRange <= 0.16f
             val notWalking = xRange <= 0.85f
 
+            val lAnkToRAnkPx = if (lAnk != null && rAnk != null) abs(lAnk.y - rAnk.y) else 0f
+            val kneeHalfPx = if (lKnee != null && rKnee != null) abs(lKnee.y - rKnee.y) * 0.5f else 0f
+            val liftPx = max(lAnkToRAnkPx, kneeHalfPx)
+            val liftMm = if (scaleCalibrator != null) {
+                if (scaleCalibrator.isLocked) scaleCalibrator.pixelsToMm(liftPx)
+                else scaleCalibrator.pixelsToMm(liftPx) * scaleCalibrator.pitchCompensationFactor
+            } else {
+                liftPx * (850f / max(legScale, 24f))
+            }
+
             out.add(
                 KinFrame(
                     tsMs = fr.timestampMs,
@@ -353,7 +369,8 @@ class IjrcSpeedSprintEngine {
                     kneeKinetic = kneeKin,
                     bodyBounceSmall = bodyBounceSmall,
                     isForwardSprintPosture = isForwardPosture,
-                    notWalkingAcrossFrame = notWalking
+                    notWalkingAcrossFrame = notWalking,
+                    verticalAnkleLiftMm = if (liftMm.isFinite()) liftMm else 0f
                 )
             )
         }
@@ -369,12 +386,14 @@ class IjrcSpeedSprintEngine {
         val events = ArrayList<Long>(256)
         var lastSign = 0
         var extremum = 0f
+        var extremumLiftMm = 0f
         var lastCrossMs = -10_000L
         var prevTs = -1L
         var prevV = 0f
 
         for (kf in kinFrames) {
             if (kf.tsMs !in winStart..winEnd) continue
+            extremumLiftMm = max(extremumLiftMm, kf.verticalAnkleLiftMm)
             if (!kf.notWalkingAcrossFrame || kf.kneeKinetic < 0.028f) {
                 prevTs = kf.tsMs
                 prevV = kf.acLegOsc
@@ -387,7 +406,7 @@ class IjrcSpeedSprintEngine {
                 continue
             }
             val sgn = if (v > 0f) 1 else -1
-            if (lastSign != 0 && sgn != lastSign && abs(v - extremum) >= 0.030f) {
+            if (lastSign != 0 && sgn != lastSign && abs(v - extremum) >= 0.030f && extremumLiftMm >= 15.0f) {
                 // Sub-frame linear interpolation removes 30 FPS (33.3 ms) timestamp quantization jitter
                 val crossMs = if (prevTs in 0L until kf.tsMs && prevV * v < 0f) {
                     val denom = abs(prevV) + abs(v)
@@ -396,10 +415,11 @@ class IjrcSpeedSprintEngine {
                 } else {
                     kf.tsMs
                 }
-                if ((crossMs - lastCrossMs) >= 90L) {
+                if ((crossMs - lastCrossMs) >= 100L) {
                     events.add(crossMs)
                     lastSign = sgn
                     extremum = v
+                    extremumLiftMm = kf.verticalAnkleLiftMm
                     lastCrossMs = crossMs
                 }
             } else {
@@ -479,7 +499,7 @@ class IjrcSpeedSprintEngine {
         val defaultRefractoryMs = if (band == AcousticBand.WIDE_HIGH) 127L else 140L
         val visualPeriodMs = estimateVisualStepPeriodMs(visualCrossings)
         val adaptiveRefractoryMs = if (visualPeriodMs > 0L) {
-            (visualPeriodMs * 0.82f).toLong().coerceIn(95L, 195L)
+            (visualPeriodMs * 0.82f).toLong().coerceIn(100L, 195L)
         } else {
             defaultRefractoryMs
         }
@@ -561,12 +581,14 @@ class IjrcSpeedSprintEngine {
         val lo = max(0, centerIdx - 4)
         val hi = min(kinFrames.lastIndex, centerIdx + 4)
         var peakKin = 0f
+        var peakLiftMm = 0f
         for (i in lo..hi) {
             if (abs(kinFrames[i].tsMs - targetMs) <= 190L) {
                 if (kinFrames[i].kneeKinetic > peakKin) peakKin = kinFrames[i].kneeKinetic
+                if (kinFrames[i].verticalAnkleLiftMm > peakLiftMm) peakLiftMm = kinFrames[i].verticalAnkleLiftMm
             }
         }
-        return peakKin >= minKin
+        return peakKin >= minKin && peakLiftMm >= 15.0f
     }
 
     private fun jointAngleRad(a: LandmarkPoint, b: LandmarkPoint, c: LandmarkPoint): Float {

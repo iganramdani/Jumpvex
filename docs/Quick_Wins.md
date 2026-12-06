@@ -37,8 +37,8 @@ Sebelum Engine v19 dinyatakan siap rilis ke publik via **GitHub Releases** (`arm
 - **Fase 2 — Ekstraksi Fitur, Rust DSP & Model v19:**
   - [x] **`[SIG-01]`** One-Euro Filter pada Keypoint Kaki *(bergantung pada `[AI-03]`)*
   - [x] **`[CAM-02]`** Deteksi Trip & Tolak False Positive Berbasis Jerk Analysis *(bergantung pada `[AI-03]` & `[SIG-01]`)*
-  - [ ] **`[AI-02]`** Cross-Modal Gating & Kinematic Phase Lock *(Next Pending ID — bergantung pada `[SIG-04]`, `[SIG-01]`, `[CAM-02]`)*
-  - [ ] `[AI-06]` Sub-Band Audio Split (60–250 Hz vs 2.5–8 kHz) & HPSS 9–11 Frame di **Rust (`libjumpvex_core.so`)**
+  - [x] **`[AI-02]`** Cross-Modal Gating & Kinematic Phase Lock *(bergantung pada `[SIG-04]`, `[SIG-01]`, `[CAM-02]`)*
+  - [ ] **`[AI-06]`** Sub-Band Audio Split (60–250 Hz vs 2.5–8 kHz) & HPSS 9–11 Frame di **Rust (`libjumpvex_core.so`)** *(Next Pending ID)*
   - [ ] `[AI-01]` Keypoint Dropout & Negative-Class Augmentation (`training/vm_pipeline/train_v18.py`)
   - [ ] `[AI-05]` Mixed-Backbone Training (ML Kit + MediaPipe 115 video) -> Retrain & Evaluasi via **GitHub Actions (`.github/workflows/train-model.yml`) / Google Colab T4 GPU**
 
@@ -56,7 +56,7 @@ Sebelum Engine v19 dinyatakan siap rilis ke publik via **GitHub Releases** (`arm
 ## 1. Quick Wins AI & Training (`[AI-*]`)
 
 - [ ] **`[AI-01]` Keypoint Dropout & Negative-Class Augmentation (Cloud Trainer):** Tambahkan *random ankle/foot keypoint dropout* serta sampel negatif keras (*arm swing*, berjalan, membungkuk) pada `apply_biomechanical_augment()` di [`train_v18.py`](../training/vm_pipeline/train_v18.py) agar model tetap akurat saat kaki tertutup celana longgar/rok dan tidak memicu *false positive* saat pemanasan. *(Retrain Needed via GitHub Actions / Colab T4).*
-- [ ] **`[AI-02]` Cross-Modal Gating & Kinematic Phase Lock (`IjrcSpeedSprintEngine` / `IjrcSprintDecoder`):**
+- [x] **`[AI-02]` Cross-Modal Gating & Kinematic Phase Lock (`IjrcSpeedSprintEngine` / `IjrcSprintDecoder`):**
   - Wajibkan konfirmasi fase vertikal *hip*/*ankle* terkalibrasi `[SIG-04]` (*minimum vertical lift* `>= 1.5 cm` + *refractory cooldown* `>= 100 ms` / batas fisik `600 SPM`) sebelum mengesahkan puncak probabilitas.
   - Mencegah *false positive* dari ayunan tangan/tali saat berdiri diam (*standing rope twirl*), tepuk tangan, atau suara tali menghantam kaki saat tersandung (*trip*).
 - [x] **`[AI-03]` Kompensasi Frame Drop Kamera dengan `dt` Aktual & Resampling 33.3 ms:** Hitung seluruh turunan kecepatan & akselerasi di `KinematicSignalExtractor.kt` menggunakan selisih `timestampNs` aktual antar-frame. Jika `dt` aktual menyimpang `> 20%` dari `33.3 ms` (mis. turun ke 20 FPS saat HP panas), lakukan *linear resampling* ringan pada fitur 20-channel ke grid tetap `33.3 ms` sebelum masuk ke `JVX8`/`ONNX` agar *receptive field* MS-TCN/BiGRU tidak melar.
