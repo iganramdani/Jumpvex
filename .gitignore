@@ -17,3 +17,4 @@
 training/checkpoints/
 training/__pycache__/
 training/rust_trainer/target/
+app/src/main/rust/target/

@@ -22,6 +22,30 @@ from pathlib import Path
 
 import numpy as np
 
+try:
+    import jumpvex_core as _jvx_rust
+    HAS_RUST_DSP = True
+except ImportError:
+    _jvx_rust = None
+    HAS_RUST_DSP = False
+
+
+def refine_peak_timestamp_ms(y_prev: float, y_curr: float, y_next: float, ts_ms: float, dt_ms: float) -> float:
+    if not math.isfinite(ts_ms):
+        return 0.0
+    if not (math.isfinite(y_prev) and math.isfinite(y_curr) and math.isfinite(y_next) and math.isfinite(dt_ms)):
+        return ts_ms
+    if HAS_RUST_DSP:
+        return float(_jvx_rust.py_interpolate_peak_ms(y_prev, y_curr, y_next, ts_ms, dt_ms))
+    denom = y_prev - 2.0 * y_curr + y_next
+    if not math.isfinite(denom) or abs(denom) < 1e-6:
+        return ts_ms
+    delta = 0.5 * (y_prev - y_next) / denom
+    if not math.isfinite(delta):
+        return ts_ms
+    return ts_ms + (max(-0.5, min(0.5, delta)) * dt_ms)
+
+
 CHANNEL_NAMES = [
     "hipMidYNorm",            # 0
     "shoulderMidYNorm",       # 1

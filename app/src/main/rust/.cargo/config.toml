@@ -1,0 +1,7 @@
+[target.aarch64-linux-android]
+# Universal arm64-v8a baseline (+neon,+fp-armv8); intentionally omits +dotprod (ARMv8.2-A optional)
+# to prevent SIGILL crashes on ARMv8.0-A devices while preserving 16 KB ELF page alignment.
+rustflags = [
+    "-C", "link-arg=-Wl,-z,max-page-size=16384",
+    "-C", "target-feature=+neon,+fp-armv8"
+]

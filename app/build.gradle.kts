@@ -29,6 +29,7 @@ android {
 
     packaging {
         jniLibs {
+            useLegacyPackaging = false
             pickFirsts += "**/libc++_shared.so"
         }
     }
@@ -147,4 +148,27 @@ dependencies {
     androidTestImplementation("androidx.compose.ui:ui-test-junit4")
     debugImplementation("androidx.compose.ui:ui-tooling")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
+}
+
+val buildRustCoreArm64 by tasks.registering(Exec::class) {
+    workingDir = file("src/main/rust")
+    onlyIf {
+        val pathEnv = System.getenv("PATH") ?: ""
+        val hasCargoNdk = pathEnv.split(File.pathSeparator).any { dir ->
+            File(dir, "cargo-ndk").exists() || File(dir, "cargo-ndk.exe").exists()
+        }
+        val hasNdk = !System.getenv("ANDROID_NDK_HOME").isNullOrBlank() ||
+            runCatching { android.ndkDirectory.exists() }.getOrDefault(false)
+        hasCargoNdk && hasNdk
+    }
+    commandLine(
+        "cargo", "ndk",
+        "-t", "arm64-v8a",
+        "-o", "../jniLibs",
+        "build", "--release", "--features", "android"
+    )
+}
+
+tasks.matching { it.name.startsWith("merge") && it.name.endsWith("JniLibFolders") }.configureEach {
+    dependsOn(buildRustCoreArm64)
 }
