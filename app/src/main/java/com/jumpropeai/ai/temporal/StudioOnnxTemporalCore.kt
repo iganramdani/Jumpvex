@@ -86,12 +86,16 @@ class StudioOnnxTemporalCore private constructor(
     /**
      * Runs bidirectional ONNX sequence inference in bounded 30s chunked overlap-add windows (`O(1)` RAM).
      */
+    @Volatile
+    var isClosed: Boolean = false
+        private set
+
     override fun analyzeSequence(features: List<FeatureFrame>): List<TemporalOutput> {
         val n = features.size
         if (n == 0) return emptyList()
         val ortEnv = env
         val ortSession = session
-        if (ortEnv == null || ortSession == null) {
+        if (isClosed || ortEnv == null || ortSession == null) {
             // Production fallback: delegate to deterministic fallback via LiveCausalJvx8Core(null)
             return LiveCausalJvx8Core(null, loadStatus).analyzeSequence(features)
         }
@@ -149,6 +153,7 @@ class StudioOnnxTemporalCore private constructor(
     }
 
     override fun close() {
+        isClosed = true
         runCatching { session?.close() }
     }
 }

@@ -108,6 +108,15 @@ class StudioPoseProvider(
     }
 
     private fun initLandmarkerOnPoseThread() {
+        val gpuDecision = SocGpuBlacklist.evaluateCurrentDevice()
+        if (gpuDecision.forceCpuXnnpack) {
+            val reason = "soc_gpu_blacklist:${gpuDecision.reason ?: "blacklisted"}"
+            Log.i(TAG, "Bypassing GPU delegate via SoC blacklist ($reason)")
+            gpuDelegateFailedInProcess = true
+            lastProcessGpuFallbackReason = reason
+            rebuildCpuOnPoseThread(reason)
+            return
+        }
         if (!gpuDelegateFailedInProcess) {
             try {
                 landmarker = PoseLandmarker.createFromOptions(appContext, buildOptions(Delegate.GPU))

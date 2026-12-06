@@ -171,6 +171,54 @@ internal fun computeDownsampledEvenDims(width: Int, height: Int): Triple<Int, In
  */
 class VideoJumpAnalyzer(private val context: Context) {
 
+    private val onnxLock = Any()
+
+    @Volatile
+    private var reusableOnnxCore: StudioOnnxTemporalCore? = null
+
+    private fun acquireReusableOnnxCore(): StudioOnnxTemporalCore? {
+        synchronized(onnxLock) {
+            val existing = reusableOnnxCore
+            if (existing != null && !existing.isClosed && existing.loadStatus.loaded) {
+                return existing
+            }
+            existing?.let { runCatching { it.close() } }
+            val created = runCatching {
+                context.assets.open("models/studio_temporal_v18.onnx").use { stream ->
+                    StudioOnnxTemporalCore.fromStream(stream, failLoudOnError = false)
+                }
+            }.getOrNull()
+            return if (created != null && created.loadStatus.loaded) {
+                reusableOnnxCore = created
+                created
+            } else {
+                runCatching { created?.close() }
+                null
+            }
+        }
+    }
+
+    /**
+     * [SIG-07] Releases the cached Studio OrtSession when Video Studio closes or ViewModel is cleared.
+     */
+    fun releaseStudioSession() {
+        synchronized(onnxLock) {
+            runCatching { reusableOnnxCore?.close() }
+            reusableOnnxCore = null
+        }
+    }
+
+    /**
+     * [SIG-07] Persists extracted 20-channel feature telemetry alongside a recorded video file
+     * so Studio can memory-map `.jvxsidecar` features without re-running pose extraction.
+     */
+    fun saveLiveSidecar(videoFileName: String, features: List<FeatureFrame>): Boolean {
+        if (features.isEmpty()) return false
+        val sidecarDir = File(context.cacheDir, "sidecars")
+        val sidecarFile = SidecarTelemetryCache.sidecarFileForVideo(sidecarDir, videoFileName)
+        return SidecarTelemetryCache.writeSidecar(sidecarFile, features)
+    }
+
     suspend fun analyzeVideo(
         uri: Uri,
         fileName: String,
@@ -1227,40 +1275,43 @@ class VideoJumpAnalyzer(private val context: Context) {
                 kineticTrickCoach.snapshotMoveCounts()
             }
 
+            if (collectedFeatures.isNotEmpty()) {
+                SidecarTelemetryCache.writeSidecar(
+                    SidecarTelemetryCache.sidecarFileForVideo(File(context.cacheDir, "sidecars"), fileName),
+                    collectedFeatures
+                )
+            }
             var studioOnnxPrimaryLoaded = false
             val biNeuralPreds = if (useHeavyVar && collectedPoses.isNotEmpty() && collectedFeatures.isNotEmpty()) {
                 NativeRuntimeGuard.withNativeLock("STUDIO_ONNX") {
                     runCatching {
-                        context.assets.open("models/studio_temporal_v18.onnx").use { stream ->
-                            StudioOnnxTemporalCore.fromStream(stream, failLoudOnError = false).use { onnx ->
-                                if (onnx.loadStatus.loaded) {
-                                    studioOnnxPrimaryLoaded = true
-                                    val temporals = onnx.analyzeSequence(collectedFeatures)
-                                    val cleanWhipAll = if (hadAudio && audioFlux200Hz.isNotEmpty()) {
-                                        NeuralAudioRopeIsolator.isolateCleanWhipSeries(audioFlux200Hz)
-                                    } else {
-                                        FloatArray(0)
-                                    }
-                                    Array(temporals.size) { idx ->
-                                        val t = temporals[idx]
-                                        val whip = if (cleanWhipAll.isNotEmpty()) {
-                                            val aIdx = ((collectedPoses[idx].timestampMs / 5L).toInt())
-                                                .coerceIn(0, cleanWhipAll.lastIndex)
-                                            cleanWhipAll[aIdx]
-                                        } else {
-                                            collectedAudioWhip.getOrElse(idx) { 0f }
-                                        }
-                                        NeuralFramePrediction(
-                                            jumpPeakProb = t.pJump,
-                                            activeSkippingProb = t.pActive,
-                                            combinedVarProb = (t.pJump * (0.45f + 0.55f * t.pActive)).coerceIn(0f, 1f),
-                                            cleanWhipEnergy = whip
-                                        )
-                                    }
-                                } else {
-                                    NeuralVarEngine.evaluateOfflineSequence(collectedPoses, audioFlux200Hz, context)
-                                }
+                        val onnx = acquireReusableOnnxCore()
+                        if (onnx != null && !onnx.isClosed && onnx.loadStatus.loaded) {
+                            studioOnnxPrimaryLoaded = true
+                            val temporals = onnx.analyzeSequence(collectedFeatures)
+                            val cleanWhipAll = if (hadAudio && audioFlux200Hz.isNotEmpty()) {
+                                NeuralAudioRopeIsolator.isolateCleanWhipSeries(audioFlux200Hz)
+                            } else {
+                                FloatArray(0)
                             }
+                            Array(temporals.size) { idx ->
+                                val t = temporals[idx]
+                                val whip = if (cleanWhipAll.isNotEmpty()) {
+                                    val aIdx = ((collectedPoses[idx].timestampMs / 5L).toInt())
+                                        .coerceIn(0, cleanWhipAll.lastIndex)
+                                    cleanWhipAll[aIdx]
+                                } else {
+                                    collectedAudioWhip.getOrElse(idx) { 0f }
+                                }
+                                NeuralFramePrediction(
+                                    jumpPeakProb = t.pJump,
+                                    activeSkippingProb = t.pActive,
+                                    combinedVarProb = (t.pJump * (0.45f + 0.55f * t.pActive)).coerceIn(0f, 1f),
+                                    cleanWhipEnergy = whip
+                                )
+                            }
+                        } else {
+                            NeuralVarEngine.evaluateOfflineSequence(collectedPoses, audioFlux200Hz, context)
                         }
                     }.getOrElse {
                         NeuralVarEngine.evaluateOfflineSequence(collectedPoses, audioFlux200Hz, context)

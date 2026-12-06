@@ -49,7 +49,8 @@ Sebelum Engine v19 dinyatakan siap rilis ke publik via **GitHub Releases** (`arm
   - [x] **`[SIG-03]`** High-Pass Wind Filter 80 Hz + Adaptive Noise Floor
   - [x] **`[SIG-05]`** Bluetooth Audio Latency Compensation (`-150 ms`)
   - [x] **`[SIG-06]`** Bilateral Asymmetry Index
-  - [ ] **`[SIG-07]`** Reusable `OrtSession`, Sidecar Telemetry Cache & SoC GPU Blacklist *(Next Pending ID)*, `[SIG-08]`
+  - [x] **`[SIG-07]`** Reusable `OrtSession`, Sidecar Telemetry Cache & SoC GPU Blacklist
+  - [ ] **`[SIG-08]`** Active Learning Anonim *(Next Pending ID)*
   - [ ] `[UI-01..09]` Pembenahan UI/UX, 3D Rope Phase Arc, Skeleton/Studio/Export HUD, WakeLock & Core-First UX
   - [ ] `[REPO-01..04]` Piramida Terbalik `README.md`, Web Telemetry Lab Demo & Rilis GitHub Releases
   - [ ] *(v19.2 Opsional — hanya setelah v19.0 lulus Release Gate)* `[CAM-03]` Camera2Interop (60 FPS IJRU + Shutter 1/100s) & `[AI-07]` `LiveCausalJvx9Core` GRU
@@ -84,7 +85,7 @@ Sebelum Engine v19 dinyatakan siap rilis ke publik via **GitHub Releases** (`arm
   - Kunci faktor `mmPerPixel` dari rasio *head-to-ankle* 1 detik berdiri tegak, dan tampilkan peringatan pra-latihan *"Move closer (2-3m) for best rope tracking"* jika tinggi *bounding box* tubuh `< 35%` tinggi layar.
 - [x] **`[SIG-05]` Kompensasi Bluetooth Audio Latency untuk Pacemaker:** Tambahkan opsi kalibrasi *Bluetooth Offset* (default `-150 ms` untuk TWS/earbuds) pada `PacemakerSynthesizer.kt` (`100–420 SPM`, hingga `500 SPM` IJRC) agar ketukan suara tetap sinkron dengan ketukan visual.
 - [x] **`[SIG-06]` Bilateral Asymmetry Index Kiri-Kanan:** Hitung selisih tinggi puncak *ankle* dan amplitudo *wrist* kiri vs kanan sebagai metrik kualitas teknik & pencegahan cedera pasca-latihan.
-- [ ] **`[SIG-07]` Reusable `OrtSession`, Sidecar Telemetry Cache & SoC GPU Blacklist:** Format *sidecar*: biner datar `.jvxsidecar` bernama sama dengan video (header: versi skema, `dt` aktual, 20 channel), dibaca via `MappedByteBuffer`.
+- [x] **`[SIG-07]` Reusable `OrtSession`, Sidecar Telemetry Cache & SoC GPU Blacklist:** Format *sidecar*: biner datar `.jvxsidecar` bernama sama dengan video (header: versi skema, `dt` aktual, 20 channel), dibaca via `MappedByteBuffer`.
   - Pertahankan `OrtSession` selama layar Video Studio terbuka dan simpan *sidecar* pose/fitur saat rekam Live agar tidak mengekstrak ulang dari nol di Studio.
   - Arahkan GPU lawas (Mali/Adreno lama) langsung ke XNNPACK CPU tanpa jeda kompilasi shader.
 - [ ] **`[SIG-08]` Active Learning Anonim ("Tandai Kesalahan Hitungan / False Positive"):** Tambahkan tombol ekspor *keypoint tensor* anonim (tanpa video wajah) + label koreksi (*Missed Jump* vs *False Positive*) di Video Studio untuk mengumpulkan *edge-case* training v19 secara aman privasi. Ekspor sebagai file `.jvxfix` (`+-1.5 detik`, 20-channel, `~3 KB`, tanpa video) via Android Share Sheet (GitHub Issue), hanya setelah persetujuan pengguna.

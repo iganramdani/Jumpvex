@@ -1279,6 +1279,7 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
     fun closeVideoSheet() {
         videoJob?.cancel()
         videoJob = null
+        videoAnalyzer.releaseStudioSession()
         _uiState.update {
             it.copy(
                 showVideoSheet = false,
@@ -1734,5 +1735,6 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
         pocketImuHost.stop()
         pacemakerSynthesizer.stop()
         thermalGovernor.stop()
+        videoAnalyzer.releaseStudioSession()
     }
 }
