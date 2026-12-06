@@ -44,8 +44,8 @@ Sebelum Engine v19 dinyatakan siap rilis ke publik via **GitHub Releases** (`arm
 
 - **Fase 3 — Presisi Sub-Frame, Rust Optical Rope, UI/UX & Repo:**
   - [x] **`[CAM-01]`** Dynamic ROI Tumit + Temporal Differencing di **Rust (`libjumpvex_core.so`)**
-  - [ ] **`[CAM-04]`** Luma & Edge-Contrast Gate + Dataset Skenario Ekstrem *(Next Pending ID)*
-  - [ ] `[CAM-05]` Parabolic Peak Interpolation (Presisi Sub-Frame & `Rope-to-Landing ms`)
+  - [x] **`[CAM-04]`** Luma & Edge-Contrast Gate *(Luma/Contrast Gate complete; 5–10 extreme scenario videos tracked under `[AI-04]`)*
+  - [ ] **`[CAM-05]`** Parabolic Peak Interpolation (Presisi Sub-Frame & `Rope-to-Landing ms`) *(Next Pending ID)*
   - [ ] `[SIG-05]`, `[SIG-06]`, `[SIG-07]`, `[SIG-08]`
   - [ ] `[UI-01..09]` Pembenahan UI/UX, 3D Rope Phase Arc, Skeleton/Studio/Export HUD, WakeLock & Core-First UX
   - [ ] `[REPO-01..04]` Piramida Terbalik `README.md`, Web Telemetry Lab Demo & Rilis GitHub Releases
@@ -100,7 +100,7 @@ Sebelum Engine v19 dinyatakan siap rilis ke publik via **GitHub Releases** (`arm
 - [ ] **`[CAM-03]` (v19.2 Opsional) Camera2Interop (60 FPS IJRU Sprint & Shutter Maksimal 1/100s):**
   - Di mode IJRU 30s Sprint, minta `CONTROL_AE_TARGET_FPS_RANGE = Range(60, 60)` (`480x360`) agar lompatan `> 300 SPM` tertangkap 10–12 frame.
   - Di kondisi *low-light*, batasi `SENSOR_EXPOSURE_TIME <= 10_000_000L` (`10 ms` / `1/100s`) atau `-2 EV` setelah mengecek `INFO_SUPPORTED_HARDWARE_LEVEL`, dengan fallback aman ke Auto-AE untuk perangkat *Camera2 LEGACY*.
-- [ ] **`[CAM-04]` Luma & Edge-Contrast Gate + Dataset "Skenario Neraka":** Tandai kanal `OpticalRopeTracker` sebagai *uncertain* saat kontras tepi ROI kaki terlalu rendah, dan tambahkan 5–10 video skenario ekstrem (`> 300 SPM`, ruangan gelap `50–150 lux`, tali PVC + matras + musik bass keras) ke `[AI-04]`.
+- [x] **`[CAM-04]` Luma & Edge-Contrast Gate + Dataset "Skenario Neraka":** Tandai kanal `OpticalRopeTracker` sebagai *uncertain* saat kontras tepi ROI kaki terlalu rendah *(Luma/Contrast Gate complete; 5–10 video skenario ekstrem `> 300 SPM`, `50–150 lux`, tali PVC + matras + musik bass keras ditrack di `[AI-04]`)* .
 - [ ] **`[CAM-05]` Sub-Frame Parabolic Peak Interpolation (`interpolate_peak_ms`):**
   - Haluskan timestamp puncak probabilitas 30/60 FPS di `ModeDecoder.kt` (`StandardSkipDecoder`, `IjrcSprintDecoder`) dan `VideoJumpAnalyzer.kt` menggunakan `JumpvexNativeBridge.interpolatePeakMs`.
   - Hitung **Rope-to-Landing Latency (`t_land - t_rope` dalam `ms`)** dengan memasangkan puncak sub-frame 200 Hz HPSS rope-pass terhadap lembah pendaratan sub-frame pergelangan kaki.

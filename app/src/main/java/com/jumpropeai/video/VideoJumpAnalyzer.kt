@@ -425,7 +425,7 @@ class VideoJumpAnalyzer(private val context: Context) {
                     audioHpssWhipFlux = audioWhipNow,
                     audioLocalMadZ = (audioWhipNow * 2.5f).coerceIn(0f, 6f),
                     opticalKneeAnkleEnergy = ropeSignal.kneeAnkleOpticalEnergy,
-                    opticalSubFootRopeEnergy = ropeSignal.horizontalMotionEnergy
+                    opticalSubFootRopeEnergy = if (ropeSignal.isOpticalUncertain) 0f else ropeSignal.horizontalMotionEnergy
                 )
                 if (collectedFeatures.size < 18_000) {
                     collectedFeatures.add(featV18)

@@ -43,6 +43,9 @@ class OpticalRopeTracker {
         const val ARC_SIZE = ARC_W * ARC_H
 
         const val MIN_HEEL_PHASE_LIFT_NORM = 0.015f
+        const val MIN_VALID_LUMA = 22.0f
+        const val MAX_VALID_LUMA = 242.0f
+        const val MIN_VALID_EDGE_CONTRAST = 2.5f
         private const val STATIC_MASK_CALIB_WINDOW_MS = 1_000L
         private const val MIN_WHIP_STREAK_ENERGY = 13.5f
         private const val REFRACTORY_MS = 95L
@@ -308,6 +311,12 @@ class OpticalRopeTracker {
         }
         val flickerSuppressed = evalOk &&
             subFootStateDirect.getFloat(JumpvexNativeBridge.OPTICAL_OUT_FLICKER_SUPPRESSED_OFFSET) > 0.5f
+        val isUncertain = !evalOk ||
+            !meanLuma.isFinite() ||
+            !edgeContrast.isFinite() ||
+            meanLuma < MIN_VALID_LUMA ||
+            meanLuma > MAX_VALID_LUMA ||
+            edgeContrast < MIN_VALID_EDGE_CONTRAST
 
         val threshold = (baselineEnergyEma * 2.25f).coerceAtLeast(MIN_WHIP_STREAK_ENERGY)
         val arcThreshold = (baselineArcEma * 2.35f).coerceAtLeast(12.5f)
@@ -315,7 +324,8 @@ class OpticalRopeTracker {
         val arcAssist = arcStreakRaw >= arcThreshold && streakScore >= threshold * 0.72f
         val heelPhaseOk = !heelVerticalLiftNorm.isFinite() || heelVerticalLiftNorm >= MIN_HEEL_PHASE_LIFT_NORM
 
-        val passDetected = isAirborne &&
+        val passDetected = !isUncertain &&
+            isAirborne &&
             !flickerSuppressed &&
             heelPhaseOk &&
             (subPass || arcAssist) &&
@@ -325,7 +335,7 @@ class OpticalRopeTracker {
             lastPassMs = timestampMs
             verifiedPassCount++
             currentFlightPasses++
-        } else if (!flickerSuppressed) {
+        } else if (!flickerSuppressed && !isUncertain) {
             baselineEnergyEma += 0.05f * (streakScore.coerceAtLeast(1f) - baselineEnergyEma)
             if (arcStreakRaw > 0f) {
                 baselineArcEma += 0.05f * (arcStreakRaw.coerceAtLeast(1f) - baselineArcEma)
@@ -339,14 +349,15 @@ class OpticalRopeTracker {
         wasAirborne = isAirborne
 
         return OpticalRopeSignal(
-            horizontalMotionEnergy = streakScore,
+            horizontalMotionEnergy = if (isUncertain) 0f else streakScore,
             overheadArcEnergy = arcStreakRaw,
             ropePassConfirmed = passDetected,
             verifiedPassCount = verifiedPassCount,
             passesInCurrentFlight = reportedFlightPasses,
             flickerSuppressed = flickerSuppressed,
             roiMeanLuma = meanLuma,
-            roiEdgeContrast = edgeContrast
+            roiEdgeContrast = edgeContrast,
+            isOpticalUncertain = isUncertain
         )
     }
 
