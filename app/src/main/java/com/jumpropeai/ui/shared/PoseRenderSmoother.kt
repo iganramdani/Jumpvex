@@ -44,12 +44,21 @@ class PoseRenderSmoother(
     private var lastAirborne: Boolean = false
     private var lastMirrored: Boolean = false
     private val prevValid = BooleanArray(LANDMARK_COUNT)
+    private val rawNormX = FloatArray(LANDMARK_COUNT)
+    private val rawNormY = FloatArray(LANDMARK_COUNT)
+    private val rawValid = BooleanArray(LANDMARK_COUNT)
+    private val continuityGuard = KinematicContinuityGuard()
+
+    val swapCorrectionCount: Int
+        get() = continuityGuard.swapCorrectionCount
 
     fun reset() {
         for (i in 0 until LANDMARK_COUNT) {
             valid[i] = false
             prevValid[i] = false
+            rawValid[i] = false
         }
+        continuityGuard.reset()
         clearTrail()
         lastTimestampMs = Long.MIN_VALUE
         lastAirborne = false
@@ -74,16 +83,24 @@ class PoseRenderSmoother(
      * 2. Backward seek (`deltaMs < 0L`), large gap (`deltaMs > maxGapMs`), or mirror toggle: resets state & trail immediately.
      * 3. Joint re-appearance (`prevValid == false -> true`): snaps cleanly without blending stale coords.
      * 4. `isAirborne` transition `true -> false`: clears airborne kinetic trail immediately.
+     * 5. Mirroring (`1f - x`) is strictly locked to Live front camera ([isLiveFrontCamera] && `frame.isMirrored`).
+     * 6. [KinematicContinuityGuard] prevents sudden Left/Right limb swaps before EMA smoothing.
      */
-    fun update(frame: PoseFrame, minConfidence: Float, isAirborne: Boolean) {
+    fun update(
+        frame: PoseFrame,
+        minConfidence: Float,
+        isAirborne: Boolean,
+        isLiveFrontCamera: Boolean = true
+    ) {
         if (frame.imageWidth <= 0 || frame.imageHeight <= 0 || frame.landmarks.isEmpty()) {
             reset()
             return
         }
 
+        val effectiveMirrored = SkeletonCoordinateMapper.shouldMirrorX(isLiveFrontCamera, frame.isMirrored)
         val ts = frame.timestampMs
         val isFirst = (lastTimestampMs == Long.MIN_VALUE)
-        val mirrorFlipped = !isFirst && (frame.isMirrored != lastMirrored)
+        val mirrorFlipped = !isFirst && (effectiveMirrored != lastMirrored)
         val deltaMs = if (isFirst) 0L else (ts - lastTimestampMs)
 
         // Invariant 1: Duplicate frame timestamp (same mirror state) -> do not advance EMA or push duplicate trail samples
@@ -101,6 +118,7 @@ class PoseRenderSmoother(
             for (i in 0 until LANDMARK_COUNT) {
                 prevValid[i] = false
             }
+            continuityGuard.reset()
             clearTrail()
         }
 
@@ -114,6 +132,7 @@ class PoseRenderSmoother(
 
         for (i in 0 until LANDMARK_COUNT) {
             valid[i] = false
+            rawValid[i] = false
         }
 
         val landmarks = frame.landmarks
@@ -123,10 +142,19 @@ class PoseRenderSmoother(
             val pt = landmarks[lm] ?: continue
             if (pt.confidence < minConfidence) continue
             val idx = lm.ordinal
-            val rawX = if (frame.isMirrored) frame.imageWidth - pt.x else pt.x
-            val nx = rawX * invW
-            val ny = pt.y * invH
+            val rawNx = pt.x * invW
+            rawNormX[idx] = SkeletonCoordinateMapper.mapNormalizedX(rawNx, isLiveFrontCamera, frame.isMirrored)
+            rawNormY[idx] = pt.y * invH
+            rawValid[idx] = true
+        }
 
+        // Anti limb-swap pass in normalized 0..1 space (zero-GC)
+        continuityGuard.filterInPlace(rawNormX, rawNormY, rawValid)
+
+        for (idx in 0 until LANDMARK_COUNT) {
+            if (!rawValid[idx]) continue
+            val nx = rawNormX[idx]
+            val ny = rawNormY[idx]
             // Invariant 3: Snap immediately on first frame or recovery from confidence dropout
             if (hardReset || !prevValid[idx]) {
                 normX[idx] = nx
@@ -160,6 +188,6 @@ class PoseRenderSmoother(
 
         lastTimestampMs = ts
         lastAirborne = isAirborne
-        lastMirrored = frame.isMirrored
+        lastMirrored = effectiveMirrored
     }
 }

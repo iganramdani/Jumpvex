@@ -294,6 +294,7 @@ class SkeletonStyleRenderer {
     private val px = FloatArray(LANDMARK_COUNT)
     private val py = FloatArray(LANDMARK_COUNT)
     private val valid = BooleanArray(LANDMARK_COUNT)
+    private val fitTransform = FloatArray(SkeletonCoordinateMapper.TRANSFORM_ARRAY_SIZE)
 
     // Pre-allocated head metric scratch fields (zero per-frame heap allocations)
     private var headCx = 0f
@@ -333,23 +334,35 @@ class SkeletonStyleRenderer {
         style: SkeletonStyle = SkeletonStyle.PRO_WIREFRAME,
         isAirborne: Boolean = false,
         minConfidence: Float = 0.5f,
-        fitCenter: Boolean = true
+        fitCenter: Boolean = true,
+        isLiveFrontCamera: Boolean = true,
+        isAsymmetryOrTripAlert: Boolean = false,
+        hologramOpacity: Float = SkeletonCoordinateMapper.HOLOGRAM_AVATAR_OPACITY
     ) {
         if (frame.imageWidth <= 0 || frame.imageHeight <= 0 || frame.landmarks.isEmpty()) return
         val w = destRect.width()
         val h = destRect.height()
         if (w <= 1f || h <= 1f) return
 
-        // Update pure-Kotlin normalized smoother & airborne kinetic ring trail
-        smoother.update(frame, minConfidence, isAirborne)
+        // Update pure-Kotlin normalized smoother, Live front-camera mirroring lock, & anti-swap guard
+        smoother.update(frame, minConfidence, isAirborne, isLiveFrontCamera = isLiveFrontCamera)
 
-        val scaleX = w / frame.imageWidth.toFloat()
-        val scaleY = h / frame.imageHeight.toFloat()
-        val scale = if (fitCenter) min(scaleX, scaleY) else max(scaleX, scaleY)
-        val scaledWidth = frame.imageWidth * scale
-        val scaledHeight = frame.imageHeight * scale
-        val offsetX = destRect.left + (w - scaledWidth) * 0.5f
-        val offsetY = destRect.top + (h - scaledHeight) * 0.5f
+        if (!SkeletonCoordinateMapper.computeTransform(
+                imageWidth = frame.imageWidth,
+                imageHeight = frame.imageHeight,
+                destLeft = destRect.left,
+                destTop = destRect.top,
+                destWidth = w,
+                destHeight = h,
+                fitCenter = fitCenter,
+                outTransform = fitTransform
+            )
+        ) return
+
+        val scaledWidth = fitTransform[SkeletonCoordinateMapper.IDX_SCALED_WIDTH]
+        val scaledHeight = fitTransform[SkeletonCoordinateMapper.IDX_SCALED_HEIGHT]
+        val offsetX = fitTransform[SkeletonCoordinateMapper.IDX_OFFSET_X]
+        val offsetY = fitTransform[SkeletonCoordinateMapper.IDX_OFFSET_Y]
 
         for (i in 0 until LANDMARK_COUNT) {
             valid[i] = smoother.valid[i]
@@ -360,33 +373,175 @@ class SkeletonStyleRenderer {
         }
 
         val u = (min(w, h) / 360f).coerceIn(0.30f, 4.5f)
-        val torsoH = computeTorsoHeight(u)
-        val bodyUnit = (torsoH / 100f).coerceIn(0.45f * u, 2.8f * u)
-        val pal = paletteFor(style, isAirborne)
 
-        // 1. Kinetic Airborne Foot & Wrist Motion Trails (drawn behind limbs)
-        drawAirborneTrails(canvas, scaledWidth, scaledHeight, offsetX, offsetY, pal.rimAccent, u)
-
-        // 2. Back-side limbs + back-side foot + back-side joint caps (occluded cleanly behind torso & front leg)
-        drawTaperedBodySide(canvas, isLeft = true, color = pal.backLimb, rim = pal.outlineColor, u = u, bodyUnit = bodyUnit, scale = pal.limbScale, isNeon = pal.isNeon)
-        drawFootSide(canvas, isLeft = true, u = u, bodyUnit = bodyUnit, pal = pal)
-        drawJointCaps(canvas, style, pal, bodyUnit, LEFT_JOINT_CAP_INDICES)
-
-        // 3. Sculpted Unisex Athletic Torso + Short Collar Stub
-        drawSculptedTorso(canvas, pal, u, torsoH)
-
-        // 4. Front-side limbs + front-side foot + front-side joint caps
-        drawTaperedBodySide(canvas, isLeft = false, color = pal.frontLimb, rim = pal.outlineColor, u = u, bodyUnit = bodyUnit, scale = pal.limbScale, isNeon = pal.isNeon)
-        drawFootSide(canvas, isLeft = false, u = u, bodyUnit = bodyUnit, pal = pal)
-        drawJointCaps(canvas, style, pal, bodyUnit, RIGHT_JOINT_CAP_INDICES)
-
-        // 7. Character Head (Kenney CC0 HD head if pre-warmed, else high-craft vector head)
-        val kenneyBmp = KenneyHeadAtlas.getIfLoaded(style, isAirborne)
-        if (kenneyBmp != null) {
-            drawKenneyHeadSprite(canvas, kenneyBmp, u, torsoH)
-        } else {
-            drawVectorHead(canvas, style, isAirborne, pal, u, torsoH)
+        // [UI-07] 2D Core-Chain Wireframe: 14 core kinetic chain points (no face/fingers),
+        // Left (#2EE59D) vs Right (#38BDF8) color-coding + asymmetry/trip alert.
+        if (style == SkeletonStyle.PRO_WIREFRAME) {
+            drawCoreChain2DSkeleton(
+                canvas = canvas,
+                scaledWidth = scaledWidth,
+                scaledHeight = scaledHeight,
+                offsetX = offsetX,
+                offsetY = offsetY,
+                u = u,
+                isAirborne = isAirborne,
+                isAsymmetryOrTripAlert = isAsymmetryOrTripAlert
+            )
+            return
         }
+
+        // [UI-07] 3D / Character Avatar (Hologram Bot): 50% opacity via saveLayerAlpha
+        val hologramAlpha = (hologramOpacity.coerceIn(0f, 1f) * 255f).toInt()
+        val layerSaveCount = canvas.saveLayerAlpha(destRect, hologramAlpha)
+        try {
+            val torsoH = computeTorsoHeight(u)
+            val bodyUnit = (torsoH / 100f).coerceIn(0.45f * u, 2.8f * u)
+            val pal = paletteFor(style, isAirborne)
+            val rimOverride = if (isAsymmetryOrTripAlert) SkeletonCoordinateMapper.ALERT_ASYMMETRY_TRIP_COLOR else pal.outlineColor
+
+            // 1. Kinetic Airborne Foot & Wrist Motion Trails (drawn behind limbs)
+            drawAirborneTrails(
+                canvas,
+                scaledWidth,
+                scaledHeight,
+                offsetX,
+                offsetY,
+                if (isAsymmetryOrTripAlert) SkeletonCoordinateMapper.ALERT_ASYMMETRY_TRIP_COLOR else pal.rimAccent,
+                u
+            )
+
+            // 2. Back-side limbs + back-side foot + back-side joint caps (occluded cleanly behind torso & front leg)
+            drawTaperedBodySide(canvas, isLeft = true, color = pal.backLimb, rim = rimOverride, u = u, bodyUnit = bodyUnit, scale = pal.limbScale, isNeon = pal.isNeon)
+            drawFootSide(canvas, isLeft = true, u = u, bodyUnit = bodyUnit, pal = pal)
+            drawJointCaps(canvas, style, pal, bodyUnit, LEFT_JOINT_CAP_INDICES)
+
+            // 3. Sculpted Unisex Athletic Torso + Short Collar Stub
+            drawSculptedTorso(canvas, pal, u, torsoH)
+
+            // 4. Front-side limbs + front-side foot + front-side joint caps
+            drawTaperedBodySide(canvas, isLeft = false, color = pal.frontLimb, rim = rimOverride, u = u, bodyUnit = bodyUnit, scale = pal.limbScale, isNeon = pal.isNeon)
+            drawFootSide(canvas, isLeft = false, u = u, bodyUnit = bodyUnit, pal = pal)
+            drawJointCaps(canvas, style, pal, bodyUnit, RIGHT_JOINT_CAP_INDICES)
+
+            // 7. Character Head (Kenney CC0 HD head if pre-warmed, else high-craft vector head)
+            val kenneyBmp = KenneyHeadAtlas.getIfLoaded(style, isAirborne)
+            if (kenneyBmp != null) {
+                drawKenneyHeadSprite(canvas, kenneyBmp, u, torsoH)
+            } else {
+                drawVectorHead(canvas, style, isAirborne, pal, u, torsoH)
+            }
+        } finally {
+            canvas.restoreToCount(layerSaveCount)
+        }
+    }
+
+    /**
+     * [UI-07] Zero-GC 14-point Core-Chain 2D Skeleton Renderer.
+     * Excludes face/nose and finger landmarks; color-codes Left (#2EE59D) vs Right (#38BDF8)
+     * and highlights with high-visibility alert color (#FF3B5C) on asymmetry or trip.
+     */
+    private fun drawCoreChain2DSkeleton(
+        canvas: Canvas,
+        scaledWidth: Float,
+        scaledHeight: Float,
+        offsetX: Float,
+        offsetY: Float,
+        u: Float,
+        isAirborne: Boolean,
+        isAsymmetryOrTripAlert: Boolean
+    ) {
+        val leftColor = if (isAsymmetryOrTripAlert) {
+            SkeletonCoordinateMapper.ALERT_ASYMMETRY_TRIP_COLOR
+        } else {
+            SkeletonCoordinateMapper.LEFT_LIMB_COLOR
+        }
+        val rightColor = if (isAsymmetryOrTripAlert) {
+            SkeletonCoordinateMapper.ALERT_ASYMMETRY_TRIP_COLOR
+        } else {
+            SkeletonCoordinateMapper.RIGHT_LIMB_COLOR
+        }
+        val torsoColor = if (isAsymmetryOrTripAlert) {
+            SkeletonCoordinateMapper.ALERT_ASYMMETRY_TRIP_COLOR
+        } else if (isAirborne) {
+            CHROMA_SAFE_MINT
+        } else {
+            0xFFE2E8F0.toInt()
+        }
+
+        // Airborne trails behind core chain
+        drawAirborneTrails(canvas, scaledWidth, scaledHeight, offsetX, offsetY, torsoColor, u)
+
+        val boneWidth = (3.4f * u).coerceIn(2.0f, 9.0f)
+        val alertGlowWidth = boneWidth * 2.1f
+
+        val ls = BodyLandmark.LEFT_SHOULDER.ordinal
+        val rs = BodyLandmark.RIGHT_SHOULDER.ordinal
+        val le = BodyLandmark.LEFT_ELBOW.ordinal
+        val re = BodyLandmark.RIGHT_ELBOW.ordinal
+        val lw = BodyLandmark.LEFT_WRIST.ordinal
+        val rw = BodyLandmark.RIGHT_WRIST.ordinal
+        val lh = BodyLandmark.LEFT_HIP.ordinal
+        val rh = BodyLandmark.RIGHT_HIP.ordinal
+        val lk = BodyLandmark.LEFT_KNEE.ordinal
+        val rk = BodyLandmark.RIGHT_KNEE.ordinal
+        val la = BodyLandmark.LEFT_ANKLE.ordinal
+        val ra = BodyLandmark.RIGHT_ANKLE.ordinal
+        val lf = BodyLandmark.LEFT_FOOT_INDEX.ordinal
+        val rf = BodyLandmark.RIGHT_FOOT_INDEX.ordinal
+
+        // Core torso frame (shoulders & hips)
+        drawCoreBone(canvas, ls, rs, torsoColor, boneWidth, isAsymmetryOrTripAlert, alertGlowWidth)
+        drawCoreBone(canvas, lh, rh, torsoColor, boneWidth, isAsymmetryOrTripAlert, alertGlowWidth)
+        drawCoreBone(canvas, ls, lh, leftColor, boneWidth, isAsymmetryOrTripAlert, alertGlowWidth)
+        drawCoreBone(canvas, rs, rh, rightColor, boneWidth, isAsymmetryOrTripAlert, alertGlowWidth)
+
+        // Left kinetic chain (#2EE59D)
+        drawCoreBone(canvas, ls, le, leftColor, boneWidth, isAsymmetryOrTripAlert, alertGlowWidth)
+        drawCoreBone(canvas, le, lw, leftColor, boneWidth, isAsymmetryOrTripAlert, alertGlowWidth)
+        drawCoreBone(canvas, lh, lk, leftColor, boneWidth, isAsymmetryOrTripAlert, alertGlowWidth)
+        drawCoreBone(canvas, lk, la, leftColor, boneWidth, isAsymmetryOrTripAlert, alertGlowWidth)
+        drawCoreBone(canvas, la, lf, leftColor, boneWidth, isAsymmetryOrTripAlert, alertGlowWidth)
+
+        // Right kinetic chain (#38BDF8)
+        drawCoreBone(canvas, rs, re, rightColor, boneWidth, isAsymmetryOrTripAlert, alertGlowWidth)
+        drawCoreBone(canvas, re, rw, rightColor, boneWidth, isAsymmetryOrTripAlert, alertGlowWidth)
+        drawCoreBone(canvas, rh, rk, rightColor, boneWidth, isAsymmetryOrTripAlert, alertGlowWidth)
+        drawCoreBone(canvas, rk, ra, rightColor, boneWidth, isAsymmetryOrTripAlert, alertGlowWidth)
+        drawCoreBone(canvas, ra, rf, rightColor, boneWidth, isAsymmetryOrTripAlert, alertGlowWidth)
+
+        // Core-chain joint nodes (strictly the 14 core landmarks, no face/nose/fingers)
+        val jointRadius = (4.0f * u).coerceIn(2.5f, 10.0f)
+        accentStrokePaint.strokeWidth = (1.6f * u).coerceAtLeast(1.0f)
+        for (i in 0 until SkeletonCoordinateMapper.CORE_CHAIN_INDICES.size) {
+            val idx = SkeletonCoordinateMapper.CORE_CHAIN_INDICES[i]
+            if (!valid[idx]) continue
+            val isLeftJoint = (i % 2 == 0)
+            val nodeColor = if (isLeftJoint) leftColor else rightColor
+            fillPaint.color = WHITE
+            accentStrokePaint.color = nodeColor
+            canvas.drawCircle(px[idx], py[idx], jointRadius, fillPaint)
+            canvas.drawCircle(px[idx], py[idx], jointRadius, accentStrokePaint)
+        }
+    }
+
+    private fun drawCoreBone(
+        canvas: Canvas,
+        idx1: Int,
+        idx2: Int,
+        color: Int,
+        strokeWidth: Float,
+        isAlert: Boolean,
+        alertGlowWidth: Float
+    ) {
+        if (!valid[idx1] || !valid[idx2]) return
+        if (isAlert) {
+            glowPaint.color = withAlpha(SkeletonCoordinateMapper.ALERT_ASYMMETRY_TRIP_COLOR, 96)
+            glowPaint.strokeWidth = alertGlowWidth
+            canvas.drawLine(px[idx1], py[idx1], px[idx2], py[idx2], glowPaint)
+        }
+        accentStrokePaint.color = color
+        accentStrokePaint.strokeWidth = strokeWidth
+        canvas.drawLine(px[idx1], py[idx1], px[idx2], py[idx2], accentStrokePaint)
     }
 
     private fun computeTorsoHeight(u: Float): Float {

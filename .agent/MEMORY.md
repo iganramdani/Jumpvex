@@ -15,3 +15,4 @@
 - 2026-12-06 [Vision/Pose] [SIG-07]: Legacy Mali-G52/Adreno 3xx-612 & Helio G85 GPUs stall on MediaPipe GPU; force XNNPACK via SocGpuBlacklist.
 - 2026-12-06 [SchemaParity] [SIG-01]/[SIG-03]: Flush denormals <1e-12 in Rust/Kotlin DSP filters and mirror exact math in extract_poses.py
 - 2026-12-06 [TemporalAI] Gradle(Ui01RopeArcAndAthleteHudTest): > Configure project :
+- 2026-12-06 [UI/Media3] Gradle(com.jumpropeai.ui.CoreFirstUxTest): > Configure project :

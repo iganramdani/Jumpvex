@@ -91,11 +91,24 @@ import java.util.UUID
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-enum class SensorMode(val label: String) {
+enum class SensorMode(val label: String, val isLabsOnly: Boolean = false) {
     FUSION("Fusion AI"),
-    POCKET_IMU("Pocket IMU"),
+    POCKET_IMU("Pocket IMU", isLabsOnly = true),
     AUDIO_ONLY("Audio Eco"),
-    CAMERA_ONLY("Camera")
+    CAMERA_ONLY("Camera");
+
+    companion object {
+        /**
+         * [UI-06] Core-First UX: Primary 1-tap sensor cycle excludes peripheral/Labs modes
+         * (Pocket IMU) so Day-1 UX focuses on core camera/audio workout loops.
+         */
+        fun nextCoreMode(current: SensorMode): SensorMode = when (current) {
+            FUSION -> AUDIO_ONLY
+            AUDIO_ONLY -> CAMERA_ONLY
+            CAMERA_ONLY -> FUSION
+            POCKET_IMU -> FUSION
+        }
+    }
 }
 
 data class JumpRopeUiState(
@@ -325,12 +338,10 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun cycleSensorMode() {
-        val next = when (_uiState.value.sensorMode) {
-            SensorMode.FUSION -> SensorMode.POCKET_IMU
-            SensorMode.POCKET_IMU -> SensorMode.AUDIO_ONLY
-            SensorMode.AUDIO_ONLY -> SensorMode.CAMERA_ONLY
-            SensorMode.CAMERA_ONLY -> SensorMode.FUSION
-        }
+        setSensorMode(SensorMode.nextCoreMode(_uiState.value.sensorMode))
+    }
+
+    fun setSensorMode(next: SensorMode) {
         if (next == SensorMode.AUDIO_ONLY || next == SensorMode.POCKET_IMU) {
             _latestPose.value = null
         }
@@ -344,6 +355,15 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
             )
         }
         syncAudioCapture()
+    }
+
+    fun togglePocketImuMode() {
+        val next = if (_uiState.value.sensorMode == SensorMode.POCKET_IMU) {
+            SensorMode.FUSION
+        } else {
+            SensorMode.POCKET_IMU
+        }
+        setSensorMode(next)
     }
 
     fun cyclePacemakerMode() {
@@ -977,7 +997,6 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
                 _audioCues.tryEmit(AudioCue.CountdownTick)
                 delay(1_000L)
             }
-            _uiState.update { it.copy(preStartCountdownRemaining = 0) }
             preStartCountdownJob = null
             startSessionImmediately()
         }

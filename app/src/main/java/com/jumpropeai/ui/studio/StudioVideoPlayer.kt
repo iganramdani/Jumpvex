@@ -248,6 +248,7 @@ fun StudioVideoPlayer(
                             isAirborne = nearEvent != null || nearRopePass,
                             fitCenter = true,
                             skeletonStyle = selectedSkeletonStyle,
+                            isLiveFrontCamera = false,
                             modifier = Modifier.fillMaxSize()
                         )
                     }

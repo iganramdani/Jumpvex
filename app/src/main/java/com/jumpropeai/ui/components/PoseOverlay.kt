@@ -29,8 +29,10 @@ fun PoseOverlay(
     isAirborne: Boolean,
     modifier: Modifier = Modifier,
     minConfidence: Float = 0.5f,
-    fitCenter: Boolean = false,
-    skeletonStyle: SkeletonStyle = SkeletonStyle.PRO_WIREFRAME
+    fitCenter: Boolean = true,
+    skeletonStyle: SkeletonStyle = SkeletonStyle.PRO_WIREFRAME,
+    isLiveFrontCamera: Boolean = true,
+    isAsymmetryOrTripAlert: Boolean = false
 ) {
     val appContext = LocalContext.current.applicationContext
     val renderer = remember { SkeletonStyleRenderer() }
@@ -61,7 +63,9 @@ fun PoseOverlay(
                 style = skeletonStyle,
                 isAirborne = isAirborne,
                 minConfidence = minConfidence,
-                fitCenter = fitCenter
+                fitCenter = fitCenter,
+                isLiveFrontCamera = isLiveFrontCamera,
+                isAsymmetryOrTripAlert = isAsymmetryOrTripAlert
             )
         }
     }

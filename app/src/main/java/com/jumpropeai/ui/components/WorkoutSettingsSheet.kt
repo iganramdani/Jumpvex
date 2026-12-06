@@ -73,6 +73,7 @@ import com.jumpropeai.audio.PacemakerSynthesizer
 import com.jumpropeai.metrics.RopeType
 import com.jumpropeai.system.ThermalTier
 import com.jumpropeai.ui.JumpRopeUiState
+import com.jumpropeai.ui.SensorMode
 import com.jumpropeai.ui.theme.DeepMidnight
 import com.jumpropeai.ui.theme.IceMint
 import com.jumpropeai.ui.theme.IceMintSoft
@@ -83,21 +84,25 @@ import com.jumpropeai.ui.theme.TextPrimary
 import com.jumpropeai.ui.theme.TextSecondary
 import kotlin.math.roundToInt
 
-private enum class SettingsCategory(val label: String) {
-    ATHLETE("Athlete & Goal"),
-    AI_PRO("AI & Pro Suite"),
-    DISPLAY_SYS("Display & Logs")
+enum class SettingsCategory(val label: String) {
+    ATHLETE("Athlete"),
+    AI_PRO("AI & Pace"),
+    DISPLAY_SYS("Display"),
+    LABS("Labs")
 }
 
 /**
- * Jumpvex v7.0 — High-Usability 3-Category Settings Sheet with strict `>= 48.dp` sweaty-hand
- * touch targets, `>= 12.sp` high-contrast typography, and crisp haptic ticks.
+ * Jumpvex v7.0 / v19 [UI-06] — High-Usability 4-Category Settings Sheet with strict `>= 48.dp`
+ * sweaty-hand touch targets, `>= 12.sp` high-contrast typography, crisp haptic ticks, and
+ * Progressive Disclosure for peripheral tools in Labs / Advanced.
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun CategorizedWorkoutSettingsSheet(
     uiState: JumpRopeUiState,
+    initialCategory: SettingsCategory = SettingsCategory.ATHLETE,
     onCycleSensorMode: () -> Unit,
+    onTogglePocketImu: () -> Unit = {},
     onSelectCountdown: (Int) -> Unit,
     onToggleGestureControl: () -> Unit,
     onToggleDoubleClap: () -> Unit,
@@ -120,7 +125,7 @@ fun CategorizedWorkoutSettingsSheet(
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val haptics = LocalHapticFeedback.current
-    var selectedCategory by remember { mutableStateOf(SettingsCategory.ATHLETE) }
+    var selectedCategory by remember(initialCategory) { mutableStateOf(initialCategory) }
     var ropeDropdownOpen by remember { mutableStateOf(false) }
     var goalDropdownOpen by remember { mutableStateOf(false) }
     var paceInputText by remember(uiState.pacemakerRpm) {
@@ -724,49 +729,15 @@ fun CategorizedWorkoutSettingsSheet(
                                 )
                             }
 
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                OutlinedButton(
-                                    onClick = {
-                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        onOpenHeartRateScanner()
-                                    },
-                                    shape = RoundedCornerShape(14.dp),
-                                    border = BorderStroke(1.dp, IceMint.copy(alpha = 0.6f)),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .defaultMinSize(minHeight = 48.dp)
-                                ) {
-                                    Text("Camera rPPG HR", color = IceMint, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                                }
-                                OutlinedButton(
-                                    onClick = onOpenSkillAcademy,
-                                    shape = RoundedCornerShape(14.dp),
-                                    border = BorderStroke(1.dp, MidnightBorder),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .defaultMinSize(minHeight = 48.dp)
-                                ) {
-                                    Text("AI Skill Tree", color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                                }
-                            }
-
                             OutlinedButton(
-                                onClick = onStartSplitBattle,
+                                onClick = onOpenSkillAcademy,
                                 shape = RoundedCornerShape(14.dp),
-                                border = BorderStroke(1.dp, IceMint.copy(alpha = 0.45f)),
+                                border = BorderStroke(1.dp, MidnightBorder),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .defaultMinSize(minHeight = 48.dp)
                             ) {
-                                Text(
-                                    text = if (uiState.battleState.isActive) "Close 2-Player Split Battle" else "Start 2-Player Split-Screen Battle",
-                                    color = IceMint,
-                                    fontSize = 12.5.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
+                                Text("AI Skill Tree", color = TextPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
                             }
                         }
                     }
@@ -961,6 +932,128 @@ fun CategorizedWorkoutSettingsSheet(
                                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
                                     )
                                 }
+                            }
+                        }
+                    }
+                }
+
+                SettingsCategory.LABS -> {
+                    // [UI-06] Progressive Disclosure: Peripheral / Experimental Features (v19 Feature Freeze)
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = MidnightSurface,
+                        border = BorderStroke(1.dp, MidnightBorder),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "Labs / Advanced",
+                                color = IceMint,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "Secondary & experimental tools (Pocket IMU, Camera rPPG, 2P Battle). Core v19 UX focuses on 1-Tap Live Workout & Video VAR Studio.",
+                                color = TextSecondary,
+                                fontSize = 12.sp
+                            )
+                        }
+                    }
+
+                    ErgonomicSwitchCard(
+                        icon = Icons.Rounded.FitnessCenter,
+                        title = "Pocket IMU Mode (100 Hz)",
+                        subtitle = if (uiState.sensorMode == SensorMode.POCKET_IMU) {
+                            "Active • Camera-free pocket gyro-gravity tracking"
+                        } else {
+                            "Camera-free workout mode; slide phone into pocket"
+                        },
+                        checked = uiState.sensorMode == SensorMode.POCKET_IMU,
+                        onCheckedChange = {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onTogglePocketImu()
+                        }
+                    )
+
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = MidnightSurface,
+                        border = BorderStroke(1.dp, MidnightBorder),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(
+                                text = "Camera rPPG Heart Rate Recovery",
+                                color = TextPrimary,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            val hrText = if (uiState.heartRateSnapshot.currentBpm > 0) {
+                                "Last reading: ${uiState.heartRateSnapshot.currentBpm} BPM • Contact lens pulse scan"
+                            } else {
+                                "Contact rear camera-lens optical heart rate & 60s recovery scan"
+                            }
+                            Text(text = hrText, color = TextSecondary, fontSize = 12.sp)
+                            OutlinedButton(
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    onOpenHeartRateScanner()
+                                },
+                                shape = RoundedCornerShape(14.dp),
+                                border = BorderStroke(1.dp, IceMint.copy(alpha = 0.6f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 48.dp)
+                            ) {
+                                Text("Open Camera rPPG Scanner", color = IceMint, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = MidnightSurface,
+                        border = BorderStroke(1.dp, MidnightBorder),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(
+                                text = "2-Player Split-Screen Battle",
+                                color = TextPrimary,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "Interleaved 1-phone split-screen duel for two athletes side by side",
+                                color = TextSecondary,
+                                fontSize = 12.sp
+                            )
+                            OutlinedButton(
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    onStartSplitBattle()
+                                },
+                                shape = RoundedCornerShape(14.dp),
+                                border = BorderStroke(1.dp, IceMint.copy(alpha = 0.45f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 48.dp)
+                            ) {
+                                Text(
+                                    text = if (uiState.battleState.isActive) "Close 2-Player Split Battle" else "Start 2-Player Split-Screen Battle",
+                                    color = IceMint,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
                             }
                         }
                     }

@@ -129,6 +129,7 @@ import com.jumpropeai.metrics.RopeType
 import com.jumpropeai.ui.components.CameraPreview
 import com.jumpropeai.ui.components.CategorizedWorkoutSettingsSheet
 import com.jumpropeai.ui.components.HistoryTabScreen
+import com.jumpropeai.ui.components.SettingsCategory
 import com.jumpropeai.ui.components.OpticalHeartRateDialog
 import com.jumpropeai.ui.components.PoseOverlay
 import com.jumpropeai.ui.components.SessionSummaryDialog
@@ -187,6 +188,7 @@ fun JumpRopeScreen(viewModel: JumpRopeViewModel) {
 
     var selectedTab by remember { mutableStateOf(MainTab.LATIHAN) }
     var showSettingsSheet by remember { mutableStateOf(false) }
+    var settingsInitialCategory by remember { mutableStateOf(SettingsCategory.ATHLETE) }
     var showLiveLogDialog by remember { mutableStateOf(false) }
 
     val audioManager = remember { AudioFeedbackManager(context) }
@@ -220,6 +222,31 @@ fun JumpRopeScreen(viewModel: JumpRopeViewModel) {
                 val params = w.attributes
                 params.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
                 w.attributes = params
+            }
+        }
+    }
+
+    // [UI-05] Keep screen awake & lock orientation during 3-2-1 countdown and active workout
+    // so MIUI/HyperOS does not dim/sleep the display and accidental rotation cannot interrupt CameraX.
+    val shouldLockScreen = shouldLockScreenForWorkout(
+        isCountingDown = uiState.isCountingDown,
+        isSessionRunning = uiState.isSessionRunning
+    )
+    val screenLockController = remember { WorkoutScreenLockController() }
+    DisposableEffect(shouldLockScreen) {
+        val activity = context.findActivity()
+        if (activity != null) {
+            val target = ActivityScreenLockTarget(activity)
+            if (shouldLockScreen) {
+                screenLockController.acquire(target)
+            } else {
+                screenLockController.release(target)
+            }
+        }
+        onDispose {
+            val a = context.findActivity()
+            if (a != null) {
+                screenLockController.release(ActivityScreenLockTarget(a))
             }
         }
     }
@@ -317,7 +344,14 @@ fun JumpRopeScreen(viewModel: JumpRopeViewModel) {
                         onToggleEcoMode = viewModel::toggleEcoMode,
                         onToggleControls = viewModel::toggleControlsVisibility,
                         onOpenModeSheet = { viewModel.setShowModeSheet(true) },
-                        onOpenSettings = { showSettingsSheet = true },
+                        onOpenSettings = {
+                            settingsInitialCategory = SettingsCategory.ATHLETE
+                            showSettingsSheet = true
+                        },
+                        onOpenLabs = {
+                            settingsInitialCategory = SettingsCategory.LABS
+                            showSettingsSheet = true
+                        },
                         onOpenLiveLog = { showLiveLogDialog = true },
                         onCycleBattleMode = viewModel::cycleBattleArenaMode,
                         onResetBattle = viewModel::resetBattleArena,
@@ -447,11 +481,13 @@ fun JumpRopeScreen(viewModel: JumpRopeViewModel) {
         )
     }
 
-    // Categorized High-Usability Settings Bottom Sheet (Athlete & Goal • AI & Pro Suite • Display & Logs)
+    // Categorized High-Usability Settings Bottom Sheet (Athlete • AI & Pace • Display • Labs / Advanced)
     if (showSettingsSheet) {
         CategorizedWorkoutSettingsSheet(
             uiState = uiState,
+            initialCategory = settingsInitialCategory,
             onCycleSensorMode = viewModel::cycleSensorMode,
+            onTogglePocketImu = viewModel::togglePocketImuMode,
             onSelectCountdown = viewModel::setStartCountdownDuration,
             onToggleGestureControl = viewModel::toggleGestureControl,
             onToggleDoubleClap = viewModel::toggleDoubleClapControl,
@@ -589,6 +625,7 @@ private fun DynamicRingLiveHud(
     onToggleControls: () -> Unit,
     onOpenModeSheet: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenLabs: () -> Unit = {},
     onOpenLiveLog: () -> Unit = {},
     onCycleBattleMode: () -> Unit = {},
     onResetBattle: () -> Unit = {},
@@ -1083,7 +1120,7 @@ private fun DynamicRingLiveHud(
 
             Spacer(Modifier.weight(1f))
 
-            // v8.2 Pre-Workout Quick Dock (3 ergonomic >=48dp chips, Ghost removed, auto-hidden while jumping!)
+            // [UI-06] Core-First Pre-Workout Quick Dock: Pace + Labs / Advanced (rPPG, 2P Battle, Pocket IMU moved to Labs)
             AnimatedVisibility(
                 visible = !uiState.isSessionRunning && showPlayControls,
                 enter = fadeIn(),
@@ -1091,8 +1128,7 @@ private fun DynamicRingLiveHud(
             ) {
                 val haptics = LocalHapticFeedback.current
                 val paceActive = uiState.pacemakerMode != PacemakerMode.OFF && uiState.pacemakerRpm > 0
-                val hrActive = uiState.heartRateSnapshot.currentBpm > 0
-                val battleActive = uiState.battleState.isActive
+                val labsActive = uiState.battleState.isActive || uiState.sensorMode == SensorMode.POCKET_IMU
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1111,22 +1147,12 @@ private fun DynamicRingLiveHud(
                         modifier = Modifier.weight(1f)
                     )
                     QuickDockChip(
-                        title = "rPPG HR",
-                        value = if (hrActive) "${uiState.heartRateSnapshot.currentBpm} BPM" else "Scan",
-                        active = hrActive,
+                        title = "Labs",
+                        value = if (labsActive) "Active" else "Advanced",
+                        active = labsActive,
                         onClick = {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onOpenHeartRateScanner()
-                        },
-                        modifier = Modifier.weight(1f)
-                    )
-                    QuickDockChip(
-                        title = "2P Battle",
-                        value = if (battleActive) "Active" else "VS",
-                        active = battleActive,
-                        onClick = {
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onToggleSplitBattle()
+                            onOpenLabs()
                         },
                         modifier = Modifier.weight(1f)
                     )
