@@ -1,5 +1,8 @@
 package com.jumpropeai.audio
 
+import com.jumpropeai.nativebridge.JumpvexNativeBridge
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -15,19 +18,22 @@ import kotlin.math.min
  */
 object NeuralAudioRopeIsolator {
 
+    private const val HPSS_WINDOW = JumpvexNativeBridge.HPSS_MAX_WINDOW // 11 frames
+    private const val HPSS_HALF = HPSS_WINDOW / 2 // 5 frames
+
     /**
      * Computes a normalized percussive-isolated rope-whip curve (`[0.0 .. 2.0]`) aligned 1:1
      * with the input `fluxSamples` (100 Hz or 200 Hz).
      *
      * High-frequency broadband whip energy (`wideHigh` + `high2`) is contrasted against
-     * sustained 85 ms horizontal harmonic energy (`bass` + sustained `mid` floor) so loud
-     * EDM kick/basslines do not masquerade as rope turns.
+     * sustained 55 ms horizontal harmonic energy (`bass` + sustained `mid` floor) using an
+     * 11-frame HPSS median window so loud EDM kick/basslines do not masquerade as rope turns.
      */
     fun isolateCleanWhipSeries(fluxSamples: List<FluxSample>): FloatArray {
         val n = fluxSamples.size
         if (n == 0) return FloatArray(0)
         val rawPerc = FloatArray(n)
-        val scratchWin = FloatArray(17)
+        val scratchWin = FloatArray(HPSS_WINDOW)
 
         // Step 1: Broadband high-whip vs low-bass harmonic suppression per frame
         for (i in 0 until n) {
@@ -37,11 +43,11 @@ object NeuralAudioRopeIsolator {
             rawPerc[i] = max(0f, highWhip - bassBleed)
         }
 
-        // Step 2: Subtract 17-frame (~85 ms @ 200 Hz) horizontal harmonic median floor
+        // Step 2: Subtract 11-frame (55 ms @ 200 Hz) horizontal harmonic median floor
         val isolated = FloatArray(n)
         for (i in 0 until n) {
-            val w0 = max(0, i - 8)
-            val w1 = min(n - 1, i + 8)
+            val w0 = max(0, i - HPSS_HALF)
+            val w1 = min(n - 1, i + HPSS_HALF)
             var cnt = 0
             for (k in w0..w1) {
                 scratchWin[cnt++] = rawPerc[k]
@@ -73,6 +79,71 @@ object NeuralAudioRopeIsolator {
     }
 
     /**
+     * [AI-06] 9–11 frame HPSS Sub-Band Split (`60–250 Hz` impact vs `2.5–8 kHz` whoosh) with
+     * temporal coincidence guard backed by `JumpvexNativeBridge.hpssSubBandIsolateDirect`.
+     */
+    fun isolateSubBandCoincidentSeries(
+        fluxSamples: List<FluxSample>,
+        hpssWindow: Int = HPSS_WINDOW,
+        coincidenceWindow: Int = JumpvexNativeBridge.COINCIDENCE_MAX_WINDOW,
+        minImpactPerc: Float = 0.015f,
+        minWhooshPerc: Float = 0.003f
+    ): FloatArray {
+        val n = fluxSamples.size
+        if (n == 0) return FloatArray(0)
+
+        val impBuf = ByteBuffer.allocateDirect(n * 4).order(ByteOrder.LITTLE_ENDIAN)
+        val whoBuf = ByteBuffer.allocateDirect(n * 4).order(ByteOrder.LITTLE_ENDIAN)
+        val outImp = ByteBuffer.allocateDirect(n * 4).order(ByteOrder.LITTLE_ENDIAN)
+        val outWho = ByteBuffer.allocateDirect(n * 4).order(ByteOrder.LITTLE_ENDIAN)
+        val outGated = ByteBuffer.allocateDirect(n * 4).order(ByteOrder.LITTLE_ENDIAN)
+
+        for (i in 0 until n) {
+            val s = fluxSamples[i]
+            impBuf.putFloat(i * 4, s.bass)
+            whoBuf.putFloat(i * 4, if (s.whooshHigh > 0f) s.whooshHigh else s.wideHigh)
+        }
+
+        val ok = JumpvexNativeBridge.hpssSubBandIsolateDirect(
+            impactDirect = impBuf,
+            whooshDirect = whoBuf,
+            count = n,
+            hpssWindow = hpssWindow,
+            coincidenceWindow = coincidenceWindow,
+            minImpactPerc = minImpactPerc,
+            minWhooshPerc = minWhooshPerc,
+            outImpactPercDirect = outImp,
+            outWhooshPercDirect = outWho,
+            outGatedDirect = outGated
+        )
+        if (!ok) return FloatArray(n)
+
+        val isolated = FloatArray(n) { i -> outGated.getFloat(i * 4) }
+        val sampleStep = max(1, n / 512)
+        val sub = FloatArray((n + sampleStep - 1) / sampleStep)
+        var sc = 0
+        var idx = 0
+        while (idx < n && sc < sub.size) {
+            sub[sc++] = isolated[idx]
+            idx += sampleStep
+        }
+        val med = quickMedian(sub, sc) + 1e-5f
+        for (k in 0 until sc) {
+            sub[k] = abs(sub[k] - med)
+        }
+        val mad = quickMedian(sub, sc) + 1e-4f
+
+        for (i in 0 until n) {
+            isolated[i] = if (isolated[i] <= 0f) {
+                0f
+            } else {
+                ((isolated[i] - med) / mad).coerceIn(0f, 12f) / 6f
+            }
+        }
+        return isolated
+    }
+
+    /**
      * AI Engine v18 — 2.5-second sliding local adaptive MAD normalization (500 frames @ 200 Hz).
      * Prevents mid-sprint crowd cheering or background music volume shifts from saturating or
      * desensitizing global MAD thresholds.
@@ -81,7 +152,7 @@ object NeuralAudioRopeIsolator {
         val n = fluxSamples.size
         if (n == 0) return FloatArray(0)
         val rawPerc = FloatArray(n)
-        val scratchWin = FloatArray(17)
+        val scratchWin = FloatArray(HPSS_WINDOW)
         for (i in 0 until n) {
             val s = fluxSamples[i]
             val highWhip = s.wideHigh * 0.60f + s.high2 * 0.25f + s.high1 * 0.15f
@@ -89,8 +160,8 @@ object NeuralAudioRopeIsolator {
         }
         val isolated = FloatArray(n)
         for (i in 0 until n) {
-            val w0 = max(0, i - 8)
-            val w1 = min(n - 1, i + 8)
+            val w0 = max(0, i - HPSS_HALF)
+            val w1 = min(n - 1, i + HPSS_HALF)
             var cnt = 0
             for (k in w0..w1) scratchWin[cnt++] = rawPerc[k]
             isolated[i] = max(0f, rawPerc[i] - quickMedian(scratchWin, cnt))

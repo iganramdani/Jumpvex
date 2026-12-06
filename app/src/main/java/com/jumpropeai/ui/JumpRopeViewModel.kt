@@ -590,7 +590,7 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
         }
 
         val liveNeural = if (isCountingAllowed) {
-            val latestAudioWhip = audioSnapshot.lastOrNull()?.let { maxOf(it.wideHigh, it.high1) } ?: 0f
+            val latestAudioWhip = audioSnapshot.lastOrNull()?.coincidentJumpEnergy ?: 0f
             val featV18 = liveSignalExtractorV18.extract(
                 frame = frame,
                 audioHpssWhipFlux = latestAudioWhip,

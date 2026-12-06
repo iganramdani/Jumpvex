@@ -35,7 +35,7 @@ def refine_peak_timestamp_ms(y_prev: float, y_curr: float, y_next: float, ts_ms:
         return 0.0
     if not (math.isfinite(y_prev) and math.isfinite(y_curr) and math.isfinite(y_next) and math.isfinite(dt_ms)):
         return ts_ms
-    if HAS_RUST_DSP:
+    if HAS_RUST_DSP and hasattr(_jvx_rust, "py_interpolate_peak_ms"):
         return float(_jvx_rust.py_interpolate_peak_ms(y_prev, y_curr, y_next, ts_ms, dt_ms))
     denom = y_prev - 2.0 * y_curr + y_next
     if not math.isfinite(denom) or abs(denom) < 1e-6:
@@ -80,10 +80,11 @@ ONE_EURO_BETA = 0.05
 ONE_EURO_D_CUTOFF = 1.0
 ONE_EURO_FOOT_LANDMARKS = ("LEFT_ANKLE", "RIGHT_ANKLE", "LEFT_HEEL", "RIGHT_HEEL")
 
-try:
-    import jumpvex_core as _jumpvex_core
-except ImportError:
-    _jumpvex_core = None
+# [AI-06] 9–11 frame HPSS Sub-Band Split & Coincidence Guard (mirrored with Rust libjumpvex_core & JumpvexNativeBridge.kt)
+HPSS_WINDOW_FRAMES = 11
+COINCIDENCE_WINDOW_FRAMES = 9
+SUBBAND_MIN_IMPACT_PERC = 0.015
+SUBBAND_MIN_WHOOSH_PERC = 0.003
 
 
 def one_euro_filter_series(
@@ -96,8 +97,8 @@ def one_euro_filter_series(
     """Mirror Rust `OneEuroFilter` via `jumpvex_core.py_one_euro_filter_series` with exact Python fallback."""
     if not values:
         return []
-    if _jumpvex_core is not None and hasattr(_jumpvex_core, "py_one_euro_filter_series"):
-        return list(_jumpvex_core.py_one_euro_filter_series(values, dt_sec, min_cutoff, beta, d_cutoff))
+    if HAS_RUST_DSP and hasattr(_jvx_rust, "py_one_euro_filter_series"):
+        return list(_jvx_rust.py_one_euro_filter_series(values, dt_sec, min_cutoff, beta, d_cutoff))
     safe_min_cutoff = min_cutoff if (math.isfinite(min_cutoff) and min_cutoff > 1e-6) else 1.0
     safe_beta = beta if (math.isfinite(beta) and beta >= 0.0) else 0.0
     safe_d_cutoff = d_cutoff if (math.isfinite(d_cutoff) and d_cutoff > 1e-6) else 1.0
@@ -133,6 +134,75 @@ def one_euro_filter_series(
         dx_prev = dx_hat
     return out
 
+
+def _sanitize_flux(x: float) -> float:
+    if not math.isfinite(x) or x <= 0.0 or abs(x) < 1e-12:
+        return 0.0
+    return float(x)
+
+
+def hpss_subband_isolate(
+    impact_band,
+    whoosh_band,
+    hpss_window: int = HPSS_WINDOW_FRAMES,
+    coincidence_window: int = COINCIDENCE_WINDOW_FRAMES,
+    min_impact_perc: float = SUBBAND_MIN_IMPACT_PERC,
+    min_whoosh_perc: float = SUBBAND_MIN_WHOOSH_PERC,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """[AI-06] 9–11 frame HPSS sub-band isolation (`60–250 Hz` vs `2.5–8 kHz`) + coincidence guard."""
+    imp_list = [float(v) for v in impact_band]
+    who_list = [float(v) for v in whoosh_band]
+    n = min(len(imp_list), len(who_list))
+    if n == 0:
+        z = np.zeros(0, dtype=np.float32)
+        return z, z.copy(), z.copy()
+    imp_list = imp_list[:n]
+    who_list = who_list[:n]
+
+    eff_hpss = 9 if int(hpss_window) <= 9 else 11
+    eff_coinc = max(1, min(9, int(coincidence_window)))
+    safe_min_imp = float(min_impact_perc) if (math.isfinite(min_impact_perc) and min_impact_perc >= 0.0) else 0.02
+    safe_min_who = float(min_whoosh_perc) if (math.isfinite(min_whoosh_perc) and min_whoosh_perc >= 0.0) else 0.02
+
+    if HAS_RUST_DSP and hasattr(_jvx_rust, "py_hpss_subband_isolate"):
+        o_imp, o_who, o_gated = _jvx_rust.py_hpss_subband_isolate(
+            imp_list, who_list, eff_hpss, eff_coinc, safe_min_imp, safe_min_who
+        )
+        return (
+            np.asarray(o_imp, dtype=np.float32),
+            np.asarray(o_who, dtype=np.float32),
+            np.asarray(o_gated, dtype=np.float32),
+        )
+
+    half_hpss = eff_hpss // 2
+    imp_s = np.asarray([_sanitize_flux(v) for v in imp_list], dtype=np.float32)
+    who_s = np.asarray([_sanitize_flux(v) for v in who_list], dtype=np.float32)
+    out_imp = np.zeros(n, dtype=np.float32)
+    out_who = np.zeros(n, dtype=np.float32)
+    out_gated = np.zeros(n, dtype=np.float32)
+
+    for i in range(n):
+        w0 = max(0, i - half_hpss)
+        w1 = min(n, i + half_hpss + 1)
+        imp_p = max(0.0, float(imp_s[i]) - float(np.median(imp_s[w0:w1])))
+        who_p = max(0.0, float(who_s[i]) - float(np.median(who_s[w0:w1])))
+        out_imp[i] = 0.0 if abs(imp_p) < 1e-12 else imp_p
+        out_who[i] = 0.0 if abs(who_p) < 1e-12 else who_p
+
+    for i in range(n):
+        who_p = float(out_who[i])
+        if who_p < safe_min_who:
+            continue
+        w0 = max(0, i - eff_coinc)
+        w1 = min(n, i + eff_coinc + 1)
+        nearby_imp = float(out_imp[w0:w1].max())
+        if nearby_imp >= safe_min_imp:
+            g = math.sqrt(who_p * nearby_imp)
+            out_gated[i] = 0.0 if abs(g) < 1e-12 else g
+
+    return out_imp, out_who, out_gated
+
+
 # Landmark order in poses/*.tsv (17 landmarks x 4: x, y, z, conf)
 LM_NAMES = [
     "NOSE", "LEFT_SHOULDER", "RIGHT_SHOULDER", "LEFT_ELBOW", "RIGHT_ELBOW",
@@ -144,7 +214,7 @@ LM_IDX = {name: i for i, name in enumerate(LM_NAMES)}
 
 
 def compute_audio_200hz_features(wav_path: Path) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Compute 200 Hz (5 ms hop) HPSS whip flux and 2.5s local adaptive MAD Z-score."""
+    """Compute 200 Hz (5 ms hop) 11-frame HPSS sub-band coincident whip flux & local adaptive MAD Z-score."""
     if not wav_path.exists():
         return np.zeros(0, np.float32), np.zeros(0, np.float32), np.zeros(0, np.float32)
     with wave.open(str(wav_path), "rb") as wf:
@@ -162,31 +232,31 @@ def compute_audio_200hz_features(wav_path: Path) -> tuple[np.ndarray, np.ndarray
     n_frames = max(0, (len(raw) - n_fft) // hop + 1)
     ts_ms = (np.arange(n_frames, dtype=np.float32) * (1000.0 * hop / sr))
     freqs = np.fft.rfftfreq(n_fft, d=1.0 / sr)
-    bass_mask = (freqs >= 40) & (freqs < 250)
-    h1_mask = (freqs >= 1200) & (freqs < 3000)
-    h2_mask = (freqs >= 3000) & (freqs < 6000)
-    wh_mask = (freqs >= 2200) & (freqs <= 9000)
+    impact_mask = (freqs >= 60.0) & (freqs <= 255.0)
+    whoosh_mask = (freqs >= 2500.0) & (freqs <= 8000.0)
 
-    prev_mag = None
-    raw_perc = np.zeros(n_frames, dtype=np.float32)
+    prev_log_mag = None
+    impact_flux = np.zeros(n_frames, dtype=np.float32)
+    whoosh_flux = np.zeros(n_frames, dtype=np.float32)
     for i in range(n_frames):
         seg = raw[i * hop : i * hop + n_fft] * win
-        mag = np.abs(np.fft.rfft(seg))
-        if prev_mag is not None:
-            flux = np.maximum(0.0, mag - prev_mag)
-            wh = float(flux[wh_mask].mean()) if wh_mask.any() else 0.0
-            h2 = float(flux[h2_mask].mean()) if h2_mask.any() else 0.0
-            h1 = float(flux[h1_mask].mean()) if h1_mask.any() else 0.0
-            bass = float(flux[bass_mask].mean()) if bass_mask.any() else 0.0
-            raw_perc[i] = max(0.0, wh * 0.60 + h2 * 0.25 + h1 * 0.15 - bass * 0.32)
-        prev_mag = mag
+        mag = np.abs(np.fft.rfft(seg)) / float(n_fft)
+        log_mag = np.log1p(100.0 * mag).astype(np.float32)
+        if prev_log_mag is not None:
+            flux = np.maximum(0.0, log_mag - prev_log_mag)
+            impact_flux[i] = float(flux[impact_mask].mean()) if impact_mask.any() else 0.0
+            whoosh_flux[i] = float(flux[whoosh_mask].mean()) if whoosh_mask.any() else 0.0
+        prev_log_mag = log_mag
 
-    # 17-frame horizontal median HPSS floor
-    isolated = np.zeros(n_frames, dtype=np.float32)
-    for i in range(n_frames):
-        a = max(0, i - 8)
-        b = min(n_frames, i + 9)
-        isolated[i] = max(0.0, raw_perc[i] - float(np.median(raw_perc[a:b])))
+    # [AI-06] 11-frame HPSS sub-band split & 45ms coincidence guard (single-source Rust PyO3 + NumPy parity)
+    _, _, isolated = hpss_subband_isolate(
+        impact_flux,
+        whoosh_flux,
+        hpss_window=HPSS_WINDOW_FRAMES,
+        coincidence_window=COINCIDENCE_WINDOW_FRAMES,
+        min_impact_perc=SUBBAND_MIN_IMPACT_PERC,
+        min_whoosh_perc=SUBBAND_MIN_WHOOSH_PERC,
+    )
 
     # 2.5s (500-frame) sliding local adaptive MAD Z-score
     mad_z = np.zeros(n_frames, dtype=np.float32)

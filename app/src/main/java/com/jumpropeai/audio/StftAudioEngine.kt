@@ -7,7 +7,10 @@ import android.media.AudioTimestamp
 import android.media.MediaRecorder
 import android.os.Build
 import android.os.SystemClock
+import com.jumpropeai.nativebridge.JumpvexNativeBridge
 import com.jumpropeai.sync.MonotonicClockSync
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.util.Arrays
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.PI
@@ -34,7 +37,9 @@ data class FluxSample(
     val high2: Float,
     val wideHigh: Float,
     val bass: Float = 0f,
-    val tonalBuzzer: Float = 0f
+    val tonalBuzzer: Float = 0f,
+    val whooshHigh: Float = 0f,
+    val coincidentJumpEnergy: Float = 0f
 ) {
     fun valueFor(band: AcousticBand): Float = when (band) {
         AcousticBand.BASS -> bass
@@ -69,6 +74,12 @@ class StftAudioEngine(
     private val prevLogMag = FloatArray(fftSize / 2 + 1)
     private var hasPrevSpectrum = false
     private val doubleClapDetector = DoubleClapDetector()
+    private val subBandStateBuf: ByteBuffer =
+        ByteBuffer.allocateDirect(JumpvexNativeBridge.SUBBAND_STATE_BYTES).order(ByteOrder.LITTLE_ENDIAN)
+
+    @Volatile
+    var latestCoincidentJumpEnergy: Float = 0f
+        private set
 
     private val lock = Any()
     private val ringBuffer = ArrayDeque<FluxSample>(maxHistoryFrames + 16)
@@ -94,6 +105,10 @@ class StftAudioEngine(
             ringBuffer.clear()
             prevLogMag.fill(0f)
             hasPrevSpectrum = false
+            for (i in 0 until JumpvexNativeBridge.SUBBAND_STATE_FLOATS) {
+                subBandStateBuf.putFloat(i * 4, 0f)
+            }
+            latestCoincidentJumpEnergy = 0f
             doubleClapDetector.reset()
             audioOnlyLastJumpMs = -10_000L
             audioOnlyPendingFirstMs = null
@@ -338,14 +353,16 @@ class StftAudioEngine(
         var sumHi1 = 0f; var cntHi1 = 0
         var sumHi2 = 0f; var cntHi2 = 0
         var sumWide = 0f; var cntWide = 0
+        var sumWhoosh = 0f; var cntWhoosh = 0
         var peakToneLinear = 0f
         var sumBroadLinear = 0f; var cntBroadLinear = 0
 
+        val hadPrev = hasPrevSpectrum
         val half = fftSize / 2
         for (k in 1..half) {
             val mag = sqrt(fftRe[k] * fftRe[k] + fftIm[k] * fftIm[k]) / fftSize
             val logMag = ln1p(100.0 * mag).toFloat()
-            val diff = if (hasPrevSpectrum) max(0f, logMag - prevLogMag[k]) else 0f
+            val diff = if (hadPrev) max(0f, logMag - prevLogMag[k]) else 0f
             prevLogMag[k] = logMag
 
             val freq = k * binHz
@@ -354,10 +371,28 @@ class StftAudioEngine(
             if (freq in 2500f..4500f) { sumHi1 += diff; cntHi1++ }
             if (freq in 4500f..7000f) { sumHi2 += diff; cntHi2++ }
             if (freq in 2500f..6500f) { sumWide += diff; cntWide++ }
+            if (freq in 2500f..8000f) { sumWhoosh += diff; cntWhoosh++ }
             if (freq in 750f..1500f && mag > peakToneLinear) { peakToneLinear = mag }
             if (freq in 250f..5000f) { sumBroadLinear += mag; cntBroadLinear++ }
         }
         hasPrevSpectrum = true
+
+        val bassVal = if (cntBass > 0) sumBass / cntBass else 0f
+        val whooshVal = if (cntWhoosh > 0) sumWhoosh / cntWhoosh else 0f
+        var coincidentEnergy = 0f
+        if (hadPrev && JumpvexNativeBridge.hpssSubBandStepDirect(
+                stateDirect = subBandStateBuf,
+                impactFlux = bassVal,
+                whooshFlux = whooshVal,
+                hpssWindow = JumpvexNativeBridge.HPSS_MAX_WINDOW,
+                coincidenceWindow = JumpvexNativeBridge.COINCIDENCE_MAX_WINDOW,
+                minImpactPerc = 0.015f,
+                minWhooshPerc = 0.003f
+            )
+        ) {
+            coincidentEnergy = subBandStateBuf.getFloat(JumpvexNativeBridge.SUBBAND_STATE_OUT_GATED_OFFSET)
+        }
+        latestCoincidentJumpEnergy = coincidentEnergy
 
         val broadFloor = if (cntBroadLinear > 0) sumBroadLinear / cntBroadLinear else 0f
         val buzzerScore = if (peakToneLinear > 0.0012f) peakToneLinear / (broadFloor + 1e-4f) else 0f
@@ -368,20 +403,32 @@ class StftAudioEngine(
             high1 = if (cntHi1 > 0) sumHi1 / cntHi1 else 0f,
             high2 = if (cntHi2 > 0) sumHi2 / cntHi2 else 0f,
             wideHigh = if (cntWide > 0) sumWide / cntWide else 0f,
-            bass = if (cntBass > 0) sumBass / cntBass else 0f,
-            tonalBuzzer = buzzerScore
+            bass = bassVal,
+            tonalBuzzer = buzzerScore,
+            whooshHigh = whooshVal,
+            coincidentJumpEnergy = coincidentEnergy
         )
+    }
+
+    internal fun pushAndEvaluateAudioOnlyForTest(sample: FluxSample): Long? = synchronized(lock) {
+        ringBuffer.addLast(sample)
+        while (ringBuffer.size > maxHistoryFrames) {
+            ringBuffer.removeFirst()
+        }
+        evaluateAudioOnlyStepLocked(sample)
     }
 
     /**
      * Zero-GC Audio-Only v14 online onset detector (must be called while holding [lock]).
+     * Gated strictly on sub-band HPSS coincident jump energy ([AI-06]).
      */
-    private fun evaluateAudioOnlyStepLocked(sample: FluxSample): Long? {
-        val smoothed = 0.2f * audioOnlyPrev2Flux + 0.6f * audioOnlyPrevFlux + 0.2f * sample.wideHigh
+    internal fun evaluateAudioOnlyStepLocked(sample: FluxSample): Long? {
+        val curCoincident = sample.coincidentJumpEnergy
+        val smoothed = 0.2f * audioOnlyPrev2Flux + 0.6f * audioOnlyPrevFlux + 0.2f * curCoincident
         val prev = audioOnlyPrevFlux
         val prev2 = audioOnlyPrev2Flux
         audioOnlyPrev2Flux = audioOnlyPrevFlux
-        audioOnlyPrevFlux = sample.wideHigh
+        audioOnlyPrevFlux = curCoincident
 
         val totalSize = ringBuffer.size
         if (totalSize < 25) return null
@@ -389,7 +436,7 @@ class StftAudioEngine(
         val count = min(150, totalSize)
         val startIdx = totalSize - count
         for (i in 0 until count) {
-            audioFluxScratch[i] = ringBuffer[startIdx + i].wideHigh
+            audioFluxScratch[i] = ringBuffer[startIdx + i].coincidentJumpEnergy
         }
         Arrays.sort(audioFluxScratch, 0, count)
         val midIdx = count / 2
@@ -401,7 +448,7 @@ class StftAudioEngine(
         val med = rawMed + 1e-5f
 
         for (i in 0 until count) {
-            audioFluxScratch[i] = abs(ringBuffer[startIdx + i].wideHigh - med)
+            audioFluxScratch[i] = abs(ringBuffer[startIdx + i].coincidentJumpEnergy - med)
         }
         Arrays.sort(audioFluxScratch, 0, count)
         val rawMad = if (count % 2 == 0) {

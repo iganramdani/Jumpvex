@@ -38,8 +38,8 @@ Sebelum Engine v19 dinyatakan siap rilis ke publik via **GitHub Releases** (`arm
   - [x] **`[SIG-01]`** One-Euro Filter pada Keypoint Kaki *(bergantung pada `[AI-03]`)*
   - [x] **`[CAM-02]`** Deteksi Trip & Tolak False Positive Berbasis Jerk Analysis *(bergantung pada `[AI-03]` & `[SIG-01]`)*
   - [x] **`[AI-02]`** Cross-Modal Gating & Kinematic Phase Lock *(bergantung pada `[SIG-04]`, `[SIG-01]`, `[CAM-02]`)*
-  - [ ] **`[AI-06]`** Sub-Band Audio Split (60–250 Hz vs 2.5–8 kHz) & HPSS 9–11 Frame di **Rust (`libjumpvex_core.so`)** *(Next Pending ID)*
-  - [ ] `[AI-01]` Keypoint Dropout & Negative-Class Augmentation (`training/vm_pipeline/train_v18.py`)
+  - [x] **`[AI-06]`** Sub-Band Audio Split (60–250 Hz vs 2.5–8 kHz) & HPSS 9–11 Frame di **Rust (`libjumpvex_core.so`)**
+  - [ ] **`[AI-01]`** Keypoint Dropout & Negative-Class Augmentation (`training/vm_pipeline/train_v18.py`) *(Next Pending ID)*
   - [ ] `[AI-05]` Mixed-Backbone Training (ML Kit + MediaPipe 115 video) -> Retrain & Evaluasi via **GitHub Actions (`.github/workflows/train-model.yml`) / Google Colab T4 GPU**
 
 - **Fase 3 — Presisi Sub-Frame, Rust Optical Rope, UI/UX & Repo:**
@@ -62,7 +62,7 @@ Sebelum Engine v19 dinyatakan siap rilis ke publik via **GitHub Releases** (`arm
 - [x] **`[AI-03]` Kompensasi Frame Drop Kamera dengan `dt` Aktual & Resampling 33.3 ms:** Hitung seluruh turunan kecepatan & akselerasi di `KinematicSignalExtractor.kt` menggunakan selisih `timestampNs` aktual antar-frame. Jika `dt` aktual menyimpang `> 20%` dari `33.3 ms` (mis. turun ke 20 FPS saat HP panas), lakukan *linear resampling* ringan pada fitur 20-channel ke grid tetap `33.3 ms` sebelum masuk ke `JVX8`/`ONNX` agar *receptive field* MS-TCN/BiGRU tidak melar.
 - [ ] **`[AI-04]` Strict Hold-Out Test Set (Positif + Negatif):** Pisahkan **15–20 video baru** (outdoor, low-light, sudut & subjek baru, termasuk segmen diam/jalan/ambil HP/ayun tali tanpa lompat) sebagai *strict hold-out test set* yang tidak pernah disentuh Optuna/training, hanya dijalankan sekali sebelum rilis mayor.
 - [ ] **`[AI-05]` Mixed-Backbone Training:** Ekstrak fitur ML Kit dari 115 video dan campurkan dengan fitur MediaPipe dalam satu dataset training (**GitHub Actions `.github/workflows/train-model.yml`** atau **Google Colab T4 GPU**) agar model invarian terhadap kedua backbone tanpa kode kompensasi berat di app. *(Retrain Needed).*
-- [ ] **`[AI-06]` Sub-Band Audio Split (60–250 Hz vs 2.5–8 kHz) & HPSS 9–11 Frame di Rust (`libjumpvex_core.so`):**
+- [x] **`[AI-06]` Sub-Band Audio Split (60–250 Hz vs 2.5–8 kHz) & HPSS 9–11 Frame di Rust (`libjumpvex_core.so`):**
   - Implementasikan pemisahan pita energi benturan sepatu (`60–250 Hz`) vs desingan tali (`2.5–8 kHz`) dan *ring-buffer* HPSS `9–11 frame` di **`app/src/main/rust/`** (Zero-GC static buffers, tanpa `unwrap()` di JNI) dengan parity ketat terhadap `extract_poses.py`.
   - **False Positive Guard:** Wajibkan koinsidensi energi perkusif benturan sepatu dengan pita desingan tali agar suara musik bass atau teriakan sekitar tidak dihitung sebagai lompatan.
 - [ ] **`[AI-07]` Memori Jangka Pendek `LiveCausalJvx9Core` & Fitur Trik Eksplisit (v19.2 Opsional):** Tambahkan 1 layer *lightweight causal GRU* dengan memori **2–3 detik** + *auto-reset* hidden state saat diam `> 1.0 detik` (mis. setelah trip), plus fitur *Mid-Torso Cross Distance* & sudut lengan bawah untuk membedakan *Side Swing* vs *Criss-Cross*.

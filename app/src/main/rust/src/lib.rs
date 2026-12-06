@@ -199,6 +199,268 @@ impl RopePhaseKalmanSolver {
 }
 
 // ============================================================================
+// [AI-06] Zero-GC 9–11 Frame HPSS Sub-Band Audio Split (60–250 Hz vs 2.5–8 kHz)
+// ============================================================================
+pub const HPSS_MIN_WINDOW: usize = 9;
+pub const HPSS_MAX_WINDOW: usize = 11;
+pub const COINCIDENCE_MAX_WINDOW: usize = 9;
+pub const SUBBAND_STATE_FLOATS: usize = 48;
+
+#[inline]
+fn sanitize_flux(x: f32) -> f32 {
+    if x.is_finite() && x > 0.0 {
+        flush_denormal(x)
+    } else {
+        0.0
+    }
+}
+
+#[inline]
+fn normalize_hpss_window(w: usize) -> usize {
+    if w <= HPSS_MIN_WINDOW {
+        HPSS_MIN_WINDOW
+    } else {
+        HPSS_MAX_WINDOW
+    }
+}
+
+fn median_stack_11(buf: &mut [f32; HPSS_MAX_WINDOW], len: usize) -> f32 {
+    let n = len.min(HPSS_MAX_WINDOW);
+    if n == 0 {
+        return 0.0;
+    }
+    for i in 1..n {
+        let key = buf[i];
+        let mut j = i;
+        while j > 0 && buf[j - 1] > key {
+            buf[j] = buf[j - 1];
+            j -= 1;
+        }
+        buf[j] = key;
+    }
+    let mid = n / 2;
+    if (n & 1) == 1 {
+        buf[mid]
+    } else {
+        0.5 * (buf[mid - 1] + buf[mid])
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SubBandHpssOutput {
+    pub impact_perc: f32,
+    pub whoosh_perc: f32,
+    pub gated_energy: f32,
+    pub coincident: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct SubBandHpssRing {
+    impact_hist: [f32; HPSS_MAX_WINDOW],
+    whoosh_hist: [f32; HPSS_MAX_WINDOW],
+    impact_perc_ring: [f32; COINCIDENCE_MAX_WINDOW],
+    whoosh_perc_ring: [f32; COINCIDENCE_MAX_WINDOW],
+    hpss_head: usize,
+    hpss_count: usize,
+    coinc_head: usize,
+    coinc_count: usize,
+}
+
+impl Default for SubBandHpssRing {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SubBandHpssRing {
+    pub const fn new() -> Self {
+        Self {
+            impact_hist: [0.0; HPSS_MAX_WINDOW],
+            whoosh_hist: [0.0; HPSS_MAX_WINDOW],
+            impact_perc_ring: [0.0; COINCIDENCE_MAX_WINDOW],
+            whoosh_perc_ring: [0.0; COINCIDENCE_MAX_WINDOW],
+            hpss_head: 0,
+            hpss_count: 0,
+            coinc_head: 0,
+            coinc_count: 0,
+        }
+    }
+
+    pub fn reset(&mut self) {
+        self.impact_hist = [0.0; HPSS_MAX_WINDOW];
+        self.whoosh_hist = [0.0; HPSS_MAX_WINDOW];
+        self.impact_perc_ring = [0.0; COINCIDENCE_MAX_WINDOW];
+        self.whoosh_perc_ring = [0.0; COINCIDENCE_MAX_WINDOW];
+        self.hpss_head = 0;
+        self.hpss_count = 0;
+        self.coinc_head = 0;
+        self.coinc_count = 0;
+    }
+
+    pub fn step(
+        &mut self,
+        impact_flux: f32,
+        whoosh_flux: f32,
+        hpss_window: usize,
+        coincidence_window: usize,
+        min_impact_perc: f32,
+        min_whoosh_perc: f32,
+    ) -> SubBandHpssOutput {
+        let eff_hpss = normalize_hpss_window(hpss_window);
+        let eff_coinc = coincidence_window.clamp(1, COINCIDENCE_MAX_WINDOW);
+        let safe_min_imp = if min_impact_perc.is_finite() && min_impact_perc >= 0.0 {
+            min_impact_perc
+        } else {
+            0.02
+        };
+        let safe_min_who = if min_whoosh_perc.is_finite() && min_whoosh_perc >= 0.0 {
+            min_whoosh_perc
+        } else {
+            0.02
+        };
+
+        let imp = sanitize_flux(impact_flux);
+        let who = sanitize_flux(whoosh_flux);
+
+        self.hpss_head %= eff_hpss;
+        self.impact_hist[self.hpss_head] = imp;
+        self.whoosh_hist[self.hpss_head] = who;
+        self.hpss_head = (self.hpss_head + 1) % eff_hpss;
+        if self.hpss_count < eff_hpss {
+            self.hpss_count += 1;
+        }
+        let active_hpss = self.hpss_count.min(eff_hpss);
+
+        let mut imp_scratch = [0.0f32; HPSS_MAX_WINDOW];
+        let mut who_scratch = [0.0f32; HPSS_MAX_WINDOW];
+        imp_scratch[..active_hpss].copy_from_slice(&self.impact_hist[..active_hpss]);
+        who_scratch[..active_hpss].copy_from_slice(&self.whoosh_hist[..active_hpss]);
+        let imp_floor = median_stack_11(&mut imp_scratch, active_hpss);
+        let who_floor = median_stack_11(&mut who_scratch, active_hpss);
+
+        let impact_perc = flush_denormal((imp - imp_floor).max(0.0));
+        let whoosh_perc = flush_denormal((who - who_floor).max(0.0));
+
+        self.coinc_head %= eff_coinc;
+        self.impact_perc_ring[self.coinc_head] = impact_perc;
+        self.whoosh_perc_ring[self.coinc_head] = whoosh_perc;
+        self.coinc_head = (self.coinc_head + 1) % eff_coinc;
+        if self.coinc_count < eff_coinc {
+            self.coinc_count += 1;
+        }
+        let active_coinc = self.coinc_count.min(eff_coinc);
+
+        let mut recent_impact_max = 0.0f32;
+        let mut recent_whoosh_max = 0.0f32;
+        for k in 0..active_coinc {
+            if self.impact_perc_ring[k] > recent_impact_max {
+                recent_impact_max = self.impact_perc_ring[k];
+            }
+            if self.whoosh_perc_ring[k] > recent_whoosh_max {
+                recent_whoosh_max = self.whoosh_perc_ring[k];
+            }
+        }
+
+        let active_now = impact_perc >= safe_min_imp || whoosh_perc >= safe_min_who;
+        let coincident = active_now
+            && recent_impact_max >= safe_min_imp
+            && recent_whoosh_max >= safe_min_who;
+        let gated_energy = if coincident {
+            flush_denormal((recent_impact_max * recent_whoosh_max).sqrt())
+        } else {
+            0.0
+        };
+
+        SubBandHpssOutput {
+            impact_perc,
+            whoosh_perc,
+            gated_energy,
+            coincident,
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn hpss_subband_isolate_batch(
+    impact_band: &[f32],
+    whoosh_band: &[f32],
+    hpss_window: usize,
+    coincidence_window: usize,
+    min_impact_perc: f32,
+    min_whoosh_perc: f32,
+    out_impact_perc: &mut [f32],
+    out_whoosh_perc: &mut [f32],
+    out_gated: &mut [f32],
+) -> usize {
+    let n = impact_band
+        .len()
+        .min(whoosh_band.len())
+        .min(out_impact_perc.len())
+        .min(out_whoosh_perc.len())
+        .min(out_gated.len());
+    if n == 0 {
+        return 0;
+    }
+
+    let eff_hpss = normalize_hpss_window(hpss_window);
+    let half_hpss = eff_hpss / 2;
+    let eff_coinc = coincidence_window.clamp(1, COINCIDENCE_MAX_WINDOW);
+    let safe_min_imp = if min_impact_perc.is_finite() && min_impact_perc >= 0.0 {
+        min_impact_perc
+    } else {
+        0.02
+    };
+    let safe_min_who = if min_whoosh_perc.is_finite() && min_whoosh_perc >= 0.0 {
+        min_whoosh_perc
+    } else {
+        0.02
+    };
+
+    let mut imp_scratch = [0.0f32; HPSS_MAX_WINDOW];
+    let mut who_scratch = [0.0f32; HPSS_MAX_WINDOW];
+    for i in 0..n {
+        let w0 = i.saturating_sub(half_hpss);
+        let w1 = (i + half_hpss).min(n - 1);
+        let mut cnt = 0usize;
+        for k in w0..=w1 {
+            if cnt < HPSS_MAX_WINDOW {
+                imp_scratch[cnt] = sanitize_flux(impact_band[k]);
+                who_scratch[cnt] = sanitize_flux(whoosh_band[k]);
+                cnt += 1;
+            }
+        }
+        let imp_floor = median_stack_11(&mut imp_scratch, cnt);
+        let who_floor = median_stack_11(&mut who_scratch, cnt);
+        let imp_cur = sanitize_flux(impact_band[i]);
+        let who_cur = sanitize_flux(whoosh_band[i]);
+        out_impact_perc[i] = flush_denormal((imp_cur - imp_floor).max(0.0));
+        out_whoosh_perc[i] = flush_denormal((who_cur - who_floor).max(0.0));
+    }
+
+    for i in 0..n {
+        let who_p = out_whoosh_perc[i];
+        if who_p < safe_min_who {
+            out_gated[i] = 0.0;
+            continue;
+        }
+        let w0 = i.saturating_sub(eff_coinc);
+        let w1 = (i + eff_coinc).min(n - 1);
+        let mut nearby_impact = 0.0f32;
+        for &imp_v in &out_impact_perc[w0..=w1] {
+            if imp_v > nearby_impact {
+                nearby_impact = imp_v;
+            }
+        }
+        if nearby_impact >= safe_min_imp {
+            out_gated[i] = flush_denormal((who_p * nearby_impact).sqrt());
+        } else {
+            out_gated[i] = 0.0;
+        }
+    }
+    n
+}
+
+// ============================================================================
 // Android JNI Bindings (Package: com.jumpropeai.nativebridge) — Zero-Panic
 // ============================================================================
 #[cfg(feature = "android")]
@@ -208,6 +470,37 @@ mod android_jni {
     use jni::sys::{jdouble, jfloat, jint};
     use jni::JNIEnv;
     use std::panic::catch_unwind;
+
+    #[inline]
+    unsafe fn read_le_f32(ptr: *const u8, idx: usize) -> f32 {
+        let mut bytes = [0u8; 4];
+        std::ptr::copy_nonoverlapping(ptr.add(idx * 4), bytes.as_mut_ptr(), 4);
+        f32::from_le_bytes(bytes)
+    }
+
+    #[inline]
+    unsafe fn write_le_f32(ptr: *mut u8, idx: usize, val: f32) {
+        let bytes = val.to_le_bytes();
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr.add(idx * 4), 4);
+    }
+
+    #[inline]
+    unsafe fn read_le_u32(ptr: *const u8, idx: usize) -> u32 {
+        let mut bytes = [0u8; 4];
+        std::ptr::copy_nonoverlapping(ptr.add(idx * 4), bytes.as_mut_ptr(), 4);
+        u32::from_le_bytes(bytes)
+    }
+
+    #[inline]
+    unsafe fn write_le_u32(ptr: *mut u8, idx: usize, val: u32) {
+        let bytes = val.to_le_bytes();
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr.add(idx * 4), 4);
+    }
+
+    #[inline]
+    fn ranges_overlap(a: usize, b: usize, len: usize) -> bool {
+        a < b.saturating_add(len) && b < a.saturating_add(len)
+    }
 
     #[no_mangle]
     pub extern "system" fn Java_com_jumpropeai_nativebridge_JumpvexNativeBridge_nativeInterpolatePeakMs(
@@ -251,7 +544,7 @@ mod android_jni {
             _ => return -1,
         };
         let out_ptr = match env.get_direct_buffer_address(&output_buf) {
-            Ok(ptr) if !ptr.is_null() => ptr as *mut u8,
+            Ok(ptr) if !ptr.is_null() => ptr,
             _ => return -2,
         };
 
@@ -261,25 +554,259 @@ mod android_jni {
             return -3;
         }
 
+        let in_addr = in_ptr as usize;
+        let out_addr = out_ptr as usize;
         let res = catch_unwind(|| {
+            let in_p = in_addr as *const u8;
+            let out_p = out_addr as *mut u8;
             let mut filter = OneEuroFilter::new(min_cutoff, beta, d_cutoff);
             // Read/write 4-byte little-endian floats via raw byte pointers so both
             // unaligned addresses and aliased/in-place buffers are 100% UB-free.
             for i in 0..n {
-                let byte_offset = i * 4;
-                let mut in_bytes = [0u8; 4];
-                // Safety: validated non-null direct buffers and byte_offset + 4 <= req_bytes <= cap.
-                unsafe {
-                    std::ptr::copy_nonoverlapping(in_ptr.add(byte_offset), in_bytes.as_mut_ptr(), 4);
-                }
-                let x = f32::from_le_bytes(in_bytes);
+                // Safety: validated non-null direct buffers and (i + 1) * 4 <= req_bytes <= cap.
+                let x = unsafe { read_le_f32(in_p, i) };
                 let y = filter.filter(x, dt_sec);
-                let out_bytes = y.to_le_bytes();
-                unsafe {
-                    std::ptr::copy_nonoverlapping(out_bytes.as_ptr(), out_ptr.add(byte_offset), 4);
-                }
+                unsafe { write_le_f32(out_p, i, y) };
             }
             n as jint
+        });
+        res.unwrap_or(-4)
+    }
+
+    /// Zero-GC batch 9–11 frame HPSS sub-band split & coincidence guard across DirectByteBuffers.
+    #[no_mangle]
+    #[allow(clippy::too_many_arguments)]
+    pub extern "system" fn Java_com_jumpropeai_nativebridge_JumpvexNativeBridge_nativeHpssSubBandIsolateDirect(
+        env: JNIEnv,
+        _class: JClass,
+        impact_buf: JByteBuffer,
+        whoosh_buf: JByteBuffer,
+        count: jint,
+        hpss_window: jint,
+        coincidence_window: jint,
+        min_impact_perc: jfloat,
+        min_whoosh_perc: jfloat,
+        out_impact_buf: JByteBuffer,
+        out_whoosh_buf: JByteBuffer,
+        out_gated_buf: JByteBuffer,
+    ) -> jint {
+        if count <= 0 {
+            return 0;
+        }
+        let n = count as usize;
+        let req_bytes = match n.checked_mul(std::mem::size_of::<f32>()) {
+            Some(bytes) => bytes,
+            None => return -3,
+        };
+
+        let imp_ptr = match env.get_direct_buffer_address(&impact_buf) {
+            Ok(ptr) if !ptr.is_null() => ptr as *const u8,
+            _ => return -1,
+        };
+        let who_ptr = match env.get_direct_buffer_address(&whoosh_buf) {
+            Ok(ptr) if !ptr.is_null() => ptr as *const u8,
+            _ => return -1,
+        };
+        let out_imp_ptr = match env.get_direct_buffer_address(&out_impact_buf) {
+            Ok(ptr) if !ptr.is_null() => ptr,
+            _ => return -2,
+        };
+        let out_who_ptr = match env.get_direct_buffer_address(&out_whoosh_buf) {
+            Ok(ptr) if !ptr.is_null() => ptr,
+            _ => return -2,
+        };
+        let out_gated_ptr = match env.get_direct_buffer_address(&out_gated_buf) {
+            Ok(ptr) if !ptr.is_null() => ptr,
+            _ => return -2,
+        };
+
+        let imp_cap = env.get_direct_buffer_capacity(&impact_buf).unwrap_or(0);
+        let who_cap = env.get_direct_buffer_capacity(&whoosh_buf).unwrap_or(0);
+        let out_imp_cap = env.get_direct_buffer_capacity(&out_impact_buf).unwrap_or(0);
+        let out_who_cap = env.get_direct_buffer_capacity(&out_whoosh_buf).unwrap_or(0);
+        let out_gated_cap = env.get_direct_buffer_capacity(&out_gated_buf).unwrap_or(0);
+        if imp_cap < req_bytes
+            || who_cap < req_bytes
+            || out_imp_cap < req_bytes
+            || out_who_cap < req_bytes
+            || out_gated_cap < req_bytes
+        {
+            return -3;
+        }
+
+        let imp_addr = imp_ptr as usize;
+        let who_addr = who_ptr as usize;
+        let out_imp_addr = out_imp_ptr as usize;
+        let out_who_addr = out_who_ptr as usize;
+        let out_gated_addr = out_gated_ptr as usize;
+
+        if ranges_overlap(out_imp_addr, imp_addr, req_bytes)
+            || ranges_overlap(out_imp_addr, who_addr, req_bytes)
+            || ranges_overlap(out_who_addr, imp_addr, req_bytes)
+            || ranges_overlap(out_who_addr, who_addr, req_bytes)
+            || ranges_overlap(out_gated_addr, imp_addr, req_bytes)
+            || ranges_overlap(out_gated_addr, who_addr, req_bytes)
+            || ranges_overlap(out_imp_addr, out_who_addr, req_bytes)
+            || ranges_overlap(out_imp_addr, out_gated_addr, req_bytes)
+            || ranges_overlap(out_who_addr, out_gated_addr, req_bytes)
+        {
+            return -5;
+        }
+
+        let eff_hpss = normalize_hpss_window(hpss_window.max(1) as usize);
+        let half_hpss = eff_hpss / 2;
+        let eff_coinc = (coincidence_window.max(1) as usize).clamp(1, COINCIDENCE_MAX_WINDOW);
+        let safe_min_imp = if min_impact_perc.is_finite() && min_impact_perc >= 0.0 {
+            min_impact_perc
+        } else {
+            0.02
+        };
+        let safe_min_who = if min_whoosh_perc.is_finite() && min_whoosh_perc >= 0.0 {
+            min_whoosh_perc
+        } else {
+            0.02
+        };
+
+        let res = catch_unwind(|| {
+            let imp_p = imp_addr as *const u8;
+            let who_p = who_addr as *const u8;
+            let out_imp_p = out_imp_addr as *mut u8;
+            let out_who_p = out_who_addr as *mut u8;
+            let out_gated_p = out_gated_addr as *mut u8;
+
+            let mut imp_scratch = [0.0f32; HPSS_MAX_WINDOW];
+            let mut who_scratch = [0.0f32; HPSS_MAX_WINDOW];
+            for i in 0..n {
+                let w0 = i.saturating_sub(half_hpss);
+                let w1 = (i + half_hpss).min(n - 1);
+                let mut cnt = 0usize;
+                for k in w0..=w1 {
+                    if cnt < HPSS_MAX_WINDOW {
+                        // Safety: verified distinct non-null direct buffers and k < n.
+                        imp_scratch[cnt] = sanitize_flux(unsafe { read_le_f32(imp_p, k) });
+                        who_scratch[cnt] = sanitize_flux(unsafe { read_le_f32(who_p, k) });
+                        cnt += 1;
+                    }
+                }
+                let imp_floor = median_stack_11(&mut imp_scratch, cnt);
+                let who_floor = median_stack_11(&mut who_scratch, cnt);
+                let imp_cur = sanitize_flux(unsafe { read_le_f32(imp_p, i) });
+                let who_cur = sanitize_flux(unsafe { read_le_f32(who_p, i) });
+                unsafe {
+                    write_le_f32(out_imp_p, i, flush_denormal((imp_cur - imp_floor).max(0.0)));
+                    write_le_f32(out_who_p, i, flush_denormal((who_cur - who_floor).max(0.0)));
+                }
+            }
+
+            let out_imp_ro = out_imp_addr as *const u8;
+            let out_who_ro = out_who_addr as *const u8;
+            for i in 0..n {
+                let who_p_val = unsafe { read_le_f32(out_who_ro, i) };
+                if who_p_val < safe_min_who {
+                    unsafe { write_le_f32(out_gated_p, i, 0.0) };
+                    continue;
+                }
+                let w0 = i.saturating_sub(eff_coinc);
+                let w1 = (i + eff_coinc).min(n - 1);
+                let mut nearby_impact = 0.0f32;
+                for k in w0..=w1 {
+                    let v = unsafe { read_le_f32(out_imp_ro, k) };
+                    if v > nearby_impact {
+                        nearby_impact = v;
+                    }
+                }
+                let gated = if nearby_impact >= safe_min_imp {
+                    flush_denormal((who_p_val * nearby_impact).sqrt())
+                } else {
+                    0.0
+                };
+                unsafe { write_le_f32(out_gated_p, i, gated) };
+            }
+            n as jint
+        });
+        res.unwrap_or(-4)
+    }
+
+    /// Zero-GC causal streaming 9–11 frame HPSS sub-band step backed by a 192-byte DirectByteBuffer.
+    #[no_mangle]
+    #[allow(clippy::too_many_arguments)]
+    pub extern "system" fn Java_com_jumpropeai_nativebridge_JumpvexNativeBridge_nativeHpssSubBandStepDirect(
+        env: JNIEnv,
+        _class: JClass,
+        state_buf: JByteBuffer,
+        impact_flux: jfloat,
+        whoosh_flux: jfloat,
+        hpss_window: jint,
+        coincidence_window: jint,
+        min_impact_perc: jfloat,
+        min_whoosh_perc: jfloat,
+    ) -> jint {
+        let req_bytes = SUBBAND_STATE_FLOATS * std::mem::size_of::<f32>();
+        let state_ptr = match env.get_direct_buffer_address(&state_buf) {
+            Ok(ptr) if !ptr.is_null() => ptr,
+            _ => return -1,
+        };
+        let state_cap = env.get_direct_buffer_capacity(&state_buf).unwrap_or(0);
+        if state_cap < req_bytes {
+            return -3;
+        }
+
+        let state_addr = state_ptr as usize;
+        let res = catch_unwind(|| {
+            let ro = state_addr as *const u8;
+            let rw = state_addr as *mut u8;
+            let mut ring = SubBandHpssRing::new();
+            for k in 0..HPSS_MAX_WINDOW {
+                ring.impact_hist[k] = unsafe { read_le_f32(ro, k) };
+                ring.whoosh_hist[k] = unsafe { read_le_f32(ro, HPSS_MAX_WINDOW + k) };
+            }
+            let coinc_base = HPSS_MAX_WINDOW * 2;
+            for k in 0..COINCIDENCE_MAX_WINDOW {
+                ring.impact_perc_ring[k] = unsafe { read_le_f32(ro, coinc_base + k) };
+                ring.whoosh_perc_ring[k] =
+                    unsafe { read_le_f32(ro, coinc_base + COINCIDENCE_MAX_WINDOW + k) };
+            }
+            ring.hpss_head = (unsafe { read_le_u32(ro, 40) } as usize) % HPSS_MAX_WINDOW;
+            ring.hpss_count = (unsafe { read_le_u32(ro, 41) } as usize).min(HPSS_MAX_WINDOW);
+            ring.coinc_head = (unsafe { read_le_u32(ro, 42) } as usize) % COINCIDENCE_MAX_WINDOW;
+            ring.coinc_count = (unsafe { read_le_u32(ro, 43) } as usize).min(COINCIDENCE_MAX_WINDOW);
+
+            let out = ring.step(
+                impact_flux,
+                whoosh_flux,
+                hpss_window.max(1) as usize,
+                coincidence_window.max(1) as usize,
+                min_impact_perc,
+                min_whoosh_perc,
+            );
+
+            for k in 0..HPSS_MAX_WINDOW {
+                unsafe {
+                    write_le_f32(rw, k, ring.impact_hist[k]);
+                    write_le_f32(rw, HPSS_MAX_WINDOW + k, ring.whoosh_hist[k]);
+                }
+            }
+            for k in 0..COINCIDENCE_MAX_WINDOW {
+                unsafe {
+                    write_le_f32(rw, coinc_base + k, ring.impact_perc_ring[k]);
+                    write_le_f32(
+                        rw,
+                        coinc_base + COINCIDENCE_MAX_WINDOW + k,
+                        ring.whoosh_perc_ring[k],
+                    );
+                }
+            }
+            unsafe {
+                write_le_u32(rw, 40, ring.hpss_head as u32);
+                write_le_u32(rw, 41, ring.hpss_count as u32);
+                write_le_u32(rw, 42, ring.coinc_head as u32);
+                write_le_u32(rw, 43, ring.coinc_count as u32);
+                write_le_f32(rw, 44, out.impact_perc);
+                write_le_f32(rw, 45, out.whoosh_perc);
+                write_le_f32(rw, 46, out.gated_energy);
+                write_le_f32(rw, 47, if out.coincident { 1.0 } else { 0.0 });
+            }
+            1
         });
         res.unwrap_or(-4)
     }
@@ -316,10 +843,39 @@ mod python_bindings {
         values.into_iter().map(|v| filter.filter(v, dt_sec)).collect()
     }
 
+    #[pyfunction]
+    #[pyo3(signature = (impact_band, whoosh_band, hpss_window=11, coincidence_window=9, min_impact_perc=0.02, min_whoosh_perc=0.02))]
+    fn py_hpss_subband_isolate(
+        impact_band: Vec<f32>,
+        whoosh_band: Vec<f32>,
+        hpss_window: usize,
+        coincidence_window: usize,
+        min_impact_perc: f32,
+        min_whoosh_perc: f32,
+    ) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
+        let n = impact_band.len().min(whoosh_band.len());
+        let mut out_imp = vec![0.0f32; n];
+        let mut out_who = vec![0.0f32; n];
+        let mut out_gated = vec![0.0f32; n];
+        hpss_subband_isolate_batch(
+            &impact_band,
+            &whoosh_band,
+            hpss_window,
+            coincidence_window,
+            min_impact_perc,
+            min_whoosh_perc,
+            &mut out_imp,
+            &mut out_who,
+            &mut out_gated,
+        );
+        (out_imp, out_who, out_gated)
+    }
+
     #[pymodule]
     fn jumpvex_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
         m.add_function(wrap_pyfunction!(py_interpolate_peak_ms, m)?)?;
         m.add_function(wrap_pyfunction!(py_one_euro_filter_series, m)?)?;
+        m.add_function(wrap_pyfunction!(py_hpss_subband_isolate, m)?)?;
         Ok(())
     }
 }
@@ -375,5 +931,125 @@ mod tests {
         // NaN / negative noise variance guard
         kf.update_bottom_hit(f32::NAN);
         assert!(kf.theta.is_finite() && kf.omega.is_finite());
+    }
+
+    #[test]
+    fn test_subband_hpss_rejects_pure_bass_and_pure_scream() {
+        let n = 60usize;
+        let mut bass_only_imp = [0.0f32; 60];
+        let zero_who = [0.0f32; 60];
+        let mut out_imp = [0.0f32; 60];
+        let mut out_who = [0.0f32; 60];
+        let mut out_gated = [0.0f32; 60];
+
+        bass_only_imp[15] = 1.2;
+        bass_only_imp[35] = 1.4;
+        let processed = hpss_subband_isolate_batch(
+            &bass_only_imp,
+            &zero_who,
+            11,
+            9,
+            0.02,
+            0.02,
+            &mut out_imp,
+            &mut out_who,
+            &mut out_gated,
+        );
+        assert_eq!(processed, n);
+        assert!(out_imp[15] > 0.5);
+        assert!(out_gated.iter().all(|&g| g == 0.0));
+
+        // Pure 2.5-8 kHz screams/claps without 60-250 Hz shoe impact must yield 0.0 gated
+        let mut scream_who = [0.0f32; 60];
+        scream_who[20] = 1.5;
+        scream_who[42] = 1.3;
+        hpss_subband_isolate_batch(
+            &zero_who,
+            &scream_who,
+            11,
+            9,
+            0.02,
+            0.02,
+            &mut out_imp,
+            &mut out_who,
+            &mut out_gated,
+        );
+        assert!(out_who[20] > 0.5);
+        assert!(out_gated.iter().all(|&g| g == 0.0));
+
+        // Sustained constant EDM bass + treble (>= 25 frames) stripped to 0 by 11-frame HPSS median
+        let edm_imp = [0.85f32; 60];
+        let edm_who = [0.75f32; 60];
+        hpss_subband_isolate_batch(
+            &edm_imp,
+            &edm_who,
+            11,
+            9,
+            0.02,
+            0.02,
+            &mut out_imp,
+            &mut out_who,
+            &mut out_gated,
+        );
+        assert!(out_imp.iter().all(|&v| v == 0.0));
+        assert!(out_who.iter().all(|&v| v == 0.0));
+        assert!(out_gated.iter().all(|&v| v == 0.0));
+    }
+
+    #[test]
+    fn test_subband_hpss_accepts_coincident_whip_and_landing_within_45ms() {
+        let n = 128usize;
+        let mut imp = [0.02f32; 128];
+        let mut who = [0.01f32; 128];
+        // Rope whoosh at frame 40, shoe landing 25ms (5 frames @ 200Hz) later at frame 45
+        who[40] = 1.00;
+        imp[45] = 1.20;
+        // Unrelated bass thud at frame 100 with no whoosh within 9 frames (45ms)
+        imp[100] = 1.50;
+
+        let mut out_imp = [0.0f32; 128];
+        let mut out_who = [0.0f32; 128];
+        let mut out_gated = [0.0f32; 128];
+
+        let processed = hpss_subband_isolate_batch(
+            &imp,
+            &who,
+            11,
+            9,
+            0.02,
+            0.02,
+            &mut out_imp,
+            &mut out_who,
+            &mut out_gated,
+        );
+        assert_eq!(processed, n);
+        assert!(out_gated[40] > 0.5, "Expected coincident peak > 0.5, got {}", out_gated[40]);
+        assert_eq!(out_gated[100], 0.0);
+
+        // Verify causal streaming SubBandHpssRing on same sequence
+        let mut ring = SubBandHpssRing::new();
+        let mut saw_coincident = false;
+        let mut peak_stream_gated = 0.0f32;
+        for i in 0..n {
+            let step = ring.step(imp[i], who[i], 11, 9, 0.02, 0.02);
+            if i == 45 && step.coincident {
+                saw_coincident = true;
+                peak_stream_gated = step.gated_energy;
+            }
+            if i >= 95 {
+                assert_eq!(step.gated_energy, 0.0);
+            }
+        }
+        assert!(saw_coincident);
+        assert!(peak_stream_gated > 0.5);
+
+        // NaN / Inf / denormal guard in causal ring
+        let nan_out = ring.step(f32::NAN, f32::INFINITY, 11, 9, 0.02, 0.02);
+        assert!(nan_out.impact_perc.is_finite());
+        assert!(nan_out.whoosh_perc.is_finite());
+        assert!(nan_out.gated_energy.is_finite());
+        let denorm_out = ring.step(1e-20, 1e-20, 9, 9, 0.02, 0.02);
+        assert_eq!(denorm_out.impact_perc, 0.0);
+        assert_eq!(denorm_out.whoosh_perc, 0.0);
     }
 }
