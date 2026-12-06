@@ -2,6 +2,12 @@ name: Train Jumpvex v19 Models
 
 on:
   workflow_dispatch:
+    inputs:
+      epochs:
+        description: 'Training epochs (use 160-200 for full Release Gate training)'
+        required: false
+        default: '160'
+        type: string
   push:
     paths:
       - 'training/**'
@@ -54,13 +60,32 @@ jobs:
         run: |
           python3 training/vm_pipeline/extract_poses.py --mixed-backbone --out-bin training/dataset/features_v19_mixed.jvxbin --out-manifest training/dataset/manifest_v19_mixed.tsv
 
-      - name: Train models (40 epochs, mixed-backbone)
+      - name: Train models (mixed-backbone)
+        env:
+          TRAIN_EPOCHS: ${{ github.event_name == 'workflow_dispatch' && inputs.epochs || '40' }}
         run: |
-          python3 training/vm_pipeline/train_v18.py --features-bin training/dataset/features_v19_mixed.jvxbin --mixed-backbone --epochs 40
+          python3 training/vm_pipeline/train_v18.py --features-bin training/dataset/features_v19_mixed.jvxbin --mixed-backbone --epochs "${TRAIN_EPOCHS}"
 
       - name: Export & verify parity
         run: |
           python3 training/vm_pipeline/export_and_verify.py --check
+
+      - name: Evaluate [AI-04] 21-video Strict Hold-Out Release Gate
+        run: |
+          python3 training/vm_pipeline/extract_poses.py \
+            --manifest training/dataset/manifest_holdout20.tsv \
+            --gt-csv training/dataset/ground_truth_holdout20.csv \
+            --out-bin training/dataset/features_holdout20.jvxbin \
+            --out-manifest /tmp/manifest_holdout20_out.tsv
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            python3 training/vm_pipeline/eval_holdout.py \
+              --features-bin training/dataset/features_holdout20.jvxbin \
+              --studio-onnx app/src/main/assets/models/studio_temporal_v18.onnx
+          else
+            python3 training/vm_pipeline/eval_holdout.py \
+              --features-bin training/dataset/features_holdout20.jvxbin \
+              --studio-onnx app/src/main/assets/models/studio_temporal_v18.onnx || true
+          fi
 
       - name: Upload trained models artifact
         uses: actions/upload-artifact@v4

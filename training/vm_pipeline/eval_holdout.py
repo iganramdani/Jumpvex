@@ -153,6 +153,49 @@ def evaluate_release_gate(
     }
 
 
+def run_onnx_holdout_inference(
+    features_bin: Path,
+    studio_onnx: Path,
+    entries: list[dict[str, Any]],
+    thresh: float = 0.54,
+) -> list[dict[str, Any]]:
+    """Run Studio ONNX inference on extracted hold-out features and return Release Gate rows."""
+    import numpy as np
+    import onnxruntime as ort
+    from scipy.signal import find_peaks
+    from train_v18 import load_features_bin
+
+    records = load_features_bin(features_bin)
+    rec_by_name = {r["file_name"]: r for r in records}
+    sess = ort.InferenceSession(str(studio_onnx), providers=["CPUExecutionProvider"])
+    in_name = sess.get_inputs()[0].name
+
+    scored: list[dict[str, Any]] = []
+    for entry in entries:
+        fname = entry["filename"]
+        rec = rec_by_name.get(fname)
+        if rec is None:
+            raise KeyError(f"Hold-out video missing from {features_bin}: {fname}")
+        x_raw = np.asarray(rec["feats"], dtype=np.float32)
+        logits = sess.run(None, {in_name: x_raw[None, :, :]})[0][0]
+        probs = 1.0 / (1.0 + np.exp(-np.clip(logits, -16.0, 16.0)))
+        if int(rec.get("is_ijrc", 0)) == 1:
+            score = np.maximum(probs[:, 1], probs[:, 2]) * (0.30 + 0.70 * probs[:, 3])
+            dist = 3
+        else:
+            score = probs[:, 0] * (0.35 + 0.65 * probs[:, 3])
+            dist = 5
+        peaks, _ = find_peaks(score, height=thresh, distance=dist)
+        scored.append(
+            {
+                "filename": fname,
+                "gt_jumps": int(entry["gt_jumps"]),
+                "pred_jumps": int(len(peaks)),
+            }
+        )
+    return scored
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="[AI-04] Strict Hold-Out Gate verifier")
     parser.add_argument(
@@ -166,6 +209,24 @@ def main(argv: list[str] | None = None) -> int:
         type=Path,
         default=None,
         help="Optional JSON file mapping filename -> pred_jumps to score against Release Gate",
+    )
+    parser.add_argument(
+        "--features-bin",
+        type=Path,
+        default=None,
+        help="Optional extracted hold-out .jvxbin file for end-to-end ONNX Release Gate evaluation",
+    )
+    parser.add_argument(
+        "--studio-onnx",
+        type=Path,
+        default=None,
+        help="Path to studio_temporal_v18.onnx for end-to-end Release Gate evaluation",
+    )
+    parser.add_argument(
+        "--thresh",
+        type=float,
+        default=0.54,
+        help="Peak detection threshold for Studio ONNX inference (default: 0.54)",
     )
     parser.add_argument(
         "--check-only",
@@ -183,7 +244,21 @@ def main(argv: list[str] | None = None) -> int:
     neg_count = sum(1 for e in entries if e["gt_jumps"] == 0)
     print(f"[AI-04] HOLD-OUT INTEGRITY PASS: {len(entries)} videos ({neg_count} negative), 0 leaks.")
 
-    if args.check_only or args.predictions_json is None:
+    if args.check_only:
+        return 0
+
+    if args.features_bin is not None and args.studio_onnx is not None:
+        scored = run_onnx_holdout_inference(
+            features_bin=args.features_bin,
+            studio_onnx=args.studio_onnx,
+            entries=entries,
+            thresh=args.thresh,
+        )
+        summary = evaluate_release_gate(scored)
+        print(json.dumps(summary, indent=2))
+        return 0 if summary["passed"] else 2
+
+    if args.predictions_json is None:
         return 0
 
     preds = json.loads(args.predictions_json.read_text(encoding="utf-8"))
