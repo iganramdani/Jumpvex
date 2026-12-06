@@ -18,13 +18,13 @@ Accepts `{{args}}` (optional: empty = next pending Phase, `Fase 1..3`, or single
 
 ## Execution Loop (Per Target ID — Only After Approval)
 For each approved ID:
-1. **RED (Failing Test):** Write a targeted unit test asserting a real physical failure edge-case (no trivial assertions) and verify it fails.
+1. **RED (Failing Test):** Write a targeted unit test asserting a real physical failure edge-case (no trivial assertions) and verify it fails using `bash .agent/scripts/verify_gradle.sh --red "<test-filter>"` (never pollutes `MEMORY.md` on expected RED failures).
 2. **GREEN (Minimal Implementation):** Implement the minimal production code fix obeying Zero-GC hot-path rules and `33.3 ms` temporal grid continuity.
 3. **AUDIT:** Run the `/jumpvex-audit` checklist on `git diff -U3`.
-4. **VERIFY:** Run filtered Gradle/Python verification commands. Confirm `Tests > 0` and `PASS`. On failure, run `python3 .agent/scripts/evolve_engine.py --learn "<ID>: <lesson>"`. (Abort after 3 consecutive failed attempts, run `git checkout -- .` on unstable files, and report to user.)
-5. **COMMIT:** Check `[x]` for the completed ID in `docs/Quick_Wins.md`, stage explicit file paths only, and commit:
+4. **VERIFY:** Run filtered Gradle/Python verification commands (`bash .agent/scripts/verify_gradle.sh "<test-filter>"`). Confirm `Tests > 0` and `PASS`. Note: `verify_gradle.sh` automatically invokes `evolve_engine.py --learn` on unexpected failures; for Python/Rust failures, run `python3 .agent/scripts/evolve_engine.py --learn "<ID>: <lesson>"`. (Abort after 3 consecutive failed attempts, run `git checkout -- .` on unstable files, and report to user.)
+5. **EVOLVE (Mandatory Before Commit):** If the ID introduces or hardens any reusable hardware, DSP, schema, privacy/security, UI/Media3, or R8/CI invariant, run `python3 .agent/scripts/evolve_engine.py --promote-skill auto "<ID>: <concise rule>"` (and `--learn "<ID>: <trap>"` if a non-obvious trap was solved).
+6. **COMMIT:** Check `[x]` for the completed ID in `docs/Quick_Wins.md`, explicitly stage all modified files INCLUDING updated `.agent/skills/<skill>/SKILL.md` and `.agent/MEMORY.md` in the same atomic commit, and commit:
    `feat(v19): [ID] concise summary`
-   Only if a non-obvious trap was solved, run `python3 .agent/scripts/evolve_engine.py --learn "<ID>: <trap>"`; and, if the fix introduces a reusable hardware, DSP, schema, UI, or R8 invariant, run python3 .agent/scripts/evolve_engine.py --promote-skill <domain> "<ID>: <concise rule>".
 
 ## Gate 2 — Auto-Trigger Release
 - When all `[ ]` items in `docs/Quick_Wins.md` are marked `[x]`, automatically invoke `/jumpvex-release`.

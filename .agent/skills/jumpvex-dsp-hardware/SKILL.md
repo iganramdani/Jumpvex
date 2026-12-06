@@ -52,3 +52,14 @@ Target `aarch64-linux-android`.
 - **Non-Workout & Trip Rejection:** Maintain `0 false jumps` during standing rope twirl and `<= 1 false jump` per video on non-workout segments (standing idle, walking, picking up/setting down the phone, drinking water, or tripping).
 - **AC Flicker Suppression & Jitter Parity:** Suppress 50/60 Hz indoor AC lighting flicker on NV21 ROI luma (`[CAM-01]`) and stabilize ankle/heel jitter via `OneEuroFilter` (`[SIG-01]`) with mandatory Python single-source/mirror parity verified by `python3 .agent/scripts/verify_schema_parity.py`.
 - **16 KB ELF Alignment & `RUST_PANIC_SAFE`:** Compile `libjumpvex_core.so` with `-C link-arg=-Wl,-z,max-page-size=16384` (Android 15/16+ 16 KB ELF page size compatibility) and enforce zero `.unwrap()`/`.expect()` or unchecked slice indexing across JNI boundaries (`RUST_PANIC_SAFE`).
+
+## Promoted Fixes
+- [SIG-02]: Unify CameraX & AudioRecord timestamps on elapsedRealtimeNanos + AudioRecord.getTimestamp() to eliminate 15-40 ms cross-modal clock drift.
+- [AI-06]: Enforce 9-11 frame Rust HPSS sub-band split (60-250 Hz impact vs 2.5-8 kHz whoosh) with cross-band coincidence guard and extract_poses.py parity.
+- [CAM-02]: Apply Zero-GC ankle-jerk trip & walking rejection plus 3D wrist-Z EB disambiguation before confirming jump peaks.
+- [CAM-04]: Gate OpticalRopeTracker via heel ROI mean luma and edge-contrast uncertainty flags when rope visibility degrades.
+- [SIG-03]: Run 80 Hz Butterworth wind HPF in Rust (mirrored in extract_poses.py) + 2s adaptive noise floor before percussive onset detection.
+- [SIG-05]: Support Bluetooth TWS audio latency offset (-300..0 ms, default -150 ms) in PacemakerSynthesizer to align visual beats with earbuds.
+- [SIG-06]: Compute Zero-GC Bilateral Asymmetry Index for left/right ankle lift and wrist amplitude in PlyometricAnalyzer.
+- [SIG-07]: Reuse OrtSession across Studio runs, cache 20-ch features in MappedByteBuffer .jvxsidecar (JVXS), and route legacy Mali/Adreno/Helio GPUs to XNNPACK via SocGpuBlacklist.
+- [CAM-05]: Apply 3-point parabolic peak interpolation (JumpvexNativeBridge.interpolatePeakMs) on 30/60 FPS & 200 Hz peaks to resolve Rope-to-Landing ms.

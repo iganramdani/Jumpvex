@@ -13,4 +13,5 @@ description: Audit recent Git changes for Zero-GC hot-path violations, 33.3ms gr
    - **Camera2 LEGACY Fallback:** Does any `Camera2Interop` shutter/FPS configuration safely fall back to Auto-AE on `LEGACY` devices?
    - **Thermal, Concurrency & DRAM Bandwidth Audit (Universal arm64-v8a):** Verify zero full-frame YUV->RGB conversions, zero spinlocks, HPSS window <= 11 frames, no torn buffer reads across CameraX/AudioRecord/JNI, and safe thermal backpressure preserving the 33.3 ms AI grid.
    - Check `.agent/MEMORY.md` regressions against the diff.
+   - **Auto-Evolution Check:** Run `python3 .agent/scripts/evolve_engine.py --status` and verify any new invariant in the diff is promoted via `--promote-skill auto` prior to commit.
 3. Report findings concisely in **Bahasa Indonesia** (`PASS` or exact file:line violations with minimal fix diffs).

@@ -29,5 +29,5 @@ Single-pass mental audit BEFORE scripts:
 Then run `check_zero_gc.py`, `verify_schema_parity.py`, `verify_gradle.sh`.
 
 ## Silent Background Learning
-Run `python3 .agent/scripts/evolve_engine.py --learn "<ID>: <lesson>"` ONLY on `verify_gradle.sh` failure, 3x Retry Stop, or non-obvious trap discovered.
-Verified cross-stack fix passing all tests: `--promote-skill <domain>`.
+`verify_gradle.sh` auto-runs `python3 .agent/scripts/evolve_engine.py --learn` on unexpected GREEN failures (always pass `--red` for TDD RED tests). Run `--learn "<ID>: <lesson>"` manually for Python/Rust failures, 3x Retry Stop, or non-obvious traps discovered.
+Before `git commit` on any verified fix introducing a domain/cross-stack invariant, run `python3 .agent/scripts/evolve_engine.py --promote-skill auto "<ID>: <rule>"` and stage updated `.agent/skills/*/SKILL.md` + `.agent/MEMORY.md` in the same commit.

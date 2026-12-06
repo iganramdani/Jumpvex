@@ -1,8 +1,39 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+MODE="green"
+AUTO_LEARN=1
+if [ "${JUMPVEX_NO_LEARN:-0}" = "1" ]; then
+  AUTO_LEARN=0
+fi
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --red)
+      MODE="red"
+      shift
+      ;;
+    --no-learn)
+      AUTO_LEARN=0
+      shift
+      ;;
+    --)
+      shift
+      break
+      ;;
+    -*)
+      echo "Unknown option: $1"
+      echo "Usage: bash .agent/scripts/verify_gradle.sh [--red] [--no-learn] <test-filter>"
+      exit 1
+      ;;
+    *)
+      break
+      ;;
+  esac
+done
+
 if [ $# -lt 1 ]; then
-  echo "Usage: bash .agent/scripts/verify_gradle.sh <test-filter>"
+  echo "Usage: bash .agent/scripts/verify_gradle.sh [--red] [--no-learn] <test-filter>"
   exit 1
 fi
 
@@ -42,7 +73,27 @@ if [ "$GRADLE_EXIT" -ne 0 ] || [ "$FAILURES" -gt 0 ] || [ "$ERRORS" -gt 0 ]; the
 fi
 echo "Summary: tests_run=${TESTS_RUN}, failures=${FAILURES}, errors=${ERRORS}, skipped=${SKIPPED}, exit=${GRADLE_EXIT}"
 
+if [ "$MODE" = "red" ]; then
+  if [ "$TESTS_RUN" -gt 0 ] && { [ "$FAILURES" -gt 0 ] || [ "$ERRORS" -gt 0 ]; }; then
+    echo "VERIFY_GRADLE RED CONFIRMED (expected failing test: failures=${FAILURES}, errors=${ERRORS})"
+    exit 0
+  fi
+  echo "VERIFY_GRADLE RED FAIL (expected tests_run > 0 and failures/errors > 0; check compilation or test assertion)"
+  exit 1
+fi
+
 if [ "$GRADLE_EXIT" -ne 0 ] || [ "$BUILD_OK" -eq 0 ] || [ "$FAILURES" -gt 0 ] || [ "$ERRORS" -gt 0 ] || [ "$TESTS_RUN" -eq 0 ]; then
+  if [ "$AUTO_LEARN" -eq 1 ]; then
+    if [ "$FAILURES" -gt 0 ] || [ "$ERRORS" -gt 0 ]; then
+      python3 .agent/scripts/evolve_engine.py --learn || true
+    else
+      DIAG_LINE="$(grep -E "(e: file://|Could not resolve|FAILURE:|> .*|AssertionError|Exception:)" "$TMP_LOG" | head -n 1 || true)"
+      if [ -z "$DIAG_LINE" ]; then
+        DIAG_LINE="${TEST_FILTER}: build/test failed (tests_run=${TESTS_RUN}, exit=${GRADLE_EXIT})"
+      fi
+      python3 .agent/scripts/evolve_engine.py --learn "Gradle(${TEST_FILTER}): ${DIAG_LINE}" || true
+    fi
+  fi
   echo "VERIFY_GRADLE FAIL (requires tests_run > 0, failures == 0, BUILD SUCCESSFUL)"
   exit 1
 fi
