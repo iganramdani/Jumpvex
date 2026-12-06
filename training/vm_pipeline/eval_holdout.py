@@ -159,9 +159,11 @@ def run_onnx_holdout_inference(
     entries: list[dict[str, Any]],
     thresh: float = 0.54,
     min_kinematic_lift: float = 0.035,
+    min_hip_lift: float = 0.030,
+    min_distal_conf: float = 0.40,
     verbose: bool = False,
 ) -> list[dict[str, Any]]:
-    """Run Studio ONNX inference with [AI-02] kinematic vertical-lift gate on hold-out features."""
+    """Run Studio ONNX inference with [AI-02]/[CAM-02] distal confidence & bilateral hip-lift gate."""
     import numpy as np
     import onnxruntime as ort
     from scipy.signal import find_peaks
@@ -190,18 +192,21 @@ def run_onnx_holdout_inference(
             dist = 5
         peaks, _ = find_peaks(score, height=thresh, distance=dist)
 
-        # [AI-02] Kinematic vertical-lift gate: require real hip or ankle vertical excursion
-        # around each neural peak (ch0=hipMidYNorm, ch2=leftAnkleYNorm, ch3=rightAnkleYNorm).
-        if min_kinematic_lift > 0.0 and len(peaks) > 0:
+        # [AI-02]/[CAM-02] Distal confidence + bilateral hip-lift coherence gate:
+        # ch0=hipMidYNorm, ch2=leftAnkleYNorm, ch3=rightAnkleYNorm, ch15=meanDistalConf.
+        if (min_kinematic_lift > 0.0 or min_hip_lift > 0.0 or min_distal_conf > 0.0) and len(peaks) > 0:
             gated_peaks = []
             for p in peaks:
                 lo = max(0, int(p) - 4)
                 hi = min(t_len, int(p) + 5)
                 win = x_raw[lo:hi]
+                distal_conf = float(np.mean(win[:, 15]))
+                if distal_conf < min_distal_conf:
+                    continue
                 hip_exc = float(np.ptp(win[:, 0]))
                 l_ank_exc = float(np.ptp(win[:, 2]))
                 r_ank_exc = float(np.ptp(win[:, 3]))
-                if max(hip_exc, l_ank_exc, r_ank_exc) >= min_kinematic_lift:
+                if hip_exc >= min_hip_lift and max(l_ank_exc, r_ank_exc) >= min_kinematic_lift:
                     gated_peaks.append(int(p))
             pred_jumps = len(gated_peaks)
         else:
@@ -264,7 +269,19 @@ def main(argv: list[str] | None = None) -> int:
         "--min-kinematic-lift",
         type=float,
         default=0.035,
-        help="[AI-02] Minimum torso-normalized hip/ankle vertical excursion per peak (default: 0.035)",
+        help="[AI-02] Minimum torso-normalized ankle vertical excursion per peak (default: 0.035)",
+    )
+    parser.add_argument(
+        "--min-hip-lift",
+        type=float,
+        default=0.030,
+        help="[AI-02] Minimum torso-normalized hip vertical excursion per peak (default: 0.030)",
+    )
+    parser.add_argument(
+        "--min-distal-conf",
+        type=float,
+        default=0.40,
+        help="[AI-02]/[CAM-02] Minimum meanDistalConf around peak (default: 0.40)",
     )
     parser.add_argument(
         "--verbose",
@@ -297,6 +314,8 @@ def main(argv: list[str] | None = None) -> int:
             entries=entries,
             thresh=args.thresh,
             min_kinematic_lift=args.min_kinematic_lift,
+            min_hip_lift=args.min_hip_lift,
+            min_distal_conf=args.min_distal_conf,
             verbose=args.verbose,
         )
         summary = evaluate_release_gate(scored)
