@@ -65,6 +65,7 @@ class IjrcSprintDecoder(
     private var prevAudioZ = 0f
     private var prevOptE = 0f
     private var lastTripMs = -10_000L
+    private var prevBlockedByWalk = false
 
     override fun reset() {
         rightFootCount = 0
@@ -84,6 +85,7 @@ class IjrcSprintDecoder(
         prevAudioZ = 0f
         prevOptE = 0f
         lastTripMs = -10_000L
+        prevBlockedByWalk = false
     }
 
     fun updateAmbientSnr(snrDb: Float) {
@@ -120,12 +122,26 @@ class IjrcSprintDecoder(
         if (bStart != null && ts < bStart) return null
         if (bEnd != null && ts > bEnd) return null
 
-        // Trip detection resets left/right parity anchor
-        if (temporal.pTrip >= TRIP_PROB_THRESHOLD && (ts - lastTripMs) > 450L) {
-            tripCount++
+        // Trip detection resets left/right parity anchor and suppresses false jump shockwaves
+        if (temporal.pTrip >= TRIP_PROB_THRESHOLD || feature.isTripJerkFlag) {
+            val emitTrip = (ts - lastTripMs) > 450L
             lastTripMs = ts
             lastWasRightFoot = false
-            return DecodedEvent(ts, isRightFoot = false, confidence = temporal.pTrip, source = StepSource.FUSED, isTrip = true)
+            prevPrevStepScore = 0f
+            prevStepScore = 0f
+            prevTs = ts
+            prevBlockedByWalk = true
+            if (emitTrip) {
+                tripCount++
+                return DecodedEvent(
+                    ts,
+                    isRightFoot = false,
+                    confidence = maxOf(temporal.pTrip, 0.85f),
+                    source = StepSource.FUSED,
+                    isTrip = true
+                )
+            }
+            return null
         }
 
         val audioZ = feature.channels[17]
@@ -142,7 +158,9 @@ class IjrcSprintDecoder(
         val rightBias = (temporal.pRightStep - temporal.pLeftStep) * 0.65f + kinRightBias * 0.35f
 
         var event: DecodedEvent? = null
-        if (prevStepScore >= STEP_PROB_THRESHOLD &&
+        val blocked = prevBlockedByWalk || feature.isWalkingStepFlag || (prevTs - lastTripMs) <= 220L
+        if (!blocked &&
+            prevStepScore >= STEP_PROB_THRESHOLD &&
             prevStepScore >= prevPrevStepScore &&
             prevStepScore > fusedScore
         ) {
@@ -181,6 +199,7 @@ class IjrcSprintDecoder(
         prevRightBias = rightBias
         prevAudioZ = audioZ
         prevOptE = optE
+        prevBlockedByWalk = feature.isWalkingStepFlag
         return event
     }
 

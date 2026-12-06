@@ -59,6 +59,7 @@ class TrickClassifier {
     private val ringHeelToe = BooleanArray(RING_SIZE)
     private val ringBoxer = BooleanArray(RING_SIZE)
     private val ringSkiers = BooleanArray(RING_SIZE)
+    private val ringEbBehindBack = BooleanArray(RING_SIZE)
     private var ringCursor = 0
     private var ringCount = 0
 
@@ -66,6 +67,9 @@ class TrickClassifier {
     private var rollingJumpAmp = 0.14f
     private var consecutiveMultiUnderStreak = 0
     private var prevHipCenterX = Float.NaN
+
+    var lastEbCrossDisambiguated: Boolean = false
+        private set
 
     fun reset() {
         ringTs.fill(0L)
@@ -76,12 +80,14 @@ class TrickClassifier {
         ringHeelToe.fill(false)
         ringBoxer.fill(false)
         ringSkiers.fill(false)
+        ringEbBehindBack.fill(false)
         ringCursor = 0
         ringCount = 0
         crissCrossStreakFrames = 0
         rollingJumpAmp = 0.14f
         consecutiveMultiUnderStreak = 0
         prevHipCenterX = Float.NaN
+        lastEbCrossDisambiguated = false
     }
 
     fun observeFrame(frame: PoseFrame, feature: FeatureFrame) {
@@ -106,11 +112,14 @@ class TrickClassifier {
                 (rWrist != null && lKnee != null && rWrist.y >= lKnee.y - feature.torsoScalePx * 0.12f)
             )
 
+        // [CAM-02] 3D behind-the-back EB wrap disambiguation (never confuses EB wrap with 2D Side Swing)
+        val ebBehindBack = feature.hasWorld3D && abs(ch[12]) >= 0.35f && feature.wristZOffsetNorm >= 0.30f
+
         // Side Swing: both wrists displaced together to one side of hip midline
         val lHip = frame.landmarks[BodyLandmark.LEFT_HIP]
         val rHip = frame.landmarks[BodyLandmark.RIGHT_HIP]
         val hipMidX = if (lHip != null && rHip != null) 0.5f * (lHip.x + rHip.x) else frame.imageWidth * 0.5f
-        val sideSwing = yawOk && lWrist != null && rWrist != null && ch[10] < 0.55f && (
+        val sideSwing = yawOk && !ebBehindBack && lWrist != null && rWrist != null && ch[10] < 0.55f && (
             (lWrist.x > hipMidX && rWrist.x > hipMidX) || (lWrist.x < hipMidX && rWrist.x < hipMidX)
             )
 
@@ -135,6 +144,7 @@ class TrickClassifier {
         ringHeelToe[idx] = heelToe
         ringBoxer[idx] = boxer
         ringSkiers[idx] = skiers
+        ringEbBehindBack[idx] = ebBehindBack
 
         ringCursor = (ringCursor + 1) % RING_SIZE
         if (ringCount < RING_SIZE) ringCount++
@@ -156,6 +166,7 @@ class TrickClassifier {
         var hadHeelToe = false
         var hadBoxer = false
         var hadSkiers = false
+        var hadEbBehindBack = false
 
         for (i in 0 until ringCount) {
             if (abs(ringTs[i] - jumpTimestampMs) <= PEAK_WINDOW_MS) {
@@ -166,8 +177,10 @@ class TrickClassifier {
                 if (ringHeelToe[i]) hadHeelToe = true
                 if (ringBoxer[i]) hadBoxer = true
                 if (ringSkiers[i]) hadSkiers = true
+                if (ringEbBehindBack[i]) hadEbBehindBack = true
             }
         }
+        lastEbCrossDisambiguated = hadEbBehindBack
 
         // Factorized neural primitive posteriors (if not degraded)
         val neuralReady = !temporal.isDegradedFallback
@@ -203,7 +216,9 @@ class TrickClassifier {
         if (hadToad) scores[KineticMove.TOAD] = 0.88f
         val neuralCrossConfirm = neuralReady && (armIdx == 1 || armIdx == 2) &&
             max(temporal.armLogits[1], temporal.armLogits[2]) > 1.1f
-        if (hadCross || neuralCrossConfirm) {
+        if (hadEbBehindBack) {
+            scores[KineticMove.CRISS_CROSS] = 0.88f
+        } else if (hadCross || neuralCrossConfirm) {
             scores[KineticMove.CRISS_CROSS] = 0.86f
         }
         if (hadSideSwing || (neuralReady && armIdx == 3 && temporal.armLogits[3] > 1.1f)) {

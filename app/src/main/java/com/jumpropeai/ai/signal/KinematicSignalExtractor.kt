@@ -24,7 +24,12 @@ data class FeatureFrame(
     val legScalePx: Float,
     val meanDistalConf: Float,
     val hasWorld3D: Boolean,
-    val isFrontFacing: Boolean
+    val isFrontFacing: Boolean,
+    val ankleJerkNormPerSec3: Float = 0f,
+    val landingAsymmetryNorm: Float = 0f,
+    val isTripJerkFlag: Boolean = false,
+    val isWalkingStepFlag: Boolean = false,
+    val wristZOffsetNorm: Float = 0f
 ) {
     companion object {
         const val NUM_CHANNELS = 20
@@ -89,6 +94,18 @@ class KinematicSignalExtractor {
         private const val FOOT_SLOT_R_ANKLE = 1
         private const val FOOT_SLOT_L_HEEL = 2
         private const val FOOT_SLOT_R_HEEL = 3
+
+        // [CAM-02] Ankle jerk trip detection, walking rejection & 3D wrist-Z EB disambiguation
+        const val MAX_JERK_ABS = 20_000f
+        const val TRIP_JERK_THRESHOLD = 4_500f
+        const val TRIP_ASYMMETRY_THRESHOLD = 0.35f
+        const val TRIP_CATASTROPHIC_JERK_THRESHOLD = 8_500f
+        const val TRIP_CATASTROPHIC_ACCEL_MAX = -160f
+        const val WALKING_ANKLE_ASYM_MIN = 0.20f
+        const val WALKING_MAX_HIP_LIFT = 0.045f
+        const val WALKING_MAX_HIP_VEL = 0.95f
+        const val WALKING_MAX_ANKLE_VEL = 2.4f
+        const val WALKING_PLANTED_ANKLE_MAX = 0.025f
     }
 
     private var smTorso = 120f
@@ -103,6 +120,12 @@ class KinematicSignalExtractor {
     private var prevAnkleNorm = 0f
     private var prevHipVel = 0f
     private var prevAnkleVel = 0f
+    private var prevLeftAnkleNorm = 0f
+    private var prevRightAnkleNorm = 0f
+    private var prevLeftAnkleVel = 0f
+    private var prevRightAnkleVel = 0f
+    private var prevAnkleAccel = 0f
+    private var derivativeFrameCount = 0
 
     var lastDtSec: Float = NOMINAL_DT_SEC
         private set
@@ -113,6 +136,16 @@ class KinematicSignalExtractor {
     var ankleVelocityNormPerSec: Float = 0f
         private set
     var ankleAccelNormPerSec2: Float = 0f
+        private set
+    var ankleJerkNormPerSec3: Float = 0f
+        private set
+    var landingAsymmetryNorm: Float = 0f
+        private set
+    var isTripDetectedByJerk: Boolean = false
+        private set
+    var isWalkingStepSuspected: Boolean = false
+        private set
+    var wristZOffsetNorm: Float = 0f
         private set
 
     private var hasPrevResample = false
@@ -147,11 +180,22 @@ class KinematicSignalExtractor {
         prevAnkleNorm = 0f
         prevHipVel = 0f
         prevAnkleVel = 0f
+        prevLeftAnkleNorm = 0f
+        prevRightAnkleNorm = 0f
+        prevLeftAnkleVel = 0f
+        prevRightAnkleVel = 0f
+        prevAnkleAccel = 0f
+        derivativeFrameCount = 0
         lastDtSec = NOMINAL_DT_SEC
         hipVelocityNormPerSec = 0f
         hipAccelNormPerSec2 = 0f
         ankleVelocityNormPerSec = 0f
         ankleAccelNormPerSec2 = 0f
+        ankleJerkNormPerSec3 = 0f
+        landingAsymmetryNorm = 0f
+        isTripDetectedByJerk = false
+        isWalkingStepSuspected = false
+        wristZOffsetNorm = 0f
         hasPrevResample = false
         prevRawTimestampNs = Long.MIN_VALUE
         prevGridTimestampNs = Long.MIN_VALUE
@@ -274,33 +318,97 @@ class KinematicSignalExtractor {
         ch[18] = opticalKneeAnkleEnergy.coerceIn(0f, 6f)
         ch[19] = opticalSubFootRopeEnergy.coerceIn(0f, 6f)
 
-        // [AI-03] Actual-dt velocity & acceleration derivatives (guarded against dt <= 0 or pause gaps)
+        // [AI-03] & [CAM-02] Actual-dt velocity, acceleration, ankle jerk & landing asymmetry (Zero-GC)
         val ankMidNorm = 0.5f * (ch[2] + ch[3])
+        var tripFlag = false
+        var walkFlag = false
+        val ankDiff = abs(ch[2] - ch[3])
+        var asym = if (ankDiff.isFinite()) ankDiff.coerceIn(0f, 5f) else 0f
+
         if (lastTimestampNs != Long.MIN_VALUE) {
             val dtNs = timestampNs - lastTimestampNs
             if (dtNs in 1L..MAX_DERIVATIVE_DT_NS) {
                 val dtSec = dtNs * 1e-9f
-                val hipVel = (ch[0] - prevHipNorm) / dtSec
-                val ankVel = (ankMidNorm - prevAnkleNorm) / dtSec
-                hipAccelNormPerSec2 = (hipVel - prevHipVel) / dtSec
-                ankleAccelNormPerSec2 = (ankVel - prevAnkleVel) / dtSec
+                val rawHipVel = (ch[0] - prevHipNorm) / dtSec
+                val rawAnkVel = (ankMidNorm - prevAnkleNorm) / dtSec
+                val rawLAnkVel = (ch[2] - prevLeftAnkleNorm) / dtSec
+                val rawRAnkVel = (ch[3] - prevRightAnkleNorm) / dtSec
+                val hipVel = if (rawHipVel.isFinite()) rawHipVel else 0f
+                val ankVel = if (rawAnkVel.isFinite()) rawAnkVel else 0f
+                val lAnkVel = if (rawLAnkVel.isFinite()) rawLAnkVel else 0f
+                val rAnkVel = if (rawRAnkVel.isFinite()) rawRAnkVel else 0f
+
+                val rawHipAccel = (hipVel - prevHipVel) / dtSec
+                val rawAnkAccel = (ankVel - prevAnkleVel) / dtSec
+                val hipAccel = if (rawHipAccel.isFinite()) rawHipAccel else 0f
+                val ankAccel = if (rawAnkAccel.isFinite()) rawAnkAccel else 0f
+
+                val rawJerk = if (derivativeFrameCount >= 1) (ankAccel - prevAnkleAccel) / dtSec else 0f
+                val safeJerk = if (rawJerk.isFinite()) rawJerk.coerceIn(-MAX_JERK_ABS, MAX_JERK_ABS) else 0f
+                val rawAsym = ankDiff + abs(lAnkVel - rAnkVel) * 0.05f
+                asym = if (rawAsym.isFinite()) rawAsym.coerceIn(0f, 5f) else 0f
+
                 hipVelocityNormPerSec = hipVel
                 ankleVelocityNormPerSec = ankVel
+                hipAccelNormPerSec2 = hipAccel
+                ankleAccelNormPerSec2 = ankAccel
+                ankleJerkNormPerSec3 = safeJerk
+                landingAsymmetryNorm = asym
+
+                tripFlag = (abs(safeJerk) >= TRIP_JERK_THRESHOLD && asym >= TRIP_ASYMMETRY_THRESHOLD) ||
+                    (abs(safeJerk) >= TRIP_CATASTROPHIC_JERK_THRESHOLD && ankAccel <= TRIP_CATASTROPHIC_ACCEL_MAX)
+
+                walkFlag = !tripFlag &&
+                    ankDiff >= WALKING_ANKLE_ASYM_MIN &&
+                    ch[0] < WALKING_MAX_HIP_LIFT &&
+                    abs(hipVel) < WALKING_MAX_HIP_VEL &&
+                    min(ch[2], ch[3]) <= WALKING_PLANTED_ANKLE_MAX &&
+                    abs(ankVel) < WALKING_MAX_ANKLE_VEL
+
                 prevHipVel = hipVel
                 prevAnkleVel = ankVel
+                prevLeftAnkleVel = lAnkVel
+                prevRightAnkleVel = rAnkVel
+                prevAnkleAccel = ankAccel
+                derivativeFrameCount++
                 lastDtSec = dtSec
             } else {
                 hipVelocityNormPerSec = 0f
                 hipAccelNormPerSec2 = 0f
                 ankleVelocityNormPerSec = 0f
                 ankleAccelNormPerSec2 = 0f
+                ankleJerkNormPerSec3 = 0f
+                asym = 0f
+                landingAsymmetryNorm = 0f
                 prevHipVel = 0f
                 prevAnkleVel = 0f
+                prevLeftAnkleVel = 0f
+                prevRightAnkleVel = 0f
+                prevAnkleAccel = 0f
+                derivativeFrameCount = 0
             }
+        } else {
+            ankleJerkNormPerSec3 = 0f
+            landingAsymmetryNorm = asym
+            derivativeFrameCount = 0
         }
+        isTripDetectedByJerk = tripFlag
+        isWalkingStepSuspected = walkFlag
+
+        val rawWristZOffset = if (has3D && lWrist != null && rWrist != null) {
+            val hipMidZ = avg2(lHip?.torsoNormalizedZ, rHip?.torsoNormalizedZ, 0f)
+            val behindHipZ = max(lWrist.torsoNormalizedZ - hipMidZ, rWrist.torsoNormalizedZ - hipMidZ)
+            if (behindHipZ.isFinite()) behindHipZ.coerceIn(-2.5f, 2.5f) else 0f
+        } else {
+            0f
+        }
+        wristZOffsetNorm = rawWristZOffset
+
         lastTimestampNs = timestampNs
         prevHipNorm = ch[0]
         prevAnkleNorm = ankMidNorm
+        prevLeftAnkleNorm = ch[2]
+        prevRightAnkleNorm = ch[3]
 
         return FeatureFrame(
             timestampMs = frame.timestampMs,
@@ -309,7 +417,12 @@ class KinematicSignalExtractor {
             legScalePx = legScale,
             meanDistalConf = meanDistal,
             hasWorld3D = has3D,
-            isFrontFacing = yawRatio >= 0.34f
+            isFrontFacing = yawRatio >= 0.34f,
+            ankleJerkNormPerSec3 = ankleJerkNormPerSec3,
+            landingAsymmetryNorm = landingAsymmetryNorm,
+            isTripJerkFlag = tripFlag,
+            isWalkingStepFlag = walkFlag,
+            wristZOffsetNorm = rawWristZOffset
         )
     }
 

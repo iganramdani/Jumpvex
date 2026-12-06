@@ -36,8 +36,8 @@ Sebelum Engine v19 dinyatakan siap rilis ke publik via **GitHub Releases** (`arm
 
 - **Fase 2 — Ekstraksi Fitur, Rust DSP & Model v19:**
   - [x] **`[SIG-01]`** One-Euro Filter pada Keypoint Kaki *(bergantung pada `[AI-03]`)*
-  - [ ] **`[CAM-02]`** Deteksi Trip & Tolak False Positive Berbasis Jerk Analysis *(Next Pending ID — bergantung pada `[AI-03]` & `[SIG-01]`)*
-  - [ ] `[AI-02]` Cross-Modal Gating & Kinematic Phase Lock *(bergantung pada `[SIG-04]`, `[SIG-01]`, `[CAM-02]`)*
+  - [x] **`[CAM-02]`** Deteksi Trip & Tolak False Positive Berbasis Jerk Analysis *(bergantung pada `[AI-03]` & `[SIG-01]`)*
+  - [ ] **`[AI-02]`** Cross-Modal Gating & Kinematic Phase Lock *(Next Pending ID — bergantung pada `[SIG-04]`, `[SIG-01]`, `[CAM-02]`)*
   - [ ] `[AI-06]` Sub-Band Audio Split (60–250 Hz vs 2.5–8 kHz) & HPSS 9–11 Frame di **Rust (`libjumpvex_core.so`)**
   - [ ] `[AI-01]` Keypoint Dropout & Negative-Class Augmentation (`training/vm_pipeline/train_v18.py`)
   - [ ] `[AI-05]` Mixed-Backbone Training (ML Kit + MediaPipe 115 video) -> Retrain & Evaluasi via **GitHub Actions (`.github/workflows/train-model.yml`) / Google Colab T4 GPU**
@@ -94,7 +94,7 @@ Sebelum Engine v19 dinyatakan siap rilis ke publik via **GitHub Releases** (`arm
   - Geser kotak pindai tali mengikuti koordinat `heel`/`foot_index` (2–5 cm di bawah sol sepatu) di setiap frame.
   - Eksekusi `Frame[t] - Frame[t-1]` langsung di **Rust (`app/src/main/rust/`)** via `DirectByteBuffer` hanya pada **Y-plane (luma) NV21** di ROI tumit (`<= 120x60 = 7.200 byte`, tanpa konversi RGB, buffer pre-allocated / zero-GC) + *static background mask* 1 detik awal untuk menutupi nat keramik lantai.
   - **False Positive Guard:** Terapkan *temporal band-stop* (menolak kedipan lampu AC 50/60 Hz indoor & bayangan lambat) serta wajibkan korelasi fase dengan puncak vertikal tumit.
-- [ ] **`[CAM-02]` Deteksi Trip, 3D Wrist-Z & Tolak False Positive Berbasis Jerk Analysis:**
+- [x] **`[CAM-02]` Deteksi Trip, 3D Wrist-Z & Tolak False Positive Berbasis Jerk Analysis:**
   - Tambahkan fitur turunan ketiga pergelangan kaki (*ankle jerk*) & asimetri pendaratan ekstrem untuk menolak *trip* dan langkah jalan biasa secara instan tanpa menunggu jeda 1–2 detik *(bergantung pada `[AI-03]` & `[SIG-01]`)*.
   - *(v20 Schema Candidate — Retrain Needed)* Evaluasi penambahan `wrist_z_offset` (`worldLandmarks`) untuk memisahkan **EB Swing (behind-the-back)**, **Side Swing**, dan **Criss Cross** tanpa mengubah tensor aktif 20-channel v18 sebelum retrain penuh.
 - [ ] **`[CAM-03]` (v19.2 Opsional) Camera2Interop (60 FPS IJRU Sprint & Shutter Maksimal 1/100s):**
