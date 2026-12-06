@@ -67,8 +67,8 @@ import kotlin.math.max
 import kotlin.math.roundToInt
 
 enum class StudioPrecisionTier(val label: String, val badge: String) {
-    HEAVY_VAR("Heavy VAR", "🔬 Heavy VAR"),
-    FAST_HYBRID("Fast 30fps", "⚡ Fast 30fps")
+    HEAVY_VAR("Pro Precision (Ref Mode)", "🔬 Pro Precision (Ref Mode)"),
+    FAST_HYBRID("Quick Scan (Battery Saver)", "⚡ Quick Scan (Battery Saver)")
 }
 
 enum class VideoStudioMode(val label: String) {

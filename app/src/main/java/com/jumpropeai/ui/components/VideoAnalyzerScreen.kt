@@ -34,6 +34,7 @@ import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.FolderZip
 import androidx.compose.material.icons.rounded.LocalFireDepartment
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Share
@@ -42,7 +43,10 @@ import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -737,53 +741,52 @@ fun VideoAnalyzerScreen(
                     }
 
                     StudioResultSubTab.TRICKS_LOGS -> {
-                        // 1-Tap Share CSV / Batch .ZIP Telemetry Card!
-                        Surface(
-                            onClick = onShareDebugLogs,
-                            shape = RoundedCornerShape(16.dp),
-                            color = MidnightSurface,
-                            border = BorderStroke(1.dp, IceMint.copy(alpha = 0.55f)),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .defaultMinSize(minHeight = 56.dp)
+                        // [UI-01] Move raw .ZIP/.CSV telemetry logs behind a ⋮ Developer / Export Data menu
+                        var devExportMenuExpanded by remember { mutableStateOf(false) }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    imageVector = if (batchResults.size > 1) Icons.Rounded.FolderZip else Icons.Rounded.Share,
-                                    contentDescription = null,
-                                    tint = IceMint,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                                Spacer(Modifier.width(10.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = if (batchResults.size > 1) {
-                                            "Export All ${batchResults.size} Logs as .ZIP"
-                                        } else {
-                                            "Share Telemetry Log (CSV)"
-                                        },
-                                        color = TextPrimary,
-                                        fontSize = 13.5.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                    Text(
-                                        text = result.savedDebugLogPath ?: "Includes neural_prob, rope_vis & # Final Summary",
-                                        color = IceMint,
-                                        fontSize = 11.sp,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
+                            Text(
+                                text = "Session Tools",
+                                color = TextSecondary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Box {
+                                IconButton(onClick = { devExportMenuExpanded = true }) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.MoreVert,
+                                        contentDescription = "Developer / Export Data",
+                                        tint = TextPrimary
                                     )
                                 }
-                                Surface(shape = CircleShape, color = IceMint) {
-                                    Text(
-                                        text = if (batchResults.size > 1) "ZIP" else "CSV",
-                                        color = DeepMidnight,
-                                        fontSize = 11.5.sp,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp)
+                                DropdownMenu(
+                                    expanded = devExportMenuExpanded,
+                                    onDismissRequest = { devExportMenuExpanded = false }
+                                ) {
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = if (batchResults.size > 1) {
+                                                    "Developer: Export All ${batchResults.size} Logs (.ZIP)"
+                                                } else {
+                                                    "Developer: Export Telemetry Log (.CSV)"
+                                                }
+                                            )
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = if (batchResults.size > 1) Icons.Rounded.FolderZip else Icons.Rounded.Share,
+                                                contentDescription = null,
+                                                tint = IceMint
+                                            )
+                                        },
+                                        onClick = {
+                                            devExportMenuExpanded = false
+                                            onShareDebugLogs()
+                                        }
                                     )
                                 }
                             }

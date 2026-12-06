@@ -10,9 +10,11 @@ import com.jumpropeai.ai.BodyLandmark
 import com.jumpropeai.ai.PoseFrame
 import kotlin.math.abs
 import kotlin.math.atan2
+import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.sin
 
 enum class SkeletonStyle(val label: String) {
     PRO_WIREFRAME("Pro"),
@@ -92,6 +94,58 @@ class SkeletonStyleRenderer {
     companion object {
         // Chroma-safe cyan-shifted IceMint (stays cleanly outside #00FF00 key tolerance)
         const val CHROMA_SAFE_MINT = 0xFF20E0C8.toInt()
+        const val ROPE_ARC_SEGMENTS = 16
+
+        /**
+         * Jumpvex Engine v19 ([UI-01]) — Zero-GC 3D catenary rope arc projection (`Front / Side / Top`).
+         * Writes `ROPE_ARC_SEGMENTS + 1` normalized coordinates into caller-owned pre-allocated arrays.
+         */
+        fun computeRopeCatenary3D(
+            leftWristX: Float,
+            leftWristY: Float,
+            rightWristX: Float,
+            rightWristY: Float,
+            thetaRad: Float,
+            ropeLengthNorm: Float,
+            projection: RopeArcProjection,
+            outX: FloatArray,
+            outY: FloatArray,
+            outZ: FloatArray
+        ) {
+            val n = ROPE_ARC_SEGMENTS
+            if (outX.size <= n || outY.size <= n || outZ.size <= n) return
+            val safeTheta = if (thetaRad.isFinite()) thetaRad else 0f
+            val safeLen = if (ropeLengthNorm.isFinite()) ropeLengthNorm.coerceIn(0.05f, 1.2f) else 0.4f
+            val sinT = sin(safeTheta)
+            val cosT = cos(safeTheta)
+
+            for (i in 0..n) {
+                val u = i.toFloat() / n.toFloat()
+                // Smooth catenary-like envelope: 0 at wrists (u=0,1), 1 at midpoint (u=0.5)
+                val env = 4f * u * (1f - u)
+                val baseX = leftWristX + (rightWristX - leftWristX) * u
+                val baseY = leftWristY + (rightWristY - leftWristY) * u
+                val sag = safeLen * env
+
+                when (projection) {
+                    RopeArcProjection.FRONT -> {
+                        outX[i] = baseX
+                        outY[i] = baseY + sag * sinT
+                        outZ[i] = sag * cosT
+                    }
+                    RopeArcProjection.SIDE -> {
+                        outX[i] = baseX + sag * cosT * 0.65f
+                        outY[i] = baseY + sag * sinT
+                        outZ[i] = sag * cosT
+                    }
+                    RopeArcProjection.TOP -> {
+                        outX[i] = baseX
+                        outY[i] = baseY + sag * cosT * 0.75f
+                        outZ[i] = sag * sinT
+                    }
+                }
+            }
+        }
         private const val INK_OUTLINE = 0xFF0F1726.toInt()
         private const val SHOE_DARK = 0xFF232C3F.toInt()
         private const val WHITE = 0xFFFFFFFF.toInt()
@@ -725,6 +779,69 @@ class SkeletonStyleRenderer {
             else -> return false
         }
         return true
+    }
+
+    // Pre-allocated Zero-GC buffers for [UI-01] 3D rope catenary arc
+    private val ropeArcX = FloatArray(ROPE_ARC_SEGMENTS + 1)
+    private val ropeArcY = FloatArray(ROPE_ARC_SEGMENTS + 1)
+    private val ropeArcZ = FloatArray(ROPE_ARC_SEGMENTS + 1)
+    private val ropeArcPath = Path()
+    private val ropeArcPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
+
+    /**
+     * Renders the continuous 3D catenary rope phase arc driven by [RopePhaseKalmanSolver] (`thetaRad`).
+     * Zero per-frame heap allocations.
+     */
+    fun drawRopePhaseArc(
+        canvas: Canvas,
+        width: Float,
+        height: Float,
+        frame: PoseFrame,
+        thetaRad: Float,
+        projection: RopeArcProjection = RopeArcProjection.FRONT,
+        mirrorX: Boolean = false
+    ) {
+        val lw = frame.landmarks[BodyLandmark.LEFT_WRIST] ?: return
+        val rw = frame.landmarks[BodyLandmark.RIGHT_WRIST] ?: return
+        if (lw.confidence < 0.2f || rw.confidence < 0.2f) return
+
+        val lwX = if (mirrorX) 1f - lw.x else lw.x
+        val rwX = if (mirrorX) 1f - rw.x else rw.x
+        val ankleY = frame.landmarks[BodyLandmark.LEFT_ANKLE]?.y
+            ?: frame.landmarks[BodyLandmark.RIGHT_ANKLE]?.y
+            ?: (max(lw.y, rw.y) + 0.35f)
+        val wristMidY = (lw.y + rw.y) * 0.5f
+        val ropeLen = (ankleY - wristMidY + 0.04f).coerceIn(0.18f, 0.75f)
+
+        computeRopeCatenary3D(
+            leftWristX = lwX,
+            leftWristY = lw.y,
+            rightWristX = rwX,
+            rightWristY = rw.y,
+            thetaRad = thetaRad,
+            ropeLengthNorm = ropeLen,
+            projection = projection,
+            outX = ropeArcX,
+            outY = ropeArcY,
+            outZ = ropeArcZ
+        )
+
+        ropeArcPath.reset()
+        ropeArcPath.moveTo(ropeArcX[0] * width, ropeArcY[0] * height)
+        for (i in 1..ROPE_ARC_SEGMENTS) {
+            ropeArcPath.lineTo(ropeArcX[i] * width, ropeArcY[i] * height)
+        }
+
+        val midZ = ropeArcZ[ROPE_ARC_SEGMENTS / 2]
+        val isFront = midZ >= 0f
+        val baseStroke = (min(width, height) * 0.0065f).coerceIn(2.5f, 7f)
+        ropeArcPaint.strokeWidth = if (isFront) baseStroke * 1.25f else baseStroke * 0.8f
+        ropeArcPaint.color = withAlpha(CHROMA_SAFE_MINT, if (isFront) 215 else 105)
+        canvas.drawPath(ropeArcPath, ropeArcPaint)
     }
 
     private fun withAlpha(color: Int, alpha: Int): Int {

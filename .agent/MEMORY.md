@@ -14,3 +14,4 @@
 - 2026-12-06 [Vision/Pose] [AI-05]: Py3.12 CI requires mediapipe==0.10.21 (0.10.14 lacks Py3.12 wheel) in requirements.txt
 - 2026-12-06 [Vision/Pose] [SIG-07]: Legacy Mali-G52/Adreno 3xx-612 & Helio G85 GPUs stall on MediaPipe GPU; force XNNPACK via SocGpuBlacklist.
 - 2026-12-06 [SchemaParity] [SIG-01]/[SIG-03]: Flush denormals <1e-12 in Rust/Kotlin DSP filters and mirror exact math in extract_poses.py
+- 2026-12-06 [TemporalAI] Gradle(Ui01RopeArcAndAthleteHudTest): > Configure project :

@@ -113,7 +113,7 @@ Sebelum Engine v19 dinyatakan siap rilis ke publik via **GitHub Releases** (`arm
 
 ## 4. Quick Wins UI/UX Aplikasi Android (`[UI-*]`, Bahasa Inggris Internasional)
 
-- [ ] **`[UI-01]` 3D Rope Phase Arc, Athlete Telemetry HUD & Label Bahasa Atlet:**
+- [x] **`[UI-01]` 3D Rope Phase Arc, Athlete Telemetry HUD & Label Bahasa Atlet:**
   - Render busur tali catenary 3D kontinu (`Front / Side / Top`) di `SkeletonStyleRenderer.kt` yang digerakkan oleh `RopePhaseKalmanSolver` (`theta`, `omega`).
   - Tampilkan indikator **Athlete HUD** bersih (`ON PACE FOR ...`, `RHYTHM %`, dan `Rope-to-Landing ms`) di `JumpRopeScreen.kt` dan `StudioTelemetryGraphs.kt`, sambil membatasi osiloskop probabilitas neural mentah di dalam tab Telemetry Lab.
   - Ganti label Video Studio: `Fast 30fps` -> `Quick Scan (Battery Saver)` dan `Heavy VAR` -> `Pro Precision (Ref Mode)`; pindahkan ekspor `.ZIP Logs` mentah ke menu titik tiga (`⋮`) *Developer / Export Data*.
