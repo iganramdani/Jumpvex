@@ -78,6 +78,15 @@ jobs:
           draft: false
           prerelease: false
           generate_release_notes: true
+          body: |
+            ## What's New (For Athletes)
+            - **Official Android Release (`arm64-v8a`):** Download `Jumpvex-${{ github.ref_name }}-release.apk` directly from GitHub Releases (100% official distribution; signed with `jumpvex-oss.jks`).
+            - **In-App Auto-Update:** Existing Jumpvex installs automatically detect new releases via `AppUpdateChecker.kt`.
+            - **Integrity Verification:** Verify your download against `SHA256SUMS.txt` attached below.
+
+            ## Technical Changelog
+            - See [CHANGELOG.md](https://github.com/iganramdani/Jumpvex/blob/main/CHANGELOG.md) for detailed architecture, benchmark, and engine changes.
+            - Auto-generated commit and PR notes follow below.
           # Upload release APK FIRST so legacy v3.2.0-v3.3.6 update checkers always pick release.apk!
           files: |
             dist/Jumpvex-${{ github.ref_name }}-release.apk
