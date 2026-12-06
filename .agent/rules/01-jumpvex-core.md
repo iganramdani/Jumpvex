@@ -1,22 +1,35 @@
-# 01 — Jumpvex Core Rules
+# 01 — Jumpvex Core Rules & Orchestrator
 
-## [CRITICAL / BLOCKING] Physics, Zero-GC & Safety Laws
-- **Zero-GC Hot-Paths:** Zero allocations in 30/60 FPS (`CameraX`) & 200 Hz (`AudioRecord`) loops; use pre-allocated `FloatArray`/`IntArray`. Validate via `python3 .agent/scripts/check_zero_gc.py`.
-- **Hardware Baseline:** Universal `arm64-v8a` (baseline Redmi Note 9 Helio G85 + Tri-Cluster SoCs): Live `RealtimeFactor <= 0.80x`.
-- **33.3 ms Grid Continuity:** Lock `JVX8`/`ONNX` to `33.3 ms` (30 FPS); linear-resample if `dt` deviates `> 20%`. Thermal (`>= THERMAL_STATUS_MODERATE`) throttles ONLY secondary UI (`10–15 Hz`) & non-critical `OpticalRopeTracker` polling — NEVER skip CameraX frames or break the `33.3 ms` grid.
-- **Biomechanical & Native Guardrails:** Calibrated ankle lift `>= 1.5 cm` (`[SIG-04]`), refractory `>= 100 ms` (`<= 600 SPM`), `0` false jumps on standing twirl (`<= 1` non-workout), 50/60 Hz AC flicker (`[CAM-01]`), `OneEuroFilter` parity (`[SIG-01]`), 16 KB ELF alignment, `RUST_PANIC_SAFE` (see `05`).
-- **Train-Serve Parity:** Mirror every Kotlin signal/feature transform in `training/vm_pipeline/extract_poses.py` or mark `Retrain Needed` in `.agent/STATE.md`. Validate via `python3 .agent/scripts/verify_schema_parity.py`.
+## [CRITICAL / BLOCKING] Physics, Native & Verification Laws
+- **Zero-GC Hot-Paths:** Zero allocations in 30/60 FPS (`CameraX`), 200 Hz (`AudioRecord`), & JNI loops; use pre-allocated `FloatArray`/`IntArray` & persistent direct `ByteBuffer`/`FloatBuffer`.
+- **Hardware & Grid:** Universal `arm64-v8a` (baseline Helio G85): Live `<= 0.80x` (`<= 22 ms/frame`). Lock `JVX8`/`ONNX` to `33.3 ms` (30 FPS); linear-resample if `dt` deviates `> 20%`. Thermal (`>= THERMAL_STATUS_MODERATE`) throttles ONLY secondary UI (`10–15 Hz`) & non-critical `OpticalRopeTracker` polling — NEVER skip CameraX frames or break the `33.3 ms` grid.
+- **Native & Biomechanical Safety:** `RUST_PANIC_SAFE` (zero `.unwrap()`/`.expect()`/unchecked indexing; wrap JNI in `catch_unwind`), 16 KB ELF (`max-page-size=16384`), Camera2 `LEGACY` Auto-AE fallback, ankle lift `>= 1.5 cm`, refractory `>= 100 ms` (`<= 600 SPM`), `0` twirl false jumps (`<= 1` non-workout). For Rust/DSP/biomechanics details, load `skills/jumpvex-dsp-hardware/SKILL.md`.
+- **Train-Serve Parity:** Mirror every Kotlin signal/feature transform in `training/vm_pipeline/extract_poses.py` or mark `Retrain Needed` in `.agent/STATE.md`.
+- **Verification Gates:** NEVER treat Gradle `BUILD SUCCESSFUL` as pass if `0 tests completed`. Write 1 failing worst-case unit test (`dt <= 0`, `NaN`/`Inf`, drift `> 40 ms`, Camera2 `LEGACY`) BEFORE patching; forbid trivial `assertNotNull`/`assertTrue(x >= 0)`. Guard concurrency (no torn reads/dangling JNI) & divisions/`acos`/`sqrt` against `/0` & `NaN`. Check Live/Studio Fast/Heavy VAR blast radius.
 - **Excluded Lock:** NEVER implement items in `docs/Quick_Wins.md` **Rejected / Excluded**.
 
 ## [CRITICAL / BLOCKING] Approvals & Git Security
-- **HITL:** NEVER edit `docs/Quick_Wins.md` (except `[x]` on approved IDs) or production code without brief file/test plan + user approval.
-- **Fast-Track:** `/jumpvex` without execution keyword -> keep Gate 1 approval. With `eksekusi`/`gas`/`langsung`/`[USER APPROVED]` -> execute active Phase (`TDD RED -> GREEN -> Audit -> Commit -> push`) directly.
+- **HITL & Fast-Track:** NEVER edit `docs/Quick_Wins.md` (except `[x]` on approved IDs) or production code without brief file/test plan + user approval. `/jumpvex` without execution keyword -> keep Gate 1. With `eksekusi`/`gas`/`langsung`/`[USER APPROVED]` -> execute active Phase (`TDD RED -> GREEN -> Audit -> Commit -> push`) directly.
 - **Destructive Gate:** ALWAYS require approval for `git reset --hard`, `git push --force`, file deletion, or resetting `docs/Quick_Wins.md`.
 - **Git Hygiene:** Run `git status -s` first. NEVER `git add .`/`-A` — stage explicit paths only. NEVER stage `.jks` (except tracked `app/jumpvex-oss.jks`), `keystore.properties`, `local.properties`, or raw media.
 
-## [WORKFLOW] Session, Commit & Handover
-- **Boot:** Read `.agent/STATE.md` (lines 1–50), then verify first `- [ ]` in `docs/Quick_Wins.md` (`Quick_Wins.md` overrides `STATE.md`).
-- **Verify per ID:** Run `check_zero_gc.py`, `verify_schema_parity.py`, `verify_gradle.sh "<filter>"`.
-- **Commit & Push:** On `Tests > 0` pass: check `[x]` in `docs/Quick_Wins.md`, update `.agent/STATE.md`, commit `feat(v19): [ID] concise summary`. Run `git pull --rebase origin main && git push origin main` once per Fast-Track phase (or on stop/error); on rebase conflict run `git rebase --abort` and ask user.
-- **Language:** Chat/plans/handover in **Bahasa Indonesia**; code/commits/identifiers/UI strings in **International English**.
-- **Handover (3 lines, Bahasa Indonesia):** (1) Last committed & pushed ID, (2) Next pending ID, (3) `origin/main` sync status.
+## [WORKFLOW] 3-Phase Orchestrator & Token Efficiency
+- **Phase A (Sniper Recon):** Read `.agent/STATE.md` & `.agent/MEMORY.md` lines `1–50`, run `python3 .agent/scripts/evolve_engine.py --context` (`<= 20` lines), cross-check first `- [ ]` in `docs/Quick_Wins.md` (`Quick_Wins.md` overrides `STATE.md`). Search strictly in `app/src/main/java/com/jumpropeai/`, `app/src/test/`, `training/vm_pipeline/`, `docs/Quick_Wins.md` (NEVER `build/`, `.gradle/`, `training/dataset/`). Read source lines `1–60` + `±50` around target only; inspect git via `git diff --stat` then `git diff -U3 <file>`.
+- **Phase B (Surgical Builder):**
+  - **Strict 1-Skill Exclusivity:** Load **at most 1** relevant `SKILL.md` (`jumpvex-android-ui` | `jumpvex-dsp-hardware` | `jumpvex-release-security` | `jumpvex-github-growth`); NEVER load unrelated domain skills.
+  - **Deletion-First & Minimal Diff:** State root cause in `<= 2` sentences; delete/collapse dead branches first; strict YAGNI; reuse existing helpers; contiguous SoA + branchless math (`coerceIn`/`maxOf`/`minOf`, no `try/catch` in hot paths); ship minimal diff without cutting safety guards.
+  - **3x Retry Stop:** Abort after 3 consecutive failures on 1 ID -> `git checkout -- .` on unstable files -> report 3 attempts + error logs in Bahasa Indonesia.
+- **Phase C (Audit, 0-Token Scripts & Learning):**
+  - Single-pass audit against Core Laws + blast-radius; report deleted/reused/skipped + residual risk.
+  - Run deterministic scripts (fix reported lines on failure):
+    - `python3 .agent/scripts/check_zero_gc.py`
+    - `python3 .agent/scripts/verify_schema_parity.py`
+    - `bash .agent/scripts/verify_gradle.sh "<filter>"` (pass `--red` for TDD RED; auto-runs `evolve_engine.py --learn` on unexpected GREEN failures)
+    - `python3 training/vm_pipeline/export_and_verify.py --check 2>&1 | grep -E "(Error|Exception|PASS|FAIL|Accuracy|Parity)" -A 5 -B 2 | tail -n 35`
+  - Run `evolve_engine.py --learn "<ID>: <lesson>"` for Python/Rust traps or 3x Retry Stop; promote new invariants via `evolve_engine.py --promote-skill auto "<ID>: <rule>"` before commit (stage `SKILL.md` + `MEMORY.md`).
+- **Commit & Push:** On `Tests > 0` pass: check `[x]` in `docs/Quick_Wins.md`, update `.agent/STATE.md`, commit `feat(v19): [ID] concise summary`. Run `git pull --rebase origin main && git push origin main` once per Fast-Track phase (or on stop/error); on conflict run `git rebase --abort` and ask user.
+
+## [STYLE] Communication & Handover
+- Chat/plans/handover in **Bahasa Indonesia**; code/commits/identifiers/UI strings in **International English**.
+- Zero filler; show function diffs only; suggest a fresh chat after each completed Phase.
+- End every work response with a **3-Line Handover Status** (Bahasa Indonesia): (1) Last committed & pushed ID, (2) Next pending ID, (3) `origin/main` sync status.
