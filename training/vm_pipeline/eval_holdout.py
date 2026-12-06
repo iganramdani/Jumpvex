@@ -175,8 +175,8 @@ def _bidirectional_prominence(series: list[float]) -> float:
 
 def passes_kinematic_jump_gate(
     win: Any,
-    min_kinematic_lift: float = 0.035,
-    min_hip_lift: float = 0.030,
+    min_kinematic_lift: float = 0.020,
+    min_hip_lift: float = 0.012,
     min_distal_conf: float = 0.40,
 ) -> bool:
     """[AI-02]/[CAM-02] Distal confidence + bidirectional hip/ankle bounce prominence gate."""
@@ -199,8 +199,8 @@ def run_onnx_holdout_inference(
     studio_onnx: Path,
     entries: list[dict[str, Any]],
     thresh: float = 0.54,
-    min_kinematic_lift: float = 0.035,
-    min_hip_lift: float = 0.030,
+    min_kinematic_lift: float = 0.020,
+    min_hip_lift: float = 0.012,
     min_distal_conf: float = 0.40,
     verbose: bool = False,
 ) -> list[dict[str, Any]]:
@@ -238,8 +238,8 @@ def run_onnx_holdout_inference(
         if (min_kinematic_lift > 0.0 or min_hip_lift > 0.0 or min_distal_conf > 0.0) and len(peaks) > 0:
             gated_peaks = []
             for p in peaks:
-                lo = max(0, int(p) - 4)
-                hi = min(t_len, int(p) + 5)
+                lo = max(0, int(p) - 7)
+                hi = min(t_len, int(p) + 8)
                 if passes_kinematic_jump_gate(
                     x_raw[lo:hi],
                     min_kinematic_lift=min_kinematic_lift,
@@ -307,14 +307,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--min-kinematic-lift",
         type=float,
-        default=0.035,
-        help="[AI-02] Minimum torso-normalized ankle vertical excursion per peak (default: 0.035)",
+        default=0.020,
+        help="[AI-02] Minimum torso-normalized ankle bidirectional bounce prominence per peak (default: 0.020)",
     )
     parser.add_argument(
         "--min-hip-lift",
         type=float,
-        default=0.030,
-        help="[AI-02] Minimum torso-normalized hip vertical excursion per peak (default: 0.030)",
+        default=0.012,
+        help="[AI-02] Minimum torso-normalized hip bidirectional bounce prominence per peak (default: 0.012)",
     )
     parser.add_argument(
         "--min-distal-conf",

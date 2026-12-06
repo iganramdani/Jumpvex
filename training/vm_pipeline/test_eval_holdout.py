@@ -77,11 +77,11 @@ class TestAi04StrictHoldoutGate(unittest.TestCase):
             "Monotonic camera walk-up / bend-down drift must be rejected by bidirectional bounce gate",
         )
 
-        # 2. Standing rope twirl / mic release micro-bob (hip bounce 0.015 < min_hip_lift)
+        # 2. Standing rope twirl / mic release micro-bob (hip bounce 0.008 < min_hip_lift)
         twirl_win = _make_win(
+            [0.0, 0.002, 0.005, 0.008, 0.008, 0.005, 0.002, 0.0, 0.0],
             [0.0, 0.005, 0.010, 0.015, 0.015, 0.010, 0.005, 0.0, 0.0],
-            [0.0, 0.01, 0.02, 0.04, 0.05, 0.03, 0.01, 0.0, 0.0],
-            [0.0, 0.0, 0.005, 0.01, 0.01, 0.005, 0.0, 0.0, 0.0],
+            [0.0, 0.0, 0.003, 0.006, 0.006, 0.003, 0.0, 0.0, 0.0],
             0.88,
         )
         self.assertFalse(
@@ -89,7 +89,19 @@ class TestAi04StrictHoldoutGate(unittest.TestCase):
             "Standing rope twirl without ballistic hip bounce must be rejected",
         )
 
-        # 3. Real ballistic jump (upward rise + downward landing around apex)
+        # 3. Efficient 160 BPM boxer-step jump (hip prominence 0.018, ankle prominence 0.026)
+        efficient_jump_win = _make_win(
+            [0.0, -0.004, -0.010, -0.015, -0.018, -0.014, -0.009, -0.003, 0.0],
+            [0.0, -0.006, -0.014, -0.022, -0.026, -0.020, -0.012, -0.004, 0.0],
+            [0.0, -0.004, -0.010, -0.016, -0.018, -0.014, -0.008, -0.003, 0.0],
+            0.85,
+        )
+        self.assertTrue(
+            eval_holdout.passes_kinematic_jump_gate(efficient_jump_win),
+            "Efficient 160 BPM jump with 0.018 hip & 0.026 ankle prominence must pass",
+        )
+
+        # 4. Real ballistic jump (upward rise + downward landing around apex)
         jump_win = _make_win(
             [0.0, -0.02, -0.05, -0.08, -0.09, -0.07, -0.04, -0.01, 0.0],
             [0.0, -0.03, -0.07, -0.11, -0.12, -0.09, -0.05, -0.01, 0.0],
