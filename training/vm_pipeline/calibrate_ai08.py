@@ -1,0 +1,252 @@
+#!/usr/bin/env python3
+"""Calibrate the fixed Studio decoder on grouped training-video CV only.
+
+The model is already trained; these folds isolate threshold evaluation, not model
+training. Counts from the feature cache include pseudo labels for newer videos.
+Reviewed negative intervals provide local false-peak labels, not full-video labels.
+No hold-out manifest, ground truth, or feature cache is read by this module.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import itertools
+import json
+import math
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+from scipy.signal import find_peaks
+
+from ai08_calibration import (build_grouped_kfold_splits,
+                              load_negative_intervals_map,
+                              load_verified_groups_map)
+from eval_holdout import passes_peak_consensus_gate, split_session_ranges
+from train_v18 import load_features_v18
+
+
+DATASET = Path(__file__).resolve().parents[1] / "dataset"
+MODEL = Path(__file__).resolve().parents[2] / "app/src/main/assets/models/studio_temporal_v18.onnx"
+DEFAULT_OUTPUT = Path(__file__).resolve().with_name("ai08_grouped_cv_summary.json")
+
+
+@dataclass(frozen=True)
+class Candidate:
+    threshold: float
+    min_kinematic_lift: float
+    min_hip_lift: float
+    min_distal_conf: float
+
+
+@dataclass
+class PreparedRecord:
+    name: str
+    gt_jumps: int
+    is_ijrc: bool
+    timestamps: Any
+    features: Any
+    sessions: list[tuple[int, int, Any]]  # start, end, per-frame model scores
+
+
+def candidate_grid() -> list[Candidate]:
+    baseline = [Candidate(*values) for values in itertools.product(
+        (0.45, 0.50, 0.54, 0.60, 0.70, 0.80),
+        (0.012, 0.020, 0.030),
+        (0.008, 0.012, 0.020),
+        (0.30, 0.40, 0.50),
+    )]
+    # Probe beyond the initial upper edge; keep thresholds below the degenerate
+    # all-rejected value of 1.0 so a zero-FP winner still has detection capacity.
+    stricter = [Candidate(*values) for values in itertools.product(
+        (0.85, 0.90, 0.95, 0.98, 0.995),
+        (0.030, 0.050),
+        (0.012, 0.025),
+        (0.40, 0.65),
+    )]
+    return baseline + stricter
+
+
+def prepare_records(records: list[dict[str, Any]], session: Any) -> list[PreparedRecord]:
+    """Run the fixed training model once per session; reuse scores for all candidates."""
+    input_name = session.get_inputs()[0].name
+    prepared = []
+    for rec in records:
+        features = np.asarray(rec["feats"], dtype=np.float32)
+        timestamps = rec["ts"]
+        if features.ndim != 2 or features.shape[1] < 18 or len(features) != len(timestamps):
+            raise ValueError(f"Invalid feature shape or timestamps: {rec['name']}")
+        sessions = []
+        for lo, hi in split_session_ranges(timestamps, features=features):
+            if hi - lo < 3:
+                continue
+            logits = np.asarray(session.run(None, {input_name: features[None, lo:hi, :]})[0][0])
+            if logits.shape != (hi - lo, 19):
+                raise ValueError(f"Unexpected model output shape: {rec['name']}: {logits.shape}")
+            probs = 1.0 / (1.0 + np.exp(-np.clip(logits, -16.0, 16.0)))
+            if rec.get("is_ijrc", 0):
+                score = np.maximum(probs[:, 1], probs[:, 2]) * (0.30 + 0.70 * probs[:, 3])
+            else:
+                score = probs[:, 0] * (0.35 + 0.65 * probs[:, 3])
+            sessions.append((lo, hi, score))
+        prepared.append(PreparedRecord(str(rec["name"]), int(rec["gt_jumps"]),
+                                       bool(rec.get("is_ijrc", 0)), timestamps, features, sessions))
+    return prepared
+
+
+def accepted_peaks(rec: PreparedRecord, candidate: Candidate) -> list[int]:
+    """Return accepted global frame indices using the hold-out decoder's rules."""
+    accepted = []
+    for start, end, scores in rec.sessions:
+        distance = 3 if rec.is_ijrc else 5
+        peaks, _ = find_peaks(scores, height=candidate.threshold, distance=distance)
+        for local_peak in peaks:
+            peak = start + int(local_peak)
+            window = rec.features[max(start, peak - 7):min(end, peak + 8)]
+            if passes_peak_consensus_gate(
+                window, float(scores[local_peak]),
+                min_model_score=candidate.threshold,
+                min_kinematic_lift=candidate.min_kinematic_lift,
+                min_hip_lift=candidate.min_hip_lift,
+                min_distal_conf=candidate.min_distal_conf,
+            ):
+                accepted.append(peak)
+    return accepted
+
+
+def score_records(prepared: list[PreparedRecord], indices: list[int], candidate: Candidate,
+                  negatives: dict[str, list[tuple[int, int]]]) -> dict[str, Any]:
+    """Score only the supplied validation indices, with half-open negative windows."""
+    total_gt = total_pred = total_abs_err = negative_fp = 0
+    negative_intervals = negative_intervals_without_frames = 0
+    for index in indices:
+        rec = prepared[index]
+        peaks = accepted_peaks(rec, candidate)
+        prediction = len(peaks)
+        total_gt += rec.gt_jumps
+        total_pred += prediction
+        total_abs_err += abs(prediction - rec.gt_jumps)
+        windows = negatives.get(rec.name.removesuffix("#mlkit"), [])
+        negative_intervals += len(windows)
+        for start, end in windows:
+            if not any(start <= int(timestamp) < end for timestamp in rec.timestamps):
+                negative_intervals_without_frames += 1
+        for peak in peaks:
+            timestamp = int(rec.timestamps[peak])
+            if any(start <= timestamp < end for start, end in windows):
+                negative_fp += 1  # One false peak even if malformed windows overlap.
+    if total_gt:
+        strict = max(0.0, 100.0 * (1.0 - total_abs_err / total_gt))
+        volume = max(0.0, 100.0 * (1.0 - abs(total_pred - total_gt) / total_gt))
+    else:
+        strict = 100.0 if total_abs_err == 0 else 0.0
+        volume = 100.0 if total_pred == 0 else 0.0
+    return {"videos": len(indices), "total_gt": total_gt, "total_pred": total_pred,
+            "total_abs_err": total_abs_err, "strict_acc": round(strict, 4),
+            "vol_acc": round(volume, 4), "negative_intervals": negative_intervals,
+            "negative_intervals_without_frames": negative_intervals_without_frames,
+            "negative_fp": negative_fp}
+
+
+def select_best(prepared: list[PreparedRecord], groups: dict[str, str],
+                negatives: dict[str, list[tuple[int, int]]],
+                candidates: list[Candidate] | None = None) -> dict[str, Any]:
+    """Use five disjoint group folds; minimize reviewed FP, then maximize strict."""
+    folds = build_grouped_kfold_splits([{"name": rec.name} for rec in prepared], groups, n_splits=5)
+    candidates = candidate_grid() if candidates is None else candidates
+    if not candidates:
+        raise ValueError("No calibration candidates")
+    for candidate in candidates:
+        if (not all(math.isfinite(v) for v in candidate.__dict__.values())
+                or not 0 <= candidate.threshold <= 1
+                or min(candidate.min_kinematic_lift, candidate.min_hip_lift,
+                       candidate.min_distal_conf) < 0):
+            raise ValueError(f"Invalid candidate: {candidate}")
+
+    def group_of(index: int) -> str:
+        name = prepared[index].name
+        return groups.get(name) or groups[name.removesuffix("#mlkit")]
+
+    fold_groups = []
+    for train, val in folds:
+        train_groups = {group_of(i) for i in train}
+        val_groups = {group_of(i) for i in val}
+        if set(train) & set(val) or train_groups & val_groups:
+            raise ValueError("Grouped fold leakage")
+        fold_groups.append({"train_groups": len(train_groups), "val_groups": sorted(val_groups),
+                            "train_videos": len(train), "val_videos": len(val)})
+
+    best_key = best = None
+    for candidate in candidates:
+        metrics = [score_records(prepared, val, candidate, negatives) for _, val in folds]
+        gt = sum(m["total_gt"] for m in metrics)
+        pred = sum(m["total_pred"] for m in metrics)
+        abs_err = sum(m["total_abs_err"] for m in metrics)
+        fp = sum(m["negative_fp"] for m in metrics)
+        strict = max(0.0, 100.0 * (1.0 - abs_err / gt)) if gt else (100.0 if abs_err == 0 else 0.0)
+        volume = max(0.0, 100.0 * (1.0 - abs(pred - gt) / gt)) if gt else (100.0 if pred == 0 else 0.0)
+        # Sort without rounding; stable numeric parameter order resolves exact ties.
+        key = (fp, -strict, -volume, candidate.threshold,
+               candidate.min_kinematic_lift, candidate.min_hip_lift, candidate.min_distal_conf)
+        if best_key is None or key < best_key:
+            best_key = key
+            best = {"parameters": candidate.__dict__,
+                    "aggregate": {"videos": len(prepared), "total_gt": gt, "total_pred": pred,
+                                  "total_abs_err": abs_err, "strict_acc": round(strict, 4),
+                                  "vol_acc": round(volume, 4), "negative_fp": fp,
+                                  "negative_intervals": sum(m["negative_intervals"] for m in metrics),
+                                  "negative_intervals_without_frames": sum(
+                                      m["negative_intervals_without_frames"] for m in metrics)},
+                    "folds": [{**fold_groups[i], **metrics[i]} for i in range(5)]}
+    return {"method": "grouped_5fold_fixed_model_session_consensus",
+            "selection": "minimum reviewed-negative FP, maximum strict, maximum volume, ascending parameters",
+            "label_note": "Cached video counts include pseudo labels; reviewed negatives label only the listed intervals.",
+            "candidate_count": len(candidates), "groups": len({group_of(i) for i in range(len(prepared))}),
+            "best": best,
+            "release_note": ("Zero reviewed-negative FP came with low strict accuracy; "
+                             "this parameter set is not release-ready."
+                             if best["aggregate"]["negative_fp"] == 0
+                             and best["aggregate"]["strict_acc"] < 94.0 else
+                             "Grouped CV does not establish hold-out release performance.")}
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--features", type=Path, default=DATASET / "features_v18.jvxbin")
+    parser.add_argument("--model", type=Path, default=MODEL)
+    parser.add_argument("--groups", type=Path, default=DATASET / "verified_groups.csv")
+    parser.add_argument("--intervals", type=Path, default=DATASET / "intervals.csv")
+    parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
+    args = parser.parse_args(argv)
+    inputs = (args.features, args.model, args.groups, args.intervals)
+    if args.output.resolve() in {path.resolve() for path in inputs}:
+        parser.error("Output cannot overwrite an input")
+
+    # This whitelist is built only from training annotations; no hold-out path is opened.
+    groups = load_verified_groups_map(args.groups)
+    negatives = load_negative_intervals_map(args.intervals)
+    if not groups or not negatives:
+        raise ValueError("Missing verified groups or reviewed negative intervals")
+    records = load_features_v18(args.features)
+    names = [str(rec["name"]) for rec in records]
+    if len(names) != len(set(names)) or set(names) != {name for name in groups if not name.endswith("#mlkit")}:
+        raise ValueError("Feature records must match verified training-video names exactly")
+    if set(negatives) - set(names):
+        raise ValueError("Reviewed negative interval missing from feature cache")
+
+    import onnxruntime as ort
+    session = ort.InferenceSession(str(args.model), providers=["CPUExecutionProvider"])
+    summary = select_best(prepare_records(records, session), groups, negatives)
+    summary["input_sha256"] = {name: hashlib.sha256(path.read_bytes()).hexdigest()
+                               for name, path in zip(("features", "model", "groups", "intervals"), inputs)}
+    args.output.write_text(json.dumps(summary, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    print(f"GROUPED CV PASS: {summary['candidate_count']} candidates, "
+          f"{summary['groups']} groups, {summary['best']['aggregate']}")
+    print(f"Summary: {args.output}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
