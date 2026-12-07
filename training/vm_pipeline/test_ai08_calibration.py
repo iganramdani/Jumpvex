@@ -127,6 +127,18 @@ class TestAi08Calibration(unittest.TestCase):
         self.assertAlmostEqual(float(fw[4]), 10.0, places=5)
         self.assertAlmostEqual(float(fw[5]), 10.0, places=5)
 
+    def test_reviewed_negative_mask_suppresses_kd_at_unit_weight(self) -> None:
+        from ai08_calibration import build_negative_frame_weights, build_reviewed_negative_mask
+
+        ts = np.array([500, 1000, 1500, 2500], dtype=np.int64)
+        neg_map = {"clip_a.mp4": [(1000, 2500)]}
+        fw = build_negative_frame_weights("clip_a.mp4#mlkit", ts, neg_map, {})
+        neg_mask = build_reviewed_negative_mask("clip_a.mp4#mlkit", ts, neg_map)
+        kd_ev_allow = 1.0 - neg_mask
+        # Frame weights are 1.0x everywhere, yet KD event supervision is suppressed inside [1000, 2500)
+        self.assertTrue(np.allclose(fw, 1.0))
+        self.assertEqual(kd_ev_allow.tolist(), [1.0, 0.0, 0.0, 1.0])
+
 
 if __name__ == "__main__":
     unittest.main()

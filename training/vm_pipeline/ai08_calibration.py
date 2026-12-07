@@ -176,3 +176,21 @@ def build_negative_frame_weights(
         if np.any(mask):
             weights[mask] = np.maximum(weights[mask], np.float32(mined_peak_weight))
     return weights
+
+
+def build_reviewed_negative_mask(
+    video_name: str,
+    timestamps_ms: Any,
+    negative_intervals_by_video: dict[str, list[tuple[int, int]]],
+) -> np.ndarray:
+    """Return float32 mask (1.0 inside reviewed half-open [start_ms, end_ms) negative intervals, 0.0 elsewhere)."""
+    ts = np.asarray(timestamps_ms, dtype=np.int64)
+    mask_out = np.zeros(len(ts), dtype=np.float32)
+    if len(ts) == 0:
+        return mask_out
+    base = _base_video_name(video_name)
+    for start_ms, end_ms in negative_intervals_by_video.get(base, ()):
+        in_iv = (ts >= start_ms) & (ts < end_ms)
+        if np.any(in_iv):
+            mask_out[in_iv] = 1.0
+    return mask_out

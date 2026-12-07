@@ -524,6 +524,7 @@ def train_models(
 
     from ai08_calibration import (
         build_negative_frame_weights,
+        build_reviewed_negative_mask,
         compute_mined_negative_window_boost,
         load_mined_negative_peaks_map,
         load_negative_intervals_map,
@@ -544,11 +545,15 @@ def train_models(
         fw = build_negative_frame_weights(
             r["name"], r["ts"], neg_intervals_map, mined_neg_peaks_map
         )
+        kd_ev_allow = 1.0 - build_reviewed_negative_mask(
+            r["name"], r["ts"], neg_intervals_map
+        )
+        fw_pair = np.stack([fw, kd_ev_allow], axis=-1).astype(np.float32)
         dataset.append((
             torch.tensor(x_raw, dtype=torch.float32),
             torch.tensor(x_norm, dtype=torch.float32),
             torch.tensor(y, dtype=torch.float32),
-            torch.tensor(fw, dtype=torch.float32),
+            torch.tensor(fw_pair, dtype=torch.float32),
         ))
 
     pos_w = torch.ones(NUM_OUTPUTS)
@@ -571,7 +576,7 @@ def train_models(
                 xr = F.pad(x_raw[s:e], (0, 0, 0, pad))
                 xn = F.pad(x_n[s:e], (0, 0, 0, pad))
                 yt = F.pad(y[s:e], (0, 0, 0, pad))
-                fwt = F.pad(fw[s:e], (0, pad), value=1.0)
+                fwt = F.pad(fw[s:e], (0, 0, 0, pad), value=1.0)
             else:
                 xr, xn, yt, fwt = x_raw[s:e], x_n[s:e], y[s:e], fw[s:e]
             win_raw.append(xr)
@@ -588,12 +593,12 @@ def train_models(
     X_raw_all = torch.stack(win_raw, dim=0).contiguous()
     X_norm_all = torch.stack(win_norm, dim=0).contiguous()
     Y_all = torch.stack(win_y, dim=0).contiguous()
-    W_frame_all = torch.stack(win_fw, dim=0).unsqueeze(-1).contiguous()  # [N_win, T, 1]
+    W_frame_all = torch.stack(win_fw, dim=0).contiguous()  # [N_win, T, 2]: (frame_weight, kd_ev_allow)
     win_vid_idx_arr = np.array(win_vid_idx, dtype=np.int64)
     win_mined_boost_arr = np.array(win_mined_boost, dtype=np.float32)
     n_win = X_raw_all.shape[0]
     n_boosted = int(np.sum(win_mined_boost_arr > 1.0))
-    n_neg_frames = int((W_frame_all > 1.0).sum().item())
+    n_neg_frames = int((W_frame_all[:, :, 1] < 0.5).sum().item())
     print(
         f"Prepared {n_win} RAM-cached windows (len={win_len}, stride={stride}, batch={batch_size}, target={target}, "
         f"seed={seed}, lr_scale={lr_scale:.3f}, ema={ema_decay}, aug={augment}, focal={focal_gamma}, "
@@ -657,8 +662,10 @@ def train_models(
                 probs_f = torch.sigmoid(logits)
                 pt = yb * probs_f + (1.0 - yb) * (1.0 - probs_f)
                 bce_elem = bce_elem * torch.pow(torch.clamp(1.0 - pt, min=1e-4), focal_gamma)
-            valid_mask = (fw_b > 0.0).to(bce_elem.dtype)
-            bce_elem = torch.cat([bce_elem[:, :, :4] * fw_b, bce_elem[:, :, 4:] * valid_mask], dim=-1)
+            fw_w = fw_b[:, :, 0:1]
+            kd_ev_allow = fw_b[:, :, 1:2] if fw_b.shape[-1] > 1 else (fw_w <= 1.0).to(fw_w.dtype)
+            valid_mask = (fw_w > 0.0).to(bce_elem.dtype)
+            bce_elem = torch.cat([bce_elem[:, :, :4] * fw_w, bce_elem[:, :, 4:] * valid_mask], dim=-1)
             if win_weights is not None:
                 wb = win_weights[idx].view(-1, 1, 1)
                 hard_loss = (bce_elem * wb).mean()
@@ -676,7 +683,7 @@ def train_models(
             if tb is not None and kd_weight > 0.0:
                 kd_elem = F.binary_cross_entropy_with_logits(logits[:, :, :5], tb[:, :, :5], reduction="none")
                 # Suppress teacher supervision on event channels [0:4] at reviewed negative or padded frames
-                kd_ev_mask = ((fw_b > 0.0) & (fw_b <= 1.0)).to(kd_elem.dtype)
+                kd_ev_mask = ((fw_w > 0.0) & (kd_ev_allow > 0.5)).to(kd_elem.dtype)
                 kd_mask = torch.cat([kd_ev_mask.expand(-1, -1, 4), valid_mask], dim=-1)
                 kd_loss = (kd_elem * kd_mask).sum() / torch.clamp(kd_mask.sum(), min=1.0)
                 loss = (1.0 - kd_weight) * hard_loss + kd_weight * kd_loss
