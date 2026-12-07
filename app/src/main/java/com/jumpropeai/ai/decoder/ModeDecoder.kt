@@ -219,18 +219,18 @@ class StandardSkipDecoder(
             var lastTs: Long? = null
             var i = 1
             while (i < scores.lastIndex) {
+                val ts = timestamps[i]
+                val previousFrameTs = timestamps[i - 1]
+                if (ts <= previousFrameTs ||
+                    (previousFrameTs <= Long.MAX_VALUE - MAX_CAPTURE_GAP_MS &&
+                        ts > previousFrameTs + MAX_CAPTURE_GAP_MS)) {
+                    lastTs = null
+                }
                 val prev = scores[i - 1]
                 val current = scores[i]
                 val next = scores[i + 1]
                 if (prev.isFinite() && current.isFinite() && next.isFinite() &&
                     current >= threshold && current >= prev && current > next) {
-                    val ts = timestamps[i]
-                    val previousFrameTs = timestamps[i - 1]
-                    if (ts <= previousFrameTs ||
-                        (previousFrameTs <= Long.MAX_VALUE - MAX_CAPTURE_GAP_MS &&
-                            ts > previousFrameTs + MAX_CAPTURE_GAP_MS)) {
-                        lastTs = null
-                    }
                     if (lastTs == null || ts - lastTs!! >= MIN_JUMP_REFRACTORY_MS) {
                         selected[count++] = i
                         lastTs = ts

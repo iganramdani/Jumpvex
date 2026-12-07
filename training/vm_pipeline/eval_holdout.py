@@ -377,17 +377,29 @@ def select_decoder_peak_indices(scores, timestamps, threshold: float):
     """Select the same finite, elapsed-time peaks as StandardSkipDecoder."""
     if len(scores) != len(timestamps):
         raise ValueError("scores and timestamps must have equal length")
+    if len(scores) < 3 or not math.isfinite(float(threshold)):
+        return []
     accepted = []
     last_ts = None
-    for peak in standard_peak_candidates(scores, threshold):
-        index = int(peak)
+    for index in range(1, len(scores) - 1):
         timestamp = int(timestamps[index])
-        if index == 0 or timestamp <= int(timestamps[index - 1]) or \
-                timestamp - int(timestamps[index - 1]) > DECODER_MAX_CAPTURE_GAP_MS:
+        prev_ts = int(timestamps[index - 1])
+        if timestamp <= prev_ts or timestamp - prev_ts > DECODER_MAX_CAPTURE_GAP_MS:
             last_ts = None
-        if last_ts is None or timestamp - last_ts >= DECODER_MIN_REFRACTORY_MS:
-            accepted.append(index)
-            last_ts = timestamp
+        prev_val = float(scores[index - 1])
+        cur_val = float(scores[index])
+        next_val = float(scores[index + 1])
+        if (
+            math.isfinite(prev_val)
+            and math.isfinite(cur_val)
+            and math.isfinite(next_val)
+            and cur_val >= float(threshold)
+            and cur_val >= prev_val
+            and cur_val > next_val
+        ):
+            if last_ts is None or timestamp - last_ts >= DECODER_MIN_REFRACTORY_MS:
+                accepted.append(index)
+                last_ts = timestamp
     return accepted
 
 
