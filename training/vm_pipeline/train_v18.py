@@ -579,7 +579,7 @@ def train_models(
             win_vid_idx.append(vid_idx)
             win_mined_boost.append(
                 compute_mined_negative_window_boost(
-                    rec_name, rec_ts, s, e, mined_neg_peaks_map, boost_factor=2.0
+                    rec_name, rec_ts, s, e, mined_neg_peaks_map, boost_factor=1.25
                 )
             )
 

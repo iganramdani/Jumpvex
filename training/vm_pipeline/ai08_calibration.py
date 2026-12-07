@@ -157,8 +157,8 @@ def build_negative_frame_weights(
     timestamps_ms: Any,
     negative_intervals_by_video: dict[str, list[tuple[int, int]]],
     mined_peaks_by_video: dict[str, list[int]],
-    neg_interval_weight: float = 6.0,
-    mined_peak_weight: float = 10.0,
+    neg_interval_weight: float = 2.0,
+    mined_peak_weight: float = 3.0,
     peak_radius_ms: int = 200,
 ) -> np.ndarray:
     """Build per-frame loss weights emphasizing reviewed negative intervals and mined hard-negative peaks."""
