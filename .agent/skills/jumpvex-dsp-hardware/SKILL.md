@@ -74,3 +74,5 @@ Target `aarch64-linux-android`.
 - [AI-08]: Validate reviewed half-open training intervals against source duration, group membership and hold-out exclusion; reject overlaps, nonfinite times and empty templates before negative mining.
 - Schema metadata PASS never establishes numerical transform parity; require paired Kotlin/Python golden-vector tests before claiming equivalent signal transforms.
 - [AI-08]: Mine only reviewed training-negative intervals, keep session boundaries and raw/gated candidate provenance, and exclude reserved records including backbone aliases.
+- [AI-08]: Align per-frame negative weights through temporal-stretch augmentation (nearest-neighbor + 0-pad) and mask KD teacher supervision on reviewed negative event channels.
+- [AI-08]: Enforce 165 ms refractory after the last accepted peak (never after a rejected peak) and select the last sample of flat summits for Python/Android parity.
