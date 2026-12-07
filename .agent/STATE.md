@@ -1,10 +1,13 @@
 # Jumpvex Engine v19 — Compact State Memory
-- Active Phase: Fase 3C Complete — [AI-04] (21-video hold-out dataset + leak guard & Release Gate verifier `eval_holdout.py`) & [AI-06] complete; ready for 40-epoch retrain; v19.2 optional [CAM-03] & [AI-07] deferred
-- Last Committed ID: [AI-04] — Add strict hold-out leak guard, parity & Release Gate verifier (`eval_holdout.py`)
-- Next Pending ID: Retrain 40-epoch v19 model (`train-model.yml` / Colab T4) & evaluate on 21-video `[AI-04]` hold-out set
+- Active Phase: Fase 3C implementation complete; 160-epoch retrain complete, but v19 Release Gate FAILED. Optional v19.2 [CAM-03] & [AI-07] remain deferred.
+- Last Committed ID: [AI-04] — Record verified 160-epoch model identity and failed Release Gate (model/code head: 599fd5d).
+- Next Pending ID: [AI-04]/[AI-02] — Diagnose hold-out overcounts, missed jumps, and negative-clip false positives before further training or release; preserve hold-out isolation and avoid tuning on its labels.
 - Completed IDs: [SIG-02], [AI-03], [SIG-04], [SIG-01], [CAM-02], [AI-02], [AI-04], [AI-06], [AI-01], [AI-05], [CAM-01], [CAM-04], [CAM-05], [SIG-03], [SIG-05], [SIG-06], [SIG-07], [SIG-08], [UI-01], [UI-02], [UI-03], [UI-04], [UI-05], [UI-06], [UI-07], [UI-08], [UI-09], [REPO-01], [REPO-02], [REPO-03], [REPO-04]
 - In-Progress IDs: none
-- Retrain Needed: [AI-06] + [AI-01] + [AI-05] + [SIG-03] ready for 40-epoch retrain on GitHub Actions (`train-model.yml`) / Colab T4; [CAM-02] v20 candidate wrist_z_offset
-- Latest Benchmark (v8.3.2): Studio 100.0% Vol / 98.51% Strict | Live target >=99.5% Vol / >=94.0% Strict
+- Retrain Needed: Do not repeat the stale 40-epoch task: latest manual run completed 160 epochs. Determine corrective work from independent training/validation data first; [CAM-02] wrist_z_offset remains a v20 schema candidate.
+- Latest Training Evaluation (160 epochs, not hold-out): Studio 96.49% Vol / 95.20% Strict; Live 94.67% Vol / 89.65% Strict. Historical v8.3.2 baseline: Studio 100.0% Vol / 98.51% Strict.
+- Latest Hold-Out (2026-12-07): 21 videos, GT=2045, predicted=2008, absolute error=255; Vol=98.1907%, Strict=87.5306% (<94.0%), negative FP=6 (>0): FAILED. Source: https://github.com/iganramdani/Jumpvex/actions/runs/47717757700 (160-epoch workflow_dispatch, head 599fd5d). SHA-256 of both artifact models matches repository models exactly.
+- Local Verification (2026-12-07): 11 Python pipeline tests PASS (including one-epoch temporary-model smoke test); schema parity PASS; Zero-GC PASS; repository JVX8 header/schema + Studio ONNX golden-vector parity PASS (diff=0). Local extraction/inference reproduced the CI hold-out metrics exactly (exit 2, expected gate rejection). These checks do not establish JVM Live parity, device latency/thermal compliance, or full release readiness.
+- CI Caveat: push run 47717757563 succeeded because train-model.yml suppresses hold-out evaluator failures with `|| true`; workflow success alone is not Release Gate approval.
 - Baseline Device: Xiaomi Redmi Note 9 (Helio G85, arm64-v8a), target Live RealtimeFactor <= 0.80x
-- Origin Sync: synced with origin/main ([AI-04], [AI-06], and Swarm agent hardening pushed)
+- Origin Sync: remote main verified at 599fd5d before this verification documentation update; confirm final sync after commit/push.
