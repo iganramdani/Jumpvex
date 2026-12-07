@@ -5,15 +5,15 @@
   "sha256": {
     "features": "ed620642029a28d0e333d318c3c731824b597cef36bfa906d525bc4f61a87b27",
     "model": "fbdfbcea033dec80087c5acfb79a02ec8e0822df228f4609731689e00853f1a0",
-    "groups": "7058d49e37078d825d7390ba750160b2c4d72ee7a6deee46e9b33d6f4779d481",
-    "intervals": "72d220dd9c864da8a221de777d140e5014193daf88b916c97ff6df4ec9922e0f"
+    "groups": "bbd38bdbd9b280c912e1ef610970aea8a864927398f521cbfe88ea35842b9e87",
+    "intervals": "d6f637310ade4d733c263c04953d7723028332eef90b675551435f299bfc3a84"
   },
   "annotation_summary": {
-    "grouped_videos": 46,
+    "grouped_videos": 48,
     "total_training_videos": 115,
-    "groups": 22,
-    "intervals": 65,
-    "negative_intervals": 31
+    "groups": 23,
+    "intervals": 68,
+    "negative_intervals": 33
   },
   "coverage": [
     {
@@ -131,6 +131,12 @@
       "cached_frames": 15
     },
     {
+      "filename": "VID_20261123_035306_912.mp4",
+      "interval_start_ms": 18000.0,
+      "interval_end_ms": 19500.0,
+      "cached_frames": 45
+    },
+    {
       "filename": "VID_20261123_035446_000.mp4",
       "interval_start_ms": 2000.0,
       "interval_end_ms": 2500.0,
@@ -141,6 +147,12 @@
       "interval_start_ms": 2000.0,
       "interval_end_ms": 2500.0,
       "cached_frames": 15
+    },
+    {
+      "filename": "VID_20261123_040134_878.mp4",
+      "interval_start_ms": 0.0,
+      "interval_end_ms": 700.0,
+      "cached_frames": 21
     },
     {
       "filename": "VID_20261123_040339_484.mp4",
@@ -413,6 +425,36 @@
       "score": 0.9309460520744324,
       "interval_start_ms": 15000.0,
       "interval_end_ms": 15500.0
+    },
+    {
+      "filename": "VID_20261123_035306_912.mp4",
+      "source_group": "source-britt-jumps",
+      "baseline_gate_pass": false,
+      "frame_index": 543,
+      "timestamp_ms": 18100,
+      "score": 0.7298246026039124,
+      "interval_start_ms": 18000.0,
+      "interval_end_ms": 19500.0
+    },
+    {
+      "filename": "VID_20261123_035306_912.mp4",
+      "source_group": "source-britt-jumps",
+      "baseline_gate_pass": false,
+      "frame_index": 549,
+      "timestamp_ms": 18300,
+      "score": 0.8966569304466248,
+      "interval_start_ms": 18000.0,
+      "interval_end_ms": 19500.0
+    },
+    {
+      "filename": "VID_20261123_035306_912.mp4",
+      "source_group": "source-britt-jumps",
+      "baseline_gate_pass": false,
+      "frame_index": 555,
+      "timestamp_ms": 18500,
+      "score": 0.8449342846870422,
+      "interval_start_ms": 18000.0,
+      "interval_end_ms": 19500.0
     },
     {
       "filename": "VID_20261123_040113_716.mp4",

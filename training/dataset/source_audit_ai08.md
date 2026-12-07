@@ -8,8 +8,8 @@ references, not proof that every raw video was visually reviewed.
 The audit reads every record in `features_v18.jvxbin` and records frame count,
 last cached timestamp, timestamp gaps over 1000 ms, distal confidence below
 0.40, and zero audio-flux share. These are feature diagnostics, not verified
-active/negative labels. `visual_review_status` separates sixteen videos with new
-frame-reviewed intervals, three with historical count annotations, and 96
+active/negative labels. `visual_review_status` separates 45 videos with new
+frame-reviewed intervals, three with historical count annotations, and 67
 that remain visually unreviewed. The 51 additional counts are teacher pseudo
 labels and must not be presented as human-verified ground truth.
 

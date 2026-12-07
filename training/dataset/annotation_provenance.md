@@ -1,8 +1,8 @@
 # AI-08 annotation provenance
 
-Coverage currently includes 46 of the 115 training videos across 22 source groups,
-with 65 labeled intervals (31 negative). Three videos use historical human
-annotations and 43 have newly inspected intervals. The other 69 videos require
+Coverage currently includes 48 of the 115 training videos across 23 source groups,
+with 68 labeled intervals (33 negative). Three videos use historical human
+annotations and 45 have newly inspected intervals. The other 67 videos require
 source-video review. Partial intervals do not establish full-video coverage.
 
 The three `source-cenxiaolin1` assignments and active intervals were transcribed from
@@ -267,14 +267,14 @@ timestamps. It used the existing 0.54 Studio score threshold, without tuning,
 and selected raw peaks only when their timestamps lay in reviewed negative
 intervals. The resulting `mined_negatives_ai08.json` records input SHA-256
 hashes, interval coverage, frame indexes, scores, source groups and whether the
-baseline kinematic gate accepted each peak. It contains 18 raw candidates, 13
+baseline kinematic gate accepted each peak. It contains 31 raw candidates, 22
 accepted by that gate; seven accepted candidates occur in `054122_000`.
 One reviewed black-outro interval (`054258_297`, [11500,12000) ms) has no
 cached feature frames and cannot contribute candidates. The reviewed windows
 include edited frozen outros as well as physical non-workout activities.
 
 The gate result is based on session-reset inference and is not an official
-hold-out result or a separately calibrated decoder. At the time of that mining run, annotations covered 31 of 115
+hold-out result or a separately calibrated decoder. At the time of this regeneration, annotations covered 48 of 115
 training videos; group identifiers reflect scene and watermark evidence rather
 than confirmed independent athletes. These candidates have not been integrated
 into target generation, used for retraining, or evaluated for model improvement.
@@ -307,3 +307,19 @@ Every decoded frame in [2000,2500) ms was inspected (15 frames per source). Labe
 | `VID_20261123_040730_979.mp4` | `1LQa4zMl69m2P9YPb8luC6eepst0KeIgO` | negative | rope held while demonstrating footwork; `source-alwaysghadi` | `74ef4387a0d3d6a5d3b970234bf4ce20fca333c804e3211d3a2ef72635700b19` |
 | `VID_20261123_040824_167.mp4` | `1Mdzx_kVwFa-Ax2tc5yBu7kxILjsLpBzY` | negative | repeated still frames of rope held behind shoulders; `source-alwaysghadi` | `187459bf92a2a13e89d19a9bb4c32e5dc8062f1d418b2bcad441dd1566d47feb` |
 | `VID_20261123_040935_458.mp4` | `1nvbrTevHcg8p6-z70PugtYxSWbzAmhN5` | negative | boxing footwork without a rope; `source-abdumalik-khalokov` | `02ecc7012f0369a7f2023c1341089a993b2fa2b9ab0a0ebe131f3d5acd9ba774` |
+
+## Two additional source reviews, 2026-12-07
+
+The raw MP4s were retrieved from the audit's Drive IDs. One-second overview frames
+established context; the labeled windows were then inspected in consecutive frames
+at 10 fps. Labels apply only to the windows below, not to whole-video counts.
+
+| Video | Drive ID | Window (ms) | Label and observation | SHA-256 |
+| --- | --- | --- | --- | --- |
+| `VID_20261123_035306_912.mp4` | `1wnfclB__yittJqRl_D7xCAkcZ2EzlymQ` | [8000,8500) | active: airborne alternating-foot skips with rope rotation; visible `BRITT.JUMPS` watermark establishes `source-britt-jumps` | `0596a9570d1b66c50f86abd4197a84a1cfdfbfbac0a29d5fdc28416d0e3bd9ec` |
+| `VID_20261123_035306_912.mp4` | same | [18000,19500) | negative: feet stay grounded during rope side swings and walking | same |
+| `VID_20261123_040134_878.mp4` | `1TrUFNdW6T_wCR2bW_NJ9wotSezYdm0Kp` | [0,700) | negative: rope is handled while both feet remain planted; visible `GAUTAM_SHARMAZ` watermark matches existing `source-gautam-sharmaz` | `2201f0962279c8f6ee2568bb839405aaa0f8dc55c7f04f1ce7cccae07d6795ba` |
+
+The first clip decodes to 23.767 s and the second to 20.767 s. All three
+half-open windows fit within both decoded and manifest durations. Other motion,
+including the second clip's boxing-footwork sequence, remains unlabeled.
