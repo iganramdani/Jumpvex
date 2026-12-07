@@ -4,6 +4,7 @@ import com.jumpropeai.ai.decoder.DecodedEvent
 import com.jumpropeai.ai.decoder.IjrcSprintDecoder
 import com.jumpropeai.ai.decoder.IjrcSprintSummaryV18
 import com.jumpropeai.ai.decoder.ModeDecoder
+import com.jumpropeai.ai.decoder.SessionConsensusGate
 import com.jumpropeai.ai.decoder.SessionMode
 import com.jumpropeai.ai.decoder.StandardSkipDecoder
 import com.jumpropeai.ai.pose.ExecutionTier
@@ -33,7 +34,8 @@ data class SessionEvent(
 class AiEngineSession(
     val tier: ExecutionTier,
     val mode: SessionMode,
-    private val temporalCore: TemporalCore
+    private val temporalCore: TemporalCore,
+    private val studioSessionConsensusEnabled: Boolean = false
 ) : AutoCloseable {
 
     val signalExtractor = KinematicSignalExtractor()
@@ -43,7 +45,7 @@ class AiEngineSession(
     val decoder: ModeDecoder = when (mode) {
         SessionMode.IJRU_SPEED_30S -> IjrcSprintDecoder(targetDurationMs = 30_000L, scaleCalibrator = scaleCalibrator)
         SessionMode.IJRU_ENDURANCE_180S -> IjrcSprintDecoder(targetDurationMs = 180_000L, scaleCalibrator = scaleCalibrator)
-        else -> StandardSkipDecoder(scaleCalibrator = scaleCalibrator)
+        else -> StandardSkipDecoder(scaleCalibrator = scaleCalibrator, batchSessionConsensusEnabled = studioSessionConsensusEnabled)
     }
 
     var totalEvents: Int = 0
@@ -116,7 +118,34 @@ class AiEngineSession(
         features: List<FeatureFrame>
     ): List<SessionEvent> {
         reset()
-        val n = minOf(poses.size, features.size)
+        require(poses.size == features.size) { "Studio pose/feature count mismatch" }
+        for (i in features.indices) {
+            require(poses[i].timestampMs == features[i].timestampMs) {
+                "Studio pose/feature timestamp mismatch at frame $i"
+            }
+        }
+        if (studioSessionConsensusEnabled) {
+            val gate = SessionConsensusGate(features.size)
+            gate.splitSessions(features)
+            val events = ArrayList<SessionEvent>()
+            for (range in 0 until gate.sessionCount) {
+                val start = gate.sessionStart(range)
+                val end = gate.sessionEnd(range)
+                if (end - start < 3) continue
+                reset()
+                events.addAll(analyzeStudioRange(poses.subList(start, end), features.subList(start, end)))
+            }
+            totalEvents = events.count { !it.decoded.isTrip }
+            return events
+        }
+        return analyzeStudioRange(poses, features)
+    }
+
+    private fun analyzeStudioRange(
+        poses: List<PoseFrame>,
+        features: List<FeatureFrame>
+    ): List<SessionEvent> {
+        val n = features.size
         if (n == 0) return emptyList()
 
         for (i in 0 until n) {

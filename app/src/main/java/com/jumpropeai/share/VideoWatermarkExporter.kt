@@ -47,6 +47,10 @@ import com.jumpropeai.video.VideoTelemetryEvent
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -252,9 +256,13 @@ object VideoWatermarkExporter {
             .addListener(object : Transformer.Listener {
                 override fun onCompleted(composition: Composition, exportResult: ExportResult) {
                     isFinished = true
-                    val savedToGallery = saveVideoToGallery(context, outFile)
-                    onProgress(100)
-                    onSuccess(outFile, savedToGallery)
+                    CoroutineScope(Dispatchers.IO).launch {
+                        val savedToGallery = runCatching { saveVideoToGallery(context, outFile) }.getOrDefault(false)
+                        withContext(Dispatchers.Main) {
+                            onProgress(100)
+                            onSuccess(outFile, savedToGallery)
+                        }
+                    }
                 }
 
                 override fun onError(

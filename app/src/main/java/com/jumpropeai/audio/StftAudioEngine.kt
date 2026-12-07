@@ -102,6 +102,9 @@ class StftAudioEngine(
 
     private val isRecording = AtomicBoolean(false)
     private var recordThread: Thread? = null
+    private var activeRecorder: AudioRecord? = null
+    private val captureGeneration = CaptureGeneration()
+    private val captureWorkerLock = Any()
 
     // Audio-Only v14 Zero-GC state & scratch arrays
     private var audioOnlyLastJumpMs: Long = -10_000L
@@ -179,6 +182,7 @@ class StftAudioEngine(
         echoMuteUntilMs = SystemClock.elapsedRealtime() + durationMs
     }
 
+    @Synchronized
     @SuppressLint("MissingPermission")
     fun startLiveCapture(
         onAudioOnlyJump: ((Long) -> Unit)? = null,
@@ -208,81 +212,97 @@ class StftAudioEngine(
             return
         }
 
+        val generation = captureGeneration.start()
+        activeRecorder = recorder
         recordThread = Thread({
-            val readBuf = ShortArray(hopSize)
-            val frameRing = FloatArray(fftSize)
-            val audioTimestamp = AudioTimestamp()
-            val clockSync = MonotonicClockSync()
-            var totalFramesRead = 0L
-            var filled = 0
-            try {
-                recorder.startRecording()
-                while (isRecording.get()) {
-                    val read = recorder.read(readBuf, 0, hopSize)
-                    if (read <= 0) continue
-                    totalFramesRead += read.toLong()
-                    val fallbackElapsedNs = SystemClock.elapsedRealtimeNanos()
-                    val hwValid = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N &&
-                        recorder.getTimestamp(audioTimestamp, AudioTimestamp.TIMEBASE_BOOTTIME) == AudioRecord.SUCCESS
-                    val nowMs = clockSync.resolveAudioTimestampMs(
-                        totalFramesRead = totalFramesRead,
-                        sampleRate = sampleRate,
-                        hwFramePosition = audioTimestamp.framePosition,
-                        hwNanoTime = audioTimestamp.nanoTime,
-                        hwValid = hwValid,
-                        fallbackElapsedNs = fallbackElapsedNs
-                    )
-                    val muted = nowMs < echoMuteUntilMs
+            synchronized(captureWorkerLock) {
+                if (!captureGeneration.isCurrent(generation)) {
+                    recorder.release()
+                    return@synchronized
+                }
+                val readBuf = ShortArray(hopSize)
+                val frameRing = FloatArray(fftSize)
+                val audioTimestamp = AudioTimestamp()
+                val clockSync = MonotonicClockSync()
+                var totalFramesRead = 0L
+                var filled = 0
+                try {
+                    recorder.startRecording()
+                    while (captureGeneration.isCurrent(generation)) {
+                        val read = recorder.read(readBuf, 0, hopSize)
+                        if (!captureGeneration.isCurrent(generation) || CaptureGeneration.isTerminalRead(read)) break
+                        if (read == 0) continue
+                        totalFramesRead += read.toLong()
+                        val fallbackElapsedNs = SystemClock.elapsedRealtimeNanos()
+                        val hwValid = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N &&
+                            recorder.getTimestamp(audioTimestamp, AudioTimestamp.TIMEBASE_BOOTTIME) == AudioRecord.SUCCESS
+                        val nowMs = clockSync.resolveAudioTimestampMs(
+                            totalFramesRead = totalFramesRead,
+                            sampleRate = sampleRate,
+                            hwFramePosition = audioTimestamp.framePosition,
+                            hwNanoTime = audioTimestamp.nanoTime,
+                            hwValid = hwValid,
+                            fallbackElapsedNs = fallbackElapsedNs
+                        )
+                        val muted = nowMs < echoMuteUntilMs
 
-                    if (read < fftSize) {
-                        System.arraycopy(frameRing, read, frameRing, 0, fftSize - read)
-                    }
-                    val startDst = max(0, fftSize - read)
-                    val copyLen = min(read, fftSize)
-                    for (i in 0 until copyLen) {
-                        val sVal = if (muted) 0f else readBuf[i] * (1f / 32768f)
-                        windPcmDirectBuf.putFloat(i * 4, sVal)
-                    }
-                    JumpvexNativeBridge.highPassWindFilterDirect(
-                        pcmDirect = windPcmDirectBuf,
-                        stateDirect = windHpfStateBuf,
-                        count = copyLen,
-                        sampleRate = sampleRate.toFloat(),
-                        cutoffHz = JumpvexNativeBridge.WIND_HPF_DEFAULT_CUTOFF_HZ
-                    )
-                    for (i in 0 until copyLen) {
-                        frameRing[startDst + i] = windPcmDirectBuf.getFloat(i * 4)
-                    }
-                    filled = min(fftSize, filled + read)
-                    if (filled >= fftSize) {
-                        val sample = processFftFrame(frameRing, nowMs)
-                        var jumpTime: Long? = null
-                        var clapTriggered = false
-                        synchronized(lock) {
-                            ringBuffer.addLast(sample)
-                            while (ringBuffer.size > maxHistoryFrames) {
-                                ringBuffer.removeFirst()
+                        if (read < fftSize) {
+                            System.arraycopy(frameRing, read, frameRing, 0, fftSize - read)
+                        }
+                        val startDst = max(0, fftSize - read)
+                        val copyLen = min(read, fftSize)
+                        for (i in 0 until copyLen) {
+                            val sVal = if (muted) 0f else readBuf[i] * (1f / 32768f)
+                            windPcmDirectBuf.putFloat(i * 4, sVal)
+                        }
+                        JumpvexNativeBridge.highPassWindFilterDirect(
+                            pcmDirect = windPcmDirectBuf,
+                            stateDirect = windHpfStateBuf,
+                            count = copyLen,
+                            sampleRate = sampleRate.toFloat(),
+                            cutoffHz = JumpvexNativeBridge.WIND_HPF_DEFAULT_CUTOFF_HZ
+                        )
+                        for (i in 0 until copyLen) {
+                            frameRing[startDst + i] = windPcmDirectBuf.getFloat(i * 4)
+                        }
+                        filled = min(fftSize, filled + read)
+                        if (filled >= fftSize) {
+                            val sample = processFftFrame(frameRing, nowMs)
+                            var jumpTime: Long? = null
+                            var clapTriggered = false
+                            synchronized(lock) {
+                                ringBuffer.addLast(sample)
+                                while (ringBuffer.size > maxHistoryFrames) {
+                                    ringBuffer.removeFirst()
+                                }
+                                if (onAudioOnlyJump != null) {
+                                    jumpTime = evaluateAudioOnlyStepLocked(sample)
+                                }
+                                if (!muted && onDoubleClap != null && doubleClapDetector.processFlux(sample)) {
+                                    clapTriggered = true
+                                }
                             }
-                            if (onAudioOnlyJump != null) {
-                                jumpTime = evaluateAudioOnlyStepLocked(sample)
+                            if (jumpTime != null && onAudioOnlyJump != null) {
+                                onAudioOnlyJump(jumpTime!!)
                             }
-                            if (!muted && onDoubleClap != null && doubleClapDetector.processFlux(sample)) {
-                                clapTriggered = true
+                            if (clapTriggered && onDoubleClap != null) {
+                                onDoubleClap()
                             }
                         }
-                        if (jumpTime != null && onAudioOnlyJump != null) {
-                            onAudioOnlyJump(jumpTime!!)
-                        }
-                        if (clapTriggered && onDoubleClap != null) {
-                            onDoubleClap()
+                    }
+                } catch (_: Exception) {
+                    // Gracefully stop capture on audio error
+                } finally {
+                    runCatching { recorder.stop() }
+                    runCatching { recorder.release() }
+                    synchronized(this@StftAudioEngine) {
+                        if (captureGeneration.isCurrent(generation)) {
+                            captureGeneration.stop()
+                            isRecording.set(false)
+                            activeRecorder = null
                         }
                     }
                 }
-            } catch (_: Exception) {
-                // Gracefully stop capture on audio error
-            } finally {
-                runCatching { recorder.stop() }
-                runCatching { recorder.release() }
             }
         }, "JumpRopeAudioSTFT").apply {
             priority = Thread.NORM_PRIORITY
@@ -290,8 +310,12 @@ class StftAudioEngine(
         }
     }
 
+    @Synchronized
     fun stopLiveCapture() {
+        captureGeneration.stop()
         isRecording.set(false)
+        runCatching { activeRecorder?.stop() }
+        activeRecorder = null
         recordThread?.interrupt()
         recordThread = null
     }
