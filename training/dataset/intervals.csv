@@ -1,0 +1,5 @@
+filename,start_ms,end_ms,label,reviewer
+VID_20261122_051817_914.mp4,6500,36500,active,legacy-human-visual-ground-truth
+VID_20261122_051924_969.mp4,20500,50500,active,legacy-human-visual-ground-truth
+VID_20261122_051943_160.mp4,11000,41000,active,legacy-human-visual-ground-truth
+VID_20261122_052607_947.mp4,16500,17000,negative,codex-frame-review-2026-12-07
