@@ -1,5 +1,6 @@
 import sys
 import unittest
+import warnings
 from pathlib import Path
 
 import numpy as np
@@ -96,7 +97,7 @@ class TestAi08Calibration(unittest.TestCase):
             va_g = {groups[base_records[i]["name"]] for i in va}
             self.assertTrue(tr_g.isdisjoint(va_g))
 
-    def test_build_negative_frame_weights_emphasizes_negative_intervals_and_mined_peaks(self) -> None:
+    def test_build_negative_frame_weights_default_is_one_x_for_negative_intervals_and_mined_peaks(self) -> None:
         import ai08_calibration
 
         ts = np.array([0, 500, 1000, 1400, 1500, 1600, 2000, 2500, 3000], dtype=np.int64)
@@ -108,8 +109,6 @@ class TestAi08Calibration(unittest.TestCase):
             ts,
             neg_intervals,
             mined_peaks,
-            neg_interval_weight=6.0,
-            mined_peak_weight=10.0,
             peak_radius_ms=150,
         )
         self.assertEqual(fw.shape, (len(ts),))
@@ -119,13 +118,41 @@ class TestAi08Calibration(unittest.TestCase):
         self.assertAlmostEqual(float(fw[1]), 1.0, places=5)
         self.assertAlmostEqual(float(fw[7]), 1.0, places=5)  # half-open boundary 2500
         self.assertAlmostEqual(float(fw[8]), 1.0, places=5)
-        # Inside negative interval, outside peak radius -> 6.0
-        self.assertAlmostEqual(float(fw[2]), 6.0, places=5)
-        self.assertAlmostEqual(float(fw[6]), 6.0, places=5)
-        # Inside mined peak radius [1350, 1650] -> 10.0
-        self.assertAlmostEqual(float(fw[3]), 10.0, places=5)
-        self.assertAlmostEqual(float(fw[4]), 10.0, places=5)
-        self.assertAlmostEqual(float(fw[5]), 10.0, places=5)
+        self.assertTrue(np.allclose(fw, 1.0))
+
+    def test_negative_weights_are_finite_for_empty_bad_and_non_monotonic_timestamps(self) -> None:
+        import ai08_calibration
+
+        intervals = {"clip.mp4": [(100, 300)]}
+        peaks = {"clip.mp4": [200]}
+        for ts in (
+            np.array([], dtype=np.float32),
+            np.array([np.nan, np.inf, -np.inf, 200.0], dtype=np.float32),
+            np.array([200, 100, 200, 50], dtype=np.int64),
+        ):
+            with self.subTest(timestamps=ts):
+                with warnings.catch_warnings(record=True) as caught:
+                    warnings.simplefilter("always")
+                    fw = ai08_calibration.build_negative_frame_weights("clip.mp4", ts, intervals, peaks)
+                self.assertEqual(caught, [], "timestamp sanitization must not emit cast warnings")
+                self.assertEqual(fw.shape, (len(ts),))
+                self.assertTrue(np.isfinite(fw).all())
+                self.assertTrue(np.allclose(fw, 1.0))
+
+    def test_nonfinite_timestamps_preserve_target_and_kd_masks(self) -> None:
+        import ai08_calibration
+
+        ts = np.array([np.nan, 100.0, np.inf, 250.0], dtype=np.float32)
+        targets = np.ones((4, 19), dtype=np.float32)
+        intervals = {"clip.mp4": [(100, 250)]}
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            masked = ai08_calibration.mask_negative_interval_targets("clip.mp4", ts, targets, intervals)
+            mask = ai08_calibration.build_reviewed_negative_mask("clip.mp4", ts, intervals)
+        self.assertEqual(caught, [], "timestamp sanitization must not emit cast warnings")
+        self.assertTrue(np.all(masked[1, 0:4] == 0.0))
+        self.assertTrue(np.all(masked[[0, 2, 3], 0:4] == 1.0))
+        self.assertEqual(mask.tolist(), [0.0, 1.0, 0.0, 0.0])
 
     def test_reviewed_negative_mask_suppresses_kd_at_unit_weight(self) -> None:
         from ai08_calibration import build_negative_frame_weights, build_reviewed_negative_mask

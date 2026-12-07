@@ -15,6 +15,22 @@ def _base_video_name(name: str) -> str:
     return name[:-6] if name.endswith("#mlkit") else name
 
 
+def _safe_timestamps_ms(timestamps_ms: Any) -> np.ndarray:
+    """Convert timestamps without warnings; non-finite values never match intervals."""
+    raw = np.asarray(timestamps_ms)
+    if raw.ndim != 1:
+        raw = raw.reshape(-1)
+    if np.issubdtype(raw.dtype, np.integer):
+        return raw.astype(np.int64, copy=False)
+    values = np.asarray(raw, dtype=np.float64)
+    finite = np.isfinite(values)
+    safe = np.zeros(len(values), dtype=np.int64)
+    if np.any(finite):
+        bounds = np.iinfo(np.int64)
+        safe[finite] = np.clip(values[finite], bounds.min, bounds.max).astype(np.int64)
+    return safe
+
+
 def load_verified_groups_map(path: Path) -> dict[str, str]:
     """Load verified_groups.csv mapping both base filename and '#mlkit' alias to source group."""
     if not path.is_file():
@@ -122,7 +138,7 @@ def mask_negative_interval_targets(
     intervals = negative_intervals_by_video.get(_base_video_name(video_name))
     if not intervals or len(timestamps_ms) == 0:
         return out
-    ts = np.asarray(timestamps_ms, dtype=np.int64)
+    ts = _safe_timestamps_ms(timestamps_ms)
     for start_ms, end_ms in intervals:
         mask = (ts >= start_ms) & (ts < end_ms)
         if np.any(mask):
@@ -162,7 +178,7 @@ def build_negative_frame_weights(
     peak_radius_ms: int = 200,
 ) -> np.ndarray:
     """Build per-frame loss weights emphasizing reviewed negative intervals and mined hard-negative peaks."""
-    ts = np.asarray(timestamps_ms, dtype=np.int64)
+    ts = _safe_timestamps_ms(timestamps_ms)
     weights = np.ones(len(ts), dtype=np.float32)
     if len(ts) == 0:
         return weights
@@ -184,7 +200,7 @@ def build_reviewed_negative_mask(
     negative_intervals_by_video: dict[str, list[tuple[int, int]]],
 ) -> np.ndarray:
     """Return float32 mask (1.0 inside reviewed half-open [start_ms, end_ms) negative intervals, 0.0 elsewhere)."""
-    ts = np.asarray(timestamps_ms, dtype=np.int64)
+    ts = _safe_timestamps_ms(timestamps_ms)
     mask_out = np.zeros(len(ts), dtype=np.float32)
     if len(ts) == 0:
         return mask_out
