@@ -50,3 +50,13 @@ index,drive_id,file_name,duration_sec,ground_truth_jumps,method,notes
 113,VID_20261130_110149_139,VID_20261130_110149_139.mp4,15.84,23,Heavy v18 Teacher,"Heavy v18 Dual-Tier teacher (live=23, rescued=0)"
 114,VID_20261130_212622_609,VID_20261130_212622_609.mp4,14.29,31,Heavy v18 Teacher,"Heavy v18 Dual-Tier teacher (live=31, rescued=0)"
 115,VID_20261201_100602_853,VID_20261201_100602_853.mp4,24.97,95,Human Manual,"Human Manual Count (IJRC speed-sprint baju kuning, 363 SPM)"
+116,VID_20261207_061714_835_41jump,VID_20261207_061714_835_41jump.mp4,28.08,41,User Manual Visual,User new video: low-lift 4-5cm boxer skip / heel-to-toe (~41 jumps)
+117,VID_20261207_062200_956_77jump,VID_20261207_062200_956_77jump.mp4,31.50,77,User Manual Visual,User new video: low-lift 4-5cm boxer skip / heel-to-toe (~77 jumps)
+118,VID_20261207_062447_115_47jump,VID_20261207_062447_115_47jump.mp4,29.29,47,User Manual Visual,User new video: low-lift 4-5cm boxer skip / heel-to-toe (~47 jumps)
+119,VID_20261207_062541_025_143jump,VID_20261207_062541_025_143jump.mp4,64.04,143,User Manual Visual,User new video: low-lift 4-5cm boxer skip / heel-to-toe (~143 jumps)
+120,VID_20261207_063122_323_154Jump,VID_20261207_063122_323_154Jump.mp4,64.02,154,User Manual Visual,User new video: low-lift 4-5cm boxer skip / heel-to-toe (~154 jumps)
+121,VID_20261207_063152_314_139Jump,VID_20261207_063152_314_139Jump.mp4,62.00,139,User Manual Visual,User new video: low-lift 4-5cm boxer skip / heel-to-toe (~139 jumps)
+122,VID_20261207_063303_988_140jump,VID_20261207_063303_988_140jump.mp4,59.16,140,User Manual Visual,User new video: low-lift 4-5cm boxer skip / heel-to-toe (~140 jumps)
+123,VID_20261207_063323_389_68Jump,VID_20261207_063323_389_68Jump.mp4,35.38,68,User Manual Visual,User new video: low-lift 4-5cm boxer skip / heel-to-toe (~68 jumps)
+124,freestyle_micrelease,freestyle_micrelease.mp4,16.24,0,User Manual Visual,"User new video: freestyle mic release variations (0 jumps, hard negative)"
+125,tutorMicRelease,tutorMicRelease.mp4,31.15,0,User Manual Visual,"User new video: 3x tutorial mic release (0 jumps, hard negative)"
