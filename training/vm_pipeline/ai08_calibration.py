@@ -150,3 +150,29 @@ def compute_mined_negative_window_boost(
         if lo_ts <= peak_ms <= hi_ts:
             return float(boost_factor)
     return 1.0
+
+
+def build_negative_frame_weights(
+    video_name: str,
+    timestamps_ms: Any,
+    negative_intervals_by_video: dict[str, list[tuple[int, int]]],
+    mined_peaks_by_video: dict[str, list[int]],
+    neg_interval_weight: float = 6.0,
+    mined_peak_weight: float = 10.0,
+    peak_radius_ms: int = 200,
+) -> np.ndarray:
+    """Build per-frame loss weights emphasizing reviewed negative intervals and mined hard-negative peaks."""
+    ts = np.asarray(timestamps_ms, dtype=np.int64)
+    weights = np.ones(len(ts), dtype=np.float32)
+    if len(ts) == 0:
+        return weights
+    base = _base_video_name(video_name)
+    for start_ms, end_ms in negative_intervals_by_video.get(base, ()):
+        mask = (ts >= start_ms) & (ts < end_ms)
+        if np.any(mask):
+            weights[mask] = np.maximum(weights[mask], np.float32(neg_interval_weight))
+    for peak_ms in mined_peaks_by_video.get(base, ()):
+        mask = np.abs(ts - int(peak_ms)) <= int(peak_radius_ms)
+        if np.any(mask):
+            weights[mask] = np.maximum(weights[mask], np.float32(mined_peak_weight))
+    return weights

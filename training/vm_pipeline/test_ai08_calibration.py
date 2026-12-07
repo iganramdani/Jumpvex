@@ -96,6 +96,37 @@ class TestAi08Calibration(unittest.TestCase):
             va_g = {groups[base_records[i]["name"]] for i in va}
             self.assertTrue(tr_g.isdisjoint(va_g))
 
+    def test_build_negative_frame_weights_emphasizes_negative_intervals_and_mined_peaks(self) -> None:
+        import ai08_calibration
+
+        ts = np.array([0, 500, 1000, 1400, 1500, 1600, 2000, 2500, 3000], dtype=np.int64)
+        neg_intervals = {"clip.mp4": [(1000, 2500)]}
+        mined_peaks = {"clip.mp4": [1500]}
+
+        fw = ai08_calibration.build_negative_frame_weights(
+            "clip.mp4#mlkit",
+            ts,
+            neg_intervals,
+            mined_peaks,
+            neg_interval_weight=6.0,
+            mined_peak_weight=10.0,
+            peak_radius_ms=150,
+        )
+        self.assertEqual(fw.shape, (len(ts),))
+        self.assertEqual(fw.dtype, np.float32)
+        # Outside negative interval -> 1.0
+        self.assertAlmostEqual(float(fw[0]), 1.0, places=5)
+        self.assertAlmostEqual(float(fw[1]), 1.0, places=5)
+        self.assertAlmostEqual(float(fw[7]), 1.0, places=5)  # half-open boundary 2500
+        self.assertAlmostEqual(float(fw[8]), 1.0, places=5)
+        # Inside negative interval, outside peak radius -> 6.0
+        self.assertAlmostEqual(float(fw[2]), 6.0, places=5)
+        self.assertAlmostEqual(float(fw[6]), 6.0, places=5)
+        # Inside mined peak radius [1350, 1650] -> 10.0
+        self.assertAlmostEqual(float(fw[3]), 10.0, places=5)
+        self.assertAlmostEqual(float(fw[4]), 10.0, places=5)
+        self.assertAlmostEqual(float(fw[5]), 10.0, places=5)
+
 
 if __name__ == "__main__":
     unittest.main()
