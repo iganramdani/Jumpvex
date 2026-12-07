@@ -8,6 +8,7 @@ with count-calibrated peak targets, balanced focal BCE loss, and AdamW cosine an
 """
 
 import argparse
+import csv
 import hashlib
 import json
 import struct
@@ -23,6 +24,43 @@ from scipy.signal import find_peaks
 from extract_poses import CHANNEL_NAMES, CHANNEL_SCHEMA_SHA256_PREFIX, NUM_CHANNELS
 
 NUM_OUTPUTS = 19  # 5 event + 4 arm + 7 leg + 3 rope
+
+REVIEWED_ZERO_JUMP_PATH = Path(__file__).resolve().parents[1] / "dataset/verified_zero_jump_sources.csv"
+
+
+def apply_reviewed_zero_jump_overrides(records: list[dict], path: Path = REVIEWED_ZERO_JUMP_PATH) -> list[dict]:
+    """Replace demonstrably false teacher counts without mutating the feature cache."""
+    with path.open(newline="", encoding="utf-8") as stream:
+        reader = csv.DictReader(stream)
+        if reader.fieldnames != ["filename", "reviewer", "reason"]:
+            raise ValueError("Expected filename,reviewer,reason zero-jump header")
+        names = set()
+        for row in reader:
+            name = (row.get("filename") or "").strip()
+            if (not name or name.endswith("#mlkit") or name in names
+                    or not (row.get("reviewer") or "").strip()
+                    or not (row.get("reason") or "").strip()):
+                raise ValueError(f"Invalid reviewed zero-jump row on line {reader.line_num}")
+            names.add(name)
+    changed = [r["name"] for r in records if r["name"].removesuffix("#mlkit") in names]
+    if changed:
+        print(f"Reviewed zero-jump overrides: {', '.join(changed)}", flush=True)
+    return [{**r, "gt_jumps": 0, "reviewed_zero_jump": True} if r["name"].removesuffix("#mlkit") in names else r
+            for r in records]
+
+
+def mask_reviewed_zero_jump_teacher_probs(
+    teacher_probs: torch.Tensor | None, win_vid_idx: np.ndarray, records: list[dict]
+) -> torch.Tensor | None:
+    """Prevent stale teacher probabilities from restoring reviewed false jump labels."""
+    if teacher_probs is None:
+        return None
+    reviewed = torch.tensor([bool(records[i].get("reviewed_zero_jump")) for i in win_vid_idx])
+    if not reviewed.any():
+        return teacher_probs
+    corrected = teacher_probs.clone()
+    corrected[reviewed] = 0.0
+    return corrected
 
 
 def load_features_v18(bin_path: Path) -> list[dict]:
@@ -455,6 +493,7 @@ def train_models(
     mixed_backbone: bool = False,
     optuna_trial=None,
 ) -> dict:
+    records = apply_reviewed_zero_jump_overrides(records)
     torch.manual_seed(seed)
     np.random.seed(seed)
     if hasattr(torch.backends, "mkldnn"):
@@ -746,6 +785,7 @@ def train_models(
                     teacher_probs_cache.parent.mkdir(parents=True, exist_ok=True)
                     torch.save(teacher_probs, teacher_probs_cache)
 
+        teacher_probs = mask_reviewed_zero_jump_teacher_probs(teacher_probs, win_vid_idx_arr, records)
         live_weights = None
         if hard_example_mining and live_ckpt and live_ckpt.exists():
             _, _, _, _, l_errs = evaluate_metrics(live_model, records, norm_mean, norm_std, is_live=True, thresh=0.48)

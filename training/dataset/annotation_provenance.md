@@ -144,3 +144,32 @@ Raw MP4 SHA-256 values in table order:
 6c2ce444db5bf21a6ec4905adaed5198d231eb033312cb007d7411deba72921a
 8fc4424ee4a01aeaaf56c2bfb86f0b263baa43421b769b10073b9fb26a720360
 ```
+
+## High confidence-loss source review on 2026-12-07
+
+All three raw sources were retrieved using the Drive IDs below. Every labeled
+half-second interval was inspected in all 15 decoded frames. The shuffle
+tutorial was additionally surveyed from 0–18 s at 5 fps, with an overview of
+its closing card. No rope appears in the dance source; its teacher pseudo count
+of 30 is invalid for jump-rope training. The reviewed zero-jump override is
+applied to training records and any `#mlkit` variant before target generation,
+and cached teacher probabilities are masked for those windows.
+
+| Video suffix | Drive ID | Active windows (ms) | Negative windows (ms) | Findings |
+| --- | --- | --- | --- | --- |
+| `111720_184` | `1IaR8f81g39_vsDkVIjI810Vw6y4W0RmV` | [7000,7500) | [25000,25500) | `DANIJUMPS` outdoor rope cycles with airborne feet, followed by a dark Instagram card. |
+| `034752_989` | `15pun-YUmYDsyHCXz_faZ4uABXXiYoRRx` | [9000,9500) | [15000,15500) | Gym side-profile skipping, followed by a bent-over stationary rope transition. |
+| `111930_145` | `13C3yxVS8-BQilyIRJ1-QettNzQS9FmbE` | — | [6000,6500), [13000,13500) | `SHUFFLEFLOWSTUDIO` low-impact shuffle tutorial, with Charleston/V-step/T-step footwork and no rope. Count 30 came from a teacher pseudo label. |
+
+The raw durations are 28.943542, 19.814479 and 21.603125 seconds. Group IDs
+use source watermarks only. The source-level override does not modify the
+binary feature cache or historical pseudo-label file; the current checked-in
+models still reflect the earlier training set until retraining occurs.
+
+Raw MP4 SHA-256 in table order:
+
+```text
+07627be887f2c4a00e51b530f3264b0d1d0427bf20eb4aea412514c725039f1b
+83c43de7cbc65ebead66ff91a8dbd1d707f8f18469ce3cd2a24412b27cfbed20
+1a3eb61333c13a7e8a1770d6b8e52fdce7a52291ac5850c2eac8edb60aa4a637
+```

@@ -4,9 +4,34 @@ import tempfile
 from pathlib import Path
 
 import validate_annotations as annotations
+import numpy as np
+import train_v18
 
 
 class TestAnnotations(unittest.TestCase):
+    def test_reviewed_zero_jump_override_replaces_pseudo_positive_target(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "zero.csv"
+            path.write_text("filename,reviewer,reason\ndance.mp4,visual-review,no rope in source\n")
+            rec = {"name": "dance.mp4", "gt_jumps": 30, "is_ijrc": 0,
+                   "feats": np.ones((32, 20), dtype=np.float32)}
+            updated = train_v18.apply_reviewed_zero_jump_overrides([rec], path)
+            self.assertEqual(rec["gt_jumps"], 30)
+            self.assertEqual(updated[0]["gt_jumps"], 0)
+            self.assertEqual(float(train_v18.build_count_calibrated_targets(updated[0]).sum()), 0.0)
+            alias = {**rec, "name": "dance.mp4#mlkit"}
+            self.assertEqual(train_v18.apply_reviewed_zero_jump_overrides([alias], path)[0]["gt_jumps"], 0)
+            cached_teacher = train_v18.torch.full((2, 192, 5), 0.9)
+            corrected_teacher = train_v18.mask_reviewed_zero_jump_teacher_probs(
+                cached_teacher, np.array([0, 1]), [updated[0], rec]
+            )
+            self.assertEqual(float(corrected_teacher[0].sum()), 0.0)
+            self.assertAlmostEqual(float(corrected_teacher[1].mean()), 0.9, places=6)
+            self.assertAlmostEqual(float(cached_teacher[0].mean()), 0.9, places=6)
+            path.write_text("filename,reviewer,reason\ndance.mp4,r,reviewed\ndance.mp4,r,duplicate\n")
+            with self.assertRaises(ValueError):
+                train_v18.apply_reviewed_zero_jump_overrides([rec], path)
+
     def test_validator_checks_manifest_and_rejects_holdout(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

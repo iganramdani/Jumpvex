@@ -29,12 +29,12 @@ VID_20261122_055703_487.mp4,17O5GpaeeQrMG6QGm7GQJtGUMnligDtg9,human_visual_count
 VID_20261122_060059_822.mp4,1cF2fHVgSX0fYE9LtavN8ZWWmFep0Soha,human_visual_count,15100,453,15067,0,0.0,0.876,24.5,,0,0,source_indexed
 VID_20261122_111157_360.mp4,1ZtpGSHpQJ3TTelFfOws3iyS3ekEAelDG,human_visual_count,26430,785,26400,0,0.0,0.751,21.02,,0,0,source_indexed
 VID_20261122_111219_148.mp4,1z7nTxR7Ey7KwboqY7KvKAyHNi78HjqC1,human_visual_count,15930,477,15900,0,0.0,0.742,25.16,,0,0,source_indexed
-VID_20261122_111720_184.mp4,1IaR8f81g39_vsDkVIjI810Vw6y4W0RmV,human_visual_count,28800,849,28767,0,12.6,0.713,14.72,,0,0,source_indexed
+VID_20261122_111720_184.mp4,1IaR8f81g39_vsDkVIjI810Vw6y4W0RmV,human_visual_count,28800,849,28767,0,12.6,0.713,14.72,source-danijumps,2,1,frame_reviewed
 VID_20261122_111819_109.mp4,1UsFPEsZGVdxzra3pjU5wHheEyuyOcZg6,human_visual_count,19970,593,19933,0,0.0,0.829,23.44,,0,0,source_indexed
 VID_20261122_112203_489.mp4,1ejkb73OX2LWhyuaRNuhDzmpx_jQAzzGg,human_visual_count,20030,601,20000,0,0.0,0.932,24.79,,0,0,source_indexed
 VID_20261123_034736_786.mp4,17HSn2ERkOyWFpUEgsThH03qjaFHoiUG9,human_visual_count,30930,922,30900,0,3.47,0.636,19.52,,0,0,source_indexed
 VID_20261123_034742_675.mp4,1KeA_P02UQQAXhR20yq22iXRdcfQJqdMo,human_visual_count,13930,416,13900,0,0.0,0.674,25.72,,0,0,source_indexed
-VID_20261123_034752_989.mp4,15pun-YUmYDsyHCXz_faZ4uABXXiYoRRx,human_visual_count,19670,586,19633,0,10.75,0.586,25.77,,0,0,source_indexed
+VID_20261123_034752_989.mp4,15pun-YUmYDsyHCXz_faZ4uABXXiYoRRx,human_visual_count,19670,586,19633,0,10.75,0.586,25.77,source-gym-side-profile,2,1,frame_reviewed
 VID_20261123_035306_912.mp4,1wnfclB__yittJqRl_D7xCAkcZ2EzlymQ,human_visual_count,23770,713,23733,0,0.0,0.748,18.37,,0,0,source_indexed
 VID_20261123_035446_000.mp4,1du4QWnGqA2q_jUkMwlz3lH6GJLc2kC_F,human_visual_count,21070,632,21033,0,0.0,0.895,23.26,,0,0,source_indexed
 VID_20261123_035703_026.mp4,11UCTOCFi1x4o6-ijO6-G1ZvlaRxVriDP,human_visual_count,25870,776,25833,0,0.0,0.914,33.63,,0,0,source_indexed
@@ -92,7 +92,7 @@ VID_20261128_111723_059.mp4,1xQ8VUcFGCx3-ocNkprymANKeG03pt87g,teacher_pseudo,183
 VID_20261128_111750_386.mp4,1Egfp003jMt2WwpfcZxV42uL6VWPUWClm,teacher_pseudo,18750,558,18567,0,0.0,0.88,24.73,,0,0,source_indexed
 VID_20261128_111820_876.mp4,1rVT_lv1rrlVDdSyKwszYPj96sIJeu5E9,teacher_pseudo,34980,1045,34800,0,0.0,0.935,17.51,,0,0,source_indexed
 VID_20261128_111908_653.mp4,1HNWm_Gwp3RSbRL4hzXHdyt5qfcrLaeuB,teacher_pseudo,20020,583,19833,0,5.15,0.579,27.79,,0,0,source_indexed
-VID_20261128_111930_145.mp4,13C3yxVS8-BQilyIRJ1-QettNzQS9FmbE,teacher_pseudo,21600,643,21433,0,8.24,0.544,24.57,,0,0,source_indexed
+VID_20261128_111930_145.mp4,13C3yxVS8-BQilyIRJ1-QettNzQS9FmbE,teacher_pseudo,21600,643,21433,0,8.24,0.544,24.57,source-shuffleflowstudio,2,2,frame_reviewed
 VID_20261128_112005_510.mp4,1RdAAYLm8OcCN2qOUnMn955Bm3XZ61IFu,teacher_pseudo,29690,885,29500,0,0.0,0.75,22.26,,0,0,source_indexed
 VID_20261128_112031_395.mp4,13VdDcaPk2PaIFhhB5jDnISrmXXYRfS1G,teacher_pseudo,24250,721,24100,0,0.0,0.796,20.67,,0,0,source_indexed
 VID_20261128_112129_393.mp4,1XnASdehaXq6n6INxZKk-3k6cH7GoE49e,teacher_pseudo,24970,744,24800,0,2.55,0.836,28.09,,0,0,source_indexed

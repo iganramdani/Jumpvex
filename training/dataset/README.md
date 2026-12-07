@@ -37,6 +37,13 @@ Validation reports coverage and rejects unknown videos, missing groups, invalid 
 overlaps, empty inputs and annotations without negative intervals. Manual review establishes
 label correctness. Group splitting, mining and retraining still require pipeline integration.
 
+`verified_zero_jump_sources.csv` records source-level corrections when visual review
+disproves a teacher pseudo count. `train_v18.py` applies these corrections to training
+records (including `#mlkit` variants) before generating targets and masks any
+cached Studio teacher probabilities for those windows during Live training.
+The original feature cache and pseudo-label CSV retain their historical values
+for provenance.
+
 | Artifact | Size | Description |
 | :--- | :---: | :--- |
 | **`features_v18.jvxbin`** | `7.62 MB` | Pre-extracted little-endian v18 binary feature dataset (all **115 videos**, **`90,769` active frames** × `20` canonical biomechanical + HPSS/optical features). Used by `training/vm_pipeline/train_v18.py` and JVM CI benchmarks. |
