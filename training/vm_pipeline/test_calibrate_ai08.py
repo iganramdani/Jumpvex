@@ -2,7 +2,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import numpy as np
 
@@ -26,6 +26,59 @@ def record(name, score, gt=1):
 
 
 class TestGroupedCalibration(unittest.TestCase):
+    def test_grouped_fit_trains_only_on_complement_and_excludes_external_miner(self):
+        import json
+        import fit_grouped_studio as fit
+
+        records = [{"name": str(i)} for i in range(5)]
+        splits = [([j for j in range(5) if j != i], [i]) for i in range(5)]
+        fold_scores = {"videos": 1, "total_gt": 2, "total_pred": 1, "total_abs_err": 1,
+                       "negative_fp": 0, "negative_intervals": 1,
+                       "negative_intervals_without_frames": 0, "reviewed_active_peaks": 1}
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / "cv.json"
+            with (patch.object(fit, "training_inputs", return_value=(records, splits, {}, {})),
+                  patch.object(fit, "train_models") as train,
+                  patch.object(fit, "score_fold", return_value=fold_scores) as score,
+                  patch.object(sys, "argv", ["fit", "--epochs", "1", "--output", str(output)])):
+                fit.main()
+            for i in range(5):
+                self.assertEqual(train.call_args_list[i].args[0], [r for r in records if r != records[i]])
+                self.assertFalse(train.call_args_list[i].kwargs["use_mined_peaks"])
+                self.assertEqual(score.call_args_list[i].args[0], [records[i]])
+            self.assertEqual(json.loads(output.read_text())["aggregate"]["strict_acc"], 50.0)
+
+    def test_fold_calibration_selects_threshold_using_only_fitting_sources(self):
+        import fit_grouped_studio as fit
+
+        training, validation = ["training"], ["validation"]
+        val_thresholds = []
+
+        def score(records, indices, candidate, negatives, active=None):
+            if records is validation:
+                val_thresholds.append(candidate.threshold)
+                return {"negative_fp": 0}
+            self.assertIs(records, training)
+            return {"negative_fp": int(candidate.threshold < .7), "total_gt": 100,
+                    "total_pred": 100, "total_abs_err": int(candidate.threshold * 100)}
+
+        with (patch.object(fit.ort, "InferenceSession"),
+              patch.object(fit, "prepare_records", side_effect=lambda rows, _: rows),
+              patch.object(fit, "score_records", side_effect=score)):
+            result = fit.score_fold(validation, "model", {}, {}, training)
+        self.assertEqual(result["train_selected_threshold"], .7)
+        self.assertEqual(val_thresholds, [.54, .7])
+
+    def test_reviewed_zero_count_used_in_cv(self):
+        rec = {"name": "VID_20261128_111930_145.mp4", "gt_jumps": 30,
+               "feats": np.zeros((2, 20)), "ts": [0, 33]}
+        session = Mock()
+        session.get_inputs.return_value = [Mock()]
+        prepared, = cv.prepare_records([rec], session)
+        self.assertEqual(prepared.gt_jumps, 0)
+        self.assertEqual(rec["gt_jumps"], 30)
+        session.run.assert_not_called()
+
     def test_standard_refractory_uses_elapsed_time_after_gate(self):
         rec = record("test", .9)
         scores = np.array([0, .7, .7, 0, .95, 0, .8, 0, 0])

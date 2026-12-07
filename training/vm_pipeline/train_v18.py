@@ -505,6 +505,7 @@ def train_models(
     use_compile: bool = False,
     mixed_backbone: bool = False,
     optuna_trial=None,
+    use_mined_peaks: bool = True,
 ) -> dict:
     records = apply_reviewed_zero_jump_overrides(records)
     torch.manual_seed(seed)
@@ -530,7 +531,8 @@ def train_models(
     )
     dataset_dir = Path(__file__).resolve().parents[1] / "dataset"
     neg_intervals_map = load_negative_intervals_map(dataset_dir / "intervals.csv")
-    mined_neg_peaks_map = load_mined_negative_peaks_map(dataset_dir / "mined_negatives_ai08.json")
+    mined_neg_peaks_map = (load_mined_negative_peaks_map(dataset_dir / "mined_negatives_ai08.json")
+                           if use_mined_peaks else {})
 
     dataset = []
     for r in records:

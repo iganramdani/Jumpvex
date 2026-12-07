@@ -25,7 +25,7 @@ from ai08_calibration import (build_grouped_kfold_splits,
                               load_negative_intervals_map,
                               load_verified_groups_map)
 from eval_holdout import passes_peak_consensus_gate, split_session_ranges, standard_peak_candidates
-from train_v18 import load_features_v18
+from train_v18 import REVIEWED_ZERO_JUMP_PATH, apply_reviewed_zero_jump_overrides, load_features_v18
 
 
 DATASET = Path(__file__).resolve().parents[1] / "dataset"
@@ -76,7 +76,7 @@ def prepare_records(records: list[dict[str, Any]], session: Any) -> list[Prepare
     """Run the fixed training model once per session; reuse scores for all candidates."""
     input_name = session.get_inputs()[0].name
     prepared = []
-    for rec in records:
+    for rec in apply_reviewed_zero_jump_overrides(records):
         features = np.asarray(rec["feats"], dtype=np.float32)
         timestamps = rec["ts"]
         if features.ndim != 2 or features.shape[1] < 18 or len(features) != len(timestamps):
@@ -128,11 +128,22 @@ def accepted_peaks(rec: PreparedRecord, candidate: Candidate) -> list[int]:
     return accepted
 
 
+def count_accuracies(total_gt: int, total_pred: int, total_abs_err: int) -> tuple[float, float]:
+    if total_gt:
+        strict = max(0.0, 100.0 * (1.0 - total_abs_err / total_gt))
+        volume = max(0.0, 100.0 * (1.0 - abs(total_pred - total_gt) / total_gt))
+    else:
+        strict = 100.0 if total_abs_err == 0 else 0.0
+        volume = 100.0 if total_pred == 0 else 0.0
+    return strict, volume
+
+
 def score_records(prepared: list[PreparedRecord], indices: list[int], candidate: Candidate,
-                  negatives: dict[str, list[tuple[int, int]]]) -> dict[str, Any]:
+                  negatives: dict[str, list[tuple[int, int]]],
+                  active: dict[str, list[tuple[int, int]]] | None = None) -> dict[str, Any]:
     """Score only the supplied validation indices, with half-open negative windows."""
     total_gt = total_pred = total_abs_err = negative_fp = 0
-    negative_intervals = negative_intervals_without_frames = 0
+    negative_intervals = negative_intervals_without_frames = active_peaks = 0
     for index in indices:
         rec = prepared[index]
         peaks = accepted_peaks(rec, candidate)
@@ -140,7 +151,9 @@ def score_records(prepared: list[PreparedRecord], indices: list[int], candidate:
         total_gt += rec.gt_jumps
         total_pred += prediction
         total_abs_err += abs(prediction - rec.gt_jumps)
-        windows = negatives.get(rec.name.removesuffix("#mlkit"), [])
+        base = rec.name.removesuffix("#mlkit")
+        windows = negatives.get(base, [])
+        active_windows = active.get(base, ()) if active else ()
         negative_intervals += len(windows)
         for start, end in windows:
             interval = (start, end)
@@ -149,19 +162,19 @@ def score_records(prepared: list[PreparedRecord], indices: list[int], candidate:
             negative_intervals_without_frames += rec.empty_interval_cache[interval]
         for peak in peaks:
             timestamp = int(rec.timestamps[peak])
+            if active_windows and any(start <= timestamp < end for start, end in active_windows):
+                active_peaks += 1
             if any(start <= timestamp < end for start, end in windows):
                 negative_fp += 1  # One false peak even if malformed windows overlap.
-    if total_gt:
-        strict = max(0.0, 100.0 * (1.0 - total_abs_err / total_gt))
-        volume = max(0.0, 100.0 * (1.0 - abs(total_pred - total_gt) / total_gt))
-    else:
-        strict = 100.0 if total_abs_err == 0 else 0.0
-        volume = 100.0 if total_pred == 0 else 0.0
-    return {"videos": len(indices), "total_gt": total_gt, "total_pred": total_pred,
+    strict, volume = count_accuracies(total_gt, total_pred, total_abs_err)
+    result = {"videos": len(indices), "total_gt": total_gt, "total_pred": total_pred,
             "total_abs_err": total_abs_err, "strict_acc": round(strict, 4),
             "vol_acc": round(volume, 4), "negative_intervals": negative_intervals,
             "negative_intervals_without_frames": negative_intervals_without_frames,
             "negative_fp": negative_fp}
+    if active is not None:
+        result["reviewed_active_peaks"] = active_peaks
+    return result
 
 
 def select_best(prepared: list[PreparedRecord], groups: dict[str, str],
@@ -201,8 +214,7 @@ def select_best(prepared: list[PreparedRecord], groups: dict[str, str],
         pred = sum(m["total_pred"] for m in metrics)
         abs_err = sum(m["total_abs_err"] for m in metrics)
         fp = sum(m["negative_fp"] for m in metrics)
-        strict = max(0.0, 100.0 * (1.0 - abs_err / gt)) if gt else (100.0 if abs_err == 0 else 0.0)
-        volume = max(0.0, 100.0 * (1.0 - abs(pred - gt) / gt)) if gt else (100.0 if pred == 0 else 0.0)
+        strict, volume = count_accuracies(gt, pred, abs_err)
         # Sort without rounding; stable numeric parameter order resolves exact ties.
         key = (fp, -strict, -volume, candidate.threshold,
                candidate.min_kinematic_lift, candidate.min_hip_lift, candidate.min_distal_conf)
@@ -243,7 +255,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--intervals", type=Path, default=DATASET / "intervals.csv")
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
     args = parser.parse_args(argv)
-    inputs = (args.features, args.model, args.groups, args.intervals)
+    inputs = (args.features, args.model, args.groups, args.intervals, REVIEWED_ZERO_JUMP_PATH)
     if args.output.resolve() in {path.resolve() for path in inputs}:
         parser.error("Output cannot overwrite an input")
 
@@ -263,7 +275,7 @@ def main(argv: list[str] | None = None) -> int:
     session = ort.InferenceSession(str(args.model), providers=["CPUExecutionProvider"])
     summary = select_best(prepare_records(records, session), groups, negatives)
     summary["input_sha256"] = {name: hashlib.sha256(path.read_bytes()).hexdigest()
-                               for name, path in zip(("features", "model", "groups", "intervals"), inputs)}
+                               for name, path in zip(("features", "model", "groups", "intervals", "reviewed_zero_jump"), inputs)}
     args.output.write_text(json.dumps(summary, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     print(f"GROUPED CV PASS: {summary['candidate_count']} candidates, "
           f"{summary['groups']} groups, {summary['best']['aggregate']}")

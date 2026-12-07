@@ -1,0 +1,779 @@
+{
+  "base_commit": "9b7a658",
+  "seed": 42,
+  "groups": 66,
+  "folds": 5,
+  "training": "Fresh Studio models per fold. MediaPipe feature cache, mixed-backbone augmentation, batch 64, focal gamma 1.5, Dice weight 0.15. No mined-peak cache.",
+  "decoder": "Session consensus at threshold 0.54, kinematic lift 0.020, hip lift 0.012, distal confidence 0.40.",
+  "labels": "Training video counts include teacher pseudo counts, with the reviewed zero-count override applied. Active peaks are a coverage proxy. One negative interval has no cached frames.",
+  "sha256": {
+    "features_v18.jvxbin": "ed620642029a28d0e333d318c3c731824b597cef36bfa906d525bc4f61a87b27",
+    "intervals.csv": "1e83ac4f6105b2cb3efc9f5e322604d59463be57db11bb9ff3ad9ea46f294674",
+    "verified_groups.csv": "a7ce9430c9da36d24e589a9e24234206d465e9bb77f655398a013615b8464858",
+    "verified_zero_jump_sources.csv": "332311f14ebd70305216be57ab943329e9e24884ac3cf91c504c18e5b224bd62"
+  },
+  "ablation_12_epochs": {
+    "original_training": {
+      "videos": 115,
+      "total_gt": 5861,
+      "total_pred": 3110,
+      "total_abs_err": 2845,
+      "negative_fp": 29,
+      "negative_intervals": 73,
+      "negative_intervals_without_frames": 1,
+      "reviewed_active_peaks": 188,
+      "strict_acc": 51.4588,
+      "vol_acc": 53.0626
+    },
+    "exclude_negatives_before_target_selection": {
+      "videos": 115,
+      "total_gt": 5861,
+      "total_pred": 3115,
+      "total_abs_err": 2840,
+      "negative_fp": 27,
+      "negative_intervals": 73,
+      "negative_intervals_without_frames": 1,
+      "reviewed_active_peaks": 188,
+      "strict_acc": 51.5441,
+      "vol_acc": 53.1479
+    },
+    "corrected_targets_plus_worst_negative_weight_0.035": {
+      "videos": 115,
+      "total_gt": 5861,
+      "total_pred": 360,
+      "total_abs_err": 5501,
+      "negative_fp": 3,
+      "negative_intervals": 73,
+      "negative_intervals_without_frames": 1,
+      "reviewed_active_peaks": 32,
+      "strict_acc": 6.1423,
+      "vol_acc": 6.1423
+    },
+    "corrected_targets_plus_lift_and_zoom_augmentation": {
+      "videos": 115,
+      "total_gt": 5861,
+      "total_pred": 3220,
+      "total_abs_err": 2767,
+      "negative_fp": 24,
+      "negative_intervals": 73,
+      "negative_intervals_without_frames": 1,
+      "reviewed_active_peaks": 179,
+      "strict_acc": 52.7896,
+      "vol_acc": 54.9394
+    },
+    "corrected_targets_ranked_by_prominence": {
+      "videos": 115,
+      "total_gt": 5861,
+      "total_pred": 2866,
+      "total_abs_err": 3143,
+      "negative_fp": 24,
+      "negative_intervals": 73,
+      "negative_intervals_without_frames": 1,
+      "reviewed_active_peaks": 180,
+      "strict_acc": 46.3743,
+      "vol_acc": 48.8995
+    },
+    "corrected_targets_plus_pulse_count_loss": {
+      "videos": 115,
+      "total_gt": 5861,
+      "total_pred": 4125,
+      "total_abs_err": 2056,
+      "negative_fp": 39,
+      "negative_intervals": 73,
+      "negative_intervals_without_frames": 1,
+      "reviewed_active_peaks": 216,
+      "strict_acc": 64.9207,
+      "vol_acc": 70.3805
+    },
+    "corrected_targets_and_tail_coverage": {
+      "videos": 115,
+      "total_gt": 5861,
+      "total_pred": 3178,
+      "total_abs_err": 2791,
+      "negative_fp": 29,
+      "negative_intervals": 73,
+      "negative_intervals_without_frames": 1,
+      "reviewed_active_peaks": 196,
+      "strict_acc": 52.3801,
+      "vol_acc": 54.2228
+    }
+  },
+  "comparison_160_epochs": {
+    "original_training": {
+      "default_kinematic_decoder": {
+        "total_gt": 5861,
+        "total_pred": 4949,
+        "total_abs_err": 1482,
+        "negative_fp": 41,
+        "reviewed_active_peaks": 594,
+        "strict_acc": 74.7142,
+        "vol_acc": 84.4395
+      },
+      "fixed_threshold": {
+        "videos": 115,
+        "total_gt": 5861,
+        "total_pred": 4949,
+        "total_abs_err": 1500,
+        "negative_fp": 41,
+        "negative_intervals": 73,
+        "negative_intervals_without_frames": 1,
+        "reviewed_active_peaks": 595,
+        "strict_acc": 74.4071,
+        "vol_acc": 84.4395
+      },
+      "train_selected_threshold": {
+        "videos": 115,
+        "total_gt": 5861,
+        "total_pred": 320,
+        "total_abs_err": 5547,
+        "negative_fp": 4,
+        "negative_intervals": 73,
+        "negative_intervals_without_frames": 1,
+        "reviewed_active_peaks": 36,
+        "strict_acc": 5.3574,
+        "vol_acc": 5.4598
+      },
+      "fixed_active_target_matching": {
+        "matched_within_70_ms": 393,
+        "weak_target_centers": 534
+      },
+      "folds": [
+        {
+          "fold": 1,
+          "fixed_validation": {
+            "videos": 23,
+            "total_gt": 1283,
+            "total_pred": 1006,
+            "total_abs_err": 293,
+            "strict_acc": 77.1629,
+            "vol_acc": 78.41,
+            "negative_intervals": 12,
+            "negative_intervals_without_frames": 0,
+            "negative_fp": 7,
+            "reviewed_active_peaks": 12
+          },
+          "fixed_training_strict_acc": 88.7287,
+          "fixed_training_negative_fp": 15,
+          "threshold_selected_on_training": 0.98,
+          "selected_training_negative_fp": 0,
+          "selected_validation": {
+            "videos": 23,
+            "total_gt": 1283,
+            "total_pred": 2,
+            "total_abs_err": 1281,
+            "strict_acc": 0.1559,
+            "vol_acc": 0.1559,
+            "negative_intervals": 12,
+            "negative_intervals_without_frames": 0,
+            "negative_fp": 0,
+            "reviewed_active_peaks": 0
+          },
+          "fixed_active_target_matching": {
+            "matched_within_70_ms": 12,
+            "weak_target_centers": 18
+          }
+        },
+        {
+          "fold": 2,
+          "fixed_validation": {
+            "videos": 23,
+            "total_gt": 987,
+            "total_pred": 809,
+            "total_abs_err": 196,
+            "strict_acc": 80.1418,
+            "vol_acc": 81.9656,
+            "negative_intervals": 14,
+            "negative_intervals_without_frames": 0,
+            "negative_fp": 5,
+            "reviewed_active_peaks": 13
+          },
+          "fixed_training_strict_acc": 87.5256,
+          "fixed_training_negative_fp": 29,
+          "threshold_selected_on_training": 0.95,
+          "selected_training_negative_fp": 0,
+          "selected_validation": {
+            "videos": 23,
+            "total_gt": 987,
+            "total_pred": 21,
+            "total_abs_err": 966,
+            "strict_acc": 2.1277,
+            "vol_acc": 2.1277,
+            "negative_intervals": 14,
+            "negative_intervals_without_frames": 0,
+            "negative_fp": 0,
+            "reviewed_active_peaks": 0
+          },
+          "fixed_active_target_matching": {
+            "matched_within_70_ms": 10,
+            "weak_target_centers": 12
+          }
+        },
+        {
+          "fold": 3,
+          "fixed_validation": {
+            "videos": 23,
+            "total_gt": 1000,
+            "total_pred": 884,
+            "total_abs_err": 252,
+            "strict_acc": 74.8,
+            "vol_acc": 88.4,
+            "negative_intervals": 11,
+            "negative_intervals_without_frames": 0,
+            "negative_fp": 3,
+            "reviewed_active_peaks": 36
+          },
+          "fixed_training_strict_acc": 89.2615,
+          "fixed_training_negative_fp": 20,
+          "threshold_selected_on_training": 0.95,
+          "selected_training_negative_fp": 0,
+          "selected_validation": {
+            "videos": 23,
+            "total_gt": 1000,
+            "total_pred": 149,
+            "total_abs_err": 851,
+            "strict_acc": 14.9,
+            "vol_acc": 14.9,
+            "negative_intervals": 11,
+            "negative_intervals_without_frames": 0,
+            "negative_fp": 1,
+            "reviewed_active_peaks": 6
+          },
+          "fixed_active_target_matching": {
+            "matched_within_70_ms": 27,
+            "weak_target_centers": 30
+          }
+        },
+        {
+          "fold": 4,
+          "fixed_validation": {
+            "videos": 23,
+            "total_gt": 1198,
+            "total_pred": 846,
+            "total_abs_err": 432,
+            "strict_acc": 63.9399,
+            "vol_acc": 70.6177,
+            "negative_intervals": 20,
+            "negative_intervals_without_frames": 0,
+            "negative_fp": 16,
+            "reviewed_active_peaks": 88
+          },
+          "fixed_training_strict_acc": 89.213,
+          "fixed_training_negative_fp": 11,
+          "threshold_selected_on_training": 0.95,
+          "selected_training_negative_fp": 0,
+          "selected_validation": {
+            "videos": 23,
+            "total_gt": 1198,
+            "total_pred": 128,
+            "total_abs_err": 1076,
+            "strict_acc": 10.1836,
+            "vol_acc": 10.6845,
+            "negative_intervals": 20,
+            "negative_intervals_without_frames": 0,
+            "negative_fp": 3,
+            "reviewed_active_peaks": 17
+          },
+          "fixed_active_target_matching": {
+            "matched_within_70_ms": 86,
+            "weak_target_centers": 104
+          }
+        },
+        {
+          "fold": 5,
+          "fixed_validation": {
+            "videos": 23,
+            "total_gt": 1393,
+            "total_pred": 1404,
+            "total_abs_err": 327,
+            "strict_acc": 76.5255,
+            "vol_acc": 99.2103,
+            "negative_intervals": 16,
+            "negative_intervals_without_frames": 1,
+            "negative_fp": 10,
+            "reviewed_active_peaks": 446
+          },
+          "fixed_training_strict_acc": 88.5184,
+          "fixed_training_negative_fp": 27,
+          "threshold_selected_on_training": 0.98,
+          "selected_training_negative_fp": 0,
+          "selected_validation": {
+            "videos": 23,
+            "total_gt": 1393,
+            "total_pred": 20,
+            "total_abs_err": 1373,
+            "strict_acc": 1.4358,
+            "vol_acc": 1.4358,
+            "negative_intervals": 16,
+            "negative_intervals_without_frames": 1,
+            "negative_fp": 0,
+            "reviewed_active_peaks": 13
+          },
+          "fixed_active_target_matching": {
+            "matched_within_70_ms": 258,
+            "weak_target_centers": 370
+          }
+        }
+      ]
+    },
+    "corrected_targets_tail_coverage_and_event_count_loss": {
+      "default_kinematic_decoder": {
+        "total_gt": 5861,
+        "total_pred": 4689,
+        "total_abs_err": 1614,
+        "negative_fp": 38,
+        "reviewed_active_peaks": 491,
+        "strict_acc": 72.462,
+        "vol_acc": 80.0034
+      },
+      "fixed_threshold": {
+        "videos": 115,
+        "total_gt": 5861,
+        "total_pred": 4693,
+        "total_abs_err": 1618,
+        "negative_fp": 39,
+        "negative_intervals": 73,
+        "negative_intervals_without_frames": 1,
+        "reviewed_active_peaks": 492,
+        "strict_acc": 72.3938,
+        "vol_acc": 80.0717
+      },
+      "train_selected_threshold": {
+        "videos": 115,
+        "total_gt": 5861,
+        "total_pred": 4353,
+        "total_abs_err": 1750,
+        "negative_fp": 37,
+        "negative_intervals": 73,
+        "negative_intervals_without_frames": 1,
+        "reviewed_active_peaks": 401,
+        "strict_acc": 70.1416,
+        "vol_acc": 74.2706
+      },
+      "fixed_active_target_matching": {
+        "matched_within_70_ms": 330,
+        "weak_target_centers": 534
+      },
+      "folds": [
+        {
+          "fold": 1,
+          "fixed_validation": {
+            "videos": 23,
+            "total_gt": 1283,
+            "total_pred": 1023,
+            "total_abs_err": 294,
+            "strict_acc": 77.085,
+            "vol_acc": 79.735,
+            "negative_intervals": 12,
+            "negative_intervals_without_frames": 0,
+            "negative_fp": 7,
+            "reviewed_active_peaks": 12
+          },
+          "fixed_training_strict_acc": 86.6317,
+          "fixed_training_negative_fp": 3,
+          "threshold_selected_on_training": 0.6,
+          "selected_training_negative_fp": 0,
+          "selected_validation": {
+            "videos": 23,
+            "total_gt": 1283,
+            "total_pred": 989,
+            "total_abs_err": 308,
+            "strict_acc": 75.9938,
+            "vol_acc": 77.085,
+            "negative_intervals": 12,
+            "negative_intervals_without_frames": 0,
+            "negative_fp": 6,
+            "reviewed_active_peaks": 13
+          },
+          "fixed_active_target_matching": {
+            "matched_within_70_ms": 12,
+            "weak_target_centers": 18
+          }
+        },
+        {
+          "fold": 2,
+          "fixed_validation": {
+            "videos": 23,
+            "total_gt": 987,
+            "total_pred": 775,
+            "total_abs_err": 212,
+            "strict_acc": 78.5208,
+            "vol_acc": 78.5208,
+            "negative_intervals": 14,
+            "negative_intervals_without_frames": 0,
+            "negative_fp": 4,
+            "reviewed_active_peaks": 9
+          },
+          "fixed_training_strict_acc": 86.1305,
+          "fixed_training_negative_fp": 0,
+          "threshold_selected_on_training": 0.5,
+          "selected_training_negative_fp": 0,
+          "selected_validation": {
+            "videos": 23,
+            "total_gt": 987,
+            "total_pred": 802,
+            "total_abs_err": 189,
+            "strict_acc": 80.8511,
+            "vol_acc": 81.2563,
+            "negative_intervals": 14,
+            "negative_intervals_without_frames": 0,
+            "negative_fp": 4,
+            "reviewed_active_peaks": 11
+          },
+          "fixed_active_target_matching": {
+            "matched_within_70_ms": 7,
+            "weak_target_centers": 12
+          }
+        },
+        {
+          "fold": 3,
+          "fixed_validation": {
+            "videos": 23,
+            "total_gt": 1000,
+            "total_pred": 767,
+            "total_abs_err": 313,
+            "strict_acc": 68.7,
+            "vol_acc": 76.7,
+            "negative_intervals": 11,
+            "negative_intervals_without_frames": 0,
+            "negative_fp": 4,
+            "reviewed_active_peaks": 32
+          },
+          "fixed_training_strict_acc": 84.5711,
+          "fixed_training_negative_fp": 6,
+          "threshold_selected_on_training": 0.7,
+          "selected_training_negative_fp": 0,
+          "selected_validation": {
+            "videos": 23,
+            "total_gt": 1000,
+            "total_pred": 620,
+            "total_abs_err": 422,
+            "strict_acc": 57.8,
+            "vol_acc": 62.0,
+            "negative_intervals": 11,
+            "negative_intervals_without_frames": 0,
+            "negative_fp": 4,
+            "reviewed_active_peaks": 26
+          },
+          "fixed_active_target_matching": {
+            "matched_within_70_ms": 23,
+            "weak_target_centers": 30
+          }
+        },
+        {
+          "fold": 4,
+          "fixed_validation": {
+            "videos": 23,
+            "total_gt": 1198,
+            "total_pred": 849,
+            "total_abs_err": 409,
+            "strict_acc": 65.8598,
+            "vol_acc": 70.8681,
+            "negative_intervals": 20,
+            "negative_intervals_without_frames": 0,
+            "negative_fp": 14,
+            "reviewed_active_peaks": 82
+          },
+          "fixed_training_strict_acc": 88.0763,
+          "fixed_training_negative_fp": 0,
+          "threshold_selected_on_training": 0.45,
+          "selected_training_negative_fp": 0,
+          "selected_validation": {
+            "videos": 23,
+            "total_gt": 1198,
+            "total_pred": 914,
+            "total_abs_err": 364,
+            "strict_acc": 69.616,
+            "vol_acc": 76.2938,
+            "negative_intervals": 20,
+            "negative_intervals_without_frames": 0,
+            "negative_fp": 15,
+            "reviewed_active_peaks": 84
+          },
+          "fixed_active_target_matching": {
+            "matched_within_70_ms": 79,
+            "weak_target_centers": 104
+          }
+        },
+        {
+          "fold": 5,
+          "fixed_validation": {
+            "videos": 23,
+            "total_gt": 1393,
+            "total_pred": 1279,
+            "total_abs_err": 390,
+            "strict_acc": 72.0029,
+            "vol_acc": 91.8162,
+            "negative_intervals": 16,
+            "negative_intervals_without_frames": 1,
+            "negative_fp": 10,
+            "reviewed_active_peaks": 357
+          },
+          "fixed_training_strict_acc": 85.3626,
+          "fixed_training_negative_fp": 5,
+          "threshold_selected_on_training": 0.7,
+          "selected_training_negative_fp": 0,
+          "selected_validation": {
+            "videos": 23,
+            "total_gt": 1393,
+            "total_pred": 1028,
+            "total_abs_err": 467,
+            "strict_acc": 66.4752,
+            "vol_acc": 73.7976,
+            "negative_intervals": 16,
+            "negative_intervals_without_frames": 1,
+            "negative_fp": 8,
+            "reviewed_active_peaks": 267
+          },
+          "fixed_active_target_matching": {
+            "matched_within_70_ms": 209,
+            "weak_target_centers": 370
+          }
+        }
+      ]
+    },
+    "corrected_targets_and_tail_coverage": {
+      "default_kinematic_decoder": {
+        "total_gt": 5861,
+        "total_pred": 4793,
+        "total_abs_err": 1604,
+        "negative_fp": 44,
+        "reviewed_active_peaks": 483,
+        "strict_acc": 72.6327,
+        "vol_acc": 81.7779
+      },
+      "fixed_threshold": {
+        "videos": 115,
+        "total_gt": 5861,
+        "total_pred": 4785,
+        "total_abs_err": 1618,
+        "negative_fp": 45,
+        "negative_intervals": 73,
+        "negative_intervals_without_frames": 1,
+        "reviewed_active_peaks": 484,
+        "strict_acc": 72.3938,
+        "vol_acc": 81.6414
+      },
+      "train_selected_threshold": {
+        "videos": 115,
+        "total_gt": 5861,
+        "total_pred": 743,
+        "total_abs_err": 5118,
+        "negative_fp": 4,
+        "negative_intervals": 73,
+        "negative_intervals_without_frames": 1,
+        "reviewed_active_peaks": 98,
+        "strict_acc": 12.677,
+        "vol_acc": 12.677
+      },
+      "fixed_active_target_matching": {
+        "matched_within_70_ms": 346,
+        "weak_target_centers": 534
+      },
+      "folds": [
+        {
+          "fold": 1,
+          "fixed_validation": {
+            "videos": 23,
+            "total_gt": 1283,
+            "total_pred": 1024,
+            "total_abs_err": 299,
+            "strict_acc": 76.6952,
+            "vol_acc": 79.8129,
+            "negative_intervals": 12,
+            "negative_intervals_without_frames": 0,
+            "negative_fp": 8,
+            "reviewed_active_peaks": 13
+          },
+          "fixed_training_strict_acc": 89.4277,
+          "fixed_training_negative_fp": 20,
+          "threshold_selected_on_training": 0.95,
+          "selected_training_negative_fp": 0,
+          "selected_validation": {
+            "videos": 23,
+            "total_gt": 1283,
+            "total_pred": 277,
+            "total_abs_err": 1006,
+            "strict_acc": 21.59,
+            "vol_acc": 21.59,
+            "negative_intervals": 12,
+            "negative_intervals_without_frames": 0,
+            "negative_fp": 2,
+            "reviewed_active_peaks": 3
+          },
+          "fixed_active_target_matching": {
+            "matched_within_70_ms": 12,
+            "weak_target_centers": 18
+          }
+        },
+        {
+          "fold": 2,
+          "fixed_validation": {
+            "videos": 23,
+            "total_gt": 987,
+            "total_pred": 837,
+            "total_abs_err": 192,
+            "strict_acc": 80.5471,
+            "vol_acc": 84.8024,
+            "negative_intervals": 14,
+            "negative_intervals_without_frames": 0,
+            "negative_fp": 6,
+            "reviewed_active_peaks": 12
+          },
+          "fixed_training_strict_acc": 89.7825,
+          "fixed_training_negative_fp": 20,
+          "threshold_selected_on_training": 0.95,
+          "selected_training_negative_fp": 0,
+          "selected_validation": {
+            "videos": 23,
+            "total_gt": 987,
+            "total_pred": 112,
+            "total_abs_err": 875,
+            "strict_acc": 11.3475,
+            "vol_acc": 11.3475,
+            "negative_intervals": 14,
+            "negative_intervals_without_frames": 0,
+            "negative_fp": 0,
+            "reviewed_active_peaks": 0
+          },
+          "fixed_active_target_matching": {
+            "matched_within_70_ms": 9,
+            "weak_target_centers": 12
+          }
+        },
+        {
+          "fold": 3,
+          "fixed_validation": {
+            "videos": 23,
+            "total_gt": 1000,
+            "total_pred": 770,
+            "total_abs_err": 334,
+            "strict_acc": 66.6,
+            "vol_acc": 77.0,
+            "negative_intervals": 11,
+            "negative_intervals_without_frames": 0,
+            "negative_fp": 4,
+            "reviewed_active_peaks": 36
+          },
+          "fixed_training_strict_acc": 88.8089,
+          "fixed_training_negative_fp": 24,
+          "threshold_selected_on_training": 0.95,
+          "selected_training_negative_fp": 0,
+          "selected_validation": {
+            "videos": 23,
+            "total_gt": 1000,
+            "total_pred": 136,
+            "total_abs_err": 864,
+            "strict_acc": 13.6,
+            "vol_acc": 13.6,
+            "negative_intervals": 11,
+            "negative_intervals_without_frames": 0,
+            "negative_fp": 1,
+            "reviewed_active_peaks": 7
+          },
+          "fixed_active_target_matching": {
+            "matched_within_70_ms": 25,
+            "weak_target_centers": 30
+          }
+        },
+        {
+          "fold": 4,
+          "fixed_validation": {
+            "videos": 23,
+            "total_gt": 1198,
+            "total_pred": 862,
+            "total_abs_err": 430,
+            "strict_acc": 64.1068,
+            "vol_acc": 71.9533,
+            "negative_intervals": 20,
+            "negative_intervals_without_frames": 0,
+            "negative_fp": 17,
+            "reviewed_active_peaks": 85
+          },
+          "fixed_training_strict_acc": 89.7062,
+          "fixed_training_negative_fp": 13,
+          "threshold_selected_on_training": 0.98,
+          "selected_training_negative_fp": 0,
+          "selected_validation": {
+            "videos": 23,
+            "total_gt": 1198,
+            "total_pred": 20,
+            "total_abs_err": 1178,
+            "strict_acc": 1.6694,
+            "vol_acc": 1.6694,
+            "negative_intervals": 20,
+            "negative_intervals_without_frames": 0,
+            "negative_fp": 0,
+            "reviewed_active_peaks": 2
+          },
+          "fixed_active_target_matching": {
+            "matched_within_70_ms": 81,
+            "weak_target_centers": 104
+          }
+        },
+        {
+          "fold": 5,
+          "fixed_validation": {
+            "videos": 23,
+            "total_gt": 1393,
+            "total_pred": 1292,
+            "total_abs_err": 363,
+            "strict_acc": 73.9411,
+            "vol_acc": 92.7495,
+            "negative_intervals": 16,
+            "negative_intervals_without_frames": 1,
+            "negative_fp": 10,
+            "reviewed_active_peaks": 338
+          },
+          "fixed_training_strict_acc": 88.9436,
+          "fixed_training_negative_fp": 21,
+          "threshold_selected_on_training": 0.95,
+          "selected_training_negative_fp": 0,
+          "selected_validation": {
+            "videos": 23,
+            "total_gt": 1393,
+            "total_pred": 198,
+            "total_abs_err": 1195,
+            "strict_acc": 14.2139,
+            "vol_acc": 14.2139,
+            "negative_intervals": 16,
+            "negative_intervals_without_frames": 1,
+            "negative_fp": 1,
+            "reviewed_active_peaks": 86
+          },
+          "fixed_active_target_matching": {
+            "matched_within_70_ms": 219,
+            "weak_target_centers": 370
+          }
+        }
+      ]
+    }
+  },
+  "combined_loss_experiment": "Added a 0.15-weighted smooth L1 loss on total positive variation of the jump probability versus the weak target, normalized per window by max(target variation, 1). Added a 0.01-weighted negative log survival loss on the largest joint event/activity score at a reviewed frame per window. These losses were evaluated as an experiment.",
+  "training_data_only": true,
+  "combined_loss_oof_grid_diagnostic": {
+    "method": "Swept the existing decoder grid on the out-of-fold predictions. This describes the observed grid frontier.",
+    "candidate_count": 202,
+    "best_parameters": {
+      "threshold": 0.98,
+      "min_kinematic_lift": 0.03,
+      "min_hip_lift": 0.012,
+      "min_distal_conf": 0.4
+    },
+    "best_aggregate": {
+      "videos": 115,
+      "total_gt": 5861,
+      "total_pred": 99,
+      "total_abs_err": 5762,
+      "strict_acc": 1.6891,
+      "vol_acc": 1.6891,
+      "negative_fp": 0,
+      "negative_intervals": 73,
+      "negative_intervals_without_frames": 1
+    },
+    "eligible_for_promotion": false
+  },
+  "threshold_selection": "On fitting sources only, minimize reviewed-negative peaks, then absolute count error, then volume error, then threshold. Tested thresholds were 0.45, 0.50, 0.54, 0.60, 0.70, 0.80, 0.85, 0.90, 0.95, 0.98, 0.995.",
+  "active_target_matching": "One-to-one chronological matching to weak target centers within each reviewed active interval, tolerance 70 ms. Both arms use the corrected target generator.",
+  "implementation_decision": "The evaluated target, tail-window, and auxiliary-loss changes lowered source-disjoint accuracy or raised reviewed false peaks. They remain experimental findings and were removed from the training path. The committed grouped-fit runner disables the historical mined-peak cache because it was produced by a model that saw all source groups. Reviewed zero-count calibration is applied during scoring.",
+  "decoder_parity_decision": "The gate and decoder were unchanged because the training-only evidence did not justify changing them."
+}
