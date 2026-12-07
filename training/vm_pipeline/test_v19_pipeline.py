@@ -9,6 +9,17 @@ import extract_poses  # noqa: E402
 import train_v18  # noqa: E402
 
 
+class TestVerifiedGroups(unittest.TestCase):
+    def test_pairs_share_group_and_holdout_alias_is_rejected(self):
+        import io
+        groups = extract_poses.read_verified_groups(io.StringIO(
+            "filename,athlete_group\na.mp4,athlete-a\n"), {"reserved.mp4"})
+        self.assertEqual(groups["a.mp4"], groups["a.mp4#mlkit"])
+        with self.assertRaises(ValueError):
+            extract_poses.read_verified_groups(io.StringIO(
+                "filename,athlete_group\nreserved.mp4#mlkit,athlete-a\n"), {"reserved.mp4"})
+
+
 class TestV19PipelineAI06(unittest.TestCase):
     def test_ai06_subband_hpss_parity_and_coincidence_guard(self):
         n = 128

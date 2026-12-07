@@ -556,12 +556,30 @@ def write_features_v18_jvxbin(out_path: Path, records: list[dict]) -> None:
             f.write(feats.astype("<f4").tobytes())
 
 
+def read_verified_groups(stream, holdout_names):
+    """Read manually verified CSV assignments shared by both feature backbones."""
+    groups = {}
+    reader = csv.DictReader(stream)
+    if reader.fieldnames != ["filename", "athlete_group"]:
+        raise ValueError("Expected CSV header filename,athlete_group")
+    for row in reader:
+        name = (row["filename"] or "").strip()
+        group = (row["athlete_group"] or "").strip()
+        if (not name or not group or name.endswith("#mlkit") or name in holdout_names
+                or name in groups or group.startswith("grp_") or any(c in group for c in "\t\r\n")):
+            raise ValueError(f"Invalid or reserved group assignment on line {reader.line_num}")
+        groups[name] = groups[name + "#mlkit"] = group
+    return groups
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Extract 20-channel FeatureFrame cache (features_v18.jvxbin)")
     parser.add_argument("--dataset-dir", default="training/dataset")
     parser.add_argument("--gt-csv", default="training/dataset/ground_truth_all_videos.csv")
     parser.add_argument("--extra-gt-csv", default="training/dataset/ground_truth_new51_pseudo.csv")
     parser.add_argument("--manifest", default="")
+    parser.add_argument("--verified-groups", type=Path,
+                        help="CSV of verified filename,athlete_group assignments for training videos")
     parser.add_argument("--out-bin", default="training/dataset/features_v18.jvxbin")
     parser.add_argument("--out-manifest", default="training/dataset/manifest_v18.tsv")
     parser.add_argument("--mixed-backbone", action="store_true", help="Emit paired MediaPipe + ML Kit domain records")
@@ -569,6 +587,11 @@ def main() -> int:
     args = parser.parse_args()
 
     ds_dir = Path(args.dataset_dir)
+    groups = {}
+    if args.verified_groups:
+        reserved = (ds_dir / "manifest_holdout20.tsv").read_text().splitlines()
+        with args.verified_groups.open(newline="", encoding="utf-8") as stream:
+            groups = read_verified_groups(stream, {line.split("\t")[1] for line in reserved if line.strip()})
     mlkit_poses_dir = Path(args.mlkit_poses_dir)
     gt_map = {}
 
@@ -608,7 +631,7 @@ def main() -> int:
         if len(ts) == 0:
             continue
         records.append({"name": fname, "ts": ts, "feats": feats, "gt_jumps": gt, "is_ijrc": is_ijrc, "has_3d": 1})
-        athlete_group = f"grp_{idx % 8}"
+        athlete_group = groups.get(fname, "")
         manifest_lines.append(f"{vid_id}\t{fname}\t{w}\t{h}\t{dur}\t{gt}\t{is_ijrc}\t{athlete_group}\t{notes}")
 
         if args.mixed_backbone:
