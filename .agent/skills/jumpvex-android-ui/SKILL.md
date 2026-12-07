@@ -19,6 +19,14 @@ description: Android UI/UX design system, workout lifecycle guards, and Media3 v
 ## Media3 Video Export & Watermark
 - **Golden-Ratio Top-Left Watermark:** Align the Jumpvex watermark to the top-left golden-ratio safe inset across all export resolutions (`720p`, `1080p`, `4K`) and aspect ratios (`9:16`, `16:9`, `1:1`), scaling proportionally to the shorter edge.
 
+## Probabilistic AI States & Layout Constraints
+- **Layout Constraint Engine:** Cap active HUD/Studio cards to `2–3` per screen with fixed-height slots (`zero layout shift` during live telemetry or analysis updates) and place confirmation/export actions in bottom sheets.
+- **Probabilistic AI States (Offline CV/DSP):**
+  - **Progressive Thinking:** Show concise stage progress (e.g., pose -> audio -> VAR) instead of generic spinners.
+  - **Low Confidence / Ambiguous:** Offer 1-tap disambiguation/recovery cues (e.g., step back, switch scan mode) without forcing a full session restart.
+  - **Correction & HITL (`[SIG-08]`):** Support inline jump-count/peak correction and explicit-consent `.jvxfix` export.
+  - **Deterministic Escape Hatch:** Always keep manual frame-step (`[-1]/[+1] Frame`) and manual controls accessible when automated detection is uncertain.
+
 ## Promoted Fixes
 - [UI-08]: Hide Video Studio avatar skin bar until Bot is active, auto-hide sub-tabs during playback, pause playback on +/-1 frame step with haptic tick, and strip duplicate % from analysis stage labels
 - [UI-01]: Render 3D rope catenary phase arc, Athlete HUD metrics, and athlete-friendly Studio labels without allocating in the draw loop.
