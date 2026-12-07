@@ -1,8 +1,8 @@
 # AI-08 annotation provenance
 
-Coverage currently includes 48 of the 115 training videos across 23 source groups,
-with 68 labeled intervals (33 negative). Three videos use historical human
-annotations and 45 have newly inspected intervals. The other 67 videos require
+Coverage currently includes 58 of the 115 training videos across 28 source groups,
+with 78 labeled intervals (38 negative). Three videos use historical human
+annotations and 55 have newly inspected intervals. The other 57 videos require
 source-video review. Partial intervals do not establish full-video coverage.
 
 The three `source-cenxiaolin1` assignments and active intervals were transcribed from
@@ -267,14 +267,14 @@ timestamps. It used the existing 0.54 Studio score threshold, without tuning,
 and selected raw peaks only when their timestamps lay in reviewed negative
 intervals. The resulting `mined_negatives_ai08.json` records input SHA-256
 hashes, interval coverage, frame indexes, scores, source groups and whether the
-baseline kinematic gate accepted each peak. It contains 31 raw candidates, 22
+baseline kinematic gate accepted each peak. It contains 35 raw candidates, 26
 accepted by that gate; seven accepted candidates occur in `054122_000`.
 One reviewed black-outro interval (`054258_297`, [11500,12000) ms) has no
 cached feature frames and cannot contribute candidates. The reviewed windows
 include edited frozen outros as well as physical non-workout activities.
 
 The gate result is based on session-reset inference and is not an official
-hold-out result or a separately calibrated decoder. At the time of this regeneration, annotations covered 48 of 115
+hold-out result or a separately calibrated decoder. At the time of this regeneration, annotations covered 58 of 115
 training videos; group identifiers reflect scene and watermark evidence rather
 than confirmed independent athletes. These candidates have not been integrated
 into target generation, used for retraining, or evaluated for model improvement.
@@ -323,3 +323,33 @@ at 10 fps. Labels apply only to the windows below, not to whole-video counts.
 The first clip decodes to 23.767 s and the second to 20.767 s. All three
 half-open windows fit within both decoded and manifest durations. Other motion,
 including the second clip's boxing-footwork sequence, remains unlabeled.
+
+## Next ten training source reviews, 2026-12-07
+
+The next ten `source_indexed` entries in audit order were fetched from their
+Drive IDs. Every decoded frame in [2000,2500) ms was inspected (15 frames at
+30 fps per clip). Only [2300,2500) of the second clip is labeled because the
+earlier frames contain a transition from skipping to a side swing. Labels are
+partial interval reviews, not new whole-video counts. Boxing footwork negatives
+may contain airborne steps but no jump-rope events. Watermarks establish source
+groups, not verified athlete identity. Uninspected portions remain unknown.
+
+| Video | Drive ID | Group | Window (ms) | Label and observation | Decoded duration (s) | Raw MP4 SHA-256 |
+| --- | --- | --- | --- | --- | --- | --- |
+| `VID_20261122_055703_487.mp4` | `17O5GpaeeQrMG6QGm7GQJtGUMnligDtg9` | `source-violetta-komarevtseva` | [2000,2500) | active: Rope cycles with airborne alternating-foot skips; VIOLETTA.KOMAREVTSEVA watermark. | 18.233333 | `29c233d31e57b29583099a65ba29469c40770294cf95f6b04b57b075a1b744de` |
+| `VID_20261122_060059_822.mp4` | `1cF2fHVgSX0fYE9LtavN8ZWWmFep0Soha` | `source-adelele` | [2300,2500) | negative: Grounded wide stance and side swing; ADELELELEEEEE watermark matches the existing adelele source. | 15.100000 | `fa930bc54b037004dde4cf77674b28bd71a0bf86d96c34c677516acf1ebf3c25` |
+| `VID_20261123_040328_280.mp4` | `18QsI4SW6-4eTYrz1uco1_5yhTyAF7XKg` | `source-dnevniknastii` | [2000,2500) | active: Airborne rope skipping outdoors; DNEVNIKNASTII watermark. | 35.566667 | `69b6cad6d6dda1747435cb2a121667fbbc7f2800a7604567b9d687505caadc86` |
+| `VID_20261123_040453_610.mp4` | `1DUMVsJ6W_L_b6EvUazphjcmfLN4alU0R` | `source-alwaysghadi` | [2000,2500) | active: Rope rotation and airborne skipping in gym; ALWAYSGHADI watermark. | 34.266667 | `f25b58aae3e5cfb5097961b02e04ee0644345eac78ffb368dd6d8a5db2c98bbd` |
+| `VID_20261123_040631_603.mp4` | `1x47FU5tecnIPg6XR2ecPBVC2hEYZmVdo` | `source-svenkristoper` | [2000,2500) | active: Two-foot airborne rope skips in garage; SVENKRISTOPER watermark. | 63.933333 | `7f2519cbb719d30ea2efad126af16f4cf8ea166c10d0d7496af1f8d03613a37c` |
+| `VID_20261123_040943_357.mp4` | `1u77y7ijnsvqQTyVDluCXn28nG2qlidXc` | `source-boxernaghiyev` | [2000,2500) | negative: Agility-ladder boxing footwork without a rope; BOXERNAGHIYEV watermark. | 17.533333 | `a0bf5c2f64dfa8c8daf8f28442cef00a73cf98266797be513ef007eaf1cf66bf` |
+| `VID_20261123_041057_815.mp4` | `1VLPyayoJF8CPH4_0mbm-Bz2f0ey2ZLyT` | `source-farxod-coach-boxing` | [2000,2500) | negative: Boxing footwork and punches without a rope; FARXOD_COACH_BOXING watermark. | 17.333333 | `5a9fb83dd6b05b5235b5b95dae0c8dc0b439579cbad5692756f0888beab4a355` |
+| `VID_20261123_041108_722.mp4` | `1xj-we1WoYtNcIhvooG3G0s-PJ_jy65dn` | `source-igor-ivanchenko` | [2000,2500) | negative: Outdoor boxing footwork without a rope; IGOR_1VANCHENKO watermark. | 45.633333 | `3039a6fea37ae61db85366644ad2b92d9ff6bc7590be4759f5690b2d0d3cf423` |
+| `VID_20261123_041309_140.mp4` | `1LtTb-qclDf9PhQwIV9TC4akjIdTgZKeo` | `source-alwaysghadi` | [2000,2500) | active: Rope passes beneath airborne feet; ALWAYSGHADI watermark. | 13.966667 | `38fe9e0e4b09851a3299608d1647166a1bfb6f931aeb01026b0b671edf1600d9` |
+| `VID_20261123_041415_375.mp4` | `1jLeM0rU6k-RgISMJe4vMaBlxzfyg9xdL` | `source-alwaysghadi` | [2000,2500) | negative: Grounded dance steps and one-handed rope side swings without a pass beneath feet; ALWAYSGHADI watermark. | 35.900000 | `27601b76da1c270748e02479dc211154a84971919d4fb4d28822107b8a025892` |
+
+Mining was regenerated with the unchanged Studio model and 0.54 threshold. It
+now covers 38 negative intervals and yields 35 raw peaks (26 pass the baseline
+kinematic gate). One interval still lacks cached frames. Annotation validation
+and all five mining unit tests passed. The unit-test command used
+`PYTHONPATH=training/vm_pipeline` to resolve the existing script imports;
+no pipeline source changes were needed.

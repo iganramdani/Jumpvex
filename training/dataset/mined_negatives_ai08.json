@@ -5,15 +5,15 @@
   "sha256": {
     "features": "ed620642029a28d0e333d318c3c731824b597cef36bfa906d525bc4f61a87b27",
     "model": "fbdfbcea033dec80087c5acfb79a02ec8e0822df228f4609731689e00853f1a0",
-    "groups": "bbd38bdbd9b280c912e1ef610970aea8a864927398f521cbfe88ea35842b9e87",
-    "intervals": "d6f637310ade4d733c263c04953d7723028332eef90b675551435f299bfc3a84"
+    "groups": "40e8daaccf4f3858957759afdb12aa9d833aa7cda4f8007172c4fab05c197541",
+    "intervals": "147db2ff083f13bb8f1b29437f3880cc688e9342e7bd1b7ced9ac2491be815a9"
   },
   "annotation_summary": {
-    "grouped_videos": 48,
+    "grouped_videos": 58,
     "total_training_videos": 115,
-    "groups": 23,
-    "intervals": 68,
-    "negative_intervals": 33
+    "groups": 28,
+    "intervals": 78,
+    "negative_intervals": 38
   },
   "coverage": [
     {
@@ -101,6 +101,12 @@
       "cached_frames": 96
     },
     {
+      "filename": "VID_20261122_060059_822.mp4",
+      "interval_start_ms": 2300.0,
+      "interval_end_ms": 2500.0,
+      "cached_frames": 6
+    },
+    {
       "filename": "VID_20261122_111157_360.mp4",
       "interval_start_ms": 2000.0,
       "interval_end_ms": 2500.0,
@@ -180,6 +186,30 @@
     },
     {
       "filename": "VID_20261123_040935_458.mp4",
+      "interval_start_ms": 2000.0,
+      "interval_end_ms": 2500.0,
+      "cached_frames": 15
+    },
+    {
+      "filename": "VID_20261123_040943_357.mp4",
+      "interval_start_ms": 2000.0,
+      "interval_end_ms": 2500.0,
+      "cached_frames": 15
+    },
+    {
+      "filename": "VID_20261123_041057_815.mp4",
+      "interval_start_ms": 2000.0,
+      "interval_end_ms": 2500.0,
+      "cached_frames": 15
+    },
+    {
+      "filename": "VID_20261123_041108_722.mp4",
+      "interval_start_ms": 2000.0,
+      "interval_end_ms": 2500.0,
+      "cached_frames": 15
+    },
+    {
+      "filename": "VID_20261123_041415_375.mp4",
       "interval_start_ms": 2000.0,
       "interval_end_ms": 2500.0,
       "cached_frames": 15
@@ -513,6 +543,46 @@
       "frame_index": 61,
       "timestamp_ms": 2033,
       "score": 0.8994483947753906,
+      "interval_start_ms": 2000.0,
+      "interval_end_ms": 2500.0
+    },
+    {
+      "filename": "VID_20261123_040943_357.mp4",
+      "source_group": "source-boxernaghiyev",
+      "baseline_gate_pass": true,
+      "frame_index": 65,
+      "timestamp_ms": 2167,
+      "score": 0.9580860733985901,
+      "interval_start_ms": 2000.0,
+      "interval_end_ms": 2500.0
+    },
+    {
+      "filename": "VID_20261123_041057_815.mp4",
+      "source_group": "source-farxod-coach-boxing",
+      "baseline_gate_pass": true,
+      "frame_index": 74,
+      "timestamp_ms": 2467,
+      "score": 0.7910211682319641,
+      "interval_start_ms": 2000.0,
+      "interval_end_ms": 2500.0
+    },
+    {
+      "filename": "VID_20261123_041108_722.mp4",
+      "source_group": "source-igor-ivanchenko",
+      "baseline_gate_pass": true,
+      "frame_index": 63,
+      "timestamp_ms": 2100,
+      "score": 0.9496635794639587,
+      "interval_start_ms": 2000.0,
+      "interval_end_ms": 2500.0
+    },
+    {
+      "filename": "VID_20261123_041108_722.mp4",
+      "source_group": "source-igor-ivanchenko",
+      "baseline_gate_pass": true,
+      "frame_index": 73,
+      "timestamp_ms": 2433,
+      "score": 0.8357892036437988,
       "interval_start_ms": 2000.0,
       "interval_end_ms": 2500.0
     },

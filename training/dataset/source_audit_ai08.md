@@ -8,8 +8,8 @@ references, not proof that every raw video was visually reviewed.
 The audit reads every record in `features_v18.jvxbin` and records frame count,
 last cached timestamp, timestamp gaps over 1000 ms, distal confidence below
 0.40, and zero audio-flux share. These are feature diagnostics, not verified
-active/negative labels. `visual_review_status` separates 45 videos with new
-frame-reviewed intervals, three with historical count annotations, and 67
+active/negative labels. `visual_review_status` separates 55 videos with new
+frame-reviewed intervals, three with historical count annotations, and 57
 that remain visually unreviewed. The 51 additional counts are teacher pseudo
 labels and must not be presented as human-verified ground truth.
 
@@ -31,3 +31,9 @@ its teacher pseudo count of 30 is overridden to zero at training time by
 `verified_zero_jump_sources.csv`. Source video must
 be inspected before assigning training intervals or source groups. The frozen
 hold-out set is excluded from this inventory and from calibration.
+
+The next ten source-indexed entries received bounded frame reviews on 2026-12-07.
+Five skipping intervals and five side-swing/boxing-footwork intervals were added;
+exact boundaries and source hashes are recorded in `annotation_provenance.md`.
+The annotations now cover 58 videos in 28 source groups, with 78 intervals
+(38 negative). Partial review does not verify a whole-video count.
