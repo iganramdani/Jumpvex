@@ -194,6 +194,53 @@ class TestAi04StrictHoldoutGate(unittest.TestCase):
             "Real ballistic jump with bidirectional hip & ankle prominence must pass",
         )
 
+    def test_session_ranges_split_on_low_pose_confidence_and_sustained_idle(self) -> None:
+        import eval_holdout
+
+        def _active_row(i: int, conf: float = 0.90) -> list[float]:
+            row = [0.0] * 20
+            # Oscillating ballistic hip & ankle motion
+            wave = 0.05 if (i % 2 == 0) else -0.05
+            row[0] = wave * 0.6
+            row[2] = wave
+            row[3] = wave
+            row[15] = conf
+            return row
+
+        # 1. Low pose confidence / NaN dropout run (>= 15 frames) splits active sessions
+        ts_conf = [i * 33 for i in range(35)]
+        feats_conf = [_active_row(i, 0.90) for i in range(10)]
+        feats_conf += [_active_row(i, float("nan") if i == 12 else 0.05) for i in range(10, 25)]
+        feats_conf += [_active_row(i, 0.90) for i in range(25, 35)]
+        self.assertEqual(
+            eval_holdout.split_session_ranges(
+                ts_conf,
+                features=feats_conf,
+                min_pose_conf=0.30,
+                min_low_conf_frames=15,
+            ),
+            [(0, 10), (25, 35)],
+        )
+
+        # 2. Sustained idle run (>= 30 frames of zero motion) splits active sessions
+        ts_idle = [i * 33 for i in range(60)]
+        feats_idle = [_active_row(i, 0.90) for i in range(15)]
+        feats_idle += [[0.0] * 15 + [0.90] + [0.0] * 4 for _ in range(30)]
+        feats_idle += [_active_row(i, 0.90) for i in range(45, 60)]
+        self.assertEqual(
+            eval_holdout.split_session_ranges(
+                ts_idle,
+                features=feats_idle,
+                min_activity_delta=0.008,
+                min_idle_frames=30,
+            ),
+            [(0, 15), (45, 60)],
+        )
+
+        # 3. Mismatched feature length must raise ValueError
+        with self.assertRaises(ValueError):
+            eval_holdout.split_session_ranges([0, 33, 66], features=[[0.0] * 20])
+
 
 if __name__ == "__main__":
     unittest.main()

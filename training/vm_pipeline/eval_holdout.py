@@ -174,21 +174,116 @@ def _bidirectional_prominence(series: list[float]) -> float:
     return max(0.0, prom_min, prom_max)
 
 
-def split_session_ranges(timestamps: Any, max_gap_ms: int = 1000) -> list[tuple[int, int]]:
-    """Split a timestamp sequence into half-open sessions at long capture gaps."""
+def _split_on_inactive_runs(
+    seg_start: int,
+    seg_end: int,
+    inactive_flags: list[bool],
+    min_run: int,
+) -> list[tuple[int, int]]:
+    """Split [seg_start, seg_end) by removing contiguous inactive runs of length >= min_run."""
+    if min_run <= 0:
+        raise ValueError("min_run must be positive")
+    n = seg_end - seg_start
+    if n == 0:
+        return []
+    out: list[tuple[int, int]] = []
+    cur_start = seg_start
+    idx = 0
+    while idx < n:
+        if not inactive_flags[idx]:
+            idx += 1
+            continue
+        run_start = idx
+        while idx < n and inactive_flags[idx]:
+            idx += 1
+        if (idx - run_start) >= min_run:
+            if seg_start + run_start > cur_start:
+                out.append((cur_start, seg_start + run_start))
+            cur_start = seg_start + idx
+    if seg_end > cur_start:
+        out.append((cur_start, seg_end))
+    return out
+
+
+def _frame_kinematic_delta(row_a: Any, row_b: Any) -> float:
+    max_d = 0.0
+    for ch in (0, 2, 3):
+        va = float(row_a[ch])
+        vb = float(row_b[ch])
+        if not (math.isfinite(va) and math.isfinite(vb)):
+            return 0.0
+        d = abs(va - vb)
+        if d > max_d:
+            max_d = d
+    return max_d
+
+
+def split_session_ranges(
+    timestamps: Any,
+    max_gap_ms: int = 1000,
+    features: Any = None,
+    min_pose_conf: float = 0.30,
+    min_low_conf_frames: int = 15,
+    min_activity_delta: float = 0.008,
+    min_idle_frames: int = 30,
+) -> list[tuple[int, int]]:
+    """Split a sequence into half-open sessions at capture gaps, pose-confidence dropouts, and sustained idle."""
     if max_gap_ms <= 0:
         raise ValueError("max_gap_ms must be positive")
     if len(timestamps) == 0:
         return []
-    ranges: list[tuple[int, int]] = []
+    if features is not None and len(features) != len(timestamps):
+        raise ValueError(f"features length ({len(features)}) must match timestamps length ({len(timestamps)})")
+
+    ts_ranges: list[tuple[int, int]] = []
     start = 0
     for idx in range(1, len(timestamps)):
         delta = int(timestamps[idx]) - int(timestamps[idx - 1])
         if delta <= 0 or delta > max_gap_ms:
-            ranges.append((start, idx))
+            ts_ranges.append((start, idx))
             start = idx
-    ranges.append((start, len(timestamps)))
-    return ranges
+    ts_ranges.append((start, len(timestamps)))
+
+    if features is None:
+        return ts_ranges
+
+    sessions: list[tuple[int, int]] = []
+    for seg_start, seg_end in ts_ranges:
+        low_conf = [
+            (not math.isfinite(float(features[i][15]))) or (float(features[i][15]) < min_pose_conf)
+            for i in range(seg_start, seg_end)
+        ]
+        conf_ranges = _split_on_inactive_runs(seg_start, seg_end, low_conf, min_low_conf_frames)
+        for cs, ce in conf_ranges:
+            seg_len = ce - cs
+            if seg_len < min_idle_frames:
+                sessions.append((cs, ce))
+                continue
+            idle_flags: list[bool] = []
+            for local_i in range(seg_len):
+                gi = cs + local_i
+                row = features[gi]
+                has_audio = (
+                    math.isfinite(float(row[16]))
+                    and math.isfinite(float(row[17]))
+                    and float(row[16]) >= 0.60
+                    and float(row[17]) >= 1.50
+                )
+                if has_audio:
+                    idle_flags.append(False)
+                    continue
+                if local_i == 0:
+                    d_min = _frame_kinematic_delta(row, features[gi + 1])
+                elif local_i == seg_len - 1:
+                    d_min = _frame_kinematic_delta(features[gi - 1], row)
+                else:
+                    d_min = min(
+                        _frame_kinematic_delta(features[gi - 1], row),
+                        _frame_kinematic_delta(row, features[gi + 1]),
+                    )
+                idle_flags.append(d_min < min_activity_delta)
+            sessions.extend(_split_on_inactive_runs(cs, ce, idle_flags, min_idle_frames))
+    return sessions
 
 
 def passes_kinematic_jump_gate(
@@ -279,7 +374,11 @@ def run_onnx_holdout_inference(
 
         gated_peaks: list[int] = []
         raw_peak_count = 0
-        sessions = split_session_ranges(timestamps) if session_consensus else [(0, len(x_raw))]
+        sessions = (
+            split_session_ranges(timestamps, features=x_raw)
+            if session_consensus
+            else [(0, len(x_raw))]
+        )
         for session_start, session_end in sessions:
             session_x = x_raw[session_start:session_end]
             if len(session_x) < 3:
