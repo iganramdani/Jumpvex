@@ -1,8 +1,8 @@
 # AI-08 annotation provenance
 
-Coverage currently includes 58 of the 115 training videos across 28 source groups,
-with 78 labeled intervals (38 negative). Three videos use historical human
-annotations and 55 have newly inspected intervals. The other 57 videos require
+Coverage currently includes 73 of the 115 training videos across 35 source groups,
+with 93 labeled intervals (42 negative). Three videos use historical human
+annotations and 70 have newly inspected intervals. The other 42 videos require
 source-video review. Partial intervals do not establish full-video coverage.
 
 The three `source-cenxiaolin1` assignments and active intervals were transcribed from
@@ -267,14 +267,14 @@ timestamps. It used the existing 0.54 Studio score threshold, without tuning,
 and selected raw peaks only when their timestamps lay in reviewed negative
 intervals. The resulting `mined_negatives_ai08.json` records input SHA-256
 hashes, interval coverage, frame indexes, scores, source groups and whether the
-baseline kinematic gate accepted each peak. It contains 35 raw candidates, 26
+baseline kinematic gate accepted each peak. It contains 39 raw candidates, 29
 accepted by that gate; seven accepted candidates occur in `054122_000`.
 One reviewed black-outro interval (`054258_297`, [11500,12000) ms) has no
 cached feature frames and cannot contribute candidates. The reviewed windows
 include edited frozen outros as well as physical non-workout activities.
 
 The gate result is based on session-reset inference and is not an official
-hold-out result or a separately calibrated decoder. At the time of this regeneration, annotations covered 58 of 115
+hold-out result or a separately calibrated decoder. At the time of this regeneration, annotations covered 73 of 115
 training videos; group identifiers reflect scene and watermark evidence rather
 than confirmed independent athletes. These candidates have not been integrated
 into target generation, used for retraining, or evaluated for model improvement.
@@ -353,3 +353,42 @@ kinematic gate). One interval still lacks cached frames. Annotation validation
 and all five mining unit tests passed. The unit-test command used
 `PYTHONPATH=training/vm_pipeline` to resolve the existing script imports;
 no pipeline source changes were needed.
+
+## Next fifteen training source reviews, 2026-12-07
+
+The next fifteen `source_indexed` entries in audit order were fetched from their
+Drive references. All 15 consecutive decoded frames in [2000,2500) ms were
+inspected per source (30 fps). Only this half-second window receives a label.
+The labels do not verify whole-video counts. Watermarks group recording sources
+and do not establish athlete identity or independence. Footwork negatives can
+include airborne steps without a jump-rope event. Other intervals remain unknown.
+
+The Drive reference for `VID_20261125_163053_520.mp4` returns a ZIP archive
+containing a diagnostic CSV, a screen recording, and the exact-named source MP4.
+The exact-named MP4 was extracted for review; the screen recording was not used.
+The archive SHA-256 is `a0be92ab9db94e91e70b73f38ceb904a97897cf289070523d07e3ab76958a472`.
+The table records the extracted MP4 hash for that source.
+
+| Video | Drive ID | Group / visible watermark | Label and observation in [2000,2500) ms | Decoded duration (s) | Raw MP4 SHA-256 |
+| --- | --- | --- | --- | --- | --- |
+| `VID_20261123_041423_990.mp4` | `1nsv1CAVdGsQHxLoX1WqMYZ-M8oCzV-6T` | `source-alwaysghadi` / `ALWAYSGHADI` | active: Basic two-foot rope skips on gym mat. | 47.833333 | `4d3e133e951f89b9d44ba2959ec49353ae84540f7091b303edc8522573fd4d31` |
+| `VID_20261123_041533_326.mp4` | `1UIR-_W0CJYOCWTkvHtx6sUklb5wVvoyb` | `source-alwaysghadi` / `ALWAYSGHADI` | active: Airborne rope skips shown in side view. | 46.533333 | `43c948134d71de0444106f5d49d1d1c7dc204b1964bda0ec7fcf13061a615272` |
+| `VID_20261123_041631_919.mp4` | `13X9j_VlMUVZ_PTOaIxrg_oRhBvQmn3os` | `source-alwaysghadi` / `ALWAYSGHADI` | active: Rope rotation and airborne two-foot skips. | 40.433333 | `f6503eb887e1141e1012e87ce648ec3bea2d67ad4c551f372b2b8964b1e879a1` |
+| `VID_20261123_041650_213.mp4` | `1ADVKLJREy8apGdp9G3IhsPy2yO7RpNCA` | `source-alwaysghadi` / `ALWAYSGHADI` | active: Rope skips transitioning to alternating footwork. | 44.900000 | `979c964bb9999a483a4697011f90d095bc370a66a55efeba440e613816c25213` |
+| `VID_20261123_041653_767.mp4` | `1LA_99SOqOrlFC21hEpR4AmkQtpLPaT9d` | `source-alwaysghadi` / `ALWAYSGHADI` | active: Crossed-arm rope passes with airborne feet. | 19.533333 | `6bd5b6f08c1277179bbc8d37623ef3647b216784ae95fa88165a4aafbbd1e000` |
+| `VID_20261123_041828_251.mp4` | `1Erzyy8popEs27Ho9wHN0UN9Gj3EWlBiE` | `source-alwaysghadi` / `ALWAYSGHADI` | negative: Boxing footwork with rope gathered over shoulders; no rope pass beneath feet. | 15.933333 | `2199437152c8b24ad1ae8fc4c9becf41b042bb06b8d5178653df780d6ad48bbf` |
+| `VID_20261123_080907_287.mp4` | `1-AHgLx3mD0YZMl_v7WlPVZM_kwHBPAnz` | `source-danijumps` / `DANIIJUMPS` | negative: Footwork while rope lies loose on the ground beside the subject. | 25.633333 | `09ccb17763f62033252d8877240759611a1990b3d6bff823bb3bacf795be06ff` |
+| `VID_20261125_163053_520.mp4` | `15yjnEEtEndyc4hN2K6dNC3Xsc3H8p9gJ` | `source-d-lee-1` / `D.LEE___1` | active: Stage speed skipping with alternating feet and visible rope cycles. | 36.033333 | `0dfd0d33d10304084dd2195e18c550d09114addc1b902ec16700c99c66030db2` |
+| `VID_20261124_083349_736.mp4` | `1TVKQsOKEz6MigyfZedAzlonlpmTWXFfL` | `source-lianddd` / `LIANDDD_` | active: Crossed-arm skipping followed by open-arm rope cycles. | 19.366667 | `63b4410035462eb21a37be65bed585e80bf1adc663d626f7416b983af804a70b` |
+| `VID_20261124_083400_923.mp4` | `1XTIunqMoL2nHLJwV-F8_Ux1AHeh6gqD_` | `source-theropecoach` / `THEROPECOACH` | negative: One-handed side swings with footwork; rope remains beside the body rather than passing beneath feet. | 22.233333 | `9304bdb8bac3df25775572a5bffead38b7b1382f5060c82d54057ae684eed61c` |
+| `VID_20261124_083448_396.mp4` | `1eKt1VON9qOI_YWv2ihntuzUcyqjtSTxP` | `source-danijumps` / `DANIIJUMPS` | negative: Walking/footwork with slack rope dragged at the side. | 20.800000 | `612c331ade16aef1ea3a750b89f5e11e8a7852ed341aabcf57359afe31e87fda` |
+| `VID_20261125_163005_377.mp4` | `12iTXgAz34xJqGn2Qulr10eFCfd9J4PVz` | `source-ijru-jumprope` / `IJRU_JUMPROPE` | active: Competition speed skipping with repeated rope cycles and alternating feet. | 21.366667 | `d61bdc830c17c35bf9c16a89aa5234bbac6a2b37ac26836bdf9d607434200487` |
+| `VID_20261128_042808_887.mp4` | `1FmL3bLvSrwUYtqSubcWkruoEJvHWFETW` | `source-arthur-jumps` / `ARTHUR.JUMPS` | active: Outdoor rope skipping with airborne alternating feet. | 15.533333 | `bd66851e58284d014989096f63bdacd2e00d7a8dd01809bea1d05d45b6279579` |
+| `VID_20261128_043248_944.mp4` | `1y2oylWayQI7u8_29COisaXqkYq7U2cy4` | `source-staminabuilder` / `STAMINABUILDER` | active: Gym rope skipping with airborne footwork and crossing transitions. | 33.600000 | `bbaf5b5a6712a79d7a7f3594ad30d83d67dcea2ab3ed520ac06cef47f8621b21` |
+| `VID_20261128_045635_193.mp4` | `1RZ4UEwkrBwhyWXRSrPkJfNxZ6xW5RTcZ` | `source-sebastiaogiebt1962` / `SEBASTIAOGIEBT1962` | active: Event rope skipping with repeated airborne phases and visible rope passes. | 51.266667 | `4e099c4717c127ff4002fa89281ad653e8c3ce7be8f368fe8762cd869f24f13b` |
+
+Mining was regenerated with the unchanged Studio model and 0.54 threshold: 39
+raw candidates across 42 reviewed negative intervals, with 29 baseline gate
+passes and one interval lacking cached frames. Annotation validation and all
+five mining tests passed. The test command used the existing pipeline directory
+on `PYTHONPATH` and a temporary Python environment outside the repository.
