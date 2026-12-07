@@ -27,3 +27,4 @@ description: Android UI/UX design system, workout lifecycle guards, and Media3 v
 - [UI-05]: Enforce WakeLock and orientation lock during active jump workouts to prevent screen sleep or mid-session rotation resets.
 - [UI-06]: Keep Core-First UX Labs layout focused on primary jump metrics before secondary diagnostics.
 - [UI-07]: Render Core-Chain 2D skeleton and Hologram Bot overlay with pre-allocated reusable buffers.
+- [UI-09]: Separate Export Modal into Photo vs Video tabs, enforce >=48dp top and >=16dp left safe-zone padding on 9:16 Media3 exports, gate brand watermark to Intro & Milestones by default, and scale 720p/1080p via Media3.

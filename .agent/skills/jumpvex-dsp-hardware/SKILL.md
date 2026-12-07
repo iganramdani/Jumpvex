@@ -21,13 +21,13 @@ description: Domain-specific DSP, Camera2 optics, AI kinematic constants, and fr
 
 ## Free Cloud Training Boundary (Google & GitHub Accounts Only — No Paid VPS)
 - **Local Machine:** Run ONLY `python3 training/vm_pipeline/export_and_verify.py --check` or `--epochs 1` smoke tests.
-- **Full Training (`--epochs 40`):**
+- **Full Training (`--epochs 160`):**
   1. **GitHub Actions (Automated):** Push changes under `training/**` or trigger `.github/workflows/train-model.yml` via `workflow_dispatch` to download the `jumpvex-v19-models` artifact.
   2. **Google Colab T4 GPU (Manual Fallback):** Output a ready-to-paste snippet for the user:
      ```bash
      !git clone https://github.com/iganramdani/Jumpvex.git && cd Jumpvex
      !pip install -r training/vm_pipeline/requirements.txt
-     !python3 training/vm_pipeline/train_v18.py --epochs 40
+     !python3 training/vm_pipeline/train_v18.py --epochs 160
      !python3 training/vm_pipeline/export_and_verify.py --check
      ```
 
@@ -64,7 +64,6 @@ Target `aarch64-linux-android`.
 - [SIG-06]: Compute Zero-GC Bilateral Asymmetry Index for left/right ankle lift and wrist amplitude in PlyometricAnalyzer.
 - [SIG-07]: Reuse OrtSession across Studio runs, cache 20-ch features in MappedByteBuffer .jvxsidecar (JVXS), and route legacy Mali/Adreno/Helio GPUs to XNNPACK via SocGpuBlacklist.
 - [CAM-05]: Apply 3-point parabolic peak interpolation (JumpvexNativeBridge.interpolatePeakMs) on 30/60 FPS & 200 Hz peaks to resolve Rope-to-Landing ms.
-- [UI-09]: Separate Export Modal into Photo vs Video tabs, enforce >=48dp top and >=16dp left safe-zone padding on 9:16 Media3 exports, gate brand watermark to Intro & Milestones by default, and scale 720p/1080p via Media3
 - [AI-01]: Train with ankle-foot keypoint dropout and hard negative-class augmentation to suppress non-workout false jumps.
 - [AI-02]: Enforce >= 1.5 cm calibrated ankle-lift kinematic phase lock and >= 100 ms physical refractory gate.
 - [AI-03]: Compute kinematic derivatives with actual dt and linear-resample onto the locked 33.3 ms (30 FPS) grid when dt drifts > 20%.

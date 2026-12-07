@@ -94,7 +94,7 @@ if [ "$GRADLE_EXIT" -ne 0 ] || [ "$BUILD_OK" -eq 0 ] || [ "$FAILURES" -gt 0 ] ||
     if [ "$FAILURES" -gt 0 ] || [ "$ERRORS" -gt 0 ]; then
       python3 .agent/scripts/evolve_engine.py --learn || true
     else
-      DIAG_LINE="$(grep -E "(e: file://|Could not resolve|FAILURE:|> .*|AssertionError|Exception:)" "$TMP_LOG" | head -n 1 || true)"
+      DIAG_LINE="$(grep -E "(e: file://|Could not resolve|FAILURE:|Execution failed|Compilation error|AssertionError|Exception:)" "$TMP_LOG" | head -n 1 || true)"
       if [ -z "$DIAG_LINE" ]; then
         DIAG_LINE="${TEST_FILTER}: build/test failed (tests_run=${TESTS_RUN}, exit=${GRADLE_EXIT})"
       fi
