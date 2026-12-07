@@ -49,6 +49,12 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -146,6 +152,11 @@ fun ShareCardDialog(
     var exportMuteAudio by remember { mutableStateOf(false) }
 
     var isExportingVideo by remember { mutableStateOf(false) }
+    var exportHandle by remember { mutableStateOf<VideoWatermarkExporter.ExportHandle?>(null) }
+    val dialogScope = rememberCoroutineScope()
+    DisposableEffect(Unit) {
+        onDispose { exportHandle?.cancel() }
+    }
     var exportStatusLabel by remember { mutableStateOf("Exporting video...") }
     var exportProgress by remember { mutableIntStateOf(0) }
     var exportedVideoFile by remember { mutableStateOf<File?>(null) }
@@ -155,12 +166,14 @@ fun ShareCardDialog(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
         if (uri != null) {
-            val loaded = context.decodeSampledBitmap(uri, maxDim = 1440)
-            if (loaded != null) {
-                customPhoto = loaded
-                selectedTheme = CardTheme.PHOTO_BACKDROP
-            } else {
-                Toast.makeText(context, "Failed to load photo", Toast.LENGTH_SHORT).show()
+            dialogScope.launch {
+                val loaded = withContext(Dispatchers.IO) { context.decodeSampledBitmap(uri, maxDim = 1440) }
+                if (loaded != null) {
+                    customPhoto = loaded
+                    selectedTheme = CardTheme.PHOTO_BACKDROP
+                } else {
+                    Toast.makeText(context, "Failed to load photo", Toast.LENGTH_SHORT).show()
+                }
             }
         }
     }
@@ -176,15 +189,15 @@ fun ShareCardDialog(
         }
     }
 
-    val renderedBitmap = remember(session, selectedTheme, selectedTemplate, customPhoto, styleLabel, watermarkScale) {
-        WorkoutCardRenderer.renderCard(
+    val renderedBitmap by produceState<Bitmap?>(null, session, selectedTheme, selectedTemplate, customPhoto, styleLabel, watermarkScale) {
+        value = withContext(Dispatchers.Default) { WorkoutCardRenderer.renderCard(
             session = session,
             theme = selectedTheme,
             template = selectedTemplate,
             backdropBitmap = customPhoto,
             styleLabel = styleLabel,
             overlayScale = watermarkScale
-        )
+        ) }
     }
 
     val videoPreviewConfig = VideoExportConfig(
@@ -198,7 +211,8 @@ fun ShareCardDialog(
         watermarkMode = selectedWatermarkMode
     )
 
-    val videoPreviewBitmap = remember(
+    val videoPreviewBitmap by produceState<Bitmap?>(
+        initialValue = null,
         session,
         customPhoto,
         poseFrames,
@@ -208,7 +222,7 @@ fun ShareCardDialog(
         watermarkScale,
         styleLabel
     ) {
-        WorkoutCardRenderer.renderVideoHudPreviewFrame(
+        value = withContext(Dispatchers.Default) { WorkoutCardRenderer.renderVideoHudPreviewFrame(
             context = context,
             session = session,
             backdropBitmap = customPhoto,
@@ -218,7 +232,7 @@ fun ShareCardDialog(
             template = selectedTemplate,
             overlayScale = watermarkScale,
             styleLabel = styleLabel
-        )
+        ) }
     }
 
     val hasPoseOverlay = exportVisualMode != ExportVisualMode.VIDEO_CLEAN && poseFrames.isNotEmpty()
@@ -256,7 +270,7 @@ fun ShareCardDialog(
                             shape = RoundedCornerShape(12.dp),
                             color = MidnightSurface,
                             border = BorderStroke(1.dp, MidnightBorder),
-                            modifier = Modifier.defaultMinSize(minHeight = 38.dp)
+                            modifier = Modifier.defaultMinSize(minHeight = 48.dp)
                         ) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
@@ -273,7 +287,7 @@ fun ShareCardDialog(
                             shape = RoundedCornerShape(12.dp),
                             color = MidnightSurface,
                             border = BorderStroke(1.dp, IceMint.copy(alpha = 0.55f)),
-                            modifier = Modifier.defaultMinSize(minHeight = 38.dp)
+                            modifier = Modifier.defaultMinSize(minHeight = 48.dp)
                         ) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
@@ -412,12 +426,12 @@ fun ShareCardDialog(
                         if (selectedTheme == CardTheme.TRANSPARENT_STICKER) {
                             CheckerboardBackground(modifier = Modifier.fillMaxSize())
                         }
-                        Image(
-                            bitmap = renderedBitmap.asImageBitmap(),
+                        renderedBitmap?.let { bitmap -> Image(
+                            bitmap = bitmap.asImageBitmap(),
                             contentDescription = "Preview Photo Stats Card",
                             contentScale = ContentScale.Fit,
                             modifier = Modifier.fillMaxSize()
-                        )
+                        ) }
                     }
 
                     Column(
@@ -452,13 +466,16 @@ fun ShareCardDialog(
                     ) {
                         OutlinedButton(
                             onClick = {
-                                val ok = WorkoutCardRenderer.saveToGallery(context, renderedBitmap, "Jumpvex")
-                                savedSuccess = ok
-                                Toast.makeText(
-                                    context,
-                                    if (ok) "Saved to Gallery (Pictures/Jumpvex)" else "Failed to save image",
-                                    Toast.LENGTH_SHORT
-                                ).show()
+                                val bitmap = renderedBitmap ?: return@OutlinedButton
+                                dialogScope.launch {
+                                    val ok = withContext(Dispatchers.IO) {
+                                        WorkoutCardRenderer.saveToGallery(context, bitmap, "Jumpvex")
+                                    }
+                                    savedSuccess = ok
+                                    Toast.makeText(context,
+                                        if (ok) "Saved to Gallery (Pictures/Jumpvex)" else "Failed to save image",
+                                        Toast.LENGTH_SHORT).show()
+                                }
                             },
                             shape = CircleShape,
                             border = BorderStroke(1.dp, if (savedSuccess) IceMint else MidnightBorder),
@@ -484,7 +501,16 @@ fun ShareCardDialog(
                         }
 
                         Button(
-                            onClick = { WorkoutCardRenderer.shareBitmap(context, renderedBitmap, "Jumpvex") },
+                            onClick = {
+                                renderedBitmap?.let { bitmap ->
+                                    dialogScope.launch {
+                                        val intent = withContext(Dispatchers.IO) {
+                                            WorkoutCardRenderer.prepareShareBitmap(context, bitmap, "Jumpvex")
+                                        }
+                                        if (intent != null) context.startActivity(intent)
+                                    }
+                                }
+                            },
                             shape = CircleShape,
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = IceMint,
@@ -508,7 +534,8 @@ fun ShareCardDialog(
                 } else {
                     // ==================== [VIDEO] TAB ====================
                     // 1-Frame Live Preview reflecting HUD preset, Safe-Zone watermark & visual mode
-                    val previewAspect = (videoPreviewBitmap.width.toFloat() / videoPreviewBitmap.height.coerceAtLeast(1).toFloat())
+                    val previewAspect = (videoPreviewBitmap?.width?.toFloat() ?: 720f) /
+                        (videoPreviewBitmap?.height?.coerceAtLeast(1)?.toFloat() ?: 1280f)
                         .coerceIn(0.45f, 2.2f)
                     Box(
                         modifier = Modifier
@@ -516,12 +543,12 @@ fun ShareCardDialog(
                             .aspectRatio(previewAspect)
                             .clip(RoundedCornerShape(16.dp))
                     ) {
-                        Image(
-                            bitmap = videoPreviewBitmap.asImageBitmap(),
+                        videoPreviewBitmap?.let { bitmap -> Image(
+                            bitmap = bitmap.asImageBitmap(),
                             contentDescription = "1-Frame Video HUD Preview",
                             contentScale = ContentScale.Fit,
                             modifier = Modifier.fillMaxSize()
-                        )
+                        ) }
                     }
 
                     // 3 HUD Position Presets
@@ -549,7 +576,7 @@ fun ShareCardDialog(
                                         border = BorderStroke(1.dp, if (selected) IceMint else MidnightBorder),
                                         modifier = Modifier
                                             .weight(1f)
-                                            .defaultMinSize(minHeight = 44.dp)
+                                            .defaultMinSize(minHeight = 48.dp)
                                     ) {
                                         Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp)) {
                                             Text(
@@ -580,7 +607,7 @@ fun ShareCardDialog(
                                             shape = RoundedCornerShape(9.dp),
                                             color = if (selected) IceMintSoft else DeepMidnight,
                                             border = BorderStroke(1.dp, if (selected) IceMint else MidnightBorder),
-                                            modifier = Modifier.defaultMinSize(minHeight = 36.dp)
+                                            modifier = Modifier.defaultMinSize(minHeight = 48.dp)
                                         ) {
                                             Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)) {
                                                 Text(
@@ -618,7 +645,7 @@ fun ShareCardDialog(
                                         border = BorderStroke(1.dp, if (selected) IceMint else MidnightBorder),
                                         modifier = Modifier
                                             .weight(1f)
-                                            .defaultMinSize(minHeight = 46.dp)
+                                            .defaultMinSize(minHeight = 48.dp)
                                     ) {
                                         Column(
                                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
@@ -672,7 +699,7 @@ fun ShareCardDialog(
                                         border = BorderStroke(1.dp, if (selected) IceMint else MidnightBorder),
                                         modifier = Modifier
                                             .weight(1f)
-                                            .defaultMinSize(minHeight = 40.dp)
+                                            .defaultMinSize(minHeight = 48.dp)
                                     ) {
                                         Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp)) {
                                             Text(
@@ -703,7 +730,7 @@ fun ShareCardDialog(
                                             border = BorderStroke(1.dp, if (selected) IceMint else MidnightBorder),
                                             modifier = Modifier
                                                 .weight(1f)
-                                                .defaultMinSize(minHeight = 38.dp)
+                                                .defaultMinSize(minHeight = 48.dp)
                                         ) {
                                             Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(vertical = 6.dp, horizontal = 3.dp)) {
                                                 Text(
@@ -791,7 +818,7 @@ fun ShareCardDialog(
                                     border = BorderStroke(1.dp, if (exportShowHud) IceMint else MidnightBorder),
                                     modifier = Modifier
                                         .weight(1f)
-                                        .defaultMinSize(minHeight = 40.dp)
+                                        .defaultMinSize(minHeight = 48.dp)
                                 ) {
                                     Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(vertical = 7.dp)) {
                                         Text(
@@ -811,7 +838,7 @@ fun ShareCardDialog(
                                     border = BorderStroke(1.dp, if (!exportMuteAudio) IceMint else MidnightBorder),
                                     modifier = Modifier
                                         .weight(1f)
-                                        .defaultMinSize(minHeight = 40.dp)
+                                        .defaultMinSize(minHeight = 48.dp)
                                 ) {
                                     Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(vertical = 7.dp)) {
                                         Text(
@@ -890,7 +917,7 @@ fun ShareCardDialog(
                                 exportProgress = 0
                                 exportedVideoFile = null
                                 exportError = null
-                                VideoWatermarkExporter.exportDynamicTelemetryVideo(
+                                exportHandle = VideoWatermarkExporter.exportDynamicTelemetryVideo(
                                     context = context,
                                     sourceVideoUri = targetUri,
                                     session = session,
@@ -902,6 +929,7 @@ fun ShareCardDialog(
                                     exportConfig = videoPreviewConfig,
                                     onProgress = { pct -> exportProgress = pct },
                                     onSuccess = { outFile, savedToGallery ->
+                                        exportHandle = null
                                         isExportingVideo = false
                                         exportedVideoFile = outFile
                                         Toast.makeText(
@@ -911,6 +939,7 @@ fun ShareCardDialog(
                                         ).show()
                                     },
                                     onError = { err ->
+                                        exportHandle = null
                                         isExportingVideo = false
                                         exportError = err
                                     }
@@ -957,6 +986,15 @@ fun ShareCardDialog(
                                 Text(exportStatusLabel, color = TextPrimary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                                 Text("$exportProgress% • $remainingEta", color = IceMint, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                             }
+                            OutlinedButton(
+                                onClick = {
+                                    exportHandle?.cancel()
+                                    exportHandle = null
+                                    isExportingVideo = false
+                                    exportStatusLabel = "Export cancelled"
+                                },
+                                modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                            ) { Text("Cancel export") }
                             LinearProgressIndicator(
                                 progress = { exportProgress / 100f },
                                 color = IceMint,

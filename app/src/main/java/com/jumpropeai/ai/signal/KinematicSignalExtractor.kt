@@ -18,18 +18,18 @@ import kotlin.math.min
  * Shared bit-for-bit between Python VM `extract_poses.py` and Android/JVM Kotlin.
  */
 data class FeatureFrame(
-    val timestampMs: Long,
-    val channels: FloatArray, // length == NUM_CHANNELS (20)
-    val torsoScalePx: Float,
-    val legScalePx: Float,
-    val meanDistalConf: Float,
-    val hasWorld3D: Boolean,
-    val isFrontFacing: Boolean,
-    val ankleJerkNormPerSec3: Float = 0f,
-    val landingAsymmetryNorm: Float = 0f,
-    val isTripJerkFlag: Boolean = false,
-    val isWalkingStepFlag: Boolean = false,
-    val wristZOffsetNorm: Float = 0f
+    var timestampMs: Long,
+    var channels: FloatArray, // length == NUM_CHANNELS (20)
+    var torsoScalePx: Float,
+    var legScalePx: Float,
+    var meanDistalConf: Float,
+    var hasWorld3D: Boolean,
+    var isFrontFacing: Boolean,
+    var ankleJerkNormPerSec3: Float = 0f,
+    var landingAsymmetryNorm: Float = 0f,
+    var isTripJerkFlag: Boolean = false,
+    var isWalkingStepFlag: Boolean = false,
+    var wristZOffsetNorm: Float = 0f
 ) {
     companion object {
         const val NUM_CHANNELS = 20
@@ -206,15 +206,23 @@ class KinematicSignalExtractor {
         dropoutFrames.fill(0)
     }
 
+    private fun makeOwnedChannels(): FloatArray = FloatArray(FeatureFrame.NUM_CHANNELS)
+
     fun extract(
         frame: PoseFrame,
         audioHpssWhipFlux: Float = 0f,
         audioLocalMadZ: Float = 0f,
         opticalKneeAnkleEnergy: Float = 0f,
         opticalSubFootRopeEnergy: Float = 0f,
-        timestampNs: Long = frame.timestampMs * 1_000_000L
+        timestampNs: Long = frame.timestampMs * 1_000_000L,
+        outputChannels: FloatArray? = null,
+        outputFrame: FeatureFrame? = null
     ): FeatureFrame {
-        val ch = FloatArray(FeatureFrame.NUM_CHANNELS)
+        require(outputChannels == null || outputChannels.size == FeatureFrame.NUM_CHANNELS)
+        require(outputFrame == null || outputChannels == null || outputFrame.channels === outputChannels)
+        val ch = outputFrame?.channels ?: outputChannels ?: makeOwnedChannels()
+        require(ch.size == FeatureFrame.NUM_CHANNELS)
+        ch.fill(0f)
         val effH = max(frame.imageHeight, 1).toFloat()
         val has3D = frame.capabilities.hasWorld3D
 
@@ -410,6 +418,20 @@ class KinematicSignalExtractor {
         prevLeftAnkleNorm = ch[2]
         prevRightAnkleNorm = ch[3]
 
+        if (outputFrame != null) {
+            outputFrame.timestampMs = frame.timestampMs
+            outputFrame.torsoScalePx = scale
+            outputFrame.legScalePx = legScale
+            outputFrame.meanDistalConf = meanDistal
+            outputFrame.hasWorld3D = has3D
+            outputFrame.isFrontFacing = yawRatio >= 0.34f
+            outputFrame.ankleJerkNormPerSec3 = ankleJerkNormPerSec3
+            outputFrame.landingAsymmetryNorm = landingAsymmetryNorm
+            outputFrame.isTripJerkFlag = tripFlag
+            outputFrame.isWalkingStepFlag = walkFlag
+            outputFrame.wristZOffsetNorm = rawWristZOffset
+            return outputFrame
+        }
         return FeatureFrame(
             timestampMs = frame.timestampMs,
             channels = ch,

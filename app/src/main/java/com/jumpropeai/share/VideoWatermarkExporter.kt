@@ -82,6 +82,15 @@ data class VideoExportConfig(
  * Hardware-accelerated video watermark & skeleton studio exporter powered by Jetpack Media3 Transformer (v19).
  */
 object VideoWatermarkExporter {
+    class ExportHandle internal constructor() {
+        @Volatile internal var cancelled = false
+        internal var cancelAction: (() -> Unit)? = null
+        fun cancel() {
+            cancelled = true
+            cancelAction?.invoke()
+        }
+    }
+
 
     private const val MAX_OVERLAY_DIM = 1920
 
@@ -99,8 +108,11 @@ object VideoWatermarkExporter {
         onProgress: (Int) -> Unit,
         onSuccess: (File, Boolean) -> Unit,
         onError: (String) -> Unit
-    ) {
-        SessionDiagnosticLogger.pruneStaleSharedCache(context)
+    ): ExportHandle {
+        val handle = ExportHandle()
+        CoroutineScope(Dispatchers.Main).launch {
+        try {
+        withContext(Dispatchers.IO) { SessionDiagnosticLogger.pruneStaleSharedCache(context) }
         val mainHandler = Handler(Looper.getMainLooper())
         val outDir = File(context.cacheDir, "shared_cards").apply { mkdirs() }
         val modeSlug = when (exportConfig.visualMode) {
@@ -112,7 +124,7 @@ object VideoWatermarkExporter {
         val resTag = if (exportConfig.resolutionPreset == ExportResolutionPreset.FAST_SHARE_720P) "720p" else "1080p"
         val outFile = File(outDir, "Jumpvex_${modeSlug}_${resTag}_${System.currentTimeMillis()}.mp4")
 
-        val fallbackSize = readVideoDisplaySize(context, sourceVideoUri)
+        val fallbackSize = withContext(Dispatchers.IO) { readVideoDisplaySize(context, sourceVideoUri) }
         val (targetW, targetH) = VideoExportPolicy.computeTargetExportDimensions(
             sourceW = fallbackSize.first,
             sourceH = fallbackSize.second,
@@ -146,12 +158,14 @@ object VideoWatermarkExporter {
         videoEffects.add(overlayEffect)
         val effects = Effects(emptyList(), videoEffects)
 
-        val removeAudio = exportConfig.muteAudio || !hasMuxableAacAudioTrack(context, sourceVideoUri)
+        val removeAudio = exportConfig.muteAudio ||
+            withContext(Dispatchers.IO) { !hasMuxableAacAudioTrack(context, sourceVideoUri) }
         val editedMediaItem = EditedMediaItem.Builder(MediaItem.fromUri(sourceVideoUri))
             .setRemoveAudio(removeAudio)
             .setEffects(effects)
             .build()
 
+        if (handle.cancelled) return@launch
         runTransformerExport(
             context = context,
             editedMediaItem = editedMediaItem,
@@ -159,8 +173,14 @@ object VideoWatermarkExporter {
             mainHandler = mainHandler,
             onProgress = onProgress,
             onSuccess = onSuccess,
-            onError = onError
+            onError = onError,
+            handle = handle
         )
+        } catch (error: Exception) {
+            if (!handle.cancelled) onError(error.localizedMessage ?: "Unable to prepare video export")
+        }
+        }
+        return handle
     }
 
     /**
@@ -196,14 +216,17 @@ object VideoWatermarkExporter {
         onProgress: (Int) -> Unit,
         onSuccess: (File, Boolean) -> Unit,
         onError: (String) -> Unit
-    ) {
-        SessionDiagnosticLogger.pruneStaleSharedCache(context)
+    ): ExportHandle {
+        val handle = ExportHandle()
+        CoroutineScope(Dispatchers.Main).launch {
+        try {
+        withContext(Dispatchers.IO) { SessionDiagnosticLogger.pruneStaleSharedCache(context) }
         val mainHandler = Handler(Looper.getMainLooper())
         val outDir = File(context.cacheDir, "shared_cards").apply { mkdirs() }
         val prefix = if (clipStartMs != null && clipEndMs != null) "Jumpvex_Highlight_" else "Jumpvex_"
         val outFile = File(outDir, "${prefix}${System.currentTimeMillis()}.mp4")
 
-        val fallbackSize = readVideoDisplaySize(context, sourceVideoUri)
+        val fallbackSize = withContext(Dispatchers.IO) { readVideoDisplaySize(context, sourceVideoUri) }
         val bitmapOverlay = VideoFittedBitmapOverlay(
             sourceWatermark = watermarkBitmap,
             fallbackVideoWidth = fallbackSize.first,
@@ -222,12 +245,13 @@ object VideoWatermarkExporter {
             )
         }
 
-        val removeAudio = !hasMuxableAacAudioTrack(context, sourceVideoUri)
+        val removeAudio = withContext(Dispatchers.IO) { !hasMuxableAacAudioTrack(context, sourceVideoUri) }
         val editedMediaItem = EditedMediaItem.Builder(mediaItemBuilder.build())
             .setRemoveAudio(removeAudio)
             .setEffects(effects)
             .build()
 
+        if (handle.cancelled) return@launch
         runTransformerExport(
             context = context,
             editedMediaItem = editedMediaItem,
@@ -235,8 +259,14 @@ object VideoWatermarkExporter {
             mainHandler = mainHandler,
             onProgress = onProgress,
             onSuccess = onSuccess,
-            onError = onError
+            onError = onError,
+            handle = handle
         )
+        } catch (error: Exception) {
+            if (!handle.cancelled) onError(error.localizedMessage ?: "Unable to prepare video export")
+        }
+        }
+        return handle
     }
 
     @OptIn(UnstableApi::class)
@@ -247,7 +277,8 @@ object VideoWatermarkExporter {
         mainHandler: Handler,
         onProgress: (Int) -> Unit,
         onSuccess: (File, Boolean) -> Unit,
-        onError: (String) -> Unit
+        onError: (String) -> Unit,
+        handle: ExportHandle
     ) {
         val progressHolder = ProgressHolder()
         var isFinished = false
@@ -256,9 +287,15 @@ object VideoWatermarkExporter {
             .addListener(object : Transformer.Listener {
                 override fun onCompleted(composition: Composition, exportResult: ExportResult) {
                     isFinished = true
+                    if (handle.cancelled) {
+                        outFile.delete()
+                        return
+                    }
                     CoroutineScope(Dispatchers.IO).launch {
+                        if (handle.cancelled) return@launch
                         val savedToGallery = runCatching { saveVideoToGallery(context, outFile) }.getOrDefault(false)
                         withContext(Dispatchers.Main) {
+                            if (handle.cancelled) return@withContext
                             onProgress(100)
                             onSuccess(outFile, savedToGallery)
                         }
@@ -271,11 +308,23 @@ object VideoWatermarkExporter {
                     exportException: ExportException
                 ) {
                     isFinished = true
+                    if (handle.cancelled) {
+                        outFile.delete()
+                        return
+                    }
                     onError(exportException.localizedMessage ?: "Failed to export video")
                 }
             })
             .build()
 
+        handle.cancelAction = {
+            mainHandler.post {
+                transformer.cancel()
+                outFile.delete()
+                isFinished = true
+            }
+        }
+        if (handle.cancelled) return
         transformer.start(editedMediaItem, outFile.absolutePath)
 
         val pollRunnable = object : Runnable {
@@ -626,13 +675,22 @@ object VideoWatermarkExporter {
                 }
                 val resolver = context.contentResolver
                 val uri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values) ?: return false
-                resolver.openOutputStream(uri)?.use { out ->
-                    FileInputStream(videoFile).use { input -> input.copyTo(out) }
-                } ?: return false
-                values.clear()
-                values.put(MediaStore.Video.Media.IS_PENDING, 0)
-                resolver.update(uri, values, null, null)
-                true
+                try {
+                    val stream = resolver.openOutputStream(uri)
+                        ?: throw java.io.IOException("Unable to open MediaStore output")
+                    stream.use { out ->
+                        FileInputStream(videoFile).use { input -> input.copyTo(out) }
+                    }
+                    values.clear()
+                    values.put(MediaStore.Video.Media.IS_PENDING, 0)
+                    if (resolver.update(uri, values, null, null) <= 0) {
+                        throw java.io.IOException("Unable to publish MediaStore video")
+                    }
+                    true
+                } catch (_: Exception) {
+                    resolver.delete(uri, null, null)
+                    false
+                }
             } else {
                 @Suppress("DEPRECATION")
                 val dir = File(

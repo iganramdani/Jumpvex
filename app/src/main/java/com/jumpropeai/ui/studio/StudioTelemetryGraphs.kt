@@ -57,6 +57,21 @@ import kotlin.math.roundToInt
 private val SkyCyan = Color(0xFF38BDF8)
 private val CoralAlert = Color(0xFFFB7185)
 private val GoldAccent = Color(0xFFF59E0B)
+internal fun telemetryX(timeMs: Long, durationMs: Long, width: Float): Float =
+    (timeMs.toDouble() / durationMs.coerceAtLeast(1L).toDouble() * width).toFloat().coerceIn(0f, width)
+
+internal fun nearestTelemetryIndex(points: List<TelemetryChartPoint>, timeMs: Long): Int {
+    var lo = 0
+    var hi = points.size
+    while (lo < hi) {
+        val mid = (lo + hi) ushr 1
+        if (points[mid].timeMs < timeMs) lo = mid + 1 else hi = mid
+    }
+    if (lo == 0) return 0
+    if (lo == points.size) return points.lastIndex
+    return if (timeMs - points[lo - 1].timeMs <= points[lo].timeMs - timeMs) lo - 1 else lo
+}
+
 
 /**
  * Peak-preserving min/max bucket decimation capping chart series to `<= maxPoints` (default 180)
@@ -121,6 +136,8 @@ fun StudioSpeedAndSplitsGraphs(
     val cachedStepPath = remember(result) { Path() }
     val cachedRopePath = remember(result) { Path() }
     val cachedRopeFill = remember(result) { Path() }
+    val stepStroke = remember { Stroke(width = 3.0f, cap = StrokeCap.Round, join = StrokeJoin.Round) }
+    val ropeStroke = remember { Stroke(width = 3.6f, cap = StrokeCap.Round, join = StrokeJoin.Round) }
 
     Column(
         modifier = modifier.fillMaxWidth(),
@@ -157,7 +174,7 @@ fun StudioSpeedAndSplitsGraphs(
                             shape = CircleShape,
                             color = MidnightElevated,
                             border = BorderStroke(1.dp, IceMint.copy(alpha = 0.45f)),
-                            modifier = Modifier.defaultMinSize(minHeight = 36.dp)
+                            modifier = Modifier.defaultMinSize(minHeight = 48.dp)
                         ) {
                             Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 11.dp)) {
                                 Text(
@@ -173,9 +190,7 @@ fun StudioSpeedAndSplitsGraphs(
                     Spacer(Modifier.height(6.dp))
 
                     val activePt = remember(series.points, scrubTimeMs) {
-                        val idx = ((scrubTimeMs.toFloat() / max(1L, result.durationMs)) * series.points.lastIndex)
-                            .roundToInt()
-                            .coerceIn(0, series.points.lastIndex)
+                        val idx = nearestTelemetryIndex(series.points, scrubTimeMs)
                         series.points[idx]
                     }
                     val unitMult = if (showPerMinute) 60f else 1f
@@ -238,7 +253,7 @@ fun StudioSpeedAndSplitsGraphs(
                             cachedRopePath.reset()
                             cachedRopeFill.reset()
                             for (i in decimated.indices) {
-                                val x = (i.toFloat() / max(1, decimated.lastIndex)) * w
+                                val x = telemetryX(decimated[i].timeMs, result.durationMs, w)
                                 val pt = decimated[i]
                                 val yStep = padV + plotH * (1f - ((pt.stepSps * unitMult) / maxRate).coerceIn(0f, 1f))
                                 val yRope = padV + plotH * (1f - ((pt.ropeRps * unitMult) / maxRate).coerceIn(0f, 1f))
@@ -259,7 +274,7 @@ fun StudioSpeedAndSplitsGraphs(
 
                         for (i in decimated.indices) {
                             if (decimated[i].isTripZone) {
-                                val x = (i.toFloat() / max(1, decimated.lastIndex)) * w
+                                val x = telemetryX(decimated[i].timeMs, result.durationMs, w)
                                 drawRect(
                                     color = CoralAlert.copy(alpha = 0.18f),
                                     topLeft = Offset(x - 2f, 0f),
@@ -272,12 +287,12 @@ fun StudioSpeedAndSplitsGraphs(
                         drawPath(
                             path = cachedStepPath,
                             color = SkyCyan,
-                            style = Stroke(width = 3.0f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                            style = stepStroke
                         )
                         drawPath(
                             path = cachedRopePath,
                             color = IceMint,
-                            style = Stroke(width = 3.6f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                            style = ropeStroke
                         )
 
                         val cursorX = ((scrubTimeMs.toFloat() / max(1L, result.durationMs)) * w).coerceIn(0f, w)
@@ -368,6 +383,8 @@ fun StudioVarAndLegDriveGraphs(
     val cachedProbPath = remember(result) { Path() }
     val cachedProbFill = remember(result) { Path() }
     val oscPath = remember(result) { Path() }
+    val probabilityStroke = remember { Stroke(width = 3.2f, cap = StrokeCap.Round, join = StrokeJoin.Round) }
+    val oscillatorStroke = remember { Stroke(width = 3.0f, cap = StrokeCap.Round, join = StrokeJoin.Round) }
 
     Column(
         modifier = modifier.fillMaxWidth(),
@@ -375,9 +392,7 @@ fun StudioVarAndLegDriveGraphs(
     ) {
         if (decimated.size >= 4) {
             val activePt = remember(series.points, scrubTimeMs) {
-                val idx = ((scrubTimeMs.toFloat() / max(1L, result.durationMs)) * series.points.lastIndex)
-                    .roundToInt()
-                    .coerceIn(0, series.points.lastIndex)
+                val idx = nearestTelemetryIndex(series.points, scrubTimeMs)
                 series.points[idx]
             }
 
@@ -448,7 +463,7 @@ fun StudioVarAndLegDriveGraphs(
                             cachedProbPath.reset()
                             cachedProbFill.reset()
                             for (i in decimated.indices) {
-                                val x = (i.toFloat() / max(1, decimated.lastIndex)) * w
+                                val x = telemetryX(decimated[i].timeMs, result.durationMs, w)
                                 val yP = padV + plotH * (1f - decimated[i].neuralVarProb.coerceIn(0f, 1f))
                                 if (i == 0) {
                                     cachedProbPath.moveTo(x, yP)
@@ -465,7 +480,7 @@ fun StudioVarAndLegDriveGraphs(
 
                         for (i in decimated.indices) {
                             if (decimated[i].visualRopePass) {
-                                val x = (i.toFloat() / max(1, decimated.lastIndex)) * w
+                                val x = telemetryX(decimated[i].timeMs, result.durationMs, w)
                                 drawRect(
                                     color = SkyCyan.copy(alpha = 0.85f),
                                     topLeft = Offset(x - 1.5f, 4f),
@@ -478,7 +493,7 @@ fun StudioVarAndLegDriveGraphs(
                         drawPath(
                             path = cachedProbPath,
                             color = IceMint,
-                            style = Stroke(width = 3.2f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                            style = probabilityStroke
                         )
 
                         val cursorX = ((scrubTimeMs.toFloat() / max(1L, result.durationMs)) * w).coerceIn(0f, w)
@@ -541,7 +556,7 @@ fun StudioVarAndLegDriveGraphs(
                             drawPath(
                                 path = oscPath,
                                 color = SkyCyan,
-                                style = Stroke(width = 3.0f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                                style = oscillatorStroke
                             )
                         }
 

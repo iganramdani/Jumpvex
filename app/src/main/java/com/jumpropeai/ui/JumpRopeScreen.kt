@@ -685,8 +685,6 @@ private fun DynamicRingLiveHud(
             lensFacing = uiState.lensFacing,
             isCameraActive = uiState.isCameraActive && isCameraAllowedOnTab,
             isPreviewEnabled = !isRunningEco,
-            isSessionRunning = uiState.isSessionRunning,
-            isDynamicEcoLowFps = isRunningEco && uiState.recommendEcoLowFps,
             onPoseFrame = onPoseFrame,
             modifier = Modifier.fillMaxSize()
         )

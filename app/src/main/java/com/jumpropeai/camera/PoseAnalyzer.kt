@@ -18,22 +18,16 @@ import com.jumpropeai.sync.MonotonicClockSync
  * AI Engine v18.1 — Zero-Copy CameraX `ImageAnalysis.Analyzer` backed by `MlKitFastPoseProvider`
  * (`STREAM_MODE`, native `MediaImage` zero-copy — no per-frame `Bitmap` allocation or CPU rotation).
  *
- * Supports tiered thermal modality shedding:
- * - Full 24–30 FPS during active sessions.
- * - Under `WARM`/`HOT` thermal load or idle setup, skips alternating pose frames (~15 FPS) while
- *   keeping 200 Hz audio DSP at full rate.
+ * Processes each CameraX frame. Thermal policy throttles secondary UI publishing downstream.
  */
 class PoseAnalyzer(
     context: Context,
     private val isFrontCameraProvider: () -> Boolean,
-    private val isSessionRunningProvider: () -> Boolean,
-    private val isDynamicEcoLowFpsProvider: () -> Boolean,
     private val onPoseFrame: (PoseFrame) -> Unit
 ) : ImageAnalysis.Analyzer {
 
     private val provider: PoseProvider = PoseProviderFactory.create(context.applicationContext, PoseProfile.LIVE_FAST)
     private val clockSync = MonotonicClockSync()
-    private var frameSkipCounter = 0
 
     @Volatile
     var lastPoseInferenceMs: Float = 0f
@@ -42,14 +36,6 @@ class PoseAnalyzer(
     @OptIn(ExperimentalGetImage::class)
     override fun analyze(imageProxy: ImageProxy) {
         try {
-            val shouldThrottle = !isSessionRunningProvider() || isDynamicEcoLowFpsProvider()
-            if (shouldThrottle) {
-                frameSkipCounter++
-                if ((frameSkipCounter and 1) != 0) {
-                    return
-                }
-            }
-
             val mediaImage = imageProxy.image ?: return
             val rotationDegrees = imageProxy.imageInfo.rotationDegrees
             val rawW = imageProxy.width

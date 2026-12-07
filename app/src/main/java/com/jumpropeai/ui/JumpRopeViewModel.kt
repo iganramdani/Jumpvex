@@ -578,12 +578,18 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
         return historyRepository.exportBackupCsvAndShare(context)
     }
 
+    private var lastSecondaryPoseRenderMs = Long.MIN_VALUE
+
     fun onPoseFrame(frame: PoseFrame) {
         val currentState = _uiState.value
         if (currentState.sensorMode == SensorMode.AUDIO_ONLY) return
 
         val needsSkeletonRender = currentState.showSkeletonOverlay && !(currentState.isSessionRunning && currentState.isEcoMode)
-        if (needsSkeletonRender) {
+        if (needsSkeletonRender &&
+            (currentState.thermalTier == ThermalTier.COOL ||
+                currentState.thermalTier.shouldRenderSecondaryCanvas(frame.timestampMs, lastSecondaryPoseRenderMs))
+        ) {
+            lastSecondaryPoseRenderMs = frame.timestampMs
             _latestPose.value = frame
         }
 

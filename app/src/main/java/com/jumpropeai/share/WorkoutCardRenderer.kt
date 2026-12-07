@@ -1334,7 +1334,11 @@ object WorkoutCardRenderer {
     }
 
     fun shareBitmap(context: Context, bitmap: Bitmap, baseName: String) {
-        try {
+        prepareShareBitmap(context, bitmap, baseName)?.let { context.startActivity(it) }
+    }
+
+    fun prepareShareBitmap(context: Context, bitmap: Bitmap, baseName: String): Intent? {
+        return try {
             val shareDir = File(context.cacheDir, "shared_cards").apply { mkdirs() }
             val file = File(shareDir, "${baseName}_${System.currentTimeMillis()}.png")
             FileOutputStream(file).use { out ->
@@ -1351,9 +1355,9 @@ object WorkoutCardRenderer {
                 putExtra(Intent.EXTRA_TEXT, "Jump rope workout tracked with Jumpvex AI!")
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
-            context.startActivity(Intent.createChooser(intent, "Share Workout Card"))
+            Intent.createChooser(intent, "Share Workout Card")
         } catch (_: Exception) {
-            // Ignore share errors gracefully
+            null
         }
     }
 

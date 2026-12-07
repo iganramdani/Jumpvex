@@ -154,13 +154,17 @@ fun OpticalHeartRateDialog(
         val executor = Executors.newSingleThreadExecutor()
         val providerFuture = ProcessCameraProvider.getInstance(context)
         var boundProvider: ProcessCameraProvider? = null
+        var ownedAnalysis: ImageAnalysis? = null
+        val bindingGuard = CameraBindingGuard()
+        val token = bindingGuard.next()
         val mainExecutor = ContextCompat.getMainExecutor(context)
 
         providerFuture.addListener({
             runCatching {
+                if (!bindingGuard.isCurrent(token)) return@runCatching
                 val provider = providerFuture.get()
+                if (!bindingGuard.isCurrent(token)) return@runCatching
                 boundProvider = provider
-                provider.unbindAll()
 
                 val resSelector = ResolutionSelector.Builder()
                     .setResolutionStrategy(
@@ -176,11 +180,15 @@ fun OpticalHeartRateDialog(
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                     .build()
 
+                ownedAnalysis = analysis
                 analysis.setAnalyzer(executor) { imageProxy ->
-                    val (meanR, meanG) = extractYuvCenterRedGreen(imageProxy)
-                    imageProxy.close()
-                    mainExecutor.execute {
-                        currentCallback(meanR, meanG)
+                    try {
+                        val (meanR, meanG) = extractYuvCenterRedGreen(imageProxy)
+                        mainExecutor.execute {
+                            if (bindingGuard.isCurrent(token)) currentCallback(meanR, meanG)
+                        }
+                    } finally {
+                        imageProxy.close()
                     }
                 }
 
@@ -196,10 +204,11 @@ fun OpticalHeartRateDialog(
         }, mainExecutor)
 
         onDispose {
+            bindingGuard.dispose()
             runCatching { cameraRef?.cameraControl?.enableTorch(false) }
             cameraRef = null
             torchActive = false
-            runCatching { boundProvider?.unbindAll() }
+            ownedAnalysis?.let { analysis -> runCatching { boundProvider?.unbind(analysis) } }
             executor.shutdown()
         }
     }

@@ -41,16 +41,12 @@ fun CameraPreview(
     lensFacing: Int,
     isCameraActive: Boolean,
     isPreviewEnabled: Boolean,
-    isSessionRunning: Boolean,
-    isDynamicEcoLowFps: Boolean,
     onPoseFrame: (PoseFrame) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val currentLensFacing by rememberUpdatedState(lensFacing)
-    val currentSessionRunning by rememberUpdatedState(isSessionRunning)
-    val currentDynamicEco by rememberUpdatedState(isDynamicEcoLowFps)
     val currentOnPoseFrame by rememberUpdatedState(onPoseFrame)
 
     val previewView = remember {
@@ -69,22 +65,25 @@ fun CameraPreview(
         PoseAnalyzer(
             context = context,
             isFrontCameraProvider = { currentLensFacing == CameraSelector.LENS_FACING_FRONT },
-            isSessionRunningProvider = { currentSessionRunning },
-            isDynamicEcoLowFpsProvider = { currentDynamicEco },
             onPoseFrame = { frame -> currentOnPoseFrame(frame) }
         )
     }
     val cameraHolder = remember {
         object {
             var provider: ProcessCameraProvider? = null
-            @Volatile var disposed: Boolean = false
+            val guard = CameraBindingGuard()
+            var preview: Preview? = null
+            var analysis: ImageAnalysis? = null
         }
     }
 
     DisposableEffect(Unit) {
         onDispose {
-            cameraHolder.disposed = true
-            runCatching { cameraHolder.provider?.unbindAll() }
+            cameraHolder.guard.dispose()
+            cameraHolder.provider?.let { provider ->
+                cameraHolder.preview?.let { provider.unbind(it) }
+                cameraHolder.analysis?.let { provider.unbind(it) }
+            }
             cameraHolder.provider = null
             runCatching { analysisExecutor.execute { poseAnalyzer.close() } }
             analysisExecutor.shutdown()
@@ -92,14 +91,20 @@ fun CameraPreview(
     }
 
     LaunchedEffect(lensFacing, isCameraActive, isPreviewEnabled, lifecycleOwner) {
+        val generation = cameraHolder.guard.next()
         val cameraProviderFuture = ProcessCameraProvider.getInstance(context)
         cameraProviderFuture.addListener(
             {
                 try {
                     val cameraProvider = cameraProviderFuture.get()
-                    cameraProvider.unbindAll()
-
-                    if (cameraHolder.disposed || !isCameraActive) {
+                    if (!cameraHolder.guard.isCurrent(generation)) return@addListener
+                    cameraHolder.provider?.let { previous ->
+                        cameraHolder.preview?.let { previous.unbind(it) }
+                        cameraHolder.analysis?.let { previous.unbind(it) }
+                    }
+                    cameraHolder.preview = null
+                    cameraHolder.analysis = null
+                    if (!isCameraActive) {
                         // Disposed (switched to Studio/History) or Audio-Only Ultra-Eco: Camera off!
                         return@addListener
                     }
@@ -132,10 +137,12 @@ fun CameraPreview(
                         CameraSelector.DEFAULT_BACK_CAMERA
                     }
 
+                    cameraHolder.analysis = imageAnalysis
                     if (isPreviewEnabled) {
                         val preview = Preview.Builder().build().also {
                             it.surfaceProvider = previewView.surfaceProvider
                         }
+                        cameraHolder.preview = preview
                         cameraProvider.bindToLifecycle(
                             lifecycleOwner,
                             cameraSelector,

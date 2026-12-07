@@ -41,6 +41,8 @@ class AiEngineSession(
     val signalExtractor = KinematicSignalExtractor()
     val scaleCalibrator = PhysicalScaleCalibrator()
     val trickClassifier = TrickClassifier()
+    private val liveFeature = FeatureFrame(0L, FloatArray(FeatureFrame.NUM_CHANNELS),
+        0f, 0f, 0f, false, false)
 
     val decoder: ModeDecoder = when (mode) {
         SessionMode.IJRU_SPEED_30S -> IjrcSprintDecoder(targetDurationMs = 30_000L, scaleCalibrator = scaleCalibrator)
@@ -87,7 +89,8 @@ class AiEngineSession(
             audioHpssWhipFlux = audioHpssWhipFlux,
             audioLocalMadZ = audioLocalMadZ,
             opticalKneeAnkleEnergy = opticalKneeAnkleEnergy,
-            opticalSubFootRopeEnergy = opticalSubFootRopeEnergy
+            opticalSubFootRopeEnergy = opticalSubFootRopeEnergy,
+            outputFrame = liveFeature
         )
         trickClassifier.observeFrame(poseFrame, feature)
         val temporal = temporalCore.step(feature) ?: return null
