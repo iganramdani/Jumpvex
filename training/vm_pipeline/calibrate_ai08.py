@@ -111,22 +111,19 @@ def accepted_peaks(rec: PreparedRecord, candidate: Candidate) -> list[int]:
             rec.peak_cache[key] = (find_peaks(scores, height=candidate.threshold, distance=distance)[0]
                                    if rec.is_ijrc else standard_peak_candidates(scores, candidate.threshold))
         peaks = rec.peak_cache[key]
-        candidate_indices = (
-            select_decoder_peak_indices(scores, rec.timestamps[start:end], candidate.threshold)
-            if not rec.is_ijrc else
-            elapsed_refractory_peaks([start + int(local_peak) for local_peak in peaks], rec.timestamps)
-        )
-        for peak in (candidate_indices if rec.is_ijrc else [start + p for p in candidate_indices]):
-            local_peak = peak - start
+        gated_peaks = []
+        for local_peak in peaks:
+            peak = start + int(local_peak)
             window = rec.features[max(start, peak - 7):min(end, peak + 8)]
             if passes_peak_consensus_gate(
-                window, float(scores[local_peak]),
+                window, float(scores[int(local_peak)]),
                 min_model_score=candidate.threshold,
                 min_kinematic_lift=candidate.min_kinematic_lift,
                 min_hip_lift=candidate.min_hip_lift,
                 min_distal_conf=candidate.min_distal_conf,
             ):
-                accepted.append(peak)
+                gated_peaks.append(peak)
+        accepted.extend(elapsed_refractory_peaks(gated_peaks, rec.timestamps))
     return accepted
 
 

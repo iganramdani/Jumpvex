@@ -81,12 +81,13 @@ class TestGroupedCalibration(unittest.TestCase):
 
     def test_standard_refractory_uses_elapsed_time_after_gate(self):
         rec = record("test", .9)
-        scores = np.array([0, .7, .7, 0, .95, 0, .8, 0, 0])
-        rec.timestamps = [0, 20, 40, 70, 150, 180, 205, 230, 270]
-        rec.sessions = [(0, 9, scores)]
+        scores = np.array([0, .7, .7, 0, .95, 0, 0, .8, 0, 0])
+        rec.timestamps = [0, 40, 80, 120, 160, 200, 240, 280, 320, 360]
+        rec.features = np.vstack([rec.features, rec.features[-1:]])
+        rec.sessions = [(0, 10, scores)]
         c = cv.Candidate(.5, .02, .012, .4)
         with patch.object(cv, "passes_peak_consensus_gate", return_value=True):
-            self.assertEqual(cv.accepted_peaks(rec, c), [2, 6])
+            self.assertEqual(cv.accepted_peaks(rec, c), [2, 7])
         with patch.object(cv, "passes_peak_consensus_gate", side_effect=lambda _, score, **kw: score > .9):
             self.assertEqual(cv.accepted_peaks(rec, c), [4])
 
