@@ -291,7 +291,8 @@ def apply_biomechanical_augment(
     p_mlkit_mask: float = 0.0,
     p_audio_dropout: float = 0.25,
     p_audio_noise: float = 0.15,
-) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
+    fw: torch.Tensor | None = None,
+) -> tuple:
     """
     GPU/CPU-vectorized biomechanical augmentation simulating real smartphone conditions:
     1. Random 2:1 Frame-Drop Linear Interpolation (simulates Redmi Note 9 PoseStrideInterpolator)
@@ -305,6 +306,7 @@ def apply_biomechanical_augment(
     x_aug = xb.clone()
     y_aug = yb.clone()
     t_aug = tb.clone() if tb is not None else None
+    fw_aug = fw.clone() if fw is not None else None
 
     use_norm = is_live and norm_mean is not None and norm_std is not None
     if use_norm:
@@ -379,10 +381,19 @@ def apply_biomechanical_augment(
                 t_aug[stretch_mask] = ts_r[:, :, :t_len].transpose(1, 2)
             else:
                 t_aug[stretch_mask] = F.pad(ts_r, (0, t_len - new_t)).transpose(1, 2)
+        if fw_aug is not None:
+            fws = fw_aug[stretch_mask].transpose(1, 2)
+            fws_r = F.interpolate(fws, size=new_t, mode="nearest")
+            if new_t >= t_len:
+                fw_aug[stretch_mask] = fws_r[:, :, :t_len].transpose(1, 2)
+            else:
+                fw_aug[stretch_mask] = F.pad(fws_r, (0, t_len - new_t), value=0.0).transpose(1, 2)
 
     # 5. [AI-01] Hard Negative-Class Synthesis (standing rope twirl / arm swing, walking, bending down)
     neg_mask = (torch.rand(bsz) < p_hard_negative) if p_hard_negative > 0.0 else torch.zeros(bsz, dtype=torch.bool)
     if neg_mask.any() and ch >= 20:
+        if fw_aug is not None:
+            fw_aug[neg_mask] = 1.0
         t_grid = torch.arange(t_len, dtype=xb.dtype, device=xb.device) * (1.0 / 30.0)
         for b in neg_mask.nonzero(as_tuple=False).flatten().tolist():
             raw_ep = torch.zeros((t_len, ch), dtype=xb.dtype, device=xb.device)
@@ -464,6 +475,8 @@ def apply_biomechanical_augment(
         x_aug[mlkit_mask, :, 12] = zero_active[12]
         x_aug[mlkit_mask, :, 2:10] += torch.randn_like(x_aug[mlkit_mask, :, 2:10]) * 0.012
 
+    if fw_aug is not None:
+        return x_aug, y_aug, t_aug, fw_aug
     return x_aug, y_aug, t_aug
 
 
@@ -629,15 +642,21 @@ def train_models(
         swa_start = max(1, epochs // 2)
         last_loss = 0.0
 
-        def compute_batch_loss(xb: torch.Tensor, yb: torch.Tensor, tb: torch.Tensor | None, idx: torch.Tensor):
+        def compute_batch_loss(
+            xb: torch.Tensor,
+            yb: torch.Tensor,
+            tb: torch.Tensor | None,
+            fw_b: torch.Tensor,
+            idx: torch.Tensor,
+        ):
             logits = train_fn(xb)
             bce_elem = F.binary_cross_entropy_with_logits(logits, yb, pos_weight=pos_w, reduction="none")
             if focal_gamma > 0.0:
                 probs_f = torch.sigmoid(logits)
                 pt = yb * probs_f + (1.0 - yb) * (1.0 - probs_f)
                 bce_elem = bce_elem * torch.pow(torch.clamp(1.0 - pt, min=1e-4), focal_gamma)
-            fw_b = W_frame_all[idx]
-            bce_elem = torch.cat([bce_elem[:, :, :4] * fw_b, bce_elem[:, :, 4:]], dim=-1)
+            valid_mask = (fw_b > 0.0).to(bce_elem.dtype)
+            bce_elem = torch.cat([bce_elem[:, :, :4] * fw_b, bce_elem[:, :, 4:] * valid_mask], dim=-1)
             if win_weights is not None:
                 wb = win_weights[idx].view(-1, 1, 1)
                 hard_loss = (bce_elem * wb).mean()
@@ -645,15 +664,19 @@ def train_models(
                 hard_loss = bce_elem.mean()
 
             if count_loss_weight > 0.0:
-                probs_ev = torch.sigmoid(logits[:, :, :3])
-                yb_ev = yb[:, :, :3]
+                probs_ev = torch.sigmoid(logits[:, :, :3]) * valid_mask
+                yb_ev = yb[:, :, :3] * valid_mask
                 inter = (probs_ev * yb_ev).sum(dim=1)
                 denom = probs_ev.sum(dim=1) + yb_ev.sum(dim=1) + 1e-4
                 dice_loss = (1.0 - (2.0 * inter + 1e-4) / denom).mean()
                 hard_loss = hard_loss + count_loss_weight * dice_loss
 
             if tb is not None and kd_weight > 0.0:
-                kd_loss = F.binary_cross_entropy_with_logits(logits[:, :, :5], tb[:, :, :5])
+                kd_elem = F.binary_cross_entropy_with_logits(logits[:, :, :5], tb[:, :, :5], reduction="none")
+                # Suppress teacher supervision on event channels [0:4] at reviewed negative or padded frames
+                kd_ev_mask = ((fw_b > 0.0) & (fw_b <= 1.0)).to(kd_elem.dtype)
+                kd_mask = torch.cat([kd_ev_mask.expand(-1, -1, 4), valid_mask], dim=-1)
+                kd_loss = (kd_elem * kd_mask).sum() / torch.clamp(kd_mask.sum(), min=1.0)
                 loss = (1.0 - kd_weight) * hard_loss + kd_weight * kd_loss
             else:
                 loss = hard_loss
@@ -670,8 +693,9 @@ def train_models(
                 xb = X_all[idx]
                 yb = Y_all[idx]
                 tb = teacher_probs[idx] if teacher_probs is not None else None
+                fw_b = W_frame_all[idx]
                 if augment:
-                    xb, yb, tb = apply_biomechanical_augment(
+                    xb, yb, tb, fw_b = apply_biomechanical_augment(
                         xb,
                         yb,
                         is_live=is_live,
@@ -679,13 +703,14 @@ def train_models(
                         norm_mean=norm_mean_t if is_live else None,
                         norm_std=norm_std_t if is_live else None,
                         p_mlkit_mask=0.50 if mixed_backbone else 0.0,
+                        fw=fw_b,
                     )
                 else:
                     xb = xb + torch.randn_like(xb) * (0.006 if is_live else 0.004)
 
                 opt.zero_grad(set_to_none=True)
                 with torch.amp.autocast("cpu", dtype=torch.bfloat16, enabled=use_hw_bf16):
-                    loss, comparable_bce = compute_batch_loss(xb, yb, tb, idx)
+                    loss, comparable_bce = compute_batch_loss(xb, yb, tb, fw_b, idx)
                 loss.backward()
 
                 if use_sam and sam_rho > 0.0:
@@ -706,7 +731,7 @@ def train_models(
                                 e_ws.append(e_w)
                     opt.zero_grad(set_to_none=True)
                     with torch.amp.autocast("cpu", dtype=torch.bfloat16, enabled=use_hw_bf16):
-                        loss2, _ = compute_batch_loss(xb, yb, tb, idx)
+                        loss2, _ = compute_batch_loss(xb, yb, tb, fw_b, idx)
                     loss2.backward()
                     with torch.no_grad():
                         for p, e_w in zip(model.parameters(), e_ws):

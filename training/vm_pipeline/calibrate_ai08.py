@@ -178,7 +178,9 @@ def select_best(prepared: list[PreparedRecord], groups: dict[str, str],
         fold_groups.append({"train_groups": len(train_groups), "val_groups": sorted(val_groups),
                             "train_videos": len(train), "val_videos": len(val)})
 
+    min_strict_acc = 94.0
     best_key = best = None
+    promoted_key = promoted = None
     for candidate in candidates:
         metrics = [score_records(prepared, val, candidate, negatives) for _, val in folds]
         gt = sum(m["total_gt"] for m in metrics)
@@ -190,25 +192,32 @@ def select_best(prepared: list[PreparedRecord], groups: dict[str, str],
         # Sort without rounding; stable numeric parameter order resolves exact ties.
         key = (fp, -strict, -volume, candidate.threshold,
                candidate.min_kinematic_lift, candidate.min_hip_lift, candidate.min_distal_conf)
+        entry = {"parameters": candidate.__dict__,
+                 "aggregate": {"videos": len(prepared), "total_gt": gt, "total_pred": pred,
+                               "total_abs_err": abs_err, "strict_acc": round(strict, 4),
+                               "vol_acc": round(volume, 4), "negative_fp": fp,
+                               "negative_intervals": sum(m["negative_intervals"] for m in metrics),
+                               "negative_intervals_without_frames": sum(
+                                   m["negative_intervals_without_frames"] for m in metrics)},
+                 "folds": [{**fold_groups[i], **metrics[i]} for i in range(5)]}
         if best_key is None or key < best_key:
             best_key = key
-            best = {"parameters": candidate.__dict__,
-                    "aggregate": {"videos": len(prepared), "total_gt": gt, "total_pred": pred,
-                                  "total_abs_err": abs_err, "strict_acc": round(strict, 4),
-                                  "vol_acc": round(volume, 4), "negative_fp": fp,
-                                  "negative_intervals": sum(m["negative_intervals"] for m in metrics),
-                                  "negative_intervals_without_frames": sum(
-                                      m["negative_intervals_without_frames"] for m in metrics)},
-                    "folds": [{**fold_groups[i], **metrics[i]} for i in range(5)]}
+            best = entry
+        if fp == 0 and strict >= min_strict_acc and (promoted_key is None or key < promoted_key):
+            promoted_key = key
+            promoted = entry
     return {"method": "grouped_5fold_fixed_model_session_consensus",
             "selection": "minimum reviewed-negative FP, maximum strict, maximum volume, ascending parameters",
+            "promotion_floor_strict_acc": min_strict_acc,
+            "eligible_for_promotion": promoted is not None,
+            "promotion_status": "promoted" if promoted is not None else "no_eligible_candidate",
+            "promoted": promoted,
             "label_note": "Cached video counts include pseudo labels; reviewed negatives label only the listed intervals.",
             "candidate_count": len(candidates), "groups": len({group_of(i) for i in range(len(prepared))}),
             "best": best,
-            "release_note": ("Zero reviewed-negative FP came with low strict accuracy; "
-                             "this parameter set is not release-ready."
-                             if best["aggregate"]["negative_fp"] == 0
-                             and best["aggregate"]["strict_acc"] < 94.0 else
+            "release_note": ("No eligible candidate met 0 FP and >= 94.0% grouped-CV strict accuracy; "
+                             "diagnostic best is not release-ready."
+                             if promoted is None else
                              "Grouped CV does not establish hold-out release performance.")}
 
 
