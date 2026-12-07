@@ -24,9 +24,9 @@ from scipy.signal import find_peaks
 from ai08_calibration import (build_grouped_kfold_splits,
                               load_negative_intervals_map,
                               load_verified_groups_map)
-from eval_holdout import (elapsed_refractory_peaks, passes_peak_consensus_gate,
-                           select_decoder_peak_indices, split_session_ranges,
-                           standard_peak_candidates)
+from eval_holdout import (DECODER_MAX_CAPTURE_GAP_MS, elapsed_refractory_peaks,
+                           passes_peak_consensus_gate, select_decoder_peak_indices,
+                           split_session_ranges, standard_peak_candidates)
 from train_v18 import REVIEWED_ZERO_JUMP_PATH, apply_reviewed_zero_jump_overrides, load_features_v18
 
 
@@ -84,7 +84,8 @@ def prepare_records(records: list[dict[str, Any]], session: Any) -> list[Prepare
         if features.ndim != 2 or features.shape[1] < 18 or len(features) != len(timestamps):
             raise ValueError(f"Invalid feature shape or timestamps: {rec['name']}")
         sessions = []
-        for lo, hi in split_session_ranges(timestamps, features=features):
+        for lo, hi in split_session_ranges(timestamps, max_gap_ms=DECODER_MAX_CAPTURE_GAP_MS,
+                                           features=features):
             if hi - lo < 3:
                 continue
             logits = np.asarray(session.run(None, {input_name: features[None, lo:hi, :]})[0][0])

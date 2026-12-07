@@ -225,7 +225,7 @@ def _frame_kinematic_delta(row_a: Any, row_b: Any) -> float:
 
 def split_session_ranges(
     timestamps: Any,
-    max_gap_ms: int = DECODER_MAX_CAPTURE_GAP_MS,
+    max_gap_ms: int = 1000,
     features: Any = None,
     min_pose_conf: float = 0.30,
     min_low_conf_frames: int = 15,
@@ -435,7 +435,7 @@ def run_onnx_holdout_inference(
         gated_peaks: list[int] = []
         raw_peak_count = 0
         sessions = (
-            split_session_ranges(timestamps, features=x_raw)
+            split_session_ranges(timestamps, max_gap_ms=DECODER_MAX_CAPTURE_GAP_MS, features=x_raw)
             if session_consensus
             else [(0, len(x_raw))]
         )
