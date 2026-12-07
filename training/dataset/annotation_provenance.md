@@ -1,8 +1,8 @@
 # AI-08 annotation provenance
 
-Coverage currently includes 73 of the 115 training videos across 35 source groups,
-with 93 labeled intervals (42 negative). Three videos use historical human
-annotations and 70 have newly inspected intervals. The other 42 videos require
+Coverage currently includes 94 of the 115 training videos across 52 source groups,
+with 113 labeled intervals (60 negative). Three videos use historical human
+annotations and 90 have newly inspected intervals and one was inspected without a confident interval label. The other 21 videos require
 source-video review. Partial intervals do not establish full-video coverage.
 
 The three `source-cenxiaolin1` assignments and active intervals were transcribed from
@@ -267,14 +267,14 @@ timestamps. It used the existing 0.54 Studio score threshold, without tuning,
 and selected raw peaks only when their timestamps lay in reviewed negative
 intervals. The resulting `mined_negatives_ai08.json` records input SHA-256
 hashes, interval coverage, frame indexes, scores, source groups and whether the
-baseline kinematic gate accepted each peak. It contains 39 raw candidates, 29
+baseline kinematic gate accepted each peak. It contains 46 raw candidates, 36
 accepted by that gate; seven accepted candidates occur in `054122_000`.
 One reviewed black-outro interval (`054258_297`, [11500,12000) ms) has no
 cached feature frames and cannot contribute candidates. The reviewed windows
 include edited frozen outros as well as physical non-workout activities.
 
 The gate result is based on session-reset inference and is not an official
-hold-out result or a separately calibrated decoder. At the time of this regeneration, annotations covered 73 of 115
+hold-out result or a separately calibrated decoder. At the time of this regeneration, source grouping covered 94 of 115
 training videos; group identifiers reflect scene and watermark evidence rather
 than confirmed independent athletes. These candidates have not been integrated
 into target generation, used for retraining, or evaluated for model improvement.
@@ -392,3 +392,44 @@ raw candidates across 42 reviewed negative intervals, with 29 baseline gate
 passes and one interval lacking cached frames. Annotation validation and all
 five mining tests passed. The test command used the existing pipeline directory
 on `PYTHONPATH` and a temporary Python environment outside the repository.
+
+## Next twenty-one training source reviews, 2026-12-07
+
+The next 21 source-indexed audit entries were retrieved using their Drive IDs.
+Every decoded frame in [2000,2500) ms was inspected (15 frames at 30 fps).
+Twenty windows received labels: two active and eighteen negative for jump-rope
+events. Dance and hopping negatives can include airborne motion without rope.
+The distorted `111648_840` window remains unknown and is omitted from intervals;
+its group uses scene context because the watermark is not confidently legible.
+Source watermarks group recordings, not verified athletes. Whole-video counts
+and uninspected portions remain unverified; no pseudo-count overrides were added.
+
+| Video | Drive ID | Source group | Label / observation in [2000,2500) ms | Decoded duration (s) | Raw MP4 SHA-256 |
+| --- | --- | --- | --- | --- | --- |
+| `VID_20261128_045742_748.mp4` | `1MLCQiOR0q2pWZX0Y2HgOgj1kDm0a78wK` | `source-dailydefaultdancson` | negative: Indoor shuffle dance without rope. | 19.033333 | `489a2129a919779b21b0bd7d87a5adb9c8fcd2410d2e38080f8771cdcaee7263` |
+| `VID_20261128_045755_315.mp4` | `1aadNgrigZhtrQiGCu_2a1-Kj0w9zaZdy` | `source-shuffleflowstudio` | negative: Outdoor shuffle dance without rope. | 17.400000 | `af8c1db51ae9d44ac979caa6138ed4b9cfd2dc9f1aabb2a66a5051f0a308aa59` |
+| `VID_20261128_050035_626.mp4` | `17XZRAtXB6NHKzO1QpAp0mI6CGoCJSPxy` | `source-arinaluisa` | negative: Three-person running-man dance without rope. | 28.533333 | `94c8ae31dc9e98d2753e53ea7ea096fee9108ddabd71af79152dfde954d98d48` |
+| `VID_20261128_050126_992.mp4` | `1-H2fnYCGdzVdRDGkUOlvWTnMvKzsnm2_` | `source-derfascia` | negative: Studio footwork without rope. | 19.033333 | `5edae3dddff704d0e994a17193c2ec28c4660fa33043f2cd2491cae8955af501` |
+| `VID_20261128_080649_574.mp4` | `1FDy7aA74bcvJB-M84JJ2-R1gDhsr6Gnl` | `source-ann-fit` | negative: Mirror-studio criss-cross shuffle without rope. | 20.300000 | `365a0b58027291eedb8c97c8fdd45c1bbbbeedfc03b93a1d19e7287444599d38` |
+| `VID_20261128_080926_708.mp4` | `1fv8imwzrE93g5AnuCR6jubKZM_SOIBmR` | `source-oj-dosantos` | negative: Dance footwork in a dark studio without rope. | 34.966667 | `eb16e5357f6b1677aa3a91c96631db23005e9ed33e40f46359046759bbe67467` |
+| `VID_20261128_081158_870.mp4` | `19prEdeUFOVtzeP4vo6FkdcXrs3gE2ZTi` | `source-kk-16707` | negative: Outdoor dance steps without rope. | 34.633333 | `3eeb395e958f2a3f970f5b3b0403b4eb763cde1993d62569379723cee6eacbc2` |
+| `VID_20261128_081347_668.mp4` | `1pFs6BW-0jJFIklDTMUX1j0lvT7Qaavnm` | `source-shuffleflowstudio` | negative: Mirror-studio reverse-running-man dance without rope. | 15.300000 | `256b525cc858df0b03c9d6ceb940ec360daeeec05a94c748d78f62e16366939a` |
+| `VID_20261128_081358_723.mp4` | `1WfpMdcVzwSrKqYiF22for3VWHO1j-E1y` | `source-fknjakey` | negative: Indoor footwork with hands in pockets, without rope. | 21.433333 | `bd63c95cacc31aa75dc8b0063b5b6f0fdc1808863de982600bce52df137c62b8` |
+| `VID_20261128_081546_748.mp4` | `1QGGBdkbZhrBwVWxFMJnJlPMXh_SezMNf` | `source-jennyjustjump` | active: Visible rope cycles beneath airborne feet during gym skipping. | 13.833333 | `583fb05a382c1302f069e1d8ca6a12ecce35401334d85d2759bedf8860e0d0e8` |
+| `VID_20261128_082045_942.mp4` | `1rd6SGwMWvqObmfKlCaideqWSxV-bi8_Q` | `source-big-shaggy-benz` | negative: Stadium-step dance without rope. | 19.166667 | `e16dd75bc0a084a252401b0a1a235fc3ec685541f41044c87b154628a12c682a` |
+| `VID_20261128_082719_773.mp4` | `1NgNOgsqvH9034HgPwfswZ-aSSZ-h1__V` | `source-charleymcgee` | negative: Standing and gesturing before dance instruction; no rope. | 28.466667 | `93ad358431b9e1bb147449d027fa934dda3694aaa309615cde8e863bc091411b` |
+| `VID_20261128_085142_000.mp4` | `1UtlcKYvtnJ4WMpMpYvIraFIZHF_BRPnU` | `source-stevens-jumpness` | negative: Feet remain planted while subject handles rope. | 18.600000 | `5426cc29386eb89fba3eb6f435417bddc0cbb0d95a41d50a7cf339d98754cf19` |
+| `VID_20261128_110618_416.mp4` | `1x80az6N7ERSkbrxaPuP7aiasEetJF_zD` | `source-rhythm-training` | negative: Standing and gesturing in a training introduction; no rope. | 31.933333 | `e879f1652f214a74d5513c442c0c8c898d3d8b19537035fca022cf9d49bcf8b7` |
+| `VID_20261128_111127_394.mp4` | `1P_lV6WN2ODoMQD4XMGENF22RB4MfMMaT` | `source-alwaysghadi` | active: Visible rope cycles and airborne alternating-foot skips. | 29.133333 | `ff8089e8d97b13cf3091e9d0630f477f378a91417a16eca6a0e03ee65a167116` |
+| `VID_20261128_111648_840.mp4` | `1VsnroTbx8bFkJ_Zf0wxlJ04Ppl69dYdC` | `source-dark-wall-hand-dance-111648` | unknown: Distorted framing shows upper-body gestures but does not establish foot motion; interval remains unknown. | 27.066667 | `60a2be5af143d1882aade7e119614aef8a2c2295eabb3e3310e393a20c251f51` |
+| `VID_20261128_111710_824.mp4` | `1xhrfqTKWuuzqPueFtla0DhycoO5KKAKj` | `source-barbin-ili` | negative: Standing hand gestures without rope. | 31.033333 | `261048aa6c3e26baa5c767e4d6088816debda10f2dfac1f25f66192ba617e0ed` |
+| `VID_20261128_111723_059.mp4` | `1xQ8VUcFGCx3-ocNkprymANKeG03pt87g` | `source-maggiecallahan-rethinkbeauty` | negative: Dance turns and steps without rope. | 18.166667 | `f13160cc8eec7cce99c9f63929891eafdd9b90b92ce8a4c8a9134351c79dcddc` |
+| `VID_20261128_111750_386.mp4` | `1Egfp003jMt2WwpfcZxV42uL6VWPUWClm` | `source-vivienne-hartley` | negative: Barefoot studio dance without rope. | 18.600000 | `eaabd49ffc333ef1fd087422d8a3fd68d2d25fa2dab434a84a90e28f0dad9135` |
+| `VID_20261128_111820_876.mp4` | `1rVT_lv1rrlVDdSyKwszYPj96sIJeu5E9` | `source-charleymcgee` | negative: Standing hand gestures without rope. | 34.833333 | `7d6c54681befeb1a985a42cc74882f7a7021ebbc27841909f32553088b80dff2` |
+| `VID_20261128_111908_653.mp4` | `1HNWm_Gwp3RSbRL4hzXHdyt5qfcrLaeuB` | `source-magda-wronka` | negative: Track hopping drill without rope; camera cuts to a foot close-up. | 19.866667 | `f5e718a9ed5c060aa749461685932cff1efc3d903733134fbede9edab7ba1de1` |
+
+Mining was regenerated with the unchanged Studio model and 0.54 threshold: 46
+raw candidates across 60 negative intervals, with 36 baseline gate passes.
+One interval has no cached feature frames. Annotation validation and all five
+mining tests passed using the temporary environment outside the repository and
+`PYTHONPATH=training/vm_pipeline` for the existing script imports.

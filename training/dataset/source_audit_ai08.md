@@ -8,8 +8,8 @@ references, not proof that every raw video was visually reviewed.
 The audit reads every record in `features_v18.jvxbin` and records frame count,
 last cached timestamp, timestamp gaps over 1000 ms, distal confidence below
 0.40, and zero audio-flux share. These are feature diagnostics, not verified
-active/negative labels. `visual_review_status` separates 70 videos with new
-frame-reviewed intervals, three with historical count annotations, and 42
+active/negative labels. `visual_review_status` separates 91 videos with new
+frame reviews (90 with labeled intervals, one with an unknown window), three with historical count annotations, and 21
 that remain visually unreviewed. The 51 additional counts are teacher pseudo
 labels and must not be presented as human-verified ground truth.
 
@@ -43,3 +43,10 @@ eleven active and four negative [2000,2500) ms intervals. Coverage is now
 73 videos, 35 source groups, and 93 intervals (42 negative). The Drive reference
 for `VID_20261125_163053_520.mp4` is a ZIP containing the exact-named MP4;
 provenance records both archive and extracted-video hashes.
+
+The next 21 source-indexed entries were frame-reviewed on 2026-12-07. Twenty
+[2000,2500) ms windows were labeled (two active, eighteen negative). The
+distorted `VID_20261128_111648_840.mp4` window remains unknown and has zero
+labeled intervals despite its frame-reviewed status. Current grouping covers
+94 videos in 52 source groups; 113 intervals include 60 negatives. Only bounded
+windows were reviewed, without new whole-video count verification.
