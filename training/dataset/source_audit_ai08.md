@@ -8,9 +8,9 @@ references, not proof that every raw video was visually reviewed.
 The audit reads every record in `features_v18.jvxbin` and records frame count,
 last cached timestamp, timestamp gaps over 1000 ms, distal confidence below
 0.40, and zero audio-flux share. These are feature diagnostics, not verified
-active/negative labels. `visual_review_status` separates 91 videos with new
-frame reviews (90 with labeled intervals, one with an unknown window), three with historical count annotations, and 21
-that remain visually unreviewed. The 51 additional counts are teacher pseudo
+active/negative labels. `visual_review_status` separates 112 videos with new
+frame reviews (110 with labeled intervals, two with unknown windows) and three
+with historical count annotations. No source-indexed-only entries remain. The 51 additional counts are teacher pseudo
 labels and must not be presented as human-verified ground truth.
 
 Priority findings:
@@ -50,3 +50,13 @@ distorted `VID_20261128_111648_840.mp4` window remains unknown and has zero
 labeled intervals despite its frame-reviewed status. Current grouping covers
 94 videos in 52 source groups; 113 intervals include 60 negatives. Only bounded
 windows were reviewed, without new whole-video count verification.
+
+All final 21 source-indexed entries received bounded frame reviews on 2026-12-07.
+Twenty windows were labeled (seven active, thirteen negative); the children's
+gym window `VID_20261130_024408_620.mp4` remains unknown because rope detail is
+insufficient. Together with the earlier unknown window, two frame-reviewed
+sources have no labeled intervals. Source-audit coverage is 115/115: 112 newly
+frame-reviewed sources and three historical-count sources. Grouping covers all
+115 videos in 66 groups; 133 intervals cover 113 videos and include 73 negatives.
+This is bounded source review, not full-duration labeling, verified whole-video
+counts, or established athlete-level independence.

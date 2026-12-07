@@ -5,15 +5,15 @@
   "sha256": {
     "features": "ed620642029a28d0e333d318c3c731824b597cef36bfa906d525bc4f61a87b27",
     "model": "fbdfbcea033dec80087c5acfb79a02ec8e0822df228f4609731689e00853f1a0",
-    "groups": "65efc31c9dc24e1e3bba24e0eb99f8ae443cc07252312baf46b87c0eb2e8552c",
-    "intervals": "4b0b958ea5af2131d2228f07da6655a5bb7b31f5d531a865f9712047948b1465"
+    "groups": "a7ce9430c9da36d24e589a9e24234206d465e9bb77f655398a013615b8464858",
+    "intervals": "1e83ac4f6105b2cb3efc9f5e322604d59463be57db11bb9ff3ad9ea46f294674"
   },
   "annotation_summary": {
-    "grouped_videos": 94,
+    "grouped_videos": 115,
     "total_training_videos": 115,
-    "groups": 52,
-    "intervals": 113,
-    "negative_intervals": 60
+    "groups": 66,
+    "intervals": 133,
+    "negative_intervals": 73
   },
   "coverage": [
     {
@@ -374,6 +374,84 @@
       "filename": "VID_20261128_111930_145.mp4",
       "interval_start_ms": 13000.0,
       "interval_end_ms": 13500.0,
+      "cached_frames": 15
+    },
+    {
+      "filename": "VID_20261128_112005_510.mp4",
+      "interval_start_ms": 2000.0,
+      "interval_end_ms": 2500.0,
+      "cached_frames": 15
+    },
+    {
+      "filename": "VID_20261128_112031_395.mp4",
+      "interval_start_ms": 2000.0,
+      "interval_end_ms": 2500.0,
+      "cached_frames": 15
+    },
+    {
+      "filename": "VID_20261128_112129_393.mp4",
+      "interval_start_ms": 2000.0,
+      "interval_end_ms": 2500.0,
+      "cached_frames": 15
+    },
+    {
+      "filename": "VID_20261128_112142_780.mp4",
+      "interval_start_ms": 2000.0,
+      "interval_end_ms": 2500.0,
+      "cached_frames": 15
+    },
+    {
+      "filename": "VID_20261128_112219_679.mp4",
+      "interval_start_ms": 2000.0,
+      "interval_end_ms": 2500.0,
+      "cached_frames": 15
+    },
+    {
+      "filename": "VID_20261128_112233_079.mp4",
+      "interval_start_ms": 2000.0,
+      "interval_end_ms": 2500.0,
+      "cached_frames": 15
+    },
+    {
+      "filename": "VID_20261128_112307_618.mp4",
+      "interval_start_ms": 2000.0,
+      "interval_end_ms": 2500.0,
+      "cached_frames": 15
+    },
+    {
+      "filename": "VID_20261128_112922_562.mp4",
+      "interval_start_ms": 2000.0,
+      "interval_end_ms": 2500.0,
+      "cached_frames": 15
+    },
+    {
+      "filename": "VID_20261128_112959_788.mp4",
+      "interval_start_ms": 2000.0,
+      "interval_end_ms": 2500.0,
+      "cached_frames": 15
+    },
+    {
+      "filename": "VID_20261130_030410_202.mp4",
+      "interval_start_ms": 2000.0,
+      "interval_end_ms": 2500.0,
+      "cached_frames": 15
+    },
+    {
+      "filename": "VID_20261130_030554_864.mp4",
+      "interval_start_ms": 2000.0,
+      "interval_end_ms": 2500.0,
+      "cached_frames": 15
+    },
+    {
+      "filename": "VID_20261130_030647_646.mp4",
+      "interval_start_ms": 2000.0,
+      "interval_end_ms": 2500.0,
+      "cached_frames": 15
+    },
+    {
+      "filename": "VID_20261130_030849_399.mp4",
+      "interval_start_ms": 2000.0,
+      "interval_end_ms": 2500.0,
       "cached_frames": 15
     }
   ],
@@ -835,6 +913,86 @@
       "frame_index": 63,
       "timestamp_ms": 2100,
       "score": 0.8324142098426819,
+      "interval_start_ms": 2000.0,
+      "interval_end_ms": 2500.0
+    },
+    {
+      "filename": "VID_20261128_112005_510.mp4",
+      "source_group": "source-buzz-rental",
+      "baseline_gate_pass": true,
+      "frame_index": 64,
+      "timestamp_ms": 2133,
+      "score": 0.9863207340240479,
+      "interval_start_ms": 2000.0,
+      "interval_end_ms": 2500.0
+    },
+    {
+      "filename": "VID_20261128_112031_395.mp4",
+      "source_group": "source-magda-wronka",
+      "baseline_gate_pass": true,
+      "frame_index": 66,
+      "timestamp_ms": 2200,
+      "score": 0.923424243927002,
+      "interval_start_ms": 2000.0,
+      "interval_end_ms": 2500.0
+    },
+    {
+      "filename": "VID_20261128_112031_395.mp4",
+      "source_group": "source-magda-wronka",
+      "baseline_gate_pass": false,
+      "frame_index": 72,
+      "timestamp_ms": 2400,
+      "score": 0.6193649768829346,
+      "interval_start_ms": 2000.0,
+      "interval_end_ms": 2500.0
+    },
+    {
+      "filename": "VID_20261128_112142_780.mp4",
+      "source_group": "source-milareyeslife",
+      "baseline_gate_pass": true,
+      "frame_index": 66,
+      "timestamp_ms": 2200,
+      "score": 0.9405744671821594,
+      "interval_start_ms": 2000.0,
+      "interval_end_ms": 2500.0
+    },
+    {
+      "filename": "VID_20261128_112922_562.mp4",
+      "source_group": "source-house-step-dark-wall",
+      "baseline_gate_pass": true,
+      "frame_index": 67,
+      "timestamp_ms": 2233,
+      "score": 0.9470720887184143,
+      "interval_start_ms": 2000.0,
+      "interval_end_ms": 2500.0
+    },
+    {
+      "filename": "VID_20261128_112959_788.mp4",
+      "source_group": "source-studio-pink-rope",
+      "baseline_gate_pass": true,
+      "frame_index": 61,
+      "timestamp_ms": 2033,
+      "score": 0.949702262878418,
+      "interval_start_ms": 2000.0,
+      "interval_end_ms": 2500.0
+    },
+    {
+      "filename": "VID_20261130_030647_646.mp4",
+      "source_group": "source-moejumps",
+      "baseline_gate_pass": true,
+      "frame_index": 62,
+      "timestamp_ms": 2067,
+      "score": 0.9663678407669067,
+      "interval_start_ms": 2000.0,
+      "interval_end_ms": 2500.0
+    },
+    {
+      "filename": "VID_20261130_030849_399.mp4",
+      "source_group": "source-ta-alieva",
+      "baseline_gate_pass": true,
+      "frame_index": 70,
+      "timestamp_ms": 2333,
+      "score": 0.9083021283149719,
       "interval_start_ms": 2000.0,
       "interval_end_ms": 2500.0
     }

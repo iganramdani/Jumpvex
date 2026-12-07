@@ -1,9 +1,11 @@
 # AI-08 annotation provenance
 
-Coverage currently includes 94 of the 115 training videos across 52 source groups,
-with 113 labeled intervals (60 negative). Three videos use historical human
-annotations and 90 have newly inspected intervals and one was inspected without a confident interval label. The other 21 videos require
-source-video review. Partial intervals do not establish full-video coverage.
+Source grouping now includes all 115 training videos across 66 source groups,
+with 133 labeled intervals (73 negative) covering 113 videos. Three videos use
+historical human annotations, 110 have newly inspected labeled intervals, and
+two have frame reviews whose windows remain unknown. All 112 sources that lacked
+historical annotations have now received bounded frame review. This reaches
+115/115 source-audit coverage, not full-duration annotation or count verification.
 
 The three `source-cenxiaolin1` assignments and active intervals were transcribed from
 `ground_truth_all_videos.csv`, whose method is `Human Visual + Raw Curve` and whose
@@ -267,14 +269,14 @@ timestamps. It used the existing 0.54 Studio score threshold, without tuning,
 and selected raw peaks only when their timestamps lay in reviewed negative
 intervals. The resulting `mined_negatives_ai08.json` records input SHA-256
 hashes, interval coverage, frame indexes, scores, source groups and whether the
-baseline kinematic gate accepted each peak. It contains 46 raw candidates, 36
+baseline kinematic gate accepted each peak. It contains 54 raw candidates, 43
 accepted by that gate; seven accepted candidates occur in `054122_000`.
 One reviewed black-outro interval (`054258_297`, [11500,12000) ms) has no
 cached feature frames and cannot contribute candidates. The reviewed windows
 include edited frozen outros as well as physical non-workout activities.
 
 The gate result is based on session-reset inference and is not an official
-hold-out result or a separately calibrated decoder. At the time of this regeneration, source grouping covered 94 of 115
+hold-out result or a separately calibrated decoder. At the time of this regeneration, source grouping covered all 115 of 115
 training videos; group identifiers reflect scene and watermark evidence rather
 than confirmed independent athletes. These candidates have not been integrated
 into target generation, used for retraining, or evaluated for model improvement.
@@ -432,4 +434,48 @@ Mining was regenerated with the unchanged Studio model and 0.54 threshold: 46
 raw candidates across 60 negative intervals, with 36 baseline gate passes.
 One interval has no cached feature frames. Annotation validation and all five
 mining tests passed using the temporary environment outside the repository and
+`PYTHONPATH=training/vm_pipeline` for the existing script imports.
+
+## Final twenty-one training source reviews, 2026-12-07
+
+All remaining source-indexed audit entries were retrieved using their Drive IDs.
+Every decoded frame in [2000,2500) ms was inspected (15 frames at 30 fps).
+Twenty windows received labels: seven active and thirteen negative for jump-rope
+events. Dance and running negatives may include airborne movement without rope.
+The children's gym window `024408_620` remains unknown because rope detail is
+insufficient. It receives a source group and frame-reviewed status, but no interval.
+Watermarks group recording sources rather than proving athlete independence.
+The unwatermarked house-step and pink-rope clips use scene-based identifiers.
+The pink-rope studio and tutorial inset in `030849_399` have similar room context;
+the main subjects are in different settings, and cross-source identity remains
+unverified. No whole-video counts or pseudo-count overrides were added.
+
+| Video | Drive ID | Source group | Label / observation in [2000,2500) ms | Decoded duration (s) | Raw MP4 SHA-256 |
+| --- | --- | --- | --- | --- | --- |
+| `VID_20261128_112005_510.mp4` | `1RdAAYLm8OcCN2qOUnMn955Bm3XZ61IFu` | `source-buzz-rental` | negative: Farmer dance steps without rope. | 29.533333 | `2be4b40b68aa884f2445b996498cbf965fd165e5bdd0ae3e450d24eb4758ce86` |
+| `VID_20261128_112031_395.mp4` | `13VdDcaPk2PaIFhhB5jDnISrmXXYRfS1G` | `source-magda-wronka` | negative: Running/bounding drill on track without rope. | 24.133333 | `75b13327056050b866d4b9baa5cc896bcc39e5079cc7ed6e0c559ff376ae7aa1` |
+| `VID_20261128_112129_393.mp4` | `1XnASdehaXq6n6INxZKk-3k6cH7GoE49e` | `source-shufflesavvy` | negative: Beginner dance steps without rope. | 24.833333 | `03bbbf92f877a8318567efab7fbf6ea640f2055a9c6d29601ccc73f83ffc2bd1` |
+| `VID_20261128_112142_780.mp4` | `1fhWot3KkTN_0UbhCHWLRNwC3p8nblcrw` | `source-milareyeslife` | negative: Seafront dance without rope. | 19.066667 | `931adfc28ac45733df896d2dd331a0fea64e1de9cb855ff429e37a47e4d58d11` |
+| `VID_20261128_112219_679.mp4` | `1ReKG9rxws_1YM8PaSY7dc1lGQhUGB1fu` | `source-milareyeslife` | negative: Dance arm and footwork without rope. | 18.800000 | `21b51c97119425e92431f489c3192fd4f4b9c6adfb2719393895cd0330c0ebe5` |
+| `VID_20261128_112233_079.mp4` | `1LL0OW1oBdujmCtYO50bxqZeSBLvhx_Lj` | `source-milareyeslife` | negative: Outdoor dance steps without rope. | 18.066667 | `3f1fad8a418cc983b42f7e5af63a3614cbc5bf8c24fc36ce539da3f4cfa43c13` |
+| `VID_20261128_112307_618.mp4` | `1Yr9CgAfo6hN2lwO6Er9ABAGJrmXAhp0K` | `source-milareyeslife` | negative: Rooftop dance steps without rope. | 18.066667 | `44ded5c02e70ae01009bbccedb0aa5c2b6290f86fdf061dc49da62b0eb5327c1` |
+| `VID_20261128_112922_562.mp4` | `1jtvMKlh2sUDujRdoHtoKcaeHk0jWubGt` | `source-house-step-dark-wall` | negative: House-step dance against dark studio wall, without rope; group uses scene context. | 55.300000 | `f6c5569875d1910d678c5b390ea47d4d5f9f3247c0aa960495971a6cd62cdfc2` |
+| `VID_20261128_112959_788.mp4` | `1tEEg9kWb1ZurRrVHO3xlLQv79qsJ7bNt` | `source-studio-pink-rope` | negative: Footwork with slack pink rope held in one hand; rope remains on floor. | 27.433333 | `080514ef6071dd5f0df02b93cff6dc6378b0f967340bee81aa57c45167f646fa` |
+| `VID_20261129_015000_328.mp4` | `1IiJRh2sOC0RJBBL3JuoOMvsulPI_KncY` | `source-lukas-ncj` | active: Outdoor skipping with rope cycles, including a side-swing transition. | 18.366667 | `9b936209983c90b2d53cef483abb604a807918bdbc1c03233adf0c97b2b83040` |
+| `VID_20261129_110110_092.mp4` | `1eM55LgKqTq7F8VekdqeFQK3goxwiCwk7` | `source-lukas-ncj` | active: Outdoor rope skipping with crossed-arm transitions. | 23.300000 | `6a3d48af0f50008169530f1d4e50f51ecdab728d07586aba88931ee6b7ca4c3d` |
+| `VID_20261130_024408_620.mp4` | `1GQoh2jF4n70OzPGSbAxm0jxeL6b3vpg-` | `source-ropeyh666` | unknown: Children perform footwork in gym; rope detail is insufficient to confidently label a jump-rope event. | 19.566667 | `6df735d5366faa620c12768469f8990a61802431505dc786cfbb9f2f6b43c85e` |
+| `VID_20261130_030410_202.mp4` | `1uVoWuNIf-xTsm4QC62LPmzvhz9UycHov` | `source-zouxovs` | negative: Bent preparation stance with feet planted and slack rope. | 18.433333 | `f0bbfecbb2ebca69f12f193c80a7de4c7228ba94d3f86917bace0984e4707f13` |
+| `VID_20261130_030554_864.mp4` | `189mF1IaN73yfVpyKBsmM2wf9C6v3XUsV` | `source-victoriart-17` | negative: Side/release rope manipulation and stepping without a visible pass beneath feet. | 24.666667 | `93dfa86915226bd1ff15f2f5de992db1f0aa7dd1cede0adf440031c8477a4798` |
+| `VID_20261130_030647_646.mp4` | `1LRUCOp8YHfV6Fpw3Zl0DjjXq_7aTr9s6` | `source-moejumps` | negative: Footwork while rope hangs from raised hands; no pass beneath feet. | 43.266667 | `49d40e1496600e35c92df0158e7c8b2f66dada206300a5d486e1cdb14588949e` |
+| `VID_20261130_030849_399.mp4` | `1I8Df6RWovpkLKCMf24n2T8mUhGxySQqw` | `source-ta-alieva` | negative: Main subject performs footwork with rope gathered in one hand; tutorial inset remains separate imagery. | 29.966667 | `90c065903ccca3a0006d13bfa236d306b71373b7f6abead5fc95f5e286ba4726` |
+| `VID_20261130_065845_547.mp4` | `1zxZLL9vnOnQAYh41T6mvUys5TfcRbod-` | `source-robinklaver-nl` | active: Speed skipping in school gym with alternating feet and rope cycles. | 37.800000 | `c4db21356eb2930a0027a8be8779d57dab73beb0c2fde1c602bcaa492e3116b8` |
+| `VID_20261130_072347_585.mp4` | `1SQj7XTq5nBkguytCfgsryyCnxwAIXaYU` | `source-maestroworkout` | active: Airborne two-foot rope skipping in gym. | 17.033333 | `7a5ab914f7e333588328a16725223f1cbfc9f756a20cbacd69ebfc9eecec0180` |
+| `VID_20261130_110149_139.mp4` | `1eQUmnZuCzSDp-94Md9Df-svxNb_FhQ3z` | `source-mathiasthetics` | active: Rope skipping with turning footwork in brick-wall gym. | 15.700000 | `8a0142e54a809f00e6778f1b362e174f0bc6269b8a974330c934800e8f07033f` |
+| `VID_20261130_212622_609.mp4` | `1p-NPC0Jc_-2LgQ1bMyDv9y5RZbVm6Tml` | `source-stevens-jumpness` | active: Competition speed skipping with alternating feet and rope cycles. | 14.133333 | `3ff6b156dbf60fa783c8e1001e0f1a0c9d144d65da123e6e2c918583111021c5` |
+| `VID_20261201_100602_853.mp4` | `1aCXSYx00LZzurJ8SgYONfGMp2H5x6Af5` | `source-stevens-jumpness` | active: Low-amplitude speed skipping with visible rope rotation and repeated foot lifts. | 24.833333 | `910c43ce827adb87237c4fc3b88c0aa3826b65c9df606e84354e53bd75bd157b` |
+
+Final mining regeneration used the unchanged Studio model and 0.54 threshold:
+54 raw candidates across 73 negative intervals, with 43 baseline gate passes
+and one interval without cached frames. Annotation validation and all five mining
+tests passed. Tests used the temporary environment outside the repository and
 `PYTHONPATH=training/vm_pipeline` for the existing script imports.
