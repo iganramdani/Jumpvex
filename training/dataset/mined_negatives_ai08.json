@@ -5,15 +5,15 @@
   "sha256": {
     "features": "ed620642029a28d0e333d318c3c731824b597cef36bfa906d525bc4f61a87b27",
     "model": "fbdfbcea033dec80087c5acfb79a02ec8e0822df228f4609731689e00853f1a0",
-    "groups": "4bf2abebf68d3bc47f203cff20d9236e915a9d01ad0451ccb9def2d5f31794e2",
-    "intervals": "2b1352b138d9c8731b6acddd869f2963f0b8cd7f725d7d634c766676a7fffe24"
+    "groups": "7058d49e37078d825d7390ba750160b2c4d72ee7a6deee46e9b33d6f4779d481",
+    "intervals": "72d220dd9c864da8a221de777d140e5014193daf88b916c97ff6df4ec9922e0f"
   },
   "annotation_summary": {
-    "grouped_videos": 40,
+    "grouped_videos": 46,
     "total_training_videos": 115,
-    "groups": 18,
-    "intervals": 59,
-    "negative_intervals": 26
+    "groups": 22,
+    "intervals": 65,
+    "negative_intervals": 31
   },
   "coverage": [
     {
@@ -138,6 +138,36 @@
     },
     {
       "filename": "VID_20261123_040113_716.mp4",
+      "interval_start_ms": 2000.0,
+      "interval_end_ms": 2500.0,
+      "cached_frames": 15
+    },
+    {
+      "filename": "VID_20261123_040339_484.mp4",
+      "interval_start_ms": 2000.0,
+      "interval_end_ms": 2500.0,
+      "cached_frames": 15
+    },
+    {
+      "filename": "VID_20261123_040633_539.mp4",
+      "interval_start_ms": 2000.0,
+      "interval_end_ms": 2500.0,
+      "cached_frames": 15
+    },
+    {
+      "filename": "VID_20261123_040730_979.mp4",
+      "interval_start_ms": 2000.0,
+      "interval_end_ms": 2500.0,
+      "cached_frames": 15
+    },
+    {
+      "filename": "VID_20261123_040824_167.mp4",
+      "interval_start_ms": 2000.0,
+      "interval_end_ms": 2500.0,
+      "cached_frames": 15
+    },
+    {
+      "filename": "VID_20261123_040935_458.mp4",
       "interval_start_ms": 2000.0,
       "interval_end_ms": 2500.0,
       "cached_frames": 15
@@ -401,6 +431,46 @@
       "frame_index": 70,
       "timestamp_ms": 2467,
       "score": 0.8144569396972656,
+      "interval_start_ms": 2000.0,
+      "interval_end_ms": 2500.0
+    },
+    {
+      "filename": "VID_20261123_040339_484.mp4",
+      "source_group": "source-gautam-sharmaz",
+      "baseline_gate_pass": true,
+      "frame_index": 61,
+      "timestamp_ms": 2033,
+      "score": 0.9692471623420715,
+      "interval_start_ms": 2000.0,
+      "interval_end_ms": 2500.0
+    },
+    {
+      "filename": "VID_20261123_040339_484.mp4",
+      "source_group": "source-gautam-sharmaz",
+      "baseline_gate_pass": true,
+      "frame_index": 71,
+      "timestamp_ms": 2367,
+      "score": 0.9578109979629517,
+      "interval_start_ms": 2000.0,
+      "interval_end_ms": 2500.0
+    },
+    {
+      "filename": "VID_20261123_040633_539.mp4",
+      "source_group": "source-adelele",
+      "baseline_gate_pass": true,
+      "frame_index": 70,
+      "timestamp_ms": 2333,
+      "score": 0.7192289233207703,
+      "interval_start_ms": 2000.0,
+      "interval_end_ms": 2500.0
+    },
+    {
+      "filename": "VID_20261123_040730_979.mp4",
+      "source_group": "source-alwaysghadi",
+      "baseline_gate_pass": true,
+      "frame_index": 61,
+      "timestamp_ms": 2033,
+      "score": 0.8994483947753906,
       "interval_start_ms": 2000.0,
       "interval_end_ms": 2500.0
     },

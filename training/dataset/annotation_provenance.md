@@ -1,8 +1,8 @@
 # AI-08 annotation provenance
 
-Coverage currently includes 40 of the 115 training videos across 18 source groups,
-with 59 labeled intervals (26 negative). Three videos use historical human
-annotations and 37 have newly inspected intervals. The other 75 videos require
+Coverage currently includes 46 of the 115 training videos across 22 source groups,
+with 65 labeled intervals (31 negative). Three videos use historical human
+annotations and 43 have newly inspected intervals. The other 69 videos require
 source-video review. Partial intervals do not establish full-video coverage.
 
 The three `source-cenxiaolin1` assignments and active intervals were transcribed from
@@ -294,3 +294,16 @@ Each listed interval [2000,2500) ms was inspected in all 15 decoded frames. Wate
 | `VID_20261123_035446_000.mp4` | `1du4QWnGqA2q_jUkMwlz3lH6GJLc2kC_F` | negative | stationary rope side swing; `source-pulei-seque` | `9709bc890fd42329aebbc8e46947a8a42c6d894e958581da862ab20ef24edc8f` |
 | `VID_20261123_035703_026.mp4` | `11UCTOCFi1x4o6-ijO6-G1ZvlaRxVriDP` | active | rope skipping; `source-pulei-seque` | `4d1678fefbc61d0408b32b707e7f9f550ee8bb2705ae9d4e38768ab895daa47b` |
 | `VID_20261123_040113_716.mp4` | `1VQ0gkdoMEVbkaXuCLv9Nku54DtV78Bib` | negative | walking while holding a rope; `source-violetta-komarevtseva` | `e90ded9797b3f9951a191f369d022b32d123889053f20ee2a8beae4fd2ca5739` |
+
+## Additional training source reviews, 2026-12-07 (second batch)
+
+Every decoded frame in [2000,2500) ms was inspected (15 frames per source). Labels describe these short intervals only; full-video counts and other intervals remain unverified. Watermarks group recordings but do not establish athlete independence.
+
+| Video | Drive ID | Label | Observation and group | SHA-256 |
+| --- | --- | --- | --- | --- |
+| `VID_20261123_040339_484.mp4` | `18vb9JJ1IK5nzWE7w0fogeTasXfabYwNT` | negative | planted footwork demonstration, no rope pass beneath feet; `source-gautam-sharmaz` | `44920df4bb52d936356401d1f65a68d17cdddc57e2ce1a361c7ade1225c2d7e6` |
+| `VID_20261123_040449_013.mp4` | `1oj-29Q6nKRi8h-1qk4kwnLlDv1XjeUYc` | active | rope cycles with airborne footwork; `source-splx-3002` | `799f8dfd543eb8a9e5a901d271596e7374c59613a5857e18c1c931f4787b1e27` |
+| `VID_20261123_040633_539.mp4` | `1cUcpfs3X24IE6oRpmk5fQfpQa_aXjpGv` | negative | footwork while rope remains held near the floor; `source-adelele` | `59f4e6b3a1138a4a2e0b800908e930c7c7268f19d093b38842aed1881c816b9c` |
+| `VID_20261123_040730_979.mp4` | `1LQa4zMl69m2P9YPb8luC6eepst0KeIgO` | negative | rope held while demonstrating footwork; `source-alwaysghadi` | `74ef4387a0d3d6a5d3b970234bf4ce20fca333c804e3211d3a2ef72635700b19` |
+| `VID_20261123_040824_167.mp4` | `1Mdzx_kVwFa-Ax2tc5yBu7kxILjsLpBzY` | negative | repeated still frames of rope held behind shoulders; `source-alwaysghadi` | `187459bf92a2a13e89d19a9bb4c32e5dc8062f1d418b2bcad441dd1566d47feb` |
+| `VID_20261123_040935_458.mp4` | `1nvbrTevHcg8p6-z70PugtYxSWbzAmhN5` | negative | boxing footwork without a rope; `source-abdumalik-khalokov` | `02ecc7012f0369a7f2023c1341089a993b2fa2b9ab0a0ebe131f3d5acd9ba774` |
