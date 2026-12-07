@@ -1,7 +1,9 @@
 # AI-08 annotation provenance
 
-Coverage currently includes ten of the 115 training videos. Three use historical
-human annotations and seven have newly inspected intervals. Remaining videos require review.
+Coverage currently includes 22 of the 115 training videos across 12 source groups,
+with 41 labeled intervals (21 negative). Three videos use historical human
+annotations and 19 have newly inspected intervals. The other 93 videos require
+source-video review. Partial intervals do not establish full-video coverage.
 
 The three `source-cenxiaolin1` assignments and active intervals were transcribed from
 `ground_truth_all_videos.csv`, whose method is `Human Visual + Raw Curve` and whose
@@ -70,10 +72,10 @@ wider angle. It is conservatively assigned to `source-courtyard-green-door`.
 The other two group identifiers use the visible source watermarks. Grouping
 describes recording sources and scene context, without assigning a person's identity.
 
-The historical note for `054959_748` ends active skipping at 10.9 seconds. The
-overview shows continuing footwork around 11 seconds. Its historical boundary
-requires a dedicated frame review before any wider active/negative interval is
-used. The newly annotated windows avoid this disputed boundary.
+The historical note for `054959_748` ends active skipping at 10.9 seconds. This
+was initially disputed from the overview; the dedicated frame review below now
+provides bounded active and negative intervals around the transition. The
+historical whole-video jump count has not been recounted.
 
 Raw container durations are 14.913125, 17.445104 and 17.398646 seconds respectively.
 All labeled intervals fit inside both source and manifest durations. Black outro
@@ -173,3 +175,62 @@ Raw MP4 SHA-256 in table order:
 83c43de7cbc65ebead66ff91a8dbd1d707f8f18469ce3cd2a24412b27cfbed20
 1a3eb61333c13a7e8a1770d6b8e52fdce7a52291ac5850c2eac8edb60aa4a637
 ```
+
+## Dedicated activity-boundary review and three additional sources on 2026-12-07
+
+The cached raw MP4 for `054959_748` matches the SHA-256 recorded above. All 105
+decoded frames in [9500,13000) ms were inspected in presentation-timestamp order
+at 30 fps, including repeated frames from the edit. Rope skipping continues
+through the airborne phase at 10900 and 10933 ms, followed by the final landing.
+The old 10900 ms cutoff therefore truncates a visible jump. The reviewed
+[9500,11000) interval is `active`. The transition [11000,11100) stays unlabeled;
+these annotations do not assert an exact sub-frame cessation time.
+
+From 11100 ms the feet remain planted while the rope swings to the side, followed
+by a bow. This newly reviewed [11100,12800) range joins the previously reviewed
+[12800,13300) negative window, producing one `negative` interval
+[11100,13300). The rest of the source remains unchanged and the historical
+whole-video count of 28 has not been reverified. The source group remains
+`source-vicutza-777`.
+
+The following three sources were fetched through Google Drive using their
+manifest-linked IDs. One-second overview sheets located candidate intervals;
+every decoded frame within the windows below was then inspected at 30 fps.
+Each half-second window contains 15 decoded frames; the 1500 ms pause window
+contains 45. Labels apply only to the listed half-open source-time intervals.
+
+| Video suffix | Drive ID | Active windows (ms) | Negative windows (ms) | Findings and grouping |
+| --- | --- | --- | --- | --- |
+| `052648_939` | `1ZWwvqLG5kbOoPXQRdU600rpTbPTzARDG` | [5000,5500) | — | Repeated rope cycles and visible airborne phases in the green-door courtyard. Matching doorway, pillar, steps and floor context place this source in `source-courtyard-green-door`; cross-video personal identity is not inferred. |
+| `054319_730` | `16pyYYUxSnouemJMO37CpFaz8519E9seo` | [1000,1500), [12500,13000) | [24000,24500) | Two edited gym shots contain airborne rope skipping. The closing negative is an edited frozen workout image with an Instagram overlay, not a real standing example. Both shots stay together as `source-isa-strengthx`, based on the visible `ISA.STRENGTHX` watermark. The cut near 11 s remains unlabeled. |
+| `055036_328` | `1XFI6wfGcMNEECJYNPBS1BeQM87cOVKGj` | [5000,5500) | [14000,15500), [25000,25500) | Indoor high-knee rope skipping, followed by a planted wide-stance knee/hip movement pause with the rope hanging rather than passing beneath the feet. The separate closing negative is an edited frozen image with an Instagram overlay. Visible `LIAHSTO` watermark supplies the source group `source-liahsto`. |
+
+Decoded container durations are 14.511066, 26.736771 and 27.387188 seconds,
+respectively. All added boundaries fit both the decoded media and training
+manifest durations. A watermark groups recording sources; it is not verification
+that athletes across different source groups are distinct. Full-video jump
+totals have not been recounted. Unlabeled gaps must remain masked in future
+training integration, and frozen outros must remain distinguishable from
+physical non-workout negatives when reporting negative-mining coverage.
+
+The existing feature cache supplies 15 frames in every new half-second window,
+45 in the indoor pause, 45 in the boundary-review active interval and 66 in its
+extended negative interval. No feature extraction or model update was needed
+for this annotation review.
+
+Raw MP4 SHA-256 values in table order:
+
+```text
+dcfb624b83e91aeed969ec4375b7b6ad1154d285def7dcca63b0b5a2b2d7b681
+7a1965f08c930b52049aecd42865f5b15849df5f3cc7ad1ac471418acb183f30
+23eb0ed2be6c2e667854f0c36d33d449da8671ef6a9cd8c0ce64c246a6d907d6
+```
+
+Validation uses `test_annotations.py` and `validate_annotations.py` to check
+finite in-bounds intervals, overlap rejection, verified source membership and
+exclusion of reserved hold-out filenames. Only training sources were reviewed;
+no calibration, hold-out inference or threshold search was performed.
+The separate hold-out integrity check passes for 21 reserved videos with zero
+filename leaks. These structural checks do not establish athlete-level
+independence across the still-incompletely-grouped dataset.
+This annotation update does not establish model Release Gate readiness.
