@@ -90,3 +90,31 @@ cfa349673ad07684e5fbbb04ff3f31853fdd765abb69aaf1428f099fb62b4180
 f1228320b1ae65083ac71c846997270ea91543e1fe47aa03aa90d14b99bd1fda
 a2e785721d040339888d5115d4dcb429360912d983a899497b67c0e1282e5a8f
 ```
+
+## Additional gym and tutorial source review on 2026-12-07
+
+Each listed window was reviewed as a continuous 5-fps frame sequence; source
+durations come from decoded media. Source usernames are used only as recording
+group hints, not as identity verification. The tutorial video's opening
+demonstration is left unlabeled because its rope motion is not consistently
+visible; only the later, unambiguous skip segment is labeled.
+
+| Video suffix | Drive ID | Active window (ms) | Negative windows (ms) | Review findings |
+| --- | --- | --- | --- | --- |
+| `054122_000` | `1X9OOUvjtqSlc3qy1JgU_kAbvQ9G7fo5l` | [2800,36700) | [0,2800), [37000,40800) | Weighted-ankle gym skipping with continuous rope cycles and single-leg variations. Opening preparation and the closing Instagram card are negative. Watermark `ELDIONBALLABANI`. |
+| `055328_443` | `14IxWLG49FWfZsRL5W0eKBpPDcB96wWOr` | [200,15400) | [16000,19300) | Gym rope work with alternating footwork and side-swing transitions; closing branded freeze/card is negative. Watermark `MACKANTG`. |
+| `055205_353` | `1eIXIvZbnEG6MRGkwAlXIAY3g6l23u3AY` | [22800,32800) | [20000,22400) | Tutorial-style source. The reviewed 20.0–22.4 s lead-in shows setup/walking; clear rope skipping resumes at 22.8 s. Earlier hopping demonstration remains unlabeled. Watermark `VICUTZA_777`, grouped with its other source clip. |
+
+Decoded durations are 40.883333, 19.373125 and 39.536042 seconds. The current
+feature cache contains 1,222, 577 and 1,181 frames for these sources
+respectively. Interval windows are half-open; unknown portions remain
+unlabeled. The source clips do not provide new verified whole-video jump
+counts.
+
+SHA-256 of the raw MP4s in table order:
+
+```text
+7b2b80486c37a5ee2ff74c347882f40aff026a0ef32195ad854d5bdccf18361e
+5e4b21af01afff6766720abcb198a99f9fbdf1a235b5d279506a1b80eb6cd931
+05548bec3e18de6624419b0f707296ac3d5f98893bb91997bc285d510f764598
+```
