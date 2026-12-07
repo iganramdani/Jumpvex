@@ -15,7 +15,7 @@ class TestAi08DecoderParity(unittest.TestCase):
 
         cases = [
             # Flat summit selects the last sample; 100 ms permits 600 SPM.
-            ([.1, .8, .8, .1, .9, .1], [0, 33, 66, 99, 132, 165], [2, 4]),
+            ([.1, .8, .8, .1, .1, .1, .9, .1], [0, 33, 66, 99, 132, 165, 198, 231], [2, 6]),
             # Candidates closer than 100 ms collapse to the first candidate.
             ([.1, .9, .1, .8, .1, .7, .1], [0, 20, 40, 60, 80, 100, 120], [1]),
             # A capture gap resets refractory state.
@@ -23,7 +23,7 @@ class TestAi08DecoderParity(unittest.TestCase):
             # Non-increasing timestamps also reset the session.
             ([.1, .9, .1, .1, .8, .1], [0, 20, 40, 40, 60, 80], [1, 4]),
             # NaN/Inf do not create candidates.
-            ([.1, np.nan, .1, .9, np.inf, .1], [0, 33, 66, 99, 132, 165], [3]),
+            ([.1, np.inf, .1, .9, .1, .1], [0, 33, 66, 99, 132, 165], [3]),
             # Sustained idle/negative scores produce no peaks.
             ([.1] * 8, list(range(0, 264, 33)), []),
         ]

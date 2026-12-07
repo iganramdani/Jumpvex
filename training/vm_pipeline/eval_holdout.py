@@ -382,8 +382,14 @@ def select_decoder_peak_indices(scores, timestamps, threshold: float):
     for peak in standard_peak_candidates(scores, threshold):
         index = int(peak)
         timestamp = int(timestamps[index])
-        if index == 0 or timestamp <= int(timestamps[index - 1]) or \
-                timestamp - int(timestamps[index - 1]) > DECODER_MAX_CAPTURE_GAP_MS:
+        boundary = index == 0
+        for right in (index, index - 1):
+            if right <= 0:
+                continue
+            delta = int(timestamps[right]) - int(timestamps[right - 1])
+            if delta <= 0 or delta > DECODER_MAX_CAPTURE_GAP_MS:
+                boundary = True
+        if boundary:
             last_ts = None
         if last_ts is None or timestamp - last_ts >= DECODER_MIN_REFRACTORY_MS:
             accepted.append(index)

@@ -225,10 +225,14 @@ class StandardSkipDecoder(
                 if (prev.isFinite() && current.isFinite() && next.isFinite() &&
                     current >= threshold && current >= prev && current > next) {
                     val ts = timestamps[i]
-                    val previousFrameTs = timestamps[i - 1]
-                    if (ts <= previousFrameTs ||
-                        (previousFrameTs <= Long.MAX_VALUE - MAX_CAPTURE_GAP_MS &&
-                            ts > previousFrameTs + MAX_CAPTURE_GAP_MS)) {
+                    var captureBoundary = false
+                    var right = i
+                    while (right >= i - 1 && right > 0) {
+                        val delta = timestamps[right] - timestamps[right - 1]
+                        if (delta <= 0L || delta > MAX_CAPTURE_GAP_MS) captureBoundary = true
+                        right--
+                    }
+                    if (captureBoundary) {
                         lastTs = null
                     }
                     if (lastTs == null || ts - lastTs!! >= MIN_JUMP_REFRACTORY_MS) {
