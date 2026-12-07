@@ -1,7 +1,7 @@
 # AI-08 annotation provenance
 
-Coverage currently includes seven of the 115 training videos. Three use historical
-human annotations and four have newly inspected intervals. Remaining videos require review.
+Coverage currently includes ten of the 115 training videos. Three use historical
+human annotations and seven have newly inspected intervals. Remaining videos require review.
 
 The three `source-cenxiaolin1` assignments and active intervals were transcribed from
 `ground_truth_all_videos.csv`, whose method is `Human Visual + Raw Curve` and whose
@@ -48,4 +48,45 @@ SHA-256 of the reviewed raw MP4s, in the table order above:
 b9c5faba22f209b975fc0ab12d9826d2d7a3d0b1605e9016acc9fc63d57ff83d
 75b897323310842c0fd09b6d5557c355be65e20e0645bb4349ec9e2786acecb1
 f1a107fb96874165787e2f80e777afe76a929d4b1fc43711b0e6f3b3f1ead107
+```
+
+## Gym, indoor and outdoor source review on 2026-12-07
+
+All three sources were downloaded through Drive using the IDs below. Overview
+frames were sampled once per second. Each labeled half-second interval was then
+inspected in all 15 decoded frames, including visible foot/rope motion and any
+edited freeze frames. Interval labels describe source-video time and carry no
+new full-video count verification.
+
+| Video suffix | Drive ID | Active window (ms) | Negative window (ms) | Review findings |
+| --- | --- | --- | --- | --- |
+| `054258_297` | `1ZMTRrCuU7bU7Vl7KEh-lruN8_ANmMKAB` | [1000,1500) | [11500,12000) | Rhythmic rope skipping, followed later by a black Instagram title screen without workout imagery. Source watermark reads `PADMAJ.LIVE`. |
+| `054959_748` | `150O8BGhXdW1ZU-RLXNGkC_rq4O9BY8Aj` | [1000,1500) | [12800,13300) | Alternating footwork in the active window. The negative window shows a planted stance and subsequent hand movement at the closing pose. Repeated frames are part of the edit. Source watermark reads `VICUTZA_777`. |
+| `055038_529` | `1mSWk6cw-rSim-1y3cadMiDAF0w9XQFMK` | [1000,1500) | [12000,12500) | Rope skipping with alternating footwork, followed later by walking and touching the upper arm while holding the loose rope. |
+
+The courtyard clip has a `SKIP_WITH_ALOK` source watermark and shares the green
+doorway, courtyard floor and pillars seen in previous courtyard sources, from a
+wider angle. It is conservatively assigned to `source-courtyard-green-door`.
+The other two group identifiers use the visible source watermarks. Grouping
+describes recording sources and scene context, without assigning a person's identity.
+
+The historical note for `054959_748` ends active skipping at 10.9 seconds. The
+overview shows continuing footwork around 11 seconds. Its historical boundary
+requires a dedicated frame review before any wider active/negative interval is
+used. The newly annotated windows avoid this disputed boundary.
+
+Raw container durations are 14.913125, 17.445104 and 17.398646 seconds respectively.
+All labeled intervals fit inside both source and manifest durations. Black outro
+and frozen-image negatives are distinct from real standing/walking negatives.
+Inspection of the tracked `features_v18.jvxbin` confirms zero cached frames in
+the black outro window, and 15 frames each in the other two negative windows.
+The black outro annotation is available for source-video evaluation but cannot
+supply a mined feature window from the current cache.
+
+SHA-256 of the raw MP4s in table order:
+
+```text
+cfa349673ad07684e5fbbb04ff3f31853fdd765abb69aaf1428f099fb62b4180
+f1228320b1ae65083ac71c846997270ea91543e1fe47aa03aa90d14b99bd1fda
+a2e785721d040339888d5115d4dcb429360912d983a899497b67c0e1282e5a8f
 ```
