@@ -191,7 +191,9 @@ interface ModeDecoder {
  * physical refractory cooldown gating (`>= 100 ms`), and sub-frame parabolic peak interpolation (`[CAM-05]`).
  */
 class StandardSkipDecoder(
-    private var scaleCalibrator: PhysicalScaleCalibrator? = null
+    private var scaleCalibrator: PhysicalScaleCalibrator? = null,
+    /** Experimental offline gate only; Live processFrame and existing callers retain the baseline. */
+    private val batchSessionConsensusEnabled: Boolean = false
 ) : ModeDecoder {
 
     companion object {
@@ -358,6 +360,7 @@ class StandardSkipDecoder(
         reset()
         val n = minOf(features.size, temporals.size)
         if (n < 3) return emptyList()
+        if (batchSessionConsensusEnabled) return finalizeConsensusBatch(features, temporals, n)
         val events = ArrayList<DecodedEvent>()
         var lastMs = -10_000L
         var batchLastTripMs = -10_000L
@@ -430,4 +433,54 @@ class StandardSkipDecoder(
         }
         return events
     }
+
+    /** Offline lookahead is required to remove complete inactive runs and bound bounce windows.
+     * This gates already-computed model outputs; it does not rerun/reset neural inference.
+     * Scratch storage is allocated once per batch, never in the frame/gate loops.
+     */
+    private fun finalizeConsensusBatch(
+        features: List<FeatureFrame>, temporals: List<TemporalOutput>, n: Int
+    ): List<DecodedEvent> {
+        val gate = SessionConsensusGate(n)
+        gate.splitSessions(features, frameCount = n)
+        val events = ArrayList<DecodedEvent>()
+        var session = 0
+        while (session < gate.sessionCount) {
+            val start = gate.sessionStart(session)
+            val end = gate.sessionEnd(session)
+            var lastMs = Long.MIN_VALUE
+            var i = start + 1
+            while (i < end - 1) {
+                val previous = temporals[i - 1]
+                val current = temporals[i]
+                val next = temporals[i + 1]
+                val pPrevious = previous.pJump * (0.35f + 0.65f * previous.pActive)
+                val score = current.pJump * (0.35f + 0.65f * current.pActive)
+                val pNext = next.pJump * (0.35f + 0.65f * next.pActive)
+                val ts = features[i].timestampMs
+                if (score >= pPrevious && score > pNext &&
+                    (lastMs == Long.MIN_VALUE || ts - lastMs >= MIN_JUMP_REFRACTORY_MS) &&
+                    gate.passesPeakConsensusGate(features, score.toDouble(),
+                        maxOf(start, i - 7), minOf(end, i + 8))) {
+                    // Preserve frame-index order even when capture timestamps reset between sessions.
+                    var audioSupported = false
+                    var j = maxOf(start, i - 7)
+                    val windowEnd = minOf(end, i + 8)
+                    while (j < windowEnd) {
+                        val channels = features[j].channels
+                        if (channels[16] >= 0.60f && channels[17] >= 1.50f) audioSupported = true
+                        j++
+                    }
+                    events.add(DecodedEvent(ts, true, score,
+                        if (audioSupported) StepSource.FUSED else StepSource.VISION,
+                        jumpAmplitude = kotlin.math.abs(features[i].channels[0])))
+                    lastMs = ts
+                }
+                i++
+            }
+            session++
+        }
+        return events
+    }
+
 }
