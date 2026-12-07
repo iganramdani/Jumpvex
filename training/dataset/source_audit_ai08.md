@@ -8,8 +8,8 @@ references, not proof that every raw video was visually reviewed.
 The audit reads every record in `features_v18.jvxbin` and records frame count,
 last cached timestamp, timestamp gaps over 1000 ms, distal confidence below
 0.40, and zero audio-flux share. These are feature diagnostics, not verified
-active/negative labels. `visual_review_status` separates ten videos with new
-frame-reviewed intervals, three with historical count annotations, and 102
+active/negative labels. `visual_review_status` separates thirteen videos with new
+frame-reviewed intervals, three with historical count annotations, and 99
 that remain visually unreviewed. The 51 additional counts are teacher pseudo
 labels and must not be presented as human-verified ground truth.
 
@@ -24,7 +24,8 @@ Priority findings:
   (`VID_20261122_111720_184.mp4`); the next are 10.75% and 10.59%. Confidence
   segmentation needs a fallback for short low-confidence stretches.
 
-Next visual-review priority is the timestamp-gap source, both audio-silent
-sources, and unreviewed clips with elevated confidence loss. Source video must
+The timestamp-gap source and both audio-silent sources received short
+frame-reviewed intervals in `intervals.csv`. Next visual-review priority is
+unreviewed clips with elevated confidence loss. Source video must
 be inspected before assigning training intervals or source groups. The frozen
 hold-out set is excluded from this inventory and from calibration.

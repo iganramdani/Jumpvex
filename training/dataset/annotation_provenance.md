@@ -118,3 +118,29 @@ SHA-256 of the raw MP4s in table order:
 5e4b21af01afff6766720abcb198a99f9fbdf1a235b5d279506a1b80eb6cd931
 05548bec3e18de6624419b0f707296ac3d5f98893bb91997bc285d510f764598
 ```
+
+## Timestamp-gap and audio-silent source review on 2026-12-07
+
+The three raw sources below were retrieved by their Drive IDs. Each labeled
+half-second interval was inspected across all 15 decoded frames. Overview
+contact sheets at one-second spacing were used only to locate candidate
+windows. Source groups reflect visible watermarks or the shared courtyard
+scene, without identifying people by face.
+
+| Video suffix | Drive ID | Active windows (ms) | Negative windows (ms) | Findings |
+| --- | --- | --- | --- | --- |
+| `041635_192` | `14z3KXtYIcWUbctyGgeml456kjvEfn_Nm` | [2500,3000) | [33000,33500) | `ALWAYSGHADI` tutorial: a rope pass with airborne feet, then planted feet during an end-card rope side swing. The cached 35,167–37,500 ms gap is outside both labeled windows. |
+| `052646_683` | `11vbvHEqKfrSYpLcYL1pR81UDYVNoLGdO` | [5000,5500) | — | Skipping with repeated rope passes in the green-door courtyard. The cache has zero audio flux throughout, so this is a visual-only positive example. |
+| `081919_320` | `1vnTmqnfaPiSwstpl05iFwtaJfYk8QqRH` | [27000,27500) | [1000,1500), [19000,19500) | `VICUTZA_777` studio source: planted preparation, bending to handle the rope, then clear airborne skipping. Its cache also has zero audio flux throughout. |
+
+Decoded raw durations are 38.676563, 15.533333 and 66.266667 seconds. The
+source inspection does not verify whole-video jump counts. Unreviewed intervals
+remain unknown, particularly near scene transitions and the timestamp gap.
+
+Raw MP4 SHA-256 values in table order:
+
+```text
+6906ac877141a5fd5a6517c0cfc22915a3c4b0f229e4bde0602d10bb474cfd8e
+6c2ce444db5bf21a6ec4905adaed5198d231eb033312cb007d7411deba72921a
+8fc4424ee4a01aeaaf56c2bfb86f0b263baa43421b769b10073b9fb26a720360
+```
