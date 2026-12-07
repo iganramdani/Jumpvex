@@ -147,6 +147,26 @@ class SessionConsensusGateTest {
             FloatArray(4), FloatArray(7), FloatArray(3))
     }
 
+    @Test fun decoderPeakGoldenVectorsMatchPythonContract() {
+        val cases = listOf(
+            Triple(floatArrayOf(.1f, .8f, .8f, .1f, .9f, .1f), longArrayOf(0, 33, 66, 99, 132, 165), intArrayOf(2, 4)),
+            Triple(floatArrayOf(.1f, .9f, .1f, .8f, .1f, .7f, .1f), longArrayOf(0, 20, 40, 60, 80, 100, 120), intArrayOf(1)),
+            Triple(floatArrayOf(.1f, .9f, .1f, .1f, .1f, .8f, .1f), longArrayOf(0, 20, 40, 60, 200, 220, 240), intArrayOf(1, 5)),
+            Triple(floatArrayOf(.1f, .9f, .1f, .1f, .8f, .1f), longArrayOf(0, 20, 40, 40, 60, 80), intArrayOf(1, 4)),
+            Triple(floatArrayOf(.1f, Float.NaN, .1f, .9f, Float.POSITIVE_INFINITY, .1f), longArrayOf(0, 33, 66, 99, 132, 165), intArrayOf(3)),
+            Triple(FloatArray(8) { .1f }, longArrayOf(0, 33, 66, 99, 132, 165, 198, 231), intArrayOf())
+        )
+        for ((scores, timestamps, expected) in cases) {
+            assertArrayEquals(expected, StandardSkipDecoder.selectPeakIndices(scores, timestamps, .5f))
+        }
+        assertArrayEquals(intArrayOf(), StandardSkipDecoder.selectPeakIndices(
+            floatArrayOf(.1f, .9f), longArrayOf(0, 33), .5f
+        ))
+        assertArrayEquals(intArrayOf(), StandardSkipDecoder.selectPeakIndices(
+            floatArrayOf(.1f, .9f, .1f), longArrayOf(0, 33, 66), Float.NaN
+        ))
+    }
+
     @Test fun optInUsesConsensusWhileDefaultRetainsBaseline() {
         val f = bounce(); val t = outputs(f)
         // Negative-coordinate bounces pass Python consensus but have no positive calibrated baseline lift.

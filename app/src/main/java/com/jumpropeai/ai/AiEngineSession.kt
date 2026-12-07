@@ -129,7 +129,7 @@ class AiEngineSession(
         }
         if (studioSessionConsensusEnabled) {
             val gate = SessionConsensusGate(features.size)
-            gate.splitSessions(features)
+            gate.splitSessions(features, maxGapMs = StandardSkipDecoder.MAX_CAPTURE_GAP_MS)
             val events = ArrayList<SessionEvent>()
             for (range in 0 until gate.sessionCount) {
                 val start = gate.sessionStart(range)

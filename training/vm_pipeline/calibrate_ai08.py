@@ -24,7 +24,9 @@ from scipy.signal import find_peaks
 from ai08_calibration import (build_grouped_kfold_splits,
                               load_negative_intervals_map,
                               load_verified_groups_map)
-from eval_holdout import passes_peak_consensus_gate, split_session_ranges, standard_peak_candidates
+from eval_holdout import (elapsed_refractory_peaks, passes_peak_consensus_gate,
+                           select_decoder_peak_indices, split_session_ranges,
+                           standard_peak_candidates)
 from train_v18 import REVIEWED_ZERO_JUMP_PATH, apply_reviewed_zero_jump_overrides, load_features_v18
 
 
@@ -109,12 +111,13 @@ def accepted_peaks(rec: PreparedRecord, candidate: Candidate) -> list[int]:
             rec.peak_cache[key] = (find_peaks(scores, height=candidate.threshold, distance=distance)[0]
                                    if rec.is_ijrc else standard_peak_candidates(scores, candidate.threshold))
         peaks = rec.peak_cache[key]
-        last_ms = None
-        for local_peak in peaks:
-            peak = start + int(local_peak)
-            ts = int(rec.timestamps[peak])
-            if not rec.is_ijrc and last_ms is not None and ts - last_ms < 165:
-                continue
+        candidate_indices = (
+            select_decoder_peak_indices(scores, rec.timestamps[start:end], candidate.threshold)
+            if not rec.is_ijrc else
+            elapsed_refractory_peaks([start + int(local_peak) for local_peak in peaks], rec.timestamps)
+        )
+        for peak in (candidate_indices if rec.is_ijrc else [start + p for p in candidate_indices]):
+            local_peak = peak - start
             window = rec.features[max(start, peak - 7):min(end, peak + 8)]
             if passes_peak_consensus_gate(
                 window, float(scores[local_peak]),
@@ -124,7 +127,6 @@ def accepted_peaks(rec: PreparedRecord, candidate: Candidate) -> list[int]:
                 min_distal_conf=candidate.min_distal_conf,
             ):
                 accepted.append(peak)
-                last_ms = ts
     return accepted
 
 

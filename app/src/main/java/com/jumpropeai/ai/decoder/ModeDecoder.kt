@@ -197,7 +197,9 @@ class StandardSkipDecoder(
 ) : ModeDecoder {
 
     companion object {
-        private const val MIN_JUMP_REFRACTORY_MS = 165L
+        /** Physical lower bound: no more than 600 jumps per minute. */
+        const val MIN_JUMP_REFRACTORY_MS = 100L
+        const val MAX_CAPTURE_GAP_MS = 40L
         const val MIN_PHYSICAL_REFRACTORY_MS = 100L
         const val MIN_CALIBRATED_LIFT_MM = 15.0f
         private const val DEFAULT_LEG_HEIGHT_MM = PhysicalScaleCalibrator.DEFAULT_ATHLETE_HEIGHT_MM * 0.50f
@@ -206,6 +208,38 @@ class StandardSkipDecoder(
         private const val PROB_THRESHOLD_LIVE = 0.48f
         private const val PROB_THRESHOLD_STUDIO = 0.54f
         private const val TRIP_PROB_THRESHOLD = 0.72f
+
+        /** Numerical parity helper for the Python Studio decoder and batch tests. */
+        internal fun selectPeakIndices(scores: FloatArray, timestamps: LongArray,
+            threshold: Float): IntArray {
+            require(scores.size == timestamps.size)
+            if (scores.size < 3 || !threshold.isFinite()) return IntArray(0)
+            val selected = IntArray(scores.size)
+            var count = 0
+            var lastTs: Long? = null
+            var i = 1
+            while (i < scores.lastIndex) {
+                val prev = scores[i - 1]
+                val current = scores[i]
+                val next = scores[i + 1]
+                if (prev.isFinite() && current.isFinite() && next.isFinite() &&
+                    current >= threshold && current >= prev && current > next) {
+                    val ts = timestamps[i]
+                    val previousFrameTs = timestamps[i - 1]
+                    if (ts <= previousFrameTs ||
+                        (previousFrameTs <= Long.MAX_VALUE - MAX_CAPTURE_GAP_MS &&
+                            ts > previousFrameTs + MAX_CAPTURE_GAP_MS)) {
+                        lastTs = null
+                    }
+                    if (lastTs == null || ts - lastTs!! >= MIN_JUMP_REFRACTORY_MS) {
+                        selected[count++] = i
+                        lastTs = ts
+                    }
+                }
+                i++
+            }
+            return selected.copyOf(count)
+        }
     }
 
     private var lastJumpMs = -10_000L
@@ -260,6 +294,20 @@ class StandardSkipDecoder(
 
     override fun processFrame(feature: FeatureFrame, temporal: TemporalOutput): DecodedEvent? {
         val ts = feature.timestampMs
+        if (prevTs != 0L && (ts <= prevTs ||
+                (prevTs <= Long.MAX_VALUE - MAX_CAPTURE_GAP_MS &&
+                    ts > prevTs + MAX_CAPTURE_GAP_MS))) {
+            // Capture sessions are independent; never carry a peak or refractory state across a gap.
+            prevProb = 0f
+            prevPrevProb = 0f
+            prevPrevTs = 0L
+            prevTs = 0L
+            prevHipLift = 0f
+            prevPrevLiftMm = 0f
+            prevLiftMm = 0f
+            prevBlockedByTripOrWalk = false
+            airborneStartMs = -1L
+        }
         if (feature.isTripJerkFlag || temporal.pTrip >= TRIP_PROB_THRESHOLD) {
             val emitTrip = (ts - lastTripMs) > TRIP_COOLDOWN_DEDUP_MS
             lastTripMs = ts
@@ -300,6 +348,16 @@ class StandardSkipDecoder(
             (temporal.pJump * 0.7f + (if (feature.channels[17] > 1.5f) 0.3f else 0f)).coerceIn(0f, 1f)
         } else {
             temporal.pJump * (0.35f + 0.65f * temporal.pActive)
+        }
+        if (!p.isFinite()) {
+            prevPrevProb = prevProb
+            prevProb = 0f
+            prevPrevTs = prevTs
+            prevTs = ts
+            prevHipLift = hipLift
+            prevPrevLiftMm = prevLiftMm
+            prevLiftMm = currLiftMm
+            return null
         }
 
         var event: DecodedEvent? = null
@@ -364,10 +422,16 @@ class StandardSkipDecoder(
         val events = ArrayList<DecodedEvent>()
         var lastMs = -10_000L
         var batchLastTripMs = -10_000L
+        var previousTs = features[0].timestampMs
 
         for (i in 1 until n - 1) {
             val f = features[i]
             val t = temporals[i]
+            val captureReset = f.timestampMs <= previousTs ||
+                (previousTs <= Long.MAX_VALUE - MAX_CAPTURE_GAP_MS &&
+                    f.timestampMs > previousTs + MAX_CAPTURE_GAP_MS)
+            if (captureReset) lastMs = Long.MIN_VALUE
+            previousTs = f.timestampMs
             if (f.isTripJerkFlag || t.pTrip >= TRIP_PROB_THRESHOLD) {
                 val emitTrip = (f.timestampMs - batchLastTripMs) > TRIP_COOLDOWN_DEDUP_MS
                 batchLastTripMs = f.timestampMs
@@ -396,11 +460,12 @@ class StandardSkipDecoder(
             val pPrev = temporals[i - 1].pJump * (0.35f + 0.65f * temporals[i - 1].pActive)
             val pCur = t.pJump * (0.35f + 0.65f * t.pActive)
             val pNext = temporals[i + 1].pJump * (0.35f + 0.65f * temporals[i + 1].pActive)
+            if (!pPrev.isFinite() || !pCur.isFinite() || !pNext.isFinite()) continue
 
             if (pCur >= PROB_THRESHOLD_STUDIO &&
                 pCur >= pPrev &&
                 pCur > pNext &&
-                (f.timestampMs - lastMs) >= MIN_JUMP_REFRACTORY_MS
+                (lastMs == Long.MIN_VALUE || f.timestampMs - lastMs >= MIN_JUMP_REFRACTORY_MS)
             ) {
                 val stepMs = ((features[i + 1].timestampMs - features[i - 1].timestampMs) * 0.5)
                     .coerceIn(5.0, 100.0)
@@ -442,7 +507,7 @@ class StandardSkipDecoder(
         features: List<FeatureFrame>, temporals: List<TemporalOutput>, n: Int
     ): List<DecodedEvent> {
         val gate = SessionConsensusGate(n)
-        gate.splitSessions(features, frameCount = n)
+        gate.splitSessions(features, frameCount = n, maxGapMs = MAX_CAPTURE_GAP_MS)
         val events = ArrayList<DecodedEvent>()
         var session = 0
         while (session < gate.sessionCount) {

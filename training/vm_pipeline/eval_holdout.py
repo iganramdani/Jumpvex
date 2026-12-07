@@ -20,6 +20,11 @@ TRAINING_GT_CSV = "ground_truth_all_videos.csv"
 HOLDOUT_MANIFEST = "manifest_holdout20.tsv"
 HOLDOUT_GT_CSV = "ground_truth_holdout20.csv"
 
+# Keep these values identical to StandardSkipDecoder. 100 ms is the physical
+# lower bound, equivalent to the 600 SPM upper cadence limit.
+DECODER_MIN_REFRACTORY_MS = 100
+DECODER_MAX_CAPTURE_GAP_MS = 40
+
 
 def _read_manifest_rows(path: Path) -> list[list[str]]:
     rows: list[list[str]] = []
@@ -220,7 +225,7 @@ def _frame_kinematic_delta(row_a: Any, row_b: Any) -> float:
 
 def split_session_ranges(
     timestamps: Any,
-    max_gap_ms: int = 1000,
+    max_gap_ms: int = DECODER_MAX_CAPTURE_GAP_MS,
     features: Any = None,
     min_pose_conf: float = 0.30,
     min_low_conf_frames: int = 15,
@@ -338,10 +343,52 @@ def passes_peak_consensus_gate(
 
 
 def standard_peak_candidates(scores, threshold):
-    """Android standard decoder uses the last sample of a flat summit."""
+    """Return Android-compatible 3-point peaks; invalid samples fail closed."""
     import numpy as np
+    if not math.isfinite(float(threshold)) or len(scores) < 3:
+        return np.asarray([], dtype=np.int64)
+    values = np.asarray(scores)
     core = scores[1:-1]
-    return 1 + np.flatnonzero((core >= threshold) & (core >= scores[:-2]) & (core > scores[2:]))
+    finite = np.isfinite(values[1:-1]) & np.isfinite(values[:-2]) & np.isfinite(values[2:])
+    return 1 + np.flatnonzero(
+        finite & (core >= threshold) & (core >= values[:-2]) & (core > values[2:])
+    )
+
+
+def elapsed_refractory_peaks(peaks, timestamps, min_refractory_ms: int = DECODER_MIN_REFRACTORY_MS):
+    """Filter candidate indices by elapsed time, matching Android's decoder."""
+    if min_refractory_ms <= 0:
+        raise ValueError("min_refractory_ms must be positive")
+    accepted = []
+    last_ts = None
+    for raw_index in peaks:
+        index = int(raw_index)
+        if index < 0 or index >= len(timestamps):
+            continue
+        timestamp = int(timestamps[index])
+        if last_ts is not None and timestamp - last_ts < min_refractory_ms:
+            continue
+        accepted.append(index)
+        last_ts = timestamp
+    return accepted
+
+
+def select_decoder_peak_indices(scores, timestamps, threshold: float):
+    """Select the same finite, elapsed-time peaks as StandardSkipDecoder."""
+    if len(scores) != len(timestamps):
+        raise ValueError("scores and timestamps must have equal length")
+    accepted = []
+    last_ts = None
+    for peak in standard_peak_candidates(scores, threshold):
+        index = int(peak)
+        timestamp = int(timestamps[index])
+        if index == 0 or timestamp <= int(timestamps[index - 1]) or \
+                timestamp - int(timestamps[index - 1]) > DECODER_MAX_CAPTURE_GAP_MS:
+            last_ts = None
+        if last_ts is None or timestamp - last_ts >= DECODER_MIN_REFRACTORY_MS:
+            accepted.append(index)
+            last_ts = timestamp
+    return accepted
 
 
 def run_onnx_holdout_inference(
@@ -399,9 +446,16 @@ def run_onnx_holdout_inference(
             standard_consensus = session_consensus and dist == 5
             peaks = (standard_peak_candidates(score, thresh) if standard_consensus
                      else find_peaks(score, height=thresh, distance=dist)[0])
-            last_ms = None
             raw_peak_count += len(peaks)
-            for p in peaks:
+            accepted_candidates = (
+                [session_start + p for p in select_decoder_peak_indices(
+                    score, timestamps[session_start:session_end], thresh
+                )]
+                if standard_consensus else
+                elapsed_refractory_peaks([session_start + int(p) for p in peaks], timestamps)
+            )
+            for global_peak in accepted_candidates:
+                p = global_peak - session_start
                 lo = max(0, int(p) - 7)
                 hi = min(len(session_x), int(p) + 8)
                 window = session_x[lo:hi]
@@ -414,10 +468,8 @@ def run_onnx_holdout_inference(
                 else:
                     enabled = min_kinematic_lift > 0 or min_hip_lift > 0 or min_distal_conf > 0
                     accepted = not enabled or passes_kinematic_jump_gate(window, **gate_args)
-                ts = int(timestamps[session_start + int(p)])
-                if accepted and (not standard_consensus or last_ms is None or ts - last_ms >= 165):
-                    last_ms = ts
-                    gated_peaks.append(session_start + int(p))
+                if accepted:
+                    gated_peaks.append(global_peak)
 
         pred_jumps = len(gated_peaks)
 
