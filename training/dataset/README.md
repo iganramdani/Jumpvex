@@ -14,6 +14,29 @@
 
 ## 📋 Dataset Inventory
 
+### AI-08 reviewed training annotations
+
+Copy `verified_groups.template.csv` and `intervals.template.csv` to working CSV files.
+The templates contain headers and require reviewed entries before validation.
+Use exact training filenames from `manifest_all.tsv` and stable athlete/source group IDs.
+Assign clips from the same athlete or source session to the same group.
+The extractor shares each group with its `#mlkit` feature variant through `--verified-groups`.
+
+Intervals use source-video milliseconds and half-open `[start_ms, end_ms)` boundaries.
+Use `active` for reviewed workout segments and `negative` for reviewed zero-jump segments.
+Record the annotator in `reviewer`. Include only inspected intervals and leave unknown
+segments unannotated. Hold-out videos are reserved for release evaluation.
+
+```bash
+python3 training/vm_pipeline/validate_annotations.py \
+  --groups training/dataset/verified_groups.csv \
+  --intervals training/dataset/intervals.csv
+```
+
+Validation reports coverage and rejects unknown videos, missing groups, invalid times,
+overlaps, empty inputs and annotations without negative intervals. Manual review establishes
+label correctness. Group splitting, mining and retraining still require pipeline integration.
+
 | Artifact | Size | Description |
 | :--- | :---: | :--- |
 | **`features_v18.jvxbin`** | `7.62 MB` | Pre-extracted little-endian v18 binary feature dataset (all **115 videos**, **`90,769` active frames** × `20` canonical biomechanical + HPSS/optical features). Used by `training/vm_pipeline/train_v18.py` and JVM CI benchmarks. |

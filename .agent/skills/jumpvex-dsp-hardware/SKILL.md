@@ -72,3 +72,4 @@ Target `aarch64-linux-android`.
 - [AI-04]: Enforce zero-leakage hold-out guard (manifest_holdout20.tsv vs training manifests) and 0-FP negative clip gate via eval_holdout.py
 - [AI-04]/[AI-02]: Gate candidate jump peaks with bidirectional hip/ankle bounce prominence instead of raw ptp to reject monotonic camera walk-ups and standing rope twirls
 - [AI-08]: Keep uncalibrated session consensus opt-in; reset inference at capture gaps and calibrate only on verified athlete/source groups, never synthetic idx-modulo groups.
+- [AI-08]: Validate reviewed half-open training intervals against source duration, group membership and hold-out exclusion; reject overlaps, nonfinite times and empty templates before negative mining.
