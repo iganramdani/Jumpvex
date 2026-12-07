@@ -200,6 +200,15 @@ class TestEvolveEngine(unittest.TestCase):
         self.assertNotIn("[SIG-07]", mem)
         self.assertIn("[AI-05]", mem)
 
+    def test_promote_preserves_other_lessons_with_same_id(self):
+        with contextlib.redirect_stdout(io.StringIO()):
+            evolve_engine.learn("[AI-08]: Preserve timestamp gaps.")
+            evolve_engine.learn("[AI-08]: Correct dance source labels.")
+            evolve_engine.promote("auto", "[AI-08]: Correct dance source labels.")
+        mem = evolve_engine._read_text(self.mem_path)
+        self.assertIn("[AI-08]: Preserve timestamp gaps.", mem)
+        self.assertNotIn("Correct dance source labels.", mem)
+
 
 if __name__ == "__main__":
     unittest.main()

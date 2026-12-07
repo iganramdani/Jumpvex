@@ -89,7 +89,7 @@ if [ "$MODE" = "red" ]; then
   exit 1
 fi
 
-if [ "$GRADLE_EXIT" -ne 0 ] || [ "$BUILD_OK" -eq 0 ] || [ "$FAILURES" -gt 0 ] || [ "$ERRORS" -gt 0 ] || [ "$TESTS_RUN" -eq 0 ]; then
+if [ "$GRADLE_EXIT" -ne 0 ] || [ "$BUILD_OK" -eq 0 ] || [ "$FAILURES" -gt 0 ] || [ "$ERRORS" -gt 0 ] || [ "$TESTS_RUN" -le "$SKIPPED" ]; then
   if [ "$AUTO_LEARN" -eq 1 ]; then
     if [ "$FAILURES" -gt 0 ] || [ "$ERRORS" -gt 0 ]; then
       python3 .agent/scripts/evolve_engine.py --learn || true
@@ -101,7 +101,7 @@ if [ "$GRADLE_EXIT" -ne 0 ] || [ "$BUILD_OK" -eq 0 ] || [ "$FAILURES" -gt 0 ] ||
       python3 .agent/scripts/evolve_engine.py --learn "Gradle(${TEST_FILTER}): ${DIAG_LINE}" || true
     fi
   fi
-  echo "VERIFY_GRADLE FAIL (requires tests_run > 0, failures == 0, BUILD SUCCESSFUL)"
+  echo "VERIFY_GRADLE FAIL (requires tests_run - skipped > 0, failures == 0, BUILD SUCCESSFUL)"
   exit 1
 fi
 

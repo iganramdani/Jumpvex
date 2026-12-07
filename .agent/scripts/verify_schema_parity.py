@@ -6,6 +6,7 @@ Inspects feature channel indices (0..19) and tensor channel counts across:
 - Kotlin: app/src/main/java/com/jumpropeai/ai/signal/KinematicSignalExtractor.kt
 - Python: training/vm_pipeline/extract_poses.py, train_v18.py, export_and_verify.py
 Exits 1 on any channel count or index mismatch; exits 0 (`SCHEMA PARITY PASS`) if aligned.
+Checks schema metadata only; numerical transform parity requires separate tests.
 """
 
 import re
@@ -63,6 +64,8 @@ def main() -> int:
             content = py_ref.read_text(encoding="utf-8")
             if "NUM_CHANNELS" not in content:
                 errors.append(f"{py_ref} does not reference shared NUM_CHANNELS")
+        else:
+            errors.append(f"Required schema consumer missing: {py_ref}")
 
     if errors:
         print("SCHEMA PARITY FAIL:")
@@ -70,7 +73,8 @@ def main() -> int:
             print(f"  - {e}")
         return 1
 
-    print(f"SCHEMA PARITY PASS ({kt_num} channels aligned across Kotlin & Python)")
+    print(f"SCHEMA PARITY PASS ({kt_num} channel names/order aligned; metadata only)")
+    print("NUMERICAL TRANSFORM PARITY NOT CHECKED: run paired Kotlin/Python golden-vector tests for changed transforms.")
     return 0
 
 

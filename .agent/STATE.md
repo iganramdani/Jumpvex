@@ -10,4 +10,5 @@
 - Local Verification (2026-12-07): 11 Python pipeline tests PASS (including one-epoch temporary-model smoke test); schema parity PASS; Zero-GC PASS; repository JVX8 header/schema + Studio ONNX golden-vector parity PASS (diff=0). Local extraction/inference reproduced the CI hold-out metrics exactly (exit 2, expected gate rejection). These checks do not establish JVM Live parity, device latency/thermal compliance, or full release readiness.
 - CI Caveat: push run 47717757563 succeeded because train-model.yml suppresses hold-out evaluator failures with `|| true`; workflow success alone is not Release Gate approval.
 - Baseline Device: Xiaomi Redmi Note 9 (Helio G85, arm64-v8a), target Live RealtimeFactor <= 0.80x
-- Origin Sync: remote main verified at 599fd5d before this verification documentation update; confirm final sync after commit/push.
+- Origin Sync: derive live with `git status --short --branch` and `git rev-parse HEAD origin/main` after fetch/push; never treat a stored commit as current sync evidence.
+- Agent Audit (2026-12-07): user approved fixes for findings 1–4, 6–7; scope/one-skill restrictions (finding 5) intentionally retained. AI-08 remains partial; this maintenance does not change model release status.

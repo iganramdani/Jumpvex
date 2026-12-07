@@ -286,14 +286,14 @@ def _prune_promoted_from_memory(rule):
         return 0
     idx = lines.index("## Learned (auto)")
     header, learned = lines[:idx + 1], lines[idx + 1:]
-    ids = set(re.findall(r"\[[A-Z]+-\d+\]", rule))
     norm_rule = re.sub(r"\s+", " ", rule.strip()).lower()
     kept = []
     removed = 0
     for l in learned:
         norm_l = re.sub(r"\s+", " ", l.strip()).lower()
-        line_ids = set(re.findall(r"\[[A-Z]+-\d+\]", l))
-        if (ids and ids & line_ids) or (norm_rule and norm_rule in norm_l):
+        # Remove the generated date/domain prefix, preserving the full lesson.
+        lesson = re.sub(r"^- \d{4}-\d{2}-\d{2} \[[^]]+\] ", "", norm_l)
+        if norm_rule and norm_rule == lesson:
             removed += 1
         else:
             kept.append(l)
