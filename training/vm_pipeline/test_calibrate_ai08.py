@@ -26,6 +26,17 @@ def record(name, score, gt=1):
 
 
 class TestGroupedCalibration(unittest.TestCase):
+    def test_standard_refractory_uses_elapsed_time_after_gate(self):
+        rec = record("test", .9)
+        scores = np.array([0, .7, .7, 0, .95, 0, .8, 0, 0])
+        rec.timestamps = [0, 20, 40, 70, 150, 180, 205, 230, 270]
+        rec.sessions = [(0, 9, scores)]
+        c = cv.Candidate(.5, .02, .012, .4)
+        with patch.object(cv, "passes_peak_consensus_gate", return_value=True):
+            self.assertEqual(cv.accepted_peaks(rec, c), [2, 6])
+        with patch.object(cv, "passes_peak_consensus_gate", side_effect=lambda _, score, **kw: score > .9):
+            self.assertEqual(cv.accepted_peaks(rec, c), [4])
+
     def test_each_video_scores_once_in_disjoint_group_validation(self):
         prepared = [record("a.mp4", .8), record("a-copy.mp4", .8),
                     record("b.mp4", .8), record("c.mp4", .8),

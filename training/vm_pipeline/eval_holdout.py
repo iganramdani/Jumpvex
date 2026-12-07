@@ -337,6 +337,13 @@ def passes_peak_consensus_gate(
     return bilateral_support or audio_support
 
 
+def standard_peak_candidates(scores, threshold):
+    """Android standard decoder uses the last sample of a flat summit."""
+    import numpy as np
+    core = scores[1:-1]
+    return 1 + np.flatnonzero((core >= threshold) & (core >= scores[:-2]) & (core > scores[2:]))
+
+
 def run_onnx_holdout_inference(
     features_bin: Path,
     studio_onnx: Path,
@@ -389,7 +396,10 @@ def run_onnx_holdout_inference(
                 score = np.maximum(probs[:, 1], probs[:, 2]) * (0.30 + 0.70 * probs[:, 3])
             else:
                 score = probs[:, 0] * (0.35 + 0.65 * probs[:, 3])
-            peaks, _ = find_peaks(score, height=thresh, distance=dist)
+            standard_consensus = session_consensus and dist == 5
+            peaks = (standard_peak_candidates(score, thresh) if standard_consensus
+                     else find_peaks(score, height=thresh, distance=dist)[0])
+            last_ms = None
             raw_peak_count += len(peaks)
             for p in peaks:
                 lo = max(0, int(p) - 7)
@@ -404,7 +414,9 @@ def run_onnx_holdout_inference(
                 else:
                     enabled = min_kinematic_lift > 0 or min_hip_lift > 0 or min_distal_conf > 0
                     accepted = not enabled or passes_kinematic_jump_gate(window, **gate_args)
-                if accepted:
+                ts = int(timestamps[session_start + int(p)])
+                if accepted and (not standard_consensus or last_ms is None or ts - last_ms >= 165):
+                    last_ms = ts
                     gated_peaks.append(session_start + int(p))
 
         pred_jumps = len(gated_peaks)

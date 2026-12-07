@@ -14,7 +14,7 @@ import hashlib
 import itertools
 import json
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -24,7 +24,7 @@ from scipy.signal import find_peaks
 from ai08_calibration import (build_grouped_kfold_splits,
                               load_negative_intervals_map,
                               load_verified_groups_map)
-from eval_holdout import passes_peak_consensus_gate, split_session_ranges
+from eval_holdout import passes_peak_consensus_gate, split_session_ranges, standard_peak_candidates
 from train_v18 import load_features_v18
 
 
@@ -49,6 +49,9 @@ class PreparedRecord:
     timestamps: Any
     features: Any
     sessions: list[tuple[int, int, Any]]  # start, end, per-frame model scores
+
+    peak_cache: dict = field(default_factory=dict, repr=False)
+    empty_interval_cache: dict = field(default_factory=dict, repr=False)
 
 
 def candidate_grid() -> list[Candidate]:
@@ -101,9 +104,17 @@ def accepted_peaks(rec: PreparedRecord, candidate: Candidate) -> list[int]:
     accepted = []
     for start, end, scores in rec.sessions:
         distance = 3 if rec.is_ijrc else 5
-        peaks, _ = find_peaks(scores, height=candidate.threshold, distance=distance)
+        key = (start, candidate.threshold)
+        if key not in rec.peak_cache:
+            rec.peak_cache[key] = (find_peaks(scores, height=candidate.threshold, distance=distance)[0]
+                                   if rec.is_ijrc else standard_peak_candidates(scores, candidate.threshold))
+        peaks = rec.peak_cache[key]
+        last_ms = None
         for local_peak in peaks:
             peak = start + int(local_peak)
+            ts = int(rec.timestamps[peak])
+            if not rec.is_ijrc and last_ms is not None and ts - last_ms < 165:
+                continue
             window = rec.features[max(start, peak - 7):min(end, peak + 8)]
             if passes_peak_consensus_gate(
                 window, float(scores[local_peak]),
@@ -113,6 +124,7 @@ def accepted_peaks(rec: PreparedRecord, candidate: Candidate) -> list[int]:
                 min_distal_conf=candidate.min_distal_conf,
             ):
                 accepted.append(peak)
+                last_ms = ts
     return accepted
 
 
@@ -131,8 +143,10 @@ def score_records(prepared: list[PreparedRecord], indices: list[int], candidate:
         windows = negatives.get(rec.name.removesuffix("#mlkit"), [])
         negative_intervals += len(windows)
         for start, end in windows:
-            if not any(start <= int(timestamp) < end for timestamp in rec.timestamps):
-                negative_intervals_without_frames += 1
+            interval = (start, end)
+            if interval not in rec.empty_interval_cache:
+                rec.empty_interval_cache[interval] = not any(start <= int(t) < end for t in rec.timestamps)
+            negative_intervals_without_frames += rec.empty_interval_cache[interval]
         for peak in peaks:
             timestamp = int(rec.timestamps[peak])
             if any(start <= timestamp < end for start, end in windows):
