@@ -1,8 +1,8 @@
 # AI-08 annotation provenance
 
-Coverage currently includes 22 of the 115 training videos across 12 source groups,
-with 41 labeled intervals (21 negative). Three videos use historical human
-annotations and 19 have newly inspected intervals. The other 93 videos require
+Coverage currently includes 40 of the 115 training videos across 18 source groups,
+with 59 labeled intervals (26 negative). Three videos use historical human
+annotations and 37 have newly inspected intervals. The other 75 videos require
 source-video review. Partial intervals do not establish full-video coverage.
 
 The three `source-cenxiaolin1` assignments and active intervals were transcribed from
@@ -234,3 +234,63 @@ The separate hold-out integrity check passes for 21 reserved videos with zero
 filename leaks. These structural checks do not establish athlete-level
 independence across the still-incompletely-grouped dataset.
 This annotation update does not establish model Release Gate readiness.
+
+## Additional review: 054403_520
+
+On 2026-12-07 the Drive source `1uLSiwemd05vQHknS-I6ULRYi-VEB6SIH`
+(SHA-256 `0ab677f25d32a51c6d22595e226158644d692a3a906e4b41c1ae3faa9716d1bc`)
+was surveyed at three-second spacing and all 15 decoded frames in
+[12000,12500) ms were inspected. This interval shows airborne rope skipping
+and is labeled active. The visible ELDIONBALLABANI watermark matches the
+existing source group; full-video count and remaining intervals are unverified.
+
+## Additional frame reviews on 2026-12-07
+
+Each source below was inspected over all 15 decoded frames in [2000,2500) ms. The windows show rope rotation and airborne skipping. Other intervals and whole-video counts remain unverified. Watermarks are source hints, not proof of athlete independence.
+
+| Video | Drive ID | Group | Raw MP4 SHA-256 |
+| --- | --- | --- | --- |
+| `VID_20261122_054519_197.mp4` | `1z_d0-u0BAJS-718Tt9R1C1BVfDOBEEar` | `source-nawatobichanpuru` | `fb5c82df4d887ad98c67558d4e9480cf9431977a36d5b736f9633acf703832a5` |
+| `VID_20261122_055318_178.mp4` | `1nnVJjGnKF4bZz-YOc05xaGee0Wsp29r9` | `source-mackantg` | `cdfd5384a4ac1e3c47b7356693ebf8ff6cbec6a103153ac40f462df3ab01fa76` |
+| `VID_20261122_055324_085.mp4` | `1ELGCpEzx7GyVX5ERUOySRdK_82Knjna7` | `source-mackantg` | `4c50e1d9ba657aed3f8eba9f00a5400eaaa50ac2f71cca989b3840783188bb46` |
+| `VID_20261122_055354_868.mp4` | `1zeaOI-OGfoHgHmOLwSpgUsFjYklxwsvb` | `source-mackantg` | `1c937b784279cf0f95a0d3c48e6cf96a9d1983e9b31bee818051272148579859` |
+| `VID_20261122_055415_506.mp4` | `1Sblw21gL5mjN1QqcFuFZxNGsAKTaekQp` | `source-mackantg` | `e3c8928d60c3d2e41555dddd9bb295db1d7467caf82303d277d419e9db7499a1` |
+| `VID_20261122_055429_412.mp4` | `1OdfLYIrK6NUJ0D9ZFvzyUdm0cG7yF4cb` | `source-mackantg` | `bdf89e0862497e60e78b2d8cfb0ab1616c0c6ffdfaca9dd5bee7aca7c189ee15` |
+| `VID_20261122_055507_107.mp4` | `1S2v12XNgkj-9kFXRhKGUShNrar1V4BbF` | `source-mariya-khalikova` | `1b6ba46ad286ee31edc48c0a672bb4bbe144dd1a43fa163919a7bf012a7be467` |
+| `VID_20261122_055532_306.mp4` | `1kRj0Z7RFm1NQsrrMMg8brZvRkggm-zZo` | `source-mariya-khalikova` | `d32bb439bf477205dfb37085f45b7fbfe23a5bb876f95fdd91c7045791f5779f` |
+
+## Training-only negative peak mining on 2026-12-07
+
+`mine_negatives.py` ran the checked-in Studio ONNX model on the existing
+`features_v18.jvxbin`, resetting inference at timestamp gaps and non-increasing
+timestamps. It used the existing 0.54 Studio score threshold, without tuning,
+and selected raw peaks only when their timestamps lay in reviewed negative
+intervals. The resulting `mined_negatives_ai08.json` records input SHA-256
+hashes, interval coverage, frame indexes, scores, source groups and whether the
+baseline kinematic gate accepted each peak. It contains 18 raw candidates, 13
+accepted by that gate; seven accepted candidates occur in `054122_000`.
+One reviewed black-outro interval (`054258_297`, [11500,12000) ms) has no
+cached feature frames and cannot contribute candidates. The reviewed windows
+include edited frozen outros as well as physical non-workout activities.
+
+The gate result is based on session-reset inference and is not an official
+hold-out result or a separately calibrated decoder. At the time of that mining run, annotations covered 31 of 115
+training videos; group identifiers reflect scene and watermark evidence rather
+than confirmed independent athletes. These candidates have not been integrated
+into target generation, used for retraining, or evaluated for model improvement.
+
+## Additional training source reviews on 2026-12-07
+
+Each listed interval [2000,2500) ms was inspected in all 15 decoded frames. Watermark-based source groupings do not prove athlete independence; other intervals and full-video counts remain unverified.
+
+| Video | Drive ID | Label | Observation | SHA-256 |
+| --- | --- | --- | --- | --- |
+| `VID_20261122_111157_360.mp4` | `1ZtpGSHpQJ3TTelFfOws3iyS3ekEAelDG` | negative | footwork demonstration while rope is held; `source-alwaysghadi` | `ee2ce77778353c843cb147d9b3828eb11ee5616b225a75c89468768012de2ea4` |
+| `VID_20261122_111219_148.mp4` | `1z7nTxR7Ey7KwboqY7KvKAyHNi78HjqC1` | negative | footwork demonstration with rope gathered; `source-alwaysghadi` | `410c9f86ac51ead83a617d1a6cc7419bf96ff9634e0063c720a648d54b6ab581` |
+| `VID_20261122_111819_109.mp4` | `1UsFPEsZGVdxzra3pjU5wHheEyuyOcZg6` | active | outdoor skipping; `source-carolinna-stg` | `4cac0d7f5a0bfb4b3060b28e93c881fe9b97f495f36b37f6d8f2eea36831cc73` |
+| `VID_20261122_112203_489.mp4` | `1ejkb73OX2LWhyuaRNuhDzmpx_jQAzzGg` | active | two athletes skipping; `source-jumpropesisters` | `32d09406944688384a2207d9411330cbc86969e0941a7ffcd0cf2cd28fb29fa0` |
+| `VID_20261123_034736_786.mp4` | `17HSn2ERkOyWFpUEgsThH03qjaFHoiUG9` | negative | stationary pose without rope skipping; `source-violetta-komarevtseva` | `293653b4d9423da66f164a2e600bea97b81bc2e499983ea65d86ca3fb1ca3ca3` |
+| `VID_20261123_034742_675.mp4` | `1KeA_P02UQQAXhR20yq22iXRdcfQJqdMo` | active | gym skipping; `source-padmajlive` | `08f971bb4c8a89ce35e2fb6cadc546290e893aae5681ab99afad4c487ff39b4e` |
+| `VID_20261123_035446_000.mp4` | `1du4QWnGqA2q_jUkMwlz3lH6GJLc2kC_F` | negative | stationary rope side swing; `source-pulei-seque` | `9709bc890fd42329aebbc8e46947a8a42c6d894e958581da862ab20ef24edc8f` |
+| `VID_20261123_035703_026.mp4` | `11UCTOCFi1x4o6-ijO6-G1ZvlaRxVriDP` | active | rope skipping; `source-pulei-seque` | `4d1678fefbc61d0408b32b707e7f9f550ee8bb2705ae9d4e38768ab895daa47b` |
+| `VID_20261123_040113_716.mp4` | `1VQ0gkdoMEVbkaXuCLv9Nku54DtV78Bib` | negative | walking while holding a rope; `source-violetta-komarevtseva` | `e90ded9797b3f9951a191f369d022b32d123889053f20ee2a8beae4fd2ca5739` |

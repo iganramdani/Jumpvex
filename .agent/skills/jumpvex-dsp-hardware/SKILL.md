@@ -74,3 +74,4 @@ Target `aarch64-linux-android`.
 - [AI-08]: Keep uncalibrated session consensus opt-in; reset inference at capture gaps and calibrate only on verified athlete/source groups, never synthetic idx-modulo groups.
 - [AI-08]: Validate reviewed half-open training intervals against source duration, group membership and hold-out exclusion; reject overlaps, nonfinite times and empty templates before negative mining.
 - Schema metadata PASS never establishes numerical transform parity; require paired Kotlin/Python golden-vector tests before claiming equivalent signal transforms.
+- [AI-08]: Mine only reviewed training-negative intervals, keep session boundaries and raw/gated candidate provenance, and exclude reserved records including backbone aliases.
