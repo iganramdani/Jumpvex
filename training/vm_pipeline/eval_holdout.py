@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import math
 import sys
 from pathlib import Path
 from typing import Any
@@ -173,6 +174,23 @@ def _bidirectional_prominence(series: list[float]) -> float:
     return max(0.0, prom_min, prom_max)
 
 
+def split_session_ranges(timestamps: Any, max_gap_ms: int = 1000) -> list[tuple[int, int]]:
+    """Split a timestamp sequence into half-open sessions at long capture gaps."""
+    if max_gap_ms <= 0:
+        raise ValueError("max_gap_ms must be positive")
+    if len(timestamps) == 0:
+        return []
+    ranges: list[tuple[int, int]] = []
+    start = 0
+    for idx in range(1, len(timestamps)):
+        delta = int(timestamps[idx]) - int(timestamps[idx - 1])
+        if delta <= 0 or delta > max_gap_ms:
+            ranges.append((start, idx))
+            start = idx
+    ranges.append((start, len(timestamps)))
+    return ranges
+
+
 def passes_kinematic_jump_gate(
     win: Any,
     min_kinematic_lift: float = 0.020,
@@ -194,6 +212,36 @@ def passes_kinematic_jump_gate(
     return max(l_ank_prom, r_ank_prom) >= min_kinematic_lift
 
 
+def passes_peak_consensus_gate(
+    win: Any,
+    model_score: float,
+    min_model_score: float = 0.54,
+    min_kinematic_lift: float = 0.020,
+    min_hip_lift: float = 0.012,
+    min_distal_conf: float = 0.40,
+) -> bool:
+    """Require model confidence plus bilateral kinematics or coincident audio evidence."""
+    if not math.isfinite(model_score) or any(
+        not math.isfinite(float(row[channel]))
+        for row in win for channel in (0, 2, 3, 15, 16, 17)
+    ):
+        return False
+    if model_score < min_model_score or not passes_kinematic_jump_gate(
+        win,
+        min_kinematic_lift=min_kinematic_lift,
+        min_hip_lift=min_hip_lift,
+        min_distal_conf=min_distal_conf,
+    ):
+        return False
+
+    left_prom = _bidirectional_prominence([float(row[2]) for row in win])
+    right_prom = _bidirectional_prominence([float(row[3]) for row in win])
+    bilateral_support = min(left_prom, right_prom) >= min_kinematic_lift * 0.55
+
+    audio_support = any(float(row[16]) >= 0.60 and float(row[17]) >= 1.50 for row in win)
+    return bilateral_support or audio_support
+
+
 def run_onnx_holdout_inference(
     features_bin: Path,
     studio_onnx: Path,
@@ -203,6 +251,7 @@ def run_onnx_holdout_inference(
     min_hip_lift: float = 0.012,
     min_distal_conf: float = 0.40,
     verbose: bool = False,
+    session_consensus: bool = False,
 ) -> list[dict[str, Any]]:
     """Run Studio ONNX inference with [AI-02]/[CAM-02] distal confidence & bilateral hip-lift gate."""
     import numpy as np
@@ -222,41 +271,51 @@ def run_onnx_holdout_inference(
         if rec is None:
             raise KeyError(f"Hold-out video missing from {features_bin}: {fname}")
         x_raw = np.asarray(rec["feats"], dtype=np.float32)
-        t_len = x_raw.shape[0]
-        logits = sess.run(None, {in_name: x_raw[None, :, :]})[0][0]
-        probs = 1.0 / (1.0 + np.exp(-np.clip(logits, -16.0, 16.0)))
+        timestamps = rec["ts"]
         if int(rec.get("is_ijrc", 0)) == 1:
-            score = np.maximum(probs[:, 1], probs[:, 2]) * (0.30 + 0.70 * probs[:, 3])
             dist = 3
         else:
-            score = probs[:, 0] * (0.35 + 0.65 * probs[:, 3])
             dist = 5
-        peaks, _ = find_peaks(score, height=thresh, distance=dist)
 
-        # [AI-02]/[CAM-02] Distal confidence + bidirectional hip/ankle bounce prominence gate:
-        # ch0=hipMidYNorm, ch2=leftAnkleYNorm, ch3=rightAnkleYNorm, ch15=meanDistalConf.
-        if (min_kinematic_lift > 0.0 or min_hip_lift > 0.0 or min_distal_conf > 0.0) and len(peaks) > 0:
-            gated_peaks = []
+        gated_peaks: list[int] = []
+        raw_peak_count = 0
+        sessions = split_session_ranges(timestamps) if session_consensus else [(0, len(x_raw))]
+        for session_start, session_end in sessions:
+            session_x = x_raw[session_start:session_end]
+            if len(session_x) < 3:
+                continue
+            logits = sess.run(None, {in_name: session_x[None, :, :]})[0][0]
+            probs = 1.0 / (1.0 + np.exp(-np.clip(logits, -16.0, 16.0)))
+            if int(rec.get("is_ijrc", 0)) == 1:
+                score = np.maximum(probs[:, 1], probs[:, 2]) * (0.30 + 0.70 * probs[:, 3])
+            else:
+                score = probs[:, 0] * (0.35 + 0.65 * probs[:, 3])
+            peaks, _ = find_peaks(score, height=thresh, distance=dist)
+            raw_peak_count += len(peaks)
             for p in peaks:
                 lo = max(0, int(p) - 7)
-                hi = min(t_len, int(p) + 8)
-                if passes_kinematic_jump_gate(
-                    x_raw[lo:hi],
-                    min_kinematic_lift=min_kinematic_lift,
-                    min_hip_lift=min_hip_lift,
-                    min_distal_conf=min_distal_conf,
-                ):
-                    gated_peaks.append(int(p))
-            pred_jumps = len(gated_peaks)
-        else:
-            pred_jumps = int(len(peaks))
+                hi = min(len(session_x), int(p) + 8)
+                window = session_x[lo:hi]
+                gate_args = dict(min_kinematic_lift=min_kinematic_lift,
+                                 min_hip_lift=min_hip_lift, min_distal_conf=min_distal_conf)
+                if session_consensus:
+                    accepted = passes_peak_consensus_gate(
+                        window, float(score[p]), min_model_score=thresh, **gate_args
+                    )
+                else:
+                    enabled = min_kinematic_lift > 0 or min_hip_lift > 0 or min_distal_conf > 0
+                    accepted = not enabled or passes_kinematic_jump_gate(window, **gate_args)
+                if accepted:
+                    gated_peaks.append(session_start + int(p))
+
+        pred_jumps = len(gated_peaks)
 
         scored.append(
             {
                 "filename": fname,
                 "gt_jumps": int(entry["gt_jumps"]),
                 "pred_jumps": pred_jumps,
-                "raw_peaks": int(len(peaks)),
+                "raw_peaks": int(raw_peak_count),
             }
         )
 
@@ -274,6 +333,8 @@ def run_onnx_holdout_inference(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="[AI-04] Strict Hold-Out Gate verifier")
+    parser.add_argument("--session-consensus", action="store_true",
+                        help="Experimental AI-08 session splitting and consensus decoder")
     parser.add_argument(
         "--dataset-dir",
         type=Path,
@@ -356,6 +417,7 @@ def main(argv: list[str] | None = None) -> int:
             min_hip_lift=args.min_hip_lift,
             min_distal_conf=args.min_distal_conf,
             verbose=args.verbose,
+            session_consensus=args.session_consensus,
         )
         summary = evaluate_release_gate(scored)
         print(json.dumps(summary, indent=2))

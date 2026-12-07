@@ -8,6 +8,87 @@ if str(PIPELINE_DIR) not in sys.path:
 
 
 class TestAi04StrictHoldoutGate(unittest.TestCase):
+    def test_session_ranges_split_timestamp_gaps_and_keep_boundaries(self) -> None:
+        import eval_holdout
+
+        timestamps = [0, 33, 66, 99, 2_000, 2_033, 2_066, 7_500]
+        self.assertEqual(
+            eval_holdout.split_session_ranges(timestamps, max_gap_ms=500),
+            [(0, 4), (4, 7), (7, 8)],
+        )
+
+    def test_consensus_gate_rejects_single_ankle_noise_without_audio_support(self) -> None:
+        import eval_holdout
+
+        win = []
+        for i in range(9):
+            row = [0.0] * 20
+            row[0] = [0.0, -0.02, -0.05, -0.08, -0.09, -0.07, -0.04, -0.01, 0.0][i]
+            row[2] = [0.0, -0.03, -0.07, -0.11, -0.12, -0.09, -0.05, -0.01, 0.0][i]
+            row[3] = 0.0
+            row[15] = 0.90
+            row[16] = 0.0
+            row[17] = 0.0
+            win.append(row)
+
+        self.assertFalse(
+            eval_holdout.passes_peak_consensus_gate(win, model_score=0.90),
+            "A one-ankle kinematic spike without audio or bilateral support must be rejected",
+        )
+        win[4][16], win[4][17] = 1.0, 2.0
+        self.assertTrue(eval_holdout.passes_peak_consensus_gate(win, model_score=0.90))
+        win[4][16] = 0.0
+        win[3][16] = 1.0
+        self.assertFalse(eval_holdout.passes_peak_consensus_gate(win, model_score=0.90))
+        for row in win:
+            row[3] = row[2]
+        self.assertTrue(eval_holdout.passes_peak_consensus_gate(win, model_score=0.90))
+        self.assertFalse(eval_holdout.passes_peak_consensus_gate(win, model_score=float("nan")))
+        win[4][2] = float("inf")
+        self.assertFalse(eval_holdout.passes_peak_consensus_gate(win, model_score=0.90))
+
+    def test_session_ranges_handle_empty_duplicate_and_reset_timestamps(self) -> None:
+        import eval_holdout
+
+        self.assertEqual(eval_holdout.split_session_ranges([]), [])
+        self.assertEqual(eval_holdout.split_session_ranges([0, 33, 33, 0, 33]),
+                         [(0, 2), (2, 3), (3, 5)])
+        with self.assertRaises(ValueError):
+            eval_holdout.split_session_ranges([0, 33], max_gap_ms=0)
+
+    def test_inference_resets_at_capture_gaps_only_when_enabled(self) -> None:
+        import tempfile
+        from unittest.mock import patch
+        import numpy as np
+        import eval_holdout
+
+        features = np.zeros((8, 20), dtype=np.float32)
+        record = {"name": "session.mp4", "ts": [0, 33, 66, 99, 2000, 2033, 2066, 2099],
+                  "feats": features, "is_ijrc": 0}
+        calls = []
+
+        class FakeSession:
+            def get_inputs(self):
+                from types import SimpleNamespace
+                return [SimpleNamespace(name="features")]
+
+            def run(self, outputs, inputs):
+                length = inputs["features"].shape[1]
+                calls.append(length)
+                return [np.full((1, length, 19), -16.0, dtype=np.float32)]
+
+        with tempfile.TemporaryDirectory() as tmp, patch(
+            "train_v18.load_features_v18", return_value=[record]
+        ), patch("onnxruntime.InferenceSession", return_value=FakeSession()):
+            args = dict(features_bin=Path(tmp) / "features.bin", studio_onnx=Path(tmp) / "model.onnx",
+                        entries=[{"filename": "session.mp4", "gt_jumps": 0}])
+            self.assertEqual(eval_holdout.run_onnx_holdout_inference(**args)[0]["pred_jumps"], 0)
+            self.assertEqual(calls, [8])
+            calls.clear()
+            self.assertEqual(eval_holdout.run_onnx_holdout_inference(
+                **args, session_consensus=True)[0]["pred_jumps"], 0)
+            self.assertEqual(calls, [4, 4])
+
     def test_holdout_zero_data_leakage(self) -> None:
         import eval_holdout
 
