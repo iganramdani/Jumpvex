@@ -508,11 +508,23 @@ def train_models(
     norm_mean_t = torch.tensor(norm_mean, dtype=torch.float32)
     norm_std_t = torch.tensor(norm_std, dtype=torch.float32)
 
+    from ai08_calibration import (
+        compute_mined_negative_window_boost,
+        load_mined_negative_peaks_map,
+        load_negative_intervals_map,
+        mask_negative_interval_targets,
+    )
+    dataset_dir = Path(__file__).resolve().parents[1] / "dataset"
+    neg_intervals_map = load_negative_intervals_map(dataset_dir / "intervals.csv")
+    mined_neg_peaks_map = load_mined_negative_peaks_map(dataset_dir / "mined_negatives_ai08.json")
+
     dataset = []
     for r in records:
         x_raw = r["feats"]
         x_norm = np.clip((x_raw - norm_mean) / norm_std, -8.0, 8.0)
         y = build_count_calibrated_targets(r)
+        if neg_intervals_map:
+            y = mask_negative_interval_targets(r["name"], r["ts"], y, neg_intervals_map)
         dataset.append((
             torch.tensor(x_raw, dtype=torch.float32),
             torch.tensor(x_norm, dtype=torch.float32),
@@ -527,9 +539,11 @@ def train_models(
     # Pre-cache overlapping sliding windows into contiguous RAM tensors (stride=96 for denser boundary coverage)
     win_len = 192
     stride = 96
-    win_raw, win_norm, win_y, win_vid_idx = [], [], [], []
+    win_raw, win_norm, win_y, win_vid_idx, win_mined_boost = [], [], [], [], []
     for vid_idx, (x_raw, x_n, y) in enumerate(dataset):
         t_len = x_raw.shape[0]
+        rec_name = records[vid_idx]["name"]
+        rec_ts = records[vid_idx]["ts"]
         for s in range(0, max(1, t_len - win_len + 1), stride):
             e = min(t_len, s + win_len)
             pad = win_len - (e - s)
@@ -543,21 +557,32 @@ def train_models(
             win_norm.append(xn)
             win_y.append(yt)
             win_vid_idx.append(vid_idx)
+            win_mined_boost.append(
+                compute_mined_negative_window_boost(
+                    rec_name, rec_ts, s, e, mined_neg_peaks_map, boost_factor=2.0
+                )
+            )
 
     X_raw_all = torch.stack(win_raw, dim=0).contiguous()
     X_norm_all = torch.stack(win_norm, dim=0).contiguous()
     Y_all = torch.stack(win_y, dim=0).contiguous()
     win_vid_idx_arr = np.array(win_vid_idx, dtype=np.int64)
+    win_mined_boost_arr = np.array(win_mined_boost, dtype=np.float32)
     n_win = X_raw_all.shape[0]
+    n_boosted = int(np.sum(win_mined_boost_arr > 1.0))
     print(
         f"Prepared {n_win} RAM-cached windows (len={win_len}, stride={stride}, batch={batch_size}, target={target}, "
         f"seed={seed}, lr_scale={lr_scale:.3f}, ema={ema_decay}, aug={augment}, focal={focal_gamma}, "
-        f"cnt_w={count_loss_weight}, hem={hem_boost}, w_noise={weight_noise}, kd={kd_weight})",
+        f"cnt_w={count_loss_weight}, hem={hem_boost}, w_noise={weight_noise}, kd={kd_weight}, "
+        f"ai08_mined_boosted={n_boosted})",
         flush=True,
     )
 
     def make_hard_weights(per_vid_rel_err: list[float]) -> torch.Tensor:
-        w = np.array([1.0 + hem_boost * per_vid_rel_err[v] for v in win_vid_idx_arr], dtype=np.float32)
+        w = np.array(
+            [(1.0 + hem_boost * per_vid_rel_err[v]) * win_mined_boost_arr[i] for i, v in enumerate(win_vid_idx_arr)],
+            dtype=np.float32,
+        )
         w = w / max(float(w.mean()), 1e-4)
         return torch.tensor(w, dtype=torch.float32)
 

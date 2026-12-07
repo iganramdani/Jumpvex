@@ -1,0 +1,101 @@
+import sys
+import unittest
+from pathlib import Path
+
+import numpy as np
+
+PIPELINE_DIR = Path(__file__).resolve().parent
+if str(PIPELINE_DIR) not in sys.path:
+    sys.path.insert(0, str(PIPELINE_DIR))
+
+
+class TestAi08Calibration(unittest.TestCase):
+    def test_grouped_kfold_splits_have_zero_group_leakage_and_pair_mlkit(self) -> None:
+        import ai08_calibration
+
+        records = [
+            {"name": "v1.mp4"},
+            {"name": "v1.mp4#mlkit"},
+            {"name": "v2.mp4"},
+            {"name": "v3.mp4"},
+            {"name": "v4.mp4"},
+            {"name": "v5.mp4"},
+            {"name": "v6.mp4"},
+        ]
+        groups = {
+            "v1.mp4": "g1",
+            "v1.mp4#mlkit": "g1",
+            "v2.mp4": "g1",
+            "v3.mp4": "g2",
+            "v4.mp4": "g3",
+            "v5.mp4": "g4",
+            "v6.mp4": "g5",
+        }
+        folds = ai08_calibration.build_grouped_kfold_splits(records, groups, n_splits=5)
+        self.assertEqual(len(folds), 5)
+        seen_val = set()
+        for train_idx, val_idx in folds:
+            self.assertTrue(set(train_idx).isdisjoint(set(val_idx)))
+            self.assertEqual(len(train_idx) + len(val_idx), len(records))
+            train_groups = {groups[records[i]["name"]] for i in train_idx}
+            val_groups = {groups[records[i]["name"]] for i in val_idx}
+            self.assertTrue(train_groups.isdisjoint(val_groups), "Group leaked between train and val")
+            seen_val.update(val_idx)
+        self.assertEqual(seen_val, set(range(len(records))))
+
+        # Missing group must raise ValueError
+        with self.assertRaises(ValueError):
+            ai08_calibration.build_grouped_kfold_splits([{"name": "unknown.mp4"}], groups, n_splits=2)
+
+        # Invalid n_splits must raise ValueError
+        with self.assertRaises(ValueError):
+            ai08_calibration.build_grouped_kfold_splits(records, groups, n_splits=1)
+
+    def test_negative_interval_mask_zeros_targets_and_boosts_mined_windows(self) -> None:
+        import ai08_calibration
+
+        ts = np.array([0, 500, 1000, 1500, 2000, 2500, 3000], dtype=np.int64)
+        y = np.ones((len(ts), 19), dtype=np.float32)
+        neg_intervals = {"clip.mp4": [(1000, 2500)]}
+
+        masked = ai08_calibration.mask_negative_interval_targets("clip.mp4#mlkit", ts, y, neg_intervals)
+        # Frames at 1000, 1500, 2000 are inside half-open [1000, 2500) -> ch 0..3 zeroed
+        self.assertTrue(np.all(masked[2:5, 0:4] == 0.0))
+        # Boundary frame at 2500 and earlier frames remain untouched
+        self.assertTrue(np.all(masked[0:2, 0:4] == 1.0))
+        self.assertTrue(np.all(masked[5:, 0:4] == 1.0))
+
+        # Mined negative peak boost applies only to windows overlapping a mined peak timestamp
+        mined_ts = {"clip.mp4": [1500]}
+        boost = ai08_calibration.compute_mined_negative_window_boost(
+            "clip.mp4#mlkit", ts, start_idx=0, end_idx=4, mined_peaks_by_video=mined_ts, boost_factor=2.5
+        )
+        self.assertAlmostEqual(boost, 2.5, places=5)
+        no_boost = ai08_calibration.compute_mined_negative_window_boost(
+            "clip.mp4#mlkit", ts, start_idx=5, end_idx=7, mined_peaks_by_video=mined_ts, boost_factor=2.5
+        )
+        self.assertAlmostEqual(no_boost, 1.0, places=5)
+
+    def test_real_dataset_115_videos_build_leak_free_5fold_cv_and_load_mined_negatives(self) -> None:
+        import ai08_calibration
+
+        dataset_dir = PIPELINE_DIR.parent / "dataset"
+        groups = ai08_calibration.load_verified_groups_map(dataset_dir / "verified_groups.csv")
+        neg_intervals = ai08_calibration.load_negative_intervals_map(dataset_dir / "intervals.csv")
+        mined = ai08_calibration.load_mined_negative_peaks_map(dataset_dir / "mined_negatives_ai08.json")
+
+        self.assertGreaterEqual(len(groups), 115)
+        self.assertGreaterEqual(len(neg_intervals), 1)
+        self.assertGreaterEqual(sum(len(v) for v in mined.values()), 1)
+
+        base_records = [{"name": fn} for fn in sorted(k for k in groups if not k.endswith("#mlkit"))]
+        folds = ai08_calibration.build_grouped_kfold_splits(base_records, groups, n_splits=5)
+        self.assertEqual(len(folds), 5)
+        for tr, va in folds:
+            tr_g = {groups[base_records[i]["name"]] for i in tr}
+            va_g = {groups[base_records[i]["name"]] for i in va}
+            self.assertTrue(tr_g.isdisjoint(va_g))
+
+
+if __name__ == "__main__":
+    unittest.main()
