@@ -10,6 +10,7 @@ on:
         type: choice
         options:
           - v20
+          - v20-sweep
           - v18
       epochs:
         description: 'Final refit training epochs (use 120-160 for full Release Gate training)'
@@ -88,7 +89,7 @@ jobs:
           python3 training/vm_pipeline/extract_poses.py --mixed-backbone --out-bin training/dataset/features_v19_mixed.jvxbin --out-manifest training/dataset/manifest_v19_mixed.tsv
 
       - uses: actions/upload-artifact@v4
-        if: github.event_name == 'workflow_dispatch' && inputs.pipeline == 'v20'
+        if: github.event_name == 'workflow_dispatch' && (inputs.pipeline == 'v20' || inputs.pipeline == 'v20-sweep')
         with:
           name: prepared-v20
           path: |
@@ -257,3 +258,120 @@ jobs:
             training/models/live_causal_v20.jvxmodel
             training/models/studio_temporal_v20.onnx
             training/models/ai08_grouped_cv_summary_v20.json
+
+  sweep-oof:
+    needs: prepare
+    if: github.event_name == 'workflow_dispatch' && inputs.pipeline == 'v20-sweep'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        config: [A, B, C, D]
+        fold: [0, 1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: pip install -r training/vm_pipeline/requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          name: prepared-v20
+          path: training/dataset
+      - name: Train OOF fold ${{ matrix.fold }} for config ${{ matrix.config }}
+        env:
+          CFG: ${{ matrix.config }}
+          FOLD: ${{ matrix.fold }}
+          OOF_EPOCHS: ${{ inputs.oof_epochs || '80' }}
+        run: |
+          case "$CFG" in
+            A) PW=8.0;  FG=1.5; CLW=0.15 ;;
+            B) PW=12.0; FG=1.0; CLW=0.15 ;;
+            C) PW=16.0; FG=1.0; CLW=0.10 ;;
+            D) PW=12.0; FG=0.5; CLW=0.25 ;;
+          esac
+          python3 training/vm_pipeline/train_v20.py \
+            --features training/dataset/features_v19_mixed.jvxbin \
+            --out-dir "training/models/${CFG}" \
+            --mode oof-fold \
+            --fold-index "$FOLD" \
+            --studio-only \
+            --oof-epochs "$OOF_EPOCHS" \
+            --batch-size 64 \
+            --lr 3e-3 \
+            --pos-weight "$PW" \
+            --focal-gamma "$FG" \
+            --count-loss-weight "$CLW"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sweep-${{ matrix.config }}-fold-${{ matrix.fold }}
+          path: training/models/${{ matrix.config }}/oof_fold_${{ matrix.fold }}.npz
+          if-no-files-found: error
+
+  rank-sweep:
+    needs: sweep-oof
+    if: github.event_name == 'workflow_dispatch' && inputs.pipeline == 'v20-sweep'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: pip install -r training/vm_pipeline/requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          name: prepared-v20
+          path: training/dataset
+      - name: Download & calibrate all 4 sweep configs
+        run: |
+          mkdir -p training/models/sweep
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: sweep-A-fold-*
+          merge-multiple: true
+          path: training/models/sweep/A
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: sweep-B-fold-*
+          merge-multiple: true
+          path: training/models/sweep/B
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: sweep-C-fold-*
+          merge-multiple: true
+          path: training/models/sweep/C
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: sweep-D-fold-*
+          merge-multiple: true
+          path: training/models/sweep/D
+      - name: Merge & rank A/B/C/D true-OOF Pareto results
+        run: |
+          for CFG in A B C D; do
+            echo "=== CONFIG ${CFG} ==="
+            python3 training/vm_pipeline/merge_oof.py training/dataset/features_v19_mixed.jvxbin "training/models/sweep/${CFG}" "training/models/sweep/${CFG}/oof.npz"
+            python3 training/vm_pipeline/calibrate_ai08.py \
+              --features training/dataset/features_v19_mixed.jvxbin \
+              --oof-scores "training/models/sweep/${CFG}/oof.npz" \
+              --output "training/models/sweep/summary_${CFG}.json"
+          done
+          python3 - <<'PY'
+          import json
+          print("\n| Config | fp<=0 Strict (pred) | fp<=1 Strict (pred) | fp<=3 Strict (pred) | Promoted |")
+          print("|---|---|---|---|---|")
+          for cfg in ("A", "B", "C", "D"):
+              d = json.load(open(f"training/models/sweep/summary_{cfg}.json"))
+              p = d.get("best_strict_by_fp_budget", {})
+              def fmt(k):
+                  x = p.get(k)
+                  if not x: return "-"
+                  a = x["aggregate"]
+                  return f"{a['strict_acc']:.2f}% ({a['total_pred']})"
+              print(f"| {cfg} | {fmt('0')} | {fmt('1')} | {fmt('3')} | {d['promotion_status']} |")
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: v20-sweep-diagnostics
+          path: training/models/sweep/summary_*.json

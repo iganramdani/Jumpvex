@@ -84,7 +84,7 @@ class StudioMultiScaleGru(nn.Module):
         self.register_buffer('norm_mean', torch.zeros(in_ch))
         self.register_buffer('norm_std', torch.ones(in_ch))
         self.stem = nn.Linear(in_ch, hidden)
-        self.gru = nn.GRU(hidden, hidden // 2, batch_first=True, bidirectional=True)
+        self.gru = nn.GRU(hidden, hidden // 2, num_layers=2, batch_first=True, bidirectional=True, dropout=0.1)
         self.convs = nn.ModuleList(nn.Conv1d(hidden, hidden, 3, padding=d, dilation=d) for d in (1, 2, 4))
         self.head = nn.Linear(hidden, out_ch)
 
@@ -187,7 +187,8 @@ def make_windows(records, length=192, stride=96, neg_intervals=None):
 
 
 def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=None,
-          count_loss_weight=0.15, neg_intervals=None, studio_only=False):
+          count_loss_weight=0.15, neg_intervals=None, studio_only=False,
+          lr=3e-3, pos_weight=12.0, focal_gamma=1.0):
     torch.manual_seed(seed)
     np.random.seed(seed)
     x_raw, y, m, positive = make_windows(apply_reviewed_zero_jump_overrides(records), neg_intervals=neg_intervals)
@@ -201,8 +202,8 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
     studio.norm_mean.copy_(mean_d)
     studio.norm_std.copy_(std_d)
     params = (list(live.parameters()) if live is not None else []) + list(studio.parameters())
-    optimizer = torch.optim.AdamW(params, lr=1e-3, weight_decay=1e-4)
-    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=max(1, epochs), eta_min=1e-5)
+    optimizer = torch.optim.AdamW(params, lr=float(lr), weight_decay=3e-4)
+    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=max(1, epochs), eta_min=float(lr) * 0.03)
 
     vx_raw, vy, vm = (None, None, None)
     if val_records:
@@ -224,10 +225,13 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
             xb_raw, yb, mb = x_raw[ids].to(device), y[ids].to(device), m[ids].to(device)
             xb_aug, yb_aug, _, mb_aug = apply_biomechanical_augment(xb_raw, yb, is_live=False, fw=mb)
             studio_out = studio(xb_aug)
-            loss = event_peak_focal_loss(studio_out, yb_aug, mask=mb_aug) + count_loss_weight * count_calibration_loss(studio_out, yb_aug, mask=mb_aug)
+            loss = (event_peak_focal_loss(studio_out, yb_aug, gamma=focal_gamma, mask=mb_aug, pos_weight=pos_weight)
+                    + count_loss_weight * count_calibration_loss(studio_out, yb_aug, mask=mb_aug))
             if live is not None:
                 live_out = live(((xb_aug - mean_d) / std_d).clamp(-8.0, 8.0))
-                loss = loss + event_peak_focal_loss(live_out, yb_aug, mask=mb_aug) + count_loss_weight * count_calibration_loss(live_out, yb_aug, mask=mb_aug)
+                loss = (loss
+                        + event_peak_focal_loss(live_out, yb_aug, gamma=focal_gamma, mask=mb_aug, pos_weight=pos_weight)
+                        + count_loss_weight * count_calibration_loss(live_out, yb_aug, mask=mb_aug))
             if not torch.isfinite(loss):
                 continue
             optimizer.zero_grad(); loss.backward()
@@ -296,8 +300,12 @@ def main():
     p.add_argument('--mode', choices=['full', 'oof-fold', 'refit-final'], default='full')
     p.add_argument('--fold-index', type=int, choices=range(5))
     p.add_argument('--studio-only', action='store_true')
-    p.add_argument('--batch-size', type=int, default=32)
+    p.add_argument('--batch-size', type=int, default=64)
     p.add_argument('--num-threads', type=int)
+    p.add_argument('--lr', type=float, default=3e-3)
+    p.add_argument('--pos-weight', type=float, default=12.0)
+    p.add_argument('--focal-gamma', type=float, default=1.0)
+    p.add_argument('--count-loss-weight', type=float, default=0.15)
     args = p.parse_args()
     if args.batch_size < 1 or (args.num_threads is not None and args.num_threads < 1):
         p.error('batch size and thread count must be positive')
@@ -314,16 +322,19 @@ def main():
     neg_intervals = load_negative_intervals_map(args.intervals) if args.intervals.exists() else None
     device = 'cuda' if torch.cuda.is_available() else 'cpu'
     args.out_dir.mkdir(parents=True, exist_ok=True)
+    hp = dict(lr=args.lr, pos_weight=args.pos_weight, focal_gamma=args.focal_gamma,
+              count_loss_weight=args.count_loss_weight)
 
     if args.oof_epochs > 0 and args.mode != 'refit-final':
         oof_scores = {}
         for fold_idx, (tr_idx, va_idx) in enumerate(folds):
             if args.fold_index is not None and args.fold_index != fold_idx:
                 continue
-            print(f"[v20] OOF fold {fold_idx + 1}/{len(folds)} ({len(tr_idx)} train, {len(va_idx)} val)", flush=True)
+            print(f"[v20] OOF fold {fold_idx + 1}/{len(folds)} ({len(tr_idx)} train, {len(va_idx)} val) hp={hp}", flush=True)
             _, fold_studio, _, _ = train(
                 [records[i] for i in tr_idx], epochs=args.oof_epochs, seed=42 + fold_idx,
-                device=device, val_records=None, neg_intervals=neg_intervals, batch_size=args.batch_size, studio_only=args.studio_only
+                device=device, val_records=None, neg_intervals=neg_intervals,
+                batch_size=args.batch_size, studio_only=args.studio_only, **hp
             )
             fold_studio.eval()
             with torch.no_grad():
@@ -346,11 +357,11 @@ def main():
         print(f"[v20] Saved true OOF Studio logits for {len(oof_scores)} base videos", flush=True)
     if args.mode == 'refit-final' or args.oof_epochs > 0:
         live, studio, mean, std = train(records, epochs=args.epochs, batch_size=args.batch_size, device=device,
-                                        val_records=None, neg_intervals=neg_intervals)
+                                        val_records=None, neg_intervals=neg_intervals, **hp)
     else:
         train_idx, val_idx = folds[0]
         live, studio, mean, std = train([records[i] for i in train_idx], epochs=args.epochs, batch_size=args.batch_size, device=device,
-                                        val_records=[records[i] for i in val_idx], neg_intervals=neg_intervals)
+                                        val_records=[records[i] for i in val_idx], neg_intervals=neg_intervals, **hp)
 
     export_jvx9(live, mean, std, args.out_dir / 'live_causal_v20.jvxmodel')
     torch.onnx.export(studio, torch.zeros(1, 64, NUM_CHANNELS), str(args.out_dir / 'studio_temporal_v20.onnx'),
