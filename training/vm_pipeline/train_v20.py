@@ -10,7 +10,27 @@ from torch import nn
 from torch.nn import functional as F
 
 from extract_poses import CHANNEL_SCHEMA_SHA256_PREFIX, NUM_CHANNELS
+from ai08_calibration import build_grouped_kfold_splits, load_verified_groups_map
 from train_v18 import NUM_OUTPUTS, build_count_calibrated_targets, load_features_v18
+
+
+def validate_training_sources(records, groups, dataset_dir):
+    """Require verified training sources and source-disjoint five-fold partitions."""
+    holdout_path = Path(dataset_dir) / 'manifest_holdout20.tsv'
+    reserved = {line.split('\t')[1] for line in holdout_path.read_text().splitlines() if line.strip()}
+    names = [str(rec['name']) for rec in records]
+    if len(names) != len(set(names)):
+        raise ValueError('Duplicate training feature record')
+    for name in names:
+        base = name.removesuffix('#mlkit')
+        if base in reserved:
+            raise ValueError(f'hold-out source in training features: {name}')
+        if base not in groups:
+            raise ValueError(f'Missing verified training source: {name}')
+    folds = build_grouped_kfold_splits(records, groups, n_splits=5)
+    if any(not train or not val for train, val in folds):
+        raise ValueError('Empty grouped training fold')
+    return folds
 
 
 def balanced_window_indices(positive, count=None, seed=42):
@@ -155,8 +175,11 @@ def main():
     p.add_argument('--features', type=Path, default=Path('training/dataset/features_v18.jvxbin'))
     p.add_argument('--out-dir', type=Path, default=Path('training/models'))
     p.add_argument('--epochs', type=int, default=1)
+    p.add_argument('--groups', type=Path, default=Path('training/dataset/verified_groups.csv'))
+    p.add_argument('--dataset-dir', type=Path, default=Path('training/dataset'))
     args = p.parse_args()
     records = load_features_v18(args.features)
+    validate_training_sources(records, load_verified_groups_map(args.groups), args.dataset_dir)
     live, studio, mean, std = train(records, epochs=args.epochs)
     args.out_dir.mkdir(parents=True, exist_ok=True)
     export_jvx9(live, mean, std, args.out_dir / 'live_causal_v20.jvxmodel')

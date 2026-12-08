@@ -11,6 +11,21 @@ import train_v20 as v20
 
 
 class TrainV20Tests(unittest.TestCase):
+    def test_training_input_rejects_holdout_and_unverified_sources(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / 'manifest_holdout20.tsv').write_text('id\tholdout.mp4\n')
+            groups = {'train.mp4': 'source-a', 'train.mp4#mlkit': 'source-a',
+                      'extra.mp4': 'source-b', 'third.mp4': 'source-c',
+                      'fourth.mp4': 'source-d', 'fifth.mp4': 'source-e'}
+            records = [{'name': name} for name in ('train.mp4', 'extra.mp4', 'third.mp4',
+                                                   'fourth.mp4', 'fifth.mp4')]
+            self.assertEqual(len(v20.validate_training_sources(records, groups, root)), 5)
+            with self.assertRaisesRegex(ValueError, 'hold-out'):
+                v20.validate_training_sources(records + [{'name': 'holdout.mp4'}], groups, root)
+            with self.assertRaisesRegex(ValueError, 'verified'):
+                v20.validate_training_sources(records + [{'name': 'unknown.mp4'}], groups, root)
+
     def test_balanced_extreme_imbalance(self):
         labels = np.array([True] * 2 + [False] * 998)
         indices = v20.balanced_window_indices(labels, 1000, seed=7)
