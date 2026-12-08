@@ -100,12 +100,14 @@ impl OneEuroFilter {
             return self.x_prev;
         }
         let a_d = Self::smoothing_factor(dt_sec, self.d_cutoff);
-        let dx = (x - self.x_prev) / dt_sec;
+        let dx = (x as f64 - self.x_prev as f64) / dt_sec as f64;
+        let dx = dx.clamp(-(f32::MAX as f64), f32::MAX as f64) as f32;
         let dx_hat = flush_denormal(a_d * dx + (1.0 - a_d) * self.dx_prev);
 
         let cutoff = self.min_cutoff + self.beta * dx_hat.abs();
         let a = Self::smoothing_factor(dt_sec, cutoff);
-        let x_hat = flush_denormal(a * x + (1.0 - a) * self.x_prev);
+        let x_hat = flush_denormal((a as f64 * x as f64
+            + (1.0 - a) as f64 * self.x_prev as f64) as f32);
 
         self.x_prev = x_hat;
         self.dx_prev = dx_hat;
@@ -1467,6 +1469,28 @@ mod tests {
         // Zero dt resets derivative safely
         let y_zero_dt = f.filter(0.80, 0.0);
         assert!((y_zero_dt - 0.80).abs() < 1e-6);
+    }
+
+    #[test]
+    fn test_one_euro_filter_extreme_finite_input_keeps_finite_state() {
+        let mut f = OneEuroFilter::new(1.0, 0.05, 1.0);
+        f.filter(-f32::MAX, 0.01);
+        assert!(f.filter(f32::MAX, 1e-6_f32 * 2.0).is_finite());
+        assert!(f.filter(0.5, 0.01).is_finite());
+    }
+
+    #[test]
+    fn test_hpss_empty_and_truncated_buffers() {
+        let mut empty = [];
+        assert_eq!(hpss_subband_isolate_batch(&[], &[], 0, 0, f32::NAN,
+            f32::INFINITY, &mut empty, &mut [], &mut []), 0);
+        let mut impact = [0.0; 2];
+        let mut whoosh = [0.0; 2];
+        let mut gated = [0.0; 1];
+        assert_eq!(hpss_subband_isolate_batch(&[f32::NAN, 1.0],
+            &[f32::INFINITY, 1.0], 0, 0, f32::NAN, f32::INFINITY,
+            &mut impact, &mut whoosh, &mut gated), 1);
+        assert!(impact[0].is_finite() && whoosh[0].is_finite() && gated[0].is_finite());
     }
 
     #[test]
