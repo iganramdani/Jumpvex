@@ -11,6 +11,16 @@ if str(PIPELINE_DIR) not in sys.path:
 
 
 class TestAi08Calibration(unittest.TestCase):
+    def test_conflicting_alias_groups_cannot_split_one_source(self) -> None:
+        import ai08_calibration
+
+        records = [{"name": "a.mp4"}, {"name": "a.mp4#mlkit"}] + [
+            {"name": f"{i}.mp4"} for i in range(4)]
+        groups = {"a.mp4": "source-a", "a.mp4#mlkit": "source-b"}
+        groups.update({f"{i}.mp4": f"source-{i}" for i in range(4)})
+        with self.assertRaisesRegex(ValueError, "conflicting|source"):
+            ai08_calibration.build_grouped_kfold_splits(records, groups)
+
     def test_grouped_kfold_splits_have_zero_group_leakage_and_pair_mlkit(self) -> None:
         import ai08_calibration
 

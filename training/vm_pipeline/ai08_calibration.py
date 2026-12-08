@@ -44,6 +44,8 @@ def load_verified_groups_map(path: Path) -> dict[str, str]:
             if not fname or not grp:
                 continue
             base = _base_video_name(fname)
+            if base in groups and groups[base] != grp:
+                raise ValueError(f"Conflicting source groups for {base}")
             groups[base] = grp
             groups[f"{base}#mlkit"] = grp
     return groups
@@ -98,6 +100,10 @@ def build_grouped_kfold_splits(
     group_to_indices: dict[str, list[int]] = {}
     for idx, rec in enumerate(records):
         name = str(rec["name"])
+        base = _base_video_name(name)
+        if (name in verified_groups and base in verified_groups
+                and verified_groups[name] != verified_groups[base]):
+            raise ValueError(f"Conflicting source groups for {base}")
         grp = verified_groups.get(name) or verified_groups.get(_base_video_name(name))
         if not grp:
             raise ValueError(f"Record missing verified group: {name}")

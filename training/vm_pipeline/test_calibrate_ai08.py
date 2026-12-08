@@ -26,6 +26,33 @@ def record(name, score, gt=1):
 
 
 class TestGroupedCalibration(unittest.TestCase):
+    def test_gap_and_low_confidence_reset_inference_sessions(self):
+        features = np.zeros((42, 20), dtype=np.float32)
+        features[:, 15] = .9
+        features[10:25, 15] = .1
+        ts = np.arange(42) * 33
+        ts[30:] += 2000
+        session = Mock()
+        session.get_inputs.return_value = [Mock(name="features")]
+        session.get_inputs.return_value[0].name = "features"
+        session.run.side_effect = lambda _, feed: [np.zeros((1, feed["features"].shape[1], 19))]
+        rec, = cv.prepare_records([{"name": "clip.mp4", "feats": features,
+                                    "ts": ts, "gt_jumps": 0}], session)
+        self.assertEqual([(lo, hi) for lo, hi, _ in rec.sessions], [(0, 10), (25, 30), (30, 42)])
+
+    def test_consensus_rejects_standing_twirl_and_walk_up_peaks(self):
+        candidate = cv.Candidate(.5, .02, .012, .4)
+        for motion in ("standing_twirl", "walk_up"):
+            rec = record(motion, .99, gt=0)
+            if motion == "standing_twirl":
+                rec.features[:, 0] = 0
+                rec.features[:, 2:4] = 0
+            else:
+                rec.features[:, 0] = np.linspace(0, -.1, 9)
+                rec.features[:, 2] = np.linspace(0, -.1, 9)
+                rec.features[:, 3] = 0
+            self.assertEqual(cv.accepted_peaks(rec, candidate), [], motion)
+
     def test_grouped_fit_trains_only_on_complement_and_excludes_external_miner(self):
         import json
         import fit_grouped_studio as fit

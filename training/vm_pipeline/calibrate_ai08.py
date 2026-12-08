@@ -199,7 +199,8 @@ def select_best(prepared: list[PreparedRecord], groups: dict[str, str],
     for train, val in folds:
         train_groups = {group_of(i) for i in train}
         val_groups = {group_of(i) for i in val}
-        if set(train) & set(val) or train_groups & val_groups:
+        if (set(train) & set(val) or train_groups & val_groups
+                or set(train) | set(val) != set(range(len(prepared)))):
             raise ValueError("Grouped fold leakage")
         fold_groups.append({"train_groups": len(train_groups), "val_groups": sorted(val_groups),
                             "train_videos": len(train), "val_videos": len(val)})
@@ -276,7 +277,7 @@ def main(argv: list[str] | None = None) -> int:
     summary["input_sha256"] = {name: hashlib.sha256(path.read_bytes()).hexdigest()
                                for name, path in zip(("features", "model", "groups", "intervals", "reviewed_zero_jump"), inputs)}
     args.output.write_text(json.dumps(summary, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    print(f"GROUPED CV PASS: {summary['candidate_count']} candidates, "
+    print(f"GROUPED CV {summary['promotion_status']}: {summary['candidate_count']} candidates, "
           f"{summary['groups']} groups, {summary['best']['aggregate']}")
     print(f"Summary: {args.output}")
     return 0
