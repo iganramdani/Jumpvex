@@ -11,7 +11,7 @@ from torch.nn import functional as F
 
 from extract_poses import CHANNEL_SCHEMA_SHA256_PREFIX, NUM_CHANNELS
 from ai08_calibration import build_grouped_kfold_splits, load_verified_groups_map
-from train_v18 import NUM_OUTPUTS, build_count_calibrated_targets, load_features_v18
+from train_v18 import NUM_OUTPUTS, apply_reviewed_zero_jump_overrides, build_count_calibrated_targets, load_features_v18
 
 
 def validate_training_sources(records, groups, dataset_dir):
@@ -78,13 +78,17 @@ class StudioMultiScaleGru(nn.Module):
     """ONNX exportable bidirectional GRU with three temporal convolution scales."""
     def __init__(self, in_ch=NUM_CHANNELS, out_ch=NUM_OUTPUTS, hidden=48):
         super().__init__()
+        self.register_buffer('norm_mean', torch.zeros(in_ch))
+        self.register_buffer('norm_std', torch.ones(in_ch))
         self.stem = nn.Linear(in_ch, hidden)
         self.gru = nn.GRU(hidden, hidden // 2, batch_first=True, bidirectional=True)
         self.convs = nn.ModuleList(nn.Conv1d(hidden, hidden, 3, padding=d, dilation=d) for d in (1, 2, 4))
         self.head = nn.Linear(hidden, out_ch)
 
     def forward(self, features):
-        x = F.relu(self.stem(torch.nan_to_num(features, nan=0.0, posinf=8.0, neginf=-8.0)))
+        clean = torch.nan_to_num(features, nan=0.0, posinf=8.0, neginf=-8.0)
+        normed = ((clean - self.norm_mean) / self.norm_std.clamp(min=1e-4)).clamp(-8.0, 8.0)
+        x = F.relu(self.stem(normed))
         g, _ = self.gru(x)
         h = x + g
         c = h.transpose(1, 2)
@@ -148,20 +152,22 @@ def make_windows(records, length=192, stride=96):
 
 def train(records, epochs=1, batch_size=32, seed=42, device='cpu'):
     torch.manual_seed(seed)
-    x, y, positive = make_windows(records)
-    if len(x) == 0:
+    x_raw, y, positive = make_windows(apply_reviewed_zero_jump_overrides(records))
+    if len(x_raw) == 0:
         raise ValueError('no nonempty training windows')
-    mean = x.reshape(-1, NUM_CHANNELS).mean(0)
-    std = x.reshape(-1, NUM_CHANNELS).std(0).clamp(min=1e-4)
+    mean = x_raw.reshape(-1, NUM_CHANNELS).mean(0)
+    std = x_raw.reshape(-1, NUM_CHANNELS).std(0).clamp(min=1e-4)
     live, studio = LiveCausalJvx9().to(device), StudioMultiScaleGru().to(device)
+    studio.norm_mean.copy_(mean.to(device))
+    studio.norm_std.copy_(std.to(device))
     optimizer = torch.optim.AdamW(list(live.parameters()) + list(studio.parameters()), lr=1e-3)
-    x = ((x - mean) / std).clamp(-8, 8)
+    x_norm = ((x_raw - mean) / std).clamp(-8, 8)
     for epoch in range(epochs):
-        for ids in np.array_split(balanced_window_indices(positive, len(x), seed + epoch), max(1, (len(x) + batch_size - 1) // batch_size)):
+        for ids in np.array_split(balanced_window_indices(positive, len(x_raw), seed + epoch), max(1, (len(x_raw) + batch_size - 1) // batch_size)):
             if not len(ids):
                 continue
-            xb, yb = x[ids].to(device), y[ids].to(device)
-            loss = event_peak_focal_loss(live(xb), yb) + event_peak_focal_loss(studio(xb), yb)
+            xb_live, xb_studio, yb = x_norm[ids].to(device), x_raw[ids].to(device), y[ids].to(device)
+            loss = event_peak_focal_loss(live(xb_live), yb) + event_peak_focal_loss(studio(xb_studio), yb)
             if not torch.isfinite(loss):
                 continue
             optimizer.zero_grad(); loss.backward()
@@ -180,7 +186,8 @@ def main():
     args = p.parse_args()
     records = load_features_v18(args.features)
     validate_training_sources(records, load_verified_groups_map(args.groups), args.dataset_dir)
-    live, studio, mean, std = train(records, epochs=args.epochs)
+    device = 'cuda' if torch.cuda.is_available() else 'cpu'
+    live, studio, mean, std = train(records, epochs=args.epochs, device=device)
     args.out_dir.mkdir(parents=True, exist_ok=True)
     export_jvx9(live, mean, std, args.out_dir / 'live_causal_v20.jvxmodel')
     torch.onnx.export(studio, torch.zeros(1, 64, NUM_CHANNELS), str(args.out_dir / 'studio_temporal_v20.onnx'),

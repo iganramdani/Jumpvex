@@ -66,6 +66,21 @@ class TrainV20Tests(unittest.TestCase):
                               input_names=['features'], output_names=['logits'], opset_version=17)
             self.assertGreater((Path(d) / 'studio.onnx').stat().st_size, 0)
 
+    def test_studio_embeds_normalization_for_raw_onnx_inference(self):
+        studio = v20.StudioMultiScaleGru(hidden=12).eval()
+        self.assertTrue(hasattr(studio, 'norm_mean'))
+        self.assertTrue(hasattr(studio, 'norm_std'))
+        raw = torch.full((1, 8, 20), 50.0)
+        with torch.no_grad():
+            studio.norm_mean.fill_(50.0)
+            studio.norm_std.fill_(2.0)
+            out_shifted = studio(raw)
+            studio.norm_mean.zero_()
+            studio.norm_std.fill_(1.0)
+            out_zero = studio(torch.zeros_like(raw))
+        self.assertTrue(torch.allclose(out_shifted, out_zero, atol=1e-5))
+
+
 
 if __name__ == '__main__':
     unittest.main()
