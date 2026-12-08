@@ -209,10 +209,13 @@ class StudioMultiScaleGru(nn.Module):
         b3, u3, a3 = self.expert_audio(f_audio)
         b4, u4, a4 = self.expert_rope(f_rope)
         fused_b, fused_u = self.ds_fusion([b1, b2, b3, b4], [u1, u2, u3, u4])
-        # Gate jump-peak logits [0:3] with non-linear shuffle suppression
-        shuffle_suppression = (1.0 - fused_b[:, 2, :]).clamp(1e-3, 1.0)
-        skip_conf = (fused_b[:, 1, :] * shuffle_suppression * (1.0 - fused_u[:, 0, :])).clamp(1e-4, 1.0)
-        gate_bias = (1.5 * torch.log(skip_conf)).clamp(-12.0, 0.0).unsqueeze(-1)
+        # Gate jump-peak logits [0:3]: neutral (~0.0) under uncertainty, sharp penalty on confident shuffle
+        shuffle_mass = fused_b[:, 2, :]
+        skip_mass = fused_b[:, 1, :]
+        certainty = (1.0 - fused_u[:, 0, :]).clamp(0.0, 1.0)
+        net_skip_ratio = ((skip_mass + 0.25 * fused_u[:, 0, :]) / (skip_mass + shuffle_mass + 0.25 * fused_u[:, 0, :] + 1e-4)).clamp(1e-4, 1.0)
+        shuffle_penalty = (1.0 - (shuffle_mass * certainty)).clamp(1e-4, 1.0)
+        gate_bias = (1.5 * torch.log(net_skip_ratio * shuffle_penalty)).clamp(-12.0, 0.0).unsqueeze(-1)
         gated_logits = torch.cat([logits[..., :3] + gate_bias, logits[..., 3:]], dim=-1)
         return gated_logits, [a1, a2, a3, a4]
 
@@ -555,7 +558,7 @@ def main():
                         continue
                     feats = np.nan_to_num(np.asarray(rec['feats'], dtype=np.float32), nan=0.0, posinf=8.0, neginf=-8.0)
                     logits = np.full((len(feats), NUM_OUTPUTS), -16.0, dtype=np.float32)
-                    for lo, hi in split_session_ranges(rec['ts'], features=feats):
+                    for lo, hi in split_session_ranges(rec['ts'], max_gap_ms=1000, features=None):
                         if hi - lo < 3:
                             continue
                         logits[lo:hi] = fold_studio(torch.from_numpy(feats[None, lo:hi, :]))[0].numpy().astype(np.float32)
