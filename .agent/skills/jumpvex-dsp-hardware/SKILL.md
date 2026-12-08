@@ -22,13 +22,13 @@ description: Domain-specific DSP, Camera2 optics, AI kinematic constants, and fr
 ## Free Cloud Training Boundary (Google & GitHub Accounts Only — No Paid VPS)
 - **Local Machine:** Run ONLY `python3 training/vm_pipeline/export_and_verify.py --check` or `--epochs 1` smoke tests.
 - **Full Training (`--epochs 160`):**
-  1. **GitHub Actions (Automated):** Push changes under `training/**` or trigger `.github/workflows/train-model.yml` via `workflow_dispatch` to download the `jumpvex-v19-models` artifact.
+  1. **GitHub Actions (Automated):** Trigger `.github/workflows/train-model.yml` via `workflow_dispatch` (`pipeline=v20`, `epochs=160`) to run `train_v20.py` + `calibrate_ai08.py` + `eval_holdout.py` and download the `jumpvex-v20-models` artifact (`push` runs fast unit/parity gates only).
   2. **Google Colab T4 GPU (Manual Fallback):** Output a ready-to-paste snippet for the user:
      ```bash
      !git clone https://github.com/iganramdani/Jumpvex.git && cd Jumpvex
      !pip install -r training/vm_pipeline/requirements.txt
-     !python3 training/vm_pipeline/train_v18.py --epochs 160
-     !python3 training/vm_pipeline/export_and_verify.py --check
+     !python3 training/vm_pipeline/train_v20.py --features training/dataset/features_v18.jvxbin --out-dir training/models --epochs 160
+     !python3 training/vm_pipeline/calibrate_ai08.py --features training/dataset/features_v18.jvxbin --model training/models/studio_temporal_v20.onnx --output training/models/ai08_grouped_cv_summary_v20.json
      ```
 
 ## Thermal-Aware Systems Engineering (Universal arm64-v8a SoCs)
