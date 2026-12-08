@@ -77,3 +77,4 @@ Target `aarch64-linux-android`.
 - [AI-08]: Align per-frame negative weights through temporal-stretch augmentation (nearest-neighbor + 0-pad) and mask KD teacher supervision on reviewed negative event channels.
 - [AI-08]: Enforce 165 ms refractory after the last accepted peak (never after a rejected peak) and select the last sample of flat summits for Python/Android parity.
 - [AI-09]: Embed norm_mean/norm_std buffers inside StudioMultiScaleGru.forward() so exported studio_temporal_v20.onnx accepts raw unnormalized features directly in calibrate_ai08.py, eval_holdout.py, and Android.
+- [AI-09]: Use GitHub Actions fan-out/fan-in parallel OOF (pipeline=v20 6-runner or pipeline=v20-sweep 20-runner with --studio-only OOF and parallel per-config calibration) to cut 5-fold OOF wall-clock from ~63 min to ~15-

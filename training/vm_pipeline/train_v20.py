@@ -13,8 +13,8 @@ from torch.nn import functional as F
 from extract_poses import CHANNEL_SCHEMA_SHA256_PREFIX, NUM_CHANNELS
 from ai08_calibration import build_grouped_kfold_splits, load_negative_intervals_map, load_verified_groups_map
 from eval_holdout import split_session_ranges
-from train_v18 import (NUM_OUTPUTS, apply_biomechanical_augment, apply_reviewed_zero_jump_overrides,
-                       build_count_calibrated_targets, load_features_v18)
+from train_v18 import (NUM_OUTPUTS, StudioBiGruTcn, apply_biomechanical_augment,
+                       apply_reviewed_zero_jump_overrides, build_count_calibrated_targets, load_features_v18)
 
 
 def validate_training_sources(records, groups, dataset_dir):
@@ -197,7 +197,8 @@ def make_windows(records, length=192, stride=96, neg_intervals=None):
 
 def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=None,
           count_loss_weight=0.15, neg_intervals=None, studio_only=False,
-          lr=3e-3, pos_weight=3.0, focal_gamma=1.5, neg_ratio=0.25):
+          lr=3e-3, pos_weight=3.0, focal_gamma=1.5, neg_ratio=0.25,
+          studio_arch='v18', use_ema=True):
     torch.manual_seed(seed)
     np.random.seed(seed)
     x_raw, y, m, positive = make_windows(apply_reviewed_zero_jump_overrides(records), neg_intervals=neg_intervals)
@@ -207,9 +208,13 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
     mean = valid_frames.mean(0)
     std = valid_frames.std(0).clamp(min=1e-4)
     mean_d, std_d = mean.to(device), std.to(device)
-    live, studio = (None if studio_only else LiveCausalJvx9().to(device)), StudioMultiScaleGru().to(device)
-    studio.norm_mean.copy_(mean_d)
-    studio.norm_std.copy_(std_d)
+    live = None if studio_only else LiveCausalJvx9().to(device)
+    if studio_arch == 'v18':
+        studio = StudioBiGruTcn(mean.numpy(), std.numpy()).to(device)
+    else:
+        studio = StudioMultiScaleGru().to(device)
+        studio.norm_mean.copy_(mean_d)
+        studio.norm_std.copy_(std_d)
     params = (list(live.parameters()) if live is not None else []) + list(studio.parameters())
     optimizer = torch.optim.AdamW(params, lr=float(lr), weight_decay=3e-4)
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=max(1, epochs), eta_min=float(lr) * 0.03)
@@ -222,6 +227,8 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
 
     best_val = float('inf')
     best_live = best_studio = None
+    ema_studio = None
+    ema_start = max(1, epochs // 2)
 
     for epoch in range(epochs):
         studio.train()
@@ -248,6 +255,16 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
             optimizer.step()
             train_losses.append(float(loss.item()))
         scheduler.step()
+        if use_ema and (epoch + 1) >= ema_start:
+            with torch.no_grad():
+                if ema_studio is None:
+                    ema_studio = {k: v.detach().clone() for k, v in studio.state_dict().items()}
+                else:
+                    for k, v in studio.state_dict().items():
+                        if v.is_floating_point():
+                            ema_studio[k].mul_(0.95).add_(v.detach(), alpha=0.05)
+                        else:
+                            ema_studio[k].copy_(v.detach())
         train_mean = sum(train_losses) / max(1, len(train_losses))
 
         if vx_raw is not None:
@@ -293,6 +310,8 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
     if best_live is not None:
         live.load_state_dict(best_live)
         studio.load_state_dict(best_studio)
+    elif ema_studio is not None:
+        studio.load_state_dict(ema_studio)
     return (live.cpu().eval() if live is not None else None), studio.cpu().eval(), mean.numpy(), std.numpy()
 
 
@@ -316,6 +335,8 @@ def main():
     p.add_argument('--focal-gamma', type=float, default=1.5)
     p.add_argument('--count-loss-weight', type=float, default=0.15)
     p.add_argument('--neg-ratio', type=float, default=0.25)
+    p.add_argument('--studio-arch', choices=['v18', 'v20'], default='v18')
+    p.add_argument('--no-ema', action='store_true')
     args = p.parse_args()
     if args.batch_size < 1 or (args.num_threads is not None and args.num_threads < 1):
         p.error('batch size and thread count must be positive')
@@ -333,7 +354,8 @@ def main():
     device = 'cuda' if torch.cuda.is_available() else 'cpu'
     args.out_dir.mkdir(parents=True, exist_ok=True)
     hp = dict(lr=args.lr, pos_weight=args.pos_weight, focal_gamma=args.focal_gamma,
-              count_loss_weight=args.count_loss_weight, neg_ratio=args.neg_ratio)
+              count_loss_weight=args.count_loss_weight, neg_ratio=args.neg_ratio,
+              studio_arch=args.studio_arch, use_ema=not args.no_ema)
 
     if args.oof_epochs > 0 and args.mode != 'refit-final':
         oof_scores = {}

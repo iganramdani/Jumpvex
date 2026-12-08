@@ -286,10 +286,10 @@ jobs:
           OOF_EPOCHS: ${{ inputs.oof_epochs || '80' }}
         run: |
           case "$CFG" in
-            A) NR=0.15; PW=3.0; FG=1.5; CLW=0.15 ;;
-            B) NR=0.25; PW=3.0; FG=1.5; CLW=0.15 ;;
-            C) NR=0.35; PW=3.0; FG=1.5; CLW=0.15 ;;
-            D) NR=0.25; PW=5.0; FG=1.5; CLW=0.20 ;;
+            A) ARCH=v20; NR=0.35; PW=3.0; FG=1.5; CLW=0.15 ;;
+            B) ARCH=v18; NR=0.35; PW=3.0; FG=1.5; CLW=0.15 ;;
+            C) ARCH=v18; NR=0.25; PW=3.0; FG=1.5; CLW=0.15 ;;
+            D) ARCH=v18; NR=0.50; PW=3.0; FG=1.5; CLW=0.15 ;;
           esac
           python3 training/vm_pipeline/train_v20.py \
             --features training/dataset/features_v19_mixed.jvxbin \
@@ -297,6 +297,7 @@ jobs:
             --mode oof-fold \
             --fold-index "$FOLD" \
             --studio-only \
+            --studio-arch "$ARCH" \
             --oof-epochs "$OOF_EPOCHS" \
             --batch-size 64 \
             --lr 3e-3 \
@@ -310,10 +311,14 @@ jobs:
           path: training/models/${{ matrix.config }}/oof_fold_${{ matrix.fold }}.npz
           if-no-files-found: error
 
-  rank-sweep:
+  calibrate-sweep:
     needs: sweep-oof
     if: github.event_name == 'workflow_dispatch' && inputs.pipeline == 'v20-sweep'
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        config: [A, B, C, D]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -325,39 +330,38 @@ jobs:
         with:
           name: prepared-v20
           path: training/dataset
-      - name: Download & calibrate all 4 sweep configs
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: sweep-${{ matrix.config }}-fold-*
+          merge-multiple: true
+          path: training/models/sweep/${{ matrix.config }}
+      - name: Merge & calibrate config ${{ matrix.config }}
+        env:
+          CFG: ${{ matrix.config }}
         run: |
-          mkdir -p training/models/sweep
+          python3 training/vm_pipeline/merge_oof.py training/dataset/features_v19_mixed.jvxbin "training/models/sweep/${CFG}" "training/models/sweep/${CFG}/oof.npz"
+          python3 training/vm_pipeline/calibrate_ai08.py \
+            --features training/dataset/features_v19_mixed.jvxbin \
+            --oof-scores "training/models/sweep/${CFG}/oof.npz" \
+            --output "training/models/sweep/summary_${CFG}.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sweep-summary-${{ matrix.config }}
+          path: training/models/sweep/summary_${{ matrix.config }}.json
+          if-no-files-found: error
+
+  rank-sweep:
+    needs: calibrate-sweep
+    if: github.event_name == 'workflow_dispatch' && inputs.pipeline == 'v20-sweep'
+    runs-on: ubuntu-latest
+    steps:
       - uses: actions/download-artifact@v4
         with:
-          pattern: sweep-A-fold-*
+          pattern: sweep-summary-*
           merge-multiple: true
-          path: training/models/sweep/A
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: sweep-B-fold-*
-          merge-multiple: true
-          path: training/models/sweep/B
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: sweep-C-fold-*
-          merge-multiple: true
-          path: training/models/sweep/C
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: sweep-D-fold-*
-          merge-multiple: true
-          path: training/models/sweep/D
-      - name: Merge & rank A/B/C/D true-OOF Pareto results
+          path: training/models/sweep
+      - name: Print A/B/C/D comparison table
         run: |
-          for CFG in A B C D; do
-            echo "=== CONFIG ${CFG} ==="
-            python3 training/vm_pipeline/merge_oof.py training/dataset/features_v19_mixed.jvxbin "training/models/sweep/${CFG}" "training/models/sweep/${CFG}/oof.npz"
-            python3 training/vm_pipeline/calibrate_ai08.py \
-              --features training/dataset/features_v19_mixed.jvxbin \
-              --oof-scores "training/models/sweep/${CFG}/oof.npz" \
-              --output "training/models/sweep/summary_${CFG}.json"
-          done
           python3 - <<'PY'
           import json
           print("\n| Config | Unconstrained Strict (FP) | fp<=0 Strict (pred) | fp<=1 Strict (pred) | fp<=3 Strict (pred) | Promoted |")
