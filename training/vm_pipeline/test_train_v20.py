@@ -1,0 +1,56 @@
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+import numpy as np
+import torch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import train_v20 as v20
+
+
+class TrainV20Tests(unittest.TestCase):
+    def test_balanced_extreme_imbalance(self):
+        labels = np.array([True] * 2 + [False] * 998)
+        indices = v20.balanced_window_indices(labels, 1000, seed=7)
+        self.assertEqual(len(indices), 1000)
+        self.assertEqual(int(labels[indices].sum()), 500)
+        self.assertGreater(len(set(indices[500:])), 100)
+
+    def test_single_class_and_empty_sampler(self):
+        self.assertEqual(len(v20.balanced_window_indices([], 10)), 0)
+        self.assertTrue(np.all(v20.balanced_window_indices([False] * 3, 10) < 3))
+
+    def test_focal_loss_nonfinite_and_empty(self):
+        logits = torch.tensor([[[float('nan')], [float('inf')], [float('-inf')], [0.0]]], requires_grad=True)
+        target = torch.tensor([[[1.0], [0.0], [1.0], [1.0]]])
+        loss = v20.event_peak_focal_loss(logits, target)
+        self.assertTrue(torch.isfinite(loss))
+        loss.backward()
+        self.assertTrue(torch.isfinite(logits.grad).all())
+        empty = v20.event_peak_focal_loss(torch.empty(0, 0, 19), torch.empty(0, 0, 19))
+        self.assertEqual(float(empty), 0.0)
+
+    def test_models_shape_causality_and_export(self):
+        live = v20.LiveCausalJvx9(hidden=8, num_blocks=2).eval()
+        studio = v20.StudioMultiScaleGru(hidden=12).eval()
+        x = torch.randn(2, 12, 20)
+        with torch.no_grad():
+            a = live(x)
+            future = x.clone(); future[:, 7:] += 100
+            b = live(future)
+            self.assertEqual(tuple(a.shape), (2, 12, 19))
+            self.assertTrue(torch.allclose(a[:, :7], b[:, :7], atol=1e-5))
+            self.assertEqual(tuple(studio(x).shape), (2, 12, 19))
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / 'live.jvxmodel'
+            v20.export_jvx9(live, np.zeros(20, np.float32), np.ones(20, np.float32), path)
+            self.assertEqual(path.read_bytes()[:4], b'JVX9')
+            torch.onnx.export(studio, x, str(Path(d) / 'studio.onnx'),
+                              input_names=['features'], output_names=['logits'], opset_version=17)
+            self.assertGreater((Path(d) / 'studio.onnx').stat().st_size, 0)
+
+
+if __name__ == '__main__':
+    unittest.main()

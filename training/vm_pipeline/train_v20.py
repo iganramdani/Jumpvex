@@ -1,0 +1,169 @@
+#!/usr/bin/env python3
+"""V20 trainer using the JVF8 20-channel cache and 19-output event contract."""
+import argparse
+import struct
+from pathlib import Path
+
+import numpy as np
+import torch
+from torch import nn
+from torch.nn import functional as F
+
+from extract_poses import CHANNEL_SCHEMA_SHA256_PREFIX, NUM_CHANNELS
+from train_v18 import NUM_OUTPUTS, build_count_calibrated_targets, load_features_v18
+
+
+def balanced_window_indices(positive, count=None, seed=42):
+    """Draw equal positive and negative windows, with replacement only as needed."""
+    labels = np.asarray(positive, dtype=bool)
+    if labels.ndim != 1:
+        raise ValueError('positive must be one-dimensional')
+    if len(labels) == 0:
+        return np.empty(0, dtype=np.int64)
+    n = len(labels) if count is None else max(0, int(count))
+    rng = np.random.default_rng(seed)
+    pos, neg = np.flatnonzero(labels), np.flatnonzero(~labels)
+    if not len(pos) or not len(neg):
+        return rng.choice(np.arange(len(labels)), size=n, replace=n > len(labels))
+    n_pos = n // 2
+    n_neg = n - n_pos
+    draw = np.concatenate([rng.choice(pos, n_pos, replace=n_pos > len(pos)),
+                           rng.choice(neg, n_neg, replace=n_neg > len(neg))])
+    rng.shuffle(draw)
+    return draw
+
+
+class LiveCausalJvx9(nn.Module):
+    """Causal multiscale depthwise TCN; kernel branches use past frames only."""
+    def __init__(self, in_ch=NUM_CHANNELS, out_ch=NUM_OUTPUTS, hidden=32, num_blocks=5):
+        super().__init__()
+        self.in_ch, self.out_ch = in_ch, out_ch
+        self.hidden, self.num_blocks = hidden, num_blocks
+        self.stem = nn.Conv1d(in_ch, hidden, 1)
+        self.dws3 = nn.ModuleList(nn.Conv1d(hidden, hidden, 3, dilation=2 ** i, groups=hidden) for i in range(num_blocks))
+        self.dws5 = nn.ModuleList(nn.Conv1d(hidden, hidden, 5, dilation=2 ** i, groups=hidden) for i in range(num_blocks))
+        self.pws = nn.ModuleList(nn.Conv1d(hidden, hidden, 1) for _ in range(num_blocks))
+        self.head = nn.Conv1d(hidden, out_ch, 1)
+
+    def forward(self, features):
+        h = F.relu(self.stem(torch.nan_to_num(features, nan=0.0, posinf=8.0, neginf=-8.0).transpose(1, 2)))
+        for i in range(self.num_blocks):
+            d = 2 ** i
+            branches = F.relu(self.dws3[i](F.pad(h, (2 * d, 0)))) + F.relu(self.dws5[i](F.pad(h, (4 * d, 0))))
+            h = F.relu(h + self.pws[i](branches * 0.5))
+        return self.head(h).transpose(1, 2)
+
+
+class StudioMultiScaleGru(nn.Module):
+    """ONNX exportable bidirectional GRU with three temporal convolution scales."""
+    def __init__(self, in_ch=NUM_CHANNELS, out_ch=NUM_OUTPUTS, hidden=48):
+        super().__init__()
+        self.stem = nn.Linear(in_ch, hidden)
+        self.gru = nn.GRU(hidden, hidden // 2, batch_first=True, bidirectional=True)
+        self.convs = nn.ModuleList(nn.Conv1d(hidden, hidden, 3, padding=d, dilation=d) for d in (1, 2, 4))
+        self.head = nn.Linear(hidden, out_ch)
+
+    def forward(self, features):
+        x = F.relu(self.stem(torch.nan_to_num(features, nan=0.0, posinf=8.0, neginf=-8.0)))
+        g, _ = self.gru(x)
+        h = x + g
+        c = h.transpose(1, 2)
+        h = h + sum(F.relu(conv(c)).transpose(1, 2) for conv in self.convs) / len(self.convs)
+        return self.head(h)
+
+
+def event_peak_focal_loss(logits, targets, gamma=2.0, mask=None):
+    """Stable focal BCE. Every negative frame has unit weight."""
+    if logits.shape != targets.shape:
+        raise ValueError('logits and targets must have equal shapes')
+    if logits.numel() == 0:
+        return logits.sum() * 0.0
+    valid = torch.isfinite(logits) & torch.isfinite(targets)
+    if mask is not None:
+        valid = valid & torch.isfinite(mask) & (mask > 0)
+    safe_logits = torch.where(valid, logits, torch.zeros_like(logits)).clamp(-30, 30)
+    safe_targets = torch.where(valid, targets, torch.zeros_like(targets)).clamp(0, 1)
+    bce = F.binary_cross_entropy_with_logits(safe_logits, safe_targets, reduction='none')
+    pt = torch.exp(-bce)
+    loss = (1 - pt).pow(max(0.0, float(gamma))) * bce
+    return (loss * valid.to(loss.dtype)).sum() / valid.sum().clamp(min=1)
+
+
+def export_jvx9(model, norm_mean, norm_std, out_path):
+    """Write little-endian JVX9 header, schema, normalization and ordered weights."""
+    mean = np.asarray(norm_mean, dtype='<f4')
+    std = np.maximum(np.asarray(norm_std, dtype='<f4'), 1e-4)
+    if mean.shape != (NUM_CHANNELS,) or std.shape != (NUM_CHANNELS,):
+        raise ValueError('normalization must have 20 channels')
+    out_path = Path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    with out_path.open('wb') as f:
+        f.write(b'JVX9')
+        f.write(struct.pack('<HHHHH', 1, model.in_ch, model.out_ch, model.num_blocks, model.hidden))
+        f.write(CHANNEL_SCHEMA_SHA256_PREFIX)
+        f.write(mean.tobytes()); f.write(std.tobytes())
+        for layer in [model.stem, *model.dws3, *model.dws5, *model.pws, model.head]:
+            f.write(layer.weight.detach().cpu().numpy().astype('<f4').tobytes())
+            f.write(layer.bias.detach().cpu().numpy().astype('<f4').tobytes())
+
+
+def make_windows(records, length=192, stride=96):
+    xs, ys, positive = [], [], []
+    for rec in records:
+        feats = np.nan_to_num(np.asarray(rec['feats'], dtype=np.float32), nan=0.0, posinf=8.0, neginf=-8.0)
+        if feats.ndim != 2 or feats.shape[1] != NUM_CHANNELS or len(feats) == 0:
+            continue
+        targets = np.nan_to_num(build_count_calibrated_targets({**rec, 'feats': feats}), nan=0.0)
+        for start in range(0, len(feats), stride):
+            end = min(start + length, len(feats))
+            x = np.zeros((length, NUM_CHANNELS), np.float32)
+            y = np.zeros((length, NUM_OUTPUTS), np.float32)
+            x[:end-start], y[:end-start] = feats[start:end], targets[start:end]
+            xs.append(x); ys.append(y)
+            positive.append(bool((y[:, :3] > 0.5).any()))
+    if not xs:
+        return torch.empty(0, length, NUM_CHANNELS), torch.empty(0, length, NUM_OUTPUTS), np.empty(0, bool)
+    return torch.from_numpy(np.stack(xs)), torch.from_numpy(np.stack(ys)), np.asarray(positive)
+
+
+def train(records, epochs=1, batch_size=32, seed=42, device='cpu'):
+    torch.manual_seed(seed)
+    x, y, positive = make_windows(records)
+    if len(x) == 0:
+        raise ValueError('no nonempty training windows')
+    mean = x.reshape(-1, NUM_CHANNELS).mean(0)
+    std = x.reshape(-1, NUM_CHANNELS).std(0).clamp(min=1e-4)
+    live, studio = LiveCausalJvx9().to(device), StudioMultiScaleGru().to(device)
+    optimizer = torch.optim.AdamW(list(live.parameters()) + list(studio.parameters()), lr=1e-3)
+    x = ((x - mean) / std).clamp(-8, 8)
+    for epoch in range(epochs):
+        for ids in np.array_split(balanced_window_indices(positive, len(x), seed + epoch), max(1, (len(x) + batch_size - 1) // batch_size)):
+            if not len(ids):
+                continue
+            xb, yb = x[ids].to(device), y[ids].to(device)
+            loss = event_peak_focal_loss(live(xb), yb) + event_peak_focal_loss(studio(xb), yb)
+            if not torch.isfinite(loss):
+                continue
+            optimizer.zero_grad(); loss.backward()
+            torch.nn.utils.clip_grad_norm_(list(live.parameters()) + list(studio.parameters()), 1.0)
+            optimizer.step()
+    return live.cpu().eval(), studio.cpu().eval(), mean.numpy(), std.numpy()
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument('--features', type=Path, default=Path('training/dataset/features_v18.jvxbin'))
+    p.add_argument('--out-dir', type=Path, default=Path('training/models'))
+    p.add_argument('--epochs', type=int, default=1)
+    args = p.parse_args()
+    records = load_features_v18(args.features)
+    live, studio, mean, std = train(records, epochs=args.epochs)
+    args.out_dir.mkdir(parents=True, exist_ok=True)
+    export_jvx9(live, mean, std, args.out_dir / 'live_causal_v20.jvxmodel')
+    torch.onnx.export(studio, torch.zeros(1, 64, NUM_CHANNELS), str(args.out_dir / 'studio_temporal_v20.onnx'),
+                      input_names=['features'], output_names=['logits'],
+                      dynamic_axes={'features': {1: 'seq_len'}, 'logits': {1: 'seq_len'}}, opset_version=17)
+
+
+if __name__ == '__main__':
+    main()
