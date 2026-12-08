@@ -136,6 +136,7 @@ class AiEngineSession(
                 val end = gate.sessionEnd(range)
                 if (end - start < 3) continue
                 decoder.reset()
+                temporalCore.reset()
                 events.addAll(analyzeStudioRange(poses.subList(start, end), features.subList(start, end)))
             }
             totalEvents = events.count { !it.decoded.isTrip }

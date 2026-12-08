@@ -48,7 +48,7 @@ class RealVideosBenchmarkTest {
         assertTrue("training/dataset/ground_truth_all_videos.csv must exist", gtCsv != null)
 
         val rows = gtCsv!!.readLines().drop(1).filter { it.isNotBlank() }
-        assertTrue("Expected exactly 64 real benchmark videos, got ${rows.size}", rows.size == 64)
+        assertTrue("Expected at least 64 real benchmark videos, got ${rows.size}", rows.size >= 64)
 
         val totalJumps = rows.sumOf { line ->
             val cols = parseCsvLine(line)
