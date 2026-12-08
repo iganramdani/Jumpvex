@@ -154,14 +154,18 @@ def score_records(prepared: list[PreparedRecord], indices: list[int], candidate:
     total_gt = total_pred = total_abs_err = negative_fp = 0
     negative_intervals = negative_intervals_without_frames = active_peaks = 0
     offenders = []
+    video_errors = []
     for index in indices:
         rec = prepared[index]
         peaks = accepted_peaks(rec, candidate)
         prediction = len(peaks)
+        err = abs(prediction - rec.gt_jumps)
         total_gt += rec.gt_jumps
         total_pred += prediction
-        total_abs_err += abs(prediction - rec.gt_jumps)
+        total_abs_err += err
         base = rec.name.removesuffix("#mlkit")
+        if err > 0:
+            video_errors.append(dict(filename=base, gt=rec.gt_jumps, pred=prediction, abs_err=err))
         windows = negatives.get(base, [])
         active_windows = active.get(base, ()) if active else ()
         negative_intervals += len(windows)
@@ -185,7 +189,8 @@ def score_records(prepared: list[PreparedRecord], indices: list[int], candidate:
             "total_abs_err": total_abs_err, "strict_acc": round(strict, 4),
             "vol_acc": round(volume, 4), "negative_intervals": negative_intervals,
             "negative_intervals_without_frames": negative_intervals_without_frames,
-            "negative_fp": negative_fp, "offending_intervals": offenders}
+            "negative_fp": negative_fp, "offending_intervals": offenders,
+            "video_errors": video_errors}
     if active is not None:
         result["reviewed_active_peaks"] = active_peaks
     return result
@@ -246,7 +251,14 @@ def select_best(prepared: list[PreparedRecord], groups: dict[str, str],
         u_key = (-strict, fp, -volume, candidate.threshold)
         if unconstrained_key is None or u_key < unconstrained_key:
             unconstrained_key = u_key
-            unconstrained = {"parameters": candidate.__dict__, "aggregate": entry["aggregate"]}
+            u_errs = [row for metric in metrics for row in metric.get("video_errors", [])]
+            u_offs = [row for metric in metrics for row in metric.get("offending_intervals", [])]
+            unconstrained = {
+                "parameters": candidate.__dict__,
+                "aggregate": entry["aggregate"],
+                "top_error_videos": sorted(u_errs, key=lambda r: -r["abs_err"])[:10],
+                "top_offending_intervals": sorted(u_offs, key=lambda r: -r["false_peaks"])[:10],
+            }
         for budget in (0, 1, 3):
             rank = (-strict, fp, *key[2:])
             if fp <= budget and (budget not in pareto or rank < pareto[budget][0]):
