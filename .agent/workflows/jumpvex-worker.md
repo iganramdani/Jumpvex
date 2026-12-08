@@ -15,6 +15,7 @@ Accepts `{{args}}`:
 1. **Coordinator (Antigravity) owns:** `.agent/*` (`STATE.md`, `MEMORY.md`, `skills/*/SKILL.md`), `docs/Quick_Wins.md`, branch merging, `git push origin main`, and `evolve_engine.py --promote-skill`.
 2. **External AI Worker owns:** Only the explicitly assigned disjoint file scope (e.g., `app/src/*`, `training/dataset/*`, or `training/vm_pipeline/*`) on its own branch `worker/<slug>`. Worker MUST NEVER edit `.agent/*` or `docs/Quick_Wins.md`, and MUST pass `--swarm-worker` to `verify_gradle.sh`.
 3. **Single-Branch Clone Guard:** Always ensure `git remote set-branches origin '*'` before fetching worker branches.
+4. **Mandatory GitHub Sync First:** Before inspecting, auditing, or editing any file, the worker MUST sync its entire working tree to the latest GitHub `origin/main` (`git remote set-branches origin '*' && git fetch origin --prune`), verify `git log -n 3 --oneline`, and read the latest target files from `origin/main` so all work aligns 100% with the current GitHub repository.
 
 ## Steps
 
@@ -23,12 +24,12 @@ Accepts `{{args}}`:
 2. Pick a clean branch name `worker/<slug>` and strict disjoint scope.
 3. Output a **1-click copyable `text` code block in Technical English** containing:
    - `[USER APPROVED] Role: External AI Swarm Worker (Branch: worker/<slug>, Disjoint Scope: <paths>; NEVER edit .agent/* or docs/Quick_Wins.md).`
-   - `git fetch origin && git checkout -B worker/<slug> origin/main`
+   - **Mandatory GitHub Sync First:** `git remote set-branches origin '*' && git fetch origin --prune && git checkout -B worker/<slug> origin/main && git log -n 3 --oneline` — read the latest synced target files before making any edits.
    - Clear acceptance criteria, Zero-GC / `RUST_PANIC_SAFE` / `Quick_Wins.md` Rejected-Excluded guardrails, and required verification gates.
    - `git push -u origin worker/<slug>`
 
 ### B. `audit <scope>` (Generate Read-Only Audit Box)
-1. Output a **1-click copyable `text` code block in Technical English** with `READ-ONLY — do NOT modify, commit, or push any files` and exact file/pillar targets.
+1. Output a **1-click copyable `text` code block in Technical English** with `READ-ONLY — do NOT modify, commit, or push any files`, mandatory GitHub sync first (`git fetch origin --prune && git checkout --detach origin/main`), and exact file/pillar targets.
 
 ### C. `cek [branch]` (Verify & Merge Worker Branch)
 1. Run `git remote set-branches origin '*' && git fetch origin <branch>` (auto-detect latest `origin/worker/*` or `origin/codex/*` if `<branch>` is omitted).
