@@ -27,6 +27,16 @@ DECODER_MAX_CAPTURE_GAP_MS = 40
 SESSION_SPLIT_MAX_GAP_MS = 1000
 
 
+def aggregate_jump_scores(logits, is_ijrc: bool):
+    """Canonical multi-head probability aggregation shared by calibrate_ai08 and eval_holdout."""
+    import numpy as np
+
+    probs = 1.0 / (1.0 + np.exp(-np.clip(np.asarray(logits, dtype=np.float64), -16.0, 16.0)))
+    if is_ijrc:
+        return np.maximum(probs[:, 1], probs[:, 2]) * (0.30 + 0.70 * probs[:, 3])
+    return probs[:, 0] * (0.35 + 0.65 * probs[:, 3])
+
+
 def _read_manifest_rows(path: Path) -> list[list[str]]:
     rows: list[list[str]] = []
     with path.open("r", encoding="utf-8", newline="") as handle:

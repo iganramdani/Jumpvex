@@ -16,8 +16,3 @@
 - 2026-12-06 [SchemaParity] [SIG-01]/[SIG-03]: Flush denormals <1e-12 in Rust/Kotlin DSP filters and mirror exact math in extract_poses.py
 - 2026-12-08 [Training/v20] [AI-08]/[AI-09]: Keep per-frame negative weights at 1.0x, pair with positive-frame pos_weight + class-balanced sampling + overfit-1-batch test so positive recall never collapses.
 - 2026-12-08 [Vision/Parity] [CAM-02]/[AI-09]: ML Kit Pose Fast masks 3D wristDiffZNorm to 0.0; verify Live/Studio parity before adding any 3D channel in v20.
-
-- 2026-12-08 [TemporalAI] Gradle(SessionConsensusGateTest): e: file://<path>:37:27: Unresolved reference: util
-- 2026-12-08 [Release/R8] Gradle(SessionConsensusGateTest): e: file://<path>:158:28 Return type mismatch: expected 'com.jumpropeai.ai.OpticalRopeSignal', actual 'kotlin.Float'.
-- 2026-12-08 [TemporalAI] Gradle(SessionConsensusGateTest): e: file://<path>:678:40 Unresolved reference 'hasWorld3D'.
-- 2026-12-08 [TemporalAI] x1 pythonGoldenVectorsMatchForBothGatesAndS: java.lang.AssertionError: walk_up kinematic expected:<false>

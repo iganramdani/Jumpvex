@@ -24,8 +24,8 @@ from scipy.signal import find_peaks
 from ai08_calibration import (build_grouped_kfold_splits,
                               load_negative_intervals_map,
                               load_verified_groups_map)
-from eval_holdout import (decode_session_peaks, elapsed_refractory_peaks, passes_peak_consensus_gate,
-                           select_decoder_peak_indices, split_session_ranges,
+from eval_holdout import (aggregate_jump_scores, decode_session_peaks, elapsed_refractory_peaks,
+                           passes_peak_consensus_gate, select_decoder_peak_indices, split_session_ranges,
                            standard_peak_candidates)
 from train_v18 import REVIEWED_ZERO_JUMP_PATH, apply_reviewed_zero_jump_overrides, load_features_v18
 
@@ -105,11 +105,7 @@ def prepare_records(records: list[dict[str, Any]], session: Any,
                 logits = np.asarray(session.run(None, {input_name: features[None, lo:hi, :]})[0][0])
             if logits.shape != (hi - lo, 19):
                 raise ValueError(f"Unexpected model output shape: {rec_name}: {logits.shape}")
-            probs = 1.0 / (1.0 + np.exp(-np.clip(logits, -16.0, 16.0)))
-            if rec.get("is_ijrc", 0):
-                score = np.maximum(probs[:, 1], probs[:, 2]) * (0.30 + 0.70 * probs[:, 3])
-            else:
-                score = probs[:, 0] * (0.35 + 0.65 * probs[:, 3])
+            score = aggregate_jump_scores(logits, bool(rec.get("is_ijrc", 0)))
             sessions.append((lo, hi, score))
         prepared.append(PreparedRecord(rec_name, int(rec["gt_jumps"]),
                                        bool(rec.get("is_ijrc", 0)), timestamps, features, sessions))
@@ -293,6 +289,16 @@ def select_best(prepared: list[PreparedRecord], groups: dict[str, str],
                              "Grouped CV does not establish hold-out release performance.")}
 
 
+def filter_records_by_backbone(records: list[dict[str, Any]], backbone: str = "mediapipe") -> list[dict[str, Any]]:
+    if backbone == "both":
+        return list(records)
+    if backbone == "mlkit":
+        return [rec for rec in records if str(rec["name"]).endswith("#mlkit")]
+    if backbone == "mediapipe":
+        return [rec for rec in records if not str(rec["name"]).endswith("#mlkit")]
+    raise ValueError(f"Unsupported backbone filter: {backbone}")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--features", type=Path, default=DATASET / "features_v18.jvxbin")
@@ -301,6 +307,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="Optional .npz archive of true out-of-fold Studio logits per video name")
     parser.add_argument("--groups", type=Path, default=DATASET / "verified_groups.csv")
     parser.add_argument("--intervals", type=Path, default=DATASET / "intervals.csv")
+    parser.add_argument("--backbone", choices=("mediapipe", "mlkit", "both"), default="mediapipe",
+                        help="Filter calibration records by pose backbone (mediapipe, mlkit, or both)")
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
     args = parser.parse_args(argv)
     inputs = (args.features, args.model, args.groups, args.intervals, REVIEWED_ZERO_JUMP_PATH)
@@ -312,7 +320,7 @@ def main(argv: list[str] | None = None) -> int:
     negatives = load_negative_intervals_map(args.intervals)
     if not groups or not negatives:
         raise ValueError("Missing verified groups or reviewed negative intervals")
-    records = [rec for rec in load_features_v18(args.features) if not str(rec["name"]).endswith("#mlkit")]
+    records = filter_records_by_backbone(load_features_v18(args.features), args.backbone)
     names = [str(rec["name"]) for rec in records]
     if len(names) != len(set(names)) or set(names) != {name for name in groups if not name.endswith("#mlkit")}:
         raise ValueError("Feature records must match verified training-video names exactly")

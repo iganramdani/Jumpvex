@@ -53,7 +53,8 @@ Sebelum Engine v19 dinyatakan siap rilis ke publik via **GitHub Releases** (`arm
   - [x] **`[SIG-08]`** Active Learning Anonim
   - [x] **`[UI-01..09]`** Pembenahan UI/UX, 3D Rope Phase Arc, Skeleton/Studio/Export HUD, WakeLock & Core-First UX *(Semua item `[UI-01..09]` selesai)*
   - [x] **`[REPO-01..04]`** Piramida Terbalik `README.md`, Web Telemetry Lab Demo & Rilis GitHub Releases *(Semua item `[REPO-01..04]` selesai)*
-  - [ ] *(v20)* `[CAM-03]` Camera2Interop (60 FPS IJRU + Shutter 1/100s) & `[AI-09]` Engine v20 Reconstruction (`JVX9` GRU + Balanced Multi-Scale TCN)
+  - [x] *(v20)* **`[CAM-03]`** Camera2Interop (60 FPS IJRU + Shutter 1/100s)
+  - [ ] *(v20)* **`[AI-08]`** & **`[AI-09]`** Engine v20 Reconstruction (`JVX9` GRU + Balanced Multi-Scale TCN & Grouped CV Release Gate)
 
 ---
 

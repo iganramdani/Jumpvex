@@ -76,6 +76,22 @@ class TestV20AuditParity(unittest.TestCase):
         self.assertEqual(mean.shape, (20,))
         self.assertEqual(std.shape, (20,))
 
+    def test_aggregate_jump_scores_and_backbone_filter(self):
+        import calibrate_ai08
+
+        logits = np.zeros((4, 19), dtype=np.float32)
+        logits[:, 0] = 4.0
+        logits[:, 3] = 4.0
+        std_scores = eval_holdout.aggregate_jump_scores(logits, is_ijrc=False)
+        ijrc_scores = eval_holdout.aggregate_jump_scores(logits, is_ijrc=True)
+        self.assertTrue(np.all(std_scores > 0.9))
+        self.assertTrue(np.all(ijrc_scores < 0.6))
+
+        recs = [{"name": "a.mp4"}, {"name": "a.mp4#mlkit"}, {"name": "b.mp4"}]
+        self.assertEqual(len(calibrate_ai08.filter_records_by_backbone(recs, "mediapipe")), 2)
+        self.assertEqual(len(calibrate_ai08.filter_records_by_backbone(recs, "mlkit")), 1)
+        self.assertEqual(len(calibrate_ai08.filter_records_by_backbone(recs, "both")), 3)
+
 
 if __name__ == "__main__":
     unittest.main()

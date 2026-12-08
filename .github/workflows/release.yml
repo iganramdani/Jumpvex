@@ -59,7 +59,11 @@ jobs:
           if [[ "$VERSION_TAG" != v* ]]; then
             VERSION_TAG="dev-${GITHUB_SHA::7}"
           fi
-          cp app/build/outputs/apk/release/app-release.apk "dist/Jumpvex-${VERSION_TAG}-release.apk"
+          RELEASE_APK="app/build/outputs/apk/release/app-release.apk"
+          if [ ! -f "$RELEASE_APK" ] && [ -f "app/build/outputs/apk/release/app-release-unsigned.apk" ]; then
+            RELEASE_APK="app/build/outputs/apk/release/app-release-unsigned.apk"
+          fi
+          cp "$RELEASE_APK" "dist/Jumpvex-${VERSION_TAG}-release.apk"
           cp app/build/outputs/apk/debug/app-debug.apk "dist/Jumpvex-${VERSION_TAG}-debug.apk"
           (cd dist && sha256sum *.apk > SHA256SUMS.txt)
           ls -lh dist/
