@@ -417,6 +417,7 @@ def decode_session_peaks(
     min_distal_conf: float = 0.40,
     session_consensus: bool = True,
     candidate_peaks=None,
+    consensus_fn=None,
 ) -> tuple[list[int], int]:
     """Shared session decoder: physical consensus gate first, then 100 ms refractory floor."""
     dist = 3 if is_ijrc else 5
@@ -429,6 +430,7 @@ def decode_session_peaks(
     gate_args = dict(min_kinematic_lift=min_kinematic_lift,
                      min_hip_lift=min_hip_lift, min_distal_conf=min_distal_conf)
     enabled = min_kinematic_lift > 0 or min_hip_lift > 0 or min_distal_conf > 0
+    gate_fn = consensus_fn if consensus_fn is not None else passes_peak_consensus_gate
     gated = []
     for local_peak in candidate_peaks:
         p = int(local_peak)
@@ -437,7 +439,7 @@ def decode_session_peaks(
         hi = min(session_end, global_peak + 8)
         window = features[lo:hi]
         if session_consensus:
-            ok = passes_peak_consensus_gate(window, float(scores[p]), min_model_score=threshold, **gate_args)
+            ok = gate_fn(window, float(scores[p]), min_model_score=threshold, **gate_args)
         else:
             ok = (not enabled) or passes_kinematic_jump_gate(window, **gate_args)
         if ok:
@@ -498,7 +500,7 @@ def run_onnx_holdout_inference(
             else:
                 score = probs[:, 0] * (0.35 + 0.65 * probs[:, 3])
             session_accepted, session_raw = decode_session_peaks(
-                score, x, timestamps, session_start, session_end,
+                score, x_raw, timestamps, session_start, session_end,
                 is_ijrc=(dist == 3),
                 threshold=thresh,
                 min_kinematic_lift=min_kinematic_lift,

@@ -131,6 +131,7 @@ def accepted_peaks(rec: PreparedRecord, candidate: Candidate) -> list[int]:
             min_distal_conf=candidate.min_distal_conf,
             session_consensus=True,
             candidate_peaks=rec.peak_cache[key],
+            consensus_fn=passes_peak_consensus_gate,
         )
         accepted.extend(session_accepted)
     return accepted

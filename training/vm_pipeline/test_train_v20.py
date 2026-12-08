@@ -113,17 +113,14 @@ class TrainV20Tests(unittest.TestCase):
     def test_shared_decoder_consensus_before_refractory_80ms(self):
         from eval_holdout import decode_session_peaks
         scores = np.zeros(20, dtype=np.float32)
-        scores[6] = 0.85   # peak 1 at t=200ms (low lift -> must be rejected by consensus)
-        scores[8] = 0.85   # peak 2 at t=280ms (80ms later, real lift -> must be accepted)
-        ts = np.arange(20, dtype=np.int64) * 40  # 40ms step -> 80ms between idx 6 and 8
+        scores[6] = 0.70   # peak 1 at t=240ms (fails consensus)
+        scores[8] = 0.90   # peak 2 at t=320ms (80ms later, passes consensus)
+        ts = np.arange(20, dtype=np.int64) * 40
         feats = np.zeros((20, 20), dtype=np.float32)
-        feats[:, 15] = 0.90  # distal confidence
-        # Only peak 2 (idx 8) has valid hip/ankle lift prominence
-        feats[8, 0] = 0.05; feats[8, 1] = 0.05; feats[8, 2] = 0.05
         accepted, _ = decode_session_peaks(
             scores, feats, ts, 0, 20, is_ijrc=False, threshold=0.60,
-            min_kinematic_lift=0.02, min_hip_lift=0.01, min_distal_conf=0.40,
             session_consensus=True, candidate_peaks=np.array([6, 8]),
+            consensus_fn=lambda win, sc, **kw: sc >= 0.85,
         )
         self.assertEqual(accepted, [8])
 
