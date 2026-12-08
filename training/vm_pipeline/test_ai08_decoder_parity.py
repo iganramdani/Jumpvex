@@ -10,6 +10,45 @@ if str(PIPELINE_DIR) not in sys.path:
 
 
 class TestAi08DecoderParity(unittest.TestCase):
+    def test_hard_negatives_and_nonfinite_consensus(self):
+        from eval_holdout import passes_peak_consensus_gate
+
+        def bounce():
+            rows = np.zeros((9, 20), dtype=np.float32)
+            rows[:, 0] = [0, -.02, -.05, -.08, -.09, -.07, -.04, -.01, 0]
+            rows[:, 2] = [0, -.03, -.07, -.11, -.12, -.09, -.05, -.01, 0]
+            rows[:, 3] = rows[:, 2]
+            rows[:, 15] = .9
+            return rows
+
+        self.assertTrue(passes_peak_consensus_gate(bounce(), .9))
+        for name, change in (
+            ("standing twirl", lambda x: x.__setitem__((slice(None), 0), 0)),
+            ("camera walk-up", lambda x: x.__setitem__((slice(None), 2), 0)),
+            ("rope untangling", lambda x: x.__setitem__((slice(None), 3), 0)),
+        ):
+            rows = bounce()
+            change(rows)
+            with self.subTest(name=name):
+                self.assertFalse(passes_peak_consensus_gate(rows, .9))
+        for value in (np.nan, np.inf, -np.inf):
+            rows = bounce()
+            rows[4, 15] = value
+            self.assertFalse(passes_peak_consensus_gate(rows, .9))
+
+    def test_multisession_gap_and_confidence_reset(self):
+        from eval_holdout import split_session_ranges
+
+        rows = np.zeros((40, 20), dtype=np.float32)
+        rows[:, 15] = .9
+        rows[:, 0] = np.arange(40) % 2 * .05
+        rows[:, 2] = rows[:, 0]
+        rows[:, 3] = rows[:, 0]
+        rows[12:27, 15] = .1
+        timestamps = np.arange(40) * 33
+        timestamps[30:] += 2000
+        self.assertEqual(split_session_ranges(timestamps, features=rows), [(0, 12), (27, 30), (30, 40)])
+
     def test_golden_peak_indices_match_elapsed_refractory_and_session_resets(self):
         from eval_holdout import select_decoder_peak_indices
 

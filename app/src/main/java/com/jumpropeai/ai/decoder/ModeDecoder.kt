@@ -523,7 +523,9 @@ class StandardSkipDecoder(
                 val score = current.pJump * (0.35f + 0.65f * current.pActive)
                 val pNext = next.pJump * (0.35f + 0.65f * next.pActive)
                 val ts = features[i].timestampMs
-                if (score >= pPrevious && score > pNext &&
+                if (!features[i].isWalkingStepFlag && !features[i].isTripJerkFlag &&
+                    current.pTrip < TRIP_PROB_THRESHOLD &&
+                    score >= pPrevious && score > pNext &&
                     (lastMs == Long.MIN_VALUE || ts - lastMs >= MIN_JUMP_REFRACTORY_MS) &&
                     gate.passesPeakConsensusGate(features, score.toDouble(),
                         maxOf(start, i - 7), minOf(end, i + 8))) {

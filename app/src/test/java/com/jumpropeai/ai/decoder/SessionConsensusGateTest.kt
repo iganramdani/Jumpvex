@@ -184,6 +184,15 @@ class SessionConsensusGateTest {
         assertTrue(StandardSkipDecoder(batchSessionConsensusEnabled = true).finalizeBatch(split, outputs(split)).isEmpty())
     }
 
+    @Test fun hardNegativeMotionFlagsSuppressConsensusPeaks() {
+        for (trip in listOf(false, true)) {
+            val f = bounce()
+            if (trip) f[4].isTripJerkFlag = true else f[4].isWalkingStepFlag = true
+            assertTrue(StandardSkipDecoder(batchSessionConsensusEnabled = true)
+                .finalizeBatch(f, outputs(f)).isEmpty())
+        }
+    }
+
     @Test fun reusableGateLoopsDoNotAllocatePerFrameOrPeak() {
         // Android compile stubs omit JDK management APIs; reflection keeps this JVM-only.
         val bean = Class.forName("java.lang.management.ManagementFactory")
