@@ -171,7 +171,7 @@ jobs:
           path: |
             training/models/oof_fold_${{ matrix.fold }}.npz
 
-  refit-final:
+  refit-studio:
     needs: prepare
     if: github.event_name == 'workflow_dispatch' && inputs.pipeline == 'v20'
     runs-on: ubuntu-latest
@@ -189,17 +189,40 @@ jobs:
       - env:
           EPOCHS: ${{ inputs.epochs }}
           HARD_NEG_MULT: ${{ inputs.hard_neg_mult || '2.0' }}
-        run: python3 training/vm_pipeline/train_v20.py --features training/dataset/features_v19_mixed.jvxbin --out-dir training/models --num-threads "$(nproc)" --mode refit-final --epochs "$EPOCHS" --hard-neg-mult "$HARD_NEG_MULT"
+        run: python3 training/vm_pipeline/train_v20.py --features training/dataset/features_v19_mixed.jvxbin --out-dir training/models --num-threads "$(nproc)" --mode refit-final --studio-only --epochs "$EPOCHS" --hard-neg-mult "$HARD_NEG_MULT"
       - uses: actions/upload-artifact@v4
         with:
           if-no-files-found: error
-          name: refit-models
-          path: |
-            training/models/live_causal_v20.jvxmodel
-            training/models/studio_temporal_v20.onnx
+          name: refit-studio-model
+          path: training/models/studio_temporal_v20.onnx
+
+  refit-live:
+    needs: prepare
+    if: github.event_name == 'workflow_dispatch' && inputs.pipeline == 'v20'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: pip install -r training/vm_pipeline/requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          name: prepared-v20
+          path: training/dataset
+      - env:
+          EPOCHS: ${{ inputs.epochs }}
+          HARD_NEG_MULT: ${{ inputs.hard_neg_mult || '2.0' }}
+        run: python3 training/vm_pipeline/train_v20.py --features training/dataset/features_v19_mixed.jvxbin --out-dir training/models --num-threads "$(nproc)" --mode refit-final --live-only --epochs "$EPOCHS" --hard-neg-mult "$HARD_NEG_MULT"
+      - uses: actions/upload-artifact@v4
+        with:
+          if-no-files-found: error
+          name: refit-live-model
+          path: training/models/live_causal_v20.jvxmodel
 
   calibrate-and-gate:
-    needs: [oof, refit-final]
+    needs: [oof, refit-studio, refit-live]
     if: github.event_name == 'workflow_dispatch' && inputs.pipeline == 'v20'
     runs-on: ubuntu-latest
     steps:
@@ -220,7 +243,11 @@ jobs:
           path: training/models
       - uses: actions/download-artifact@v4
         with:
-          name: refit-models
+          name: refit-studio-model
+          path: training/models
+      - uses: actions/download-artifact@v4
+        with:
+          name: refit-live-model
           path: training/models
       - id: calibration
         run: |
