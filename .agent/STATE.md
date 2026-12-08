@@ -1,8 +1,8 @@
 # Jumpvex Engine v20 — Compact State Memory
-- Active Phase: **v20 Engine Reconstruction (`[AI-09]`)** — Industrial-grade balanced event-peak architecture (Multi-Scale TCN/GRU, `JVX9` causal Live + `ONNX` Studio). `[AI-07]` merged into `[AI-09]`; `[CAM-03]` deferred.
-- Last Committed ID: `[AI-09]` roadmap & `[AI-08]` dataset expansion (`a75a93a`, `b503fd8`).
-- Next Pending ID: **`[AI-09]` Tahap 1** — Build `train_v20.py` (class-balanced sampling + Multi-Scale TCN/GRU + event-peak focal loss) + grouped 5-fold CV calibration (`calibrate_ai08.py`) to pass Strict Hold-Out Release Gate (`>= 94.0%` Strict, `0` neg FP).
-- Completed IDs: `[SIG-02]`, `[AI-03]`, `[SIG-04]`, `[SIG-01]`, `[CAM-02]`, `[AI-02]`, `[AI-04]`, `[AI-06]`, `[AI-01]`, `[AI-05]`, `[CAM-01]`, `[CAM-04]`, `[CAM-05]`, `[SIG-03]`, `[SIG-05]`, `[SIG-06]`, `[SIG-07]`, `[SIG-08]`, `[UI-01]..[UI-09]`, `[REPO-01]..[REPO-04]`, `[AI-07]` (merged into `[AI-09]`).
+- Active Phase: **v20 Engine Reconstruction (`[AI-09]`)** — Industrial-grade balanced event-peak architecture (Multi-Scale TCN/GRU, `JVX9` causal Live + `ONNX` Studio). `[AI-07]` merged into `[AI-09]`; `[CAM-03]` completed (`19a8bd9`).
+- Last Committed ID: `[CAM-03]` Camera2Interop (`19a8bd9`), `[AI-09]` Tahap 1 `train_v20.py` (`b585aa1`), `[AI-08]` calibration hardening (`004c8ea`).
+- Next Pending ID: **`[AI-09]` Tahap 2 (Cloud Retrain & Release Gate)** — Run `train_v20.py` + grouped 5-fold CV calibration (`calibrate_ai08.py`) on GitHub Actions / Colab T4 and verify Strict Hold-Out Release Gate (`>= 94.0%` Strict, `0` neg FP).
+- Completed IDs: `[SIG-02]`, `[AI-03]`, `[SIG-04]`, `[AI-01]`, `[CAM-02]`, `[AI-02]`, `[AI-04]`, `[AI-06]`, `[AI-05]`, `[CAM-01]`, `[CAM-03]`, `[CAM-04]`, `[CAM-05]`, `[SIG-01]`, `[SIG-03]`, `[SIG-05]`, `[SIG-06]`, `[SIG-07]`, `[SIG-08]`, `[UI-01]..[UI-09]`, `[REPO-01]..[REPO-04]`, `[AI-07]` (merged into `[AI-09]`).
 - Dataset Status (2026-12-08): **155** training videos (**106** source groups, **173** intervals, **105** negative intervals including 27 shuffle/dance negatives + 3 user `oneshot_0jump` negatives); **21** hold-out videos (1 negative, **0** leaks). GDrive folders: `JumpRope Positive` (`1G_WXDFIMRBkdwmzJmwPzkVx8rhjfmZIm`) & `Suffle Negative` (`14nM9H69TbGaAktw6lFwU0Y-Bu8S8Gz7f`).
 - Latest 160-Epoch Hold-Out Runs:
   - Run `47928862239` (128 videos, 1.0x neg weight): **89.54% Strict** / 97.26% Vol / abs_err=214 / neg FP=8 (FAILED).

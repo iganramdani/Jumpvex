@@ -103,7 +103,7 @@ Sebelum Engine v19 dinyatakan siap rilis ke publik via **GitHub Releases** (`arm
 - [x] **`[CAM-02]` Deteksi Trip, 3D Wrist-Z & Tolak False Positive Berbasis Jerk Analysis:**
   - Tambahkan fitur turunan ketiga pergelangan kaki (*ankle jerk*) & asimetri pendaratan ekstrem untuk menolak *trip* dan langkah jalan biasa secara instan tanpa menunggu jeda 1–2 detik *(bergantung pada `[AI-03]` & `[SIG-01]`)*.
   - *(v20 Schema Candidate — Retrain Needed)* Evaluasi penambahan `wrist_z_offset` (`worldLandmarks`) untuk memisahkan **EB Swing (behind-the-back)**, **Side Swing**, dan **Criss Cross** tanpa mengubah tensor aktif 20-channel v18 sebelum retrain penuh.
-- [ ] **`[CAM-03]` (v20) Camera2Interop (60 FPS IJRU Sprint & Shutter Maksimal 1/100s):**
+- [x] **`[CAM-03]` (v20) Camera2Interop (60 FPS IJRU Sprint & Shutter Maksimal 1/100s):**
   - Di mode IJRU 30s Sprint, minta `CONTROL_AE_TARGET_FPS_RANGE = Range(60, 60)` (`480x360`) agar lompatan `> 300 SPM` tertangkap 10–12 frame.
   - Di kondisi *low-light*, batasi `SENSOR_EXPOSURE_TIME <= 10_000_000L` (`10 ms` / `1/100s`) atau `-2 EV` setelah mengecek `INFO_SUPPORTED_HARDWARE_LEVEL`, dengan fallback aman ke Auto-AE untuk perangkat *Camera2 LEGACY*.
 - [x] **`[CAM-04]` Luma & Edge-Contrast Gate + Dataset "Skenario Neraka":** Tandai kanal `OpticalRopeTracker` sebagai *uncertain* saat kontras tepi ROI kaki terlalu rendah *(Luma/Contrast Gate complete; 5–10 video skenario ekstrem `> 300 SPM`, `50–150 lux`, tali PVC + matras + musik bass keras ditrack di `[AI-04]`)* .
