@@ -685,6 +685,7 @@ private fun DynamicRingLiveHud(
             lensFacing = uiState.lensFacing,
             isCameraActive = uiState.isCameraActive && isCameraAllowedOnTab,
             isPreviewEnabled = !isRunningEco,
+            isIjruSprint = config.mode == WorkoutModeType.IJRU_SPEED_30S,
             onPoseFrame = onPoseFrame,
             modifier = Modifier.fillMaxSize()
         )

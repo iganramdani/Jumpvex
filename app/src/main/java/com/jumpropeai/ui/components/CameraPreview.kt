@@ -2,8 +2,13 @@ package com.jumpropeai.ui.components
 
 import android.util.Log
 import android.util.Size
+import android.util.Range
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CaptureRequest
 import android.view.ViewGroup
 import androidx.camera.core.CameraSelector
+import androidx.camera.camera2.interop.Camera2CameraInfo
+import androidx.camera.camera2.interop.Camera2Interop
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.Preview
 import androidx.camera.core.resolutionselector.ResolutionSelector
@@ -26,6 +31,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.jumpropeai.ai.PoseFrame
 import com.jumpropeai.camera.PoseAnalyzer
+import com.jumpropeai.camera.Camera2Policy
 import java.util.concurrent.Executors
 
 private const val TAG = "CameraPreview"
@@ -41,6 +47,7 @@ fun CameraPreview(
     lensFacing: Int,
     isCameraActive: Boolean,
     isPreviewEnabled: Boolean,
+    isIjruSprint: Boolean,
     onPoseFrame: (PoseFrame) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -90,7 +97,7 @@ fun CameraPreview(
         }
     }
 
-    LaunchedEffect(lensFacing, isCameraActive, isPreviewEnabled, lifecycleOwner) {
+    LaunchedEffect(lensFacing, isCameraActive, isPreviewEnabled, isIjruSprint, lifecycleOwner) {
         val generation = cameraHolder.guard.next()
         val cameraProviderFuture = ProcessCameraProvider.getInstance(context)
         cameraProviderFuture.addListener(
@@ -119,14 +126,6 @@ fun CameraPreview(
                         )
                         .build()
 
-                    val imageAnalysis = ImageAnalysis.Builder()
-                        .setResolutionSelector(resolutionSelector)
-                        .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-                        .build()
-                        .also { analysis ->
-                            analysis.setAnalyzer(analysisExecutor, poseAnalyzer)
-                        }
-
                     val requestedSelector = CameraSelector.Builder()
                         .requireLensFacing(lensFacing)
                         .build()
@@ -135,6 +134,37 @@ fun CameraPreview(
                         requestedSelector
                     } else {
                         CameraSelector.DEFAULT_BACK_CAMERA
+                    }
+
+                    val cameraInfo = cameraSelector.filter(cameraProvider.availableCameraInfos).firstOrNull()
+                    val characteristics = cameraInfo?.let { Camera2CameraInfo.from(it) }
+                    val ranges = characteristics?.getCameraCharacteristic(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
+                    val pairs = IntArray((ranges?.size ?: 0) * 2)
+                    ranges?.forEachIndexed { index, range ->
+                        pairs[index * 2] = range.lower
+                        pairs[index * 2 + 1] = range.upper
+                    }
+                    val evRange = characteristics?.getCameraCharacteristic(CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE)
+                    val evStep = characteristics?.getCameraCharacteristic(CameraCharacteristics.CONTROL_AE_COMPENSATION_STEP)
+                    val exposureRange = characteristics?.getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)
+                    val selection = Camera2Policy.choose(
+                        characteristics?.getCameraCharacteristic(CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL),
+                        isIjruSprint, isIjruSprint, pairs,
+                        evRange?.lower, evRange?.upper, evStep?.numerator, evStep?.denominator,
+                        exposureRange?.lower, exposureRange?.upper
+                    )
+                    val analysisBuilder = ImageAnalysis.Builder()
+                        .setResolutionSelector(resolutionSelector)
+                        .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                    val interop = Camera2Interop.Extender(analysisBuilder)
+                    selection.fps?.let {
+                        interop.setCaptureRequestOption(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, Range(it.first, it.second))
+                    }
+                    selection.evSteps?.let {
+                        interop.setCaptureRequestOption(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, it)
+                    }
+                    val imageAnalysis = analysisBuilder.build().also { analysis ->
+                        analysis.setAnalyzer(analysisExecutor, poseAnalyzer)
                     }
 
                     cameraHolder.analysis = imageAnalysis
