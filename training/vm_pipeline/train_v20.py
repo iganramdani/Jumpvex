@@ -11,7 +11,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from extract_poses import CHANNEL_SCHEMA_SHA256_PREFIX, NUM_CHANNELS
-from ai08_calibration import build_grouped_kfold_splits, load_verified_groups_map
+from ai08_calibration import build_grouped_kfold_splits, load_negative_intervals_map, load_verified_groups_map
 from train_v18 import (NUM_OUTPUTS, apply_biomechanical_augment, apply_reviewed_zero_jump_overrides,
                        build_count_calibrated_targets, load_features_v18)
 
@@ -152,13 +152,21 @@ def count_calibration_loss(logits, targets, mask=None):
     return F.smooth_l1_loss(pred_count / denom, true_count / denom)
 
 
-def make_windows(records, length=192, stride=96):
+def make_windows(records, length=192, stride=96, neg_intervals=None):
     xs, ys, ms, positive = [], [], [], []
     for rec in records:
         feats = np.nan_to_num(np.asarray(rec['feats'], dtype=np.float32), nan=0.0, posinf=8.0, neginf=-8.0)
         if feats.ndim != 2 or feats.shape[1] != NUM_CHANNELS or len(feats) == 0:
             continue
         targets = np.nan_to_num(build_count_calibrated_targets({**rec, 'feats': feats}), nan=0.0)
+        if neg_intervals:
+            base_name = str(rec.get('name', '')).removesuffix('#mlkit')
+            spans = neg_intervals.get(base_name)
+            if spans and 'ts' in rec and len(rec['ts']) == len(feats):
+                ts_sec = np.asarray(rec['ts'], dtype=np.float64) / 1000.0
+                for start_s, end_s in spans:
+                    in_span = (ts_sec >= float(start_s)) & (ts_sec < float(end_s))
+                    targets[in_span, :4] = 0.0
         for start in range(0, len(feats), stride):
             end = min(start + length, len(feats))
             x = np.zeros((length, NUM_CHANNELS), np.float32)
@@ -175,9 +183,11 @@ def make_windows(records, length=192, stride=96):
             torch.from_numpy(np.stack(ms)), np.asarray(positive))
 
 
-def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=None, count_loss_weight=0.15):
+def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=None,
+          count_loss_weight=0.15, neg_intervals=None):
     torch.manual_seed(seed)
-    x_raw, y, m, positive = make_windows(apply_reviewed_zero_jump_overrides(records))
+    np.random.seed(seed)
+    x_raw, y, m, positive = make_windows(apply_reviewed_zero_jump_overrides(records), neg_intervals=neg_intervals)
     if len(x_raw) == 0:
         raise ValueError('no nonempty training windows')
     valid_frames = x_raw[m.squeeze(-1) > 0]
@@ -193,7 +203,7 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
 
     vx_raw, vy, vm = (None, None, None)
     if val_records:
-        vx_raw, vy, vm, _ = make_windows(apply_reviewed_zero_jump_overrides(val_records))
+        vx_raw, vy, vm, _ = make_windows(apply_reviewed_zero_jump_overrides(val_records), neg_intervals=neg_intervals)
         if len(vx_raw) == 0:
             vx_raw = None
 
@@ -262,6 +272,8 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                             f"Fail-fast abort at epoch 20: collapse detected "
                             f"(val_max_p={val_max_p:.3f}, val_pos_ratio={ratio:.2f})"
                         )
+        elif epoch == 0 or (epoch + 1) % 10 == 0 or epoch + 1 == epochs:
+            print(f"[v20] refit epoch={epoch+1}/{epochs} train={train_mean:.4f}", flush=True)
 
     if vx_raw is not None:
         live.load_state_dict(best_live)
@@ -274,17 +286,45 @@ def main():
     p.add_argument('--features', type=Path, default=Path('training/dataset/features_v18.jvxbin'))
     p.add_argument('--out-dir', type=Path, default=Path('training/models'))
     p.add_argument('--epochs', type=int, default=1)
+    p.add_argument('--oof-epochs', type=int, default=0,
+                   help='If > 0, train 5 source-disjoint OOF models and save oof_studio_scores_v20.npz before 100% refit')
     p.add_argument('--groups', type=Path, default=Path('training/dataset/verified_groups.csv'))
+    p.add_argument('--intervals', type=Path, default=Path('training/dataset/intervals.csv'))
     p.add_argument('--dataset-dir', type=Path, default=Path('training/dataset'))
     args = p.parse_args()
     records = load_features_v18(args.features)
     folds = validate_training_sources(records, load_verified_groups_map(args.groups), args.dataset_dir)
-    train_idx, val_idx = folds[0]
-    train_records = [records[i] for i in train_idx]
-    val_records = [records[i] for i in val_idx]
+    neg_intervals = load_negative_intervals_map(args.intervals) if args.intervals.exists() else None
     device = 'cuda' if torch.cuda.is_available() else 'cpu'
-    live, studio, mean, std = train(train_records, epochs=args.epochs, device=device, val_records=val_records)
     args.out_dir.mkdir(parents=True, exist_ok=True)
+
+    if args.oof_epochs > 0:
+        oof_scores = {}
+        for fold_idx, (tr_idx, va_idx) in enumerate(folds):
+            print(f"[v20] OOF fold {fold_idx + 1}/{len(folds)} ({len(tr_idx)} train, {len(va_idx)} val)", flush=True)
+            _, fold_studio, _, _ = train(
+                [records[i] for i in tr_idx], epochs=args.oof_epochs, seed=42 + fold_idx,
+                device=device, val_records=[records[i] for i in va_idx], neg_intervals=neg_intervals
+            )
+            fold_studio.eval()
+            with torch.no_grad():
+                for i in va_idx:
+                    rec = records[i]
+                    name = str(rec['name'])
+                    if name.endswith('#mlkit'):
+                        continue
+                    feats = np.nan_to_num(np.asarray(rec['feats'], dtype=np.float32), nan=0.0, posinf=8.0, neginf=-8.0)
+                    logits = fold_studio(torch.from_numpy(feats[None, :, :]))[0].numpy().astype(np.float32)
+                    oof_scores[name] = logits
+        np.savez_compressed(args.out_dir / 'oof_studio_scores_v20.npz', **oof_scores)
+        print(f"[v20] Saved true OOF Studio logits for {len(oof_scores)} base videos", flush=True)
+        live, studio, mean, std = train(records, epochs=args.epochs, device=device,
+                                        val_records=None, neg_intervals=neg_intervals)
+    else:
+        train_idx, val_idx = folds[0]
+        live, studio, mean, std = train([records[i] for i in train_idx], epochs=args.epochs, device=device,
+                                        val_records=[records[i] for i in val_idx], neg_intervals=neg_intervals)
+
     export_jvx9(live, mean, std, args.out_dir / 'live_causal_v20.jvxmodel')
     torch.onnx.export(studio, torch.zeros(1, 64, NUM_CHANNELS), str(args.out_dir / 'studio_temporal_v20.onnx'),
                       input_names=['features'], output_names=['logits'],

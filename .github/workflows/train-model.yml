@@ -12,10 +12,20 @@ on:
           - v20
           - v18
       epochs:
-        description: 'Training epochs (use 160-200 for full Release Gate training)'
+        description: 'Final refit training epochs (use 120-160 for full Release Gate training)'
         required: false
-        default: '160'
+        default: '120'
         type: string
+      oof_epochs:
+        description: 'Epochs per fold for true 5-fold out-of-fold calibration (v20 only)'
+        required: false
+        default: '40'
+        type: string
+      run_holdout:
+        description: 'Run 21-video Strict Hold-Out Release Gate (requires promoted OOF candidate)'
+        required: false
+        default: false
+        type: boolean
   push:
     paths:
       - 'training/**'
@@ -73,16 +83,19 @@ jobs:
         if: github.event_name == 'workflow_dispatch'
         env:
           PIPELINE: ${{ inputs.pipeline || 'v20' }}
-          TRAIN_EPOCHS: ${{ inputs.epochs || '160' }}
+          TRAIN_EPOCHS: ${{ inputs.epochs || '120' }}
+          OOF_EPOCHS: ${{ inputs.oof_epochs || '40' }}
         run: |
           if [ "${PIPELINE}" = "v20" ]; then
             python3 training/vm_pipeline/train_v20.py \
               --features training/dataset/features_v19_mixed.jvxbin \
               --out-dir training/models \
+              --oof-epochs "${OOF_EPOCHS}" \
               --epochs "${TRAIN_EPOCHS}"
             python3 training/vm_pipeline/calibrate_ai08.py \
               --features training/dataset/features_v19_mixed.jvxbin \
               --model training/models/studio_temporal_v20.onnx \
+              --oof-scores training/models/oof_studio_scores_v20.npz \
               --output training/models/ai08_grouped_cv_summary_v20.json
           else
             python3 training/vm_pipeline/train_v18.py --features-bin training/dataset/features_v19_mixed.jvxbin --mixed-backbone --epochs "${TRAIN_EPOCHS}" --focal-gamma 1.5 --count-loss-weight 0.15
@@ -90,22 +103,22 @@ jobs:
           fi
 
       - name: Evaluate [AI-04] 21-video Strict Hold-Out Release Gate
-        if: github.event_name == 'workflow_dispatch'
+        if: github.event_name == 'workflow_dispatch' && inputs.run_holdout == true
         env:
           PIPELINE: ${{ inputs.pipeline || 'v20' }}
         run: |
+          STUDIO_ONNX="app/src/main/assets/models/studio_temporal_v18.onnx"
+          EXTRA_ARGS=""
+          if [ "${PIPELINE}" = "v20" ]; then
+            STUDIO_ONNX="training/models/studio_temporal_v20.onnx"
+            EXTRA_ARGS=$(python3 -c "import json, sys; d=json.load(open('training/models/ai08_grouped_cv_summary_v20.json')); p=(d.get('promoted') or {}).get('parameters'); sys.exit('STOP: No promoted OOF candidate — skipping hold-out extraction.') if not p else print(f\"--session-consensus --thresh {p['threshold']} --min-kinematic-lift {p['min_kinematic_lift']} --min-hip-lift {p['min_hip_lift']} --min-distal-conf {p['min_distal_conf']}\")")
+            echo "Using promoted v20 OOF decoder args: ${EXTRA_ARGS}"
+          fi
           python3 training/vm_pipeline/extract_poses.py \
             --manifest training/dataset/manifest_holdout20.tsv \
             --gt-csv training/dataset/ground_truth_holdout20.csv \
             --out-bin training/dataset/features_holdout20.jvxbin \
             --out-manifest /tmp/manifest_holdout20_out.tsv
-          STUDIO_ONNX="app/src/main/assets/models/studio_temporal_v18.onnx"
-          EXTRA_ARGS=""
-          if [ "${PIPELINE}" = "v20" ]; then
-            STUDIO_ONNX="training/models/studio_temporal_v20.onnx"
-            EXTRA_ARGS=$(python3 -c "import json; d=json.load(open('training/models/ai08_grouped_cv_summary_v20.json')); p=(d.get('promoted') or d['best'])['parameters']; print(f\"--session-consensus --thresh {p['threshold']} --min-kinematic-lift {p['min_kinematic_lift']} --min-hip-lift {p['min_hip_lift']} --min-distal-conf {p['min_distal_conf']}\")")
-            echo "Using v20 calibrated decoder args: ${EXTRA_ARGS}"
-          fi
           python3 training/vm_pipeline/eval_holdout.py \
             --features-bin training/dataset/features_holdout20.jvxbin \
             --studio-onnx "${STUDIO_ONNX}" \

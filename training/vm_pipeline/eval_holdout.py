@@ -403,6 +403,48 @@ def select_decoder_peak_indices(scores, timestamps, threshold: float):
     return accepted
 
 
+def decode_session_peaks(
+    scores,
+    features,
+    timestamps,
+    session_start: int,
+    session_end: int,
+    *,
+    is_ijrc: bool,
+    threshold: float,
+    min_kinematic_lift: float = 0.020,
+    min_hip_lift: float = 0.012,
+    min_distal_conf: float = 0.40,
+    session_consensus: bool = True,
+    candidate_peaks=None,
+) -> tuple[list[int], int]:
+    """Shared session decoder: physical consensus gate first, then 100 ms refractory floor."""
+    dist = 3 if is_ijrc else 5
+    if candidate_peaks is None:
+        if session_consensus and not is_ijrc:
+            candidate_peaks = standard_peak_candidates(scores, threshold)
+        else:
+            candidate_peaks = find_peaks(scores, height=threshold, distance=dist)[0]
+    raw_count = len(candidate_peaks)
+    gate_args = dict(min_kinematic_lift=min_kinematic_lift,
+                     min_hip_lift=min_hip_lift, min_distal_conf=min_distal_conf)
+    enabled = min_kinematic_lift > 0 or min_hip_lift > 0 or min_distal_conf > 0
+    gated = []
+    for local_peak in candidate_peaks:
+        p = int(local_peak)
+        global_peak = session_start + p
+        lo = max(session_start, global_peak - 7)
+        hi = min(session_end, global_peak + 8)
+        window = features[lo:hi]
+        if session_consensus:
+            ok = passes_peak_consensus_gate(window, float(scores[p]), min_model_score=threshold, **gate_args)
+        else:
+            ok = (not enabled) or passes_kinematic_jump_gate(window, **gate_args)
+        if ok:
+            gated.append(global_peak)
+    return elapsed_refractory_peaks(gated, timestamps), raw_count
+
+
 def run_onnx_holdout_inference(
     features_bin: Path,
     studio_onnx: Path,
@@ -455,33 +497,17 @@ def run_onnx_holdout_inference(
                 score = np.maximum(probs[:, 1], probs[:, 2]) * (0.30 + 0.70 * probs[:, 3])
             else:
                 score = probs[:, 0] * (0.35 + 0.65 * probs[:, 3])
-            standard_consensus = session_consensus and dist == 5
-            peaks = (standard_peak_candidates(score, thresh) if standard_consensus
-                     else find_peaks(score, height=thresh, distance=dist)[0])
-            raw_peak_count += len(peaks)
-            accepted_candidates = (
-                [session_start + p for p in select_decoder_peak_indices(
-                    score, timestamps[session_start:session_end], thresh
-                )]
-                if standard_consensus else
-                elapsed_refractory_peaks([session_start + int(p) for p in peaks], timestamps)
+            session_accepted, session_raw = decode_session_peaks(
+                score, x, timestamps, session_start, session_end,
+                is_ijrc=(dist == 3),
+                threshold=thresh,
+                min_kinematic_lift=min_kinematic_lift,
+                min_hip_lift=min_hip_lift,
+                min_distal_conf=min_distal_conf,
+                session_consensus=session_consensus,
             )
-            for global_peak in accepted_candidates:
-                p = global_peak - session_start
-                lo = max(0, int(p) - 7)
-                hi = min(len(session_x), int(p) + 8)
-                window = session_x[lo:hi]
-                gate_args = dict(min_kinematic_lift=min_kinematic_lift,
-                                 min_hip_lift=min_hip_lift, min_distal_conf=min_distal_conf)
-                if session_consensus:
-                    accepted = passes_peak_consensus_gate(
-                        window, float(score[p]), min_model_score=thresh, **gate_args
-                    )
-                else:
-                    enabled = min_kinematic_lift > 0 or min_hip_lift > 0 or min_distal_conf > 0
-                    accepted = not enabled or passes_kinematic_jump_gate(window, **gate_args)
-                if accepted:
-                    gated_peaks.append(global_peak)
+            raw_peak_count += session_raw
+            gated_peaks.extend(session_accepted)
 
         pred_jumps = len(gated_peaks)
 

@@ -24,7 +24,7 @@ from scipy.signal import find_peaks
 from ai08_calibration import (build_grouped_kfold_splits,
                               load_negative_intervals_map,
                               load_verified_groups_map)
-from eval_holdout import (elapsed_refractory_peaks, passes_peak_consensus_gate,
+from eval_holdout import (decode_session_peaks, elapsed_refractory_peaks, passes_peak_consensus_gate,
                            select_decoder_peak_indices, split_session_ranges,
                            standard_peak_candidates)
 from train_v18 import REVIEWED_ZERO_JUMP_PATH, apply_reviewed_zero_jump_overrides, load_features_v18
@@ -74,35 +74,47 @@ def candidate_grid() -> list[Candidate]:
     return baseline + stricter
 
 
-def prepare_records(records: list[dict[str, Any]], session: Any) -> list[PreparedRecord]:
-    """Run the fixed training model once per session; reuse scores for all candidates."""
-    input_name = session.get_inputs()[0].name
+def prepare_records(records: list[dict[str, Any]], session: Any,
+                    oof_logits: dict[str, Any] | None = None) -> list[PreparedRecord]:
+    """Run the fixed training model (or load true out-of-fold logits) once per session."""
+    input_name = session.get_inputs()[0].name if session is not None else None
     prepared = []
     for rec in apply_reviewed_zero_jump_overrides(records):
         features = np.asarray(rec["feats"], dtype=np.float32)
         timestamps = rec["ts"]
         if features.ndim != 2 or features.shape[1] < 18 or len(features) != len(timestamps):
             raise ValueError(f"Invalid feature shape or timestamps: {rec['name']}")
+        rec_name = str(rec["name"])
+        full_oof = None
+        if oof_logits is not None:
+            if rec_name not in oof_logits:
+                raise ValueError(f"Missing out-of-fold logits for training video: {rec_name}")
+            full_oof = np.asarray(oof_logits[rec_name], dtype=np.float32)
+            if full_oof.shape != (len(features), 19):
+                raise ValueError(f"Unexpected OOF logit shape for {rec_name}: {full_oof.shape}")
         sessions = []
         for lo, hi in split_session_ranges(timestamps, features=features):
             if hi - lo < 3:
                 continue
-            logits = np.asarray(session.run(None, {input_name: features[None, lo:hi, :]})[0][0])
+            if full_oof is not None:
+                logits = full_oof[lo:hi]
+            else:
+                logits = np.asarray(session.run(None, {input_name: features[None, lo:hi, :]})[0][0])
             if logits.shape != (hi - lo, 19):
-                raise ValueError(f"Unexpected model output shape: {rec['name']}: {logits.shape}")
+                raise ValueError(f"Unexpected model output shape: {rec_name}: {logits.shape}")
             probs = 1.0 / (1.0 + np.exp(-np.clip(logits, -16.0, 16.0)))
             if rec.get("is_ijrc", 0):
                 score = np.maximum(probs[:, 1], probs[:, 2]) * (0.30 + 0.70 * probs[:, 3])
             else:
                 score = probs[:, 0] * (0.35 + 0.65 * probs[:, 3])
             sessions.append((lo, hi, score))
-        prepared.append(PreparedRecord(str(rec["name"]), int(rec["gt_jumps"]),
+        prepared.append(PreparedRecord(rec_name, int(rec["gt_jumps"]),
                                        bool(rec.get("is_ijrc", 0)), timestamps, features, sessions))
     return prepared
 
 
 def accepted_peaks(rec: PreparedRecord, candidate: Candidate) -> list[int]:
-    """Return accepted global frame indices using the hold-out decoder's rules."""
+    """Return accepted global frame indices using the shared hold-out/calibration decoder."""
     accepted = []
     for start, end, scores in rec.sessions:
         distance = 3 if rec.is_ijrc else 5
@@ -110,20 +122,17 @@ def accepted_peaks(rec: PreparedRecord, candidate: Candidate) -> list[int]:
         if key not in rec.peak_cache:
             rec.peak_cache[key] = (find_peaks(scores, height=candidate.threshold, distance=distance)[0]
                                    if rec.is_ijrc else standard_peak_candidates(scores, candidate.threshold))
-        peaks = rec.peak_cache[key]
-        gated_peaks = []
-        for local_peak in peaks:
-            peak = start + int(local_peak)
-            window = rec.features[max(start, peak - 7):min(end, peak + 8)]
-            if passes_peak_consensus_gate(
-                window, float(scores[int(local_peak)]),
-                min_model_score=candidate.threshold,
-                min_kinematic_lift=candidate.min_kinematic_lift,
-                min_hip_lift=candidate.min_hip_lift,
-                min_distal_conf=candidate.min_distal_conf,
-            ):
-                gated_peaks.append(peak)
-        accepted.extend(elapsed_refractory_peaks(gated_peaks, rec.timestamps))
+        session_accepted, _ = decode_session_peaks(
+            scores, rec.features, rec.timestamps, start, end,
+            is_ijrc=rec.is_ijrc,
+            threshold=candidate.threshold,
+            min_kinematic_lift=candidate.min_kinematic_lift,
+            min_hip_lift=candidate.min_hip_lift,
+            min_distal_conf=candidate.min_distal_conf,
+            session_consensus=True,
+            candidate_peaks=rec.peak_cache[key],
+        )
+        accepted.extend(session_accepted)
     return accepted
 
 
@@ -251,6 +260,8 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--features", type=Path, default=DATASET / "features_v18.jvxbin")
     parser.add_argument("--model", type=Path, default=MODEL)
+    parser.add_argument("--oof-scores", type=Path, default=None,
+                        help="Optional .npz archive of true out-of-fold Studio logits per video name")
     parser.add_argument("--groups", type=Path, default=DATASET / "verified_groups.csv")
     parser.add_argument("--intervals", type=Path, default=DATASET / "intervals.csv")
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
@@ -271,11 +282,19 @@ def main(argv: list[str] | None = None) -> int:
     if set(negatives) - set(names):
         raise ValueError("Reviewed negative interval missing from feature cache")
 
-    import onnxruntime as ort
-    session = ort.InferenceSession(str(args.model), providers=["CPUExecutionProvider"])
-    summary = select_best(prepare_records(records, session), groups, negatives)
+    if args.oof_scores is not None:
+        with np.load(args.oof_scores) as npz:
+            oof_logits = {k: npz[k] for k in npz.files}
+        prepared = prepare_records(records, session=None, oof_logits=oof_logits)
+    else:
+        import onnxruntime as ort
+        session = ort.InferenceSession(str(args.model), providers=["CPUExecutionProvider"])
+        prepared = prepare_records(records, session)
+    summary = select_best(prepared, groups, negatives)
+    summary["evaluation_mode"] = "true_out_of_fold" if args.oof_scores is not None else "fixed_model"
     summary["input_sha256"] = {name: hashlib.sha256(path.read_bytes()).hexdigest()
-                               for name, path in zip(("features", "model", "groups", "intervals", "reviewed_zero_jump"), inputs)}
+                               for name, path in zip(("features", "model", "groups", "intervals", "reviewed_zero_jump"), inputs)
+                               if path.exists()}
     args.output.write_text(json.dumps(summary, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     print(f"GROUPED CV {summary['promotion_status']}: {summary['candidate_count']} candidates, "
           f"{summary['groups']} groups, {summary['best']['aggregate']}")
