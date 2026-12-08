@@ -286,10 +286,10 @@ jobs:
           OOF_EPOCHS: ${{ inputs.oof_epochs || '80' }}
         run: |
           case "$CFG" in
-            A) ARCH=v20; NR=0.35; PW=3.0; FG=1.5; CLW=0.15 ;;
-            B) ARCH=v18; NR=0.35; PW=3.0; FG=1.5; CLW=0.15 ;;
-            C) ARCH=v18; NR=0.25; PW=3.0; FG=1.5; CLW=0.15 ;;
-            D) ARCH=v18; NR=0.50; PW=3.0; FG=1.5; CLW=0.15 ;;
+            A) HNM=1.0 ;;
+            B) HNM=2.0 ;;
+            C) HNM=3.0 ;;
+            D) HNM=4.0 ;;
           esac
           python3 training/vm_pipeline/train_v20.py \
             --features training/dataset/features_v19_mixed.jvxbin \
@@ -297,14 +297,14 @@ jobs:
             --mode oof-fold \
             --fold-index "$FOLD" \
             --studio-only \
-            --studio-arch "$ARCH" \
+            --studio-arch v20 \
             --oof-epochs "$OOF_EPOCHS" \
             --batch-size 64 \
             --lr 3e-3 \
-            --neg-ratio "$NR" \
-            --pos-weight "$PW" \
-            --focal-gamma "$FG" \
-            --count-loss-weight "$CLW"
+            --hard-neg-mult "$HNM" \
+            --pos-weight 3.0 \
+            --focal-gamma 1.5 \
+            --count-loss-weight 0.15
       - uses: actions/upload-artifact@v4
         with:
           name: sweep-${{ matrix.config }}-fold-${{ matrix.fold }}

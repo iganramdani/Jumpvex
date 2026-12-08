@@ -162,12 +162,13 @@ def count_calibration_loss(logits, targets, mask=None):
     return (1.0 - (2.0 * inter + 1e-4) / denom).mean()
 
 
-def make_windows(records, length=192, stride=96, neg_intervals=None):
-    xs, ys, ms, positive = [], [], [], []
+def make_windows(records, length=192, stride=96, neg_intervals=None, return_hard_neg=False):
+    xs, ys, ms, positive, hard_neg = [], [], [], [], []
     for rec in records:
         feats = np.nan_to_num(np.asarray(rec['feats'], dtype=np.float32), nan=0.0, posinf=8.0, neginf=-8.0)
         if feats.ndim != 2 or feats.shape[1] != NUM_CHANNELS or len(feats) == 0:
             continue
+        is_zero_gt = int(rec.get('gt_jumps', 0)) == 0
         forbidden = np.zeros(len(feats), dtype=bool)
         if neg_intervals:
             base_name = str(rec.get('name', '')).removesuffix('#mlkit')
@@ -186,22 +187,45 @@ def make_windows(records, length=192, stride=96, neg_intervals=None):
             m = np.zeros((length, 1), np.float32)
             x[:end-start], y[:end-start] = feats[start:end], targets[start:end]
             m[:end-start, 0] = 1.0
+            is_pos = bool((y[:, :3] > 0.5).any())
+            has_forb = bool(forbidden[start:end].any())
             xs.append(x); ys.append(y); ms.append(m)
-            positive.append(bool((y[:, :3] > 0.5).any()))
+            positive.append(is_pos)
+            hard_neg.append(bool((is_zero_gt or has_forb) and not is_pos))
     if not xs:
-        return (torch.empty(0, length, NUM_CHANNELS), torch.empty(0, length, NUM_OUTPUTS),
+        base = (torch.empty(0, length, NUM_CHANNELS), torch.empty(0, length, NUM_OUTPUTS),
                 torch.empty(0, length, 1), np.empty(0, bool))
-    return (torch.from_numpy(np.stack(xs)), torch.from_numpy(np.stack(ys)),
+        return (*base, np.empty(0, bool)) if return_hard_neg else base
+    base = (torch.from_numpy(np.stack(xs)), torch.from_numpy(np.stack(ys)),
             torch.from_numpy(np.stack(ms)), np.asarray(positive))
+    return (*base, np.asarray(hard_neg)) if return_hard_neg else base
+
+
+def epoch_window_indices(positive, hard_neg, seed=42, hard_neg_mult=2.0):
+    """Keep 100% of positive & normal windows every epoch, plus oversampled dedicated hard negatives."""
+    n = len(positive)
+    rng = np.random.default_rng(seed)
+    all_idx = np.arange(n, dtype=np.int64)
+    hn_idx = np.flatnonzero(hard_neg)
+    extra = int(round(len(hn_idx) * max(0.0, float(hard_neg_mult) - 1.0)))
+    if len(hn_idx) and extra > 0:
+        extra_draw = rng.choice(hn_idx, size=extra, replace=extra > len(hn_idx))
+        draw = np.concatenate([all_idx, extra_draw])
+    else:
+        draw = all_idx.copy()
+    rng.shuffle(draw)
+    return draw
 
 
 def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=None,
           count_loss_weight=0.15, neg_intervals=None, studio_only=False,
           lr=3e-3, pos_weight=3.0, focal_gamma=1.5, neg_ratio=0.25,
-          studio_arch='v18', use_ema=True):
+          studio_arch='v20', use_ema=True, hard_neg_mult=2.0):
     torch.manual_seed(seed)
     np.random.seed(seed)
-    x_raw, y, m, positive = make_windows(apply_reviewed_zero_jump_overrides(records), neg_intervals=neg_intervals)
+    x_raw, y, m, positive, hard_neg = make_windows(
+        apply_reviewed_zero_jump_overrides(records), neg_intervals=neg_intervals, return_hard_neg=True
+    )
     if len(x_raw) == 0:
         raise ValueError('no nonempty training windows')
     valid_frames = x_raw[m.squeeze(-1) > 0]
@@ -235,7 +259,8 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
         if live is not None:
             live.train()
         train_losses = []
-        for ids in np.array_split(balanced_window_indices(positive, len(x_raw), seed + epoch, neg_ratio=neg_ratio), max(1, (len(x_raw) + batch_size - 1) // batch_size)):
+        ep_idx = epoch_window_indices(positive, hard_neg, seed=seed + epoch, hard_neg_mult=hard_neg_mult)
+        for ids in np.array_split(ep_idx, max(1, (len(ep_idx) + batch_size - 1) // batch_size)):
             if not len(ids):
                 continue
             xb_raw, yb, mb = x_raw[ids].to(device), y[ids].to(device), m[ids].to(device)
@@ -335,8 +360,9 @@ def main():
     p.add_argument('--focal-gamma', type=float, default=1.5)
     p.add_argument('--count-loss-weight', type=float, default=0.15)
     p.add_argument('--neg-ratio', type=float, default=0.25)
-    p.add_argument('--studio-arch', choices=['v18', 'v20'], default='v18')
+    p.add_argument('--studio-arch', choices=['v18', 'v20'], default='v20')
     p.add_argument('--no-ema', action='store_true')
+    p.add_argument('--hard-neg-mult', type=float, default=2.0)
     args = p.parse_args()
     if args.batch_size < 1 or (args.num_threads is not None and args.num_threads < 1):
         p.error('batch size and thread count must be positive')
@@ -355,7 +381,7 @@ def main():
     args.out_dir.mkdir(parents=True, exist_ok=True)
     hp = dict(lr=args.lr, pos_weight=args.pos_weight, focal_gamma=args.focal_gamma,
               count_loss_weight=args.count_loss_weight, neg_ratio=args.neg_ratio,
-              studio_arch=args.studio_arch, use_ema=not args.no_ema)
+              studio_arch=args.studio_arch, use_ema=not args.no_ema, hard_neg_mult=args.hard_neg_mult)
 
     if args.oof_epochs > 0 and args.mode != 'refit-final':
         oof_scores = {}
