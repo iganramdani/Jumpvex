@@ -167,6 +167,23 @@ class TrainV20Tests(unittest.TestCase):
         coup = studio._kinematic_coupling(x_shuf)
         self.assertLess(float(coup[0, 2, 0]), -0.5)
 
+    def test_evidential_ds_fusion_conflict_and_loss(self):
+        ds = v20.DempsterShaferFusion()
+        # Extreme contradiction: sensor 1 says 100% Skipping, sensor 2 says 100% Shuffle
+        b1 = torch.tensor([[[0.0], [1.0], [0.0]]])
+        b2 = torch.tensor([[[0.0], [0.0], [1.0]]])
+        u = torch.tensor([[[0.0]]])
+        bf, uf = ds([b1, b2], [u, u])
+        self.assertTrue(torch.isfinite(bf).all())
+        self.assertTrue(torch.isfinite(uf).all())
+        studio = v20.StudioMultiScaleGru(hidden=16)
+        x = torch.randn(2, 16, 20)
+        logits, alphas = studio.forward_with_evidence(x)
+        self.assertEqual(len(alphas), 4)
+        loss = v20.evidential_mse_loss(alphas, torch.tensor([[1] * 16, [2] * 16]))
+        self.assertTrue(torch.isfinite(loss))
+
+
 
 
 

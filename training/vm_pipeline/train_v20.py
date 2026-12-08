@@ -78,8 +78,63 @@ class LiveCausalJvx9(nn.Module):
         return self.head(h).transpose(1, 2)
 
 
+class EvidentialExpert(nn.Module):
+    """Single-modality Evidential head producing Dirichlet belief & epistemic uncertainty (stateless, ONNX-safe)."""
+    def __init__(self, in_ch: int, hidden: int = 24, num_classes: int = 3):
+        super().__init__()
+        self.net = nn.Sequential(
+            nn.Conv1d(in_ch, hidden, 3, padding=1),
+            nn.SiLU(),
+            nn.Conv1d(hidden, hidden, 3, padding=2, dilation=2),
+            nn.SiLU(),
+            nn.Conv1d(hidden, num_classes, 1),
+        )
+        self.num_classes = num_classes
+
+    def forward(self, x: torch.Tensor):
+        evidence = F.softplus(self.net(x)).clamp(max=20.0)
+        alpha = evidence + 1.0
+        strength = alpha.sum(dim=1, keepdim=True)
+        return evidence / strength, float(self.num_classes) / strength, alpha
+
+
+class DempsterShaferFusion(nn.Module):
+    """Reduced Dempster-Shafer rule combining N modality beliefs & uncertainties with conflict clamp."""
+    def combine_two(self, b1: torch.Tensor, u1: torch.Tensor, b2: torch.Tensor, u2: torch.Tensor):
+        conflict = (b1.sum(dim=1, keepdim=True) * b2.sum(dim=1, keepdim=True)
+                    - (b1 * b2).sum(dim=1, keepdim=True)).clamp(0.0, 0.999)
+        inv = 1.0 / (1.0 - conflict + 1e-6)
+        return (b1 * b2 + b1 * u2 + b2 * u1) * inv, (u1 * u2) * inv
+
+    def forward(self, beliefs: list, uncertainties: list):
+        b, u = beliefs[0], uncertainties[0]
+        for i in range(1, len(beliefs)):
+            b, u = self.combine_two(b, u, beliefs[i], uncertainties[i])
+        return b, u
+
+
+def evidential_mse_loss(alphas: list, target_cls: torch.Tensor, mask=None) -> torch.Tensor:
+    """Numerically stable Evidential Dirichlet MSE + variance loss over 3 classes [Idle, Skipping, Shuffle]."""
+    if not alphas or target_cls.numel() == 0:
+        return target_cls.float().sum() * 0.0
+    y = F.one_hot(target_cls.clamp(0, 2), num_classes=3).permute(0, 2, 1).float()  # [B, 3, T]
+    valid = torch.ones_like(target_cls, dtype=torch.float32)
+    if mask is not None:
+        valid = (torch.isfinite(mask.squeeze(-1)) & (mask.squeeze(-1) > 0)).float()
+    denom = valid.sum().clamp(min=1.0)
+    total = 0.0
+    for alpha in alphas:
+        s = alpha.sum(dim=1, keepdim=True).clamp(min=3.0)
+        p = alpha / s
+        err = (y - p).pow(2)
+        var = p * (1.0 - p) / (s + 1.0)
+        per_frame = (err + var).sum(dim=1)
+        total = total + (per_frame * valid).sum() / denom
+    return total / len(alphas)
+
+
 class StudioMultiScaleGru(nn.Module):
-    """ONNX-exportable BiGRU + Multi-Scale TCN + SE with internal skipping-vs-shuffle kinematic coupling."""
+    """ONNX-exportable BiGRU + Multi-Scale TCN + SE + 4-Expert Evidential Dempster-Shafer Gate."""
     def __init__(self, in_ch=NUM_CHANNELS, out_ch=NUM_OUTPUTS, hidden=48):
         super().__init__()
         self.register_buffer('norm_mean', torch.zeros(in_ch))
@@ -95,6 +150,12 @@ class StudioMultiScaleGru(nn.Module):
             nn.Sigmoid(),
         )
         self.head = nn.Linear(hidden, out_ch)
+        # 4 Evidential Experts: Lower(14), Upper/Wrist(8), Audio(2), OpticalRope(2)
+        self.expert_lower = EvidentialExpert(14, hidden=24, num_classes=3)
+        self.expert_upper = EvidentialExpert(8, hidden=16, num_classes=3)
+        self.expert_audio = EvidentialExpert(2, hidden=12, num_classes=3)
+        self.expert_rope = EvidentialExpert(2, hidden=12, num_classes=3)
+        self.ds_fusion = DempsterShaferFusion()
 
     @staticmethod
     def _kinematic_coupling(normed: torch.Tensor) -> torch.Tensor:
@@ -107,26 +168,46 @@ class StudioMultiScaleGru(nn.Module):
         d_w_span, d_w_cross = diff[..., 10], diff[..., 11]
         d_yaw = diff[..., 13]
         return torch.stack([
-            (d_knee_l * d_knee_r).clamp(-8.0, 8.0),                     # knee anti-coupling (Running Man)
-            (d_knee_l - d_knee_r).abs().clamp(0.0, 8.0),                # alternating knee drive
-            d_yaw.abs().clamp(0.0, 8.0),                                # torso yaw twist (Charleston/T-Step)
-            (d_foot_l.abs() + d_foot_r.abs()).clamp(0.0, 8.0),          # heel-flick / toe-tap flip
-            (d_w_span * d_w_span + d_w_cross * d_w_cross).clamp(0.0, 8.0),  # cyclic wrist motion energy
-            (d_hip * d_ank_min).clamp(-8.0, 8.0),                       # hip-ankle vertical co-bounce
+            (d_knee_l * d_knee_r).clamp(-8.0, 8.0),                     # 0: knee anti-coupling (Running Man)
+            (d_knee_l - d_knee_r).abs().clamp(0.0, 8.0),                # 1: alternating knee drive
+            d_yaw.abs().clamp(0.0, 8.0),                                # 2: torso yaw twist (Charleston/T-Step)
+            (d_foot_l.abs() + d_foot_r.abs()).clamp(0.0, 8.0),          # 3: heel-flick / toe-tap flip
+            (d_w_span * d_w_span + d_w_cross * d_w_cross).clamp(0.0, 8.0),  # 4: cyclic wrist motion energy
+            (d_hip * d_ank_min).clamp(-8.0, 8.0),                       # 5: hip-ankle vertical co-bounce
         ], dim=-1)
 
-    def forward(self, features):
+    def forward_with_evidence(self, features: torch.Tensor):
         clean = torch.nan_to_num(features, nan=0.0, posinf=8.0, neginf=-8.0)
         normed = ((clean - self.norm_mean) / self.norm_std.clamp(min=1e-4)).clamp(-8.0, 8.0)
-        enriched = torch.cat([normed, self._kinematic_coupling(normed)], dim=-1)
+        coup = self._kinematic_coupling(normed)
+        enriched = torch.cat([normed, coup], dim=-1)
         x = F.relu(self.stem(enriched))
         g, _ = self.gru(x)
         h = x + g
         c = h.transpose(1, 2)
         c_ms = sum(F.relu(conv(c)) for conv in self.convs) / len(self.convs)
         se_scale = self.se(c_ms.mean(dim=2, keepdim=True))
-        h = h + (c_ms * se_scale).transpose(1, 2)
-        return self.head(h)
+        logits = self.head(h + (c_ms * se_scale).transpose(1, 2))
+
+        # 4-Expert Evidential Dempster-Shafer Gate
+        f_lower = torch.cat([normed[..., 0:10], coup[..., 0:2], coup[..., 3:4], coup[..., 5:6]], dim=-1).transpose(1, 2)
+        f_upper = torch.cat([normed[..., 10:16], coup[..., 2:3], coup[..., 4:5]], dim=-1).transpose(1, 2)
+        f_audio = normed[..., 16:18].transpose(1, 2)
+        f_rope = normed[..., 18:20].transpose(1, 2)
+        b1, u1, a1 = self.expert_lower(f_lower)
+        b2, u2, a2 = self.expert_upper(f_upper)
+        b3, u3, a3 = self.expert_audio(f_audio)
+        b4, u4, a4 = self.expert_rope(f_rope)
+        fused_b, fused_u = self.ds_fusion([b1, b2, b3, b4], [u1, u2, u3, u4])
+        # Gate jump-peak logits [0:3] by log(skip_belief * (1 - uncertainty))
+        skip_conf = (fused_b[:, 1, :] * (1.0 - fused_u[:, 0, :])).clamp(1e-3, 1.0)
+        gate_bias = torch.log(skip_conf).clamp(-6.0, 0.0).unsqueeze(-1)
+        gated_logits = torch.cat([logits[..., :3] + gate_bias, logits[..., 3:]], dim=-1)
+        return gated_logits, [a1, a2, a3, a4]
+
+    def forward(self, features: torch.Tensor) -> torch.Tensor:
+        logits, _ = self.forward_with_evidence(features)
+        return logits
 
 
 def event_peak_focal_loss(logits, targets, gamma=1.5, mask=None, pos_weight=3.0):
@@ -293,10 +374,22 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
             if not len(ids):
                 continue
             xb_raw, yb, mb = x_raw[ids].to(device), y[ids].to(device), m[ids].to(device)
+            hn_b = torch.from_numpy(hard_neg[ids]).to(device)
             xb_aug, yb_aug, _, mb_aug = apply_biomechanical_augment(xb_raw, yb, is_live=False, fw=mb)
-            studio_out = studio(xb_aug)
+            if hasattr(studio, 'forward_with_evidence'):
+                studio_out, alphas = studio.forward_with_evidence(xb_aug)
+                is_skip = (yb_aug[..., 3] > 0.5) | (yb_aug[..., :3] > 0.5).any(dim=-1)
+                target_cls = torch.where(is_skip, torch.ones_like(is_skip, dtype=torch.long),
+                                         torch.where(hn_b.unsqueeze(1).expand_as(is_skip),
+                                                     torch.full_like(is_skip, 2, dtype=torch.long),
+                                                     torch.zeros_like(is_skip, dtype=torch.long)))
+                edl_loss = 0.25 * evidential_mse_loss(alphas, target_cls, mask=mb_aug)
+            else:
+                studio_out = studio(xb_aug)
+                edl_loss = 0.0
             loss = (event_peak_focal_loss(studio_out, yb_aug, gamma=focal_gamma, mask=mb_aug, pos_weight=pos_weight)
-                    + count_loss_weight * count_calibration_loss(studio_out, yb_aug, mask=mb_aug))
+                    + count_loss_weight * count_calibration_loss(studio_out, yb_aug, mask=mb_aug)
+                    + edl_loss)
             if live is not None:
                 live_out = live(((xb_aug - mean_d) / std_d).clamp(-8.0, 8.0))
                 loss = (loss
