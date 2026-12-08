@@ -36,8 +36,8 @@ def validate_training_sources(records, groups, dataset_dir):
     return folds
 
 
-def balanced_window_indices(positive, count=None, seed=42):
-    """Draw equal positive and negative windows, with replacement only as needed."""
+def balanced_window_indices(positive, count=None, seed=42, neg_ratio=0.5):
+    """Draw positive and negative windows at the requested neg_ratio, with replacement only as needed."""
     labels = np.asarray(positive, dtype=bool)
     if labels.ndim != 1:
         raise ValueError('positive must be one-dimensional')
@@ -48,8 +48,9 @@ def balanced_window_indices(positive, count=None, seed=42):
     pos, neg = np.flatnonzero(labels), np.flatnonzero(~labels)
     if not len(pos) or not len(neg):
         return rng.choice(np.arange(len(labels)), size=n, replace=n > len(labels))
-    n_pos = n // 2
-    n_neg = n - n_pos
+    r = min(max(float(neg_ratio), 0.0), 1.0)
+    n_neg = int(round(n * r))
+    n_pos = n - n_neg
     draw = np.concatenate([rng.choice(pos, n_pos, replace=n_pos > len(pos)),
                            rng.choice(neg, n_neg, replace=n_neg > len(neg))])
     rng.shuffle(draw)
@@ -99,8 +100,8 @@ class StudioMultiScaleGru(nn.Module):
         return self.head(h)
 
 
-def event_peak_focal_loss(logits, targets, gamma=1.5, mask=None, pos_weight=4.0):
-    """Stable focal BCE. Every negative frame has unit weight; positive frames get pos_weight."""
+def event_peak_focal_loss(logits, targets, gamma=1.5, mask=None, pos_weight=3.0):
+    """Stable soft-target focal BCE matching v18: pos_w on jump-peak channels 0..2, unit weight elsewhere."""
     if logits.shape != targets.shape:
         raise ValueError('logits and targets must have equal shapes')
     if logits.numel() == 0:
@@ -110,10 +111,19 @@ def event_peak_focal_loss(logits, targets, gamma=1.5, mask=None, pos_weight=4.0)
         valid = valid & torch.isfinite(mask) & (mask > 0)
     safe_logits = torch.where(valid, logits, torch.zeros_like(logits)).clamp(-30, 30)
     safe_targets = torch.where(valid, targets, torch.zeros_like(targets)).clamp(0, 1)
-    bce = F.binary_cross_entropy_with_logits(safe_logits, safe_targets, reduction='none')
-    pt = torch.exp(-bce)
-    cls_w = torch.where(safe_targets > 0.25, float(max(1.0, pos_weight)), 1.0)
-    loss = cls_w * (1 - pt).pow(max(0.0, float(gamma))) * bce
+    ch = logits.shape[-1]
+    pos_w = torch.ones(ch, device=logits.device, dtype=logits.dtype)
+    pw = float(max(1.0, pos_weight))
+    if ch >= 3:
+        pos_w[0] = pw
+        pos_w[1] = max(1.0, pw * 0.8333)
+        pos_w[2] = max(1.0, pw * 0.8333)
+    else:
+        pos_w.fill_(pw)
+    bce = F.binary_cross_entropy_with_logits(safe_logits, safe_targets, pos_weight=pos_w, reduction='none')
+    probs = torch.sigmoid(safe_logits)
+    pt = safe_targets * probs + (1.0 - safe_targets) * (1.0 - probs)
+    loss = (1.0 - pt).clamp(min=1e-4).pow(max(0.0, float(gamma))) * bce
     return (loss * valid.to(loss.dtype)).sum() / valid.sum().clamp(min=1)
 
 
@@ -136,7 +146,7 @@ def export_jvx9(model, norm_mean, norm_std, out_path):
 
 
 def count_calibration_loss(logits, targets, mask=None):
-    """Smooth-L1 count loss on jump-event channels (0..2) over valid unpadded frames."""
+    """Soft Dice loss on jump-event channels (0..2) over valid unpadded frames (matching v18)."""
     if logits.numel() == 0:
         return logits.sum() * 0.0
     ev_logits = logits[..., :3]
@@ -147,10 +157,9 @@ def count_calibration_loss(logits, targets, mask=None):
     probs = torch.sigmoid(torch.where(valid, ev_logits, torch.zeros_like(ev_logits)).clamp(-30, 30))
     safe_targets = torch.where(valid, ev_targets, torch.zeros_like(ev_targets)).clamp(0, 1)
     v = valid.to(probs.dtype)
-    pred_count = (probs * v).sum(dim=1)
-    true_count = (safe_targets * v).sum(dim=1)
-    denom = v.sum(dim=1).clamp(min=1.0)
-    return F.smooth_l1_loss(pred_count / denom, true_count / denom)
+    inter = (probs * safe_targets * v).sum(dim=1)
+    denom = (probs * v).sum(dim=1) + (safe_targets * v).sum(dim=1) + 1e-4
+    return (1.0 - (2.0 * inter + 1e-4) / denom).mean()
 
 
 def make_windows(records, length=192, stride=96, neg_intervals=None):
@@ -188,7 +197,7 @@ def make_windows(records, length=192, stride=96, neg_intervals=None):
 
 def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=None,
           count_loss_weight=0.15, neg_intervals=None, studio_only=False,
-          lr=3e-3, pos_weight=12.0, focal_gamma=1.0):
+          lr=3e-3, pos_weight=3.0, focal_gamma=1.5, neg_ratio=0.25):
     torch.manual_seed(seed)
     np.random.seed(seed)
     x_raw, y, m, positive = make_windows(apply_reviewed_zero_jump_overrides(records), neg_intervals=neg_intervals)
@@ -219,7 +228,7 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
         if live is not None:
             live.train()
         train_losses = []
-        for ids in np.array_split(balanced_window_indices(positive, len(x_raw), seed + epoch), max(1, (len(x_raw) + batch_size - 1) // batch_size)):
+        for ids in np.array_split(balanced_window_indices(positive, len(x_raw), seed + epoch, neg_ratio=neg_ratio), max(1, (len(x_raw) + batch_size - 1) // batch_size)):
             if not len(ids):
                 continue
             xb_raw, yb, mb = x_raw[ids].to(device), y[ids].to(device), m[ids].to(device)
@@ -303,9 +312,10 @@ def main():
     p.add_argument('--batch-size', type=int, default=64)
     p.add_argument('--num-threads', type=int)
     p.add_argument('--lr', type=float, default=3e-3)
-    p.add_argument('--pos-weight', type=float, default=12.0)
-    p.add_argument('--focal-gamma', type=float, default=1.0)
+    p.add_argument('--pos-weight', type=float, default=3.0)
+    p.add_argument('--focal-gamma', type=float, default=1.5)
     p.add_argument('--count-loss-weight', type=float, default=0.15)
+    p.add_argument('--neg-ratio', type=float, default=0.25)
     args = p.parse_args()
     if args.batch_size < 1 or (args.num_threads is not None and args.num_threads < 1):
         p.error('batch size and thread count must be positive')
@@ -323,7 +333,7 @@ def main():
     device = 'cuda' if torch.cuda.is_available() else 'cpu'
     args.out_dir.mkdir(parents=True, exist_ok=True)
     hp = dict(lr=args.lr, pos_weight=args.pos_weight, focal_gamma=args.focal_gamma,
-              count_loss_weight=args.count_loss_weight)
+              count_loss_weight=args.count_loss_weight, neg_ratio=args.neg_ratio)
 
     if args.oof_epochs > 0 and args.mode != 'refit-final':
         oof_scores = {}

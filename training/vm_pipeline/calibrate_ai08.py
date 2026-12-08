@@ -223,6 +223,7 @@ def select_best(prepared: list[PreparedRecord], groups: dict[str, str],
     min_strict_acc = 94.0
     best_key = best = None
     promoted_key = promoted = None
+    unconstrained_key = unconstrained = None
     pareto = {}
     for candidate in candidates:
         metrics = [score_records(prepared, val, candidate, negatives) for _, val in folds]
@@ -242,6 +243,10 @@ def select_best(prepared: list[PreparedRecord], groups: dict[str, str],
                                "negative_intervals": sum(m["negative_intervals"] for m in metrics),
                                "negative_intervals_without_frames": empty_neg},
                  "folds": [{**fold_groups[i], **metrics[i]} for i in range(5)]}
+        u_key = (-strict, fp, -volume, candidate.threshold)
+        if unconstrained_key is None or u_key < unconstrained_key:
+            unconstrained_key = u_key
+            unconstrained = {"parameters": candidate.__dict__, "aggregate": entry["aggregate"]}
         for budget in (0, 1, 3):
             rank = (-strict, fp, *key[2:])
             if fp <= budget and (budget not in pareto or rank < pareto[budget][0]):
@@ -256,6 +261,7 @@ def select_best(prepared: list[PreparedRecord], groups: dict[str, str],
             promoted = entry
     return {"method": "grouped_5fold_fixed_model_session_consensus",
             "selection": "minimum reviewed-negative FP, maximum strict, maximum volume, ascending parameters",
+            "unconstrained_best": unconstrained,
             "best_strict_by_fp_budget": {str(n): pareto[n][1] if n in pareto else None for n in (0, 1, 3)},
             "promotion_floor_strict_acc": min_strict_acc,
             "eligible_for_promotion": promoted is not None,
