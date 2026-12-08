@@ -604,9 +604,10 @@ def main() -> int:
             for row in reader:
                 if len(row) >= 7:
                     fname = row[2].strip()
+                    dur_s = float(row[3].strip()) if row[3].strip() else 0.0
                     gt = int(row[4].strip())
                     notes = row[6].strip()
-                    is_ijrc = 1 if ("ijrc" in notes.lower() or "speed" in notes.lower() or "sprint" in notes.lower()) else 0
+                    is_ijrc = 1 if ("ijrc" in notes.lower() or "speed" in notes.lower() or "sprint" in notes.lower() or (dur_s > 0.0 and (gt / dur_s) >= 4.0)) else 0
                     gt_map[fname] = (gt, is_ijrc, notes)
 
     load_gt_csv(Path(args.gt_csv))

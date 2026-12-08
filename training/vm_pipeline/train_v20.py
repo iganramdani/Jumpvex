@@ -99,18 +99,16 @@ class EvidentialExpert(nn.Module):
 
 
 class DempsterShaferFusion(nn.Module):
-    """Reduced Dempster-Shafer rule combining N modality beliefs & uncertainties with conflict clamp."""
-    def combine_two(self, b1: torch.Tensor, u1: torch.Tensor, b2: torch.Tensor, u2: torch.Tensor):
-        conflict = (b1.sum(dim=1, keepdim=True) * b2.sum(dim=1, keepdim=True)
-                    - (b1 * b2).sum(dim=1, keepdim=True)).clamp(0.0, 0.999)
-        inv = 1.0 / (1.0 - conflict + 1e-6)
-        return (b1 * b2 + b1 * u2 + b2 * u1) * inv, (u1 * u2) * inv
-
+    """Symmetric N-way Yager's Rule: routes all multi-sensor conflict mass directly to uncertainty (zero 1/(1-K))."""
     def forward(self, beliefs: list, uncertainties: list):
-        b, u = beliefs[0], uncertainties[0]
+        plaus_prod = beliefs[0] + uncertainties[0]
+        u_prod = uncertainties[0]
         for i in range(1, len(beliefs)):
-            b, u = self.combine_two(b, u, beliefs[i], uncertainties[i])
-        return b, u
+            plaus_prod = plaus_prod * (beliefs[i] + uncertainties[i])
+            u_prod = u_prod * uncertainties[i]
+        b_joint = (plaus_prod - u_prod).clamp(min=0.0)
+        u_fused = (1.0 - b_joint.sum(dim=1, keepdim=True)).clamp(0.0, 1.0)
+        return b_joint, u_fused
 
 
 def evidential_mse_loss(alphas: list, target_cls: torch.Tensor, mask=None) -> torch.Tensor:
