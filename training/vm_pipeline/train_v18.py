@@ -121,7 +121,10 @@ def build_count_calibrated_targets(rec: dict) -> np.ndarray:
         sig = 0.55 * hip + 0.25 * np.maximum(l_ank, r_ank) + 0.20 * aud_mad * 0.25
         min_dist = 5
 
-    peaks, props = find_peaks(sig, distance=min_dist, prominence=0.02)
+    # SciPy applies height before distance, so excluded peaks cannot suppress nearby valid centers.
+    forbidden = rec.get("forbidden_centers")
+    min_height = np.where(forbidden, np.inf, -np.inf) if forbidden is not None else None
+    peaks, _ = find_peaks(sig, height=min_height, distance=min_dist, prominence=0.02)
     if len(peaks) > gt:
         # Keep top-gt strongest peaks matching verified ground-truth count
         order = np.argsort(sig[peaks])[::-1][:gt]

@@ -31,7 +31,7 @@ on:
       - 'training/**'
 
 jobs:
-  train-and-verify:
+  prepare:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -45,6 +45,14 @@ jobs:
 
       - name: Set up Rust toolchain
         uses: dtolnay/rust-toolchain@stable
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            app/src/main/rust/target
+          key: cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('app/src/main/rust/Cargo.lock', 'app/src/main/rust/Cargo.toml', 'app/src/main/rust/src/**') }}
 
       - name: Run Rust unit tests
         run: |
@@ -79,41 +87,36 @@ jobs:
         run: |
           python3 training/vm_pipeline/extract_poses.py --mixed-backbone --out-bin training/dataset/features_v19_mixed.jvxbin --out-manifest training/dataset/manifest_v19_mixed.tsv
 
-      - name: Train models (v20 balanced TCN/GRU or v18 legacy)
-        if: github.event_name == 'workflow_dispatch'
-        env:
-          PIPELINE: ${{ inputs.pipeline || 'v20' }}
-          TRAIN_EPOCHS: ${{ inputs.epochs || '120' }}
-          OOF_EPOCHS: ${{ inputs.oof_epochs || '40' }}
-        run: |
-          if [ "${PIPELINE}" = "v20" ]; then
-            python3 training/vm_pipeline/train_v20.py \
-              --features training/dataset/features_v19_mixed.jvxbin \
-              --out-dir training/models \
-              --oof-epochs "${OOF_EPOCHS}" \
-              --epochs "${TRAIN_EPOCHS}"
-            python3 training/vm_pipeline/calibrate_ai08.py \
-              --features training/dataset/features_v19_mixed.jvxbin \
-              --model training/models/studio_temporal_v20.onnx \
-              --oof-scores training/models/oof_studio_scores_v20.npz \
-              --output training/models/ai08_grouped_cv_summary_v20.json
-          else
-            python3 training/vm_pipeline/train_v18.py --features-bin training/dataset/features_v19_mixed.jvxbin --mixed-backbone --epochs "${TRAIN_EPOCHS}" --focal-gamma 1.5 --count-loss-weight 0.15
-            python3 training/vm_pipeline/export_and_verify.py --check
-          fi
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'workflow_dispatch' && inputs.pipeline == 'v20'
+        with:
+          name: prepared-v20
+          path: |
+            training/dataset/features_v19_mixed.jvxbin
+            training/dataset/manifest_v19_mixed.tsv
+          if-no-files-found: error
 
-      - name: Evaluate [AI-04] 21-video Strict Hold-Out Release Gate
-        if: github.event_name == 'workflow_dispatch' && inputs.run_holdout == true
+      - uses: actions/upload-artifact@v4
+        if: inputs.pipeline == 'v20' && inputs.run_holdout
+        with:
+          name: extractor-wheel
+          path: app/src/main/rust/target/wheels/*.whl
+          if-no-files-found: error
+
+      - name: Legacy training
+        if: github.event_name == 'workflow_dispatch' && inputs.pipeline == 'v18'
         env:
-          PIPELINE: ${{ inputs.pipeline || 'v20' }}
+          EPOCHS: ${{ inputs.epochs }}
         run: |
-          STUDIO_ONNX="app/src/main/assets/models/studio_temporal_v18.onnx"
-          EXTRA_ARGS=""
-          if [ "${PIPELINE}" = "v20" ]; then
-            STUDIO_ONNX="training/models/studio_temporal_v20.onnx"
-            EXTRA_ARGS=$(python3 -c "import json, sys; d=json.load(open('training/models/ai08_grouped_cv_summary_v20.json')); p=(d.get('promoted') or {}).get('parameters'); sys.exit('STOP: No promoted OOF candidate — skipping hold-out extraction.') if not p else print(f\"--session-consensus --thresh {p['threshold']} --min-kinematic-lift {p['min_kinematic_lift']} --min-hip-lift {p['min_hip_lift']} --min-distal-conf {p['min_distal_conf']}\")")
-            echo "Using promoted v20 OOF decoder args: ${EXTRA_ARGS}"
-          fi
+          python3 training/vm_pipeline/train_v18.py --features-bin training/dataset/features_v19_mixed.jvxbin --mixed-backbone --epochs "$EPOCHS" --focal-gamma 1.5 --count-loss-weight 0.15
+          python3 training/vm_pipeline/export_and_verify.py --check
+
+      - name: Legacy holdout
+        if: inputs.pipeline == 'v18' && inputs.run_holdout
+        env:
+          STUDIO_ONNX: app/src/main/assets/models/studio_temporal_v18.onnx
+          EXTRA_ARGS: ''
+        run: |
           python3 training/vm_pipeline/extract_poses.py \
             --manifest training/dataset/manifest_holdout20.tsv \
             --gt-csv training/dataset/ground_truth_holdout20.csv \
@@ -125,14 +128,132 @@ jobs:
             ${EXTRA_ARGS} \
             --verbose
 
-      - name: Upload trained models artifact
-        if: always() && github.event_name == 'workflow_dispatch'
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
+        if: inputs.pipeline == 'v18'
+        with:
+          name: jumpvex-v18-models
+          path: |
+            app/src/main/assets/models/live_causal_v18.jvxmodel
+            app/src/main/assets/models/studio_temporal_v18.onnx
+            app/src/test/resources/golden_vectors_v18.json
+
+  oof:
+    needs: prepare
+    if: github.event_name == 'workflow_dispatch' && inputs.pipeline == 'v20'
+    strategy:
+      matrix:
+        fold: [0, 1, 2, 3, 4]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: pip install -r training/vm_pipeline/requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          name: prepared-v20
+          path: training/dataset
+      - env:
+          EPOCHS: ${{ inputs.oof_epochs }}
+        run: python3 training/vm_pipeline/train_v20.py --features training/dataset/features_v19_mixed.jvxbin --out-dir training/models --num-threads "$(nproc)" --mode oof-fold --fold-index ${{ matrix.fold }} --studio-only --oof-epochs "$EPOCHS"
+      - uses: actions/upload-artifact@v4
+        with:
+          if-no-files-found: error
+          name: fold-${{ matrix.fold }}
+          path: |
+            training/models/oof_fold_${{ matrix.fold }}.npz
+
+  refit-final:
+    needs: prepare
+    if: github.event_name == 'workflow_dispatch' && inputs.pipeline == 'v20'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: pip install -r training/vm_pipeline/requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          name: prepared-v20
+          path: training/dataset
+      - env:
+          EPOCHS: ${{ inputs.epochs }}
+        run: python3 training/vm_pipeline/train_v20.py --features training/dataset/features_v19_mixed.jvxbin --out-dir training/models --num-threads "$(nproc)" --mode refit-final --epochs "$EPOCHS"
+      - uses: actions/upload-artifact@v4
+        with:
+          if-no-files-found: error
+          name: refit-models
+          path: |
+            training/models/live_causal_v20.jvxmodel
+            training/models/studio_temporal_v20.onnx
+
+  calibrate-and-gate:
+    needs: [oof, refit-final]
+    if: github.event_name == 'workflow_dispatch' && inputs.pipeline == 'v20'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: pip install -r training/vm_pipeline/requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          name: prepared-v20
+          path: training/dataset
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: fold-*
+          merge-multiple: true
+          path: training/models
+      - uses: actions/download-artifact@v4
+        with:
+          name: refit-models
+          path: training/models
+      - id: calibration
+        run: |
+          python3 training/vm_pipeline/merge_oof.py training/dataset/features_v19_mixed.jvxbin training/models training/models/oof_studio_scores_v20.npz
+          python3 training/vm_pipeline/calibrate_ai08.py --features training/dataset/features_v19_mixed.jvxbin --model training/models/studio_temporal_v20.onnx --oof-scores training/models/oof_studio_scores_v20.npz --output training/models/ai08_grouped_cv_summary_v20.json
+          jq -r '"promoted=\(.promoted != null)"' training/models/ai08_grouped_cv_summary_v20.json >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: v20-diagnostics
+          path: |
+            training/models/ai08_grouped_cv_summary_v20.json
+            training/models/oof_studio_scores_v20.npz
+      - uses: actions/download-artifact@v4
+        if: inputs.run_holdout && steps.calibration.outputs.promoted == 'true'
+        with:
+          name: extractor-wheel
+          path: wheels
+      - name: Strict holdout
+        if: inputs.run_holdout && steps.calibration.outputs.promoted == 'true'
+        env:
+          STUDIO_ONNX: training/models/studio_temporal_v20.onnx
+        run: |
+          pip install wheels/*.whl
+          EXTRA_ARGS=$(jq -r '.promoted.parameters | "--session-consensus --thresh \(.threshold) --min-kinematic-lift \(.min_kinematic_lift) --min-hip-lift \(.min_hip_lift) --min-distal-conf \(.min_distal_conf)"' training/models/ai08_grouped_cv_summary_v20.json)
+          python3 training/vm_pipeline/extract_poses.py \
+            --manifest training/dataset/manifest_holdout20.tsv \
+            --gt-csv training/dataset/ground_truth_holdout20.csv \
+            --out-bin training/dataset/features_holdout20.jvxbin \
+            --out-manifest /tmp/manifest_holdout20_out.tsv
+          python3 training/vm_pipeline/eval_holdout.py \
+            --features-bin training/dataset/features_holdout20.jvxbin \
+            --studio-onnx "${STUDIO_ONNX}" \
+            ${EXTRA_ARGS} \
+            --verbose
+
+      - uses: actions/upload-artifact@v4
+        if: steps.calibration.outputs.promoted == 'true'
         with:
           name: jumpvex-v20-models
           path: |
-            **/*.jvxmodel
-            **/*.onnx
+            training/models/live_causal_v20.jvxmodel
+            training/models/studio_temporal_v20.onnx
             training/models/ai08_grouped_cv_summary_v20.json
-            app/src/test/resources/golden_vectors_v18.json
-          if-no-files-found: warn

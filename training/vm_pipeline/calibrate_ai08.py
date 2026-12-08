@@ -153,6 +153,7 @@ def score_records(prepared: list[PreparedRecord], indices: list[int], candidate:
     """Score only the supplied validation indices, with half-open negative windows."""
     total_gt = total_pred = total_abs_err = negative_fp = 0
     negative_intervals = negative_intervals_without_frames = active_peaks = 0
+    offenders = []
     for index in indices:
         rec = prepared[index]
         peaks = accepted_peaks(rec, candidate)
@@ -169,6 +170,10 @@ def score_records(prepared: list[PreparedRecord], indices: list[int], candidate:
             if interval not in rec.empty_interval_cache:
                 rec.empty_interval_cache[interval] = not any(start <= int(t) < end for t in rec.timestamps)
             negative_intervals_without_frames += rec.empty_interval_cache[interval]
+        for start, end in windows:
+            hits = sum(start <= int(rec.timestamps[p]) < end for p in peaks)
+            if hits:
+                offenders.append(dict(filename=base, start_ms=start, end_ms=end, false_peaks=hits))
         for peak in peaks:
             timestamp = int(rec.timestamps[peak])
             if active_windows and any(start <= timestamp < end for start, end in active_windows):
@@ -180,7 +185,7 @@ def score_records(prepared: list[PreparedRecord], indices: list[int], candidate:
             "total_abs_err": total_abs_err, "strict_acc": round(strict, 4),
             "vol_acc": round(volume, 4), "negative_intervals": negative_intervals,
             "negative_intervals_without_frames": negative_intervals_without_frames,
-            "negative_fp": negative_fp}
+            "negative_fp": negative_fp, "offending_intervals": offenders}
     if active is not None:
         result["reviewed_active_peaks"] = active_peaks
     return result
@@ -218,6 +223,7 @@ def select_best(prepared: list[PreparedRecord], groups: dict[str, str],
     min_strict_acc = 94.0
     best_key = best = None
     promoted_key = promoted = None
+    pareto = {}
     for candidate in candidates:
         metrics = [score_records(prepared, val, candidate, negatives) for _, val in folds]
         gt = sum(m["total_gt"] for m in metrics)
@@ -236,6 +242,12 @@ def select_best(prepared: list[PreparedRecord], groups: dict[str, str],
                                "negative_intervals": sum(m["negative_intervals"] for m in metrics),
                                "negative_intervals_without_frames": empty_neg},
                  "folds": [{**fold_groups[i], **metrics[i]} for i in range(5)]}
+        for budget in (0, 1, 3):
+            rank = (-strict, fp, *key[2:])
+            if fp <= budget and (budget not in pareto or rank < pareto[budget][0]):
+                offenders = [row for metric in metrics for row in metric.get("offending_intervals", [])]
+                pareto[budget] = rank, {"parameters": candidate.__dict__, "aggregate": entry["aggregate"],
+                                        "top_offending_intervals": sorted(offenders, key=lambda r: -r["false_peaks"])[:10]}
         if best_key is None or key < best_key:
             best_key = key
             best = entry
@@ -244,6 +256,7 @@ def select_best(prepared: list[PreparedRecord], groups: dict[str, str],
             promoted = entry
     return {"method": "grouped_5fold_fixed_model_session_consensus",
             "selection": "minimum reviewed-negative FP, maximum strict, maximum volume, ascending parameters",
+            "best_strict_by_fp_budget": {str(n): pareto[n][1] if n in pareto else None for n in (0, 1, 3)},
             "promotion_floor_strict_acc": min_strict_acc,
             "eligible_for_promotion": promoted is not None,
             "promotion_status": "promoted" if promoted is not None else "no_eligible_candidate",
@@ -293,6 +306,10 @@ def main(argv: list[str] | None = None) -> int:
         prepared = prepare_records(records, session)
     summary = select_best(prepared, groups, negatives)
     eval_mode = "true_out_of_fold" if args.oof_scores is not None else "fixed_model"
+    summary["uncovered_negative_intervals"] = [
+        {"filename": rec.name, "start_ms": start, "end_ms": end}
+        for rec in prepared for (start, end), empty in rec.empty_interval_cache.items() if empty
+    ]
     summary["evaluation_mode"] = eval_mode
     summary["method"] = f"grouped_5fold_{eval_mode}_session_consensus"
     if eval_mode != "true_out_of_fold":
@@ -302,6 +319,8 @@ def main(argv: list[str] | None = None) -> int:
     summary["input_sha256"] = {name: hashlib.sha256(path.read_bytes()).hexdigest()
                                for name, path in zip(("features", "model", "groups", "intervals", "reviewed_zero_jump"), inputs)
                                if path.exists()}
+    if args.oof_scores is not None:
+        summary["input_sha256"]["oof_scores"] = hashlib.sha256(args.oof_scores.read_bytes()).hexdigest()
     args.output.write_text(json.dumps(summary, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     print(f"GROUPED CV {summary['promotion_status']}: {summary['candidate_count']} candidates, "
           f"{summary['groups']} groups, {summary['best']['aggregate']}")
