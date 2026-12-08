@@ -12,6 +12,7 @@ from torch.nn import functional as F
 
 from extract_poses import CHANNEL_SCHEMA_SHA256_PREFIX, NUM_CHANNELS
 from ai08_calibration import build_grouped_kfold_splits, load_negative_intervals_map, load_verified_groups_map
+from eval_holdout import split_session_ranges
 from train_v18 import (NUM_OUTPUTS, apply_biomechanical_augment, apply_reviewed_zero_jump_overrides,
                        build_count_calibrated_targets, load_features_v18)
 
@@ -163,9 +164,9 @@ def make_windows(records, length=192, stride=96, neg_intervals=None):
             base_name = str(rec.get('name', '')).removesuffix('#mlkit')
             spans = neg_intervals.get(base_name)
             if spans and 'ts' in rec and len(rec['ts']) == len(feats):
-                ts_sec = np.asarray(rec['ts'], dtype=np.float64) / 1000.0
-                for start_s, end_s in spans:
-                    in_span = (ts_sec >= float(start_s)) & (ts_sec < float(end_s))
+                ts_ms = np.asarray(rec['ts'], dtype=np.float64)
+                for start_ms, end_ms in spans:
+                    in_span = (ts_ms >= float(start_ms)) & (ts_ms < float(end_ms))
                     targets[in_span, :4] = 0.0
         for start in range(0, len(feats), stride):
             end = min(start + length, len(feats))
@@ -304,7 +305,7 @@ def main():
             print(f"[v20] OOF fold {fold_idx + 1}/{len(folds)} ({len(tr_idx)} train, {len(va_idx)} val)", flush=True)
             _, fold_studio, _, _ = train(
                 [records[i] for i in tr_idx], epochs=args.oof_epochs, seed=42 + fold_idx,
-                device=device, val_records=[records[i] for i in va_idx], neg_intervals=neg_intervals
+                device=device, val_records=None, neg_intervals=neg_intervals
             )
             fold_studio.eval()
             with torch.no_grad():
@@ -314,7 +315,11 @@ def main():
                     if name.endswith('#mlkit'):
                         continue
                     feats = np.nan_to_num(np.asarray(rec['feats'], dtype=np.float32), nan=0.0, posinf=8.0, neginf=-8.0)
-                    logits = fold_studio(torch.from_numpy(feats[None, :, :]))[0].numpy().astype(np.float32)
+                    logits = np.full((len(feats), NUM_OUTPUTS), -16.0, dtype=np.float32)
+                    for lo, hi in split_session_ranges(rec['ts'], features=feats):
+                        if hi - lo < 3:
+                            continue
+                        logits[lo:hi] = fold_studio(torch.from_numpy(feats[None, lo:hi, :]))[0].numpy().astype(np.float32)
                     oof_scores[name] = logits
         np.savez_compressed(args.out_dir / 'oof_studio_scores_v20.npz', **oof_scores)
         print(f"[v20] Saved true OOF Studio logits for {len(oof_scores)} base videos", flush=True)

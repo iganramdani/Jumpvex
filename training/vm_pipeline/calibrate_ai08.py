@@ -228,18 +228,18 @@ def select_best(prepared: list[PreparedRecord], groups: dict[str, str],
         # Sort without rounding; stable numeric parameter order resolves exact ties.
         key = (fp, -strict, -volume, candidate.threshold,
                candidate.min_kinematic_lift, candidate.min_hip_lift, candidate.min_distal_conf)
+        empty_neg = sum(m["negative_intervals_without_frames"] for m in metrics)
         entry = {"parameters": candidate.__dict__,
                  "aggregate": {"videos": len(prepared), "total_gt": gt, "total_pred": pred,
                                "total_abs_err": abs_err, "strict_acc": round(strict, 4),
                                "vol_acc": round(volume, 4), "negative_fp": fp,
                                "negative_intervals": sum(m["negative_intervals"] for m in metrics),
-                               "negative_intervals_without_frames": sum(
-                                   m["negative_intervals_without_frames"] for m in metrics)},
+                               "negative_intervals_without_frames": empty_neg},
                  "folds": [{**fold_groups[i], **metrics[i]} for i in range(5)]}
         if best_key is None or key < best_key:
             best_key = key
             best = entry
-        if fp == 0 and strict >= min_strict_acc and (promoted_key is None or key < promoted_key):
+        if empty_neg == 0 and fp == 0 and strict >= min_strict_acc and (promoted_key is None or key < promoted_key):
             promoted_key = key
             promoted = entry
     return {"method": "grouped_5fold_fixed_model_session_consensus",
@@ -251,7 +251,7 @@ def select_best(prepared: list[PreparedRecord], groups: dict[str, str],
             "label_note": "Cached video counts include pseudo labels; reviewed negatives label only the listed intervals.",
             "candidate_count": len(candidates), "groups": len({group_of(i) for i in range(len(prepared))}),
             "best": best,
-            "release_note": ("No eligible candidate met 0 FP and >= 94.0% grouped-CV strict accuracy; "
+            "release_note": ("No eligible candidate met 0 FP, full negative-interval coverage, and >= 94.0% grouped-CV strict accuracy; "
                              "diagnostic best is not release-ready."
                              if promoted is None else
                              "Grouped CV does not establish hold-out release performance.")}
@@ -292,7 +292,13 @@ def main(argv: list[str] | None = None) -> int:
         session = ort.InferenceSession(str(args.model), providers=["CPUExecutionProvider"])
         prepared = prepare_records(records, session)
     summary = select_best(prepared, groups, negatives)
-    summary["evaluation_mode"] = "true_out_of_fold" if args.oof_scores is not None else "fixed_model"
+    eval_mode = "true_out_of_fold" if args.oof_scores is not None else "fixed_model"
+    summary["evaluation_mode"] = eval_mode
+    summary["method"] = f"grouped_5fold_{eval_mode}_session_consensus"
+    if eval_mode != "true_out_of_fold":
+        summary["eligible_for_promotion"] = False
+        summary["promotion_status"] = "diagnostic_fixed_model_only"
+        summary["promoted"] = None
     summary["input_sha256"] = {name: hashlib.sha256(path.read_bytes()).hexdigest()
                                for name, path in zip(("features", "model", "groups", "intervals", "reviewed_zero_jump"), inputs)
                                if path.exists()}

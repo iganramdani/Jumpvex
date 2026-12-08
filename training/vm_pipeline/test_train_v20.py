@@ -124,6 +124,26 @@ class TrainV20Tests(unittest.TestCase):
         )
         self.assertEqual(accepted, [8])
 
+    def test_make_windows_masks_millisecond_negative_interval(self):
+        feats = np.zeros((20, 20), dtype=np.float32)
+        feats[10, 0] = 0.08; feats[10, 2] = 0.08; feats[10, 3] = 0.08
+        ts = np.array([16499, 16500, 16600, 16999, 17000] + [18000 + i * 33 for i in range(15)], dtype=np.int64)
+        rec = {'name': 'neg_test.mp4', 'feats': feats, 'ts': ts, 'gt_jumps': 0, 'is_ijrc': 0}
+        # Inject synthetic positive targets by checking direct millisecond masking
+        orig = v20.build_count_calibrated_targets
+        v20.build_count_calibrated_targets = lambda r: np.ones((len(r['feats']), 19), dtype=np.float32)
+        try:
+            _, y, _, _ = v20.make_windows([rec], length=20, stride=20,
+                                          neg_intervals={'neg_test.mp4': [(16500, 17000)]})
+        finally:
+            v20.build_count_calibrated_targets = orig
+        self.assertEqual(float(y[0, 0, 0]), 1.0)  # 16499ms (before start)
+        self.assertEqual(float(y[0, 1, 0]), 0.0)  # 16500ms (inclusive start)
+        self.assertEqual(float(y[0, 2, 0]), 0.0)  # 16600ms (inside)
+        self.assertEqual(float(y[0, 3, 0]), 0.0)  # 16999ms (inside)
+        self.assertEqual(float(y[0, 4, 0]), 1.0)  # 17000ms (exclusive end)
+
+
 
 
 
