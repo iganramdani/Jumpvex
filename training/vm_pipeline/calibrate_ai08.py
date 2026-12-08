@@ -196,6 +196,36 @@ def score_records(prepared: list[PreparedRecord], indices: list[int], candidate:
     return result
 
 
+_POOL_STATE: tuple[Any, Any, Any] | None = None
+
+
+def _eval_candidate_worker(candidate: Candidate) -> list[dict[str, Any]]:
+    assert _POOL_STATE is not None
+    prepared, folds, negatives = _POOL_STATE
+    return [score_records(prepared, val, candidate, negatives) for _, val in folds]
+
+
+def _evaluate_candidates(
+    prepared: list[PreparedRecord],
+    folds: list[tuple[list[int], list[int]]],
+    candidates: list[Candidate],
+    negatives: dict[str, list[tuple[int, int]]],
+) -> list[list[dict[str, Any]]]:
+    import concurrent.futures
+    import os
+
+    workers = min(os.cpu_count() or 1, 8)
+    if workers > 1 and len(candidates) >= 16:
+        global _POOL_STATE
+        _POOL_STATE = (prepared, folds, negatives)
+        try:
+            with concurrent.futures.ProcessPoolExecutor(max_workers=workers) as pool:
+                return list(pool.map(_eval_candidate_worker, candidates, chunksize=max(1, len(candidates) // (workers * 4))))
+        finally:
+            _POOL_STATE = None
+    return [[score_records(prepared, val, candidate, negatives) for _, val in folds] for candidate in candidates]
+
+
 def select_best(prepared: list[PreparedRecord], groups: dict[str, str],
                 negatives: dict[str, list[tuple[int, int]]],
                 candidates: list[Candidate] | None = None) -> dict[str, Any]:
@@ -230,8 +260,8 @@ def select_best(prepared: list[PreparedRecord], groups: dict[str, str],
     promoted_key = promoted = None
     unconstrained_key = unconstrained = None
     pareto = {}
-    for candidate in candidates:
-        metrics = [score_records(prepared, val, candidate, negatives) for _, val in folds]
+    all_metrics = _evaluate_candidates(prepared, folds, candidates, negatives)
+    for candidate, metrics in zip(candidates, all_metrics):
         gt = sum(m["total_gt"] for m in metrics)
         pred = sum(m["total_pred"] for m in metrics)
         abs_err = sum(m["total_abs_err"] for m in metrics)
