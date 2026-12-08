@@ -8,7 +8,7 @@ from pathlib import Path
 
 import onnxruntime as ort
 
-from calibrate_ai08 import Candidate, DATASET, accepted_peaks, prepare_records
+from calibrate_ai08 import Candidate, DATASET, accepted_peaks, filter_records_by_backbone, prepare_records
 from train_v18 import load_features_v18
 
 
@@ -57,6 +57,7 @@ def main():
     parser.add_argument('--intervals', type=Path, default=DATASET / 'intervals.csv')
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--threshold', type=float, default=.50)
+    parser.add_argument('--backbone', choices=('mediapipe', 'mlkit', 'both'), default='mediapipe')
     args = parser.parse_args()
     if not math.isfinite(args.threshold) or not 0 <= args.threshold <= 1:
         parser.error('threshold must be finite and between 0 and 1')
@@ -71,7 +72,7 @@ def main():
     options = ort.SessionOptions()
     options.intra_op_num_threads = 1
     session = ort.InferenceSession(str(args.model), options, providers=['CPUExecutionProvider'])
-    records = prepare_records(load_features_v18(args.features), session)
+    records = prepare_records(filter_records_by_backbone(load_features_v18(args.features), args.backbone), session)
     details = inspect(records, intervals, Candidate(args.threshold, .020, .012, .40))
     active_total = active_clipped = 0
     candidate = Candidate(args.threshold, .020, .012, .40)

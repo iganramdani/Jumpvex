@@ -27,6 +27,11 @@ on:
         required: false
         default: false
         type: boolean
+      hard_neg_mult:
+        description: 'Hard-negative sampling multiplier for v20 OOF & refit-final (default: 2.0)'
+        required: false
+        default: '2.0'
+        type: string
   push:
     paths:
       - 'training/**'
@@ -183,7 +188,8 @@ jobs:
           path: training/dataset
       - env:
           EPOCHS: ${{ inputs.epochs }}
-        run: python3 training/vm_pipeline/train_v20.py --features training/dataset/features_v19_mixed.jvxbin --out-dir training/models --num-threads "$(nproc)" --mode refit-final --epochs "$EPOCHS"
+          HARD_NEG_MULT: ${{ inputs.hard_neg_mult || '2.0' }}
+        run: python3 training/vm_pipeline/train_v20.py --features training/dataset/features_v19_mixed.jvxbin --out-dir training/models --num-threads "$(nproc)" --mode refit-final --epochs "$EPOCHS" --hard-neg-mult "$HARD_NEG_MULT"
       - uses: actions/upload-artifact@v4
         with:
           if-no-files-found: error

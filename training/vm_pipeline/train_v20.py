@@ -386,7 +386,9 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                 continue
             xb_raw, yb, mb = x_raw[ids].to(device), y[ids].to(device), m[ids].to(device)
             hn_b = torch.from_numpy(hard_neg[ids]).to(device)
-            xb_aug, yb_aug, _, mb_aug = apply_biomechanical_augment(xb_raw, yb, is_live=False, fw=mb)
+            xb_aug, yb_aug, _, mb_aug = apply_biomechanical_augment(
+                xb_raw, yb, is_live=False, p_mlkit_mask=0.50, fw=mb
+            )
             # Modality dropout (20% audio, 20% optical) so Evidential DS fusion stays resilient when muted/dark
             if xb_aug.shape[-1] >= 20:
                 audio_drop = torch.rand(xb_aug.shape[0], 1, 1, device=device) < 0.20

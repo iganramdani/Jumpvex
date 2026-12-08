@@ -10,7 +10,7 @@ from pathlib import Path
 import numpy as np
 from scipy.signal import find_peaks
 
-from eval_holdout import passes_kinematic_jump_gate, split_session_ranges
+from eval_holdout import aggregate_jump_scores, passes_kinematic_jump_gate, split_session_ranges
 from extract_poses import read_verified_groups
 from train_v18 import load_features_v18
 from validate_annotations import read_intervals, validate
@@ -94,9 +94,7 @@ def main():
             if hi - lo < 3:
                 continue
             logits = sess.run(None, {in_name: x[None, lo:hi, :]})[0][0]
-            probs = 1.0 / (1.0 + np.exp(-np.clip(logits, -16, 16)))
-            scores[lo:hi] = (np.maximum(probs[:, 1], probs[:, 2]) * (.30 + .70 * probs[:, 3])
-                             if rec['is_ijrc'] else probs[:, 0] * (.35 + .65 * probs[:, 3]))
+            scores[lo:hi] = aggregate_jump_scores(logits, bool(rec['is_ijrc']))
         for row in by_name[canonical]:
             coverage.append({'filename': rec['name'], 'interval_start_ms': row['start_ms'],
                              'interval_end_ms': row['end_ms'],
