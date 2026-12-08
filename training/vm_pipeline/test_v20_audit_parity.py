@@ -1,0 +1,81 @@
+import sys
+import unittest
+from pathlib import Path
+
+import numpy as np
+import torch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import eval_holdout
+import train_v20
+
+
+class TestV20AuditParity(unittest.TestCase):
+    def test_session_split_tolerates_vfr_jitter(self):
+        # VFR frame drops under 1000 ms (120 ms, 450 ms, 850 ms) must stay in 1 session
+        timestamps = [0, 33, 153, 186, 636, 669, 1519, 1552]
+        features = np.zeros((len(timestamps), 20), dtype=np.float32)
+        features[:, 15] = 0.9
+        features[0::2, 0] = 0.05
+        features[0::2, 2] = 0.08
+        features[0::2, 3] = 0.08
+        sessions = eval_holdout.split_session_ranges(
+            timestamps,
+            features=features,
+            max_gap_ms=eval_holdout.SESSION_SPLIT_MAX_GAP_MS,
+        )
+        self.assertEqual(sessions, [(0, len(timestamps))])
+
+    def test_studio_multiscale_gru_resilient_to_modality_dropout(self):
+        torch.manual_seed(0)
+        model = train_v20.StudioMultiScaleGru()
+        model.eval()
+        x = torch.randn(2, 64, 20)
+        # Zero out audio (16:18) and optical (18:20) channels (muted / dark)
+        x_muted = x.clone()
+        x_muted[..., 16:20] = 0.0
+        with torch.no_grad():
+            out, alphas = model.forward_with_evidence(x_muted)
+        self.assertEqual(out.shape, (2, 64, 19))
+        self.assertTrue(torch.isfinite(out).all().item())
+        self.assertTrue(all(torch.isfinite(a).all().item() for a in alphas))
+
+    def test_studio_only_validation_does_not_crash(self):
+        rng = np.random.default_rng(7)
+        feat = rng.normal(0.0, 0.2, size=(200, 20)).astype(np.float32)
+        feat[:, 15] = 0.9
+        rec = {
+            "name": "synthetic_pos.mp4",
+            "feats": feat,
+            "ts": np.arange(200, dtype=np.int64) * 33,
+            "gt_jumps": 5,
+            "is_ijrc": 0,
+            "mode": "STANDARD",
+        }
+        neg_feat = rng.normal(0.0, 0.1, size=(200, 20)).astype(np.float32)
+        neg_feat[:, 15] = 0.9
+        neg_rec = {
+            "name": "synthetic_neg.mp4",
+            "feats": neg_feat,
+            "ts": np.arange(200, dtype=np.int64) * 33,
+            "gt_jumps": 0,
+            "is_ijrc": 0,
+            "mode": "STANDARD",
+        }
+        live, studio, mean, std = train_v20.train(
+            [rec, neg_rec],
+            val_records=[rec],
+            epochs=1,
+            batch_size=2,
+            device=torch.device("cpu"),
+            studio_only=True,
+            use_ema=False,
+        )
+        self.assertIsNone(live)
+        self.assertIsNotNone(studio)
+        self.assertEqual(mean.shape, (20,))
+        self.assertEqual(std.shape, (20,))
+
+
+if __name__ == "__main__":
+    unittest.main()

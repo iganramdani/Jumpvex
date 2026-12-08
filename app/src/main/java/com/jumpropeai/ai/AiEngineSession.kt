@@ -129,7 +129,7 @@ class AiEngineSession(
         }
         if (studioSessionConsensusEnabled) {
             val gate = SessionConsensusGate(features.size)
-            gate.splitSessions(features, maxGapMs = StandardSkipDecoder.MAX_CAPTURE_GAP_MS)
+            gate.splitSessions(features, maxGapMs = SessionConsensusGate.DEFAULT_SESSION_SPLIT_GAP_MS)
             val events = ArrayList<SessionEvent>()
             for (range in 0 until gate.sessionCount) {
                 val start = gate.sessionStart(range)
@@ -164,13 +164,32 @@ class AiEngineSession(
             // Locate nearest temporal frame for trick primitive logits
             val nearestIdx = findNearestIndex(features, ev.timestampMs)
             val temporal = temporals[nearestIdx]
+            var audioBursts = 0
+            var visualPasses = 0
+            val halfWinMs = (ev.flightMs * 0.6f).toLong().coerceIn(80L, 350L)
+            val loTs = ev.timestampMs - halfWinMs
+            val hiTs = ev.timestampMs + halfWinMs
+            var prevAudioHigh = false
+            var prevOptHigh = false
+            var idx = nearestIdx
+            while (idx > 0 && features[idx - 1].timestampMs >= loTs) idx--
+            while (idx < n && features[idx].timestampMs <= hiTs) {
+                val ch = features[idx].channels
+                val audioHigh = ch.size > 16 && ch[16].isFinite() && ch[16] >= 0.6f
+                val optHigh = ch.size > 19 && ch[19].isFinite() && ch[19] >= 0.6f
+                if (audioHigh && !prevAudioHigh) audioBursts++
+                if (optHigh && !prevOptHigh) visualPasses++
+                prevAudioHigh = audioHigh
+                prevOptHigh = optHigh
+                idx++
+            }
             val trick = if (!ev.isTrip && decoder !is IjrcSprintDecoder) {
                 trickClassifier.classifyJump(
                     jumpTimestampMs = ev.timestampMs,
                     jumpAmplitude = ev.jumpAmplitude,
                     flightMs = ev.flightMs,
-                    audioBurstsInFlight = 0,
-                    visualRopePassesInFlight = 0,
+                    audioBurstsInFlight = audioBursts,
+                    visualRopePassesInFlight = visualPasses,
                     temporal = temporal,
                     hasWorld3D = features[nearestIdx].hasWorld3D
                 )

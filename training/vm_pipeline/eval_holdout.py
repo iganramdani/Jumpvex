@@ -24,6 +24,7 @@ HOLDOUT_GT_CSV = "ground_truth_holdout20.csv"
 # lower bound, equivalent to the 600 SPM upper cadence limit.
 DECODER_MIN_REFRACTORY_MS = 100
 DECODER_MAX_CAPTURE_GAP_MS = 40
+SESSION_SPLIT_MAX_GAP_MS = 1000
 
 
 def _read_manifest_rows(path: Path) -> list[list[str]]:

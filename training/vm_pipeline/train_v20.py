@@ -387,6 +387,13 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
             xb_raw, yb, mb = x_raw[ids].to(device), y[ids].to(device), m[ids].to(device)
             hn_b = torch.from_numpy(hard_neg[ids]).to(device)
             xb_aug, yb_aug, _, mb_aug = apply_biomechanical_augment(xb_raw, yb, is_live=False, fw=mb)
+            # Modality dropout (20% audio, 20% optical) so Evidential DS fusion stays resilient when muted/dark
+            if xb_aug.shape[-1] >= 20:
+                audio_drop = torch.rand(xb_aug.shape[0], 1, 1, device=device) < 0.20
+                opt_drop = torch.rand(xb_aug.shape[0], 1, 1, device=device) < 0.20
+                xb_aug = xb_aug.clone()
+                xb_aug[..., 16:18] = xb_aug[..., 16:18].masked_fill(audio_drop, 0.0)
+                xb_aug[..., 18:20] = xb_aug[..., 18:20].masked_fill(opt_drop, 0.0)
             if hasattr(studio, 'forward_with_evidence'):
                 studio_out, alphas = studio.forward_with_evidence(xb_aug)
                 is_skip = (yb_aug[..., 3] > 0.5) | (yb_aug[..., :3] > 0.5).any(dim=-1)
@@ -431,7 +438,9 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
         train_mean = sum(train_losses) / max(1, len(train_losses))
 
         if vx_raw is not None:
-            live.eval(); studio.eval()
+            if live is not None:
+                live.eval()
+            studio.eval()
             val_losses = []
             val_max_p, val_pred_pos, val_gt_pos = 0.0, 0.0, 0.0
             with torch.no_grad():
@@ -439,10 +448,11 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                     vxb = vx_raw[start:start + batch_size].to(device)
                     vyb = vy[start:start + batch_size].to(device)
                     vmb = vm[start:start + batch_size].to(device)
-                    vxb_live = ((vxb - mean_d) / std_d).clamp(-8.0, 8.0)
                     studio_val = studio(vxb)
-                    vl = (event_peak_focal_loss(live(vxb_live), vyb, mask=vmb)
-                          + event_peak_focal_loss(studio_val, vyb, mask=vmb))
+                    vl = event_peak_focal_loss(studio_val, vyb, mask=vmb)
+                    if live is not None:
+                        vxb_live = ((vxb - mean_d) / std_d).clamp(-8.0, 8.0)
+                        vl = vl + event_peak_focal_loss(live(vxb_live), vyb, mask=vmb)
                     if torch.isfinite(vl):
                         val_losses.append(float(vl.item()))
                     valid_m = vmb.squeeze(-1) > 0

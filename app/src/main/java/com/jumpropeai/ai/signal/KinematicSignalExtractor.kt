@@ -244,6 +244,9 @@ class KinematicSignalExtractor {
         // [SIG-01] Adaptive One-Euro Filter on foot keypoints (Zero-GC DirectByteBuffer pool)
         val filterDtSec = if (lastTimestampNs != Long.MIN_VALUE) {
             val dtNs = timestampNs - lastTimestampNs
+            if (dtNs >= 500_000_000L) {
+                footCounts.fill(0)
+            }
             if (dtNs in 1L..MAX_DERIVATIVE_DT_NS) dtNs * 1e-9f else NOMINAL_DT_SEC
         } else {
             NOMINAL_DT_SEC

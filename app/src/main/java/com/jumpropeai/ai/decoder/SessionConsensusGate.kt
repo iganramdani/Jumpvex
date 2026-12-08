@@ -18,11 +18,15 @@ class SessionConsensusGate(capacity: Int) {
     fun sessionStart(index: Int): Int = starts[index]
     fun sessionEnd(index: Int): Int = ends[index]
 
+    companion object {
+        const val DEFAULT_SESSION_SPLIT_GAP_MS: Long = 1000L
+    }
+
     // @HotPath
     fun splitSessions(
         frames: List<FeatureFrame>,
         frameCount: Int = frames.size,
-        maxGapMs: Long = 1000L,
+        maxGapMs: Long = DEFAULT_SESSION_SPLIT_GAP_MS,
         useFeatures: Boolean = true,
         minPoseConf: Double = 0.30,
         minLowConfFrames: Int = 15,
