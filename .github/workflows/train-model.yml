@@ -79,7 +79,7 @@ jobs:
               --out-dir training/models \
               --epochs "${TRAIN_EPOCHS}"
             python3 training/vm_pipeline/calibrate_ai08.py \
-              --features training/dataset/features_v18.jvxbin \
+              --features training/dataset/features_v19_mixed.jvxbin \
               --model training/models/studio_temporal_v20.onnx \
               --output training/models/ai08_grouped_cv_summary_v20.json
           else

@@ -264,7 +264,7 @@ def main(argv: list[str] | None = None) -> int:
     negatives = load_negative_intervals_map(args.intervals)
     if not groups or not negatives:
         raise ValueError("Missing verified groups or reviewed negative intervals")
-    records = load_features_v18(args.features)
+    records = [rec for rec in load_features_v18(args.features) if not str(rec["name"]).endswith("#mlkit")]
     names = [str(rec["name"]) for rec in records]
     if len(names) != len(set(names)) or set(names) != {name for name in groups if not name.endswith("#mlkit")}:
         raise ValueError("Feature records must match verified training-video names exactly")
