@@ -322,11 +322,17 @@ def passes_peak_consensus_gate(
     min_hip_lift: float = 0.012,
     min_distal_conf: float = 0.40,
     is_ijrc: bool = False,
+    min_wrist_activity: float = 0.0,
 ) -> bool:
     """Require model confidence plus bilateral (standard) or alternating-ankle (IJRC) kinematics/audio."""
-    if not math.isfinite(model_score) or any(
+    if not math.isfinite(model_score) or not math.isfinite(min_wrist_activity) or any(
         not math.isfinite(float(row[channel]))
         for row in win for channel in (0, 2, 3, 15, 16, 17)
+    ):
+        return False
+    if min_wrist_activity > 0.0 and any(
+        not math.isfinite(float(row[channel]))
+        for row in win for channel in (10, 11)
     ):
         return False
     if model_score < min_model_score or not passes_kinematic_jump_gate(
@@ -341,12 +347,23 @@ def passes_peak_consensus_gate(
     if is_ijrc:
         return True
 
+    audio_support = any(float(row[16]) >= 0.60 and float(row[17]) >= 1.50 for row in win)
+    if audio_support:
+        return True
+
     left_prom = _bidirectional_prominence([float(row[2]) for row in win])
     right_prom = _bidirectional_prominence([float(row[3]) for row in win])
     bilateral_support = min(left_prom, right_prom) >= min_kinematic_lift * 0.55
+    if not bilateral_support:
+        return False
 
-    audio_support = any(float(row[16]) >= 0.60 and float(row[17]) >= 1.50 for row in win)
-    return bilateral_support or audio_support
+    if min_wrist_activity > 0.0:
+        wrist_span_prom = _bidirectional_prominence([float(row[10]) for row in win])
+        wrist_cross_prom = _bidirectional_prominence([float(row[11]) for row in win])
+        if max(wrist_span_prom, wrist_cross_prom) < min_wrist_activity:
+            return False
+
+    return True
 
 
 def standard_peak_candidates(scores, threshold):
@@ -422,6 +439,7 @@ def decode_session_peaks(
     min_kinematic_lift: float = 0.020,
     min_hip_lift: float = 0.012,
     min_distal_conf: float = 0.40,
+    min_wrist_activity: float = 0.0,
     session_consensus: bool = True,
     candidate_peaks=None,
     consensus_fn=None,
@@ -448,7 +466,8 @@ def decode_session_peaks(
         hi = min(session_end, global_peak + 8)
         window = features[lo:hi]
         if session_consensus:
-            ok = gate_fn(window, float(scores[p]), min_model_score=threshold, **gate_args)
+            ok = gate_fn(window, float(scores[p]), min_model_score=threshold,
+                         min_wrist_activity=min_wrist_activity, **gate_args)
         else:
             ok = (not enabled) or passes_kinematic_jump_gate(window, **gate_args)
         if ok:

@@ -669,7 +669,15 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
                 opticalKneeAnkleEnergy = latestOpticalKneeAnkleEnergy,
                 opticalSubFootRopeEnergy = latestOpticalSubFootRopeEnergy
             ) { gridTsNs, gridChannels ->
-                val gridFeat = FeatureFrame(gridTsNs / 1_000_000L, gridChannels)
+                val gridFeat = FeatureFrame(
+                    timestampMs = gridTsNs / 1_000_000L,
+                    channels = gridChannels,
+                    torsoScalePx = 1f,
+                    legScalePx = 1f,
+                    meanDistalConf = gridChannels[15],
+                    hasWorld3D = false,
+                    isFrontFacing = true
+                )
                 liveTrickClassifierV18.observeFrame(frame, gridFeat)
                 val stepOut = liveJvx8Core.step(gridFeat)
                 if (stepOut != null) temporalV18 = stepOut

@@ -197,7 +197,8 @@ class StandardSkipDecoder(
     private val consensusMinModelScore: Double = 0.54,
     private val consensusMinKinematicLift: Double = 0.020,
     private val consensusMinHipLift: Double = 0.012,
-    private val consensusMinDistalConf: Double = 0.40
+    private val consensusMinDistalConf: Double = 0.40,
+    private val consensusMinWristActivity: Double = 0.0
 ) : ModeDecoder {
 
     companion object {
@@ -539,7 +540,8 @@ class StandardSkipDecoder(
                         minModelScore = consensusMinModelScore,
                         minKinematicLift = consensusMinKinematicLift,
                         minHipLift = consensusMinHipLift,
-                        minDistalConf = consensusMinDistalConf
+                        minDistalConf = consensusMinDistalConf,
+                        minWristActivity = consensusMinWristActivity
                     )
                 ) {
                     // Preserve frame-index order even when capture timestamps reset between sessions.

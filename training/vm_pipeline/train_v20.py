@@ -111,8 +111,8 @@ class DempsterShaferFusion(nn.Module):
         return b_joint, u_fused
 
 
-def evidential_mse_loss(alphas: list, target_cls: torch.Tensor, mask=None) -> torch.Tensor:
-    """Numerically stable Evidential Dirichlet MSE + variance loss over 3 classes [Idle, Skipping, Shuffle]."""
+def evidential_mse_loss(alphas: list, target_cls: torch.Tensor, mask=None, kl_weight: float = 0.1) -> torch.Tensor:
+    """Numerically stable Evidential Dirichlet MSE + variance + KL regularization over 3 classes [Idle, Skipping, Shuffle]."""
     if not alphas or target_cls.numel() == 0:
         return target_cls.float().sum() * 0.0
     y = F.one_hot(target_cls.clamp(0, 2), num_classes=3).permute(0, 2, 1).float()  # [B, 3, T]
@@ -120,13 +120,25 @@ def evidential_mse_loss(alphas: list, target_cls: torch.Tensor, mask=None) -> to
     if mask is not None:
         valid = (torch.isfinite(mask.squeeze(-1)) & (mask.squeeze(-1) > 0)).float()
     denom = valid.sum().clamp(min=1.0)
+    k = 3.0
+    lgamma_k = torch.lgamma(torch.tensor(k, device=target_cls.device, dtype=torch.float32))
     total = 0.0
     for alpha in alphas:
-        s = alpha.sum(dim=1, keepdim=True).clamp(min=3.0)
+        s = alpha.sum(dim=1, keepdim=True).clamp(min=k)
         p = alpha / s
         err = (y - p).pow(2)
         var = p * (1.0 - p) / (s + 1.0)
         per_frame = (err + var).sum(dim=1)
+        if kl_weight > 0.0:
+            # Sensoy et al. KL(Dir(alpha_tilde) || Dir(1)) shrinks misleading evidence toward 0.
+            alpha_tilde = (y + (1.0 - y) * alpha).clamp(min=1.0)
+            s_tilde = alpha_tilde.sum(dim=1, keepdim=True)
+            kl = (
+                torch.lgamma(s_tilde) - lgamma_k
+                - torch.lgamma(alpha_tilde).sum(dim=1, keepdim=True)
+                + ((alpha_tilde - 1.0) * (torch.digamma(alpha_tilde) - torch.digamma(s_tilde))).sum(dim=1, keepdim=True)
+            ).squeeze(1).clamp(min=0.0)
+            per_frame = per_frame + kl_weight * kl
         total = total + (per_frame * valid).sum() / denom
     return total / len(alphas)
 
@@ -197,9 +209,10 @@ class StudioMultiScaleGru(nn.Module):
         b3, u3, a3 = self.expert_audio(f_audio)
         b4, u4, a4 = self.expert_rope(f_rope)
         fused_b, fused_u = self.ds_fusion([b1, b2, b3, b4], [u1, u2, u3, u4])
-        # Gate jump-peak logits [0:3] by log(skip_belief * (1 - uncertainty))
-        skip_conf = (fused_b[:, 1, :] * (1.0 - fused_u[:, 0, :])).clamp(1e-3, 1.0)
-        gate_bias = torch.log(skip_conf).clamp(-6.0, 0.0).unsqueeze(-1)
+        # Gate jump-peak logits [0:3] with non-linear shuffle suppression
+        shuffle_suppression = (1.0 - fused_b[:, 2, :]).clamp(1e-3, 1.0)
+        skip_conf = (fused_b[:, 1, :] * shuffle_suppression * (1.0 - fused_u[:, 0, :])).clamp(1e-4, 1.0)
+        gate_bias = (1.5 * torch.log(skip_conf)).clamp(-12.0, 0.0).unsqueeze(-1)
         gated_logits = torch.cat([logits[..., :3] + gate_bias, logits[..., 3:]], dim=-1)
         return gated_logits, [a1, a2, a3, a4]
 
@@ -328,7 +341,7 @@ def epoch_window_indices(positive, hard_neg, seed=42, hard_neg_mult=2.0):
 def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=None,
           count_loss_weight=0.15, neg_intervals=None, studio_only=False,
           lr=3e-3, pos_weight=3.0, focal_gamma=1.5, neg_ratio=0.25,
-          studio_arch='v20', use_ema=True, hard_neg_mult=2.0):
+          studio_arch='v20', use_ema=True, hard_neg_mult=3.5):
     torch.manual_seed(seed)
     np.random.seed(seed)
     x_raw, y, m, positive, hard_neg = make_windows(
@@ -377,11 +390,16 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
             if hasattr(studio, 'forward_with_evidence'):
                 studio_out, alphas = studio.forward_with_evidence(xb_aug)
                 is_skip = (yb_aug[..., 3] > 0.5) | (yb_aug[..., :3] > 0.5).any(dim=-1)
+                with torch.no_grad():
+                    clean_aug = torch.nan_to_num(xb_aug, nan=0.0, posinf=8.0, neginf=-8.0)
+                    normed_aug = ((clean_aug - studio.norm_mean) / studio.norm_std.clamp(min=1e-4)).clamp(-8.0, 8.0)
+                    coup_aug = studio._kinematic_coupling(normed_aug)
+                    is_active_hn = hn_b.unsqueeze(1).expand_as(is_skip) & ((coup_aug[..., 1] + coup_aug[..., 3]) > 0.15)
                 target_cls = torch.where(is_skip, torch.ones_like(is_skip, dtype=torch.long),
-                                         torch.where(hn_b.unsqueeze(1).expand_as(is_skip),
+                                         torch.where(is_active_hn,
                                                      torch.full_like(is_skip, 2, dtype=torch.long),
                                                      torch.zeros_like(is_skip, dtype=torch.long)))
-                edl_loss = 0.25 * evidential_mse_loss(alphas, target_cls, mask=mb_aug)
+                edl_loss = 0.60 * evidential_mse_loss(alphas, target_cls, mask=mb_aug)
             else:
                 studio_out = studio(xb_aug)
                 edl_loss = 0.0
@@ -484,7 +502,7 @@ def main():
     p.add_argument('--neg-ratio', type=float, default=0.25)
     p.add_argument('--studio-arch', choices=['v18', 'v20'], default='v20')
     p.add_argument('--no-ema', action='store_true')
-    p.add_argument('--hard-neg-mult', type=float, default=2.0)
+    p.add_argument('--hard-neg-mult', type=float, default=3.5)
     args = p.parse_args()
     if args.batch_size < 1 or (args.num_threads is not None and args.num_threads < 1):
         p.error('batch size and thread count must be positive')

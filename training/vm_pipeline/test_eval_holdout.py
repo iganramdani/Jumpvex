@@ -43,6 +43,15 @@ class TestAi04StrictHoldoutGate(unittest.TestCase):
         for row in win:
             row[3] = row[2]
         self.assertTrue(eval_holdout.passes_peak_consensus_gate(win, model_score=0.90))
+        self.assertFalse(
+            eval_holdout.passes_peak_consensus_gate(win, model_score=0.90, min_wrist_activity=0.020),
+            "Silent bilateral bounce with static wrists must be rejected when min_wrist_activity > 0",
+        )
+        win[4][10] = 0.030
+        self.assertTrue(eval_holdout.passes_peak_consensus_gate(win, model_score=0.90, min_wrist_activity=0.020))
+        win[4][10] = float("nan")
+        self.assertFalse(eval_holdout.passes_peak_consensus_gate(win, model_score=0.90, min_wrist_activity=0.020))
+        win[4][10] = 0.0
         self.assertFalse(eval_holdout.passes_peak_consensus_gate(win, model_score=float("nan")))
         win[4][2] = float("inf")
         self.assertFalse(eval_holdout.passes_peak_consensus_gate(win, model_score=0.90))

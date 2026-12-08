@@ -76,6 +76,17 @@ class SessionConsensusGateTest {
         assertFalse(gate.passesPeakConsensusGate(f, .9, minModelScore = .95))
     }
 
+    @Test fun wristActivityAntiShuffleGateRequiresCyclicWristOrAudio() {
+        val f = bounce(); val gate = SessionConsensusGate(9)
+        assertFalse(gate.passesPeakConsensusGate(f, .9, minWristActivity = .020))
+        f[4].channels[10] = .030f
+        assertTrue(gate.passesPeakConsensusGate(f, .9, minWristActivity = .020))
+        f[4].channels[10] = Float.NaN
+        assertFalse(gate.passesPeakConsensusGate(f, .9, minWristActivity = .020))
+        f[4].channels[10] = 0f; f[4].channels[16] = .6f; f[4].channels[17] = 1.5f
+        assertTrue(gate.passesPeakConsensusGate(f, .9, minWristActivity = .020))
+    }
+
     @Test fun allGuardedChannelsRejectEveryNonFiniteValueAnywhereInWindow() {
         val gate = SessionConsensusGate(9)
         for (channel in intArrayOf(0, 2, 3, 15, 16, 17)) {

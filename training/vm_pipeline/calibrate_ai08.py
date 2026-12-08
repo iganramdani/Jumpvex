@@ -41,6 +41,7 @@ class Candidate:
     min_kinematic_lift: float
     min_hip_lift: float
     min_distal_conf: float
+    min_wrist_activity: float = 0.0
 
 
 @dataclass
@@ -62,6 +63,7 @@ def candidate_grid() -> list[Candidate]:
         (0.012, 0.020, 0.030),
         (0.008, 0.012, 0.020),
         (0.30, 0.40, 0.50),
+        (0.0, 0.015, 0.030, 0.050),
     )]
     # Probe beyond the initial upper edge; keep thresholds below the degenerate
     # all-rejected value of 1.0 so a zero-FP winner still has detection capacity.
@@ -70,6 +72,7 @@ def candidate_grid() -> list[Candidate]:
         (0.030, 0.050),
         (0.012, 0.025),
         (0.40, 0.65),
+        (0.0, 0.020, 0.040),
     )]
     return baseline + stricter
 
@@ -129,6 +132,7 @@ def accepted_peaks(rec: PreparedRecord, candidate: Candidate) -> list[int]:
             min_kinematic_lift=candidate.min_kinematic_lift,
             min_hip_lift=candidate.min_hip_lift,
             min_distal_conf=candidate.min_distal_conf,
+            min_wrist_activity=candidate.min_wrist_activity,
             session_consensus=True,
             candidate_peaks=rec.peak_cache[key],
             consensus_fn=passes_peak_consensus_gate,
@@ -208,7 +212,7 @@ def select_best(prepared: list[PreparedRecord], groups: dict[str, str],
         if (not all(math.isfinite(v) for v in candidate.__dict__.values())
                 or not 0 <= candidate.threshold <= 1
                 or min(candidate.min_kinematic_lift, candidate.min_hip_lift,
-                       candidate.min_distal_conf) < 0):
+                       candidate.min_distal_conf, candidate.min_wrist_activity) < 0):
             raise ValueError(f"Invalid candidate: {candidate}")
 
     def group_of(index: int) -> str:
@@ -239,7 +243,8 @@ def select_best(prepared: list[PreparedRecord], groups: dict[str, str],
         strict, volume = count_accuracies(gt, pred, abs_err)
         # Sort without rounding; stable numeric parameter order resolves exact ties.
         key = (fp, -strict, -volume, candidate.threshold,
-               candidate.min_kinematic_lift, candidate.min_hip_lift, candidate.min_distal_conf)
+               candidate.min_kinematic_lift, candidate.min_hip_lift,
+               candidate.min_distal_conf, candidate.min_wrist_activity)
         empty_neg = sum(m["negative_intervals_without_frames"] for m in metrics)
         entry = {"parameters": candidate.__dict__,
                  "aggregate": {"videos": len(prepared), "total_gt": gt, "total_pred": pred,

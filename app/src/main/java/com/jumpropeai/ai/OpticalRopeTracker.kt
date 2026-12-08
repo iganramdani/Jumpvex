@@ -155,13 +155,13 @@ class OpticalRopeTracker {
             lHeel != null && rHeel != null -> 0.5f * (lHeel.x + rHeel.x)
             lHeel != null -> lHeel.x
             rHeel != null -> rHeel.x
-            else -> return 0f
+            else -> return OpticalRopeSignal(verifiedPassCount = verifiedPassCount)
         }
         val maxFootY = when {
             lHeel != null && rHeel != null -> max(lHeel.y, rHeel.y)
             lHeel != null -> lHeel.y
             rHeel != null -> rHeel.y
-            else -> return 0f
+            else -> return OpticalRopeSignal(verifiedPassCount = verifiedPassCount)
         }
 
         // Dynamic sub-heel clearance zone: 2–5 cm below shoe sole (safe edge-clamped!)

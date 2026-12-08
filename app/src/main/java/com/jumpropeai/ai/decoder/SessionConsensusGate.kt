@@ -183,18 +183,24 @@ class SessionConsensusGate(capacity: Int) {
     fun passesPeakConsensusGate(f: List<FeatureFrame>, modelScore: Double,
         start: Int = 0, end: Int = f.size, minModelScore: Double = 0.54,
         minKinematicLift: Double = 0.020, minHipLift: Double = 0.012,
-        minDistalConf: Double = 0.40): Boolean {
-        if (!modelScore.isFinite() || modelScore < minModelScore || start < 0 || end > f.size) return false
+        minDistalConf: Double = 0.40, minWristActivity: Double = 0.0): Boolean {
+        if (!modelScore.isFinite() || !minWristActivity.isFinite() ||
+            modelScore < minModelScore || start < 0 || end > f.size) return false
         var audio = false
         var i = start
         while (i < end) {
             val c = f[i].channels
             if (!c[0].isFinite() || !c[2].isFinite() || !c[3].isFinite() ||
                 !c[15].isFinite() || !c[16].isFinite() || !c[17].isFinite()) return false
+            if (minWristActivity > 0.0 && (!c[10].isFinite() || !c[11].isFinite())) return false
             if (audioSupport(c)) audio = true
             i++
         }
         if (!passesKinematicJumpGate(f, start, end, minKinematicLift, minHipLift, minDistalConf)) return false
-        return audio || min(prominence(f, start, end, 2), prominence(f, start, end, 3)) >= minKinematicLift * 0.55
+        if (audio) return true
+        if (min(prominence(f, start, end, 2), prominence(f, start, end, 3)) < minKinematicLift * 0.55) return false
+        if (minWristActivity > 0.0 &&
+            max(prominence(f, start, end, 10), prominence(f, start, end, 11)) < minWristActivity) return false
+        return true
     }
 }
