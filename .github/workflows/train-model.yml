@@ -62,7 +62,7 @@ jobs:
 
       - name: Verify [AI-04] hold-out integrity & zero leakage
         run: |
-          python3 training/vm_pipeline/eval_holdout.py --check-only
+          python3 training/vm_pipeline/eval_holdout.py --check-only --session-consensus --thresh 0.6 --min-kinematic-lift 0.012 --min-hip-lift 0.008 --min-distal-conf 0.3
 
       - name: Extract mixed-backbone dataset (MediaPipe + ML Kit)
         run: |
@@ -100,7 +100,7 @@ jobs:
           EXTRA_ARGS=""
           if [ "${PIPELINE}" = "v20" ]; then
             STUDIO_ONNX="training/models/studio_temporal_v20.onnx"
-            EXTRA_ARGS=$(python3 -c "import json; d=json.load(open('training/models/ai08_grouped_cv_summary_v20.json')); p=(d.get('promoted') or d['best'])['parameters']; print(f\"--session-consensus --threshold {p['threshold']} --min-kinematic-lift {p['min_kinematic_lift']} --min-hip-lift {p['min_hip_lift']} --min-distal-conf {p['min_distal_conf']}\")")
+            EXTRA_ARGS=$(python3 -c "import json; d=json.load(open('training/models/ai08_grouped_cv_summary_v20.json')); p=(d.get('promoted') or d['best'])['parameters']; print(f\"--session-consensus --thresh {p['threshold']} --min-kinematic-lift {p['min_kinematic_lift']} --min-hip-lift {p['min_hip_lift']} --min-distal-conf {p['min_distal_conf']}\")")
             echo "Using v20 calibrated decoder args: ${EXTRA_ARGS}"
           fi
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then

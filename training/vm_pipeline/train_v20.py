@@ -98,8 +98,8 @@ class StudioMultiScaleGru(nn.Module):
         return self.head(h)
 
 
-def event_peak_focal_loss(logits, targets, gamma=2.0, mask=None):
-    """Stable focal BCE. Every negative frame has unit weight."""
+def event_peak_focal_loss(logits, targets, gamma=1.5, mask=None, pos_weight=4.0):
+    """Stable focal BCE. Every negative frame has unit weight; positive frames get pos_weight."""
     if logits.shape != targets.shape:
         raise ValueError('logits and targets must have equal shapes')
     if logits.numel() == 0:
@@ -111,7 +111,8 @@ def event_peak_focal_loss(logits, targets, gamma=2.0, mask=None):
     safe_targets = torch.where(valid, targets, torch.zeros_like(targets)).clamp(0, 1)
     bce = F.binary_cross_entropy_with_logits(safe_logits, safe_targets, reduction='none')
     pt = torch.exp(-bce)
-    loss = (1 - pt).pow(max(0.0, float(gamma))) * bce
+    cls_w = torch.where(safe_targets > 0.25, float(max(1.0, pos_weight)), 1.0)
+    loss = cls_w * (1 - pt).pow(max(0.0, float(gamma))) * bce
     return (loss * valid.to(loss.dtype)).sum() / valid.sum().clamp(min=1)
 
 
@@ -202,6 +203,7 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
 
     for epoch in range(epochs):
         live.train(); studio.train()
+        train_losses = []
         for ids in np.array_split(balanced_window_indices(positive, len(x_raw), seed + epoch), max(1, (len(x_raw) + batch_size - 1) // batch_size)):
             if not len(ids):
                 continue
@@ -219,27 +221,47 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
             optimizer.zero_grad(); loss.backward()
             torch.nn.utils.clip_grad_norm_(params, 1.0)
             optimizer.step()
+            train_losses.append(float(loss.item()))
         scheduler.step()
+        train_mean = sum(train_losses) / max(1, len(train_losses))
 
         if vx_raw is not None:
             live.eval(); studio.eval()
             val_losses = []
+            val_max_p, val_pred_pos, val_gt_pos = 0.0, 0.0, 0.0
             with torch.no_grad():
                 for start in range(0, len(vx_raw), batch_size):
                     vxb = vx_raw[start:start + batch_size].to(device)
                     vyb = vy[start:start + batch_size].to(device)
                     vmb = vm[start:start + batch_size].to(device)
                     vxb_live = ((vxb - mean_d) / std_d).clamp(-8.0, 8.0)
+                    studio_val = studio(vxb)
                     vl = (event_peak_focal_loss(live(vxb_live), vyb, mask=vmb)
-                          + event_peak_focal_loss(studio(vxb), vyb, mask=vmb))
+                          + event_peak_focal_loss(studio_val, vyb, mask=vmb))
                     if torch.isfinite(vl):
                         val_losses.append(float(vl.item()))
+                    valid_m = vmb.squeeze(-1) > 0
+                    if valid_m.any():
+                        p0 = torch.sigmoid(studio_val[..., 0])[valid_m]
+                        val_max_p = max(val_max_p, float(p0.max().item()))
+                        val_pred_pos += float((p0 >= 0.5).sum().item())
+                        val_gt_pos += float((vyb[..., 0][valid_m] >= 0.5).sum().item())
             if val_losses:
                 val_mean = sum(val_losses) / len(val_losses)
                 if val_mean < best_val:
                     best_val = val_mean
                     best_live = copy.deepcopy(live.state_dict())
                     best_studio = copy.deepcopy(studio.state_dict())
+                ratio = val_pred_pos / max(1.0, val_gt_pos)
+                if epoch == 0 or (epoch + 1) % 10 == 0 or epoch + 1 == epochs:
+                    print(f"[v20] epoch={epoch+1}/{epochs} train={train_mean:.4f} val={val_mean:.4f} "
+                          f"val_max_p={val_max_p:.3f} val_pos_ratio={ratio:.2f}", flush=True)
+                if epochs >= 20 and epoch + 1 == 20 and val_gt_pos > 0:
+                    if val_max_p < 0.35 or ratio < 0.15 or ratio > 3.5:
+                        raise RuntimeError(
+                            f"Fail-fast abort at epoch 20: collapse detected "
+                            f"(val_max_p={val_max_p:.3f}, val_pos_ratio={ratio:.2f})"
+                        )
 
     if vx_raw is not None:
         live.load_state_dict(best_live)

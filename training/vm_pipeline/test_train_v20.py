@@ -92,6 +92,25 @@ class TrainV20Tests(unittest.TestCase):
         loss = v20.count_calibration_loss(logits, y, mask=m)
         self.assertTrue(torch.isfinite(loss))
 
+    def test_overfit_one_batch_separates_positive_and_negative(self):
+        torch.manual_seed(0)
+        studio = v20.StudioMultiScaleGru(hidden=16)
+        x = torch.zeros((2, 32, 20))
+        x[0, 10:15, :] = 1.5
+        y = torch.zeros((2, 32, 19))
+        y[0, 12, 0] = 1.0
+        opt = torch.optim.AdamW(studio.parameters(), lr=1e-2)
+        for _ in range(45):
+            opt.zero_grad()
+            loss = v20.event_peak_focal_loss(studio(x), y)
+            loss.backward()
+            opt.step()
+        with torch.no_grad():
+            probs = torch.sigmoid(studio(x)[..., 0])
+        self.assertGreater(float(probs[0, 12]), 0.65)
+        self.assertLess(float(probs[1].max()), 0.25)
+
+
 
 
 
