@@ -322,7 +322,9 @@ def main(argv: list[str] | None = None) -> int:
         raise ValueError("Missing verified groups or reviewed negative intervals")
     records = filter_records_by_backbone(load_features_v18(args.features), args.backbone)
     names = [str(rec["name"]) for rec in records]
-    if len(names) != len(set(names)) or set(names) != {name for name in groups if not name.endswith("#mlkit")}:
+    base_names = {name.removesuffix("#mlkit") for name in names}
+    expected_groups = {name.removesuffix("#mlkit") for name in groups}
+    if len(names) != len(set(names)) or base_names != expected_groups:
         raise ValueError("Feature records must match verified training-video names exactly")
     if set(negatives) - set(names):
         raise ValueError("Reviewed negative interval missing from feature cache")

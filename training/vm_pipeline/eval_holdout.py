@@ -494,6 +494,7 @@ def run_onnx_holdout_inference(
     min_kinematic_lift: float = 0.020,
     min_hip_lift: float = 0.012,
     min_distal_conf: float = 0.40,
+    min_wrist_activity: float = 0.0,
     verbose: bool = False,
     session_consensus: bool = False,
 ) -> list[dict[str, Any]]:
@@ -545,6 +546,7 @@ def run_onnx_holdout_inference(
                 min_kinematic_lift=min_kinematic_lift,
                 min_hip_lift=min_hip_lift,
                 min_distal_conf=min_distal_conf,
+                min_wrist_activity=min_wrist_activity,
                 session_consensus=session_consensus,
             )
             raw_peak_count += session_raw
@@ -626,6 +628,12 @@ def main(argv: list[str] | None = None) -> int:
         help="[AI-02]/[CAM-02] Minimum meanDistalConf around peak (default: 0.40)",
     )
     parser.add_argument(
+        "--min-wrist-activity",
+        type=float,
+        default=0.0,
+        help="[AI-08] Minimum wrist span/cross bidirectional prominence when audio support is absent (default: 0.0)",
+    )
+    parser.add_argument(
         "--verbose",
         action="store_true",
         help="Print top-5 per-video error forensics",
@@ -658,6 +666,7 @@ def main(argv: list[str] | None = None) -> int:
             min_kinematic_lift=args.min_kinematic_lift,
             min_hip_lift=args.min_hip_lift,
             min_distal_conf=args.min_distal_conf,
+            min_wrist_activity=args.min_wrist_activity,
             verbose=args.verbose,
             session_consensus=args.session_consensus,
         )

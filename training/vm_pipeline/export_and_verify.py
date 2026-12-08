@@ -44,13 +44,49 @@ def verify(models_dir: Path, golden_path: Path) -> int:
     return 0
 
 
+def verify_v20(models_dir: Path, golden_path: Path | None = None) -> int:
+    jvx9_path = models_dir / "live_causal_v20.jvxmodel"
+    onnx_path = models_dir / "studio_temporal_v20.onnx"
+    assert jvx9_path.exists(), f"Missing {jvx9_path}"
+    assert onnx_path.exists(), f"Missing {onnx_path}"
+
+    raw_jvx = jvx9_path.read_bytes()
+    assert raw_jvx[:4] == b"JVX9", f"Invalid JVX9 magic: {raw_jvx[:4]!r}"
+    ver, in_ch, out_ch = struct.unpack_from("<HHH", raw_jvx, 4)
+    assert ver == 1 and in_ch == NUM_CHANNELS and out_ch == 19, (
+        f"Unexpected JVX9 header: ver={ver}, in={in_ch}, out={out_ch}"
+    )
+
+    sess = ort.InferenceSession(str(onnx_path), providers=["CPUExecutionProvider"])
+    input_name = sess.get_inputs()[0].name
+    if golden_path is not None and golden_path.exists():
+        golden = json.loads(golden_path.read_text(encoding="utf-8"))
+        x = np.array(golden["raw_features"], dtype=np.float32)[None, :, :]
+        logits = sess.run(None, {input_name: x})[0][0]
+        probs = 1.0 / (1.0 + np.exp(-np.clip(logits, -16, 16)))
+        diff = float(np.max(np.abs(probs - np.array(golden["studio_onnx_probs"], dtype=np.float32))))
+        assert diff <= 1e-4, f"ONNX v20 golden diff {diff} > 1e-4"
+        print(f"VERIFIED OK: JVX9(v{ver}, in={in_ch}, out={out_ch}) | ONNX v20 diff={diff:.2e}")
+    else:
+        x = np.zeros((1, 32, NUM_CHANNELS), dtype=np.float32)
+        logits = sess.run(None, {input_name: x})[0]
+        assert logits.shape == (1, 32, 19) and np.isfinite(logits).all(), "ONNX v20 forward check failed"
+        print(f"VERIFIED OK: JVX9(v{ver}, in={in_ch}, out={out_ch}) | ONNX v20 smoke shape={logits.shape}")
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
+    parser.add_argument("--version", choices=("v18", "v20"), default="v18")
     parser.add_argument("--models-dir", default="app/src/main/assets/models")
-    parser.add_argument("--golden", default="app/src/test/resources/golden_vectors_v18.json")
+    parser.add_argument("--golden", default=None)
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args()
-    return verify(Path(args.models_dir), Path(args.golden))
+    if args.version == "v20":
+        golden = Path(args.golden) if args.golden else Path("app/src/test/resources/golden_vectors_v20.json")
+        return verify_v20(Path(args.models_dir), golden)
+    golden = Path(args.golden) if args.golden else Path("app/src/test/resources/golden_vectors_v18.json")
+    return verify(Path(args.models_dir), golden)
 
 
 if __name__ == "__main__":

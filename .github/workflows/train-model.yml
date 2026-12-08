@@ -238,7 +238,7 @@ jobs:
           STUDIO_ONNX: training/models/studio_temporal_v20.onnx
         run: |
           pip install wheels/*.whl
-          EXTRA_ARGS=$(jq -r '.promoted.parameters | "--session-consensus --thresh \(.threshold) --min-kinematic-lift \(.min_kinematic_lift) --min-hip-lift \(.min_hip_lift) --min-distal-conf \(.min_distal_conf)"' training/models/ai08_grouped_cv_summary_v20.json)
+          EXTRA_ARGS=$(jq -r '.promoted.parameters | "--session-consensus --thresh \(.threshold) --min-kinematic-lift \(.min_kinematic_lift) --min-hip-lift \(.min_hip_lift) --min-distal-conf \(.min_distal_conf) --min-wrist-activity \(.min_wrist_activity // 0.0)"' training/models/ai08_grouped_cv_summary_v20.json)
           python3 training/vm_pipeline/extract_poses.py \
             --manifest training/dataset/manifest_holdout20.tsv \
             --gt-csv training/dataset/ground_truth_holdout20.csv \

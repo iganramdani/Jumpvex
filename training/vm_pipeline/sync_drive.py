@@ -16,7 +16,7 @@ DEFAULT_BENCHMARK_FOLDER_ID = "1G_WXDFIMRBkdwmzJmwPzkVx8rhjfmZIm"  # JumpRope Te
 
 
 def list_drive_folder(folder_id: str) -> list[tuple[str, str]]:
-    cmd = ["gdrive", "readonly", "ls", folder_id, "--max", "200"]
+    cmd = ["gdrive", "readonly", "ls", folder_id, "--max", "1000"]
     res = subprocess.run(cmd, capture_output=True, text=True, check=True)
     items: list[tuple[str, str]] = []
     for line in res.stdout.splitlines():
