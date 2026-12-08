@@ -34,28 +34,37 @@ android {
         }
     }
 
-    val keystorePath = System.getenv("SIGNING_KEYSTORE_PATH")
-    val keystorePassword = System.getenv("SIGNING_KEYSTORE_PASSWORD")
-    val keyAliasName = System.getenv("SIGNING_KEY_ALIAS")
-    val keyAliasPassword = System.getenv("SIGNING_KEY_PASSWORD")
-    val hasReleaseKeystore = !keystorePath.isNullOrBlank() &&
+    val localProps = java.util.Properties().apply {
+        val f = rootProject.file("local.properties")
+        if (f.exists()) f.inputStream().use { load(it) }
+    }
+    fun signingProp(name: String): String? =
+        System.getenv(name)?.takeIf { it.isNotBlank() }
+            ?: localProps.getProperty(name)?.takeIf { it.isNotBlank() }
+
+    val keystorePath = signingProp("SIGNING_KEYSTORE_PATH")
+    val keystorePassword = signingProp("SIGNING_KEYSTORE_PASSWORD")
+    val keyAliasName = signingProp("SIGNING_KEY_ALIAS")
+    val keyAliasPassword = signingProp("SIGNING_KEY_PASSWORD")
+    val releaseKeystoreFile = keystorePath?.let { file(it) }
+    val hasReleaseKeystore = releaseKeystoreFile != null &&
+        releaseKeystoreFile.exists() &&
         !keystorePassword.isNullOrBlank() &&
         !keyAliasName.isNullOrBlank() &&
-        !keyAliasPassword.isNullOrBlank() &&
-        file(keystorePath).exists()
+        !keyAliasPassword.isNullOrBlank()
     val ossKeystoreFile = file("jumpvex-oss.jks")
 
     signingConfigs {
-        if (hasReleaseKeystore) {
+        if (hasReleaseKeystore && releaseKeystoreFile != null) {
             create("release") {
-                storeFile = file(keystorePath!!)
+                storeFile = releaseKeystoreFile
                 storePassword = keystorePassword
                 keyAlias = keyAliasName
                 keyPassword = keyAliasPassword
             }
         }
         if (ossKeystoreFile.exists()) {
-            create("ossRelease") {
+            create("ossBenchmark") {
                 storeFile = ossKeystoreFile
                 storePassword = "jumpvex-oss-signing-key"
                 keyAlias = "jumpvex-oss"
@@ -73,15 +82,22 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            signingConfig = when {
-                hasReleaseKeystore -> signingConfigs.getByName("release")
-                ossKeystoreFile.exists() -> signingConfigs.getByName("ossRelease")
-                else -> signingConfigs.getByName("debug")
-            }
+            signingConfig = if (hasReleaseKeystore) signingConfigs.getByName("release") else null
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+        }
+        create("ossBenchmark") {
+            initWith(getByName("release"))
+            applicationIdSuffix = ".bench"
+            versionNameSuffix = "-bench"
+            signingConfig = if (ossKeystoreFile.exists()) {
+                signingConfigs.getByName("ossBenchmark")
+            } else {
+                signingConfigs.getByName("debug")
+            }
+            matchingFallbacks += listOf("release")
         }
     }
 

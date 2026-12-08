@@ -338,7 +338,8 @@ class VideoJumpAnalyzer(private val context: Context) {
             }
 
             extractor.selectTrack(videoTrackIndex)
-            val mime = videoFormat.getString(MediaFormat.KEY_MIME)!!
+            val mime = videoFormat.getString(MediaFormat.KEY_MIME)
+                ?: throw IllegalArgumentException("Video track missing MIME type")
             val durationMs = if (videoFormat.containsKey(MediaFormat.KEY_DURATION)) {
                 (videoFormat.getLong(MediaFormat.KEY_DURATION) / 1000L).coerceAtLeast(1000L)
             } else {
@@ -729,23 +730,22 @@ class VideoJumpAnalyzer(private val context: Context) {
                                                 if (dsStep == 1) {
                                                     yuv420ToNv21(outputImage, slot.nv21)
                                                 } else {
-                                                    if (yRowScratch == null || yRowScratch!!.size < imgW) {
-                                                        yRowScratch = ByteArray(imgW)
-                                                    }
+                                                    val yBuf = yRowScratch?.takeIf { it.size >= imgW }
+                                                        ?: ByteArray(imgW).also { yRowScratch = it }
                                                     val uvRowNeed = outputImage.planes[1].rowStride.coerceAtLeast(imgW)
-                                                    if (uRowScratch == null || uRowScratch!!.size < uvRowNeed) {
-                                                        uRowScratch = ByteArray(uvRowNeed)
-                                                        vRowScratch = ByteArray(uvRowNeed)
-                                                    }
+                                                    val uBuf = uRowScratch?.takeIf { it.size >= uvRowNeed }
+                                                        ?: ByteArray(uvRowNeed).also { uRowScratch = it }
+                                                    val vBuf = vRowScratch?.takeIf { it.size >= uvRowNeed }
+                                                        ?: ByteArray(uvRowNeed).also { vRowScratch = it }
                                                     yuv420ToNv21Downsampled(
                                                         image = outputImage,
                                                         out = slot.nv21,
                                                         step = dsStep,
                                                         outW = dsW,
                                                         outH = dsH,
-                                                        yRowBuf = yRowScratch!!,
-                                                        uRowBuf = uRowScratch!!,
-                                                        vRowBuf = vRowScratch!!
+                                                        yRowBuf = yBuf,
+                                                        uRowBuf = uBuf,
+                                                        vRowBuf = vBuf
                                                     )
                                                 }
                                                 outputImage.close()
@@ -806,10 +806,10 @@ class VideoJumpAnalyzer(private val context: Context) {
                                     ((nowWallMs - lastPreviewBitmapWallMs >= 160L) || lastDisplayedBitmap == null)
                                 val wantUi = wantPreview || (nowWallMs - lastUiEmitWallMs >= 120L)
                                 if (wantUi) lastUiEmitWallMs = nowWallMs
-                                val previewBmp = if (wantPreview) {
+                                val previewBmp = if (wantPreview && srcBmp != null) {
                                     lastPreviewBitmapWallMs = nowWallMs
                                     val copy = copyRotatedPreviewBitmap(
-                                        srcBmp = srcBmp!!,
+                                        srcBmp = srcBmp,
                                         rotationDegrees = rotationDegrees,
                                         reusePreviewBmp = previewBitmaps[previewBmpSlot]
                                     )
@@ -946,11 +946,12 @@ class VideoJumpAnalyzer(private val context: Context) {
 
                                                     // Interpolate any 1-frame lookahead strided slot in strict chronological order
                                                     val skipped = pendingSkippedSlot
-                                                    if (skipped != null) {
+                                                    val prevPose = lastInferredPose
+                                                    if (skipped != null && prevPose != null) {
                                                         pendingSkippedSlot = null
                                                         try {
                                                             val midPose = PoseStrideInterpolator.interpolate(
-                                                                prev = lastInferredPose!!,
+                                                                prev = prevPose,
                                                                 next = poseFrame,
                                                                 targetTsMs = skipped.currentMs
                                                             )
@@ -1103,23 +1104,22 @@ class VideoJumpAnalyzer(private val context: Context) {
                                 if (dsStep == 1) {
                                     yuv420ToNv21(outputImage, nv21)
                                 } else {
-                                    if (yRowScratch == null || yRowScratch!!.size < imgW) {
-                                        yRowScratch = ByteArray(imgW)
-                                    }
+                                    val yBuf = yRowScratch?.takeIf { it.size >= imgW }
+                                        ?: ByteArray(imgW).also { yRowScratch = it }
                                     val uvRowNeed = outputImage.planes[1].rowStride.coerceAtLeast(imgW)
-                                    if (uRowScratch == null || uRowScratch!!.size < uvRowNeed) {
-                                        uRowScratch = ByteArray(uvRowNeed)
-                                        vRowScratch = ByteArray(uvRowNeed)
-                                    }
+                                    val uBuf = uRowScratch?.takeIf { it.size >= uvRowNeed }
+                                        ?: ByteArray(uvRowNeed).also { uRowScratch = it }
+                                    val vBuf = vRowScratch?.takeIf { it.size >= uvRowNeed }
+                                        ?: ByteArray(uvRowNeed).also { vRowScratch = it }
                                     yuv420ToNv21Downsampled(
                                         image = outputImage,
                                         out = nv21,
                                         step = dsStep,
                                         outW = dsW,
                                         outH = dsH,
-                                        yRowBuf = yRowScratch!!,
-                                        uRowBuf = uRowScratch!!,
-                                        vRowBuf = vRowScratch!!
+                                        yRowBuf = yBuf,
+                                        uRowBuf = uBuf,
+                                        vRowBuf = vBuf
                                     )
                                 }
                                 outputImage.close()
