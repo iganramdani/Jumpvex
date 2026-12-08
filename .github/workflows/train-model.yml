@@ -283,6 +283,10 @@ jobs:
             ${EXTRA_ARGS} \
             --verbose
 
+      - name: Verify v20 JVX9 & ONNX artifacts
+        if: steps.calibration.outputs.promoted == 'true'
+        run: python3 training/vm_pipeline/export_and_verify.py --version v20 --models-dir training/models --check
+
       - uses: actions/upload-artifact@v4
         if: steps.calibration.outputs.promoted == 'true'
         with:
