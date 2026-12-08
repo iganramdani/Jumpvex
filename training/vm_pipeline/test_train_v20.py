@@ -152,6 +152,22 @@ class TrainV20Tests(unittest.TestCase):
         self.assertFalse(passes_peak_consensus_gate(win, 0.80, is_ijrc=False))
         self.assertTrue(passes_peak_consensus_gate(win, 0.80, is_ijrc=True))
 
+    def test_studio_kinematic_coupling_and_se_edge_cases(self):
+        studio = v20.StudioMultiScaleGru(hidden=16).eval()
+        # T=1 edge case + NaN/Inf guard
+        x1 = torch.full((1, 1, 20), float('nan'))
+        with torch.no_grad():
+            out1 = studio(x1)
+        self.assertEqual(tuple(out1.shape), (1, 1, 19))
+        self.assertTrue(torch.isfinite(out1).all())
+        # Anti-coupled knees (shuffle) must produce negative knee_anti_coupling (channel 0 of coupling)
+        x_shuf = torch.zeros((1, 4, 20))
+        x_shuf[0, :, 5] = torch.tensor([0.0, 1.0, 2.0, 3.0])
+        x_shuf[0, :, 6] = torch.tensor([3.0, 2.0, 1.0, 0.0])
+        coup = studio._kinematic_coupling(x_shuf)
+        self.assertLess(float(coup[0, 2, 0]), -0.5)
+
+
 
 
 

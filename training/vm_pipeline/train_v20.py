@@ -79,24 +79,53 @@ class LiveCausalJvx9(nn.Module):
 
 
 class StudioMultiScaleGru(nn.Module):
-    """ONNX exportable bidirectional GRU with three temporal convolution scales."""
+    """ONNX-exportable BiGRU + Multi-Scale TCN + SE with internal skipping-vs-shuffle kinematic coupling."""
     def __init__(self, in_ch=NUM_CHANNELS, out_ch=NUM_OUTPUTS, hidden=48):
         super().__init__()
         self.register_buffer('norm_mean', torch.zeros(in_ch))
         self.register_buffer('norm_std', torch.ones(in_ch))
-        self.stem = nn.Linear(in_ch, hidden)
+        self.stem = nn.Linear(in_ch + 6, hidden)
         self.gru = nn.GRU(hidden, hidden // 2, num_layers=2, batch_first=True, bidirectional=True, dropout=0.1)
         self.convs = nn.ModuleList(nn.Conv1d(hidden, hidden, 3, padding=d, dilation=d) for d in (1, 2, 4))
+        se_mid = max(8, hidden // 4)
+        self.se = nn.Sequential(
+            nn.Conv1d(hidden, se_mid, 1),
+            nn.ReLU(),
+            nn.Conv1d(se_mid, hidden, 1),
+            nn.Sigmoid(),
+        )
         self.head = nn.Linear(hidden, out_ch)
+
+    @staticmethod
+    def _kinematic_coupling(normed: torch.Tensor) -> torch.Tensor:
+        """Compute 6 ONNX-safe skipping-vs-shuffle coupling features from normalized 20-ch pose."""
+        diff = F.pad(normed[:, 1:, :] - normed[:, :-1, :], (0, 0, 1, 0))
+        d_hip = diff[..., 0]
+        d_ank_min = torch.minimum(diff[..., 2], diff[..., 3])
+        d_knee_l, d_knee_r = diff[..., 5], diff[..., 6]
+        d_foot_l, d_foot_r = diff[..., 8], diff[..., 9]
+        d_w_span, d_w_cross = diff[..., 10], diff[..., 11]
+        d_yaw = diff[..., 13]
+        return torch.stack([
+            (d_knee_l * d_knee_r).clamp(-8.0, 8.0),                     # knee anti-coupling (Running Man)
+            (d_knee_l - d_knee_r).abs().clamp(0.0, 8.0),                # alternating knee drive
+            d_yaw.abs().clamp(0.0, 8.0),                                # torso yaw twist (Charleston/T-Step)
+            (d_foot_l.abs() + d_foot_r.abs()).clamp(0.0, 8.0),          # heel-flick / toe-tap flip
+            (d_w_span * d_w_span + d_w_cross * d_w_cross).clamp(0.0, 8.0),  # cyclic wrist motion energy
+            (d_hip * d_ank_min).clamp(-8.0, 8.0),                       # hip-ankle vertical co-bounce
+        ], dim=-1)
 
     def forward(self, features):
         clean = torch.nan_to_num(features, nan=0.0, posinf=8.0, neginf=-8.0)
         normed = ((clean - self.norm_mean) / self.norm_std.clamp(min=1e-4)).clamp(-8.0, 8.0)
-        x = F.relu(self.stem(normed))
+        enriched = torch.cat([normed, self._kinematic_coupling(normed)], dim=-1)
+        x = F.relu(self.stem(enriched))
         g, _ = self.gru(x)
         h = x + g
         c = h.transpose(1, 2)
-        h = h + sum(F.relu(conv(c)).transpose(1, 2) for conv in self.convs) / len(self.convs)
+        c_ms = sum(F.relu(conv(c)) for conv in self.convs) / len(self.convs)
+        se_scale = self.se(c_ms.mean(dim=2, keepdim=True))
+        h = h + (c_ms * se_scale).transpose(1, 2)
         return self.head(h)
 
 
