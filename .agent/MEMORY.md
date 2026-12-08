@@ -14,3 +14,6 @@
 - 2026-12-06 [Vision/Pose] [AI-05]: Py3.12 CI requires mediapipe==0.10.21 (0.10.14 lacks Py3.12 wheel) in requirements.txt
 - 2026-12-06 [Vision/Pose] [SIG-07]: Legacy Mali-G52/Adreno 3xx-612 & Helio G85 GPUs stall on MediaPipe GPU; force XNNPACK via SocGpuBlacklist.
 - 2026-12-06 [SchemaParity] [SIG-01]/[SIG-03]: Flush denormals <1e-12 in Rust/Kotlin DSP filters and mirror exact math in extract_poses.py
+- 2026-12-08 [Training/v20] [AI-08]/[AI-09]: Keep per-frame negative weights at 1.0x and use class-balanced sampling when adding bulk shuffle/dance negatives so positive recall does not collapse.
+- 2026-12-08 [Vision/Parity] [CAM-02]/[AI-09]: ML Kit Pose Fast masks 3D wristDiffZNorm to 0.0; verify Live/Studio parity before adding any 3D channel in v20.
+
