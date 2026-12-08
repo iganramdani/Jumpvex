@@ -23,6 +23,7 @@ import com.jumpropeai.ai.NeuralFramePrediction
 import com.jumpropeai.ai.PlyometricAnalyzer
 import com.jumpropeai.ai.PlyometricSnapshot
 import com.jumpropeai.ai.PoseFrame
+import com.jumpropeai.ai.signal.FeatureFrame
 import com.jumpropeai.ai.signal.KinematicSignalExtractor
 import com.jumpropeai.ai.temporal.LiveCausalJvx8Core
 import com.jumpropeai.ai.temporal.TemporalOutput
@@ -213,6 +214,13 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
     private val liveTrickClassifierV18 = TrickClassifier()
     private var latestLiveNeuralPred: NeuralFramePrediction = NeuralFramePrediction()
     private var latestLiveTemporalV18: TemporalOutput? = null
+    @Volatile private var latestOpticalKneeAnkleEnergy: Float = 0f
+    @Volatile private var latestOpticalSubFootRopeEnergy: Float = 0f
+
+    fun updateLiveOpticalRopeEnergy(kneeAnkleEnergy: Float, subFootRopeEnergy: Float) {
+        latestOpticalKneeAnkleEnergy = if (kneeAnkleEnergy.isFinite()) kneeAnkleEnergy.coerceAtLeast(0f) else 0f
+        latestOpticalSubFootRopeEnergy = if (subFootRopeEnergy.isFinite()) subFootRopeEnergy.coerceAtLeast(0f) else 0f
+    }
     private val kineticTrickCoach = KineticTrickCoach()
     private val touchlessController = TouchlessGestureController()
     private val trackingLostController = TrackingLostFeedbackController()
@@ -653,13 +661,19 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
 
         val liveNeural = if (isCountingAllowed) {
             val latestAudioWhip = audioSnapshot.lastOrNull()?.coincidentJumpEnergy ?: 0f
-            val featV18 = liveSignalExtractorV18.extract(
+            var temporalV18: TemporalOutput? = latestLiveTemporalV18
+            liveSignalExtractorV18.extractResampledTo30Fps(
                 frame = frame,
                 audioHpssWhipFlux = latestAudioWhip,
-                audioLocalMadZ = (latestAudioWhip * 2.5f).coerceIn(0f, 6f)
-            )
-            liveTrickClassifierV18.observeFrame(frame, featV18)
-            val temporalV18 = liveJvx8Core.step(featV18)
+                audioLocalMadZ = (latestAudioWhip * 2.5f).coerceIn(0f, 6f),
+                opticalKneeAnkleEnergy = latestOpticalKneeAnkleEnergy,
+                opticalSubFootRopeEnergy = latestOpticalSubFootRopeEnergy
+            ) { gridTsNs, gridChannels ->
+                val gridFeat = FeatureFrame(gridTsNs / 1_000_000L, gridChannels)
+                liveTrickClassifierV18.observeFrame(frame, gridFeat)
+                val stepOut = liveJvx8Core.step(gridFeat)
+                if (stepOut != null) temporalV18 = stepOut
+            }
             latestLiveTemporalV18 = temporalV18
             val pred = if (temporalV18 != null && !temporalV18.isDegradedFallback) {
                 NeuralFramePrediction(

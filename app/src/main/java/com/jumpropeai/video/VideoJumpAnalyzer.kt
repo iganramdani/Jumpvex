@@ -184,11 +184,13 @@ class VideoJumpAnalyzer(private val context: Context) {
                 return existing
             }
             existing?.let { runCatching { it.close() } }
-            val created = runCatching {
-                context.assets.open("models/studio_temporal_v18.onnx").use { stream ->
-                    StudioOnnxTemporalCore.fromStream(stream, failLoudOnError = false)
-                }
-            }.getOrNull()
+            val created = listOf("studio_temporal_v20.onnx", "studio_temporal_v18.onnx").firstNotNullOfOrNull { modelName ->
+                runCatching {
+                    context.assets.open("models/$modelName").use { stream ->
+                        StudioOnnxTemporalCore.fromStream(stream, modelId = modelName, failLoudOnError = false)
+                    }
+                }.getOrNull()?.takeIf { it.loadStatus.loaded }
+            }
             return if (created != null && created.loadStatus.loaded) {
                 reusableOnnxCore = created
                 created

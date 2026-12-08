@@ -104,23 +104,23 @@ class StudioOnnxTemporalCore private constructor(
         val cOut = TemporalOutput.NUM_OUTPUTS
         val accum = Array(n) { FloatArray(cOut) }
         val weights = FloatArray(n)
+        val maxChunkLen = min(n, DEFAULT_CHUNK_FRAMES)
+        val flat = FloatArray(maxChunkLen * cIn)
 
         val step = DEFAULT_CHUNK_FRAMES - 2 * DEFAULT_OVERLAP_FRAMES
         var start = 0
         while (start < n) {
             val end = min(n, start + DEFAULT_CHUNK_FRAMES)
             val len = end - start
-            val flat = FloatArray(len * cIn)
             for (i in 0 until len) {
                 System.arraycopy(features[start + i].channels, 0, flat, i * cIn, cIn)
             }
 
             val shape = longArrayOf(1L, len.toLong(), cIn.toLong())
-            OnnxTensor.createTensor(ortEnv, FloatBuffer.wrap(flat), shape).use { tensor ->
+            OnnxTensor.createTensor(ortEnv, FloatBuffer.wrap(flat, 0, len * cIn), shape).use { tensor ->
                 ortSession.run(mapOf("features" to tensor)).use { results ->
-                    @Suppress("UNCHECKED_CAST")
-                    val raw3d = results[0].value as Array<Array<FloatArray>>
-                    val seqOut = raw3d[0]
+                    val outTensor = results[0] as OnnxTensor
+                    val outBuf = outTensor.floatBuffer
                     for (i in 0 until len) {
                         val globalIdx = start + i
                         // Triangular taper inside overlap margins to eliminate boundary seams
@@ -132,8 +132,8 @@ class StudioOnnxTemporalCore private constructor(
                         } else 1f
                         val w = min(wLeft, wRight)
                         val dst = accum[globalIdx]
-                        val src = seqOut[i]
-                        for (k in 0 until cOut) dst[k] += src[k] * w
+                        val base = i * cOut
+                        for (k in 0 until cOut) dst[k] += outBuf.get(base + k) * w
                         weights[globalIdx] += w
                     }
                 }

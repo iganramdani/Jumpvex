@@ -135,9 +135,11 @@ class SessionConsensusGate(capacity: Int) {
         var kind = 0
         while (kind < 2) {
             val index = if (kind == 0) minIndex else maxIndex
-            if (index > start && index < end - 1) {
-                var left = if (kind == 0) Double.NEGATIVE_INFINITY else Double.POSITIVE_INFINITY
-                var right = left
+            var left = if (kind == 0) Double.NEGATIVE_INFINITY else Double.POSITIVE_INFINITY
+            var right = left
+            val hasLeft = index > start
+            val hasRight = index < end - 1
+            if (hasLeft || hasRight) {
                 i = start
                 while (i < end) {
                     val v = f[i].channels[channel].toDouble()
@@ -146,9 +148,10 @@ class SessionConsensusGate(capacity: Int) {
                     i++
                 }
                 val value = f[index].channels[channel].toDouble()
-                val p = if (kind == 0) min(left - value, right - value)
-                    else min(value - left, value - right)
-                result = max(result, p)
+                val leftDiff = if (hasLeft) (if (kind == 0) left - value else value - left) else Double.POSITIVE_INFINITY
+                val rightDiff = if (hasRight) (if (kind == 0) right - value else value - right) else Double.POSITIVE_INFINITY
+                val p = min(leftDiff, rightDiff)
+                if (p.isFinite()) result = max(result, p)
             }
             kind++
         }

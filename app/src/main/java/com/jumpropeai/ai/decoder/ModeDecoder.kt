@@ -193,7 +193,11 @@ interface ModeDecoder {
 class StandardSkipDecoder(
     private var scaleCalibrator: PhysicalScaleCalibrator? = null,
     /** Experimental offline gate only; Live processFrame and existing callers retain the baseline. */
-    private val batchSessionConsensusEnabled: Boolean = false
+    private val batchSessionConsensusEnabled: Boolean = false,
+    private val consensusMinModelScore: Double = 0.54,
+    private val consensusMinKinematicLift: Double = 0.020,
+    private val consensusMinHipLift: Double = 0.012,
+    private val consensusMinDistalConf: Double = 0.40
 ) : ModeDecoder {
 
     companion object {
@@ -527,8 +531,17 @@ class StandardSkipDecoder(
                     current.pTrip < TRIP_PROB_THRESHOLD &&
                     score >= pPrevious && score > pNext &&
                     (lastMs == Long.MIN_VALUE || ts - lastMs >= MIN_JUMP_REFRACTORY_MS) &&
-                    gate.passesPeakConsensusGate(features, score.toDouble(),
-                        maxOf(start, i - 7), minOf(end, i + 8))) {
+                    gate.passesPeakConsensusGate(
+                        features,
+                        score.toDouble(),
+                        maxOf(start, i - 7),
+                        minOf(end, i + 8),
+                        minModelScore = consensusMinModelScore,
+                        minKinematicLift = consensusMinKinematicLift,
+                        minHipLift = consensusMinHipLift,
+                        minDistalConf = consensusMinDistalConf
+                    )
+                ) {
                     // Preserve frame-index order even when capture timestamps reset between sessions.
                     var audioSupported = false
                     var j = maxOf(start, i - 7)
