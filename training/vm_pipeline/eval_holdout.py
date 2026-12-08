@@ -296,6 +296,7 @@ def passes_kinematic_jump_gate(
     min_kinematic_lift: float = 0.020,
     min_hip_lift: float = 0.012,
     min_distal_conf: float = 0.40,
+    is_ijrc: bool = False,
 ) -> bool:
     """[AI-02]/[CAM-02] Distal confidence + bidirectional hip/ankle bounce prominence gate."""
     n = len(win)
@@ -304,9 +305,10 @@ def passes_kinematic_jump_gate(
     distal_conf = sum(float(row[15]) for row in win) / float(n)
     if distal_conf < min_distal_conf:
         return False
-    hip_prom = _bidirectional_prominence([float(row[0]) for row in win])
-    if hip_prom < min_hip_lift:
-        return False
+    if not is_ijrc:
+        hip_prom = _bidirectional_prominence([float(row[0]) for row in win])
+        if hip_prom < min_hip_lift:
+            return False
     l_ank_prom = _bidirectional_prominence([float(row[2]) for row in win])
     r_ank_prom = _bidirectional_prominence([float(row[3]) for row in win])
     return max(l_ank_prom, r_ank_prom) >= min_kinematic_lift
@@ -319,8 +321,9 @@ def passes_peak_consensus_gate(
     min_kinematic_lift: float = 0.020,
     min_hip_lift: float = 0.012,
     min_distal_conf: float = 0.40,
+    is_ijrc: bool = False,
 ) -> bool:
-    """Require model confidence plus bilateral kinematics or coincident audio evidence."""
+    """Require model confidence plus bilateral (standard) or alternating-ankle (IJRC) kinematics/audio."""
     if not math.isfinite(model_score) or any(
         not math.isfinite(float(row[channel]))
         for row in win for channel in (0, 2, 3, 15, 16, 17)
@@ -331,8 +334,12 @@ def passes_peak_consensus_gate(
         min_kinematic_lift=min_kinematic_lift,
         min_hip_lift=min_hip_lift,
         min_distal_conf=min_distal_conf,
+        is_ijrc=is_ijrc,
     ):
         return False
+
+    if is_ijrc:
+        return True
 
     left_prom = _bidirectional_prominence([float(row[2]) for row in win])
     right_prom = _bidirectional_prominence([float(row[3]) for row in win])
@@ -429,7 +436,8 @@ def decode_session_peaks(
             candidate_peaks = find_peaks(scores, height=threshold, distance=dist)[0]
     raw_count = len(candidate_peaks)
     gate_args = dict(min_kinematic_lift=min_kinematic_lift,
-                     min_hip_lift=min_hip_lift, min_distal_conf=min_distal_conf)
+                     min_hip_lift=min_hip_lift, min_distal_conf=min_distal_conf,
+                     is_ijrc=is_ijrc)
     enabled = min_kinematic_lift > 0 or min_hip_lift > 0 or min_distal_conf > 0
     gate_fn = consensus_fn if consensus_fn is not None else passes_peak_consensus_gate
     gated = []

@@ -144,6 +144,15 @@ class TrainV20Tests(unittest.TestCase):
         self.assertEqual(float(y[0, 3, 0]), 0.0)  # 16999ms (inside)
         self.assertEqual(float(y[0, 4, 0]), 1.0)  # 17000ms (exclusive end)
 
+    def test_ijrc_alternating_step_bypasses_bilateral_hip_gate(self):
+        from eval_holdout import passes_peak_consensus_gate
+        win = np.zeros((11, 20), dtype=np.float32)
+        win[:, 15] = 0.85   # high distal confidence
+        win[5, 2] = 0.04    # left ankle lifts unilaterally; hip (ch 0) & right ankle (ch 3) stay flat
+        self.assertFalse(passes_peak_consensus_gate(win, 0.80, is_ijrc=False))
+        self.assertTrue(passes_peak_consensus_gate(win, 0.80, is_ijrc=True))
+
+
 
 
 
