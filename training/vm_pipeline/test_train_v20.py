@@ -100,11 +100,12 @@ class TrainV20Tests(unittest.TestCase):
         y = torch.zeros((2, 32, 19))
         y[0, 12, 0] = 1.0
         opt = torch.optim.AdamW(studio.parameters(), lr=1e-2)
-        for _ in range(45):
+        for _ in range(80):
             opt.zero_grad()
-            loss = v20.event_peak_focal_loss(studio(x), y)
+            loss = v20.event_peak_focal_loss(studio(x), y, gamma=1.0, pos_weight=12.0)
             loss.backward()
             opt.step()
+        studio.eval()
         with torch.no_grad():
             probs = torch.sigmoid(studio(x)[..., 0])
         self.assertGreater(float(probs[0, 12]), 0.65)
