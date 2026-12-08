@@ -370,6 +370,8 @@ class StftAudioEngine(
         private val dtMs = if (highRes200Hz) 5L else 10L
         private var srcPos = 0.0
         private val ring16k = FloatArray(fftSize)
+        private val linearFrame = FloatArray(fftSize)
+        private var ringHead = 0
         private val streamBuf = FloatArray(fftSize)
         private var streamBufLen = 0
         private var ringCount = 0
@@ -429,17 +431,23 @@ class StftAudioEngine(
             if (ringCount < fftSize) {
                 ring16k[ringCount++] = s
                 if (ringCount == fftSize) {
+                    ringHead = 0
                     outFlux.add(processFftFrame(ring16k, frameIdx * dtMs))
                     frameIdx++
                     hopAccum = 0
                 }
             } else {
-                System.arraycopy(ring16k, 1, ring16k, 0, fftSize - 1)
-                ring16k[fftSize - 1] = s
+                ring16k[ringHead] = s
+                ringHead = (ringHead + 1) % fftSize
                 hopAccum++
                 if (hopAccum >= effHop) {
                     hopAccum = 0
-                    outFlux.add(processFftFrame(ring16k, frameIdx * dtMs))
+                    val tailLen = fftSize - ringHead
+                    System.arraycopy(ring16k, ringHead, linearFrame, 0, tailLen)
+                    if (ringHead > 0) {
+                        System.arraycopy(ring16k, 0, linearFrame, tailLen, ringHead)
+                    }
+                    outFlux.add(processFftFrame(linearFrame, frameIdx * dtMs))
                     frameIdx++
                 }
             }

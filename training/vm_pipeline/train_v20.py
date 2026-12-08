@@ -437,7 +437,8 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                 val_mean = sum(val_losses) / len(val_losses)
                 if val_mean < best_val:
                     best_val = val_mean
-                    best_live = copy.deepcopy(live.state_dict())
+                    if live is not None:
+                        best_live = copy.deepcopy(live.state_dict())
                     best_studio = copy.deepcopy(studio.state_dict())
                 ratio = val_pred_pos / max(1.0, val_gt_pos)
                 if epoch == 0 or (epoch + 1) % 10 == 0 or epoch + 1 == epochs:
@@ -452,8 +453,9 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
         elif epoch == 0 or (epoch + 1) % 10 == 0 or epoch + 1 == epochs:
             print(f"[v20] refit epoch={epoch+1}/{epochs} train={train_mean:.4f}", flush=True)
 
-    if best_live is not None:
-        live.load_state_dict(best_live)
+    if best_studio is not None:
+        if live is not None and best_live is not None:
+            live.load_state_dict(best_live)
         studio.load_state_dict(best_studio)
     elif ema_studio is not None:
         studio.load_state_dict(ema_studio)
