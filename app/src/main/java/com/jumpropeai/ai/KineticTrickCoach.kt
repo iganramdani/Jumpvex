@@ -326,10 +326,10 @@ class KineticTrickCoach {
         val hasRightFoot = rHeel != null && rToe != null
         val hasBothFeet = hasLeftFoot && hasRightFoot
 
-        val lFootPitch = if (hasLeftFoot) (lToe!!.y - lHeel!!.y) / torsoH else 0.16f
-        val rFootPitch = if (hasRightFoot) (rToe!!.y - rHeel!!.y) / torsoH else 0.16f
-        val lFootYaw = if (hasLeftFoot) (lToe!!.x - lHeel!!.x) / torsoH else 0f
-        val rFootYaw = if (hasRightFoot) (rToe!!.x - rHeel!!.x) / torsoH else 0f
+        val lFootPitch = if (lToe != null && lHeel != null) (lToe.y - lHeel.y) / torsoH else 0.16f
+        val rFootPitch = if (rToe != null && rHeel != null) (rToe.y - rHeel.y) / torsoH else 0.16f
+        val lFootYaw = if (lToe != null && lHeel != null) (lToe.x - lHeel.x) / torsoH else 0f
+        val rFootYaw = if (rToe != null && rHeel != null) (rToe.x - rHeel.x) / torsoH else 0f
 
         val instCrossMetric = if (isFrontFacing && lWrist != null && rWrist != null && shoulderSpan > 1e-3f) {
             ((lWrist.x - rWrist.x) * sign(shoulderDir)) / shoulderSpan
@@ -456,8 +456,8 @@ class KineticTrickCoach {
                     (abs(vRx) > 1.35f && abs(vLy) > 0.85f && abs(vLx) < 0.55f)
                 )
 
-            val toeInOut = if (hasBothFeet) {
-                ((abs(lToe!!.x - rToe!!.x) - abs(lHeel!!.x - rHeel!!.x)) / torsoH)
+            val toeInOut = if (lToe != null && rToe != null && lHeel != null && rHeel != null) {
+                ((abs(lToe.x - rToe.x) - abs(lHeel.x - rHeel.x)) / torsoH)
             } else {
                 0f
             }
@@ -590,7 +590,7 @@ class KineticTrickCoach {
                 isHighKnees -> KineticMove.HIGH_KNEES
                 isHeelToe -> KineticMove.HEEL_TOE
                 isShuffleMode && detectedShuffleMove != null -> detectedShuffleMove
-                recentShuffleHold -> pendingShuffleMove!!
+                recentShuffleHold && pendingShuffleMove != null -> pendingShuffleMove ?: KineticMove.REGULAR
                 isSkiers -> KineticMove.SKIERS
                 isBoxerStep -> KineticMove.BOXER_STEP
                 else -> KineticMove.REGULAR

@@ -154,12 +154,14 @@ class OpticalRopeTracker {
         val footCenterX = when {
             lHeel != null && rHeel != null -> 0.5f * (lHeel.x + rHeel.x)
             lHeel != null -> lHeel.x
-            else -> rHeel!!.x
+            rHeel != null -> rHeel.x
+            else -> return 0f
         }
         val maxFootY = when {
             lHeel != null && rHeel != null -> max(lHeel.y, rHeel.y)
             lHeel != null -> lHeel.y
-            else -> rHeel!!.y
+            rHeel != null -> rHeel.y
+            else -> return 0f
         }
 
         // Dynamic sub-heel clearance zone: 2–5 cm below shoe sole (safe edge-clamped!)
@@ -469,10 +471,22 @@ class OpticalRopeTracker {
         val rKnee = poseFrame.landmarks[BodyLandmark.RIGHT_KNEE]
         val lAnk = poseFrame.landmarks[BodyLandmark.LEFT_ANKLE]
         val rAnk = poseFrame.landmarks[BodyLandmark.RIGHT_ANKLE]
-        if ((lKnee == null && rKnee == null) || (lAnk == null && rAnk == null)) return 0f
-
-        val topY = min(lKnee?.y ?: rKnee!!.y, rKnee?.y ?: lKnee!!.y).roundToInt().coerceIn(0, effH - 2)
-        val botY = max(lAnk?.y ?: rAnk!!.y, rAnk?.y ?: lAnk!!.y).roundToInt().coerceIn(topY + 2, effH - 1)
+        val lKneeY = lKnee?.y
+        val rKneeY = rKnee?.y
+        val lAnkY = lAnk?.y
+        val rAnkY = rAnk?.y
+        val topY = when {
+            lKneeY != null && rKneeY != null -> min(lKneeY, rKneeY)
+            lKneeY != null -> lKneeY
+            rKneeY != null -> rKneeY
+            else -> return 0f
+        }.roundToInt().coerceIn(0, effH - 2)
+        val botY = when {
+            lAnkY != null && rAnkY != null -> max(lAnkY, rAnkY)
+            lAnkY != null -> lAnkY
+            rAnkY != null -> rAnkY
+            else -> return 0f
+        }.roundToInt().coerceIn(topY + 2, effH - 1)
         val minX = minOf(lKnee?.x ?: effW * 0.4f, rKnee?.x ?: effW * 0.6f, lAnk?.x ?: effW * 0.4f, rAnk?.x ?: effW * 0.6f)
         val maxX = maxOf(lKnee?.x ?: effW * 0.4f, rKnee?.x ?: effW * 0.6f, lAnk?.x ?: effW * 0.4f, rAnk?.x ?: effW * 0.6f)
         val padX = max(12f, (maxX - minX) * 0.25f)

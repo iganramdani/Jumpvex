@@ -163,6 +163,9 @@ class LiveCausalJvx8Core(
     private val curBuf: FloatArray
     private val tmpBuf: FloatArray
     private val outBuf = FloatArray(TemporalOutput.NUM_OUTPUTS)
+    private val armOutBuf = FloatArray(4)
+    private val legOutBuf = FloatArray(7)
+    private val ropeOutBuf = FloatArray(3)
     private var stepIdx = 0
 
     init {
@@ -247,13 +250,18 @@ class LiveCausalJvx8Core(
             for (c in 0 until h) acc += w.headW[rowOff + c] * curBuf[c]
             outBuf[o] = acc
         }
-        return TemporalOutput.fromRawOutputs(feature.timestampMs, outBuf, isDegraded = false)
+        return TemporalOutput.fromRawOutputsInto(
+            feature.timestampMs, outBuf, armOutBuf, legOutBuf, ropeOutBuf, isDegraded = false
+        )
     }
 
     override fun analyzeSequence(features: List<FeatureFrame>): List<TemporalOutput> {
         reset()
         val out = ArrayList<TemporalOutput>(features.size)
-        for (f in features) out.add(step(f))
+        for (f in features) {
+            val s = step(f)
+            out.add(TemporalOutput.fromRawOutputs(f.timestampMs, outBuf, isDegraded = s.isDegradedFallback))
+        }
         return out
     }
 
