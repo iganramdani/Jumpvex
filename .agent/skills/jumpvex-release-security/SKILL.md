@@ -10,7 +10,7 @@ Verify `app/proguard-rules.pro` protects JNI/reflection entry points before buil
 - **ONNX Runtime:** `-keep class ai.onnxruntime.** { *; }`
 - **MediaPipe:** `-keep class com.google.mediapipe.** { *; }`
 - **JNI/Rust bridges:** `-keepclasseswithmembernames class * { native <methods>; }` (prevents `UnsatisfiedLinkError` in `assembleRelease`)
-- **JVX8 Binary Model Loaders:** Preserve binary reader classes and native/buffer structs used to deserialize `*.jvx8` weights.
+- **JVX8/JVX9 Binary Model Loaders:** Preserve binary reader classes and native/buffer structs used to deserialize `*.jvx8` / `*.jvx9` weights.
 
 ## ABI & Signing Verification
 - **ABI Target:** Verify release APK contains `arm64-v8a` native libraries (`lib/arm64-v8a/`) for Redmi Note 9 / Helio G85 baseline.

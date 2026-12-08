@@ -25,7 +25,7 @@ For each approved ID:
 4. **VERIFY:** Run filtered Gradle/Python verification commands (`bash .agent/scripts/verify_gradle.sh "<test-filter>"`). Confirm executed tests (`tests - skipped`) > 0 and `PASS`. Use Python unittest/pytest or Cargo directly for Python/Rust changes; the Gradle wrapper runs JVM tests only. Note: `verify_gradle.sh` automatically invokes `evolve_engine.py --learn` on unexpected failures; for Python/Rust failures, run `python3 .agent/scripts/evolve_engine.py --learn "<ID>: <lesson>"`. (After 3 failures of the same unresolved cause, stop that attempt and report diagnostics while preserving changes. Never perform blanket checkout/reset/restore. A rollback requires exact task-owned hunks, preservation of pre-existing edits, and destructive-action approval.)
 5. **EVOLVE (Mandatory Before Commit):** If the ID introduces or hardens any reusable hardware, DSP, schema, privacy/security, UI/Media3, or R8/CI invariant, run `python3 .agent/scripts/evolve_engine.py --promote-skill auto "<ID>: <concise rule>"` (and `--learn "<ID>: <trap>"` if a non-obvious trap was solved).
 6. **COMMIT:** Keep partial IDs unchecked; record progress in STATE.md. Check `[x]` only after every acceptance criterion passes for the completed ID in `docs/Quick_Wins.md`, explicitly stage all modified files INCLUDING updated `.agent/skills/<skill>/SKILL.md` and `.agent/MEMORY.md` in the same atomic commit, and commit:
-   `feat(v19): [ID] concise summary`
+   `feat(v20): [ID] concise summary`
 
 ## Gate 2 — Auto-Trigger Release
 - When all `[ ]` items in `docs/Quick_Wins.md` are marked `[x]`, automatically invoke `/jumpvex-release`.
