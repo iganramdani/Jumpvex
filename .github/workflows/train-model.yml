@@ -97,18 +97,23 @@ jobs:
             --out-bin training/dataset/features_holdout20.jvxbin \
             --out-manifest /tmp/manifest_holdout20_out.tsv
           STUDIO_ONNX="app/src/main/assets/models/studio_temporal_v18.onnx"
+          EXTRA_ARGS=""
           if [ "${PIPELINE}" = "v20" ]; then
             STUDIO_ONNX="training/models/studio_temporal_v20.onnx"
+            EXTRA_ARGS=$(python3 -c "import json; d=json.load(open('training/models/ai08_grouped_cv_summary_v20.json')); p=(d.get('promoted') or d['best'])['parameters']; print(f\"--session-consensus --threshold {p['threshold']} --min-kinematic-lift {p['min_kinematic_lift']} --min-hip-lift {p['min_hip_lift']} --min-distal-conf {p['min_distal_conf']}\")")
+            echo "Using v20 calibrated decoder args: ${EXTRA_ARGS}"
           fi
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             python3 training/vm_pipeline/eval_holdout.py \
               --features-bin training/dataset/features_holdout20.jvxbin \
               --studio-onnx "${STUDIO_ONNX}" \
+              ${EXTRA_ARGS} \
               --verbose
           else
             python3 training/vm_pipeline/eval_holdout.py \
               --features-bin training/dataset/features_holdout20.jvxbin \
               --studio-onnx "${STUDIO_ONNX}" \
+              ${EXTRA_ARGS} \
               --verbose || true
           fi
 

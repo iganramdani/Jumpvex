@@ -80,6 +80,19 @@ class TrainV20Tests(unittest.TestCase):
             out_zero = studio(torch.zeros_like(raw))
         self.assertTrue(torch.allclose(out_shifted, out_zero, atol=1e-5))
 
+    def test_make_windows_mask_and_count_loss_ignore_padding(self):
+        rec = {'name': 'short.mp4', 'feats': np.zeros((10, 20), dtype=np.float32),
+               'ts': np.arange(10, dtype=np.int64) * 33, 'gt_jumps': 0, 'is_ijrc': 0}
+        x, y, m, pos = v20.make_windows([rec], length=32, stride=16)
+        self.assertEqual(tuple(m.shape), (1, 32, 1))
+        self.assertEqual(float(m[0, :10, 0].sum()), 10.0)
+        self.assertEqual(float(m[0, 10:, 0].sum()), 0.0)
+        logits = torch.zeros((1, 32, 19))
+        logits[0, 10:, :3] = float('nan')
+        loss = v20.count_calibration_loss(logits, y, mask=m)
+        self.assertTrue(torch.isfinite(loss))
+
+
 
 
 if __name__ == '__main__':

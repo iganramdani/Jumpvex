@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """V20 trainer using the JVF8 20-channel cache and 19-output event contract."""
 import argparse
+import copy
 import struct
 from pathlib import Path
 
@@ -11,7 +12,8 @@ from torch.nn import functional as F
 
 from extract_poses import CHANNEL_SCHEMA_SHA256_PREFIX, NUM_CHANNELS
 from ai08_calibration import build_grouped_kfold_splits, load_verified_groups_map
-from train_v18 import NUM_OUTPUTS, apply_reviewed_zero_jump_overrides, build_count_calibrated_targets, load_features_v18
+from train_v18 import (NUM_OUTPUTS, apply_biomechanical_augment, apply_reviewed_zero_jump_overrides,
+                       build_count_calibrated_targets, load_features_v18)
 
 
 def validate_training_sources(records, groups, dataset_dir):
@@ -131,8 +133,26 @@ def export_jvx9(model, norm_mean, norm_std, out_path):
             f.write(layer.bias.detach().cpu().numpy().astype('<f4').tobytes())
 
 
+def count_calibration_loss(logits, targets, mask=None):
+    """Smooth-L1 count loss on jump-event channels (0..2) over valid unpadded frames."""
+    if logits.numel() == 0:
+        return logits.sum() * 0.0
+    ev_logits = logits[..., :3]
+    ev_targets = targets[..., :3]
+    valid = torch.isfinite(ev_logits) & torch.isfinite(ev_targets)
+    if mask is not None:
+        valid = valid & torch.isfinite(mask) & (mask > 0)
+    probs = torch.sigmoid(torch.where(valid, ev_logits, torch.zeros_like(ev_logits)).clamp(-30, 30))
+    safe_targets = torch.where(valid, ev_targets, torch.zeros_like(ev_targets)).clamp(0, 1)
+    v = valid.to(probs.dtype)
+    pred_count = (probs * v).sum(dim=1)
+    true_count = (safe_targets * v).sum(dim=1)
+    denom = v.sum(dim=1).clamp(min=1.0)
+    return F.smooth_l1_loss(pred_count / denom, true_count / denom)
+
+
 def make_windows(records, length=192, stride=96):
-    xs, ys, positive = [], [], []
+    xs, ys, ms, positive = [], [], [], []
     for rec in records:
         feats = np.nan_to_num(np.asarray(rec['feats'], dtype=np.float32), nan=0.0, posinf=8.0, neginf=-8.0)
         if feats.ndim != 2 or feats.shape[1] != NUM_CHANNELS or len(feats) == 0:
@@ -142,37 +162,88 @@ def make_windows(records, length=192, stride=96):
             end = min(start + length, len(feats))
             x = np.zeros((length, NUM_CHANNELS), np.float32)
             y = np.zeros((length, NUM_OUTPUTS), np.float32)
+            m = np.zeros((length, 1), np.float32)
             x[:end-start], y[:end-start] = feats[start:end], targets[start:end]
-            xs.append(x); ys.append(y)
+            m[:end-start, 0] = 1.0
+            xs.append(x); ys.append(y); ms.append(m)
             positive.append(bool((y[:, :3] > 0.5).any()))
     if not xs:
-        return torch.empty(0, length, NUM_CHANNELS), torch.empty(0, length, NUM_OUTPUTS), np.empty(0, bool)
-    return torch.from_numpy(np.stack(xs)), torch.from_numpy(np.stack(ys)), np.asarray(positive)
+        return (torch.empty(0, length, NUM_CHANNELS), torch.empty(0, length, NUM_OUTPUTS),
+                torch.empty(0, length, 1), np.empty(0, bool))
+    return (torch.from_numpy(np.stack(xs)), torch.from_numpy(np.stack(ys)),
+            torch.from_numpy(np.stack(ms)), np.asarray(positive))
 
 
-def train(records, epochs=1, batch_size=32, seed=42, device='cpu'):
+def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=None, count_loss_weight=0.15):
     torch.manual_seed(seed)
-    x_raw, y, positive = make_windows(apply_reviewed_zero_jump_overrides(records))
+    x_raw, y, m, positive = make_windows(apply_reviewed_zero_jump_overrides(records))
     if len(x_raw) == 0:
         raise ValueError('no nonempty training windows')
-    mean = x_raw.reshape(-1, NUM_CHANNELS).mean(0)
-    std = x_raw.reshape(-1, NUM_CHANNELS).std(0).clamp(min=1e-4)
+    valid_frames = x_raw[m.squeeze(-1) > 0]
+    mean = valid_frames.mean(0)
+    std = valid_frames.std(0).clamp(min=1e-4)
+    mean_d, std_d = mean.to(device), std.to(device)
     live, studio = LiveCausalJvx9().to(device), StudioMultiScaleGru().to(device)
-    studio.norm_mean.copy_(mean.to(device))
-    studio.norm_std.copy_(std.to(device))
-    optimizer = torch.optim.AdamW(list(live.parameters()) + list(studio.parameters()), lr=1e-3)
-    x_norm = ((x_raw - mean) / std).clamp(-8, 8)
+    studio.norm_mean.copy_(mean_d)
+    studio.norm_std.copy_(std_d)
+    params = list(live.parameters()) + list(studio.parameters())
+    optimizer = torch.optim.AdamW(params, lr=1e-3, weight_decay=1e-4)
+    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=max(1, epochs), eta_min=1e-5)
+
+    vx_raw, vy, vm = (None, None, None)
+    if val_records:
+        vx_raw, vy, vm, _ = make_windows(apply_reviewed_zero_jump_overrides(val_records))
+        if len(vx_raw) == 0:
+            vx_raw = None
+
+    best_val = float('inf')
+    best_live = copy.deepcopy(live.state_dict())
+    best_studio = copy.deepcopy(studio.state_dict())
+
     for epoch in range(epochs):
+        live.train(); studio.train()
         for ids in np.array_split(balanced_window_indices(positive, len(x_raw), seed + epoch), max(1, (len(x_raw) + batch_size - 1) // batch_size)):
             if not len(ids):
                 continue
-            xb_live, xb_studio, yb = x_norm[ids].to(device), x_raw[ids].to(device), y[ids].to(device)
-            loss = event_peak_focal_loss(live(xb_live), yb) + event_peak_focal_loss(studio(xb_studio), yb)
+            xb_raw, yb, mb = x_raw[ids].to(device), y[ids].to(device), m[ids].to(device)
+            xb_aug, yb_aug, _, mb_aug = apply_biomechanical_augment(xb_raw, yb, is_live=False, fw=mb)
+            xb_live = ((xb_aug - mean_d) / std_d).clamp(-8.0, 8.0)
+            live_out = live(xb_live)
+            studio_out = studio(xb_aug)
+            loss = (event_peak_focal_loss(live_out, yb_aug, mask=mb_aug)
+                    + event_peak_focal_loss(studio_out, yb_aug, mask=mb_aug)
+                    + count_loss_weight * (count_calibration_loss(live_out, yb_aug, mask=mb_aug)
+                                           + count_calibration_loss(studio_out, yb_aug, mask=mb_aug)))
             if not torch.isfinite(loss):
                 continue
             optimizer.zero_grad(); loss.backward()
-            torch.nn.utils.clip_grad_norm_(list(live.parameters()) + list(studio.parameters()), 1.0)
+            torch.nn.utils.clip_grad_norm_(params, 1.0)
             optimizer.step()
+        scheduler.step()
+
+        if vx_raw is not None:
+            live.eval(); studio.eval()
+            val_losses = []
+            with torch.no_grad():
+                for start in range(0, len(vx_raw), batch_size):
+                    vxb = vx_raw[start:start + batch_size].to(device)
+                    vyb = vy[start:start + batch_size].to(device)
+                    vmb = vm[start:start + batch_size].to(device)
+                    vxb_live = ((vxb - mean_d) / std_d).clamp(-8.0, 8.0)
+                    vl = (event_peak_focal_loss(live(vxb_live), vyb, mask=vmb)
+                          + event_peak_focal_loss(studio(vxb), vyb, mask=vmb))
+                    if torch.isfinite(vl):
+                        val_losses.append(float(vl.item()))
+            if val_losses:
+                val_mean = sum(val_losses) / len(val_losses)
+                if val_mean < best_val:
+                    best_val = val_mean
+                    best_live = copy.deepcopy(live.state_dict())
+                    best_studio = copy.deepcopy(studio.state_dict())
+
+    if vx_raw is not None:
+        live.load_state_dict(best_live)
+        studio.load_state_dict(best_studio)
     return live.cpu().eval(), studio.cpu().eval(), mean.numpy(), std.numpy()
 
 
@@ -185,9 +256,12 @@ def main():
     p.add_argument('--dataset-dir', type=Path, default=Path('training/dataset'))
     args = p.parse_args()
     records = load_features_v18(args.features)
-    validate_training_sources(records, load_verified_groups_map(args.groups), args.dataset_dir)
+    folds = validate_training_sources(records, load_verified_groups_map(args.groups), args.dataset_dir)
+    train_idx, val_idx = folds[0]
+    train_records = [records[i] for i in train_idx]
+    val_records = [records[i] for i in val_idx]
     device = 'cuda' if torch.cuda.is_available() else 'cpu'
-    live, studio, mean, std = train(records, epochs=args.epochs, device=device)
+    live, studio, mean, std = train(train_records, epochs=args.epochs, device=device, val_records=val_records)
     args.out_dir.mkdir(parents=True, exist_ok=True)
     export_jvx9(live, mean, std, args.out_dir / 'live_causal_v20.jvxmodel')
     torch.onnx.export(studio, torch.zeros(1, 64, NUM_CHANNELS), str(args.out_dir / 'studio_temporal_v20.onnx'),
