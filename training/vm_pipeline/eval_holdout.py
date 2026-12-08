@@ -425,6 +425,7 @@ def decode_session_peaks(
         if session_consensus and not is_ijrc:
             candidate_peaks = standard_peak_candidates(scores, threshold)
         else:
+            from scipy.signal import find_peaks
             candidate_peaks = find_peaks(scores, height=threshold, distance=dist)[0]
     raw_count = len(candidate_peaks)
     gate_args = dict(min_kinematic_lift=min_kinematic_lift,
