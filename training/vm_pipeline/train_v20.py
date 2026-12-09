@@ -12,7 +12,7 @@ from torch.nn import functional as F
 
 from extract_poses import CHANNEL_SCHEMA_SHA256_PREFIX, NUM_CHANNELS
 from ai08_calibration import build_grouped_kfold_splits, load_negative_intervals_map, load_verified_groups_map
-from eval_holdout import split_session_ranges
+from eval_holdout import studio_session_ranges
 from train_v18 import (NUM_OUTPUTS, StudioBiGruTcn, apply_biomechanical_augment,
                        apply_reviewed_zero_jump_overrides, build_count_calibrated_targets, load_features_v18)
 
@@ -337,7 +337,7 @@ def epoch_window_indices(positive, hard_neg, seed=42, hard_neg_mult=2.0):
 def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=None,
           count_loss_weight=0.15, neg_intervals=None, studio_only=False, live_only=False,
           lr=3e-3, pos_weight=3.0, focal_gamma=1.5, neg_ratio=0.25,
-          studio_arch='v20', use_ema=True, hard_neg_mult=3.5):
+          studio_arch='v20', use_ema=True, hard_neg_mult=2.0):
     if studio_only and live_only:
         raise ValueError('Cannot set both studio_only and live_only')
     torch.manual_seed(seed)
@@ -534,7 +534,7 @@ def main():
     p.add_argument('--neg-ratio', type=float, default=0.25)
     p.add_argument('--studio-arch', choices=['v18', 'v20'], default='v20')
     p.add_argument('--no-ema', action='store_true')
-    p.add_argument('--hard-neg-mult', type=float, default=3.5)
+    p.add_argument('--hard-neg-mult', type=float, default=2.0)
     args = p.parse_args()
     if args.batch_size < 1 or (args.num_threads is not None and args.num_threads < 1):
         p.error('batch size and thread count must be positive')
@@ -579,7 +579,7 @@ def main():
                         continue
                     feats = np.nan_to_num(np.asarray(rec['feats'], dtype=np.float32), nan=0.0, posinf=8.0, neginf=-8.0)
                     logits = np.full((len(feats), NUM_OUTPUTS), -16.0, dtype=np.float32)
-                    for lo, hi in split_session_ranges(rec['ts'], max_gap_ms=1000, features=None):
+                    for lo, hi in studio_session_ranges(rec['ts'], features=feats):
                         if hi - lo < 3:
                             continue
                         logits[lo:hi] = fold_studio(torch.from_numpy(feats[None, lo:hi, :]))[0].numpy().astype(np.float32)

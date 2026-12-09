@@ -26,7 +26,7 @@ from ai08_calibration import (build_grouped_kfold_splits,
                               load_verified_groups_map)
 from eval_holdout import (aggregate_jump_scores, decode_session_peaks, elapsed_refractory_peaks,
                            passes_peak_consensus_gate, select_decoder_peak_indices, split_session_ranges,
-                           standard_peak_candidates)
+                           standard_peak_candidates, studio_session_ranges)
 from train_v18 import REVIEWED_ZERO_JUMP_PATH, apply_reviewed_zero_jump_overrides, load_features_v18
 
 
@@ -96,7 +96,7 @@ def prepare_records(records: list[dict[str, Any]], session: Any,
             if full_oof.shape != (len(features), 19):
                 raise ValueError(f"Unexpected OOF logit shape for {rec_name}: {full_oof.shape}")
         sessions = []
-        for lo, hi in split_session_ranges(timestamps, features=features):
+        for lo, hi in studio_session_ranges(timestamps, features=features):
             if hi - lo < 3:
                 continue
             if full_oof is not None:

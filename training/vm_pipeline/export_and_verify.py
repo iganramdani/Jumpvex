@@ -52,10 +52,12 @@ def verify_v20(models_dir: Path, golden_path: Path | None = None) -> int:
 
     raw_jvx = jvx9_path.read_bytes()
     assert raw_jvx[:4] == b"JVX9", f"Invalid JVX9 magic: {raw_jvx[:4]!r}"
-    ver, in_ch, out_ch = struct.unpack_from("<HHH", raw_jvx, 4)
+    ver, in_ch, out_ch, n_blocks, hid = struct.unpack_from("<HHHHH", raw_jvx, 4)
+    file_hash = raw_jvx[14:22]
     assert ver == 1 and in_ch == NUM_CHANNELS and out_ch == 19, (
-        f"Unexpected JVX9 header: ver={ver}, in={in_ch}, out={out_ch}"
+        f"Unexpected JVX9 header: ver={ver}, in={in_ch}, out={out_ch}, blk={n_blocks}, h={hid}"
     )
+    assert file_hash == CHANNEL_SCHEMA_SHA256_PREFIX, "JVX9 schema hash mismatch"
 
     sess = ort.InferenceSession(str(onnx_path), providers=["CPUExecutionProvider"])
     input_name = sess.get_inputs()[0].name

@@ -27,6 +27,11 @@ DECODER_MAX_CAPTURE_GAP_MS = 40
 SESSION_SPLIT_MAX_GAP_MS = 1000
 
 
+def studio_session_ranges(timestamps, features=None) -> list[tuple[int, int]]:
+    """Canonical offline Studio session policy shared by OOF write, calibrate_ai08, and eval_holdout."""
+    return split_session_ranges(timestamps, max_gap_ms=SESSION_SPLIT_MAX_GAP_MS, features=features)
+
+
 def aggregate_jump_scores(logits, is_ijrc: bool):
     """Canonical multi-head probability aggregation shared by calibrate_ai08 and eval_holdout."""
     import numpy as np
@@ -525,7 +530,7 @@ def run_onnx_holdout_inference(
         gated_peaks: list[int] = []
         raw_peak_count = 0
         sessions = (
-            split_session_ranges(timestamps, features=x_raw)
+            studio_session_ranges(timestamps, features=x_raw)
             if session_consensus
             else [(0, len(x_raw))]
         )

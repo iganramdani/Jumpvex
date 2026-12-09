@@ -19,10 +19,9 @@ class TestV20AuditParity(unittest.TestCase):
         features[0::2, 0] = 0.05
         features[0::2, 2] = 0.08
         features[0::2, 3] = 0.08
-        sessions = eval_holdout.split_session_ranges(
+        sessions = eval_holdout.studio_session_ranges(
             timestamps,
             features=features,
-            max_gap_ms=eval_holdout.SESSION_SPLIT_MAX_GAP_MS,
         )
         self.assertEqual(sessions, [(0, len(timestamps))])
 
