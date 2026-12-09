@@ -6,6 +6,7 @@ import contextlib
 import io
 from unittest import mock
 from pathlib import Path
+import check_zero_gc
 import verify_schema_parity
 
 
@@ -18,7 +19,7 @@ class TestVerificationGates(unittest.TestCase):
             consumer = Path(tmp) / "consumer.py"
             consumer.write_text("from extract_poses import NUM_CHANNELS\n")
             with mock.patch.multiple(
-                verify_schema_parity, PY_TRAIN=consumer, PY_EXPORT=consumer,
+                verify_schema_parity, PY_TRAIN_CANDIDATES=[consumer], PY_EXPORT=consumer,
                 parse_kotlin_channels=lambda _: (1, ["hip"]),
                 parse_python_channels=lambda _: ["hip"],
             ):
@@ -29,6 +30,30 @@ class TestVerificationGates(unittest.TestCase):
                 with mock.patch.object(verify_schema_parity, "PY_EXPORT", Path(tmp) / "missing.py"):
                     with contextlib.redirect_stdout(io.StringIO()):
                         self.assertEqual(verify_schema_parity.main(), 1)
+
+    def test_check_zero_gc_avoids_false_positives(self):
+        self.assertFalse(check_zero_gc.has_interpolation('val url = "https://example.com" // cost is $price'))
+        self.assertFalse(check_zero_gc.has_interpolation('val price = "\\$5"'))
+        self.assertTrue(check_zero_gc.has_interpolation('val msg = "fps=$fps"'))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ui_file = Path(tmp) / "CameraPreviewScreen.kt"
+            ui_file.write_text("class CameraPreviewScreen {\n    fun analyzeUi() { val x = listOf(1, 2) }\n}\n")
+            self.assertEqual(check_zero_gc.lint_file(ui_file, {1, 2, 3}), [])
+
+            hot_file = Path(tmp) / "CameraProcessor.kt"
+            hot_file.write_text(
+                "class CameraProcessor {\n"
+                "    fun computeX(a: Float) =\n"
+                "        if (a > 0f) {\n"
+                "            a\n"
+                "        } else {\n"
+                "            0f\n"
+                "        }\n"
+                "    fun helper() { val ok = listOf(1) }\n"
+                "}\n"
+            )
+            self.assertEqual(check_zero_gc.lint_file(hot_file, set(range(1, 10))), [])
 
     def test_all_skipped_is_rejected_but_executed_test_passes(self):
         with tempfile.TemporaryDirectory() as tmp:

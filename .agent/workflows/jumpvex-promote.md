@@ -3,6 +3,8 @@ description: Advanced GitHub organic growth, Dual-Persona conversion, and Edge-A
 ---
 # `/jumpvex-promote` — Jumpvex Advanced Growth & Conversion Engine
 
+> **Note:** This workflow audits public GitHub growth/SEO (`[REPO-*]`). To promote technical rules into `.agent/skills/*/SKILL.md`, run `python3 .agent/scripts/evolve_engine.py --promote-skill auto "<ID>: <rule>"`.
+
 Input: `{{args}}` (`readme` | `release-notes` | `topics` | `landing-page` | `awesome-lists` | empty = full rank audit).
 
 ## Execution Protocol

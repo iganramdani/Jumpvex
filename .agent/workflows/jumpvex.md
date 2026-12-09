@@ -1,5 +1,5 @@
 ---
-description: Unified smart orchestrator for Jumpvex Engine v19 roadmap execution (supports full run, specific Phase like "Fase 1", or single ID like "[SIG-02]").
+description: Unified smart orchestrator for Jumpvex Engine v20 roadmap execution (supports full run, specific Phase like "Fase 1", or single ID like "[SIG-02]").
 ---
 
 # `/jumpvex` — Unified TDD Orchestrator

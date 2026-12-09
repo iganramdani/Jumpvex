@@ -18,18 +18,24 @@
 ## [WORKFLOW] 3-Phase Orchestrator & Token Efficiency
 - **Phase A (Sniper Recon):** Read `.agent/STATE.md` & `.agent/MEMORY.md` lines `1–50`, run `python3 .agent/scripts/evolve_engine.py --context` (`<= 20` lines), cross-check first `- [ ]` in `docs/Quick_Wins.md` (`Quick_Wins.md` overrides `STATE.md`). Search strictly in `app/src/main/java/com/jumpropeai/`, `app/src/test/`, `training/vm_pipeline/`, `docs/Quick_Wins.md`, plus read-only metadata manifests/CSVs in `training/dataset/` (NEVER `build/`, `.gradle/`, or raw media/binary blobs). Read source lines `1–60` + `±50` around target only; inspect git via `git diff --stat` then `git diff -U3 <file>`.
 - **Phase B (Surgical Builder):**
-  - **Auto Skill Router (No Slash Required):** Core MUST auto-select and load **at most 1** domain skill (`SKILL.md`) based on the active task. User does NOT need to call `/jumpvex` or name the skill.
-    | Signal in task / file path / ID | Load this skill |
+  - **Advanced Dynamic Auto Skill Router (No Slash Required):** Before writing code or plans, Core MUST scan `.agent/skills/*/SKILL.md` frontmatter (`name` + `description`) and auto-load **at most 1** narrowest matching skill based on target file paths, ID prefix, and task intent:
+
+    | Target Path / ID / Intent Signal | Canonical Skill (`skills/<name>/SKILL.md`) |
     |---|---|
-    | `training/vm_pipeline/**`, `train_v20.py`, `train_v18.py`, `features_*.jvxbin`, `AI-0*`, epochs, OOF, hard-neg, `pos_weight`, Optuna | `jumpvex-training-pipeline` |
+    | `training/vm_pipeline/train_v*.py`, `mine_negatives.py`, `features_*.jvxbin`, `train-model.yml`, `[AI-09]`, epochs, `pos_weight`, Optuna | `jumpvex-training-pipeline` |
     | `export_and_verify.py`, `.jvxmodel`, `.onnx`, golden-vector, `atol`, schema hash, `JVX8`/`JVX9` | `jumpvex-model-export-parity` |
-    | `calibrate_ai08.py`, `eval_holdout.py`, grouped CV, hold-out, `StrictAcc`, `VolAcc`, neg FP, source-disjoint | `jumpvex-cv-evaluation` |
+    | `calibrate_ai08.py`, `eval_holdout.py`, `[AI-08]`, grouped CV, hold-out, `StrictAcc`, `VolAcc`, neg FP, source-disjoint | `jumpvex-cv-evaluation` |
     | `extract_poses.py`, `KinematicSignalExtractor`, 20-channel, denormal, `FeatureFrame`, schema parity | `feature-schema-parity` |
-    | Camera2, AudioRecord, Rust/JNI, HPSS, thermal, Zero-GC hot-path, `libjumpvex_core` | `jumpvex-dsp-hardware` |
-    | Compose UI, Media3, HUD, Live/Studio screen | `jumpvex-android-ui` |
-    | signing, R8, release APK, keystore, privacy | `jumpvex-release-security` |
-    | stars, README, growth, community | `jumpvex-github-growth` |
-    - **Routing Rules:** (1) Match the **narrowest** skill that covers the change. (2) Never load `> 1` domain skill in the same Phase B. (3) If task spans training + export, prefer `jumpvex-training-pipeline` then run export verification in Phase C (scripts only). (4) Always-on core invariants still apply even when a domain skill is loaded. (5) `/jumpvex` remains the TDD orchestrator for multi-ID roadmap; it also uses this same router.
+    | `Camera2`, `AudioRecord`, Rust/JNI, HPSS, thermal, Zero-GC hot-path, `libjumpvex_core`, `[SIG-*]`, `[CAM-*]` | `jumpvex-dsp-hardware` |
+    | Compose UI, Media3, HUD, Live/Studio screen, `[UI-*]` | `jumpvex-android-ui` |
+    | signing, R8, release APK, keystore, privacy, `.jvxfix` | `jumpvex-release-security` |
+    | stars, README, growth, community, `[REPO-*]` | `jumpvex-github-growth` |
+    - **Routing Rules:**
+      1. **Auto-Discovery:** If a new `.agent/skills/*/SKILL.md` exists on disk beyond the table above, match its YAML `description` keywords automatically.
+      2. **Narrowest Match & Budget:** Select the single narrowest skill (`<= 1` domain skill per Phase B).
+      3. **Cross-Boundary Tie-Breaker:** If a task spans `training` + `export` + `CV`, load `jumpvex-training-pipeline` in Phase B and run `export_and_verify.py --check` / `eval_holdout.py` as deterministic scripts in Phase C.
+      4. **Always-On Invariants:** Core Laws in `01-jumpvex-core.md` remain active regardless of which skill is loaded.
+      5. **Workflow Integration:** `/jumpvex`, `/jumpvex-plan`, and `/jumpvex-audit` MUST invoke this exact router instead of hardcoding a single skill.
   - **Deletion-First & Minimal Diff:** State root cause in `<= 2` sentences; delete/collapse dead branches first; strict YAGNI; reuse existing helpers; contiguous SoA + branchless math (`coerceIn`/`maxOf`/`minOf`, no `try/catch` in hot paths); ship minimal diff without cutting safety guards. *(ML Training Exception: in `training/vm_pipeline/`, never strip padding masks, biomechanical augmentation, `pos_weight` + `1.0x` negative balancing, LR scheduling, `overfit-1-batch` tests, or fail-fast telemetry for smaller diffs.)*
   - **3x Retry Stop:** After 3 consecutive failures of the same unresolved cause, stop that attempt and report diagnostics. Preserve all working changes. Never run blanket checkout/reset/restore. Any requested rollback must show the exact task-owned hunks, preserve pre-existing edits, and obtain destructive-action approval before applying it.
 - **Phase C (Audit, 0-Token Scripts & Learning):**

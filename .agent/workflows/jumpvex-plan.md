@@ -7,7 +7,7 @@ description: Analyze new critique, suggestion, or bug report against Jumpvex rul
 Accepts `{{args}}` (new user critique, feature request, or bug report).
 
 ## Steps
-1. Read `.agent/rules/01-jumpvex-core.md`, `.agent/skills/jumpvex-dsp-hardware/SKILL.md`, and `docs/Quick_Wins.md`.
+1. Read `.agent/rules/01-jumpvex-core.md`, auto-load `<= 1` matching skill via the **Dynamic Auto Skill Router** in `.agent/rules/01-jumpvex-core.md`, and read `docs/Quick_Wins.md`.
 2. Evaluate `{{args}}` against:
    - Zero-GC hot-path & Redmi Note 9 (`RealtimeFactor <= 0.80x`) constraints.
    - `33.3 ms` fixed temporal grid & `Camera2 LEGACY` safety.

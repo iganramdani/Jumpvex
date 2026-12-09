@@ -52,34 +52,59 @@ def _atomic_write(path, content):
             os.unlink(tmp_path)
         raise
 
+# Ordered from most specific to broadest so specific domains match first
 DOMAINS = [
-    ("SchemaParity", r"schema|parity|channel|extract_poses|KinematicSignal|jvxbin"),
+    ("ModelExport", r"\b(?:export_and_verify|jvxmodel|onnx|golden.?vector|atol|jvx8|jvx9)\b"),
+    ("CV/Eval", r"\b(?:calibrate_ai08|eval_holdout|hold.?out|grouped\s*cv|oof|strictacc|volacc|neg\s*fp|source.?disjoint)\b"),
+    ("Training/v20", r"\b(?:train_v\d+|mine_negatives|jvxbin|pos_weight|focal_gamma|hard_neg|overfit.?1.?batch|optuna|epoch|train-model\.yml)\b|\[AI-09\]"),
+    ("SchemaParity", r"schema|parity|channel|extract_poses|KinematicSignal|FeatureFrame|denormal"),
     ("Release/R8", r"\b(?:r8|proguard|apk|jks|jvxfix|consent|privacy|secret|abi)\b|sign(?:ing)?|release\s*(?:apk|build|gate|signing)"),
     ("GitHub/Growth", r"\b(?:readme|seo|badge|changelog|growth|repo-0)\b|github\s*pages|landing[\s_-]?page"),
-    ("DSP/Audio", r"dsp|audio|stft|whoosh|impact|lag|AudioRecord|hpss|subband|wind|hpf|bluetooth|tws|pacemaker|rust|jni|pyo3|one.?euro|parabolic|sidecar"),
-    ("Vision/Pose", r"pose|mlkit|mediapipe|camera|nv21|exposure|keypoint|thermal|dvfs|dram|cache|neon|simd|throttle|nan|race|optical|flicker|luma|jerk|ankle|wrist|asymmetry|gpu|blacklist"),
-    ("TemporalAI", r"temporal|onnx|jvx8|grid|resampl|model|dt|ort|retrain|py3\.12|augment|dropout"),
+    ("DSP/Audio", r"dsp|audio|stft|whoosh|impact|lag|AudioRecord|hpss|subband|wind|hpf|bluetooth|tws|pacemaker|rust|jni|pyo3|one.?euro|parabolic|sidecar|\[SIG-\d+\]|\[CAM-\d+\]"),
+    ("Vision/Pose", r"\bpose\b|mlkit|mediapipe|camera|nv21|exposure|keypoint|thermal|dvfs|dram|cache|neon|simd|throttle|nan|race|optical|flicker|luma|jerk|ankle|wrist|asymmetry|gpu|blacklist"),
     ("UI/Media3", r"\b(?:ui|ux|compose|media3|hud|skeleton|wakelock|watermark|tts)\b|orientation\s*lock|export\s*(?:modal|video|preset)|screen"),
 ]
 
 SKILL_ALIASES = {
+    # Training Pipeline
+    "training/v20": "jumpvex-training-pipeline",
+    "training": "jumpvex-training-pipeline",
+    "train": "jumpvex-training-pipeline",
+    "optuna": "jumpvex-training-pipeline",
+    "jumpvex-training-pipeline": "jumpvex-training-pipeline",
+    # Model Export & Parity
+    "modelexport": "jumpvex-model-export-parity",
+    "export": "jumpvex-model-export-parity",
+    "onnx": "jumpvex-model-export-parity",
+    "jvx8": "jumpvex-model-export-parity",
+    "jvx9": "jumpvex-model-export-parity",
+    "jumpvex-model-export-parity": "jumpvex-model-export-parity",
+    # CV & Hold-out Evaluation
+    "cv/eval": "jumpvex-cv-evaluation",
+    "cv": "jumpvex-cv-evaluation",
+    "eval": "jumpvex-cv-evaluation",
+    "holdout": "jumpvex-cv-evaluation",
+    "calibrate": "jumpvex-cv-evaluation",
+    "jumpvex-cv-evaluation": "jumpvex-cv-evaluation",
+    # Feature Schema Parity
+    "schemaparity": "feature-schema-parity",
+    "schema": "feature-schema-parity",
+    "parity": "feature-schema-parity",
+    "feature-schema-parity": "feature-schema-parity",
+    # DSP & Hardware
     "dsp/audio": "jumpvex-dsp-hardware",
     "dsp": "jumpvex-dsp-hardware",
     "audio": "jumpvex-dsp-hardware",
     "vision/pose": "jumpvex-dsp-hardware",
     "vision": "jumpvex-dsp-hardware",
     "pose": "jumpvex-dsp-hardware",
-    "temporalai": "jumpvex-dsp-hardware",
-    "temporal": "jumpvex-dsp-hardware",
-    "ai": "jumpvex-dsp-hardware",
-    "schemaparity": "jumpvex-dsp-hardware",
-    "schema": "jumpvex-dsp-hardware",
     "rust": "jumpvex-dsp-hardware",
     "hardware": "jumpvex-dsp-hardware",
     "camera": "jumpvex-dsp-hardware",
     "cam": "jumpvex-dsp-hardware",
     "sig": "jumpvex-dsp-hardware",
     "jumpvex-dsp-hardware": "jumpvex-dsp-hardware",
+    # Android UI
     "ui/media3": "jumpvex-android-ui",
     "ui": "jumpvex-android-ui",
     "ux": "jumpvex-android-ui",
@@ -87,6 +112,7 @@ SKILL_ALIASES = {
     "media3": "jumpvex-android-ui",
     "android-ui": "jumpvex-android-ui",
     "jumpvex-android-ui": "jumpvex-android-ui",
+    # Release & Security
     "release/r8": "jumpvex-release-security",
     "release": "jumpvex-release-security",
     "r8": "jumpvex-release-security",
@@ -95,6 +121,7 @@ SKILL_ALIASES = {
     "privacy": "jumpvex-release-security",
     "signing": "jumpvex-release-security",
     "jumpvex-release-security": "jumpvex-release-security",
+    # GitHub Growth
     "github/growth": "jumpvex-github-growth",
     "growth": "jumpvex-github-growth",
     "seo": "jumpvex-github-growth",
@@ -103,6 +130,28 @@ SKILL_ALIASES = {
     "docs": "jumpvex-github-growth",
     "jumpvex-github-growth": "jumpvex-github-growth",
 }
+
+
+def discover_available_skills():
+    """Scan .agent/skills/*/SKILL.md dynamically so new skills never need hardcoding."""
+    found = {}
+    if not os.path.isdir(SKILLS_ROOT):
+        return found
+    for p in sorted(glob.glob(os.path.join(SKILLS_ROOT, "*", "SKILL.md"))):
+        folder_name = os.path.basename(os.path.dirname(p))
+        found[folder_name.lower()] = p
+    return found
+
+
+def _tokens(text):
+    return {w for w in re.findall(r"[a-z0-9_]+", (text or "").lower()) if len(w) > 2}
+
+
+def _jaccard(a, b):
+    ta, tb = _tokens(a), _tokens(b)
+    if not ta or not tb:
+        return 0.0
+    return len(ta & tb) / len(ta | tb)
 
 
 def sanitize(s, max_len=150):
@@ -117,18 +166,34 @@ def domain(text):
     for d, rx in DOMAINS:
         if re.search(rx, text or "", re.I):
             return d
-    return "TemporalAI"
+    return "Training/v20"
 
 
 def resolve_skill_name(dom, note=""):
     key = (dom or "auto").strip().lower()
+    if key in ("auto", ""):
+        # 1. Check dynamic disk skills via YAML description keyword overlap first
+        best_skill, best_score = "", 0.0
+        for _, md_path in discover_available_skills().items():
+            desc_match = re.search(r"^description:\s*(.+)$", _read_text(md_path), re.M)
+            if desc_match:
+                score = _jaccard(note, desc_match.group(1))
+                if score > best_score:
+                    best_skill, best_score = os.path.basename(os.path.dirname(md_path)), score
+        if best_score >= 0.15:
+            return best_skill
+        # 2. Fallback to static regex DOMAINS
+        return SKILL_ALIASES.get(domain(note).lower(), "jumpvex-dsp-hardware")
     if key in SKILL_ALIASES:
         return SKILL_ALIASES[key]
-    if key == "auto":
-        return SKILL_ALIASES[domain(note).lower()]
-    if key.startswith("jumpvex-"):
+    available = discover_available_skills()
+    if key in available:
+        return os.path.basename(os.path.dirname(available[key]))
+    if f"jumpvex-{key}" in available:
+        return os.path.basename(os.path.dirname(available[f"jumpvex-{key}"]))
+    if key.startswith(("jumpvex-", "feature-")):
         return re.sub(r"[^a-z0-9-]", "-", key).strip("-")
-    return SKILL_ALIASES[domain(f"{dom} {note}").lower()]
+    return SKILL_ALIASES.get(domain(f"{dom} {note}").lower(), "jumpvex-dsp-hardware")
 
 
 def _read_text(path):
@@ -341,6 +406,9 @@ def main():
         context()
     elif a[0] == "--status":
         status()
+    elif a[0] == "--list-skills":
+        for name, path in sorted(discover_available_skills().items()):
+            print(f"{name}: {os.path.relpath(path, ROOT)}")
     elif a[0] == "--learn":
         learn(" ".join(a[1:]))
     elif a[0] == "--promote-skill" and len(a) > 1:

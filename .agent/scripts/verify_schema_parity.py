@@ -15,7 +15,10 @@ from pathlib import Path
 
 KOTLIN_FILE = Path("app/src/main/java/com/jumpropeai/ai/signal/KinematicSignalExtractor.kt")
 PY_EXTRACT = Path("training/vm_pipeline/extract_poses.py")
-PY_TRAIN = Path("training/vm_pipeline/train_v18.py")
+PY_TRAIN_CANDIDATES = [
+    Path("training/vm_pipeline/train_v20.py"),
+    Path("training/vm_pipeline/train_v18.py"),
+]
 PY_EXPORT = Path("training/vm_pipeline/export_and_verify.py")
 
 
@@ -59,7 +62,10 @@ def main() -> int:
         if k != p:
             errors.append(f"Channel[{idx}] mismatch: Kotlin='{k}' vs Python='{p}'")
 
-    for py_ref in (PY_TRAIN, PY_EXPORT):
+    active_trains = [p for p in PY_TRAIN_CANDIDATES if p.is_file()]
+    if not active_trains:
+        errors.append("No training script found (expected train_v20.py or train_v18.py)")
+    for py_ref in [*active_trains, PY_EXPORT]:
         if py_ref.is_file():
             content = py_ref.read_text(encoding="utf-8")
             if "NUM_CHANNELS" not in content:

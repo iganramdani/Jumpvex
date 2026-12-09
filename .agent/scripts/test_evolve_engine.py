@@ -208,6 +208,38 @@ class TestEvolveEngine(unittest.TestCase):
         mem = evolve_engine._read_text(self.mem_path)
         self.assertIn("[AI-08]: Preserve timestamp gaps.", mem)
         self.assertNotIn("Correct dance source labels.", mem)
+    def test_all_eight_skills_resolution(self):
+        cases = [
+            ("auto", "[AI-09]: Optuna epoch tuning on train_v20.py", "jumpvex-training-pipeline"),
+            ("auto", "export_and_verify.py JVX9 golden-vector atol mismatch", "jumpvex-model-export-parity"),
+            ("auto", "[AI-08]: calibrate_ai08.py grouped CV StrictAcc regression", "jumpvex-cv-evaluation"),
+            ("auto", "extract_poses.py 20-channel schema parity drift", "feature-schema-parity"),
+            ("auto", "[CAM-02]: Camera2 LEGACY luma flicker on Helio G85", "jumpvex-dsp-hardware"),
+            ("auto", "[UI-04]: Compose HUD Media3 orientation lock", "jumpvex-android-ui"),
+            ("auto", "R8 proguard stripped JNI release APK signing", "jumpvex-release-security"),
+            ("auto", "[REPO-01]: README badge and changelog SEO", "jumpvex-github-growth"),
+        ]
+        for alias, note, expected in cases:
+            resolved = evolve_engine.resolve_skill_name(alias, note)
+            self.assertEqual(resolved, expected, f"Expected {expected} for '{note}', got {resolved}")
+
+    def test_dynamic_disk_skill_discovery_and_auto_yaml_match(self):
+        new_skill_dir = os.path.join(self.skills_root, "jumpvex-thermal-profiler")
+        os.makedirs(new_skill_dir, exist_ok=True)
+        with open(os.path.join(new_skill_dir, "SKILL.md"), "w", encoding="utf-8") as f:
+            f.write(
+                "---\n"
+                "name: jumpvex-thermal-profiler\n"
+                "description: Thermal throttling, SoC temperature telemetry, battery drain, and DVFS governor tuning.\n"
+                "---\n\n# Jumpvex Thermal Profiler\n"
+            )
+        discovered = evolve_engine.discover_available_skills()
+        self.assertIn("jumpvex-thermal-profiler", discovered)
+        self.assertEqual(evolve_engine.resolve_skill_name("thermal-profiler", ""), "jumpvex-thermal-profiler")
+        self.assertEqual(
+            evolve_engine.resolve_skill_name("auto", "[THM-01]: SoC thermal throttling battery drain DVFS governor"),
+            "jumpvex-thermal-profiler",
+        )
 
 
 if __name__ == "__main__":

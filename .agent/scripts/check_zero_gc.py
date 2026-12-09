@@ -37,8 +37,19 @@ HOT_FILE_KEYWORDS = (
     "PhysicalScale",
 )
 
+EXCLUDE_FILE_KEYWORDS = (
+    "Screen",
+    "Overlay",
+    "Hud",
+    "ViewModel",
+    "Activity",
+    "Fragment",
+    "Theme",
+    "Dialog",
+)
+
 HOT_FUNC_RE = re.compile(
-    r"\bfun\s+(?:<[^>]+>\s+)?(analyze\w*|process\w*|extract\w*|onAudio\w*|infer\w*|update\w*|compute\w*|filter\w*)\s*\("
+    r"\bfun\s+(?:<[^>]+>\s+)?(analyze\w*|process\w*|extract\w*|onAudio\w*|infer\w*|compute\w*|onFrame\w*|detect\w*|step\w*|tick\w*)\s*\("
 )
 ANY_FUNC_RE = re.compile(r"\bfun\s+(?:<[^>]+>\s+)?([A-Za-z_]\w*)\s*\(")
 INIT_OR_CTOR_RE = re.compile(r"\b(init\s*\{|constructor\s*\()")
@@ -51,7 +62,7 @@ FORBIDDEN_RE = re.compile(
     r"|\bsuspend\s+fun\b"
     r"|\.(?:forEach|forEachIndexed|map|mapNotNull|filter|flatMap|associate|groupBy)\s*\{"
 )
-INTERP_RE = re.compile(r'"[^"]*\$[A-Za-z_{]')
+INTERP_RE = re.compile(r'"[^"\n]*\$[a-zA-Z_{][^"\n]*"')
 
 HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
 
@@ -110,20 +121,24 @@ def strip_comments_and_strings(line: str) -> str:
 
 
 def has_interpolation(line: str) -> bool:
-    """Detect Kotlin string templates; ignores comments and escaped \\$."""
+    """Detect Kotlin string templates; strictly ignores comments and escaped \\$."""
     t = line.strip()
     if t.startswith(("//", "/*", "*")):
         return False
-    t = t.replace("\\$", "")
-    t = re.sub(r'"(?:\\.|[^"\\])*"|//.*', lambda m: m.group(0) if m.group(0).startswith('"') else "", t)
-    return bool(INTERP_RE.search(t))
+    # Remove // comments that occur outside double-quoted strings
+    no_comment = re.sub(r'("(?:\\.|[^"\\])*")|//.*', lambda m: m.group(1) or "", t)
+    no_comment = no_comment.replace("\\$", "")
+    return bool(INTERP_RE.search(no_comment))
 
 
 def lint_file(path: Path, target_lines: set[int]) -> list[str]:
     if not path.is_file():
         return []
     text = path.read_text(encoding="utf-8", errors="ignore")
-    is_hot_file = any(k in path.name for k in HOT_FILE_KEYWORDS) or ("// @HotPath" in text)
+    has_annotation = "// @HotPath" in text
+    if not has_annotation and any(k in path.name for k in EXCLUDE_FILE_KEYWORDS):
+        return []
+    is_hot_file = any(k in path.name for k in HOT_FILE_KEYWORDS) or has_annotation
     if not is_hot_file:
         return []
 
@@ -152,6 +167,11 @@ def lint_file(path: Path, target_lines: set[int]) -> list[str]:
             or re.match(r"^\s*(?:private|internal|public|override|suspend|inline)?\s*(?:fun|val|var|class|object)\b", code)
         ):
             in_single_expr_hot = False
+        elif in_single_expr_hot and open_braces > 0:
+            # Multi-line single-expression body opened a block (e.g. if (...) { ... })
+            in_single_expr_hot = False
+            in_hot_func = True
+            hot_func_start_depth = brace_depth
 
         if not in_hot_func and not in_ignored_block and not in_single_expr_hot:
             if INIT_OR_CTOR_RE.search(code):
