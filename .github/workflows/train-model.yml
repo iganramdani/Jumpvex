@@ -32,6 +32,14 @@ on:
         required: false
         default: '2.0'
         type: string
+      studio_arch:
+        description: 'Studio model architecture (v20 = StudioMultiScaleGru, v18 = StudioBiGruTcn ablation)'
+        required: false
+        default: 'v20'
+        type: choice
+        options:
+          - v20
+          - v18
   push:
     paths:
       - 'training/**'
@@ -163,7 +171,8 @@ jobs:
           path: training/dataset
       - env:
           EPOCHS: ${{ inputs.oof_epochs }}
-        run: python3 training/vm_pipeline/train_v20.py --features training/dataset/features_v19_mixed.jvxbin --out-dir training/models --num-threads "$(nproc)" --mode oof-fold --fold-index ${{ matrix.fold }} --studio-only --oof-epochs "$EPOCHS"
+          STUDIO_ARCH: ${{ inputs.studio_arch || 'v20' }}
+        run: python3 training/vm_pipeline/train_v20.py --features training/dataset/features_v19_mixed.jvxbin --out-dir training/models --num-threads "$(nproc)" --mode oof-fold --fold-index ${{ matrix.fold }} --studio-only --studio-arch "$STUDIO_ARCH" --oof-epochs "$EPOCHS"
       - uses: actions/upload-artifact@v4
         with:
           if-no-files-found: error
@@ -189,7 +198,8 @@ jobs:
       - env:
           EPOCHS: ${{ inputs.epochs }}
           HARD_NEG_MULT: ${{ inputs.hard_neg_mult || '2.0' }}
-        run: python3 training/vm_pipeline/train_v20.py --features training/dataset/features_v19_mixed.jvxbin --out-dir training/models --num-threads "$(nproc)" --mode refit-final --studio-only --epochs "$EPOCHS" --hard-neg-mult "$HARD_NEG_MULT"
+          STUDIO_ARCH: ${{ inputs.studio_arch || 'v20' }}
+        run: python3 training/vm_pipeline/train_v20.py --features training/dataset/features_v19_mixed.jvxbin --out-dir training/models --num-threads "$(nproc)" --mode refit-final --studio-only --studio-arch "$STUDIO_ARCH" --epochs "$EPOCHS" --hard-neg-mult "$HARD_NEG_MULT"
       - uses: actions/upload-artifact@v4
         with:
           if-no-files-found: error
