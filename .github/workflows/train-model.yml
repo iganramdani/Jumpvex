@@ -171,8 +171,9 @@ jobs:
           path: training/dataset
       - env:
           EPOCHS: ${{ inputs.oof_epochs }}
+          HARD_NEG_MULT: ${{ inputs.hard_neg_mult || '2.0' }}
           STUDIO_ARCH: ${{ inputs.studio_arch || 'v20' }}
-        run: python3 training/vm_pipeline/train_v20.py --features training/dataset/features_v19_mixed.jvxbin --out-dir training/models --num-threads "$(nproc)" --mode oof-fold --fold-index ${{ matrix.fold }} --studio-only --studio-arch "$STUDIO_ARCH" --oof-epochs "$EPOCHS"
+        run: python3 training/vm_pipeline/train_v20.py --features training/dataset/features_v19_mixed.jvxbin --out-dir training/models --num-threads "$(nproc)" --mode oof-fold --fold-index ${{ matrix.fold }} --studio-only --studio-arch "$STUDIO_ARCH" --oof-epochs "$EPOCHS" --hard-neg-mult "$HARD_NEG_MULT"
       - uses: actions/upload-artifact@v4
         with:
           if-no-files-found: error

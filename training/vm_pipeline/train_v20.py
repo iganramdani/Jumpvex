@@ -209,15 +209,8 @@ class StudioMultiScaleGru(nn.Module):
         b3, u3, a3 = self.expert_audio(f_audio)
         b4, u4, a4 = self.expert_rope(f_rope)
         fused_b, fused_u = self.ds_fusion([b1, b2, b3, b4], [u1, u2, u3, u4])
-        # Gate jump-peak logits [0:3]: neutral (~0.0) under uncertainty, sharp penalty on confident shuffle
-        shuffle_mass = fused_b[:, 2, :]
-        skip_mass = fused_b[:, 1, :]
-        certainty = (1.0 - fused_u[:, 0, :]).clamp(0.0, 1.0)
-        net_skip_ratio = ((skip_mass + 0.25 * fused_u[:, 0, :]) / (skip_mass + shuffle_mass + 0.25 * fused_u[:, 0, :] + 1e-4)).clamp(1e-4, 1.0)
-        shuffle_penalty = (1.0 - (shuffle_mass * certainty)).clamp(1e-4, 1.0)
-        gate_bias = (1.5 * torch.log(net_skip_ratio * shuffle_penalty)).clamp(-12.0, 0.0).unsqueeze(-1)
-        gated_logits = torch.cat([logits[..., :3] + gate_bias, logits[..., 3:]], dim=-1)
-        return gated_logits, [a1, a2, a3, a4]
+        # Keep Evidential experts as auxiliary supervision without injecting negative gate_bias into main logits
+        return logits, [a1, a2, a3, a4]
 
     def forward(self, features: torch.Tensor) -> torch.Tensor:
         logits, _ = self.forward_with_evidence(features)
@@ -436,18 +429,18 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
             optimizer.zero_grad(); loss.backward()
             torch.nn.utils.clip_grad_norm_(params, 1.0)
             optimizer.step()
+            if studio is not None and use_ema and (epoch + 1) >= ema_start:
+                with torch.no_grad():
+                    if ema_studio is None:
+                        ema_studio = {k: v.detach().clone() for k, v in studio.state_dict().items()}
+                    else:
+                        for k, v in studio.state_dict().items():
+                            if v.is_floating_point():
+                                ema_studio[k].mul_(0.995).add_(v.detach(), alpha=0.005)
+                            else:
+                                ema_studio[k].copy_(v.detach())
             train_losses.append(float(loss.item()))
         scheduler.step()
-        if studio is not None and use_ema and (epoch + 1) >= ema_start:
-            with torch.no_grad():
-                if ema_studio is None:
-                    ema_studio = {k: v.detach().clone() for k, v in studio.state_dict().items()}
-                else:
-                    for k, v in studio.state_dict().items():
-                        if v.is_floating_point():
-                            ema_studio[k].mul_(0.95).add_(v.detach(), alpha=0.05)
-                        else:
-                            ema_studio[k].copy_(v.detach())
         train_mean = sum(train_losses) / max(1, len(train_losses))
 
         if vx_raw is not None:
