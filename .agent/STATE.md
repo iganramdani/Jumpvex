@@ -1,12 +1,12 @@
 # Jumpvex Engine v20 — Compact State Memory
-- Active Phase: **v20 Engine Reconstruction (`[AI-09]`)** — Industrial-grade balanced event-peak architecture (Multi-Scale TCN/GRU, `JVX9` causal Live + `ONNX` Studio). `[AI-07]` merged into `[AI-09]`; `[CAM-03]` completed (`19a8bd9`).
-- Last Committed ID: `[CAM-03]` Camera2Interop (`19a8bd9`), `[AI-09]` Tahap 1 `train_v20.py` (`b585aa1`), `[AI-08]` calibration hardening (`004c8ea`).
-- Next Pending ID: **`[AI-09]` Tahap 2 (Cloud Retrain & Release Gate)** — Run `train_v20.py` + grouped 5-fold CV calibration (`calibrate_ai08.py`) on GitHub Actions / Colab T4 and verify Strict Hold-Out Release Gate (`>= 94.0%` Strict, `0` neg FP).
+- Active Phase: **v20/v21 Engine Reconstruction (`[AI-09]`)** — Balanced event-peak architecture (`StudioMultiScaleGru` with ONNX-connected Shuffle-Suppression Veto + `JVX9` causal Live + Hard-Negative Margin Loss). `[AI-07]` merged into `[AI-09]`; `[CAM-03]` completed (`19a8bd9`).
+- Last Committed ID: `[CAM-03]` Camera2Interop (`19a8bd9`), `[AI-09]` Tahap 1 `train_v20.py` (`b585aa1`), `[AI-08]` calibration hardening (`004c8ea`), `exp-015` balanced veto & clean dataset (`f311cdb`).
+- Next Pending ID: **`[AI-09]` Tahap 2 (Cloud Retrain & Release Gate)** — Run `exp-015-v21-clean-data-balanced-veto` (`train_v20.py` + 60-epoch 5-fold OOF CV + `calibrate_ai08.py`) on GitHub Actions / Kaggle GPU and verify Strict Hold-Out Release Gate (`>= 94.0%` Strict, `0` neg FP).
 - Completed IDs: `[SIG-02]`, `[AI-03]`, `[SIG-04]`, `[AI-01]`, `[CAM-02]`, `[AI-02]`, `[AI-04]`, `[AI-06]`, `[AI-05]`, `[CAM-01]`, `[CAM-03]`, `[CAM-04]`, `[CAM-05]`, `[SIG-01]`, `[SIG-03]`, `[SIG-05]`, `[SIG-06]`, `[SIG-07]`, `[SIG-08]`, `[UI-01]..[UI-09]`, `[REPO-01]..[REPO-04]`, `[AI-07]` (merged into `[AI-09]`).
-- Dataset Status (2026-12-08): **155** training videos (**106** source groups, **173** intervals, **105** negative intervals including 27 shuffle/dance negatives + 3 user `oneshot_0jump` negatives); **21** hold-out videos (1 negative, **0** leaks). GDrive folders: `JumpRope Positive` (`1G_WXDFIMRBkdwmzJmwPzkVx8rhjfmZIm`) & `Suffle Negative` (`14nM9H69TbGaAktw6lFwU0Y-Bu8S8Gz7f`).
-- Latest 160-Epoch Hold-Out Runs:
-  - Run `47928862239` (128 videos, 1.0x neg weight): **89.54% Strict** / 97.26% Vol / abs_err=214 / neg FP=8 (FAILED).
-  - Run `48028760716` (155 videos, +27 shuffle negatives, unbalanced sampling): **87.38% Strict** / 92.08% Vol / abs_err=258 / neg FP=10 (FAILED — proved unbalanced negative bulk suppresses positive recall without class-balanced sampling & grouped CV calibration).
+- Dataset Status (2026-12-11): **153** training videos (**118** Jump = 6,579 jumps; **35** 0-Jump incl. 27 Suffle Negative + 4 pure shuffle-dance overrides + 3 user `oneshot_0jump` + 1 non-jump; **104** source groups, **171** intervals, **103** negative intervals; 2 mislabeled mic-release clips removed); **21** hold-out videos (20 Jump = 2,045 jumps, 1 negative, **0** leaks). GDrive folders: `JumpRope Positive` (`1G_WXDFIMRBkdwmzJmwPzkVx8rhjfmZIm`) & `Suffle Negative` (`14nM9H69TbGaAktw6lFwU0Y-Bu8S8Gz7f`).
+- Latest Runs (see `.agent/memory/TRAINING_LOG.md` for immutable ledger):
+  - Run `48213889428` (`exp-013`, 155 videos, unweighted): **67.14% Strict** / 90.70% Vol / **391** neg FP (`no_eligible_candidate`).
+  - Run `48634518848` (`exp-014`, 155 videos, veto=6.0/0.35, margin=1.0): **33.10% Strict** / 39.55% Vol / **33** neg FP (`no_eligible_candidate`; -91.6% FP, over-suppressed recall, `freestyle_micrelease.mp4` alone caused 11 FP).
 - Release Gate Status: **FAILED** (requires `>= 94.0%` Strict & `0` neg FP on 21-video hold-out, plus Helio G85 Live `<= 0.80x`).
 - Baseline Device: Xiaomi Redmi Note 9 (Helio G85, `arm64-v8a`), target Live `RealtimeFactor <= 0.80x`, `33.3 ms` fixed temporal grid.
 - Origin Sync: derive live with `git status --short --branch` and `git rev-parse --short HEAD origin/main`.
