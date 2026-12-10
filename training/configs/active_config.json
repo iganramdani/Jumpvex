@@ -1,9 +1,9 @@
 {
-  "experiment_id": "exp-015-v21-clean-data-balanced-veto",
+  "experiment_id": "exp-015-v21-apocalyptic-clean-math",
   "parent_run_id": "48634518848",
   "author": "agent",
-  "hypothesis": "Removing 2 mislabeled mic-release videos (11 FP in exp-014), reclassifying 3 pure shuffle-dance videos to 0-jump, and relaxing over-aggressive veto/margin (shuffle_veto_scale 6.0->3.0, shuffle_veto_thresh 0.35->0.50, margin_weight 1.0->0.4, oof_epochs 40->60) will recover Vol Acc >90% while driving Neg FP toward 0.",
-  "code_diff_summary": "Removed 2 mislabeled mic-release clips & reclassified 3 pure shuffle-dance videos to 0-jump; isolated shuffle_head from focal/margin double gradients during training (ONNX-connected in eval); upgraded bilateral ankle accel coupling to symmetric phase product (acc_l * acc_r); added full-objective OOF validation checkpointing, --config SSoT in train_v20.py/train-model.yml, multi-commit governance lock, and hold-out log telemetry in Flight Recorder.",
+  "hypothesis": "Fixing synthetic hard-negative hn_b poisoning, Soft Dice 0-jump gradient explosion, frame-level negative interval masking, bilateral GT peak selection with active-masked aux channels, scale-aware raw noise, single audio dropout, and OOF/refit EMA parity will unlock >94% Strict Acc with 0 Neg FP.",
+  "code_diff_summary": "Apocalyptic audit fixes: propagate hn_mask through apply_biomechanical_augment so synthetic negatives supervise shuffle_head and margin_loss; upgrade hard_negative_margin_loss to frame-level negative intervals; restrict Soft Dice count_calibration_loss to positive windows; enforce bilateral ankle GT target generation and active-frame masking on aux channels 5/9/16; use norm_std-scaled raw jitter, nearest target stretch, single-pass audio dropout, and EMA parity during OOF validation.",
   "model": {
     "studio_arch": "v20",
     "shuffle_veto_scale": 3.0,

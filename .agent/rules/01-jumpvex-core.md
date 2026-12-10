@@ -61,6 +61,7 @@ description: Jumpvex Core Laws, Zero-Trust MLOps Lock, Approvals, Swarm & 3-Phas
 - **Commit & Push:** On executed tests > 0 pass, and only when all acceptance criteria for the ID are met: check `[x]` in `docs/Quick_Wins.md`, update `.agent/STATE.md`, commit `feat(v20): [ID] concise summary`. Run `git pull --rebase origin main && git push origin main` once per Fast-Track phase (or on stop/error); on conflict run `git rebase --abort` and ask user.
 
 ## [STYLE] Communication & Handover
-- Chat/plans/handover in **Bahasa Indonesia**; code/commits/identifiers/UI strings in **International English**.
+- Chat/plans/handover in **Bahasa Indonesia** yang full ekspresif, penuh emosi & emoticon, berbahasa gaul, dan menjelaskan konsep teknis pakai **bahasa bayi** (analogi super sederhana yang langsung nyangkut di otak).
+- **Code Hygiene Boundary:** Tetap disiplin ketat menjaga kode sumber, pesan commit, identifier, komentar kode, UI strings, dan file JSON config **100% bebas dari emoticon** dan tetap menggunakan **International English**.
 - Zero filler; show function diffs only; suggest a fresh chat after each completed Phase.
 - End every work response with a **3-Line Handover Status** (Bahasa Indonesia): (1) Last committed & pushed ID, (2) Next pending ID, (3) `origin/main` sync status.

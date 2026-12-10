@@ -118,7 +118,10 @@ def build_count_calibrated_targets(rec: dict) -> np.ndarray:
         sig = 0.40 * np.abs(feats[:, 4]) + 0.30 * aud_mad * 0.35 + 0.30 * opt_e * 0.35
         min_dist = 3
     else:
-        sig = 0.55 * hip + 0.25 * np.maximum(l_ank, r_ank) + 0.20 * aud_mad * 0.25
+        # Bilateral ankle lift (mean + min) prevents single-leg steps/shuffle or loud beats from stealing GT peaks
+        bilat_ank = 0.5 * (l_ank + r_ank)
+        min_ank = np.minimum(l_ank, r_ank)
+        sig = 0.55 * hip + 0.20 * bilat_ank + 0.15 * min_ank + 0.10 * aud_mad * 0.25
         min_dist = 5
 
     # SciPy applies height before distance, so excluded peaks cannot suppress nearby valid centers.
@@ -147,16 +150,19 @@ def build_count_calibrated_targets(rec: dict) -> np.ndarray:
         a0, a1 = max(0, p - 15), min(t_len, p + 16)
         y[a0:a1, 3] = 1.0
 
-    # Weak kinematic primitive supervision (arm: open=5, cross=6; leg: regular=9, boxer=10, high_knee=11; rope: 1x=16)
-    y[:, 5] = 1.0
-    y[:, 9] = 1.0
-    y[:, 16] = 1.0
-    cross_mask = feats[:, 11] < -0.10
-    y[cross_mask, 5] = 0.0
-    y[cross_mask, 6] = 1.0
-    hk_mask = np.maximum(feats[:, 5], feats[:, 6]) > 1.05
-    y[hk_mask, 9] = 0.0
-    y[hk_mask, 11] = 1.0
+    # Weak kinematic primitive supervision gated strictly to active skipping frames (y[:, 3] > 0.5)
+    # so idle/forbidden frames stay 0.0 and do not dilute event_peak_focal_loss gradients.
+    active_mask = y[:, 3] > 0.5
+    if active_mask.any():
+        y[active_mask, 5] = 1.0
+        y[active_mask, 9] = 1.0
+        y[active_mask, 16] = 1.0
+        cross_mask = active_mask & (feats[:, 11] < -0.10)
+        y[cross_mask, 5] = 0.0
+        y[cross_mask, 6] = 1.0
+        hk_mask = active_mask & (np.maximum(feats[:, 5], feats[:, 6]) > 1.05)
+        y[hk_mask, 9] = 0.0
+        y[hk_mask, 11] = 1.0
     return y
 
 
@@ -295,6 +301,7 @@ def apply_biomechanical_augment(
     p_audio_dropout: float = 0.25,
     p_audio_noise: float = 0.15,
     fw: torch.Tensor | None = None,
+    hn_mask: torch.Tensor | None = None,
 ) -> tuple:
     """
     GPU/CPU-vectorized biomechanical augmentation simulating real smartphone conditions:
@@ -310,6 +317,7 @@ def apply_biomechanical_augment(
     y_aug = yb.clone()
     t_aug = tb.clone() if tb is not None else None
     fw_aug = fw.clone() if fw is not None else None
+    hn_aug = hn_mask.clone() if hn_mask is not None else None
 
     use_norm = is_live and norm_mean is not None and norm_std is not None
     if use_norm:
@@ -323,9 +331,13 @@ def apply_biomechanical_augment(
         zero_active = torch.zeros(ch, dtype=xb.dtype, device=xb.device)
         low_conf_val = 0.20
 
-    # 1. Gaussian sensor jitter
-    noise_std = 0.022 if is_live else 0.014
-    x_aug.add_(torch.randn_like(x_aug) * noise_std)
+    # 1. Scale-aware Gaussian sensor jitter (prevents drowning low-lift 4cm raw jump amplitudes)
+    if (not is_live) and (norm_std is not None):
+        ch_scale = torch.clamp(norm_std.to(dtype=xb.dtype, device=xb.device), min=1e-4) * 0.03
+        x_aug.add_(torch.randn_like(x_aug) * ch_scale)
+    else:
+        noise_std = 0.022 if is_live else 0.014
+        x_aug.add_(torch.randn_like(x_aug) * noise_std)
 
     # 2. Random 2:1 strided linear interpolation on ~25% of batch items
     stride_mask = torch.rand(bsz) < 0.25
@@ -369,7 +381,8 @@ def apply_biomechanical_augment(
         xs = x_aug[stretch_mask].transpose(1, 2)  # [K, C, T]
         ys = y_aug[stretch_mask].transpose(1, 2)
         xs_r = F.interpolate(xs, size=new_t, mode="linear", align_corners=False)
-        ys_r = F.interpolate(ys, size=new_t, mode="linear", align_corners=False)
+        # Nearest interpolation preserves exact 1.0 peak impulse heights without linear attenuation
+        ys_r = F.interpolate(ys, size=new_t, mode="nearest")
         if new_t >= t_len:
             x_aug[stretch_mask] = xs_r[:, :, :t_len].transpose(1, 2)
             y_aug[stretch_mask] = ys_r[:, :, :t_len].transpose(1, 2)
@@ -391,12 +404,21 @@ def apply_biomechanical_augment(
                 fw_aug[stretch_mask] = fws_r[:, :, :t_len].transpose(1, 2)
             else:
                 fw_aug[stretch_mask] = F.pad(fws_r, (0, t_len - new_t), value=0.0).transpose(1, 2)
+        if hn_aug is not None:
+            hns = hn_aug[stretch_mask].transpose(1, 2)
+            hns_r = F.interpolate(hns, size=new_t, mode="nearest")
+            if new_t >= t_len:
+                hn_aug[stretch_mask] = hns_r[:, :, :t_len].transpose(1, 2)
+            else:
+                hn_aug[stretch_mask] = F.pad(hns_r, (0, t_len - new_t), value=0.0).transpose(1, 2)
 
     # 5. [AI-01] Hard Negative-Class Synthesis (standing rope twirl / arm swing, walking, bending down)
     neg_mask = (torch.rand(bsz) < p_hard_negative) if p_hard_negative > 0.0 else torch.zeros(bsz, dtype=torch.bool)
     if neg_mask.any() and ch >= 20:
         if fw_aug is not None:
             fw_aug[neg_mask] = 1.0
+        if hn_aug is not None:
+            hn_aug[neg_mask] = 1.0
         t_grid = torch.arange(t_len, dtype=xb.dtype, device=xb.device) * (1.0 / 30.0)
         for b in neg_mask.nonzero(as_tuple=False).flatten().tolist():
             raw_ep = torch.zeros((t_len, ch), dtype=xb.dtype, device=xb.device)
@@ -478,8 +500,12 @@ def apply_biomechanical_augment(
         x_aug[mlkit_mask, :, 12] = zero_active[12]
         x_aug[mlkit_mask, :, 2:10] += torch.randn_like(x_aug[mlkit_mask, :, 2:10]) * 0.012
 
+    if fw_aug is not None and hn_aug is not None:
+        return x_aug, y_aug, t_aug, fw_aug, hn_aug
     if fw_aug is not None:
         return x_aug, y_aug, t_aug, fw_aug
+    if hn_aug is not None:
+        return x_aug, y_aug, t_aug, hn_aug
     return x_aug, y_aug, t_aug
 
 

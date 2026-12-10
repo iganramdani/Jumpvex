@@ -210,5 +210,55 @@ class TrainV20Tests(unittest.TestCase):
         self.assertEqual(tuple(logits_ev.shape), (2, 8, 19))
 
 
+
+    def test_count_calibration_loss_ignores_zero_jump_windows(self):
+        # All-zero targets (0-jump window) must return 0.0 with zero gradient explosion
+        logits = torch.full((2, 32, 19), -3.0, requires_grad=True)
+        targets = torch.zeros((2, 32, 19))
+        mask = torch.ones((2, 32, 1))
+        loss = v20.count_calibration_loss(logits, targets, mask=mask)
+        self.assertEqual(float(loss.item()), 0.0)
+        loss.backward()
+        self.assertEqual(float(logits.grad.abs().max().item()), 0.0)
+
+    def test_frame_level_hard_negative_margin_and_synthetic_hn_mask(self):
+        # Mixed window: positive frames 0..7, negative interval frames 8..15
+        logits = torch.full((1, 16, 19), 2.0)
+        frame_hn = torch.zeros((1, 16, 1))
+        frame_hn[0, 8:, 0] = 1.0
+        loss = v20.hard_negative_margin_loss(logits, frame_hn)
+        self.assertGreater(float(loss.item()), 0.5)
+        # Positive-only frames must produce zero margin loss
+        logits_clean_neg = logits.clone()
+        logits_clean_neg[0, 8:, :3] = -6.0
+        self.assertEqual(float(v20.hard_negative_margin_loss(logits_clean_neg, frame_hn).item()), 0.0)
+        # Synthetic hard-negative augmentation must flip hn_aug to 1.0
+        xb = torch.full((4, 64, 20), 0.5)
+        yb = torch.ones((4, 64, 19))
+        fw = torch.ones((4, 64, 1))
+        hn = torch.zeros((4, 64, 1))
+        std = torch.full((20,), 0.1)
+        _, y_aug, _, _, hn_aug = v20.apply_biomechanical_augment(
+            xb, yb, is_live=False, norm_std=std, p_hard_negative=1.0, p_foot_dropout=0.0, fw=fw, hn_mask=hn
+        )
+        self.assertTrue(torch.all(hn_aug == 1.0).item())
+        self.assertTrue(torch.all(y_aug == 0.0).item())
+
+    def test_bilateral_target_generator_and_aux_masking(self):
+        feats = np.zeros((40, 20), np.float32)
+        # Frame 10: unilateral single-leg spike only; Frame 25: true bilateral hip + both ankles
+        feats[10, 2] = 0.8
+        feats[25, 0] = 0.4
+        feats[25, 2] = 0.4
+        feats[25, 3] = 0.4
+        y = v20.build_count_calibrated_targets(dict(feats=feats, gt_jumps=1, is_ijrc=0))
+        self.assertEqual(float(y[25, 0]), 1.0)
+        self.assertEqual(float(y[10, 0]), 0.0)
+        # Inactive frames far from peak (frame 0) must keep aux channels 5, 9, 16 at 0.0
+        self.assertEqual(float(y[0, 5]), 0.0)
+        self.assertEqual(float(y[0, 9]), 0.0)
+        self.assertEqual(float(y[0, 16]), 0.0)
+
+
 if __name__ == '__main__':
     unittest.main()
