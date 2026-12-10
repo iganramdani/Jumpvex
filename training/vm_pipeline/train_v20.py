@@ -79,15 +79,20 @@ class LiveCausalJvx9(nn.Module):
         return self.head(h).transpose(1, 2)
 
 
+def _zero_loss(logits: torch.Tensor) -> torch.Tensor:
+    """Return a NaN-safe zero scalar connected to logits autograd graph."""
+    return (torch.nan_to_num(logits, nan=0.0, posinf=0.0, neginf=0.0) * 0.0).sum()
+
+
 def hard_negative_margin_loss(logits, hard_neg_mask, mask=None, margin=0.08):
     """Directly suppress maximum jump-peak probability on hard-negative windows or frames (*_0jump, negative intervals, synthetic negatives)."""
     if logits.numel() == 0 or hard_neg_mask is None:
-        return logits.sum() * 0.0
+        return _zero_loss(logits)
     hn = hard_neg_mask.to(logits.device)
     if hn.dtype != torch.bool:
         hn = hn > 0.5
     if not bool(hn.any()):
-        return logits.sum() * 0.0
+        return _zero_loss(logits)
     ev_logits = logits[..., :3].clamp(-30.0, 30.0)
     probs = torch.sigmoid(ev_logits)
     if hn.ndim == 1:
@@ -100,7 +105,7 @@ def hard_negative_margin_loss(logits, hard_neg_mask, mask=None, margin=0.08):
         valid = (mask.squeeze(-1) > 0) if mask.ndim == 3 else (mask > 0)
         frame_hn = frame_hn & valid.to(logits.device)
     if not bool(frame_hn.any()):
-        return logits.sum() * 0.0
+        return _zero_loss(logits)
     max_p = probs.max(dim=-1).values
     excess = F.relu(max_p[frame_hn] - float(margin))
     return excess.pow(2).mean()
@@ -191,7 +196,7 @@ def event_peak_focal_loss(logits, targets, gamma=1.5, mask=None, pos_weight=3.0)
     if logits.shape != targets.shape:
         raise ValueError('logits and targets must have equal shapes')
     if logits.numel() == 0:
-        return logits.sum() * 0.0
+        return _zero_loss(logits)
     valid = torch.isfinite(logits) & torch.isfinite(targets)
     if mask is not None:
         valid = valid & torch.isfinite(mask) & (mask > 0)
@@ -237,7 +242,7 @@ def count_calibration_loss(logits, targets, mask=None):
     and vanishing gradients on false positives.
     """
     if logits.numel() == 0:
-        return logits.sum() * 0.0
+        return _zero_loss(logits)
     ev_logits = logits[..., :3]
     ev_targets = targets[..., :3]
     valid = torch.isfinite(ev_logits) & torch.isfinite(ev_targets)
@@ -249,7 +254,7 @@ def count_calibration_loss(logits, targets, mask=None):
     target_sum = (safe_targets * v).sum(dim=1)
     pos_pair = target_sum > 0.5
     if not bool(pos_pair.any()):
-        return logits.sum() * 0.0
+        return _zero_loss(logits)
     inter = (probs * safe_targets * v).sum(dim=1)
     denom = (probs * v).sum(dim=1) + target_sum + 1e-4
     dice_loss = 1.0 - (2.0 * inter + 1e-4) / denom
@@ -507,8 +512,6 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                         best_live = copy.deepcopy(live.state_dict())
                     if studio is not None:
                         best_studio = copy.deepcopy(studio.state_dict())
-            if raw_studio_backup is not None and studio is not None:
-                studio.load_state_dict(raw_studio_backup)
                 ratio = val_pred_pos / max(1.0, val_gt_pos)
                 if epoch == 0 or (epoch + 1) % 10 == 0 or epoch + 1 == epochs:
                     print(f"[v20] epoch={epoch+1}/{epochs} lr={cur_lr:.2e} train={train_mean:.4f} "
@@ -520,6 +523,8 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                             f"Fail-fast abort at epoch 20: collapse detected "
                             f"(val_max_p={val_max_p:.3f}, val_pos_ratio={ratio:.2f})"
                         )
+            if raw_studio_backup is not None and studio is not None:
+                studio.load_state_dict(raw_studio_backup)
         elif epoch == 0 or (epoch + 1) % 10 == 0 or epoch + 1 == epochs:
             print(f"[v20] refit epoch={epoch+1}/{epochs} lr={cur_lr:.2e} train={train_mean:.4f} "
                   f"(focal={f_mean:.4f} count={c_mean:.4f} margin={m_mean:.4f} shuf={s_mean:.4f})", flush=True)
