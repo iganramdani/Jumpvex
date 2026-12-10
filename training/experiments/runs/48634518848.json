@@ -1,0 +1,54 @@
+{
+  "code_diff_summary": "Replaced dead-code Evidential DS with ONNX-connected shuffle_head veto, added hard_negative_margin_loss, upgraded _kinematic_coupling to 2nd-order acceleration & bilateral ankle phase, enabled OOF validation checkpointing with warmup, removed audio bypass in eval_holdout.py, added golden_vectors_v20.json & Flight Recorder.",
+  "config": {
+    "model": {
+      "margin_weight": 1.0,
+      "shuffle_loss_weight": 0.5,
+      "shuffle_veto_scale": 6.0,
+      "shuffle_veto_thresh": 0.35,
+      "studio_arch": "v20"
+    },
+    "training": {
+      "batch_size": 64,
+      "count_loss_weight": 0.15,
+      "epochs": 120,
+      "focal_gamma": 1.5,
+      "hard_neg_mult": 2.5,
+      "lr": 0.0008,
+      "oof_epochs": 40,
+      "pos_weight": 3.0,
+      "use_mined_peaks": true,
+      "warmup_epochs": 5
+    }
+  },
+  "config_sha256": "b36f94d669fc0763",
+  "data_fingerprint": {
+    "features": "e1b80f9094188173",
+    "groups": "74989a6d3dfc773a",
+    "intervals": "fa959d2e1698e9f4"
+  },
+  "experiment_id": "exp-014-v21-physics-margin-negweights",
+  "git_commit": "d932815",
+  "hypothesis": "Replacing disconnected Evidential DS head with ONNX-connected Shuffle-Suppression Veto + Hard-Negative Margin Loss + 2nd-order vertical acceleration + removing audio bypass will cut shuffle FPs from 391 toward 0 while improving strict_acc.",
+  "metrics": {
+    "negative_fp": 33,
+    "promotion_status": "no_eligible_candidate",
+    "strict_acc": 33.1034,
+    "total_gt": 6670,
+    "total_pred": 2638,
+    "vol_acc": 39.5502
+  },
+  "model_sha256": "8d69617b3d5ba54b",
+  "notes": "CI workflow_dispatch (pipeline=v20)",
+  "parent_run_id": "48213889428",
+  "run_id": "48634518848",
+  "status": "COMPLETED",
+  "timestamp_utc": "2026-12-10T20:51:46.818178+00:00",
+  "top_offenders": [
+    "CYZar6Xq9DO_0jump.mp4:12FP",
+    "freestyle_micrelease.mp4:11FP",
+    "DcRI-guKCXn_0jump.mp4:4FP",
+    "VID_20261123_034752_989.mp4:1FP",
+    "B9g15IxopP1_0jump.mp4:1FP"
+  ]
+}

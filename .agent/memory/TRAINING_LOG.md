@@ -5,3 +5,4 @@
 | UTC Date | Run ID | Status | Commit | Experiment ID | Strict Acc | Vol Acc | Neg FP | Promotion | Top Offenders | Hypothesis / Notes |
 |---|---|---|---|---|---|---|---|---|---|---|
 | 2026-12-09 18:30 | `48213889428` | `COMPLETED` | `9c05f75` | `exp-013-v20-baseline-unweighted` | **67.14%** | 90.70% | **391** | `no_eligible_candidate` | CLKpw_TnrVw_0jump.mp4:99FP, B9g15IxopP1_0jump.mp4:83FP, DcRI-guKCXn_0jump.mp4:63FP | Baseline v20 run with studio_session_ranges and per-step EMA prior to restoring AI-08 frame negative weights and active shuffle veto. |
+| 2026-12-10 20:51 | `48634518848` | `COMPLETED` | `d932815` | `exp-014-v21-physics-margin-negweights` | **33.10%** | 39.55% | **33** | `no_eligible_candidate` | CYZar6Xq9DO_0jump.mp4:12FP, freestyle_micrelease.mp4:11FP, DcRI-guKCXn_0jump.mp4:4FP | Replacing disconnected Evidential DS head with ONNX-connected Shuffle-Suppression Veto + Hard-Negative Margin Loss + 2nd-order vertical a... |
