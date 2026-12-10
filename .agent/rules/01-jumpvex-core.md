@@ -1,3 +1,8 @@
+---
+trigger: always_on
+description: Jumpvex Core Laws, Zero-Trust MLOps Lock, Approvals, Swarm & 3-Phase Orchestrator
+---
+
 # 01 — Jumpvex Core Rules & Orchestrator
 
 ## [CRITICAL / BLOCKING] Physics, Native & Verification Laws
@@ -9,11 +14,11 @@
 - **Verification Gates:** NEVER treat Gradle `BUILD SUCCESSFUL` as pass if `0 tests completed`. Write 1 failing worst-case unit test (`dt <= 0`, `NaN`/`Inf`, drift `> 40 ms`, Camera2 `LEGACY`) BEFORE patching; forbid trivial `assertNotNull`/`assertTrue(x >= 0)`. Guard concurrency (no torn reads/dangling JNI) & divisions/`acos`/`sqrt` against `/0` & `NaN`. Check Live/Studio Fast/Heavy VAR blast radius.
 - **Excluded Lock:** NEVER implement items in `docs/Quick_Wins.md` **Rejected / Excluded**.
 
-## [CRITICAL / BLOCKING] Zero-Trust MLOps Lock (see also `rules/mlops-lock.md`)
-- **Boot-before-write:** Before any training/architecture edit or `workflow_dispatch`, read `.agent/memory/TRAINING_LOG.md` and `training/configs/active_config.json`. Never repeat FAILED configs or high-`negative_fp` patterns.
-- **Immutable eval surface:** Do NOT modify `calibrate_ai08.py`, `eval_holdout.py`, `verify_governance_lock.py`, `manifest_holdout20.tsv`, or `ground_truth_holdout20.csv` without explicit human `[ALLOW-EVAL-EDIT]` in the commit message. Threshold inflation / gate weakening on hold-out is metric gaming.
-- **Single source of truth:** All train hypers live in `training/configs/active_config.json`. Before train-bound commits: bump `experiment_id`, set `parent_run_id` from `TRAINING_LOG.md`, write falsifiable `hypothesis` (`>= 25` chars) + accurate `code_diff_summary`.
-- **Edge-AI physics:** Auxiliary heads (e.g. `shuffle_head`) must contribute to exported `logits` (no ONNX dead-code prune). Vertical detection obeys bilateral ankle phase + CoM vertical acceleration ($\ddot{y}$); audio must never bypass kinematic symmetry. Live/Studio changes require non-zero `golden_vectors_v20.json` and `export_and_verify.py --version v20` (`atol <= 1e-4`).
+## [CRITICAL / BLOCKING] Zero-Trust MLOps Lock (Merged Governance Contract)
+- **Boot-before-write:** Before any training/architecture edit or `workflow_dispatch`, read `.agent/memory/TRAINING_LOG.md` (`COMPLETED`/`FAILED`/`ABORTED` history) and `training/configs/active_config.json` (`experiment_id`, `parent_run_id`, hypers). Never repeat `FAILED` configs or high-`negative_fp` patterns (e.g., disconnecting auxiliary heads from ONNX graph, or bypassing bilateral ankle symmetry via audio).
+- **Immutable eval surface:** Strictly forbidden to modify `training/vm_pipeline/calibrate_ai08.py`, `training/vm_pipeline/eval_holdout.py`, `training/vm_pipeline/verify_governance_lock.py`, `training/dataset/manifest_holdout20.tsv`, or `training/dataset/ground_truth_holdout20.csv` without explicit human `[ALLOW-EVAL-EDIT]` in the commit message. Suppressing FPs by inflating post-processing thresholds (`threshold > 0.85`) or weakening kinematic gates on hold-out is **metric gaming** (CI aborts immediately); fix FPs inside the neural objective (`train_v20.py`) and physical features.
+- **Single source of truth:** All training hyperparameters (`lr`, `epochs`, `oof_epochs`, `hard_neg_mult`, `margin_weight`, `shuffle_veto_scale`, etc.) MUST live in `training/configs/active_config.json`. Before train-bound commits: increment `experiment_id` (e.g., `exp-015-...`), set `parent_run_id` to the latest GHA Run ID from `TRAINING_LOG.md`, write a concrete falsifiable `hypothesis` (`>= 25` chars) explaining target failure mode & expected metric delta, and document `code_diff_summary` accurately.
+- **Edge-AI physics & parity:** Every auxiliary head (`shuffle_head`) MUST mathematically contribute to exported `logits` so ONNX DCE cannot prune it. Vertical jump detection MUST obey bilateral ankle phase alignment + vertical CoM acceleration ($\ddot{y}$); audio energy may NEVER bypass kinematic symmetry. Any change to `LiveCausalJvx9` or `StudioMultiScaleGru` MUST export real non-zero `golden_vectors_v20.json` and pass `export_and_verify.py --version v20` (`atol <= 1e-4`).
 
 ## [CRITICAL / BLOCKING] Approvals & Git Security
 - **HITL & Fast-Track:** NEVER edit `docs/Quick_Wins.md` (except `[x]` on approved IDs) or production code without brief file/test plan + user approval. Approval persists for the approved ID/scope across continuation messages (`lanjutkan`, `/jumpvex`); ask again only for new scope or destructive actions. `/jumpvex` without prior scope approval -> keep Gate 1. With `eksekusi`/`gas`/`langsung`/`[USER APPROVED]` -> execute active Phase (`TDD RED -> GREEN -> Audit -> Commit -> push`) directly.

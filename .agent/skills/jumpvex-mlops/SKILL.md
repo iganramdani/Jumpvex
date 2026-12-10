@@ -6,7 +6,7 @@ description: Zero-Trust MLOps governance for Jumpvex — TRAINING_LOG boot, acti
 # Jumpvex MLOps Governance
 
 ## Scope
-`.agent/rules/mlops-lock.md`, `.agent/memory/TRAINING_LOG.md`, `training/configs/active_config.json`, `training/experiments/runs/*.json`, governance around `train_v20.py` / `train-model.yml` without editing locked evaluators.
+`.agent/rules/01-jumpvex-core.md` (Zero-Trust MLOps Lock), `.agent/memory/TRAINING_LOG.md`, `training/configs/active_config.json`, `training/experiments/runs/*.json`, governance around `train_v20.py` / `train-model.yml` without editing locked evaluators.
 
 ## Mandatory Boot (READ-BEFORE-WRITE)
 1. Read `.agent/memory/TRAINING_LOG.md` (COMPLETED / FAILED / ABORTED history).
