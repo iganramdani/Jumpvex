@@ -58,8 +58,6 @@ index,drive_id,file_name,duration_sec,ground_truth_jumps,method,notes
 121,VID_20261207_063152_314_139Jump,VID_20261207_063152_314_139Jump.mp4,62.00,139,User Manual Visual,User new video: low-lift 4-5cm boxer skip / heel-to-toe (~139 jumps)
 122,VID_20261207_063303_988_140jump,VID_20261207_063303_988_140jump.mp4,59.16,140,User Manual Visual,User new video: low-lift 4-5cm boxer skip / heel-to-toe (~140 jumps)
 123,VID_20261207_063323_389_68Jump,VID_20261207_063323_389_68Jump.mp4,35.38,68,User Manual Visual,User new video: low-lift 4-5cm boxer skip / heel-to-toe (~68 jumps)
-124,freestyle_micrelease,freestyle_micrelease.mp4,16.24,0,User Manual Visual,"User new video: freestyle mic release variations (0 jumps, hard negative)"
-125,tutorMicRelease,tutorMicRelease.mp4,31.15,0,User Manual Visual,"User new video: 3x tutorial mic release (0 jumps, hard negative)"
 126,1_one_shot_terang_depan_0jump,1_one_shot_terang_depan_0jump.mp4,233.00,0,User Manual Visual,"User one-shot hard negative: bright front view, mixed non-jumping actions (0 jumps)"
 127,2_oneshot_redup_sarung_0jump,2_oneshot_redup_sarung_0jump.mp4,184.98,0,User Manual Visual,"User one-shot hard negative: low-light sarong/loose pants, mixed non-jumping actions (0 jumps)"
 128,3_oneshot_samping_0jump,3_oneshot_samping_0jump.mp4,118.89,0,User Manual Visual,"User one-shot hard negative: side profile, mixed non-jumping actions (0 jumps)"
