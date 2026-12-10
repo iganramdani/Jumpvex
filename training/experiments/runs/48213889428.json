@@ -1,0 +1,50 @@
+{
+  "run_id": "48213889428",
+  "timestamp_utc": "2026-12-09T18:30:00+00:00",
+  "status": "COMPLETED",
+  "git_commit": "9c05f75",
+  "experiment_id": "exp-013-v20-baseline-unweighted",
+  "parent_run_id": "48211269800",
+  "config_sha256": "legacy-cli-v20-baseline",
+  "hypothesis": "Baseline v20 run with studio_session_ranges and per-step EMA prior to restoring AI-08 frame negative weights and active shuffle veto.",
+  "code_diff_summary": "Used StudioMultiScaleGru with disconnected Evidential experts, uniform window mask, and audio-bypass kinematic gate.",
+  "config": {
+    "model": {
+      "studio_arch": "v20",
+      "shuffle_veto_scale": 0.0,
+      "shuffle_veto_thresh": 0.35
+    },
+    "training": {
+      "epochs": 120,
+      "oof_epochs": 40,
+      "batch_size": 64,
+      "lr": 0.003,
+      "pos_weight": 3.0,
+      "focal_gamma": 1.5,
+      "count_loss_weight": 0.15,
+      "hard_neg_mult": 2.0,
+      "use_mined_peaks": false
+    }
+  },
+  "data_fingerprint": {
+    "features": "7b0bb8e3ee92067e",
+    "intervals": "legacy-unhashed",
+    "groups": "legacy-unhashed"
+  },
+  "metrics": {
+    "strict_acc": 67.14,
+    "vol_acc": 90.70,
+    "negative_fp": 391,
+    "total_pred": 6050,
+    "total_gt": 6670,
+    "promotion_status": "no_eligible_candidate",
+    "best_threshold": 0.50
+  },
+  "top_offenders": [
+    "CLKpw_TnrVw_0jump.mp4:99FP",
+    "B9g15IxopP1_0jump.mp4:83FP",
+    "DcRI-guKCXn_0jump.mp4:63FP",
+    "Crl3o5XoBHm_0jump.mp4:46FP",
+    "CA4qlPSnJ-e_0jump.mp4:40FP"
+  ]
+}

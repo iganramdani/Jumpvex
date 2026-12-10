@@ -2,6 +2,7 @@
 """V20 trainer using the JVF8 20-channel cache and 19-output event contract."""
 import argparse
 import copy
+import json
 import struct
 from pathlib import Path
 
@@ -78,78 +79,31 @@ class LiveCausalJvx9(nn.Module):
         return self.head(h).transpose(1, 2)
 
 
-class EvidentialExpert(nn.Module):
-    """Single-modality Evidential head producing Dirichlet belief & epistemic uncertainty (stateless, ONNX-safe)."""
-    def __init__(self, in_ch: int, hidden: int = 24, num_classes: int = 3):
-        super().__init__()
-        self.net = nn.Sequential(
-            nn.Conv1d(in_ch, hidden, 3, padding=1),
-            nn.SiLU(),
-            nn.Conv1d(hidden, hidden, 3, padding=2, dilation=2),
-            nn.SiLU(),
-            nn.Conv1d(hidden, num_classes, 1),
-        )
-        self.num_classes = num_classes
-
-    def forward(self, x: torch.Tensor):
-        evidence = F.softplus(self.net(x)).clamp(max=20.0)
-        alpha = evidence + 1.0
-        strength = alpha.sum(dim=1, keepdim=True)
-        return evidence / strength, float(self.num_classes) / strength, alpha
-
-
-class DempsterShaferFusion(nn.Module):
-    """Symmetric N-way Yager's Rule: routes all multi-sensor conflict mass directly to uncertainty (zero 1/(1-K))."""
-    def forward(self, beliefs: list, uncertainties: list):
-        plaus_prod = beliefs[0] + uncertainties[0]
-        u_prod = uncertainties[0]
-        for i in range(1, len(beliefs)):
-            plaus_prod = plaus_prod * (beliefs[i] + uncertainties[i])
-            u_prod = u_prod * uncertainties[i]
-        b_joint = (plaus_prod - u_prod).clamp(min=0.0)
-        u_fused = (1.0 - b_joint.sum(dim=1, keepdim=True)).clamp(0.0, 1.0)
-        return b_joint, u_fused
-
-
-def evidential_mse_loss(alphas: list, target_cls: torch.Tensor, mask=None, kl_weight: float = 0.1) -> torch.Tensor:
-    """Numerically stable Evidential Dirichlet MSE + variance + KL regularization over 3 classes [Idle, Skipping, Shuffle]."""
-    if not alphas or target_cls.numel() == 0:
-        return target_cls.float().sum() * 0.0
-    y = F.one_hot(target_cls.clamp(0, 2), num_classes=3).permute(0, 2, 1).float()  # [B, 3, T]
-    valid = torch.ones_like(target_cls, dtype=torch.float32)
+def hard_negative_margin_loss(logits, hard_neg_mask, mask=None, margin=0.08):
+    """Directly suppress maximum jump-peak probability on hard-negative windows (*_0jump & negative intervals)."""
+    if logits.numel() == 0 or hard_neg_mask is None or not bool(hard_neg_mask.any()):
+        return logits.sum() * 0.0
+    hn = hard_neg_mask.to(logits.device, dtype=torch.bool)
+    ev_logits = logits[hn, :, :3].clamp(-30.0, 30.0)
+    probs = torch.sigmoid(ev_logits)
     if mask is not None:
-        valid = (torch.isfinite(mask.squeeze(-1)) & (mask.squeeze(-1) > 0)).float()
-    denom = valid.sum().clamp(min=1.0)
-    k = 3.0
-    lgamma_k = torch.lgamma(torch.tensor(k, device=target_cls.device, dtype=torch.float32))
-    total = 0.0
-    for alpha in alphas:
-        s = alpha.sum(dim=1, keepdim=True).clamp(min=k)
-        p = alpha / s
-        err = (y - p).pow(2)
-        var = p * (1.0 - p) / (s + 1.0)
-        per_frame = (err + var).sum(dim=1)
-        if kl_weight > 0.0:
-            # Sensoy et al. KL(Dir(alpha_tilde) || Dir(1)) shrinks misleading evidence toward 0.
-            alpha_tilde = (y + (1.0 - y) * alpha).clamp(min=1.0)
-            s_tilde = alpha_tilde.sum(dim=1, keepdim=True)
-            kl = (
-                torch.lgamma(s_tilde) - lgamma_k
-                - torch.lgamma(alpha_tilde).sum(dim=1, keepdim=True)
-                + ((alpha_tilde - 1.0) * (torch.digamma(alpha_tilde) - torch.digamma(s_tilde))).sum(dim=1, keepdim=True)
-            ).squeeze(1).clamp(min=0.0)
-            per_frame = per_frame + kl_weight * kl
-        total = total + (per_frame * valid).sum() / denom
-    return total / len(alphas)
+        m = (mask[hn] > 0).to(probs.dtype)
+        probs = probs * m
+    # Penalize any frame in a hard-negative window exceeding the margin threshold
+    excess = F.relu(probs.max(dim=-1).values - float(margin))
+    return excess.pow(2).mean()
 
 
 class StudioMultiScaleGru(nn.Module):
-    """ONNX-exportable BiGRU + Multi-Scale TCN + SE + 4-Expert Evidential Dempster-Shafer Gate."""
-    def __init__(self, in_ch=NUM_CHANNELS, out_ch=NUM_OUTPUTS, hidden=48):
+    """ONNX-exportable BiGRU + Multi-Scale TCN + SE + Active ONNX-Connected Shuffle-Suppression Veto Head."""
+    def __init__(self, in_ch=NUM_CHANNELS, out_ch=NUM_OUTPUTS, hidden=48,
+                 shuffle_veto_scale=6.0, shuffle_veto_thresh=0.35):
         super().__init__()
         self.register_buffer('norm_mean', torch.zeros(in_ch))
         self.register_buffer('norm_std', torch.ones(in_ch))
-        self.stem = nn.Linear(in_ch + 6, hidden)
+        self.shuffle_veto_scale = float(shuffle_veto_scale)
+        self.shuffle_veto_thresh = float(shuffle_veto_thresh)
+        self.stem = nn.Linear(in_ch + 8, hidden)
         self.gru = nn.GRU(hidden, hidden // 2, num_layers=2, batch_first=True, bidirectional=True, dropout=0.1)
         self.convs = nn.ModuleList(nn.Conv1d(hidden, hidden, 3, padding=d, dilation=d) for d in (1, 2, 4))
         se_mid = max(8, hidden // 4)
@@ -160,33 +114,37 @@ class StudioMultiScaleGru(nn.Module):
             nn.Sigmoid(),
         )
         self.head = nn.Linear(hidden, out_ch)
-        # 4 Evidential Experts: Lower(14), Upper/Wrist(8), Audio(2), OpticalRope(2)
-        self.expert_lower = EvidentialExpert(14, hidden=24, num_classes=3)
-        self.expert_upper = EvidentialExpert(8, hidden=16, num_classes=3)
-        self.expert_audio = EvidentialExpert(2, hidden=12, num_classes=3)
-        self.expert_rope = EvidentialExpert(2, hidden=12, num_classes=3)
-        self.ds_fusion = DempsterShaferFusion()
+        # Connected to shared latent backbone so ONNX DCE never prunes it
+        self.shuffle_head = nn.Sequential(
+            nn.Linear(hidden, max(8, hidden // 2)),
+            nn.SiLU(),
+            nn.Linear(max(8, hidden // 2), 1),
+        )
 
     @staticmethod
     def _kinematic_coupling(normed: torch.Tensor) -> torch.Tensor:
-        """Compute 6 ONNX-safe skipping-vs-shuffle coupling features from normalized 20-ch pose."""
+        """Compute 8 ONNX-safe physical & 2nd-order kinematic invariants from normalized 20-ch pose."""
         diff = F.pad(normed[:, 1:, :] - normed[:, :-1, :], (0, 0, 1, 0))
-        d_hip = diff[..., 0]
-        d_ank_min = torch.minimum(diff[..., 2], diff[..., 3])
+        acc = F.pad(diff[:, 1:, :] - diff[:, :-1, :], (0, 0, 1, 0))
+        d_ank_l, d_ank_r = diff[..., 2], diff[..., 3]
         d_knee_l, d_knee_r = diff[..., 5], diff[..., 6]
         d_foot_l, d_foot_r = diff[..., 8], diff[..., 9]
         d_w_span, d_w_cross = diff[..., 10], diff[..., 11]
         d_yaw = diff[..., 13]
+        acc_hip = acc[..., 0]
+        acc_ank_min = torch.minimum(acc[..., 2], acc[..., 3])
         return torch.stack([
             (d_knee_l * d_knee_r).clamp(-8.0, 8.0),                     # 0: knee anti-coupling (Running Man)
             (d_knee_l - d_knee_r).abs().clamp(0.0, 8.0),                # 1: alternating knee drive
             d_yaw.abs().clamp(0.0, 8.0),                                # 2: torso yaw twist (Charleston/T-Step)
             (d_foot_l.abs() + d_foot_r.abs()).clamp(0.0, 8.0),          # 3: heel-flick / toe-tap flip
-            (d_w_span * d_w_span + d_w_cross * d_w_cross).clamp(0.0, 8.0),  # 4: cyclic wrist motion energy
-            (d_hip * d_ank_min).clamp(-8.0, 8.0),                       # 5: hip-ankle vertical co-bounce
+            (d_ank_l * d_ank_r).clamp(-8.0, 8.0),                       # 4: bilateral ankle phase alignment
+            acc_hip.clamp(-8.0, 8.0),                                   # 5: 2nd-order vertical CoM acceleration
+            acc_ank_min.clamp(-8.0, 8.0),                               # 6: 2nd-order bilateral ankle acceleration
+            (d_w_span.abs() + d_w_cross.abs()).clamp(0.0, 8.0),         # 7: wrist kinematics velocity
         ], dim=-1)
 
-    def forward_with_evidence(self, features: torch.Tensor):
+    def forward_with_shuffle(self, features: torch.Tensor):
         clean = torch.nan_to_num(features, nan=0.0, posinf=8.0, neginf=-8.0)
         normed = ((clean - self.norm_mean) / self.norm_std.clamp(min=1e-4)).clamp(-8.0, 8.0)
         coup = self._kinematic_coupling(normed)
@@ -197,23 +155,19 @@ class StudioMultiScaleGru(nn.Module):
         c = h.transpose(1, 2)
         c_ms = sum(F.relu(conv(c)) for conv in self.convs) / len(self.convs)
         se_scale = self.se(c_ms.mean(dim=2, keepdim=True))
-        logits = self.head(h + (c_ms * se_scale).transpose(1, 2))
-
-        # 4-Expert Evidential Dempster-Shafer Gate
-        f_lower = torch.cat([normed[..., 0:10], coup[..., 0:2], coup[..., 3:4], coup[..., 5:6]], dim=-1).transpose(1, 2)
-        f_upper = torch.cat([normed[..., 10:16], coup[..., 2:3], coup[..., 4:5]], dim=-1).transpose(1, 2)
-        f_audio = normed[..., 16:18].transpose(1, 2)
-        f_rope = normed[..., 18:20].transpose(1, 2)
-        b1, u1, a1 = self.expert_lower(f_lower)
-        b2, u2, a2 = self.expert_upper(f_upper)
-        b3, u3, a3 = self.expert_audio(f_audio)
-        b4, u4, a4 = self.expert_rope(f_rope)
-        fused_b, fused_u = self.ds_fusion([b1, b2, b3, b4], [u1, u2, u3, u4])
-        # Keep Evidential experts as auxiliary supervision without injecting negative gate_bias into main logits
-        return logits, [a1, a2, a3, a4]
+        h_fused = h + (c_ms * se_scale).transpose(1, 2)
+        raw_logits = self.head(h_fused)
+        shuffle_logits = self.shuffle_head(h_fused)
+        if self.shuffle_veto_scale > 0.0:
+            shuffle_prob = torch.sigmoid(shuffle_logits)
+            veto = self.shuffle_veto_scale * F.relu(shuffle_prob - self.shuffle_veto_thresh)
+            logits = torch.cat([raw_logits[..., :3] - veto, raw_logits[..., 3:]], dim=-1)
+        else:
+            logits = raw_logits
+        return logits, shuffle_logits
 
     def forward(self, features: torch.Tensor) -> torch.Tensor:
-        logits, _ = self.forward_with_evidence(features)
+        logits, _ = self.forward_with_shuffle(features)
         return logits
 
 
@@ -336,8 +290,10 @@ def epoch_window_indices(positive, hard_neg, seed=42, hard_neg_mult=2.0):
 
 def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=None,
           count_loss_weight=0.15, neg_intervals=None, studio_only=False, live_only=False,
-          lr=3e-3, pos_weight=3.0, focal_gamma=1.5, neg_ratio=0.25,
-          studio_arch='v20', use_ema=True, hard_neg_mult=2.0):
+          lr=8e-4, pos_weight=3.0, focal_gamma=1.5, neg_ratio=0.25,
+          studio_arch='v20', use_ema=True, hard_neg_mult=2.5,
+          warmup_epochs=5, margin_weight=1.0, shuffle_loss_weight=0.5,
+          shuffle_veto_scale=6.0, shuffle_veto_thresh=0.35):
     if studio_only and live_only:
         raise ValueError('Cannot set both studio_only and live_only')
     torch.manual_seed(seed)
@@ -357,12 +313,23 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
     elif studio_arch == 'v18':
         studio = StudioBiGruTcn(mean.numpy(), std.numpy()).to(device)
     else:
-        studio = StudioMultiScaleGru().to(device)
+        studio = StudioMultiScaleGru(
+            shuffle_veto_scale=shuffle_veto_scale,
+            shuffle_veto_thresh=shuffle_veto_thresh,
+        ).to(device)
         studio.norm_mean.copy_(mean_d)
         studio.norm_std.copy_(std_d)
     params = (list(live.parameters()) if live is not None else []) + (list(studio.parameters()) if studio is not None else [])
     optimizer = torch.optim.AdamW(params, lr=float(lr), weight_decay=3e-4)
-    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=max(1, epochs), eta_min=float(lr) * 0.03)
+    warm = min(max(0, int(warmup_epochs)), max(1, epochs - 1))
+
+    def _lr_lambda(ep):
+        if warm > 0 and ep < warm:
+            return float(ep + 1) / float(warm + 1)
+        progress = float(ep - warm) / float(max(1, epochs - warm))
+        return 0.03 + 0.97 * 0.5 * (1.0 + float(np.cos(np.pi * progress)))
+
+    scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, lr_lambda=_lr_lambda)
 
     vx_raw, vy, vm = (None, None, None)
     if val_records:
@@ -380,7 +347,7 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
             studio.train()
         if live is not None:
             live.train()
-        train_losses = []
+        train_losses, focal_losses, count_losses, margin_losses, shuffle_losses = [], [], [], [], []
         ep_idx = epoch_window_indices(positive, hard_neg, seed=seed + epoch, hard_neg_mult=hard_neg_mult)
         for ids in np.array_split(ep_idx, max(1, (len(ep_idx) + batch_size - 1) // batch_size)):
             if not len(ids):
@@ -390,7 +357,7 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
             xb_aug, yb_aug, _, mb_aug = apply_biomechanical_augment(
                 xb_raw, yb, is_live=False, p_mlkit_mask=0.50, fw=mb
             )
-            # Modality dropout (20% audio, 20% optical) so Evidential DS fusion stays resilient when muted/dark
+            # Modality dropout (20% audio, 20% optical) for resilience when muted/dark
             if xb_aug.shape[-1] >= 20:
                 audio_drop = torch.rand(xb_aug.shape[0], 1, 1, device=device) < 0.20
                 opt_drop = torch.rand(xb_aug.shape[0], 1, 1, device=device) < 0.20
@@ -398,32 +365,32 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                 xb_aug[..., 16:18] = xb_aug[..., 16:18].masked_fill(audio_drop, 0.0)
                 xb_aug[..., 18:20] = xb_aug[..., 18:20].masked_fill(opt_drop, 0.0)
             loss = torch.tensor(0.0, device=device)
+            ep_focal = ep_count = ep_margin = ep_shuf = 0.0
             if studio is not None:
-                if hasattr(studio, 'forward_with_evidence'):
-                    studio_out, alphas = studio.forward_with_evidence(xb_aug)
-                    is_skip = (yb_aug[..., 3] > 0.5) | (yb_aug[..., :3] > 0.5).any(dim=-1)
-                    with torch.no_grad():
-                        clean_aug = torch.nan_to_num(xb_aug, nan=0.0, posinf=8.0, neginf=-8.0)
-                        normed_aug = ((clean_aug - studio.norm_mean) / studio.norm_std.clamp(min=1e-4)).clamp(-8.0, 8.0)
-                        coup_aug = studio._kinematic_coupling(normed_aug)
-                        is_active_hn = hn_b.unsqueeze(1).expand_as(is_skip) & ((coup_aug[..., 1] + coup_aug[..., 3]) > 0.15)
-                    target_cls = torch.where(is_skip, torch.ones_like(is_skip, dtype=torch.long),
-                                             torch.where(is_active_hn,
-                                                         torch.full_like(is_skip, 2, dtype=torch.long),
-                                                         torch.zeros_like(is_skip, dtype=torch.long)))
-                    edl_loss = 0.60 * evidential_mse_loss(alphas, target_cls, mask=mb_aug)
+                if hasattr(studio, 'forward_with_shuffle'):
+                    studio_out, shuffle_logits = studio.forward_with_shuffle(xb_aug)
+                    shuf_target = hn_b.unsqueeze(1).unsqueeze(2).expand_as(shuffle_logits).float()
+                    valid_m = (mb_aug > 0).float()
+                    shuf_bce = F.binary_cross_entropy_with_logits(
+                        shuffle_logits.clamp(-30.0, 30.0), shuf_target, reduction='none'
+                    )
+                    shuf_loss = float(shuffle_loss_weight) * (shuf_bce * valid_m).sum() / valid_m.sum().clamp(min=1.0)
                 else:
                     studio_out = studio(xb_aug)
-                    edl_loss = 0.0
-                loss = (loss
-                        + event_peak_focal_loss(studio_out, yb_aug, gamma=focal_gamma, mask=mb_aug, pos_weight=pos_weight)
-                        + count_loss_weight * count_calibration_loss(studio_out, yb_aug, mask=mb_aug)
-                        + edl_loss)
+                    shuf_loss = torch.tensor(0.0, device=device)
+                f_loss = event_peak_focal_loss(studio_out, yb_aug, gamma=focal_gamma, mask=mb_aug, pos_weight=pos_weight)
+                c_loss = float(count_loss_weight) * count_calibration_loss(studio_out, yb_aug, mask=mb_aug)
+                m_loss = float(margin_weight) * hard_negative_margin_loss(studio_out, hn_b, mask=mb_aug)
+                loss = loss + f_loss + c_loss + m_loss + shuf_loss
+                ep_focal, ep_count, ep_margin, ep_shuf = (
+                    float(f_loss.item()), float(c_loss.item()), float(m_loss.item()), float(shuf_loss.item())
+                )
             if live is not None:
                 live_out = live(((xb_aug - mean_d) / std_d).clamp(-8.0, 8.0))
                 loss = (loss
                         + event_peak_focal_loss(live_out, yb_aug, gamma=focal_gamma, mask=mb_aug, pos_weight=pos_weight)
-                        + count_loss_weight * count_calibration_loss(live_out, yb_aug, mask=mb_aug))
+                        + count_loss_weight * count_calibration_loss(live_out, yb_aug, mask=mb_aug)
+                        + float(margin_weight) * hard_negative_margin_loss(live_out, hn_b, mask=mb_aug))
             if not torch.isfinite(loss):
                 continue
             optimizer.zero_grad(); loss.backward()
@@ -440,8 +407,15 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                             else:
                                 ema_studio[k].copy_(v.detach())
             train_losses.append(float(loss.item()))
+            focal_losses.append(ep_focal); count_losses.append(ep_count)
+            margin_losses.append(ep_margin); shuffle_losses.append(ep_shuf)
         scheduler.step()
         train_mean = sum(train_losses) / max(1, len(train_losses))
+        f_mean = sum(focal_losses) / max(1, len(focal_losses))
+        c_mean = sum(count_losses) / max(1, len(count_losses))
+        m_mean = sum(margin_losses) / max(1, len(margin_losses))
+        s_mean = sum(shuffle_losses) / max(1, len(shuffle_losses))
+        cur_lr = float(optimizer.param_groups[0]['lr'])
 
         if vx_raw is not None:
             if live is not None:
@@ -485,8 +459,9 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                         best_studio = copy.deepcopy(studio.state_dict())
                 ratio = val_pred_pos / max(1.0, val_gt_pos)
                 if epoch == 0 or (epoch + 1) % 10 == 0 or epoch + 1 == epochs:
-                    print(f"[v20] epoch={epoch+1}/{epochs} train={train_mean:.4f} val={val_mean:.4f} "
-                          f"val_max_p={val_max_p:.3f} val_pos_ratio={ratio:.2f}", flush=True)
+                    print(f"[v20] epoch={epoch+1}/{epochs} lr={cur_lr:.2e} train={train_mean:.4f} "
+                          f"(focal={f_mean:.4f} count={c_mean:.4f} margin={m_mean:.4f} shuf={s_mean:.4f}) "
+                          f"val={val_mean:.4f} val_max_p={val_max_p:.3f} val_pos_ratio={ratio:.2f}", flush=True)
                 if epochs >= 20 and epoch + 1 == 20 and val_gt_pos > 0:
                     if val_max_p < 0.35 or ratio < 0.15 or ratio > 3.5:
                         raise RuntimeError(
@@ -494,7 +469,8 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                             f"(val_max_p={val_max_p:.3f}, val_pos_ratio={ratio:.2f})"
                         )
         elif epoch == 0 or (epoch + 1) % 10 == 0 or epoch + 1 == epochs:
-            print(f"[v20] refit epoch={epoch+1}/{epochs} train={train_mean:.4f}", flush=True)
+            print(f"[v20] refit epoch={epoch+1}/{epochs} lr={cur_lr:.2e} train={train_mean:.4f} "
+                  f"(focal={f_mean:.4f} count={c_mean:.4f} margin={m_mean:.4f} shuf={s_mean:.4f})", flush=True)
 
     if live is not None and best_live is not None:
         live.load_state_dict(best_live)
@@ -527,14 +503,18 @@ def main():
     p.add_argument('--live-only', action='store_true')
     p.add_argument('--batch-size', type=int, default=64)
     p.add_argument('--num-threads', type=int)
-    p.add_argument('--lr', type=float, default=3e-3)
+    p.add_argument('--lr', type=float, default=8e-4)
     p.add_argument('--pos-weight', type=float, default=3.0)
     p.add_argument('--focal-gamma', type=float, default=1.5)
     p.add_argument('--count-loss-weight', type=float, default=0.15)
     p.add_argument('--neg-ratio', type=float, default=0.25)
     p.add_argument('--studio-arch', choices=['v18', 'v20'], default='v20')
     p.add_argument('--no-ema', action='store_true')
-    p.add_argument('--hard-neg-mult', type=float, default=2.0)
+    p.add_argument('--hard-neg-mult', type=float, default=2.5)
+    p.add_argument('--margin-weight', type=float, default=1.0)
+    p.add_argument('--shuffle-loss-weight', type=float, default=0.5)
+    p.add_argument('--shuffle-veto-scale', type=float, default=6.0)
+    p.add_argument('--shuffle-veto-thresh', type=float, default=0.35)
     args = p.parse_args()
     if args.batch_size < 1 or (args.num_threads is not None and args.num_threads < 1):
         p.error('batch size and thread count must be positive')
@@ -557,7 +537,9 @@ def main():
     args.out_dir.mkdir(parents=True, exist_ok=True)
     hp = dict(lr=args.lr, pos_weight=args.pos_weight, focal_gamma=args.focal_gamma,
               count_loss_weight=args.count_loss_weight, neg_ratio=args.neg_ratio,
-              studio_arch=args.studio_arch, use_ema=not args.no_ema, hard_neg_mult=args.hard_neg_mult)
+              studio_arch=args.studio_arch, use_ema=not args.no_ema, hard_neg_mult=args.hard_neg_mult,
+              margin_weight=args.margin_weight, shuffle_loss_weight=args.shuffle_loss_weight,
+              shuffle_veto_scale=args.shuffle_veto_scale, shuffle_veto_thresh=args.shuffle_veto_thresh)
 
     if args.oof_epochs > 0 and args.mode != 'refit-final':
         oof_scores = {}
@@ -567,7 +549,7 @@ def main():
             print(f"[v20] OOF fold {fold_idx + 1}/{len(folds)} ({len(tr_idx)} train, {len(va_idx)} val) hp={hp}", flush=True)
             _, fold_studio, _, _ = train(
                 [records[i] for i in tr_idx], epochs=args.oof_epochs, seed=42 + fold_idx,
-                device=device, val_records=None, neg_intervals=neg_intervals,
+                device=device, val_records=[records[i] for i in va_idx], neg_intervals=neg_intervals,
                 batch_size=args.batch_size, studio_only=args.studio_only, **hp
             )
             fold_studio.eval()
@@ -606,6 +588,22 @@ def main():
         torch.onnx.export(studio, torch.zeros(1, 64, NUM_CHANNELS), str(args.out_dir / 'studio_temporal_v20.onnx'),
                           input_names=['features'], output_names=['logits'],
                           dynamic_axes={'features': {1: 'seq_len'}, 'logits': {1: 'seq_len'}}, opset_version=17)
+        # Export real non-zero golden vectors for PyTorch <-> ONNX Runtime parity verification
+        sample_rec = next((r for r in records if len(r.get('feats', [])) >= 32), records[0])
+        sample_feats = np.nan_to_num(
+            np.asarray(sample_rec['feats'][:64], dtype=np.float32), nan=0.0, posinf=8.0, neginf=-8.0
+        )
+        with torch.no_grad():
+            g_logits = studio(torch.from_numpy(sample_feats[None, :, :]))[0].numpy().astype(np.float32)
+            g_probs = 1.0 / (1.0 + np.exp(-np.clip(g_logits, -16.0, 16.0)))
+        golden_payload = {
+            "source_video": str(sample_rec.get("name", "unknown")),
+            "raw_features": sample_feats.tolist(),
+            "studio_onnx_probs": g_probs.tolist(),
+        }
+        (args.out_dir / 'golden_vectors_v20.json').write_text(
+            json.dumps(golden_payload), encoding='utf-8'
+        )
 
 
 if __name__ == '__main__':

@@ -36,7 +36,10 @@ class TestAi04StrictHoldoutGate(unittest.TestCase):
             "A one-ankle kinematic spike without audio or bilateral support must be rejected",
         )
         win[4][16], win[4][17] = 1.0, 2.0
-        self.assertTrue(eval_holdout.passes_peak_consensus_gate(win, model_score=0.90))
+        self.assertFalse(
+            eval_holdout.passes_peak_consensus_gate(win, model_score=0.90),
+            "Loud audio must NOT bypass bilateral ankle symmetry on a one-ankle spike",
+        )
         win[4][16] = 0.0
         win[3][16] = 1.0
         self.assertFalse(eval_holdout.passes_peak_consensus_gate(win, model_score=0.90))

@@ -363,10 +363,6 @@ def passes_peak_consensus_gate(
     if is_ijrc:
         return True
 
-    audio_support = any(float(row[16]) >= 0.60 and float(row[17]) >= 1.50 for row in win)
-    if audio_support:
-        return True
-
     left_prom = _bidirectional_prominence([float(row[2]) for row in win])
     right_prom = _bidirectional_prominence([float(row[3]) for row in win])
     bilateral_support = min(left_prom, right_prom) >= min_kinematic_lift * 0.55

@@ -34,10 +34,11 @@ class TestV20AuditParity(unittest.TestCase):
         x_muted = x.clone()
         x_muted[..., 16:20] = 0.0
         with torch.no_grad():
-            out, alphas = model.forward_with_evidence(x_muted)
+            out, shuffle_logits = model.forward_with_shuffle(x_muted)
         self.assertEqual(out.shape, (2, 64, 19))
+        self.assertEqual(shuffle_logits.shape, (2, 64, 1))
         self.assertTrue(torch.isfinite(out).all().item())
-        self.assertTrue(all(torch.isfinite(a).all().item() for a in alphas))
+        self.assertTrue(torch.isfinite(shuffle_logits).all().item())
 
     def test_studio_only_validation_does_not_crash(self):
         rng = np.random.default_rng(7)

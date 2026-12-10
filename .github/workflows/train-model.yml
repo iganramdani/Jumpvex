@@ -1,5 +1,8 @@
 name: Train Jumpvex v19 Models
 
+permissions:
+  contents: write
+
 on:
   workflow_dispatch:
     inputs:
@@ -87,6 +90,15 @@ jobs:
       - name: Verify 20-channel schema parity
         run: |
           python3 .agent/scripts/verify_schema_parity.py
+
+      - name: Enforce MLOps Governance & Immutable Evaluator Lock
+        env:
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+        run: |
+          python3 training/vm_pipeline/verify_governance_lock.py \
+            --config training/configs/active_config.json \
+            --runs-dir training/experiments/runs \
+            --event-name "$GITHUB_EVENT_NAME"
 
       - name: Run Python pipeline unit tests
         run: |
@@ -205,7 +217,9 @@ jobs:
         with:
           if-no-files-found: error
           name: refit-studio-model
-          path: training/models/studio_temporal_v20.onnx
+          path: |
+            training/models/studio_temporal_v20.onnx
+            training/models/golden_vectors_v20.json
 
   refit-live:
     needs: prepare
@@ -296,7 +310,7 @@ jobs:
 
       - name: Verify v20 JVX9 & ONNX artifacts
         if: steps.calibration.outputs.promoted == 'true'
-        run: python3 training/vm_pipeline/export_and_verify.py --version v20 --models-dir training/models --check
+        run: python3 training/vm_pipeline/export_and_verify.py --version v20 --models-dir training/models --golden training/models/golden_vectors_v20.json --check
 
       - uses: actions/upload-artifact@v4
         if: steps.calibration.outputs.promoted == 'true'
@@ -305,7 +319,41 @@ jobs:
           path: |
             training/models/live_causal_v20.jvxmodel
             training/models/studio_temporal_v20.onnx
+            training/models/golden_vectors_v20.json
             training/models/ai08_grouped_cv_summary_v20.json
+
+      - name: Record immutable Flight Recorder telemetry & push ledger
+        if: always()
+        env:
+          RUN_STATUS: ${{ steps.calibration.outcome == 'success' && 'COMPLETED' || 'FAILED' }}
+        run: |
+          python3 training/vm_pipeline/flight_recorder.py \
+            --run-id "${{ github.run_id }}" \
+            --status "$RUN_STATUS" \
+            --config training/configs/active_config.json \
+            --summary-json training/models/ai08_grouped_cv_summary_v20.json \
+            --model-onnx training/models/studio_temporal_v20.onnx \
+            --notes "CI workflow_dispatch (pipeline=${{ inputs.pipeline }})"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add "training/experiments/runs/${{ github.run_id }}.json" .agent/memory/TRAINING_LOG.md
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(ai-ledger): record training run ${{ github.run_id }} (${RUN_STATUS}) [skip ci]"
+            for attempt in 1 2 3 4 5; do
+              git push && break
+              git pull --rebase --autostash origin main
+              python3 training/vm_pipeline/flight_recorder.py \
+                --run-id "${{ github.run_id }}" \
+                --status "$RUN_STATUS" \
+                --config training/configs/active_config.json \
+                --summary-json training/models/ai08_grouped_cv_summary_v20.json \
+                --model-onnx training/models/studio_temporal_v20.onnx \
+                --notes "CI workflow_dispatch (pipeline=${{ inputs.pipeline }})"
+              git add "training/experiments/runs/${{ github.run_id }}.json" .agent/memory/TRAINING_LOG.md
+              git commit --amend --no-edit || true
+              sleep $((attempt * 2))
+            done
+          fi
 
   sweep-oof:
     needs: prepare

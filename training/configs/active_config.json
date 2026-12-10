@@ -1,0 +1,26 @@
+{
+  "experiment_id": "exp-014-v21-physics-margin-negweights",
+  "parent_run_id": "48213889428",
+  "author": "agent",
+  "hypothesis": "Replacing disconnected Evidential DS head with ONNX-connected Shuffle-Suppression Veto + Hard-Negative Margin Loss + 2nd-order vertical acceleration + removing audio bypass will cut shuffle FPs from 391 toward 0 while improving strict_acc.",
+  "code_diff_summary": "Replaced dead-code Evidential DS with ONNX-connected shuffle_head veto, added hard_negative_margin_loss, upgraded _kinematic_coupling to 2nd-order acceleration & bilateral ankle phase, enabled OOF validation checkpointing with warmup, removed audio bypass in eval_holdout.py, added golden_vectors_v20.json & Flight Recorder.",
+  "model": {
+    "studio_arch": "v20",
+    "shuffle_veto_scale": 6.0,
+    "shuffle_veto_thresh": 0.35,
+    "margin_weight": 1.0,
+    "shuffle_loss_weight": 0.5
+  },
+  "training": {
+    "epochs": 120,
+    "oof_epochs": 40,
+    "batch_size": 64,
+    "lr": 0.0008,
+    "warmup_epochs": 5,
+    "pos_weight": 3.0,
+    "focal_gamma": 1.5,
+    "count_loss_weight": 0.15,
+    "hard_neg_mult": 2.5,
+    "use_mined_peaks": true
+  }
+}

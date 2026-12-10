@@ -1,0 +1,154 @@
+#!/usr/bin/env python3
+"""Zero-Trust MLOps Flight Recorder for Jumpvex.
+
+Writes an immutable per-run JSON record under `training/experiments/runs/<run_id>.json`
+(race-safe across parallel CI jobs) and deterministically rebuilds `.agent/memory/TRAINING_LOG.md`.
+"""
+
+import argparse
+import hashlib
+import json
+import subprocess
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+
+def git_rev_short() -> str:
+    try:
+        return subprocess.check_output(["git", "rev-parse", "--short", "HEAD"], text=True).strip()
+    except Exception:
+        return "unknown"
+
+
+def sha256_file(path: Path) -> str:
+    if not path.exists():
+        return "missing"
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()[:16]
+
+
+def compute_config_sha256(cfg: dict[str, Any]) -> str:
+    return hashlib.sha256(json.dumps(cfg, sort_keys=True).encode("utf-8")).hexdigest()[:16]
+
+
+def rebuild_training_log(runs_dir: Path, md_out: Path) -> int:
+    """Deterministically rebuild .agent/memory/TRAINING_LOG.md from runs/*.json."""
+    records: list[dict[str, Any]] = []
+    if runs_dir.exists():
+        for p in sorted(runs_dir.glob("*.json")):
+            try:
+                records.append(json.loads(p.read_text(encoding="utf-8")))
+            except Exception:
+                continue
+
+    records.sort(key=lambda r: (str(r.get("timestamp_utc", "")), str(r.get("run_id", ""))))
+
+    lines = [
+        "# Jumpvex AI Training Ledger (Auto-Generated — Do Not Edit Manually)",
+        "",
+        "> **GOVERNANCE NOTICE FOR `.agent`:** Every training run (`COMPLETED` or `FAILED`) is permanently recorded here from `training/experiments/runs/*.json`. Before modifying `train_v20.py` or `training/configs/active_config.json`, inspect the latest metrics, top offending intervals, and failure modes below.",
+        "",
+        "| UTC Date | Run ID | Status | Commit | Experiment ID | Strict Acc | Vol Acc | Neg FP | Promotion | Top Offenders | Hypothesis / Notes |",
+        "|---|---|---|---|---|---|---|---|---|---|---|",
+    ]
+
+    for rec in records:
+        ts = str(rec.get("timestamp_utc", ""))[:16].replace("T", " ") or "-"
+        run_id = rec.get("run_id", "-")
+        status = rec.get("status", "UNKNOWN")
+        commit = rec.get("git_commit", "-")
+        exp_id = rec.get("experiment_id", "-")
+        m = rec.get("metrics") or {}
+        strict = f"**{m['strict_acc']:.2f}%**" if isinstance(m.get("strict_acc"), (int, float)) else "-"
+        vol = f"{m['vol_acc']:.2f}%" if isinstance(m.get("vol_acc"), (int, float)) else "-"
+        neg_fp = f"**{m['negative_fp']}**" if m.get("negative_fp") is not None else "-"
+        promo = m.get("promotion_status") or "-"
+        offenders = ", ".join((rec.get("top_offenders") or [])[:3]) or "-"
+        hyp = str(rec.get("hypothesis") or rec.get("notes") or "-").replace("|", "/").replace("\n", " ").strip()
+        if len(hyp) > 140:
+            hyp = hyp[:137] + "..."
+        lines.append(
+            f"| {ts} | `{run_id}` | `{status}` | `{commit}` | `{exp_id}` | "
+            f"{strict} | {vol} | {neg_fp} | `{promo}` | {offenders} | {hyp} |"
+        )
+
+    md_out.parent.mkdir(parents=True, exist_ok=True)
+    md_out.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return len(records)
+
+
+def main() -> int:
+    p = argparse.ArgumentParser(description="Record immutable Jumpvex experiment telemetry.")
+    p.add_argument("--run-id", required=True)
+    p.add_argument("--status", choices=("COMPLETED", "FAILED", "ABORTED"), default="COMPLETED")
+    p.add_argument("--config", type=Path, default=Path("training/configs/active_config.json"))
+    p.add_argument("--summary-json", type=Path, default=None)
+    p.add_argument("--model-onnx", type=Path, default=None)
+    p.add_argument("--features-bin", type=Path, default=Path("training/dataset/features_v19_mixed.jvxbin"))
+    p.add_argument("--intervals-csv", type=Path, default=Path("training/dataset/intervals.csv"))
+    p.add_argument("--groups-csv", type=Path, default=Path("training/dataset/verified_groups.csv"))
+    p.add_argument("--runs-dir", type=Path, default=Path("training/experiments/runs"))
+    p.add_argument("--md-out", type=Path, default=Path(".agent/memory/TRAINING_LOG.md"))
+    p.add_argument("--notes", default="")
+    args = p.parse_args()
+
+    cfg: dict[str, Any] = {}
+    if args.config.exists():
+        cfg = json.loads(args.config.read_text(encoding="utf-8"))
+
+    metrics: dict[str, Any] = {}
+    top_offenders: list[str] = []
+    if args.summary_json is not None and args.summary_json.exists():
+        summary = json.loads(args.summary_json.read_text(encoding="utf-8"))
+        unc = summary.get("unconstrained_best") or {}
+        agg = unc.get("aggregate") or (summary.get("promoted") or {}).get("aggregate") or {}
+        metrics = {
+            "strict_acc": agg.get("strict_acc"),
+            "vol_acc": agg.get("vol_acc"),
+            "negative_fp": agg.get("negative_fp"),
+            "total_pred": agg.get("total_pred"),
+            "total_gt": agg.get("total_gt"),
+            "promotion_status": summary.get("promotion_status"),
+        }
+        top_offenders = [
+            f"{x.get('filename', '?')}:{x.get('false_peaks', '?')}FP"
+            for x in (unc.get("top_offending_intervals") or [])[:5]
+        ]
+
+    record = {
+        "run_id": str(args.run_id),
+        "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+        "status": args.status,
+        "git_commit": git_rev_short(),
+        "experiment_id": cfg.get("experiment_id", f"unconfigured-{args.run_id}"),
+        "parent_run_id": cfg.get("parent_run_id", ""),
+        "config_sha256": compute_config_sha256(cfg) if cfg else "missing",
+        "hypothesis": cfg.get("hypothesis", ""),
+        "code_diff_summary": cfg.get("code_diff_summary", ""),
+        "config": {k: v for k, v in cfg.items() if k in ("model", "training")},
+        "data_fingerprint": {
+            "features": sha256_file(args.features_bin),
+            "intervals": sha256_file(args.intervals_csv),
+            "groups": sha256_file(args.groups_csv),
+        },
+        "model_sha256": sha256_file(args.model_onnx) if args.model_onnx else "missing",
+        "metrics": metrics,
+        "top_offenders": top_offenders,
+        "notes": args.notes,
+    }
+
+    args.runs_dir.mkdir(parents=True, exist_ok=True)
+    out_file = args.runs_dir / f"{args.run_id}.json"
+    out_file.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+    count = rebuild_training_log(args.runs_dir, args.md_out)
+    print(f"Flight Recorder: wrote {out_file} and rebuilt {args.md_out} ({count} runs)")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
