@@ -159,6 +159,8 @@ class TestEvolveEngine(unittest.TestCase):
         self.assertLessEqual(len(lines), 20)
         output = buf.getvalue()
         self.assertIn("Evolution: skills=4 promoted=1 learned=1", output)
+        self.assertIn("SKILLS (4):", output)
+        self.assertIn("jumpvex-dsp-hardware", output)
         self.assertIn("Recent lessons:", output)
         self.assertIn("Py3.12 requires mediapipe==0.10.21", output)
 
@@ -208,8 +210,10 @@ class TestEvolveEngine(unittest.TestCase):
         mem = evolve_engine._read_text(self.mem_path)
         self.assertIn("[AI-08]: Preserve timestamp gaps.", mem)
         self.assertNotIn("Correct dance source labels.", mem)
+
     def test_all_eight_skills_resolution(self):
         cases = [
+            ("auto", "MLOps: enforce active_config experiment_id before train-model.yml", "jumpvex-mlops"),
             ("auto", "[AI-09]: Optuna epoch tuning on train_v20.py", "jumpvex-training-pipeline"),
             ("auto", "export_and_verify.py JVX9 golden-vector atol mismatch", "jumpvex-model-export-parity"),
             ("auto", "[AI-08]: calibrate_ai08.py grouped CV StrictAcc regression", "jumpvex-cv-evaluation"),
@@ -240,6 +244,41 @@ class TestEvolveEngine(unittest.TestCase):
             evolve_engine.resolve_skill_name("auto", "[THM-01]: SoC thermal throttling battery drain DVFS governor"),
             "jumpvex-thermal-profiler",
         )
+
+    def test_skill_rule_cap_and_atomic_state_note(self):
+        skill_dir = os.path.join(self.skills_root, "jumpvex-thermal-profiler")
+        os.makedirs(skill_dir, exist_ok=True)
+        skill_md = os.path.join(skill_dir, "SKILL.md")
+        with open(skill_md, "w", encoding="utf-8") as f:
+            f.write(
+                "---\n"
+                "name: jumpvex-thermal-profiler\n"
+                "description: Thermal throttling and SoC temperature.\n"
+                "---\n\n# Jumpvex Thermal Profiler\n"
+            )
+
+        # Verify MAX_SKILL_RULES cap prevents context bloat
+        for i in range(evolve_engine.MAX_SKILL_RULES + 5):
+            with contextlib.redirect_stdout(io.StringIO()):
+                evolve_engine.promote("jumpvex-thermal-profiler", f"[THM-{i:02d}]: Unique thermal rule number {i} for SoC zone")
+        content = evolve_engine._read_text(skill_md)
+        promoted = [ln for ln in content.splitlines() if ln.startswith("- [THM-")]
+        self.assertEqual(len(promoted), evolve_engine.MAX_SKILL_RULES)
+        self.assertIn(f"[THM-{evolve_engine.MAX_SKILL_RULES + 4:02d}]", promoted[-1])
+        self.assertNotIn("[THM-00]", content)
+
+        # Verify atomic STATE.md swarm note update & 5-note cap
+        with open(self.state_path, "w", encoding="utf-8") as f:
+            f.write("# Jumpvex Engine v20 — Compact State Memory\n- Active Phase: v20\n")
+        for i in range(7):
+            with contextlib.redirect_stdout(io.StringIO()):
+                evolve_engine.update_state_note(f"Completed worker step {i}")
+        state_txt = evolve_engine._read_text(self.state_path)
+        swarm_lines = [ln for ln in state_txt.splitlines() if ln.startswith("- **Swarm Update (")]
+        self.assertEqual(len(swarm_lines), evolve_engine.MAX_SWARM_NOTES)
+        self.assertIn("Completed worker step 6", swarm_lines[-1])
+        self.assertNotIn("Completed worker step 0", state_txt)
+        self.assertIn("- Active Phase: v20", state_txt)
 
 
 if __name__ == "__main__":

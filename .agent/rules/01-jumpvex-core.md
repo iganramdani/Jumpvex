@@ -9,6 +9,12 @@
 - **Verification Gates:** NEVER treat Gradle `BUILD SUCCESSFUL` as pass if `0 tests completed`. Write 1 failing worst-case unit test (`dt <= 0`, `NaN`/`Inf`, drift `> 40 ms`, Camera2 `LEGACY`) BEFORE patching; forbid trivial `assertNotNull`/`assertTrue(x >= 0)`. Guard concurrency (no torn reads/dangling JNI) & divisions/`acos`/`sqrt` against `/0` & `NaN`. Check Live/Studio Fast/Heavy VAR blast radius.
 - **Excluded Lock:** NEVER implement items in `docs/Quick_Wins.md` **Rejected / Excluded**.
 
+## [CRITICAL / BLOCKING] Zero-Trust MLOps Lock (see also `rules/mlops-lock.md`)
+- **Boot-before-write:** Before any training/architecture edit or `workflow_dispatch`, read `.agent/memory/TRAINING_LOG.md` and `training/configs/active_config.json`. Never repeat FAILED configs or high-`negative_fp` patterns.
+- **Immutable eval surface:** Do NOT modify `calibrate_ai08.py`, `eval_holdout.py`, `verify_governance_lock.py`, `manifest_holdout20.tsv`, or `ground_truth_holdout20.csv` without explicit human `[ALLOW-EVAL-EDIT]` in the commit message. Threshold inflation / gate weakening on hold-out is metric gaming.
+- **Single source of truth:** All train hypers live in `training/configs/active_config.json`. Before train-bound commits: bump `experiment_id`, set `parent_run_id` from `TRAINING_LOG.md`, write falsifiable `hypothesis` (`>= 25` chars) + accurate `code_diff_summary`.
+- **Edge-AI physics:** Auxiliary heads (e.g. `shuffle_head`) must contribute to exported `logits` (no ONNX dead-code prune). Vertical detection obeys bilateral ankle phase + CoM vertical acceleration ($\ddot{y}$); audio must never bypass kinematic symmetry. Live/Studio changes require non-zero `golden_vectors_v20.json` and `export_and_verify.py --version v20` (`atol <= 1e-4`).
+
 ## [CRITICAL / BLOCKING] Approvals & Git Security
 - **HITL & Fast-Track:** NEVER edit `docs/Quick_Wins.md` (except `[x]` on approved IDs) or production code without brief file/test plan + user approval. Approval persists for the approved ID/scope across continuation messages (`lanjutkan`, `/jumpvex`); ask again only for new scope or destructive actions. `/jumpvex` without prior scope approval -> keep Gate 1. With `eksekusi`/`gas`/`langsung`/`[USER APPROVED]` -> execute active Phase (`TDD RED -> GREEN -> Audit -> Commit -> push`) directly.
 - **Destructive Gate:** ALWAYS require approval for `git reset --hard`, `git push --force`, file deletion, or resetting `docs/Quick_Wins.md`.
@@ -17,12 +23,13 @@
 
 ## [WORKFLOW] 3-Phase Orchestrator & Token Efficiency
 - **Phase A (Sniper Recon):** Read `.agent/STATE.md` & `.agent/MEMORY.md` lines `1–50`, run `python3 .agent/scripts/evolve_engine.py --context` (`<= 20` lines), cross-check first `- [ ]` in `docs/Quick_Wins.md` (`Quick_Wins.md` overrides `STATE.md`). Search strictly in `app/src/main/java/com/jumpropeai/`, `app/src/test/`, `training/vm_pipeline/`, `docs/Quick_Wins.md`, plus read-only metadata manifests/CSVs in `training/dataset/` (NEVER `build/`, `.gradle/`, or raw media/binary blobs). Read source lines `1–60` + `±50` around target only; inspect git via `git diff --stat` then `git diff -U3 <file>`.
-- **Phase B (Surgical Builder):**
-  - **Advanced Dynamic Auto Skill Router (No Slash Required):** Before writing code or plans, Core MUST scan `.agent/skills/*/SKILL.md` frontmatter (`name` + `description`) and auto-load **at most 1** narrowest matching skill based on target file paths, ID prefix, and task intent:
+- **Phase B (Surgical Builder & Dynamic Auto Skill Router):**
+  - **Auto-Discovery & Routing (No Slash Required):** Read the `SKILLS (N): ...` inventory emitted by `evolve_engine.py --context` in Phase A (plus `.agent/skills/*/SKILL.md` YAML `name` + `description`), and auto-load **at most 1** narrowest matching skill based on target file paths, ID prefix, and task intent:
 
     | Target Path / ID / Intent Signal | Canonical Skill (`skills/<name>/SKILL.md`) |
     |---|---|
     | `training/vm_pipeline/train_v*.py`, `mine_negatives.py`, `features_*.jvxbin`, `train-model.yml`, `[AI-09]`, epochs, `pos_weight`, Optuna | `jumpvex-training-pipeline` |
+    | `active_config.json`, `TRAINING_LOG.md`, `experiment_id`, `parent_run_id`, `hypothesis`, `[ALLOW-EVAL-EDIT]`, governance lock, MLOps, metric gaming | `jumpvex-mlops` |
     | `export_and_verify.py`, `.jvxmodel`, `.onnx`, golden-vector, `atol`, schema hash, `JVX8`/`JVX9` | `jumpvex-model-export-parity` |
     | `calibrate_ai08.py`, `eval_holdout.py`, `[AI-08]`, grouped CV, hold-out, `StrictAcc`, `VolAcc`, neg FP, source-disjoint | `jumpvex-cv-evaluation` |
     | `extract_poses.py`, `KinematicSignalExtractor`, 20-channel, denormal, `FeatureFrame`, schema parity | `feature-schema-parity` |

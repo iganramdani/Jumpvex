@@ -12,7 +12,7 @@ Accepts `{{args}}`:
 - `cek [branch]` — Fetch, inspect disjoint scope, verify gates, merge `origin/worker/<slug>` (or `origin/codex/<slug>`) into `main`, and push to `origin/main`.
 
 ## Rules (Coordinator vs External Worker)
-1. **Coordinator (Antigravity) owns:** `.agent/*` (`STATE.md`, `MEMORY.md`, `skills/*/SKILL.md`), `docs/Quick_Wins.md`, branch merging, `git push origin main`, and `evolve_engine.py --promote-skill`.
+1. **Coordinator (Antigravity) owns:** `.agent/*` (`STATE.md`, `MEMORY.md`, `skills/*/SKILL.md`), `docs/Quick_Wins.md`, branch merging, `git push origin main`, `evolve_engine.py --promote-skill`, and `evolve_engine.py --state-note`.
 2. **External AI Worker owns:** Only the explicitly assigned disjoint file scope (e.g., `app/src/*`, `training/dataset/*`, or `training/vm_pipeline/*`) on its own branch `worker/<slug>`. Worker MUST NEVER edit `.agent/*` or `docs/Quick_Wins.md`, and MUST pass `--swarm-worker` to `verify_gradle.sh`.
 3. **Single-Branch Clone Guard:** Always ensure `git remote set-branches origin '*'` before fetching worker branches.
 4. **Mandatory GitHub Sync First:** Before inspecting, auditing, or editing any file, the worker MUST sync its entire working tree to the latest GitHub `origin/main` (`git remote set-branches origin '*' && git fetch origin --prune`), verify `git log -n 3 --oneline`, and read the latest target files from `origin/main` so all work aligns 100% with the current GitHub repository.
@@ -36,7 +36,7 @@ Accepts `{{args}}`:
 2. Inspect `git log --oneline main..origin/<branch>` and `git diff --stat main..origin/<branch>` to confirm 100% disjoint scope (zero unauthorized edits to `.agent/*` or `docs/Quick_Wins.md`).
 3. Merge (`git merge --ff-only origin/<branch>`, or `git merge --no-edit origin/<branch>` if `main` advanced in parallel on disjoint files).
 4. Run deterministic checks (`check_zero_gc.py`, `verify_schema_parity.py`, and applicable unit tests).
-5. Push to `origin/main` (`git push origin main`). If the worker introduced reusable invariants, promote them via `evolve_engine.py --promote-skill auto` and sync `.agent/STATE.md`.
+5. Push to `origin/main` (`git push origin main`). If the worker introduced reusable invariants, promote them via `evolve_engine.py --promote-skill auto` and record the merge atomically in `.agent/STATE.md` via `python3 .agent/scripts/evolve_engine.py --state-note "<branch>: <summary>"`.
 
 ## Handover
 End every response with the **3-Line Handover Status** in Bahasa Indonesia.

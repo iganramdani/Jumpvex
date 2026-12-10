@@ -55,6 +55,27 @@ class TestVerificationGates(unittest.TestCase):
             )
             self.assertEqual(check_zero_gc.lint_file(hot_file, set(range(1, 10))), [])
 
+    def test_check_zero_gc_hot_path_file_and_iterator_detection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            hot_dsp = Path(tmp) / "CustomDspModule.kt"
+            hot_dsp.write_text(
+                "// @HotPathFile\n"
+                "class CustomDspModule {\n"
+                "    private val scratch = FloatArray(64)\n"
+                "    init { val warmup = listOf(1, 2) }\n"
+                "    private fun blendHelper(items: List<Float>, n: Int) {\n"
+                "        for (i in 0 until n) { scratch[i] = 0f }\n"
+                "        for (i in scratch.indices) { scratch[i] = 1f }\n"
+                "        for (v in items) { scratch[0] = v }\n"
+                "        val bad = listOf(1, 2)\n"
+                "    }\n"
+                "}\n"
+            )
+            violations = check_zero_gc.lint_file(hot_dsp, set(range(1, 12)))
+            self.assertEqual(len(violations), 2, violations)
+            self.assertTrue(any(":8:" in v for v in violations), violations)
+            self.assertTrue(any(":9:" in v for v in violations), violations)
+
     def test_all_skipped_is_rejected_but_executed_test_passes(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -72,3 +93,7 @@ class TestVerificationGates(unittest.TestCase):
                     capture_output=True, text=True, timeout=15,
                 )
                 self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,17 +1,18 @@
 #!/usr/bin/env python3
 """
-Jumpvex v3.1 — Hardened Scope-Aware Zero-GC Hot-Path Linter.
+Jumpvex v3.2 — Hardened Scope-Aware Zero-GC Hot-Path Linter.
 
 Inspects BOTH:
   - `git diff HEAD -U0 -- app/src/main/` (staged + unstaged changes)
   - `git ls-files --others --exclude-standard -- app/src/main/` (new untracked files)
 matching hot-path filenames (`Camera`, `OpticalRopeTracker`, `StftAudio`,
-`KinematicSignalExtractor`, `LiveCausal`) or containing `// @HotPath`.
+`KinematicSignalExtractor`, `LiveCausal`) or containing `// @HotPath` / `// @HotPathFile`.
 
 Tracks `{` / `}` brace depth AND Kotlin single-expression functions (`fun analyze(...) = ...`)
 so class properties and `init {` / `constructor` blocks are safely ignored, while strictly
-flagging forbidden allocations inside per-frame/audio functions (`analyze`, `process*`,
-`extract*`, `onAudio*`, `infer*`, `update*`, `compute*`) or any function preceded by `// @HotPath`.
+flagging forbidden allocations (including `for (x in collection)` Iterator allocations) inside
+per-frame/audio functions (`analyze`, `process*`, `extract*`, `onAudio*`, `infer*`, `compute*`),
+any function preceded by `// @HotPath`, or all functions in a file marked `// @HotPathFile`.
 """
 
 import re
@@ -54,6 +55,7 @@ HOT_FUNC_RE = re.compile(
 ANY_FUNC_RE = re.compile(r"\bfun\s+(?:<[^>]+>\s+)?([A-Za-z_]\w*)\s*\(")
 INIT_OR_CTOR_RE = re.compile(r"\b(init\s*\{|constructor\s*\()")
 SINGLE_EXPR_RE = re.compile(r"=\s*(?!.*\{)")
+HOT_PATH_TAG_RE = re.compile(r"//\s*@HotPath\b")
 
 FORBIDDEN_RE = re.compile(
     r"\b(ArrayList|HashMap|HashSet|mutableListOf|mutableMapOf|listOf|mapOf|setOf|FloatArray|IntArray|DoubleArray|floatArrayOf|intArrayOf|doubleArrayOf|String\.format|Regex|Pair|Triple|StringBuilder)\s*\("
@@ -61,6 +63,7 @@ FORBIDDEN_RE = re.compile(
     r"|\.copyOf\(|\.sliceArray\(|ByteBuffer\.allocate\("
     r"|\bsuspend\s+fun\b"
     r"|\.(?:forEach|forEachIndexed|map|mapNotNull|filter|flatMap|associate|groupBy)\s*\{"
+    r"|\bfor\s*\(\s*\w+\s+in\s+(?!0\b|\d+\b|[a-zA-Z_]\w*\s*(?:\.\.|until|downTo|\.indices))\w+\s*\)"
 )
 INTERP_RE = re.compile(r'"[^"\n]*\$[a-zA-Z_{][^"\n]*"')
 
@@ -135,7 +138,8 @@ def lint_file(path: Path, target_lines: set[int]) -> list[str]:
     if not path.is_file():
         return []
     text = path.read_text(encoding="utf-8", errors="ignore")
-    has_annotation = "// @HotPath" in text
+    has_hot_file_tag = "// @HotPathFile" in text
+    has_annotation = ("// @HotPath" in text) or has_hot_file_tag
     if not has_annotation and any(k in path.name for k in EXCLUDE_FILE_KEYWORDS):
         return []
     is_hot_file = any(k in path.name for k in HOT_FILE_KEYWORDS) or has_annotation
@@ -154,7 +158,7 @@ def lint_file(path: Path, target_lines: set[int]) -> list[str]:
     lines = text.splitlines()
     for lineno, raw_line in enumerate(lines, start=1):
         stripped = raw_line.strip()
-        if "// @HotPath" in raw_line:
+        if HOT_PATH_TAG_RE.search(raw_line):
             pending_hot_annotation = True
 
         code = strip_comments_and_strings(raw_line)
@@ -178,7 +182,7 @@ def lint_file(path: Path, target_lines: set[int]) -> list[str]:
                 in_ignored_block = True
                 ignored_start_depth = brace_depth
                 pending_hot_annotation = False
-            elif HOT_FUNC_RE.search(code) or (pending_hot_annotation and ANY_FUNC_RE.search(code)):
+            elif HOT_FUNC_RE.search(code) or ((pending_hot_annotation or has_hot_file_tag) and ANY_FUNC_RE.search(code)):
                 if open_braces == 0 and SINGLE_EXPR_RE.search(code):
                     in_single_expr_hot = True
                 else:

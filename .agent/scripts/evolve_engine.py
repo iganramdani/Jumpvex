@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Jumpvex evolution engine: --context | --status | --learn [note] | --promote-skill <domain|auto> [note]."""
+"""Jumpvex evolution engine: --context | --status | --list-skills | --learn [note] | --promote-skill <domain|auto> [note] | --state-note &lt;note&gt;."""
 import contextlib
 import datetime
 import glob
@@ -22,6 +22,8 @@ STATE = os.path.join(ROOT, ".agent", "STATE.md")
 SKILLS_ROOT = os.path.join(ROOT, ".agent", "skills")
 XMLS = os.path.join(ROOT, "app", "build", "test-results", "testDebugUnitTest", "TEST-*.xml")
 MAX = 60
+MAX_SKILL_RULES = 25
+MAX_SWARM_NOTES = 5
 
 
 @contextlib.contextmanager
@@ -56,6 +58,7 @@ def _atomic_write(path, content):
 DOMAINS = [
     ("ModelExport", r"\b(?:export_and_verify|jvxmodel|onnx|golden.?vector|atol|jvx8|jvx9)\b"),
     ("CV/Eval", r"\b(?:calibrate_ai08|eval_holdout|hold.?out|grouped\s*cv|oof|strictacc|volacc|neg\s*fp|source.?disjoint)\b"),
+    ("MLOps", r"\b(?:mlops|active_config|training_log|experiment_id|parent_run_id|allow-eval-edit|governance|metric\s*gaming|flight_recorder)\b"),
     ("Training/v20", r"\b(?:train_v\d+|mine_negatives|jvxbin|pos_weight|focal_gamma|hard_neg|overfit.?1.?batch|optuna|epoch|train-model\.yml)\b|\[AI-09\]"),
     ("SchemaParity", r"schema|parity|channel|extract_poses|KinematicSignal|FeatureFrame|denormal"),
     ("Release/R8", r"\b(?:r8|proguard|apk|jks|jvxfix|consent|privacy|secret|abi)\b|sign(?:ing)?|release\s*(?:apk|build|gate|signing)"),
@@ -66,6 +69,10 @@ DOMAINS = [
 ]
 
 SKILL_ALIASES = {
+    # MLOps Governance
+    "mlops": "jumpvex-mlops",
+    "governance": "jumpvex-mlops",
+    "jumpvex-mlops": "jumpvex-mlops",
     # Training Pipeline
     "training/v20": "jumpvex-training-pipeline",
     "training": "jumpvex-training-pipeline",
@@ -258,6 +265,9 @@ def context():
         "# Jumpvex Briefing",
         "Evolution: skills=%d promoted=%d learned=%d" % (len(skill_counts), total_promoted, learned_count),
     ]
+    skills = sorted(discover_available_skills().keys())
+    if skills:
+        out.append("SKILLS (%d): %s" % (len(skills), ", ".join(skills)))
     inv = mem[mem.index("## Invariants & Traps") + 1:] if "## Invariants & Traps" in mem else []
     learned, hard = [], []
     for l in inv:
@@ -375,6 +385,7 @@ def promote(dom, note=""):
     line = "- " + rule
     norm = lambda s: re.sub(r"\s+", " ", s.strip()).lower()
     rel = os.path.relpath(p, ROOT)
+    section_header = "## Promoted Fixes"
     with _state_lock():
         if os.path.exists(p):
             t = _read_text(p)
@@ -382,19 +393,59 @@ def promote(dom, note=""):
             if norm(line) in existing:
                 print("promote: duplicate, skipped (%s)" % rel)
                 return False
-            if "## Promoted Fixes" not in t:
-                t = t.rstrip() + "\n\n## Promoted Fixes\n"
-            t = t.rstrip() + "\n" + line + "\n"
+            if section_header in t:
+                head, rest = t.split(section_header, 1)
+                rest_lines = rest.splitlines()
+                tail_idx = next((i for i, l in enumerate(rest_lines) if l.strip().startswith("## ")), None)
+                if tail_idx is not None:
+                    sec_lines = rest_lines[:tail_idx]
+                    tail = "\n" + "\n".join(rest_lines[tail_idx:])
+                else:
+                    sec_lines = rest_lines
+                    tail = ""
+                promoted_lines = [l for l in sec_lines if l.strip().startswith("- ")]
+                promoted_lines.append(line)
+                if len(promoted_lines) > MAX_SKILL_RULES:
+                    promoted_lines = promoted_lines[-MAX_SKILL_RULES:]
+                rule_count = len(promoted_lines)
+                t = head.rstrip() + f"\n\n{section_header}\n" + "\n".join(promoted_lines) + tail + "\n"
+            else:
+                rule_count = 1
+                t = t.rstrip() + f"\n\n{section_header}\n{line}\n"
         else:
+            rule_count = 1
             t = (
                 "---\nname: %s\ndescription: Auto-scaffolded Jumpvex skill for %s.\n---\n\n"
-                "# %s\n\n## Promoted Fixes\n%s\n" % (name, dom, name, line)
+                "# %s\n\n%s\n%s\n" % (name, dom, name, section_header, line)
             )
         _atomic_write(p, t)
         pruned = _prune_promoted_from_memory(rule)
         suffix = " (pruned %d from MEMORY.md)" % pruned if pruned else ""
-        print("promote: +1 -> %s%s" % (rel, suffix))
+        print("promote: +1 -> %s (%d/%d rules)%s" % (rel, rule_count, MAX_SKILL_RULES, suffix))
         return True
+
+
+def update_state_note(note):
+    """Atomically append/update a timestamped swarm progress note in STATE.md."""
+    clean = sanitize(note, 220)
+    if not clean:
+        print("state-note: skipped (empty note)")
+        return ""
+    stamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
+    entry = f"- **Swarm Update ({stamp}):** {clean}"
+    with _state_lock():
+        if not os.path.exists(STATE):
+            _atomic_write(STATE, f"# Jumpvex Project State\n\n{entry}\n")
+            print(f"state-note: created STATE.md -> {entry}")
+            return entry
+        lines = _read_text(STATE).splitlines()
+        filtered = [ln for ln in lines if not ln.startswith("- **Swarm Update (")]
+        swarm_notes = [ln for ln in lines if ln.startswith("- **Swarm Update (")][-(MAX_SWARM_NOTES - 1):]
+        swarm_notes.append(entry)
+        out = "\n".join(filtered).rstrip() + "\n\n" + "\n".join(swarm_notes) + "\n"
+        _atomic_write(STATE, out)
+        print(f"state-note: updated STATE.md ({len(swarm_notes)}/{MAX_SWARM_NOTES}) -> {entry}")
+        return entry
 
 
 def main():
@@ -413,6 +464,8 @@ def main():
         learn(" ".join(a[1:]))
     elif a[0] == "--promote-skill" and len(a) > 1:
         promote(a[1], " ".join(a[2:]))
+    elif a[0] == "--state-note" and len(a) > 1:
+        update_state_note(" ".join(a[1:]))
     else:
         print(__doc__)
         return 2
