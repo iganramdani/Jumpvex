@@ -1,19 +1,19 @@
 {
-  "experiment_id": "exp-014-v21-physics-margin-negweights",
-  "parent_run_id": "48213889428",
+  "experiment_id": "exp-015-v21-clean-data-balanced-veto",
+  "parent_run_id": "48634518848",
   "author": "agent",
-  "hypothesis": "Replacing disconnected Evidential DS head with ONNX-connected Shuffle-Suppression Veto + Hard-Negative Margin Loss + 2nd-order vertical acceleration + removing audio bypass will cut shuffle FPs from 391 toward 0 while improving strict_acc.",
-  "code_diff_summary": "Replaced dead-code Evidential DS with ONNX-connected shuffle_head veto, added hard_negative_margin_loss, upgraded _kinematic_coupling to 2nd-order acceleration & bilateral ankle phase, enabled OOF validation checkpointing with warmup, removed audio bypass in eval_holdout.py, added golden_vectors_v20.json & Flight Recorder.",
+  "hypothesis": "Removing 2 mislabeled mic-release videos (11 FP in exp-014), reclassifying 3 pure shuffle-dance videos to 0-jump, and relaxing over-aggressive veto/margin (shuffle_veto_scale 6.0->3.0, shuffle_veto_thresh 0.35->0.50, margin_weight 1.0->0.4, oof_epochs 40->60) will recover Vol Acc >90% while driving Neg FP toward 0.",
+  "code_diff_summary": "Removed freestyle_micrelease.mp4 and tutorMicRelease.mp4 from 0-jump set; reclassified 3 pure shuffle-dance videos (VID_20261128_045755_315, VID_20261128_081347_668, VID_20261128_112129_393) to 0-jump hard negatives; relaxed train_v20.py veto/margin defaults (3.0 / 0.50 / 0.4) and aligned train-model.yml oof_epochs default to 60.",
   "model": {
     "studio_arch": "v20",
-    "shuffle_veto_scale": 6.0,
-    "shuffle_veto_thresh": 0.35,
-    "margin_weight": 1.0,
+    "shuffle_veto_scale": 3.0,
+    "shuffle_veto_thresh": 0.5,
+    "margin_weight": 0.4,
     "shuffle_loss_weight": 0.5
   },
   "training": {
     "epochs": 120,
-    "oof_epochs": 40,
+    "oof_epochs": 60,
     "batch_size": 64,
     "lr": 0.0008,
     "warmup_epochs": 5,

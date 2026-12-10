@@ -23,7 +23,7 @@ on:
       oof_epochs:
         description: 'Epochs per fold for true 5-fold out-of-fold calibration (v20 only)'
         required: false
-        default: '40'
+        default: '60'
         type: string
       run_holdout:
         description: 'Run 21-video Strict Hold-Out Release Gate (requires promoted OOF candidate)'

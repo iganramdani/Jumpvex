@@ -97,7 +97,7 @@ def hard_negative_margin_loss(logits, hard_neg_mask, mask=None, margin=0.08):
 class StudioMultiScaleGru(nn.Module):
     """ONNX-exportable BiGRU + Multi-Scale TCN + SE + Active ONNX-Connected Shuffle-Suppression Veto Head."""
     def __init__(self, in_ch=NUM_CHANNELS, out_ch=NUM_OUTPUTS, hidden=48,
-                 shuffle_veto_scale=6.0, shuffle_veto_thresh=0.35):
+                 shuffle_veto_scale=3.0, shuffle_veto_thresh=0.50):
         super().__init__()
         self.register_buffer('norm_mean', torch.zeros(in_ch))
         self.register_buffer('norm_std', torch.ones(in_ch))
@@ -292,8 +292,8 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
           count_loss_weight=0.15, neg_intervals=None, studio_only=False, live_only=False,
           lr=8e-4, pos_weight=3.0, focal_gamma=1.5, neg_ratio=0.25,
           studio_arch='v20', use_ema=True, hard_neg_mult=2.5,
-          warmup_epochs=5, margin_weight=1.0, shuffle_loss_weight=0.5,
-          shuffle_veto_scale=6.0, shuffle_veto_thresh=0.35):
+          warmup_epochs=5, margin_weight=0.4, shuffle_loss_weight=0.5,
+          shuffle_veto_scale=3.0, shuffle_veto_thresh=0.50):
     if studio_only and live_only:
         raise ValueError('Cannot set both studio_only and live_only')
     torch.manual_seed(seed)
@@ -511,10 +511,10 @@ def main():
     p.add_argument('--studio-arch', choices=['v18', 'v20'], default='v20')
     p.add_argument('--no-ema', action='store_true')
     p.add_argument('--hard-neg-mult', type=float, default=2.5)
-    p.add_argument('--margin-weight', type=float, default=1.0)
+    p.add_argument('--margin-weight', type=float, default=0.4)
     p.add_argument('--shuffle-loss-weight', type=float, default=0.5)
-    p.add_argument('--shuffle-veto-scale', type=float, default=6.0)
-    p.add_argument('--shuffle-veto-thresh', type=float, default=0.35)
+    p.add_argument('--shuffle-veto-scale', type=float, default=3.0)
+    p.add_argument('--shuffle-veto-thresh', type=float, default=0.50)
     args = p.parse_args()
     if args.batch_size < 1 or (args.num_threads is not None and args.num_threads < 1):
         p.error('batch size and thread count must be positive')
