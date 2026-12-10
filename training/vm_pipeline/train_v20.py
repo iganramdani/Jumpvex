@@ -132,7 +132,7 @@ class StudioMultiScaleGru(nn.Module):
         d_w_span, d_w_cross = diff[..., 10], diff[..., 11]
         d_yaw = diff[..., 13]
         acc_hip = acc[..., 0]
-        acc_ank_min = torch.minimum(acc[..., 2], acc[..., 3])
+        acc_ank_phase = (acc[..., 2] * acc[..., 3]).clamp(-8.0, 8.0)
         return torch.stack([
             (d_knee_l * d_knee_r).clamp(-8.0, 8.0),                     # 0: knee anti-coupling (Running Man)
             (d_knee_l - d_knee_r).abs().clamp(0.0, 8.0),                # 1: alternating knee drive
@@ -140,7 +140,7 @@ class StudioMultiScaleGru(nn.Module):
             (d_foot_l.abs() + d_foot_r.abs()).clamp(0.0, 8.0),          # 3: heel-flick / toe-tap flip
             (d_ank_l * d_ank_r).clamp(-8.0, 8.0),                       # 4: bilateral ankle phase alignment
             acc_hip.clamp(-8.0, 8.0),                                   # 5: 2nd-order vertical CoM acceleration
-            acc_ank_min.clamp(-8.0, 8.0),                               # 6: 2nd-order bilateral ankle acceleration
+            acc_ank_phase,                                              # 6: 2nd-order bilateral ankle accel phase (+ jump, - shuffle)
             (d_w_span.abs() + d_w_cross.abs()).clamp(0.0, 8.0),         # 7: wrist kinematics velocity
         ], dim=-1)
 
@@ -160,7 +160,10 @@ class StudioMultiScaleGru(nn.Module):
         shuffle_logits = self.shuffle_head(h_fused)
         if self.shuffle_veto_scale > 0.0:
             shuffle_prob = torch.sigmoid(shuffle_logits)
-            veto = self.shuffle_veto_scale * F.relu(shuffle_prob - self.shuffle_veto_thresh)
+            # Detach veto prob during training to prevent focal/margin double-gradient collapse on shuffle_head;
+            # ONNX export runs in eval() mode so shuffle_head stays mathematically connected to logits.
+            veto_prob = shuffle_prob.detach() if self.training else shuffle_prob
+            veto = self.shuffle_veto_scale * F.relu(veto_prob - self.shuffle_veto_thresh)
             logits = torch.cat([raw_logits[..., :3] - veto, raw_logits[..., 3:]], dim=-1)
         else:
             logits = raw_logits
@@ -290,7 +293,7 @@ def epoch_window_indices(positive, hard_neg, seed=42, hard_neg_mult=2.0):
 
 def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=None,
           count_loss_weight=0.15, neg_intervals=None, studio_only=False, live_only=False,
-          lr=8e-4, pos_weight=3.0, focal_gamma=1.5, neg_ratio=0.25,
+          lr=8e-4, pos_weight=3.0, focal_gamma=1.5,
           studio_arch='v20', use_ema=True, hard_neg_mult=2.5,
           warmup_epochs=5, margin_weight=0.4, shuffle_loss_weight=0.5,
           shuffle_veto_scale=3.0, shuffle_veto_thresh=0.50):
@@ -331,9 +334,11 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
 
     scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, lr_lambda=_lr_lambda)
 
-    vx_raw, vy, vm = (None, None, None)
+    vx_raw, vy, vm, vhn = (None, None, None, None)
     if val_records:
-        vx_raw, vy, vm, _ = make_windows(apply_reviewed_zero_jump_overrides(val_records), neg_intervals=neg_intervals)
+        vx_raw, vy, vm, _, vhn = make_windows(
+            apply_reviewed_zero_jump_overrides(val_records), neg_intervals=neg_intervals, return_hard_neg=True
+        )
         if len(vx_raw) == 0:
             vx_raw = None
 
@@ -429,18 +434,25 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                     vxb = vx_raw[start:start + batch_size].to(device)
                     vyb = vy[start:start + batch_size].to(device)
                     vmb = vm[start:start + batch_size].to(device)
+                    vhn_b = torch.from_numpy(vhn[start:start + batch_size]).to(device)
                     vl = torch.tensor(0.0, device=device)
                     eval_out = None
                     if studio is not None:
                         studio_val = studio(vxb)
                         eval_out = studio_val
-                        vl = vl + event_peak_focal_loss(studio_val, vyb, mask=vmb)
+                        vl = (vl
+                              + event_peak_focal_loss(studio_val, vyb, gamma=focal_gamma, mask=vmb, pos_weight=pos_weight)
+                              + float(count_loss_weight) * count_calibration_loss(studio_val, vyb, mask=vmb)
+                              + float(margin_weight) * hard_negative_margin_loss(studio_val, vhn_b, mask=vmb))
                     if live is not None:
                         vxb_live = ((vxb - mean_d) / std_d).clamp(-8.0, 8.0)
                         live_val = live(vxb_live)
                         if eval_out is None:
                             eval_out = live_val
-                        vl = vl + event_peak_focal_loss(live_val, vyb, mask=vmb)
+                        vl = (vl
+                              + event_peak_focal_loss(live_val, vyb, gamma=focal_gamma, mask=vmb, pos_weight=pos_weight)
+                              + float(count_loss_weight) * count_calibration_loss(live_val, vyb, mask=vmb)
+                              + float(margin_weight) * hard_negative_margin_loss(live_val, vhn_b, mask=vmb))
                     if torch.isfinite(vl):
                         val_losses.append(float(vl.item()))
                     valid_m = vmb.squeeze(-1) > 0
@@ -489,10 +501,12 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
 
 def main():
     p = argparse.ArgumentParser()
+    p.add_argument('--config', type=Path, default=None,
+                   help='Optional active_config.json single source of truth; explicit CLI flags override JSON values')
     p.add_argument('--features', type=Path, default=Path('training/dataset/features_v18.jvxbin'))
     p.add_argument('--out-dir', type=Path, default=Path('training/models'))
-    p.add_argument('--epochs', type=int, default=1)
-    p.add_argument('--oof-epochs', type=int, default=0,
+    p.add_argument('--epochs', type=int, default=None)
+    p.add_argument('--oof-epochs', type=int, default=None,
                    help='If > 0, train 5 source-disjoint OOF models and save oof_studio_scores_v20.npz before 100% refit')
     p.add_argument('--groups', type=Path, default=Path('training/dataset/verified_groups.csv'))
     p.add_argument('--intervals', type=Path, default=Path('training/dataset/intervals.csv'))
@@ -501,21 +515,44 @@ def main():
     p.add_argument('--fold-index', type=int, choices=range(5))
     p.add_argument('--studio-only', action='store_true')
     p.add_argument('--live-only', action='store_true')
-    p.add_argument('--batch-size', type=int, default=64)
+    p.add_argument('--batch-size', type=int, default=None)
     p.add_argument('--num-threads', type=int)
-    p.add_argument('--lr', type=float, default=8e-4)
-    p.add_argument('--pos-weight', type=float, default=3.0)
-    p.add_argument('--focal-gamma', type=float, default=1.5)
-    p.add_argument('--count-loss-weight', type=float, default=0.15)
-    p.add_argument('--neg-ratio', type=float, default=0.25)
-    p.add_argument('--studio-arch', choices=['v18', 'v20'], default='v20')
+    p.add_argument('--lr', type=float, default=None)
+    p.add_argument('--warmup-epochs', type=int, default=None)
+    p.add_argument('--pos-weight', type=float, default=None)
+    p.add_argument('--focal-gamma', type=float, default=None)
+    p.add_argument('--count-loss-weight', type=float, default=None)
+    p.add_argument('--studio-arch', choices=['v18', 'v20'], default=None)
     p.add_argument('--no-ema', action='store_true')
-    p.add_argument('--hard-neg-mult', type=float, default=2.5)
-    p.add_argument('--margin-weight', type=float, default=0.4)
-    p.add_argument('--shuffle-loss-weight', type=float, default=0.5)
-    p.add_argument('--shuffle-veto-scale', type=float, default=3.0)
-    p.add_argument('--shuffle-veto-thresh', type=float, default=0.50)
+    p.add_argument('--hard-neg-mult', type=float, default=None)
+    p.add_argument('--margin-weight', type=float, default=None)
+    p.add_argument('--shuffle-loss-weight', type=float, default=None)
+    p.add_argument('--shuffle-veto-scale', type=float, default=None)
+    p.add_argument('--shuffle-veto-thresh', type=float, default=None)
     args = p.parse_args()
+    cfg_model, cfg_train = {}, {}
+    if args.config is not None:
+        raw_cfg = json.loads(args.config.read_text(encoding='utf-8'))
+        cfg_model = raw_cfg.get('model') or {}
+        cfg_train = raw_cfg.get('training') or {}
+    def _pick(cli_val, cfg_dict, key, fallback):
+        if cli_val is not None:
+            return cli_val
+        return cfg_dict.get(key, fallback)
+    args.epochs = int(_pick(args.epochs, cfg_train, 'epochs', 1))
+    args.oof_epochs = int(_pick(args.oof_epochs, cfg_train, 'oof_epochs', 0))
+    args.batch_size = int(_pick(args.batch_size, cfg_train, 'batch_size', 64))
+    args.lr = float(_pick(args.lr, cfg_train, 'lr', 8e-4))
+    args.warmup_epochs = int(_pick(args.warmup_epochs, cfg_train, 'warmup_epochs', 5))
+    args.pos_weight = float(_pick(args.pos_weight, cfg_train, 'pos_weight', 3.0))
+    args.focal_gamma = float(_pick(args.focal_gamma, cfg_train, 'focal_gamma', 1.5))
+    args.count_loss_weight = float(_pick(args.count_loss_weight, cfg_train, 'count_loss_weight', 0.15))
+    args.hard_neg_mult = float(_pick(args.hard_neg_mult, cfg_train, 'hard_neg_mult', 2.5))
+    args.studio_arch = str(_pick(args.studio_arch, cfg_model, 'studio_arch', 'v20'))
+    args.margin_weight = float(_pick(args.margin_weight, cfg_model, 'margin_weight', 0.4))
+    args.shuffle_loss_weight = float(_pick(args.shuffle_loss_weight, cfg_model, 'shuffle_loss_weight', 0.5))
+    args.shuffle_veto_scale = float(_pick(args.shuffle_veto_scale, cfg_model, 'shuffle_veto_scale', 3.0))
+    args.shuffle_veto_thresh = float(_pick(args.shuffle_veto_thresh, cfg_model, 'shuffle_veto_thresh', 0.50))
     if args.batch_size < 1 or (args.num_threads is not None and args.num_threads < 1):
         p.error('batch size and thread count must be positive')
     if (args.mode == 'oof-fold') != (args.fold_index is not None):
@@ -535,8 +572,8 @@ def main():
     neg_intervals = load_negative_intervals_map(args.intervals) if args.intervals.exists() else None
     device = 'cuda' if torch.cuda.is_available() else 'cpu'
     args.out_dir.mkdir(parents=True, exist_ok=True)
-    hp = dict(lr=args.lr, pos_weight=args.pos_weight, focal_gamma=args.focal_gamma,
-              count_loss_weight=args.count_loss_weight, neg_ratio=args.neg_ratio,
+    hp = dict(lr=args.lr, warmup_epochs=args.warmup_epochs, pos_weight=args.pos_weight,
+              focal_gamma=args.focal_gamma, count_loss_weight=args.count_loss_weight,
               studio_arch=args.studio_arch, use_ema=not args.no_ema, hard_neg_mult=args.hard_neg_mult,
               margin_weight=args.margin_weight, shuffle_loss_weight=args.shuffle_loss_weight,
               shuffle_veto_scale=args.shuffle_veto_scale, shuffle_veto_thresh=args.shuffle_veto_thresh)

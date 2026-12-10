@@ -62,5 +62,37 @@ class MLOpsGovernanceTests(unittest.TestCase):
             self.assertIn("`exp-001`", text)
 
 
+
+    def test_flight_recorder_parses_holdout_log_metrics(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            ho_log = root / "holdout.log"
+            ho_log.write_text(
+                "21-Video Release Gate PASS\nStrict Accuracy: 95.40% | Vol Accuracy: 98.10% | Neg FP: 0\n",
+                encoding="utf-8",
+            )
+            parsed = fr.parse_holdout_log(ho_log)
+            self.assertAlmostEqual(parsed["strict_acc"], 95.40)
+            self.assertAlmostEqual(parsed["vol_acc"], 98.10)
+            self.assertEqual(parsed["negative_fp"], 0)
+            self.assertTrue(parsed.get("gate_passed"))
+
+    def test_verify_locked_files_detects_multi_commit_bypass(self):
+        from unittest.mock import patch
+
+        def fake_git(cmd):
+            if cmd[:2] == ["git", "rev-list"]:
+                return "rev_head\nrev_prev"
+            if cmd[:4] == ["git", "log", "-1", "--pretty=%B"]:
+                return "docs: clean head" if cmd[-1] == "rev_head" else "chore: sneaky eval edit"
+            if cmd[:2] == ["git", "diff-tree"]:
+                return "README.md" if cmd[-1] == "rev_head" else "training/vm_pipeline/calibrate_ai08.py"
+            return ""
+
+        with patch.object(gov, "_git_output", side_effect=fake_git):
+            violations = gov.verify_locked_files(base_ref="origin/main")
+            self.assertEqual(violations, ["training/vm_pipeline/calibrate_ai08.py"])
+
+
 if __name__ == "__main__":
     unittest.main()

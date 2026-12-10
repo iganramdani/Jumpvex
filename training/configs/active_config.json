@@ -3,7 +3,7 @@
   "parent_run_id": "48634518848",
   "author": "agent",
   "hypothesis": "Removing 2 mislabeled mic-release videos (11 FP in exp-014), reclassifying 3 pure shuffle-dance videos to 0-jump, and relaxing over-aggressive veto/margin (shuffle_veto_scale 6.0->3.0, shuffle_veto_thresh 0.35->0.50, margin_weight 1.0->0.4, oof_epochs 40->60) will recover Vol Acc >90% while driving Neg FP toward 0.",
-  "code_diff_summary": "Removed freestyle_micrelease.mp4 and tutorMicRelease.mp4 from 0-jump set; reclassified 3 pure shuffle-dance videos (VID_20261128_045755_315, VID_20261128_081347_668, VID_20261128_112129_393) to 0-jump hard negatives; relaxed train_v20.py veto/margin defaults (3.0 / 0.50 / 0.4) and aligned train-model.yml oof_epochs default to 60.",
+  "code_diff_summary": "Removed 2 mislabeled mic-release clips & reclassified 3 pure shuffle-dance videos to 0-jump; isolated shuffle_head from focal/margin double gradients during training (ONNX-connected in eval); upgraded bilateral ankle accel coupling to symmetric phase product (acc_l * acc_r); added full-objective OOF validation checkpointing, --config SSoT in train_v20.py/train-model.yml, multi-commit governance lock, and hold-out log telemetry in Flight Recorder.",
   "model": {
     "studio_arch": "v20",
     "shuffle_veto_scale": 3.0,

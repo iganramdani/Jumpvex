@@ -8,6 +8,7 @@ Writes an immutable per-run JSON record under `training/experiments/runs/<run_id
 import argparse
 import hashlib
 import json
+import re
 import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
@@ -29,6 +30,27 @@ def sha256_file(path: Path) -> str:
         for chunk in iter(lambda: f.read(65536), b""):
             h.update(chunk)
     return h.hexdigest()[:16]
+
+
+
+def parse_holdout_log(path: Path | None) -> dict[str, Any]:
+    """Parse Strict Hold-Out Release Gate summary metrics from eval_holdout.py output log."""
+    if path is None or not path.exists():
+        return {}
+    text = path.read_text(encoding="utf-8", errors="ignore")
+    out: dict[str, Any] = {}
+    m_strict = re.search(r"Strict[^0-9]*([0-9]+(?:\.[0-9]+)?)%", text, re.IGNORECASE)
+    m_vol = re.search(r"Vol[^0-9]*([0-9]+(?:\.[0-9]+)?)%", text, re.IGNORECASE)
+    m_fp = re.search(r"(?:neg(?:ative)?\s*FP|false\s*positives?)[^0-9]*([0-9]+)", text, re.IGNORECASE)
+    if m_strict:
+        out["strict_acc"] = float(m_strict.group(1))
+    if m_vol:
+        out["vol_acc"] = float(m_vol.group(1))
+    if m_fp:
+        out["negative_fp"] = int(m_fp.group(1))
+    if "PASS" in text.upper() and "RELEASE GATE" in text.upper():
+        out["gate_passed"] = "FAIL" not in text.upper().split("RELEASE GATE")[-1][:40]
+    return out
 
 
 def compute_config_sha256(cfg: dict[str, Any]) -> str:
@@ -67,6 +89,10 @@ def rebuild_training_log(runs_dir: Path, md_out: Path) -> int:
         vol = f"{m['vol_acc']:.2f}%" if isinstance(m.get("vol_acc"), (int, float)) else "-"
         neg_fp = f"**{m['negative_fp']}**" if m.get("negative_fp") is not None else "-"
         promo = m.get("promotion_status") or "-"
+        hm = rec.get("holdout_metrics") or {}
+        if isinstance(hm.get("strict_acc"), (int, float)):
+            h_fp = hm.get("negative_fp", "?")
+            promo = f"{promo} (HO:{hm['strict_acc']:.1f}%/FP:{h_fp})"
         offenders = ", ".join((rec.get("top_offenders") or [])[:3]) or "-"
         hyp = str(rec.get("hypothesis") or rec.get("notes") or "-").replace("|", "/").replace("\n", " ").strip()
         if len(hyp) > 140:
@@ -88,6 +114,7 @@ def main() -> int:
     p.add_argument("--config", type=Path, default=Path("training/configs/active_config.json"))
     p.add_argument("--summary-json", type=Path, default=None)
     p.add_argument("--model-onnx", type=Path, default=None)
+    p.add_argument("--holdout-log", type=Path, default=None)
     p.add_argument("--features-bin", type=Path, default=Path("training/dataset/features_v19_mixed.jvxbin"))
     p.add_argument("--intervals-csv", type=Path, default=Path("training/dataset/intervals.csv"))
     p.add_argument("--groups-csv", type=Path, default=Path("training/dataset/verified_groups.csv"))
@@ -137,6 +164,7 @@ def main() -> int:
         },
         "model_sha256": sha256_file(args.model_onnx) if args.model_onnx else "missing",
         "metrics": metrics,
+        "holdout_metrics": parse_holdout_log(args.holdout_log),
         "top_offenders": top_offenders,
         "notes": args.notes,
     }

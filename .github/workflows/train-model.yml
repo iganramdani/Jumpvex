@@ -148,11 +148,12 @@ jobs:
             --gt-csv training/dataset/ground_truth_holdout20.csv \
             --out-bin training/dataset/features_holdout20.jvxbin \
             --out-manifest /tmp/manifest_holdout20_out.tsv
+          set -o pipefail
           python3 training/vm_pipeline/eval_holdout.py \
             --features-bin training/dataset/features_holdout20.jvxbin \
             --studio-onnx "${STUDIO_ONNX}" \
             ${EXTRA_ARGS} \
-            --verbose
+            --verbose | tee /tmp/holdout_eval.log
 
       - uses: actions/upload-artifact@v4
         if: inputs.pipeline == 'v18'
@@ -185,7 +186,7 @@ jobs:
           EPOCHS: ${{ inputs.oof_epochs }}
           HARD_NEG_MULT: ${{ inputs.hard_neg_mult || '2.5' }}
           STUDIO_ARCH: ${{ inputs.studio_arch || 'v20' }}
-        run: python3 training/vm_pipeline/train_v20.py --features training/dataset/features_v19_mixed.jvxbin --out-dir training/models --num-threads "$(nproc)" --mode oof-fold --fold-index ${{ matrix.fold }} --studio-only --studio-arch "$STUDIO_ARCH" --oof-epochs "$EPOCHS" --hard-neg-mult "$HARD_NEG_MULT"
+        run: python3 training/vm_pipeline/train_v20.py --config training/configs/active_config.json --features training/dataset/features_v19_mixed.jvxbin --out-dir training/models --num-threads "$(nproc)" --mode oof-fold --fold-index ${{ matrix.fold }} --studio-only --studio-arch "$STUDIO_ARCH" --oof-epochs "$EPOCHS" --hard-neg-mult "$HARD_NEG_MULT"
       - uses: actions/upload-artifact@v4
         with:
           if-no-files-found: error
@@ -212,7 +213,7 @@ jobs:
           EPOCHS: ${{ inputs.epochs }}
           HARD_NEG_MULT: ${{ inputs.hard_neg_mult || '2.5' }}
           STUDIO_ARCH: ${{ inputs.studio_arch || 'v20' }}
-        run: python3 training/vm_pipeline/train_v20.py --features training/dataset/features_v19_mixed.jvxbin --out-dir training/models --num-threads "$(nproc)" --mode refit-final --studio-only --studio-arch "$STUDIO_ARCH" --epochs "$EPOCHS" --hard-neg-mult "$HARD_NEG_MULT"
+        run: python3 training/vm_pipeline/train_v20.py --config training/configs/active_config.json --features training/dataset/features_v19_mixed.jvxbin --out-dir training/models --num-threads "$(nproc)" --mode refit-final --studio-only --studio-arch "$STUDIO_ARCH" --epochs "$EPOCHS" --hard-neg-mult "$HARD_NEG_MULT"
       - uses: actions/upload-artifact@v4
         with:
           if-no-files-found: error
@@ -239,7 +240,7 @@ jobs:
       - env:
           EPOCHS: ${{ inputs.epochs }}
           HARD_NEG_MULT: ${{ inputs.hard_neg_mult || '2.5' }}
-        run: python3 training/vm_pipeline/train_v20.py --features training/dataset/features_v19_mixed.jvxbin --out-dir training/models --num-threads "$(nproc)" --mode refit-final --live-only --epochs "$EPOCHS" --hard-neg-mult "$HARD_NEG_MULT"
+        run: python3 training/vm_pipeline/train_v20.py --config training/configs/active_config.json --features training/dataset/features_v19_mixed.jvxbin --out-dir training/models --num-threads "$(nproc)" --mode refit-final --live-only --epochs "$EPOCHS" --hard-neg-mult "$HARD_NEG_MULT"
       - uses: actions/upload-artifact@v4
         with:
           if-no-files-found: error
@@ -333,6 +334,7 @@ jobs:
             --config training/configs/active_config.json \
             --summary-json training/models/ai08_grouped_cv_summary_v20.json \
             --model-onnx training/models/studio_temporal_v20.onnx \
+            --holdout-log /tmp/holdout_eval.log \
             --notes "CI workflow_dispatch (pipeline=${{ inputs.pipeline }})"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"

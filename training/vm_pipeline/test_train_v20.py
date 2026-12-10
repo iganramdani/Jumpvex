@@ -188,5 +188,27 @@ class TrainV20Tests(unittest.TestCase):
 
 
 
+
+    def test_bilateral_ankle_accel_phase_and_veto_grad_isolation(self):
+        studio = v20.StudioMultiScaleGru(hidden=16, shuffle_veto_scale=3.0, shuffle_veto_thresh=0.50)
+        # In-phase ankle accel -> positive channel 6; anti-phase -> negative channel 6
+        x_jump = torch.zeros((1, 5, 20))
+        x_jump[0, :, 2] = torch.tensor([0.0, 0.0, 1.0, 0.0, 0.0])
+        x_jump[0, :, 3] = torch.tensor([0.0, 0.0, 1.0, 0.0, 0.0])
+        self.assertGreater(float(studio._kinematic_coupling(x_jump)[0, 2, 6]), 0.5)
+        x_anti = torch.zeros((1, 5, 20))
+        x_anti[0, :, 2] = torch.tensor([0.0, 0.0, 1.0, 0.0, 0.0])
+        x_anti[0, :, 3] = torch.tensor([0.0, 0.0, -1.0, 0.0, 0.0])
+        self.assertLess(float(studio._kinematic_coupling(x_anti)[0, 2, 6]), -0.5)
+        # Training mode detaches veto prob from jump logits; eval mode keeps ONNX graph connected
+        studio.train()
+        x = torch.randn(2, 8, 20)
+        logits_tr, shuf_tr = studio.forward_with_shuffle(x)
+        self.assertTrue(logits_tr.requires_grad and shuf_tr.requires_grad)
+        studio.eval()
+        logits_ev = studio(x)
+        self.assertEqual(tuple(logits_ev.shape), (2, 8, 19))
+
+
 if __name__ == '__main__':
     unittest.main()

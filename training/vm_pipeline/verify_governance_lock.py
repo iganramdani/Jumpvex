@@ -24,13 +24,30 @@ def _git_output(cmd: list[str]) -> str:
         return ""
 
 
-def verify_locked_files() -> list[str]:
-    """Fail if any locked evaluation file was modified in HEAD commit without [ALLOW-EVAL-EDIT]."""
-    msg = _git_output(["git", "log", "-1", "--pretty=%B"])
-    if "[ALLOW-EVAL-EDIT]" in msg:
-        return []
-    changed = _git_output(["git", "diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD"]).splitlines()
-    violations = [f for f in changed if f in LOCKED_FILES]
+def _resolve_commit_range(base_ref: str | None = None) -> list[str]:
+    """Return commits to audit: base_ref..HEAD (or origin/main..HEAD when ahead), falling back to [HEAD]."""
+    candidates = [base_ref] if base_ref else ["origin/main"]
+    for ref in candidates:
+        if not ref:
+            continue
+        revs = _git_output(["git", "rev-list", f"{ref}..HEAD"]).splitlines()
+        if revs:
+            return revs
+    head = _git_output(["git", "rev-parse", "HEAD"])
+    return [head] if head else []
+
+
+def verify_locked_files(base_ref: str | None = None) -> list[str]:
+    """Fail if any commit in base_ref..HEAD modified a locked evaluation file without [ALLOW-EVAL-EDIT]."""
+    violations: list[str] = []
+    for rev in _resolve_commit_range(base_ref):
+        msg = _git_output(["git", "log", "-1", "--pretty=%B", rev])
+        if "[ALLOW-EVAL-EDIT]" in msg:
+            continue
+        changed = _git_output(["git", "diff-tree", "--no-commit-id", "--name-only", "-r", rev]).splitlines()
+        for f in changed:
+            if f in LOCKED_FILES and f not in violations:
+                violations.append(f)
     return violations
 
 
@@ -80,9 +97,10 @@ def main() -> int:
     p.add_argument("--config", type=Path, default=Path("training/configs/active_config.json"))
     p.add_argument("--runs-dir", type=Path, default=Path("training/experiments/runs"))
     p.add_argument("--event-name", default="push")
+    p.add_argument("--base-ref", default=None)
     args = p.parse_args()
 
-    violations = verify_locked_files()
+    violations = verify_locked_files(base_ref=args.base_ref)
     if violations:
         print(
             "[GOVERNANCE VIOLATION] Locked evaluation files modified without [ALLOW-EVAL-EDIT]: "
