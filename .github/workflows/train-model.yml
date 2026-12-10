@@ -31,9 +31,9 @@ on:
         default: false
         type: boolean
       hard_neg_mult:
-        description: 'Hard-negative sampling multiplier for v20 OOF & refit-final (default: 2.0)'
+        description: 'Hard-negative sampling multiplier for v20 OOF & refit-final (default: 2.5)'
         required: false
-        default: '2.0'
+        default: '2.5'
         type: string
       studio_arch:
         description: 'Studio model architecture (v20 = StudioMultiScaleGru, v18 = StudioBiGruTcn ablation)'
@@ -183,7 +183,7 @@ jobs:
           path: training/dataset
       - env:
           EPOCHS: ${{ inputs.oof_epochs }}
-          HARD_NEG_MULT: ${{ inputs.hard_neg_mult || '2.0' }}
+          HARD_NEG_MULT: ${{ inputs.hard_neg_mult || '2.5' }}
           STUDIO_ARCH: ${{ inputs.studio_arch || 'v20' }}
         run: python3 training/vm_pipeline/train_v20.py --features training/dataset/features_v19_mixed.jvxbin --out-dir training/models --num-threads "$(nproc)" --mode oof-fold --fold-index ${{ matrix.fold }} --studio-only --studio-arch "$STUDIO_ARCH" --oof-epochs "$EPOCHS" --hard-neg-mult "$HARD_NEG_MULT"
       - uses: actions/upload-artifact@v4
@@ -210,7 +210,7 @@ jobs:
           path: training/dataset
       - env:
           EPOCHS: ${{ inputs.epochs }}
-          HARD_NEG_MULT: ${{ inputs.hard_neg_mult || '2.0' }}
+          HARD_NEG_MULT: ${{ inputs.hard_neg_mult || '2.5' }}
           STUDIO_ARCH: ${{ inputs.studio_arch || 'v20' }}
         run: python3 training/vm_pipeline/train_v20.py --features training/dataset/features_v19_mixed.jvxbin --out-dir training/models --num-threads "$(nproc)" --mode refit-final --studio-only --studio-arch "$STUDIO_ARCH" --epochs "$EPOCHS" --hard-neg-mult "$HARD_NEG_MULT"
       - uses: actions/upload-artifact@v4
@@ -238,7 +238,7 @@ jobs:
           path: training/dataset
       - env:
           EPOCHS: ${{ inputs.epochs }}
-          HARD_NEG_MULT: ${{ inputs.hard_neg_mult || '2.0' }}
+          HARD_NEG_MULT: ${{ inputs.hard_neg_mult || '2.5' }}
         run: python3 training/vm_pipeline/train_v20.py --features training/dataset/features_v19_mixed.jvxbin --out-dir training/models --num-threads "$(nproc)" --mode refit-final --live-only --epochs "$EPOCHS" --hard-neg-mult "$HARD_NEG_MULT"
       - uses: actions/upload-artifact@v4
         with:
