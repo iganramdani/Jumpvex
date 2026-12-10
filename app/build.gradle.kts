@@ -1,4 +1,5 @@
 import java.util.Properties
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
     id("com.android.application")
@@ -26,7 +27,7 @@ android {
     }
 
     androidResources {
-        noCompress += listOf("task", "tflite", "onnx", "jvxmodel")
+        noCompress += listOf("task", "tflite", "onnx", "jvxmodel", "jvx8", "jvx9")
     }
 
     packaging {
@@ -108,13 +109,15 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
-    kotlinOptions {
-        jvmTarget = "17"
-    }
-
     buildFeatures {
         compose = true
         buildConfig = true
+    }
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget.set(JvmTarget.JVM_17)
     }
 }
 
@@ -170,6 +173,10 @@ dependencies {
 
 val buildRustCoreArm64 by tasks.registering(Exec::class) {
     workingDir = file("src/main/rust")
+    inputs.dir("src/main/rust/src")
+    inputs.file("src/main/rust/Cargo.toml")
+    inputs.file("src/main/rust/Cargo.lock")
+    outputs.file("src/main/jniLibs/arm64-v8a/libjumpvex_core.so")
     onlyIf {
         val pathEnv = System.getenv("PATH") ?: ""
         val hasCargoNdk = pathEnv.split(File.pathSeparator).any { dir ->

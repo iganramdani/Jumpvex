@@ -52,7 +52,7 @@ fi
 rm -rf "$XML_DIR"
 
 set +e
-./gradlew :app:testDebugUnitTest --rerun --tests "$TEST_FILTER" --info >"$TMP_LOG" 2>&1
+bash ./gradlew :app:testDebugUnitTest --rerun --tests "$TEST_FILTER" --info >"$TMP_LOG" 2>&1
 GRADLE_EXIT=$?
 set -e
 
