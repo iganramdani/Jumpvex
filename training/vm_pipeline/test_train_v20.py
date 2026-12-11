@@ -281,5 +281,16 @@ class TrainV20Tests(unittest.TestCase):
         self.assertTrue(any(isinstance(m, torch.nn.Dropout) for m in studio.shuffle_head.modules()))
 
 
+    def test_active_channel_margin_and_head_dropout(self):
+        logits = torch.full((1, 16, 19), -6.0)
+        logits[0, 8:, 3] = 2.0  # active_session elevated on negative frames only
+        frame_hn = torch.zeros((1, 16, 1))
+        frame_hn[0, 8:, 0] = 1.0
+        self.assertEqual(float(v20.hard_negative_margin_loss(logits, frame_hn, channels=3).item()), 0.0)
+        self.assertGreater(float(v20.hard_negative_margin_loss(logits, frame_hn, channels=4).item()), 0.5)
+        studio = v20.StudioMultiScaleGru(hidden=16)
+        self.assertIsInstance(studio.head_drop, torch.nn.Dropout)
+
+
 if __name__ == '__main__':
     unittest.main()

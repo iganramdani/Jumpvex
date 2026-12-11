@@ -84,8 +84,8 @@ def _zero_loss(logits: torch.Tensor) -> torch.Tensor:
     return (torch.nan_to_num(logits, nan=0.0, posinf=0.0, neginf=0.0) * 0.0).sum()
 
 
-def hard_negative_margin_loss(logits, hard_neg_mask, mask=None, margin=0.08):
-    """Suppress jump-peak probabilities on hard-negative frames using window-max + mean excess pooling."""
+def hard_negative_margin_loss(logits, hard_neg_mask, mask=None, margin=0.08, channels=3):
+    """Suppress jump-peak (and optional active_session) probabilities on hard-negative frames."""
     if logits.numel() == 0 or hard_neg_mask is None:
         return _zero_loss(logits)
     hn = hard_neg_mask.to(logits.device)
@@ -93,7 +93,8 @@ def hard_negative_margin_loss(logits, hard_neg_mask, mask=None, margin=0.08):
         hn = hn > 0.5
     if not bool(hn.any()):
         return _zero_loss(logits)
-    ev_logits = torch.nan_to_num(logits[..., :3], nan=0.0, posinf=30.0, neginf=-30.0).clamp(-30.0, 30.0)
+    ch = min(max(1, int(channels)), logits.shape[-1])
+    ev_logits = torch.nan_to_num(logits[..., :ch], nan=0.0, posinf=30.0, neginf=-30.0).clamp(-30.0, 30.0)
     probs = torch.sigmoid(ev_logits)
     if hn.ndim == 1:
         frame_hn = hn.unsqueeze(1).expand(logits.shape[0], logits.shape[1])
@@ -134,6 +135,7 @@ class StudioMultiScaleGru(nn.Module):
             nn.Conv1d(se_mid, hidden, 1),
             nn.Sigmoid(),
         )
+        self.head_drop = nn.Dropout(0.15)
         self.head = nn.Linear(hidden, out_ch)
         # Connected to shared latent backbone so ONNX DCE never prunes it
         self.shuffle_head = nn.Sequential(
@@ -178,7 +180,7 @@ class StudioMultiScaleGru(nn.Module):
         c_ms = sum(F.relu(conv(c)) for conv in self.convs) / len(self.convs)
         se_scale = self.se(c_ms.mean(dim=2, keepdim=True))
         h_fused = h + (c_ms * se_scale).transpose(1, 2)
-        raw_logits = self.head(h_fused)
+        raw_logits = self.head(self.head_drop(h_fused))
         shuffle_logits = self.shuffle_head(h_fused)
         if self.shuffle_veto_scale > 0.0:
             shuffle_prob = torch.sigmoid(shuffle_logits)
@@ -214,6 +216,8 @@ def event_peak_focal_loss(logits, targets, gamma=1.5, mask=None, pos_weight=3.0)
         pos_w[0] = pw
         pos_w[1] = max(1.0, pw * 0.8333)
         pos_w[2] = max(1.0, pw * 0.8333)
+        if ch >= 4:
+            pos_w[3] = max(1.0, pw * 0.60)
     else:
         pos_w.fill_(pw)
     bce = F.binary_cross_entropy_with_logits(safe_logits, safe_targets, pos_weight=pos_w, reduction='none')
@@ -373,7 +377,7 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
         studio.norm_mean.copy_(mean_d)
         studio.norm_std.copy_(std_d)
     params = (list(live.parameters()) if live is not None else []) + (list(studio.parameters()) if studio is not None else [])
-    optimizer = torch.optim.AdamW(params, lr=float(lr), weight_decay=3e-4)
+    optimizer = torch.optim.AdamW(params, lr=float(lr), weight_decay=1e-3)
     warm = min(max(0, int(warmup_epochs)), max(1, epochs - 1))
 
     def _lr_lambda(ep):
@@ -437,7 +441,7 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                     shuf_loss = torch.tensor(0.0, device=device)
                 f_loss = event_peak_focal_loss(studio_out, yb_aug, gamma=focal_gamma, mask=mb_aug, pos_weight=pos_weight)
                 c_loss = float(count_loss_weight) * count_calibration_loss(studio_out, yb_aug, mask=mb_aug)
-                m_loss = float(margin_weight) * hard_negative_margin_loss(studio_out, frame_hn, mask=mb_aug)
+                m_loss = float(margin_weight) * hard_negative_margin_loss(studio_out, frame_hn, mask=mb_aug, channels=4)
                 loss = loss + f_loss + c_loss + m_loss + shuf_loss
                 ep_focal, ep_count, ep_margin, ep_shuf = (
                     float(f_loss.item()), float(c_loss.item()), float(m_loss.item()), float(shuf_loss.item())
@@ -446,7 +450,7 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                 live_out = live(((xb_aug - mean_d) / std_d).clamp(-8.0, 8.0))
                 lf_loss = event_peak_focal_loss(live_out, yb_aug, gamma=focal_gamma, mask=mb_aug, pos_weight=pos_weight)
                 lc_loss = float(count_loss_weight) * count_calibration_loss(live_out, yb_aug, mask=mb_aug)
-                lm_loss = float(margin_weight) * hard_negative_margin_loss(live_out, frame_hn, mask=mb_aug)
+                lm_loss = float(margin_weight) * hard_negative_margin_loss(live_out, frame_hn, mask=mb_aug, channels=4)
                 loss = loss + lf_loss + lc_loss + lm_loss
                 if studio is None:
                     ep_focal, ep_count, ep_margin = float(lf_loss.item()), float(lc_loss.item()), float(lm_loss.item())
@@ -487,6 +491,7 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                 studio.eval()
             val_losses, val_shuf_losses = [], []
             val_max_p, val_pred_pos, val_gt_pos = 0.0, 0.0, 0.0
+            val_agg80_hit, val_agg80_tot, val_neg_max = 0.0, 0.0, 0.0
             with torch.no_grad():
                 for start in range(0, len(vx_raw), batch_size):
                     vxb = vx_raw[start:start + batch_size].to(device)
@@ -512,7 +517,7 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                         vl = (vl
                               + event_peak_focal_loss(studio_val, vyb, gamma=focal_gamma, mask=vmb, pos_weight=pos_weight)
                               + float(count_loss_weight) * count_calibration_loss(studio_val, vyb, mask=vmb)
-                              + float(margin_weight) * hard_negative_margin_loss(studio_val, vnf_b, mask=vmb))
+                              + float(margin_weight) * hard_negative_margin_loss(studio_val, vnf_b, mask=vmb, channels=4))
                     if live is not None:
                         vxb_live = ((vxb - mean_d) / std_d).clamp(-8.0, 8.0)
                         live_val = live(vxb_live)
@@ -521,15 +526,24 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                         vl = (vl
                               + event_peak_focal_loss(live_val, vyb, gamma=focal_gamma, mask=vmb, pos_weight=pos_weight)
                               + float(count_loss_weight) * count_calibration_loss(live_val, vyb, mask=vmb)
-                              + float(margin_weight) * hard_negative_margin_loss(live_val, vnf_b, mask=vmb))
+                              + float(margin_weight) * hard_negative_margin_loss(live_val, vnf_b, mask=vmb, channels=4))
                     if torch.isfinite(vl):
                         val_losses.append(float(vl.item()))
                     valid_m = vmb.squeeze(-1) > 0
                     if valid_m.any() and eval_out is not None:
                         p0 = torch.sigmoid(eval_out[..., 0])[valid_m]
+                        p3 = torch.sigmoid(eval_out[..., 3])[valid_m] if eval_out.shape[-1] >= 4 else torch.ones_like(p0)
+                        agg = p0 * (0.35 + 0.65 * p3)
                         val_max_p = max(val_max_p, float(p0.max().item()))
                         val_pred_pos += float((p0 >= 0.5).sum().item())
                         val_gt_pos += float((vyb[..., 0][valid_m] >= 0.5).sum().item())
+                        gt_pk = vyb[..., 0][valid_m] >= 0.9
+                        if gt_pk.any():
+                            val_agg80_hit += float((agg[gt_pk] >= 0.80).sum().item())
+                            val_agg80_tot += float(gt_pk.sum().item())
+                        neg_v = vnf_b.squeeze(-1)[valid_m]
+                        if neg_v.any():
+                            val_neg_max = max(val_neg_max, float(agg[neg_v].max().item()))
             if val_losses:
                 val_mean = sum(val_losses) / len(val_losses)
                 val_shuf_mean = sum(val_shuf_losses) / max(1, len(val_shuf_losses))
@@ -540,10 +554,12 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                     if studio is not None:
                         best_studio = copy.deepcopy(studio.state_dict())
                 ratio = val_pred_pos / max(1.0, val_gt_pos)
+                agg80 = val_agg80_hit / max(1.0, val_agg80_tot)
                 if epoch == 0 or (epoch + 1) % 10 == 0 or epoch + 1 == epochs:
                     print(f"[v20] epoch={epoch+1}/{epochs} lr={cur_lr:.2e} train={train_mean:.4f} "
                           f"(focal={f_mean:.4f} count={c_mean:.4f} margin={m_mean:.4f} shuf={s_mean:.4f}) "
-                          f"val={val_mean:.4f} val_shuf={val_shuf_mean:.4f} val_max_p={val_max_p:.3f} val_pos_ratio={ratio:.2f}", flush=True)
+                          f"val={val_mean:.4f} val_shuf={val_shuf_mean:.4f} val_max_p={val_max_p:.3f} "
+                          f"val_pos_ratio={ratio:.2f} val_agg80={agg80:.2f} val_neg_max={val_neg_max:.3f}", flush=True)
                 if epochs >= 20 and epoch + 1 == 20 and val_gt_pos > 0:
                     if val_max_p < 0.35 or ratio < 0.15 or ratio > 8.0:
                         raise RuntimeError(

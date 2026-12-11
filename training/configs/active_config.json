@@ -1,15 +1,15 @@
 {
-  "experiment_id": "exp-017-v21-val-checkpoint-smooth-veto",
-  "parent_run_id": "48751122859",
+  "experiment_id": "exp-018-v21-focal05-active-margin-reg",
+  "parent_run_id": "kaggle-v2-exp017",
   "author": "agent",
-  "hypothesis": "Decoupling raw shuffle_head BCE from OOF val_loss checkpoint selection (logging val_shuf separately), adding 0.05 label smoothing + Dropout(0.2) to shuffle_head, guarding best-val checkpointing to epoch >= warmup+10, and adjusting pos_weight=2.5 / margin_weight=0.35 / hard_neg_mult=2.0 will restore recall across all 5 folds while preserving near-zero negative FP.",
-  "code_diff_summary": "Remove val_shuf_loss from best_val selection (log val_shuf as diagnostic only); add Dropout(0.2) and 0.05 label smoothing to shuffle_head; enforce min_checkpoint_epoch(epochs, warmup_epochs) guard; tune pos_weight=2.5, margin_weight=0.35, hard_neg_mult=2.0.",
+  "hypothesis": "Lowering focal_gamma to 0.5 and weighting channel 3 (active_session) will lift real-jump aggregated scores above 0.80, while extending hard_negative_margin_loss to channel 3, dialing shuffle_veto to a conservative 0.5@0.75, and adding head dropout(0.15) + weight_decay=1e-3 will prevent unseen-fold veto over-suppression and widen the positive-vs-negative score margin.",
+  "code_diff_summary": "Add channels=4 active_session suppression to hard_negative_margin_loss; add pos_weight*0.60 on channel 3 in event_peak_focal_loss; add Dropout(0.15) before StudioMultiScaleGru head and raise AdamW weight_decay to 1e-3; log val_agg80 and val_neg_max radar metrics; set focal_gamma=0.5, shuffle_veto_scale=0.5, shuffle_veto_thresh=0.75, shuffle_loss_weight=0.35, margin_weight=0.40.",
   "model": {
     "studio_arch": "v20",
-    "shuffle_veto_scale": 2.0,
-    "shuffle_veto_thresh": 0.6,
-    "margin_weight": 0.35,
-    "shuffle_loss_weight": 0.5
+    "shuffle_veto_scale": 0.5,
+    "shuffle_veto_thresh": 0.75,
+    "margin_weight": 0.4,
+    "shuffle_loss_weight": 0.35
   },
   "training": {
     "epochs": 120,
@@ -18,7 +18,7 @@
     "lr": 0.0008,
     "warmup_epochs": 5,
     "pos_weight": 2.5,
-    "focal_gamma": 1.5,
+    "focal_gamma": 0.5,
     "count_loss_weight": 0.15,
     "hard_neg_mult": 2.0
   }
