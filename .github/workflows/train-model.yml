@@ -53,6 +53,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up Python 3.12
         uses: actions/setup-python@v5
@@ -168,6 +170,7 @@ jobs:
     needs: prepare
     if: github.event_name == 'workflow_dispatch' && inputs.pipeline == 'v20'
     strategy:
+      fail-fast: false
       matrix:
         fold: [0, 1, 2, 3, 4]
     runs-on: ubuntu-latest

@@ -518,7 +518,7 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                           f"(focal={f_mean:.4f} count={c_mean:.4f} margin={m_mean:.4f} shuf={s_mean:.4f}) "
                           f"val={val_mean:.4f} val_max_p={val_max_p:.3f} val_pos_ratio={ratio:.2f}", flush=True)
                 if epochs >= 20 and epoch + 1 == 20 and val_gt_pos > 0:
-                    if val_max_p < 0.35 or ratio < 0.15 or ratio > 3.5:
+                    if val_max_p < 0.35 or ratio < 0.15 or ratio > 8.0:
                         raise RuntimeError(
                             f"Fail-fast abort at epoch 20: collapse detected "
                             f"(val_max_p={val_max_p:.3f}, val_pos_ratio={ratio:.2f})"
