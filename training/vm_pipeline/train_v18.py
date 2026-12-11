@@ -340,7 +340,7 @@ def apply_biomechanical_augment(
         x_aug.add_(torch.randn_like(x_aug) * noise_std)
 
     # 2. Random 2:1 strided linear interpolation on ~25% of batch items
-    stride_mask = torch.rand(bsz) < 0.25
+    stride_mask = torch.rand(bsz, device=xb.device) < 0.25
     if stride_mask.any():
         even = x_aug[stride_mask, 0::2, :]  # [K, T/2, C]
         if even.shape[1] >= 2:
@@ -349,14 +349,14 @@ def apply_biomechanical_augment(
             x_aug[stride_mask, 1 : 2 * mid.shape[1] : 2, :] = mid
 
     # 3a. Random audio-modality dropout (channels 16, 17 zeroed for muted / no-mic resilience)
-    aud_mask = (torch.rand(bsz) < p_audio_dropout) if p_audio_dropout > 0.0 else torch.zeros(bsz, dtype=torch.bool)
+    aud_mask = (torch.rand(bsz, device=xb.device) < p_audio_dropout) if p_audio_dropout > 0.0 else torch.zeros(bsz, dtype=torch.bool, device=xb.device)
     if aud_mask.any() and ch >= 18:
         x_aug[aud_mask, :, 16] = zero_active[16]
         x_aug[aud_mask, :, 17] = zero_active[17]
 
     # 3b. Uncorrelated music/beat noise injection on channels 16, 17 (prevents over-reliance on rhythmic audio)
     aud_noise_mask = (~aud_mask) & (
-        (torch.rand(bsz) < p_audio_noise) if p_audio_noise > 0.0 else torch.zeros(bsz, dtype=torch.bool)
+        (torch.rand(bsz, device=xb.device) < p_audio_noise) if p_audio_noise > 0.0 else torch.zeros(bsz, dtype=torch.bool, device=xb.device)
     )
     if aud_noise_mask.any() and ch >= 18:
         t_grid_a = torch.arange(t_len, dtype=xb.dtype, device=xb.device) * (1.0 / 30.0)
@@ -374,7 +374,7 @@ def apply_biomechanical_augment(
                 x_aug[b, :, 17] = beat_mad
 
     # 4. Random mild temporal stretch (0.90x - 1.10x) on ~20% of batch items
-    stretch_mask = torch.rand(bsz) < 0.20
+    stretch_mask = torch.rand(bsz, device=xb.device) < 0.20
     if stretch_mask.any():
         scale = float(np.random.uniform(0.90, 1.10))
         new_t = max(32, int(round(t_len * scale)))
@@ -413,7 +413,7 @@ def apply_biomechanical_augment(
                 hn_aug[stretch_mask] = F.pad(hns_r, (0, t_len - new_t), value=0.0).transpose(1, 2)
 
     # 5. [AI-01] Hard Negative-Class Synthesis (standing rope twirl / arm swing, walking, bending down)
-    neg_mask = (torch.rand(bsz) < p_hard_negative) if p_hard_negative > 0.0 else torch.zeros(bsz, dtype=torch.bool)
+    neg_mask = (torch.rand(bsz, device=xb.device) < p_hard_negative) if p_hard_negative > 0.0 else torch.zeros(bsz, dtype=torch.bool, device=xb.device)
     if neg_mask.any() and ch >= 20:
         if fw_aug is not None:
             fw_aug[neg_mask] = 1.0
@@ -474,7 +474,7 @@ def apply_biomechanical_augment(
 
     # 6. [AI-01] Random Ankle/Foot Keypoint Dropout (only on non-negative samples; preserves jump targets)
     drop_mask = (~neg_mask) & (
-        (torch.rand(bsz) < p_foot_dropout) if p_foot_dropout > 0.0 else torch.zeros(bsz, dtype=torch.bool)
+        (torch.rand(bsz, device=xb.device) < p_foot_dropout) if p_foot_dropout > 0.0 else torch.zeros(bsz, dtype=torch.bool, device=xb.device)
     )
     if drop_mask.any() and ch >= 16 and t_len > 0:
         for b in drop_mask.nonzero(as_tuple=False).flatten().tolist():
@@ -494,7 +494,7 @@ def apply_biomechanical_augment(
 
     # 7. [AI-05] ML Kit Pose Fast domain masking (ch[12] wristDiffZNorm = 0 + mild distal leg jitter)
     mlkit_mask = (~neg_mask) & (
-        (torch.rand(bsz) < p_mlkit_mask) if p_mlkit_mask > 0.0 else torch.zeros(bsz, dtype=torch.bool)
+        (torch.rand(bsz, device=xb.device) < p_mlkit_mask) if p_mlkit_mask > 0.0 else torch.zeros(bsz, dtype=torch.bool, device=xb.device)
     )
     if mlkit_mask.any() and ch > 12:
         x_aug[mlkit_mask, :, 12] = zero_active[12]
