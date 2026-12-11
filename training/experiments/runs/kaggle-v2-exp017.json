@@ -1,0 +1,54 @@
+{
+  "code_diff_summary": "Remove val_shuf_loss from best_val selection (log val_shuf as diagnostic only); add Dropout(0.2) and 0.05 label smoothing to shuffle_head; enforce min_checkpoint_epoch(epochs, warmup_epochs) guard; tune pos_weight=2.5, margin_weight=0.35, hard_neg_mult=2.0.",
+  "config": {
+    "model": {
+      "margin_weight": 0.35,
+      "shuffle_loss_weight": 0.5,
+      "shuffle_veto_scale": 2.0,
+      "shuffle_veto_thresh": 0.6,
+      "studio_arch": "v20"
+    },
+    "training": {
+      "batch_size": 64,
+      "count_loss_weight": 0.15,
+      "epochs": 120,
+      "focal_gamma": 1.5,
+      "hard_neg_mult": 2.0,
+      "lr": 0.0008,
+      "oof_epochs": 60,
+      "pos_weight": 2.5,
+      "warmup_epochs": 5
+    }
+  },
+  "config_sha256": "a4bbbfe623c3a101",
+  "data_fingerprint": {
+    "features": "missing",
+    "groups": "2711fd38652c5472",
+    "intervals": "1d474354a8cd95c7"
+  },
+  "experiment_id": "exp-017-v21-val-checkpoint-smooth-veto",
+  "git_commit": "ad18a44",
+  "holdout_metrics": {},
+  "hypothesis": "Decoupling raw shuffle_head BCE from OOF val_loss checkpoint selection (logging val_shuf separately), adding 0.05 label smoothing + Dropout(0.2) to shuffle_head, guarding best-val checkpointing to epoch >= warmup+10, and adjusting pos_weight=2.5 / margin_weight=0.35 / hard_neg_mult=2.0 will restore recall across all 5 folds while preserving near-zero negative FP.",
+  "metrics": {
+    "negative_fp": 188,
+    "promotion_status": "no_eligible_candidate",
+    "strict_acc": 50.9959,
+    "total_gt": 5924,
+    "total_pred": 3841,
+    "vol_acc": 64.8379
+  },
+  "model_sha256": "missing",
+  "notes": "Recorded from Kaggle GPU T4 full log (exp017_kaggle_full_logs.txt)",
+  "parent_run_id": "48751122859",
+  "run_id": "kaggle-v2-exp017",
+  "status": "COMPLETED",
+  "timestamp_utc": "2026-12-11T12:05:43.032727+00:00",
+  "top_offenders": [
+    "CLKpw_TnrVw_0jump.mp4:53FP",
+    "VID_20261128_110618_416.mp4:32FP",
+    "VID_20261128_111908_653.mp4:26FP",
+    "VID_20261128_081358_723.mp4:24FP",
+    "VID_20261128_112031_395.mp4:15FP"
+  ]
+}
