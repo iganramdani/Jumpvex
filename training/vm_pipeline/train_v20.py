@@ -139,6 +139,7 @@ class StudioMultiScaleGru(nn.Module):
         self.shuffle_head = nn.Sequential(
             nn.Linear(hidden, max(8, hidden // 2)),
             nn.SiLU(),
+            nn.Dropout(0.2),
             nn.Linear(max(8, hidden // 2), 1),
         )
 
@@ -332,6 +333,13 @@ def epoch_window_indices(positive, hard_neg, seed=42, hard_neg_mult=2.0):
     return draw
 
 
+def min_checkpoint_epoch(epochs: int, warmup_epochs: int) -> int:
+    """Return 1-indexed minimum epoch eligible for best-val checkpointing."""
+    ep = max(1, int(epochs))
+    warm = min(max(0, int(warmup_epochs)), max(1, ep - 1))
+    return min(ep, max(1, warm + 10))
+
+
 def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=None,
           count_loss_weight=0.15, neg_intervals=None, studio_only=False, live_only=False,
           lr=8e-4, pos_weight=3.0, focal_gamma=1.5,
@@ -389,6 +397,7 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
     best_live = best_studio = None
     ema_studio = None
     ema_start = max(1, epochs // 4)
+    ckpt_min_epoch = min_checkpoint_epoch(epochs, warmup_epochs)
 
     for epoch in range(epochs):
         if studio is not None:
@@ -417,7 +426,7 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
             if studio is not None:
                 if hasattr(studio, 'forward_with_shuffle'):
                     studio_out, shuffle_logits = studio.forward_with_shuffle(xb_aug)
-                    shuf_target = frame_hn.float()
+                    shuf_target = frame_hn.float() * 0.90 + 0.05
                     valid_m = (mb_aug > 0).float()
                     shuf_bce = F.binary_cross_entropy_with_logits(
                         shuffle_logits.clamp(-30.0, 30.0), shuf_target, reduction='none'
@@ -476,7 +485,7 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                     raw_studio_backup = copy.deepcopy(studio.state_dict())
                     studio.load_state_dict(ema_studio)
                 studio.eval()
-            val_losses = []
+            val_losses, val_shuf_losses = [], []
             val_max_p, val_pred_pos, val_gt_pos = 0.0, 0.0, 0.0
             with torch.no_grad():
                 for start in range(0, len(vx_raw), batch_size):
@@ -494,15 +503,16 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                                 val_shuf_logits.clamp(-30.0, 30.0), vnf_b.float(), reduction='none'
                             )
                             val_shuf_loss = float(shuffle_loss_weight) * (val_shuf_bce * val_valid_m).sum() / val_valid_m.sum().clamp(min=1.0)
+                            if torch.isfinite(val_shuf_loss):
+                                val_shuf_losses.append(float(val_shuf_loss.item()))
                         else:
                             studio_val = studio(vxb)
-                            val_shuf_loss = _zero_loss(studio_val)
                         eval_out = studio_val
+                        # studio_val in eval() already applies shuffle_veto; keep raw shuffle BCE diagnostic-only
                         vl = (vl
                               + event_peak_focal_loss(studio_val, vyb, gamma=focal_gamma, mask=vmb, pos_weight=pos_weight)
                               + float(count_loss_weight) * count_calibration_loss(studio_val, vyb, mask=vmb)
-                              + float(margin_weight) * hard_negative_margin_loss(studio_val, vnf_b, mask=vmb)
-                              + val_shuf_loss)
+                              + float(margin_weight) * hard_negative_margin_loss(studio_val, vnf_b, mask=vmb))
                     if live is not None:
                         vxb_live = ((vxb - mean_d) / std_d).clamp(-8.0, 8.0)
                         live_val = live(vxb_live)
@@ -522,7 +532,8 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                         val_gt_pos += float((vyb[..., 0][valid_m] >= 0.5).sum().item())
             if val_losses:
                 val_mean = sum(val_losses) / len(val_losses)
-                if val_mean < best_val:
+                val_shuf_mean = sum(val_shuf_losses) / max(1, len(val_shuf_losses))
+                if (epoch + 1) >= ckpt_min_epoch and val_mean < best_val:
                     best_val = val_mean
                     if live is not None:
                         best_live = copy.deepcopy(live.state_dict())
@@ -532,7 +543,7 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                 if epoch == 0 or (epoch + 1) % 10 == 0 or epoch + 1 == epochs:
                     print(f"[v20] epoch={epoch+1}/{epochs} lr={cur_lr:.2e} train={train_mean:.4f} "
                           f"(focal={f_mean:.4f} count={c_mean:.4f} margin={m_mean:.4f} shuf={s_mean:.4f}) "
-                          f"val={val_mean:.4f} val_max_p={val_max_p:.3f} val_pos_ratio={ratio:.2f}", flush=True)
+                          f"val={val_mean:.4f} val_shuf={val_shuf_mean:.4f} val_max_p={val_max_p:.3f} val_pos_ratio={ratio:.2f}", flush=True)
                 if epochs >= 20 and epoch + 1 == 20 and val_gt_pos > 0:
                     if val_max_p < 0.35 or ratio < 0.15 or ratio > 8.0:
                         raise RuntimeError(

@@ -1,14 +1,14 @@
 {
-  "experiment_id": "exp-016-v21-clean-dataset-topk-margin",
-  "parent_run_id": "48742250916",
+  "experiment_id": "exp-017-v21-val-checkpoint-smooth-veto",
+  "parent_run_id": "48751122859",
   "author": "agent",
-  "hypothesis": "Training on the 0d7fb9f cleaned dataset (22 non-rope videos relabeled, 685 fake GT jumps removed) with window-max hard-negative margin loss, shuffle-aware OOF validation, earlier EMA (epochs//4), and balanced pos_weight=2.0 / veto=2.0@0.60 will sharply reduce negative FP while lifting OOF strict accuracy toward >=94%.",
-  "code_diff_summary": "Upgrade hard_negative_margin_loss to window-max + mean pooling; include shuffle BCE in OOF val_loss; start EMA at epochs//4; fix refit-live loss component logging and flight_recorder git_commit/holdout-log persistence across rebase retries; remove unused use_mined_peaks config flag.",
+  "hypothesis": "Decoupling raw shuffle_head BCE from OOF val_loss checkpoint selection (logging val_shuf separately), adding 0.05 label smoothing + Dropout(0.2) to shuffle_head, guarding best-val checkpointing to epoch >= warmup+10, and adjusting pos_weight=2.5 / margin_weight=0.35 / hard_neg_mult=2.0 will restore recall across all 5 folds while preserving near-zero negative FP.",
+  "code_diff_summary": "Remove val_shuf_loss from best_val selection (log val_shuf as diagnostic only); add Dropout(0.2) and 0.05 label smoothing to shuffle_head; enforce min_checkpoint_epoch(epochs, warmup_epochs) guard; tune pos_weight=2.5, margin_weight=0.35, hard_neg_mult=2.0.",
   "model": {
     "studio_arch": "v20",
     "shuffle_veto_scale": 2.0,
     "shuffle_veto_thresh": 0.6,
-    "margin_weight": 0.5,
+    "margin_weight": 0.35,
     "shuffle_loss_weight": 0.5
   },
   "training": {
@@ -17,9 +17,9 @@
     "batch_size": 64,
     "lr": 0.0008,
     "warmup_epochs": 5,
-    "pos_weight": 2.0,
+    "pos_weight": 2.5,
     "focal_gamma": 1.5,
     "count_loss_weight": 0.15,
-    "hard_neg_mult": 2.5
+    "hard_neg_mult": 2.0
   }
 }

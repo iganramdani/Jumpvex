@@ -269,5 +269,15 @@ class TrainV20Tests(unittest.TestCase):
         self.assertGreater(float(loss.item()), 0.35)
 
 
+    def test_min_checkpoint_epoch_guards_oof_and_preserves_short_runs(self):
+        self.assertEqual(v20.min_checkpoint_epoch(60, 5), 15)
+        self.assertEqual(v20.min_checkpoint_epoch(120, 5), 15)
+        self.assertEqual(v20.min_checkpoint_epoch(1, 5), 1)
+        self.assertEqual(v20.min_checkpoint_epoch(5, 5), 5)
+        self.assertEqual(v20.min_checkpoint_epoch(60, 0), 10)
+        studio = v20.StudioMultiScaleGru(hidden=16)
+        self.assertTrue(any(isinstance(m, torch.nn.Dropout) for m in studio.shuffle_head.modules()))
+
+
 if __name__ == '__main__':
     unittest.main()
