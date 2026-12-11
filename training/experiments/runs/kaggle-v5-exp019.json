@@ -1,0 +1,52 @@
+{
+  "code_diff_summary": "Add configurable head_dropout (0.25), weight_decay (2e-3), p_audio_dropout (0.35), and dedicated p_ch19_drop (0.70) channel-19 masking in train_v20.py with full CLI and active_config.json wiring; set shuffle_veto_scale=2.0, shuffle_veto_thresh=0.65, margin_weight=0.85, hard_neg_mult=2.5; add regression test for head_dropout and config wiring.",
+  "config": {
+    "model": {
+      "head_dropout": 0.25,
+      "margin_weight": 0.85,
+      "shuffle_loss_weight": 0.35,
+      "shuffle_veto_scale": 2.0,
+      "shuffle_veto_thresh": 0.65,
+      "studio_arch": "v20"
+    },
+    "training": {
+      "batch_size": 64,
+      "count_loss_weight": 0.15,
+      "epochs": 120,
+      "focal_gamma": 0.5,
+      "hard_neg_mult": 2.5,
+      "lr": 0.0008,
+      "oof_epochs": 60,
+      "p_audio_dropout": 0.35,
+      "p_ch19_drop": 0.7,
+      "pos_weight": 2.5,
+      "warmup_epochs": 5,
+      "weight_decay": 0.002
+    }
+  },
+  "config_sha256": "77b6e1cea038973e",
+  "data_fingerprint": {
+    "features": "missing",
+    "groups": "2711fd38652c5472",
+    "intervals": "1d474354a8cd95c7"
+  },
+  "experiment_id": "exp-019-v21-ch19drop-veto20-reg",
+  "git_commit": "44cd9a4",
+  "holdout_metrics": {},
+  "hypothesis": "Adding 70% channel-19 (opticalSubFootRopeEnergy) dropout and raising audio dropout to 35% will eliminate the old-vs-new dataset covariate shift shortcut that zeroed recall on newer ch19=0 and muted videos, while tuning shuffle_veto to 2.0@0.65 with margin_weight=0.85, hard_neg_mult=2.5, head_dropout=0.25, and weight_decay=2e-3 will curb negative-memorization overfitting and pull unseen val_neg_max down without collapsing recall.",
+  "metrics": {
+    "negative_fp": 141,
+    "promotion_status": "no_eligible_candidate",
+    "strict_acc": 60.7698,
+    "total_gt": 5924,
+    "total_pred": 4590,
+    "vol_acc": 77.4814
+  },
+  "model_sha256": "missing",
+  "notes": "Recorded from Kaggle GPU T4 v5 full log (Strict 60.77%, Vol 77.48%, Neg FP 141, 0-FP gate 257 pred / 4.34%)",
+  "parent_run_id": "kaggle-v3-exp018",
+  "run_id": "kaggle-v5-exp019",
+  "status": "COMPLETED",
+  "timestamp_utc": "2026-12-11T12:54:28.437415+00:00",
+  "top_offenders": []
+}
