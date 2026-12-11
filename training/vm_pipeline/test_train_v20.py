@@ -291,6 +291,16 @@ class TrainV20Tests(unittest.TestCase):
         studio = v20.StudioMultiScaleGru(hidden=16)
         self.assertIsInstance(studio.head_drop, torch.nn.Dropout)
 
+    def test_head_dropout_param_and_ch19_config_wiring(self):
+        studio = v20.StudioMultiScaleGru(hidden=16, head_dropout=0.25)
+        self.assertAlmostEqual(float(studio.head_drop.p), 0.25, places=6)
+        import json
+        cfg = json.loads(Path('training/configs/active_config.json').read_text(encoding='utf-8'))
+        self.assertIn('p_ch19_drop', cfg['training'])
+        self.assertIn('p_audio_dropout', cfg['training'])
+        self.assertIn('weight_decay', cfg['training'])
+        self.assertIn('head_dropout', cfg['model'])
+
 
 if __name__ == '__main__':
     unittest.main()

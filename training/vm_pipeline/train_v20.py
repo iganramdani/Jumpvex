@@ -119,7 +119,7 @@ def hard_negative_margin_loss(logits, hard_neg_mask, mask=None, margin=0.08, cha
 class StudioMultiScaleGru(nn.Module):
     """ONNX-exportable BiGRU + Multi-Scale TCN + SE + Active ONNX-Connected Shuffle-Suppression Veto Head."""
     def __init__(self, in_ch=NUM_CHANNELS, out_ch=NUM_OUTPUTS, hidden=48,
-                 shuffle_veto_scale=3.0, shuffle_veto_thresh=0.50):
+                 shuffle_veto_scale=3.0, shuffle_veto_thresh=0.50, head_dropout=0.25):
         super().__init__()
         self.register_buffer('norm_mean', torch.zeros(in_ch))
         self.register_buffer('norm_std', torch.ones(in_ch))
@@ -135,7 +135,7 @@ class StudioMultiScaleGru(nn.Module):
             nn.Conv1d(se_mid, hidden, 1),
             nn.Sigmoid(),
         )
-        self.head_drop = nn.Dropout(0.15)
+        self.head_drop = nn.Dropout(float(head_dropout))
         self.head = nn.Linear(hidden, out_ch)
         # Connected to shared latent backbone so ONNX DCE never prunes it
         self.shuffle_head = nn.Sequential(
@@ -349,7 +349,8 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
           lr=8e-4, pos_weight=3.0, focal_gamma=1.5,
           studio_arch='v20', use_ema=True, hard_neg_mult=2.5,
           warmup_epochs=5, margin_weight=0.4, shuffle_loss_weight=0.5,
-          shuffle_veto_scale=3.0, shuffle_veto_thresh=0.50):
+          shuffle_veto_scale=3.0, shuffle_veto_thresh=0.50,
+          weight_decay=2e-3, p_audio_dropout=0.35, p_ch19_drop=0.70, head_dropout=0.25):
     if studio_only and live_only:
         raise ValueError('Cannot set both studio_only and live_only')
     torch.manual_seed(seed)
@@ -373,11 +374,12 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
         studio = StudioMultiScaleGru(
             shuffle_veto_scale=shuffle_veto_scale,
             shuffle_veto_thresh=shuffle_veto_thresh,
+            head_dropout=head_dropout,
         ).to(device)
         studio.norm_mean.copy_(mean_d)
         studio.norm_std.copy_(std_d)
     params = (list(live.parameters()) if live is not None else []) + (list(studio.parameters()) if studio is not None else [])
-    optimizer = torch.optim.AdamW(params, lr=float(lr), weight_decay=1e-3)
+    optimizer = torch.optim.AdamW(params, lr=float(lr), weight_decay=float(weight_decay))
     warm = min(max(0, int(warmup_epochs)), max(1, epochs - 1))
 
     def _lr_lambda(ep):
@@ -417,13 +419,16 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
             nf_b = neg_frames[ids].to(device)
             xb_aug, yb_aug, _, mb_aug, nf_aug = apply_biomechanical_augment(
                 xb_raw, yb, is_live=False, norm_std=std_d,
-                p_mlkit_mask=0.50, p_audio_dropout=0.20, fw=mb, hn_mask=nf_b,
+                p_mlkit_mask=0.50, p_audio_dropout=float(p_audio_dropout), fw=mb, hn_mask=nf_b,
             )
-            # Single-pass optical modality dropout (20%) for dark-room resilience; audio dropout is handled once inside augment
+            # Single-pass optical modality dropout (20%) plus dedicated ch19 dropout to break old-vs-new dataset shortcut
             if xb_aug.shape[-1] >= 20:
                 opt_drop = torch.rand(xb_aug.shape[0], 1, 1, device=device) < 0.20
                 xb_aug = xb_aug.clone()
                 xb_aug[..., 18:20] = xb_aug[..., 18:20].masked_fill(opt_drop, 0.0)
+                if float(p_ch19_drop) > 0.0:
+                    ch19_drop = torch.rand(xb_aug.shape[0], 1, device=device) < float(p_ch19_drop)
+                    xb_aug[..., 19] = xb_aug[..., 19].masked_fill(ch19_drop, 0.0)
             frame_hn = nf_aug > 0.5
             loss = torch.tensor(0.0, device=device)
             ep_focal = ep_count = ep_margin = ep_shuf = 0.0
@@ -617,6 +622,10 @@ def main():
     p.add_argument('--shuffle-loss-weight', type=float, default=None)
     p.add_argument('--shuffle-veto-scale', type=float, default=None)
     p.add_argument('--shuffle-veto-thresh', type=float, default=None)
+    p.add_argument('--weight-decay', type=float, default=None)
+    p.add_argument('--p-audio-dropout', type=float, default=None)
+    p.add_argument('--p-ch19-drop', type=float, default=None)
+    p.add_argument('--head-dropout', type=float, default=None)
     args = p.parse_args()
     cfg_model, cfg_train = {}, {}
     if args.config is not None:
@@ -641,6 +650,10 @@ def main():
     args.shuffle_loss_weight = float(_pick(args.shuffle_loss_weight, cfg_model, 'shuffle_loss_weight', 0.5))
     args.shuffle_veto_scale = float(_pick(args.shuffle_veto_scale, cfg_model, 'shuffle_veto_scale', 3.0))
     args.shuffle_veto_thresh = float(_pick(args.shuffle_veto_thresh, cfg_model, 'shuffle_veto_thresh', 0.50))
+    args.weight_decay = float(_pick(args.weight_decay, cfg_train, 'weight_decay', 2e-3))
+    args.p_audio_dropout = float(_pick(args.p_audio_dropout, cfg_train, 'p_audio_dropout', 0.35))
+    args.p_ch19_drop = float(_pick(args.p_ch19_drop, cfg_train, 'p_ch19_drop', 0.70))
+    args.head_dropout = float(_pick(args.head_dropout, cfg_model, 'head_dropout', 0.25))
     if args.batch_size < 1 or (args.num_threads is not None and args.num_threads < 1):
         p.error('batch size and thread count must be positive')
     if (args.mode == 'oof-fold') != (args.fold_index is not None):
@@ -664,7 +677,9 @@ def main():
               focal_gamma=args.focal_gamma, count_loss_weight=args.count_loss_weight,
               studio_arch=args.studio_arch, use_ema=not args.no_ema, hard_neg_mult=args.hard_neg_mult,
               margin_weight=args.margin_weight, shuffle_loss_weight=args.shuffle_loss_weight,
-              shuffle_veto_scale=args.shuffle_veto_scale, shuffle_veto_thresh=args.shuffle_veto_thresh)
+              shuffle_veto_scale=args.shuffle_veto_scale, shuffle_veto_thresh=args.shuffle_veto_thresh,
+              weight_decay=args.weight_decay, p_audio_dropout=args.p_audio_dropout,
+              p_ch19_drop=args.p_ch19_drop, head_dropout=args.head_dropout)
 
     if args.oof_epochs > 0 and args.mode != 'refit-final':
         oof_scores = {}

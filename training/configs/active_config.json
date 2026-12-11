@@ -1,25 +1,29 @@
 {
-  "experiment_id": "exp-018-v21-focal05-active-margin-reg",
-  "parent_run_id": "kaggle-v2-exp017",
+  "experiment_id": "exp-019-v21-ch19drop-veto20-reg",
+  "parent_run_id": "kaggle-v3-exp018",
   "author": "agent",
-  "hypothesis": "Lowering focal_gamma to 0.5 and weighting channel 3 (active_session) will lift real-jump aggregated scores above 0.80, while extending hard_negative_margin_loss to channel 3, dialing shuffle_veto to a conservative 0.5@0.75, and adding head dropout(0.15) + weight_decay=1e-3 will prevent unseen-fold veto over-suppression and widen the positive-vs-negative score margin.",
-  "code_diff_summary": "Add channels=4 active_session suppression to hard_negative_margin_loss; add pos_weight*0.60 on channel 3 in event_peak_focal_loss; add Dropout(0.15) before StudioMultiScaleGru head and raise AdamW weight_decay to 1e-3; log val_agg80 and val_neg_max radar metrics; set focal_gamma=0.5, shuffle_veto_scale=0.5, shuffle_veto_thresh=0.75, shuffle_loss_weight=0.35, margin_weight=0.40.",
+  "hypothesis": "Adding 70% channel-19 (opticalSubFootRopeEnergy) dropout and raising audio dropout to 35% will eliminate the old-vs-new dataset covariate shift shortcut that zeroed recall on newer ch19=0 and muted videos, while tuning shuffle_veto to 2.0@0.65 with margin_weight=0.85, hard_neg_mult=2.5, head_dropout=0.25, and weight_decay=2e-3 will curb negative-memorization overfitting and pull unseen val_neg_max down without collapsing recall.",
+  "code_diff_summary": "Add configurable head_dropout (0.25), weight_decay (2e-3), p_audio_dropout (0.35), and dedicated p_ch19_drop (0.70) channel-19 masking in train_v20.py with full CLI and active_config.json wiring; set shuffle_veto_scale=2.0, shuffle_veto_thresh=0.65, margin_weight=0.85, hard_neg_mult=2.5; add regression test for head_dropout and config wiring.",
   "model": {
     "studio_arch": "v20",
-    "shuffle_veto_scale": 0.5,
-    "shuffle_veto_thresh": 0.75,
-    "margin_weight": 0.4,
-    "shuffle_loss_weight": 0.35
+    "shuffle_veto_scale": 2.0,
+    "shuffle_veto_thresh": 0.65,
+    "margin_weight": 0.85,
+    "shuffle_loss_weight": 0.35,
+    "head_dropout": 0.25
   },
   "training": {
     "epochs": 120,
     "oof_epochs": 60,
     "batch_size": 64,
     "lr": 0.0008,
+    "weight_decay": 0.002,
     "warmup_epochs": 5,
     "pos_weight": 2.5,
     "focal_gamma": 0.5,
     "count_loss_weight": 0.15,
-    "hard_neg_mult": 2.0
+    "hard_neg_mult": 2.5,
+    "p_audio_dropout": 0.35,
+    "p_ch19_drop": 0.7
   }
 }
