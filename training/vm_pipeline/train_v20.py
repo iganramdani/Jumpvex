@@ -400,6 +400,7 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
             vx_raw = None
 
     best_val = float('inf')
+    best_epoch, best_agg80, best_neg_max = 0, 0.0, 0.0
     best_live = best_studio = None
     ema_studio = None
     ema_start = max(1, epochs // 4)
@@ -552,14 +553,17 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
             if val_losses:
                 val_mean = sum(val_losses) / len(val_losses)
                 val_shuf_mean = sum(val_shuf_losses) / max(1, len(val_shuf_losses))
+                ratio = val_pred_pos / max(1.0, val_gt_pos)
+                agg80 = val_agg80_hit / max(1.0, val_agg80_tot)
                 if (epoch + 1) >= ckpt_min_epoch and val_mean < best_val:
                     best_val = val_mean
+                    best_epoch = epoch + 1
+                    best_agg80 = agg80
+                    best_neg_max = val_neg_max
                     if live is not None:
                         best_live = copy.deepcopy(live.state_dict())
                     if studio is not None:
                         best_studio = copy.deepcopy(studio.state_dict())
-                ratio = val_pred_pos / max(1.0, val_gt_pos)
-                agg80 = val_agg80_hit / max(1.0, val_agg80_tot)
                 if epoch == 0 or (epoch + 1) % 10 == 0 or epoch + 1 == epochs:
                     print(f"[v20] epoch={epoch+1}/{epochs} lr={cur_lr:.2e} train={train_mean:.4f} "
                           f"(focal={f_mean:.4f} count={c_mean:.4f} margin={m_mean:.4f} shuf={s_mean:.4f}) "
@@ -577,6 +581,13 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
             print(f"[v20] refit epoch={epoch+1}/{epochs} lr={cur_lr:.2e} train={train_mean:.4f} "
                   f"(focal={f_mean:.4f} count={c_mean:.4f} margin={m_mean:.4f} shuf={s_mean:.4f})", flush=True)
 
+    if best_epoch > 0:
+        print(
+            f"[v20] selected best_epoch={best_epoch}/{epochs} "
+            f"(ckpt_min_epoch={ckpt_min_epoch}) best_val={best_val:.4f} "
+            f"best_agg80={best_agg80:.2f} best_neg_max={best_neg_max:.3f}",
+            flush=True,
+        )
     if live is not None and best_live is not None:
         live.load_state_dict(best_live)
     if studio is not None:

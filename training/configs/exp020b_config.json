@@ -1,0 +1,29 @@
+{
+  "experiment_id": "exp-020b-v21-ch19zero-veto30-m12",
+  "parent_run_id": "kaggle-v5-exp019",
+  "author": "agent",
+  "hypothesis": "Fully zeroing channel-19 during training (p_ch19_drop=1.0) eliminates any remaining old-vs-new dataset covariate shortcut, while strengthening shuffle_veto_scale to 3.0@0.65 and hard-negative margin_weight to 1.2 will push unseen val_neg_max below 0.85 across all 5 folds and slash OOF negative FP toward 0.",
+  "code_diff_summary": "Add exp020b_config.json (exp-020B Anti-FP/Zero-ch19 arm of parallel A/B duel: p_ch19_drop=1.0, shuffle_veto_scale=3.0, margin_weight=1.2) paired with train_v20.py best_epoch X-Ray telemetry and CONFIG_PATH-routed Kaggle notebook.",
+  "model": {
+    "studio_arch": "v20",
+    "shuffle_veto_scale": 3.0,
+    "shuffle_veto_thresh": 0.65,
+    "margin_weight": 1.2,
+    "shuffle_loss_weight": 0.35,
+    "head_dropout": 0.25
+  },
+  "training": {
+    "epochs": 120,
+    "oof_epochs": 60,
+    "batch_size": 64,
+    "lr": 0.0008,
+    "weight_decay": 0.002,
+    "warmup_epochs": 5,
+    "pos_weight": 2.5,
+    "focal_gamma": 0.5,
+    "count_loss_weight": 0.15,
+    "hard_neg_mult": 2.5,
+    "p_audio_dropout": 0.35,
+    "p_ch19_drop": 1.0
+  }
+}
