@@ -1,0 +1,97 @@
+{
+  "code_diff_summary": "Configure exp028b_config.json (Slot B balanced-negative arm of exp-028 A/B duel on 160 train / 26 hold-out videos with 11-ch 2D wrist_orbit_2d and p_ch19_drop=0.25).",
+  "config": {
+    "model": {
+      "head_dropout": 0.45,
+      "margin_weight": 2.0,
+      "shuffle_loss_weight": 0.6,
+      "shuffle_veto_scale": 3.5,
+      "shuffle_veto_thresh": 0.4,
+      "studio_arch": "v20",
+      "studio_hidden": 48
+    },
+    "training": {
+      "batch_size": 64,
+      "count_loss_weight": 0.35,
+      "epochs": 120,
+      "feature_noise_std": 0.0,
+      "focal_gamma": 0.25,
+      "hard_neg_mult": 2.5,
+      "lr": 0.0008,
+      "oof_epochs": 70,
+      "p_audio_dropout": 0.35,
+      "p_ch19_drop": 0.25,
+      "pos_weight": 3.5,
+      "time_mask_prob": 0.0,
+      "warmup_epochs": 5,
+      "weight_decay": 0.03
+    }
+  },
+  "config_sha256": "b12cf8fa83e66a42",
+  "data_fingerprint": {
+    "features": "missing",
+    "groups": "244a7a87cb08b333",
+    "intervals": "a195a0c95e6812d9"
+  },
+  "experiment_id": "exp-028b-v21-160vid-cleangt-orbit2d-ch19-balneg",
+  "git_commit": "007e6d9",
+  "holdout_metrics": {},
+  "hypothesis": "Pairing the clean 160-video dataset (13 VAR GT fixes + 6 new positives), 11-ch 2D wrist_orbit_2d coupling, and unmasked ch19 opticalSubFootRopeEnergy (p_ch19_drop=0.25) with balanced negative penalties (hard_neg_mult=2.5, margin_weight=2.0, shuffle_veto_scale=3.5) will eliminate full-video positive collapse (pred=0) while letting real ch19 optical rope energy cleanly suppress ropeless hard negatives.",
+  "metric_diff": {
+    "improved_offenders": [],
+    "parent_run_id": "kaggle-v11-exp025a",
+    "regressed_offenders": [
+      {
+        "current_fp": 75,
+        "delta_fp": 75,
+        "filename": "VID_20261123_041108_722.mp4",
+        "parent_fp": 0
+      },
+      {
+        "current_fp": 70,
+        "delta_fp": 70,
+        "filename": "VID_20261123_041415_375.mp4",
+        "parent_fp": 0
+      },
+      {
+        "current_fp": 69,
+        "delta_fp": 69,
+        "filename": "VID_20261128_112922_562.mp4",
+        "parent_fp": 0
+      },
+      {
+        "current_fp": 40,
+        "delta_fp": 40,
+        "filename": "VID_20261128_112031_395.mp4",
+        "parent_fp": 0
+      },
+      {
+        "current_fp": 36,
+        "delta_fp": 36,
+        "filename": "VID_20261128_110618_416.mp4",
+        "parent_fp": 0
+      }
+    ]
+  },
+  "metrics": {
+    "negative_fp": 454,
+    "promotion_status": "no_eligible_candidate",
+    "strict_acc": 66.4646,
+    "total_gt": 6104,
+    "total_pred": 5147,
+    "vol_acc": 84.3218
+  },
+  "model_sha256": "missing",
+  "notes": "Synced from Kaggle log (kaggle-gpu-20261211-230113, commit 007e6d9). OOF Strict 66.46%, Vol 84.32%, NegFP 454. Beat exp-028A by +1.44% Strict / -10 FP via balanced negative weighting, still capped by inverted orbit2d, Goodhart selector, and ch19 double-dropout.",
+  "parent_run_id": "kaggle-v11-exp025a",
+  "run_id": "kaggle-b9-exp028b",
+  "status": "COMPLETED",
+  "timestamp_utc": "2026-12-11T23:33:37.172788+00:00",
+  "top_offenders": [
+    "VID_20261123_041108_722.mp4:75FP",
+    "VID_20261123_041415_375.mp4:70FP",
+    "VID_20261128_112922_562.mp4:69FP",
+    "VID_20261128_112031_395.mp4:40FP",
+    "VID_20261128_110618_416.mp4:36FP"
+  ]
+}
