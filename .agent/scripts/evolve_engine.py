@@ -19,6 +19,7 @@ except ImportError:  # pragma: no cover - non-POSIX fallback
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 MEM = os.path.join(ROOT, ".agent", "MEMORY.md")
 STATE = os.path.join(ROOT, ".agent", "STATE.md")
+TRAIN_LOG = os.path.join(ROOT, ".agent", "memory", "TRAINING_LOG.md")
 SKILLS_ROOT = os.path.join(ROOT, ".agent", "skills")
 XMLS = os.path.join(ROOT, "app", "build", "test-results", "testDebugUnitTest", "TEST-*.xml")
 MAX = 60
@@ -58,8 +59,9 @@ def _atomic_write(path, content):
 DOMAINS = [
     ("ModelExport", r"\b(?:export_and_verify|jvxmodel|onnx|golden.?vector|atol|jvx8|jvx9)\b"),
     ("CV/Eval", r"\b(?:calibrate_ai08|eval_holdout|hold.?out|grouped\s*cv|oof|strictacc|volacc|neg\s*fp|source.?disjoint)\b"),
-    ("MLOps", r"\b(?:mlops|active_config|training_log|experiment_id|parent_run_id|allow-eval-edit|governance|metric\s*gaming|flight_recorder)\b"),
-    ("Training/v20", r"\b(?:train_v\d+|mine_negatives|jvxbin|pos_weight|focal_gamma|hard_neg|overfit.?1.?batch|optuna|epoch|train-model\.yml)\b|\[AI-09\]"),
+    ("MLOps", r"\b(?:mlops|active_config|training_log|experiment_id|parent_run_id|allow-eval-edit|governance|metric\s*gaming|flight_recorder|kaggle)\b"),
+    ("Training/v20", r"\b(?:train_v\d+|mine_negatives|jvxbin|pos_weight|focal_gamma|hard_neg|overfit.?1.?batch|optuna|epoch|train-model\.yml|dynamo|veto|ch19)\b|\[AI-09\]"),
+    ("CodeAudit", r"\b(?:code.?audit|line.?by.?line|pre.?commit|git\s*diff|code\s*review)\b"),
     ("SchemaParity", r"schema|parity|channel|extract_poses|KinematicSignal|FeatureFrame|denormal"),
     ("Release/R8", r"\b(?:r8|proguard|apk|jks|jvxfix|consent|privacy|secret|abi)\b|sign(?:ing)?|release\s*(?:apk|build|gate|signing)"),
     ("GitHub/Growth", r"\b(?:readme|seo|badge|changelog|growth|repo-0)\b|github\s*pages|landing[\s_-]?page"),
@@ -136,6 +138,12 @@ SKILL_ALIASES = {
     "repo": "jumpvex-github-growth",
     "docs": "jumpvex-github-growth",
     "jumpvex-github-growth": "jumpvex-github-growth",
+    # Code Audit
+    "codeaudit": "jumpvex-code-audit",
+    "audit": "jumpvex-code-audit",
+    "code-audit": "jumpvex-code-audit",
+    "diff": "jumpvex-code-audit",
+    "jumpvex-code-audit": "jumpvex-code-audit",
 }
 
 
@@ -258,6 +266,17 @@ def evolution_stats():
     return skill_counts, sum(skill_counts.values()), learned_count, len(mem)
 
 
+def latest_training_summary():
+    """Return concise summary of the latest recorded run from TRAINING_LOG.md."""
+    rows = [l.strip() for l in _read_text(TRAIN_LOG).splitlines() if l.strip().startswith("| 20")]
+    if not rows:
+        return ""
+    cols = [c.strip().strip("`* ") for c in rows[-1].strip("|").split("|")]
+    if len(cols) < 8:
+        return ""
+    return "%s (%s) Strict=%s Vol=%s FP=%s" % (cols[4], cols[1], cols[5], cols[6], cols[7])
+
+
 def context():
     mem = read_mem()
     skill_counts, total_promoted, learned_count, _ = evolution_stats()
@@ -280,6 +299,9 @@ def context():
     out.append("Hard invariants:")
     out += [l[:100] for l in hard[:5]]
     fl = failures()
+    latest_run = latest_training_summary()
+    if latest_run:
+        out.append("Latest run: %s" % latest_run[:90])
     out.append("Active failures: %d" % len(fl))
     out += ["- [%s] %s" % (domain(n + m), sanitize(n.split(".")[-1])) for n, m in fl[:3]]
     out.append("Recent lessons:")
