@@ -1,0 +1,97 @@
+{
+  "code_diff_summary": "Apply 3 surgical fixes in train_v20.py (hard_negative_margin_loss channels=3 to prevent p3 collapse on unseen athletes, strong-target gate target_max>=0.8 in count_calibration_loss, channel-0-only shuffle_veto preserving IJRC ch1/2), add pure-NumPy xray_oof.py per-channel OOF diagnostics wired into Kaggle Cell 6, and include industry logging upgrades (run_digest.json, auto metric-diff, termux_kaggle_watch.py) plus exp-021A/B Flight Recorder logs.",
+  "config": {
+    "model": {
+      "head_dropout": 0.35,
+      "margin_weight": 1.5,
+      "shuffle_loss_weight": 0.25,
+      "shuffle_veto_scale": 1.5,
+      "shuffle_veto_thresh": 0.65,
+      "studio_arch": "v20"
+    },
+    "training": {
+      "batch_size": 64,
+      "count_loss_weight": 0.35,
+      "epochs": 120,
+      "focal_gamma": 0.0,
+      "hard_neg_mult": 2.5,
+      "lr": 0.0008,
+      "oof_epochs": 60,
+      "p_audio_dropout": 0.35,
+      "p_ch19_drop": 1.0,
+      "pos_weight": 3.0,
+      "warmup_epochs": 5,
+      "weight_decay": 0.01
+    }
+  },
+  "config_sha256": "e1e31fa2c93a58bf",
+  "data_fingerprint": {
+    "features": "missing",
+    "groups": "2711fd38652c5472",
+    "intervals": "1d474354a8cd95c7"
+  },
+  "experiment_id": "exp-022a-v21-antifit-ch3free-ch0veto",
+  "git_commit": "230dfe3",
+  "holdout_metrics": {},
+  "hypothesis": "Removing channel 3 (active_session) from hard_negative_margin_loss (channels=3), gating count_calibration_loss to strong peak targets (target_max>=0.8) to eliminate the 0.50 Dice floor on ch1/2, restricting shuffle_veto strictly to channel 0 (1.5@0.65) so IJRC alternating-foot jumps are never vetoed, and strengthening regularization (weight_decay=0.01, head_dropout=0.35, margin_weight=1.5) will close the 3.3x train/val overfit gap and recover pred=0 boxer-skip and IJRC videos.",
+  "metric_diff": {
+    "improved_offenders": [
+      {
+        "current_fp": 0,
+        "delta_fp": -91,
+        "filename": "CLKpw_TnrVw_0jump.mp4",
+        "parent_fp": 91
+      },
+      {
+        "current_fp": 0,
+        "delta_fp": -37,
+        "filename": "VID_20261128_110618_416.mp4",
+        "parent_fp": 37
+      },
+      {
+        "current_fp": 0,
+        "delta_fp": -30,
+        "filename": "VID_20261128_112922_562.mp4",
+        "parent_fp": 30
+      },
+      {
+        "current_fp": 0,
+        "delta_fp": -29,
+        "filename": "CA4qlPSnJ-e_0jump.mp4",
+        "parent_fp": 29
+      },
+      {
+        "current_fp": 0,
+        "delta_fp": -29,
+        "filename": "VID_20261128_082045_942.mp4",
+        "parent_fp": 29
+      }
+    ],
+    "negative_fp_delta": -30,
+    "parent_run_id": "kaggle-v7-exp021a",
+    "regressed_offenders": [],
+    "strict_acc_delta": 0.8271,
+    "vol_acc_delta": 0.3545
+  },
+  "metrics": {
+    "negative_fp": 270,
+    "promotion_status": "no_eligible_candidate",
+    "strict_acc": 64.6016,
+    "total_gt": 5924,
+    "total_pred": 4819,
+    "vol_acc": 81.3471
+  },
+  "model_sha256": "missing",
+  "notes": "Kaggle T4 x2 Slot A v8 (exp-022A): new post-0d7fb9f record 64.60% Strict (+0.83%), 81.35% Vol, 270 NegFP (-30), val_agg80 jumped to 0.46-0.60; xray_oof.py exposed 5 ropeless drills and 3 cenxiaolin1 0.5x GT conflicts.",
+  "parent_run_id": "kaggle-v7-exp021a",
+  "run_id": "kaggle-v8-exp022a",
+  "status": "COMPLETED",
+  "timestamp_utc": "2026-12-11T16:05:07.281257+00:00",
+  "top_offenders": [
+    "CLKpw_TnrVw_0jump.mp4:?FP",
+    "VID_20261128_110618_416.mp4:?FP",
+    "VID_20261128_112031_395.mp4:?FP",
+    "VID_20261128_112922_562.mp4:?FP",
+    "VID_20261128_082045_942.mp4:?FP"
+  ]
+}

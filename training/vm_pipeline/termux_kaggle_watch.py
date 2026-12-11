@@ -48,7 +48,7 @@ def _quick_xray_summary(raw_log_json: str) -> str:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--prefix", default="exp021", help="Output filename prefix (e.g. exp021 -> exp021a_kaggle_full_logs.txt)")
+    parser.add_argument("--prefix", default="exp023", help="Output filename prefix (e.g. exp021 -> exp021a_kaggle_full_logs.txt)")
     parser.add_argument("--interval", type=int, default=10, help="Polling interval in seconds")
     parser.add_argument("--out-dir", type=Path, default=Path.home() / "storage/downloads")
     parser.add_argument("--slot-a", default="jumpvex-v20-kaggle-gpu-retrain")

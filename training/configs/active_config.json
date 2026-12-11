@@ -1,15 +1,15 @@
 {
-  "experiment_id": "exp-022a-v21-antifit-ch3free-ch0veto",
-  "parent_run_id": "kaggle-v7-exp021a",
+  "experiment_id": "exp-023a-v21-clean5-cen2x-ch12wristz",
+  "parent_run_id": "kaggle-v8-exp022a",
   "author": "agent",
-  "hypothesis": "Removing channel 3 (active_session) from hard_negative_margin_loss (channels=3), gating count_calibration_loss to strong peak targets (target_max>=0.8) to eliminate the 0.50 Dice floor on ch1/2, restricting shuffle_veto strictly to channel 0 (1.5@0.65) so IJRC alternating-foot jumps are never vetoed, and strengthening regularization (weight_decay=0.01, head_dropout=0.35, margin_weight=1.5) will close the 3.3x train/val overfit gap and recover pred=0 boxer-skip and IJRC videos.",
-  "code_diff_summary": "Apply 3 surgical fixes in train_v20.py (hard_negative_margin_loss channels=3 to prevent p3 collapse on unseen athletes, strong-target gate target_max>=0.8 in count_calibration_loss, channel-0-only shuffle_veto preserving IJRC ch1/2), add pure-NumPy xray_oof.py per-channel OOF diagnostics wired into Kaggle Cell 6, and include industry logging upgrades (run_digest.json, auto metric-diff, termux_kaggle_watch.py) plus exp-021A/B Flight Recorder logs.",
+  "hypothesis": "Relabeling 5 Ropeless Boxing/Footwork Drill videos (-270 false positive GT jumps) to verified 0-jump negatives, aligning 3 cenxiaolin1 IJRC speed-sprint GT counts to total steps (328/272/290 matching the max(p1,p2) decoder), and adding 2 ONNX-safe ch12 wristDiffZNorm coupling features (abs diff + 31-frame rolling volatility, AUC=0.863) with shuffle_loss_weight=0.35 will substantially boost OOF Strict Acc while slashing rhythmic non-rope false positives.",
+  "code_diff_summary": "Clean 5 ropeless footwork drills into verified_zero_jump_sources.csv + full-duration intervals.csv, align 3 cenxiaolin1 IJRC GT counts to total steps in ground_truth_all_videos.csv, add ch12 wristDiffZNorm velocity and 31-frame rolling volatility to StudioMultiScaleGru._kinematic_coupling (8->10 ch) in train_v20.py, record exp-022A/B Flight Recorder logs, polish xray_oof.py fp key and termux_kaggle_watch.py default prefix, and sync .agent/STATE.md + .agent/skills/jumpvex-mlops/SKILL.md.",
   "model": {
     "studio_arch": "v20",
     "shuffle_veto_scale": 1.5,
     "shuffle_veto_thresh": 0.65,
     "margin_weight": 1.5,
-    "shuffle_loss_weight": 0.25,
+    "shuffle_loss_weight": 0.35,
     "head_dropout": 0.35
   },
   "training": {

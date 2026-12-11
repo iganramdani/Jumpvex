@@ -1,0 +1,29 @@
+{
+  "experiment_id": "exp-023b-v21-clean5-cen2x-ch12wristz-sniper",
+  "parent_run_id": "kaggle-b3-exp022b",
+  "author": "agent",
+  "hypothesis": "Pairing the clean dataset (5 ropeless drills moved to 0-jump + 3 cenxiaolin1 IJRC total-step alignment) and new ch12 wristDiffZNorm rolling volatility coupling (AUC=0.863) with stronger shuffle_head supervision (shuffle_loss_weight=0.45), sharper ch0-only shuffle_veto (2.5@0.58), margin_weight=2.2, focal_gamma=0.25, and hard_neg_mult=3.0 will sharply reduce non-rope negative FP while lifting OOF Strict Acc.",
+  "code_diff_summary": "Configure exp023b_config.json (exp-023B stronger anti-FP sniper arm of parallel A/B duel: shuffle_loss_weight=0.45, ch0-only shuffle_veto=2.5@0.58, margin_weight=2.2, focal_gamma=0.25, hard_neg_mult=3.0 on clean dataset + ch12 wrist-Z physics).",
+  "model": {
+    "studio_arch": "v20",
+    "shuffle_veto_scale": 2.5,
+    "shuffle_veto_thresh": 0.58,
+    "margin_weight": 2.2,
+    "shuffle_loss_weight": 0.45,
+    "head_dropout": 0.35
+  },
+  "training": {
+    "epochs": 120,
+    "oof_epochs": 60,
+    "batch_size": 64,
+    "lr": 0.0008,
+    "weight_decay": 0.01,
+    "warmup_epochs": 5,
+    "pos_weight": 3.0,
+    "focal_gamma": 0.25,
+    "count_loss_weight": 0.35,
+    "hard_neg_mult": 3.0,
+    "p_audio_dropout": 0.35,
+    "p_ch19_drop": 1.0
+  }
+}

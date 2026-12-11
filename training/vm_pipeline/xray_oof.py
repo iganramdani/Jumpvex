@@ -136,7 +136,7 @@ def build_xray_report(
             )
             neg_rows.append({
                 "filename": fn,
-                "fp": int(item.get("fp", 0)),
+                "fp": int(item.get("fp", item.get("peaks", item.get("count", 0)))),
                 "is_ijrc": is_ijrc,
                 **stats,
             })

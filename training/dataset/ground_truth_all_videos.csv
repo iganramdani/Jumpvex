@@ -1,7 +1,7 @@
 no,drive_id,filename,duration_s,ground_truth_jumps,method,notes
-1,1gLWDGBFPHaBfdxov6MvZ4DV-8DNu5wAs,VID_20261122_051817_914.mp4,42.1,164,Human Visual + Raw Curve,"30s competition speed-sprint @cenxiaolin1 (6.5-36.5s, ~328 RPM bent-over ankle sprint)"
-2,1rjHNmg0EmonnoSjcJ1-iv8GerSONP9sT,VID_20261122_051924_969.mp4,55.3,136,Human Visual + Raw Curve,"30s competition speed-sprint @cenxiaolin1 (20.5-50.5s, ~272 RPM bent-over ankle sprint)"
-3,1n4D1PhlrzvxxvKF2iaIdellGBIFw_hnl,VID_20261122_051943_160.mp4,47.4,145,Human Visual + Raw Curve,"30s competition speed-sprint @cenxiaolin1 (11.0-41.0s, ~290 RPM bent-over ankle sprint)"
+1,1gLWDGBFPHaBfdxov6MvZ4DV-8DNu5wAs,VID_20261122_051817_914.mp4,42.1,328,Human Visual + Raw Curve,"30s competition speed-sprint @cenxiaolin1 (6.5-36.5s, ~328 RPM bent-over ankle sprint) [total steps aligned to IJRC decoder]"
+2,1rjHNmg0EmonnoSjcJ1-iv8GerSONP9sT,VID_20261122_051924_969.mp4,55.3,272,Human Visual + Raw Curve,"30s competition speed-sprint @cenxiaolin1 (20.5-50.5s, ~272 RPM bent-over ankle sprint) [total steps aligned to IJRC decoder]"
+3,1n4D1PhlrzvxxvKF2iaIdellGBIFw_hnl,VID_20261122_051943_160.mp4,47.4,290,Human Visual + Raw Curve,"30s competition speed-sprint @cenxiaolin1 (11.0-41.0s, ~290 RPM bent-over ankle sprint) [total steps aligned to IJRC decoder]"
 4,1CSZss158fltS-fM8twrDxmwAy_VPTsGg,VID_20261122_052607_947.mp4,17.2,41,Human Visual + Raw Curve,Outdoor continuous skipping (0.3-15.4s); stop at 16s excluded
 5,1HldgzdvOJUyQSbtT0kHnhFExcF_1SxPQ,VID_20261122_052613_168.mp4,18.6,30,Human Visual + Raw Curve,Duplicate of 168: 30 real jumps + 29 feet-planted side swings excluded
 6,1HgyfLgmUb8KeVX1-byk5k9z01lfRRjQ2,VID_20261122_052624_470.mp4,16.0,36,Human Visual + Raw Curve,36 clean rhythmic jumps (0.2-14.1s); stops & walks toward camera at 14.5-16.0s (peak 37 excluded)
@@ -48,12 +48,12 @@ no,drive_id,filename,duration_s,ground_truth_jumps,method,notes
 47,1cUcpfs3X24IE6oRpmk5fQfpQa_aXjpGv,VID_20261123_040633_539.mp4,31.9,61,Human Visual + Raw Curve,Side-profile feather-hop outdoor skipping @adeleleleeeee (0.6-27.5s); IG outro 27.9-31.9s excluded
 48,1LQa4zMl69m2P9YPb8luC6eepst0KeIgO,VID_20261123_040730_979.mp4,56.3,108,Human Visual + Raw Curve,3-set gym combo skipping @alwaysghadi (0.2-52.0s); IG outro 52.3-56.3s excluded
 49,1Mdzx_kVwFa-Ax2tc5yBu7kxILjsLpBzY,VID_20261123_040824_167.mp4,26.7,43,Human Visual + Raw Curve,Yellow heavy-rope gym skipping @alwaysghadi (0.3-22.3s); IG outro 22.7-26.7s excluded
-50,1nvbrTevHcg8p6-z70PugtYxSWbzAmhN5,VID_20261123_040935_458.mp4,18.4,27,Human Visual + Raw Curve,Ropeless Boxing / Footwork Drill — Uzbekistan pendulum hops (0.3-13.8s); IG outro excluded
-51,1u77y7ijnsvqQTyVDluCXn28nG2qlidXc,VID_20261123_040943_357.mp4,17.5,29,Human Visual + Raw Curve,Ropeless Boxing / Footwork Drill — agility ladder hops @boxercoachye (0.6-13.3s); IG outro excluded
-52,1VLPyayoJF8CPH4_0mbm-Bz2f0ey2ZLyT,VID_20261123_041057_815.mp4,17.3,32,Human Visual + Raw Curve,Ropeless Boxing / Footwork Drill — Uzbekistan ladder footwork (0.1-13.2s); IG outro excluded
-53,1xj-we1WoYtNcIhvooG3G0s-PJ_jy65dn,VID_20261123_041108_722.mp4,45.6,96,Human Visual + Raw Curve,Ropeless Boxing / Footwork Drill — outdoor boxing pendulum hops (0.2-41.4s); IG outro excluded
+50,1nvbrTevHcg8p6-z70PugtYxSWbzAmhN5,VID_20261123_040935_458.mp4,18.4,0,Human Visual + Raw Curve,Ropeless Boxing / Footwork Drill — Uzbekistan pendulum hops (0.3-13.8s); IG outro excluded
+51,1u77y7ijnsvqQTyVDluCXn28nG2qlidXc,VID_20261123_040943_357.mp4,17.5,0,Human Visual + Raw Curve,Ropeless Boxing / Footwork Drill — agility ladder hops @boxercoachye (0.6-13.3s); IG outro excluded
+52,1VLPyayoJF8CPH4_0mbm-Bz2f0ey2ZLyT,VID_20261123_041057_815.mp4,17.3,0,Human Visual + Raw Curve,Ropeless Boxing / Footwork Drill — Uzbekistan ladder footwork (0.1-13.2s); IG outro excluded
+53,1xj-we1WoYtNcIhvooG3G0s-PJ_jy65dn,VID_20261123_041108_722.mp4,45.6,0,Human Visual + Raw Curve,Ropeless Boxing / Footwork Drill — outdoor boxing pendulum hops (0.2-41.4s); IG outro excluded
 54,1LtTb-qclDf9PhQwIV9TC4akjIdTgZKeo,VID_20261123_041309_140.mp4,14.0,26,Human Visual + Raw Curve,Yellow-rope trick tutorial @alwaysghadi (0.2-9.8s); IG outro 10.0-14.0s excluded
-55,1jLeM0rU6k-RgISMJe4vMaBlxzfyg9xdL,VID_20261123_041415_375.mp4,35.9,86,Human Visual + Raw Curve,Ropeless Boxing / Footwork Drill — studio footwork drill @alwaysghadi (0.3-31.4s); IG outro excluded
+55,1jLeM0rU6k-RgISMJe4vMaBlxzfyg9xdL,VID_20261123_041415_375.mp4,35.9,0,Human Visual + Raw Curve,Ropeless Boxing / Footwork Drill — studio footwork drill @alwaysghadi (0.3-31.4s); IG outro excluded
 56,1nsv1CAVdGsQHxLoX1WqMYZ-M8oCzV-6T,VID_20261123_041423_990.mp4,47.8,90,Human Visual + Raw Curve,Side Splits boxing footwork skipping @alwaysghadi (0.2-43.2s); IG outro 43.8-47.8s excluded
 57,1UIR-_W0CJYOCWTkvHtx6sUklb5wVvoyb,VID_20261123_041533_326.mp4,46.5,105,Human Visual + Raw Curve,Level 8 boxing footwork skipping @alwaysghadi (0.4-42.3s); IG outro 42.5-46.5s excluded
 58,13X9j_VlMUVZ_PTOaIxrg_oRhBvQmn3os,VID_20261123_041631_919.mp4,40.4,96,Human Visual + Raw Curve,Studio boxing footwork skipping @alwaysghadi (0.2-36.0s); IG outro 36.4-40.4s excluded

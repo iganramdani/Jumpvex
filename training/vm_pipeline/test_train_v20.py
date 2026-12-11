@@ -347,5 +347,19 @@ class TrainV20Tests(unittest.TestCase):
         targets[0, 11, 1] = 0.5
         self.assertEqual(float(v20.count_calibration_loss(logits, targets).item()), 0.0)
 
+    def test_exp023_ch12_wrist_z_volatility_coupling(self):
+        # Locked rope wrists (constant ch12) must have ~0 local volatility vs alternating free-swinging arms
+        studio = v20.StudioMultiScaleGru(hidden=16).eval()
+        x_rope = torch.zeros((1, 40, 20))
+        x_swing = torch.zeros((1, 40, 20))
+        x_swing[0, :, 12] = torch.tensor([(-1.0) ** i * 2.0 for i in range(40)])
+        c_rope = studio._kinematic_coupling(x_rope)
+        c_swing = studio._kinematic_coupling(x_swing)
+        self.assertEqual(c_rope.shape[-1], 10)
+        self.assertTrue(torch.isfinite(c_rope).all() and torch.isfinite(c_swing).all())
+        self.assertLess(float(c_rope[0, 20, 9]), 0.05)
+        self.assertGreater(float(c_swing[0, 20, 9]), 1.5)
+        self.assertGreater(float(c_swing[0, 20, 8]), 3.0)
+
 if __name__ == '__main__':
     unittest.main()
