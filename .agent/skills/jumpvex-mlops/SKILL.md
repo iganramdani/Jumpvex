@@ -12,6 +12,7 @@ Prevent silent hyperparameter drift, metric gaming, and repeated architectural f
 - Reviewing experiment logs (`TRAINING_LOG.md`, `training/experiments/runs/*.json`) or verifying governance locks.
 
 ## Steps
+- **Kaggle Flight Recorder Sync:** Whenever a completed Kaggle GPU log is received, immediately run `python3 training/vm_pipeline/flight_recorder.py` to write `training/experiments/runs/<run_id>.json` and rebuild `.agent/memory/TRAINING_LOG.md` before starting the next experiment.
 
 1. **Read Before Write:** Inspect `.agent/STATE.md`, `.agent/memory/TRAINING_LOG.md`, and `training/configs/active_config.json` first so failed patterns (disconnected ONNX heads, audio bypassing bilateral symmetry) are never replayed.
 2. **Single Source of Truth Config:** Store all hyperparameters in `training/configs/active_config.json`, incrementing `experiment_id`, updating `parent_run_id`, and writing a falsifiable `hypothesis` (>= 25 chars) and accurate `code_diff_summary`.

@@ -1,34 +1,28 @@
 ---
-description: Unified smart orchestrator for Jumpvex Engine v20 roadmap execution (supports full run, specific Phase like "Fase 1", or single ID like "[SIG-02]").
+description: Flexible roadmap orchestrator for Jumpvex tasks (full phase, single ID, or ML experiment cycle).
 ---
 
-# `/jumpvex` — Unified TDD Orchestrator
+# `/jumpvex` — Flexible Execution Orchestrator
 
-Accepts `{{args}}` (optional: empty = next pending Phase, `Fase 1..3`, or single ID like `[SIG-02]`).
+Accepts optional `{{args}}` (next pending item, phase, single ID like `[AI-08]`, or execution keyword like `gas`/`eksekusi`).
 
-## Gate 1 — Plan & Approval (Mandatory, with Explicit Fast-Track)
-0. **Boot:** read `.agent/STATE.md` and run `python3 .agent/scripts/evolve_engine.py --context` (<= 20 lines).
-1. Run `git status -s` to verify clean working tree.
-2. Read `docs/Quick_Wins.md` and map target `[ ]` items from `{{args}}` in strict dependency order (never touch items in **Rejected / Excluded**).
-3. Present a concise **File & Test Plan** in **Bahasa Indonesia** (target files, edge-case unit tests to write, expected impact).
-4. **Approval vs. Fast-Track:**
-   - **Continuation:** Reuse prior explicit approval for the same ID/scope on `lanjutkan` or `/jumpvex`; resume from recorded state without restarting approval. New scope and destructive actions require their own authorization.
-   - **Default (no execution keyword and no existing approval, e.g., `/jumpvex` or `/jumpvex Fase 2`):** **STOP and ask explicit user approval** before writing or modifying any code.
-   - **Fast-Track (explicit execution keyword: `/jumpvex eksekusi`, `/jumpvex gas`, `/jumpvex langsung`, or `[USER APPROVED]`):** Treat as pre-approved — skip the Gate 1 confirmation prompt and immediately start the Execution Loop (`TDD RED -> GREEN -> Audit -> Commit -> git push origin main`).
-   - **Critical Destructive Actions:** ALWAYS stop and ask explicit approval before `git reset --hard`, `git push --force`, deleting files, or resetting `docs/Quick_Wins.md` during `/jumpvex-release`.
+## 1. Recon & Plan
+1. Check `.agent/STATE.md`, `.agent/memory/TRAINING_LOG.md` (for AI tasks), `docs/Quick_Wins.md`, and `git status -s`.
+2. Load the matching `.agent/skills/*/SKILL.md` file(s) needed for the touched domain(s).
+3. Present a concise plan in **Bahasa Indonesia** (target files, tests/checks, expected impact).
+   - If the user already approved this scope or used `gas`/`eksekusi`/`langsung`/`[USER APPROVED]`, proceed directly without re-asking.
+   - Always stop and ask before destructive actions (`git reset --hard`, `git push --force`, file deletion, or roadmap reset).
 
-## Execution Loop (Per Target ID — Only After Approval)
-For each approved ID:
-1. **RED (Failing Test):** Write a targeted unit test asserting a real physical failure edge-case (no trivial assertions) and verify the intended assertion fails (not compilation/setup); use unittest/pytest/Cargo for Python/Rust, or JVM tests using `bash .agent/scripts/verify_gradle.sh --red "<test-filter>"` (never pollutes `MEMORY.md` on expected RED failures).
-2. **GREEN (Minimal Implementation):** Implement the minimal production code fix obeying Zero-GC hot-path rules and `33.3 ms` temporal grid continuity.
-3. **AUDIT:** Run the `/jumpvex-audit` checklist on `git diff -U3`.
-4. **VERIFY:** Run filtered Gradle/Python verification commands (`bash .agent/scripts/verify_gradle.sh "<test-filter>"`). Confirm executed tests (`tests - skipped`) > 0 and `PASS`. Use Python unittest/pytest or Cargo directly for Python/Rust changes; the Gradle wrapper runs JVM tests only. Note: `verify_gradle.sh` automatically invokes `evolve_engine.py --learn` on unexpected failures; for Python/Rust failures, run `python3 .agent/scripts/evolve_engine.py --learn "<ID>: <lesson>"`. (After 3 failures of the same unresolved cause, stop that attempt and report diagnostics while preserving changes. Never perform blanket checkout/reset/restore. A rollback requires exact task-owned hunks, preservation of pre-existing edits, and destructive-action approval.)
-5. **EVOLVE (Mandatory Before Commit):** If the ID introduces or hardens any reusable hardware, DSP, schema, privacy/security, UI/Media3, or R8/CI invariant, run `python3 .agent/scripts/evolve_engine.py --promote-skill auto "<ID>: <concise rule>"` (and `--learn "<ID>: <trap>"` if a non-obvious trap was solved).
-6. **COMMIT:** Keep partial IDs unchecked; record progress in STATE.md. Check `[x]` only after every acceptance criterion passes for the completed ID in `docs/Quick_Wins.md`, explicitly stage all modified files INCLUDING updated `.agent/skills/<skill>/SKILL.md` and `.agent/MEMORY.md` in the same atomic commit, and commit:
-   `feat(v20): [ID] concise summary`
-
-## Gate 2 — Auto-Trigger Release
-- When all `[ ]` items in `docs/Quick_Wins.md` are marked `[x]`, automatically invoke `/jumpvex-release`.
+## 2. Build, Audit & Verify (Environment-Aware)
+1. Implement minimal, clean changes obeying `01-jumpvex-core.md` guardrails, adding targeted edge-case or regression tests where logic/physics/ML behavior changes.
+2. Audit `git diff -U5` line by line (using `jumpvex-code-audit`).
+3. Run all verification gates available in the current environment:
+   - Python/ML: `py_compile`, `verify_governance_lock.py`, `eval_holdout.py --check-only`, `verify_schema_parity.py`, and runnable `unittest` suites (manually dry-run skipped torch/CUDA assertions if unavailable locally).
+   - Android/Kotlin: `check_zero_gc.py` and `bash .agent/scripts/verify_gradle.sh "<filter>"` when Android SDK is available.
+   - Kaggle logs: whenever a completed Kaggle run log is analyzed, run `flight_recorder.py` to update `training/experiments/runs/*.json` and `.agent/memory/TRAINING_LOG.md`.
+4. After 3 consecutive failures of the same root cause, pause, preserve changes, and report diagnostics.
+5. Record reusable lessons/invariants via `evolve_engine.py` when warranted, update `.agent/STATE.md` (and check `[x]` in `docs/Quick_Wins.md` only when all acceptance criteria pass), and commit with explicit file paths.
+6. Deliver via direct `git push origin main` when available, or batch into ONE verified `git bundle` for Termux when push is restricted.
 
 ## Handover
-End every response with the **3-Line Handover Status** in Bahasa Indonesia.
+End every work response with the **3-Line Handover Status** (`Selesai`, `Tertahan / Menunggu`, `Langkah Berikutnya`) in Bahasa Indonesia.
