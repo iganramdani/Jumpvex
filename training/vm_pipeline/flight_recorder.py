@@ -121,6 +121,7 @@ def main() -> int:
     p.add_argument("--groups-csv", type=Path, default=Path("training/dataset/verified_groups.csv"))
     p.add_argument("--runs-dir", type=Path, default=Path("training/experiments/runs"))
     p.add_argument("--md-out", type=Path, default=Path(".agent/memory/TRAINING_LOG.md"))
+    p.add_argument("--git-commit", default="")
     p.add_argument("--notes", default="")
     args = p.parse_args()
 
@@ -151,7 +152,7 @@ def main() -> int:
         "run_id": str(args.run_id),
         "timestamp_utc": datetime.now(timezone.utc).isoformat(),
         "status": args.status,
-        "git_commit": git_rev_short(),
+        "git_commit": (args.git_commit.strip()[:7] if args.git_commit.strip() else git_rev_short()),
         "experiment_id": cfg.get("experiment_id", f"unconfigured-{args.run_id}"),
         "parent_run_id": cfg.get("parent_run_id", ""),
         "config_sha256": compute_config_sha256(cfg) if cfg else "missing",

@@ -1,14 +1,14 @@
 {
-  "experiment_id": "exp-015-v21-apocalyptic-clean-math",
-  "parent_run_id": "48634518848",
+  "experiment_id": "exp-016-v21-clean-dataset-topk-margin",
+  "parent_run_id": "48742250916",
   "author": "agent",
-  "hypothesis": "Fixing synthetic hard-negative hn_b poisoning, Soft Dice 0-jump gradient explosion, frame-level negative interval masking, bilateral GT peak selection with active-masked aux channels, scale-aware raw noise, single audio dropout, and OOF/refit EMA parity will unlock >94% Strict Acc with 0 Neg FP.",
-  "code_diff_summary": "Apocalyptic audit fixes: propagate hn_mask through apply_biomechanical_augment so synthetic negatives supervise shuffle_head and margin_loss; upgrade hard_negative_margin_loss to frame-level negative intervals; restrict Soft Dice count_calibration_loss to positive windows; enforce bilateral ankle GT target generation and active-frame masking on aux channels 5/9/16; use norm_std-scaled raw jitter, nearest target stretch, single-pass audio dropout, and EMA parity during OOF validation.",
+  "hypothesis": "Training on the 0d7fb9f cleaned dataset (22 non-rope videos relabeled, 685 fake GT jumps removed) with window-max hard-negative margin loss, shuffle-aware OOF validation, earlier EMA (epochs//4), and balanced pos_weight=2.0 / veto=2.0@0.60 will sharply reduce negative FP while lifting OOF strict accuracy toward >=94%.",
+  "code_diff_summary": "Upgrade hard_negative_margin_loss to window-max + mean pooling; include shuffle BCE in OOF val_loss; start EMA at epochs//4; fix refit-live loss component logging and flight_recorder git_commit/holdout-log persistence across rebase retries; remove unused use_mined_peaks config flag.",
   "model": {
     "studio_arch": "v20",
-    "shuffle_veto_scale": 3.0,
-    "shuffle_veto_thresh": 0.5,
-    "margin_weight": 0.4,
+    "shuffle_veto_scale": 2.0,
+    "shuffle_veto_thresh": 0.6,
+    "margin_weight": 0.5,
     "shuffle_loss_weight": 0.5
   },
   "training": {
@@ -17,10 +17,9 @@
     "batch_size": 64,
     "lr": 0.0008,
     "warmup_epochs": 5,
-    "pos_weight": 3.0,
+    "pos_weight": 2.0,
     "focal_gamma": 1.5,
     "count_loss_weight": 0.15,
-    "hard_neg_mult": 2.5,
-    "use_mined_peaks": true
+    "hard_neg_mult": 2.5
   }
 }

@@ -260,5 +260,14 @@ class TrainV20Tests(unittest.TestCase):
         self.assertEqual(float(y[0, 16]), 0.0)
 
 
+    def test_hard_negative_margin_loss_penalizes_sparse_single_frame_fp_spike(self):
+        # 191 silent frames (logit=-6) + 1 false-positive spike (logit=2.0) must not be diluted to ~0.002
+        logits = torch.full((1, 192, 19), -6.0)
+        logits[0, 50, 0] = 2.0
+        hn = torch.ones((1, 192, 1))
+        loss = v20.hard_negative_margin_loss(logits, hn)
+        self.assertGreater(float(loss.item()), 0.35)
+
+
 if __name__ == '__main__':
     unittest.main()

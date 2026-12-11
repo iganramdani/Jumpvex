@@ -85,7 +85,7 @@ def _zero_loss(logits: torch.Tensor) -> torch.Tensor:
 
 
 def hard_negative_margin_loss(logits, hard_neg_mask, mask=None, margin=0.08):
-    """Directly suppress maximum jump-peak probability on hard-negative windows or frames (*_0jump, negative intervals, synthetic negatives)."""
+    """Suppress jump-peak probabilities on hard-negative frames using window-max + mean excess pooling."""
     if logits.numel() == 0 or hard_neg_mask is None:
         return _zero_loss(logits)
     hn = hard_neg_mask.to(logits.device)
@@ -93,7 +93,7 @@ def hard_negative_margin_loss(logits, hard_neg_mask, mask=None, margin=0.08):
         hn = hn > 0.5
     if not bool(hn.any()):
         return _zero_loss(logits)
-    ev_logits = logits[..., :3].clamp(-30.0, 30.0)
+    ev_logits = torch.nan_to_num(logits[..., :3], nan=0.0, posinf=30.0, neginf=-30.0).clamp(-30.0, 30.0)
     probs = torch.sigmoid(ev_logits)
     if hn.ndim == 1:
         frame_hn = hn.unsqueeze(1).expand(logits.shape[0], logits.shape[1])
@@ -107,8 +107,12 @@ def hard_negative_margin_loss(logits, hard_neg_mask, mask=None, margin=0.08):
     if not bool(frame_hn.any()):
         return _zero_loss(logits)
     max_p = probs.max(dim=-1).values
-    excess = F.relu(max_p[frame_hn] - float(margin))
-    return excess.pow(2).mean()
+    excess = F.relu(max_p - float(margin))
+    masked_excess = torch.where(frame_hn, excess, torch.zeros_like(excess))
+    has_hn = frame_hn.any(dim=1)
+    win_max_sq = masked_excess.max(dim=1).values[has_hn].pow(2).mean()
+    mean_sq = excess[frame_hn].pow(2).mean()
+    return 0.7 * win_max_sq + 0.3 * mean_sq
 
 
 class StudioMultiScaleGru(nn.Module):
@@ -384,7 +388,7 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
     best_val = float('inf')
     best_live = best_studio = None
     ema_studio = None
-    ema_start = max(1, epochs // 2)
+    ema_start = max(1, epochs // 4)
 
     for epoch in range(epochs):
         if studio is not None:
@@ -431,10 +435,12 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                 )
             if live is not None:
                 live_out = live(((xb_aug - mean_d) / std_d).clamp(-8.0, 8.0))
-                loss = (loss
-                        + event_peak_focal_loss(live_out, yb_aug, gamma=focal_gamma, mask=mb_aug, pos_weight=pos_weight)
-                        + count_loss_weight * count_calibration_loss(live_out, yb_aug, mask=mb_aug)
-                        + float(margin_weight) * hard_negative_margin_loss(live_out, frame_hn, mask=mb_aug))
+                lf_loss = event_peak_focal_loss(live_out, yb_aug, gamma=focal_gamma, mask=mb_aug, pos_weight=pos_weight)
+                lc_loss = float(count_loss_weight) * count_calibration_loss(live_out, yb_aug, mask=mb_aug)
+                lm_loss = float(margin_weight) * hard_negative_margin_loss(live_out, frame_hn, mask=mb_aug)
+                loss = loss + lf_loss + lc_loss + lm_loss
+                if studio is None:
+                    ep_focal, ep_count, ep_margin = float(lf_loss.item()), float(lc_loss.item()), float(lm_loss.item())
             if not torch.isfinite(loss):
                 continue
             optimizer.zero_grad(); loss.backward()
@@ -481,12 +487,22 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                     vl = torch.tensor(0.0, device=device)
                     eval_out = None
                     if studio is not None:
-                        studio_val = studio(vxb)
+                        if hasattr(studio, 'forward_with_shuffle'):
+                            studio_val, val_shuf_logits = studio.forward_with_shuffle(vxb)
+                            val_valid_m = (vmb > 0).float()
+                            val_shuf_bce = F.binary_cross_entropy_with_logits(
+                                val_shuf_logits.clamp(-30.0, 30.0), vnf_b.float(), reduction='none'
+                            )
+                            val_shuf_loss = float(shuffle_loss_weight) * (val_shuf_bce * val_valid_m).sum() / val_valid_m.sum().clamp(min=1.0)
+                        else:
+                            studio_val = studio(vxb)
+                            val_shuf_loss = _zero_loss(studio_val)
                         eval_out = studio_val
                         vl = (vl
                               + event_peak_focal_loss(studio_val, vyb, gamma=focal_gamma, mask=vmb, pos_weight=pos_weight)
                               + float(count_loss_weight) * count_calibration_loss(studio_val, vyb, mask=vmb)
-                              + float(margin_weight) * hard_negative_margin_loss(studio_val, vnf_b, mask=vmb))
+                              + float(margin_weight) * hard_negative_margin_loss(studio_val, vnf_b, mask=vmb)
+                              + val_shuf_loss)
                     if live is not None:
                         vxb_live = ((vxb - mean_d) / std_d).clamp(-8.0, 8.0)
                         live_val = live(vxb_live)

@@ -334,6 +334,7 @@ jobs:
           python3 training/vm_pipeline/flight_recorder.py \
             --run-id "${{ github.run_id }}" \
             --status "$RUN_STATUS" \
+            --git-commit "${{ github.sha }}" \
             --config training/configs/active_config.json \
             --summary-json training/models/ai08_grouped_cv_summary_v20.json \
             --model-onnx training/models/studio_temporal_v20.onnx \
@@ -350,9 +351,11 @@ jobs:
               python3 training/vm_pipeline/flight_recorder.py \
                 --run-id "${{ github.run_id }}" \
                 --status "$RUN_STATUS" \
+                --git-commit "${{ github.sha }}" \
                 --config training/configs/active_config.json \
                 --summary-json training/models/ai08_grouped_cv_summary_v20.json \
                 --model-onnx training/models/studio_temporal_v20.onnx \
+                --holdout-log /tmp/holdout_eval.log \
                 --notes "CI workflow_dispatch (pipeline=${{ inputs.pipeline }})"
               git add "training/experiments/runs/${{ github.run_id }}.json" .agent/memory/TRAINING_LOG.md
               git commit --amend --no-edit || true

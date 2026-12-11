@@ -126,5 +126,35 @@ class MLOpsGovernanceTests(unittest.TestCase):
             self.assertIn("verified_groups.csv:hold1.mp4", leaks)
 
 
+    def test_flight_recorder_honors_explicit_git_commit_override(self):
+        import subprocess
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg_path = root / "active_config.json"
+            cfg_path.write_text(
+                json.dumps({
+                    "experiment_id": "exp-test-commit",
+                    "hypothesis": "Verify explicit --git-commit overrides HEAD after rebase.",
+                    "model": {"studio_arch": "v20"},
+                    "training": {"epochs": 1},
+                }),
+                encoding="utf-8",
+            )
+            runs_dir = root / "runs"
+            md_out = root / "TRAINING_LOG.md"
+            subprocess.check_call([
+                sys.executable,
+                str(Path(__file__).resolve().parent / "flight_recorder.py"),
+                "--run-id", "999001",
+                "--status", "COMPLETED",
+                "--git-commit", "422f437bc0d96e34285d10285a2dde91fd9b16e6",
+                "--config", str(cfg_path),
+                "--runs-dir", str(runs_dir),
+                "--md-out", str(md_out),
+            ])
+            rec = json.loads((runs_dir / "999001.json").read_text(encoding="utf-8"))
+            self.assertEqual(rec["git_commit"], "422f437")
+
+
 if __name__ == "__main__":
     unittest.main()
