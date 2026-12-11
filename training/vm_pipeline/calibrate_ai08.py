@@ -256,6 +256,7 @@ def select_best(prepared: list[PreparedRecord], groups: dict[str, str],
                             "train_videos": len(train), "val_videos": len(val)})
 
     min_strict_acc = 94.0
+    max_promoted_threshold = 0.85
     best_key = best = None
     promoted_key = promoted = None
     unconstrained_key = unconstrained = None
@@ -299,7 +300,9 @@ def select_best(prepared: list[PreparedRecord], groups: dict[str, str],
         if best_key is None or key < best_key:
             best_key = key
             best = entry
-        if empty_neg == 0 and fp == 0 and strict >= min_strict_acc and (promoted_key is None or key < promoted_key):
+        if (empty_neg == 0 and fp == 0 and strict >= min_strict_acc
+                and candidate.threshold <= max_promoted_threshold
+                and (promoted_key is None or key < promoted_key)):
             promoted_key = key
             promoted = entry
     return {"method": "grouped_5fold_fixed_model_session_consensus",
@@ -356,7 +359,7 @@ def main(argv: list[str] | None = None) -> int:
     expected_groups = {name.removesuffix("#mlkit") for name in groups}
     if len(names) != len(set(names)) or base_names != expected_groups:
         raise ValueError("Feature records must match verified training-video names exactly")
-    if set(negatives) - set(names):
+    if set(negatives) - base_names:
         raise ValueError("Reviewed negative interval missing from feature cache")
 
     if args.oof_scores is not None:

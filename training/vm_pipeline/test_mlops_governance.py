@@ -61,8 +61,6 @@ class MLOpsGovernanceTests(unittest.TestCase):
             self.assertIn("`FAILED`", text)
             self.assertIn("`exp-001`", text)
 
-
-
     def test_flight_recorder_parses_holdout_log_metrics(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
@@ -92,6 +90,40 @@ class MLOpsGovernanceTests(unittest.TestCase):
         with patch.object(gov, "_git_output", side_effect=fake_git):
             violations = gov.verify_locked_files(base_ref="origin/main")
             self.assertEqual(violations, ["training/vm_pipeline/calibrate_ai08.py"])
+
+    def test_duplicate_hyperparameters_blocked_even_with_new_hypothesis(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            runs_dir = root / "runs"
+            runs_dir.mkdir()
+            base_cfg = {
+                "experiment_id": "exp-101-test",
+                "hypothesis": "First hypothesis text with more than twenty five chars.",
+                "model": {"studio_arch": "v20", "margin_weight": 0.4},
+                "training": {"epochs": 120, "lr": 0.0008},
+            }
+            hp_sha = fr.compute_config_sha256(base_cfg)
+            (runs_dir / "run_101.json").write_text(
+                json.dumps({"run_id": "101", "status": "COMPLETED", "experiment_id": "exp-100-old", "config_sha256": hp_sha}),
+                encoding="utf-8",
+            )
+            base_cfg["hypothesis"] = "Reworded hypothesis text with identical hyperparameters."
+            cfg_path = root / "active_config.json"
+            cfg_path.write_text(json.dumps(base_cfg), encoding="utf-8")
+            ok, msg = gov.verify_active_config(cfg_path, runs_dir, "workflow_dispatch")
+            self.assertFalse(ok)
+            self.assertIn("Duplicate config_sha256", msg)
+
+    def test_verify_zero_leakage_catches_manifest_all_and_verified_groups(self):
+        import eval_holdout
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            (d / "manifest_holdout20.tsv").write_text("stem1\thold1.mp4\t720\t1280\tp.tsv\tw.wav\t10.0\n", encoding="utf-8")
+            (d / "manifest_all.tsv").write_text("stem1\thold1.mp4\t720\t1280\tp.tsv\tw.wav\t10.0\n", encoding="utf-8")
+            (d / "verified_groups.csv").write_text("filename,group_id\nhold1.mp4,g1\n", encoding="utf-8")
+            leaks = eval_holdout.verify_zero_leakage(d)
+            self.assertIn("manifest_all.tsv:hold1.mp4", leaks)
+            self.assertIn("verified_groups.csv:hold1.mp4", leaks)
 
 
 if __name__ == "__main__":

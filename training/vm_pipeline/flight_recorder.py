@@ -54,7 +54,8 @@ def parse_holdout_log(path: Path | None) -> dict[str, Any]:
 
 
 def compute_config_sha256(cfg: dict[str, Any]) -> str:
-    return hashlib.sha256(json.dumps(cfg, sort_keys=True).encode("utf-8")).hexdigest()[:16]
+    hp_payload = {"model": cfg.get("model", {}), "training": cfg.get("training", {})}
+    return hashlib.sha256(json.dumps(hp_payload, sort_keys=True).encode("utf-8")).hexdigest()[:16]
 
 
 def rebuild_training_log(runs_dir: Path, md_out: Path) -> int:

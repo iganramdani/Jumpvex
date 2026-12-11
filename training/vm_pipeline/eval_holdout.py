@@ -12,10 +12,12 @@ from pathlib import Path
 from typing import Any
 
 TRAINING_MANIFESTS = (
+    "manifest_all.tsv",
     "manifest_v18.tsv",
     "manifest64.tsv",
     "manifest_new51.tsv",
 )
+TRAINING_GROUPS_CSV = "verified_groups.csv"
 TRAINING_GT_CSV = "ground_truth_all_videos.csv"
 HOLDOUT_MANIFEST = "manifest_holdout20.tsv"
 HOLDOUT_GT_CSV = "ground_truth_holdout20.csv"
@@ -76,14 +78,16 @@ def verify_zero_leakage(dataset_dir: Path) -> list[str]:
                 if val in holdout_keys:
                     leaks.add(f"{name}:{val}")
 
-    gt_all_path = dataset_dir / TRAINING_GT_CSV
-    if gt_all_path.exists():
-        with gt_all_path.open("r", encoding="utf-8", newline="") as handle:
+    for csv_name in (TRAINING_GT_CSV, TRAINING_GROUPS_CSV):
+        csv_path = dataset_dir / csv_name
+        if not csv_path.exists():
+            continue
+        with csv_path.open("r", encoding="utf-8", newline="") as handle:
             reader = csv.DictReader(handle)
             for row in reader:
                 fname = (row.get("filename") or "").strip()
                 if fname in holdout_keys:
-                    leaks.add(f"{TRAINING_GT_CSV}:{fname}")
+                    leaks.add(f"{csv_name}:{fname}")
 
     return sorted(leaks)
 
@@ -535,11 +539,7 @@ def run_onnx_holdout_inference(
             if len(session_x) < 3:
                 continue
             logits = sess.run(None, {in_name: session_x[None, :, :]})[0][0]
-            probs = 1.0 / (1.0 + np.exp(-np.clip(logits, -16.0, 16.0)))
-            if int(rec.get("is_ijrc", 0)) == 1:
-                score = np.maximum(probs[:, 1], probs[:, 2]) * (0.30 + 0.70 * probs[:, 3])
-            else:
-                score = probs[:, 0] * (0.35 + 0.65 * probs[:, 3])
+            score = aggregate_jump_scores(logits, is_ijrc=(dist == 3))
             session_accepted, session_raw = decode_session_peaks(
                 score, x_raw, timestamps, session_start, session_end,
                 is_ijrc=(dist == 3),

@@ -68,7 +68,8 @@ def verify_active_config(config_path: Path, runs_dir: Path, event_name: str) -> 
     if "model" not in cfg or "training" not in cfg:
         return False, "active_config.json must include 'model' and 'training' sections."
 
-    cfg_sha = hashlib.sha256(json.dumps(cfg, sort_keys=True).encode("utf-8")).hexdigest()[:16]
+    hp_payload = {"model": cfg.get("model", {}), "training": cfg.get("training", {})}
+    cfg_sha = hashlib.sha256(json.dumps(hp_payload, sort_keys=True).encode("utf-8")).hexdigest()[:16]
 
     if event_name == "workflow_dispatch" and runs_dir.exists():
         for run_file in runs_dir.glob("*.json"):
