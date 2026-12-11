@@ -2,45 +2,45 @@ index,drive_id,file_name,duration_sec,ground_truth_jumps,method,notes
 65,VID_20261124_083349_736,VID_20261124_083349_736.mp4,19.51,40,Heavy v18 Teacher,"Heavy v18 Dual-Tier teacher (live=40, rescued=0)"
 66,VID_20261124_083400_923,VID_20261124_083400_923.mp4,22.39,36,Heavy v18 Teacher,"Heavy v18 Dual-Tier teacher (live=35, rescued=1)"
 67,VID_20261124_083448_396,VID_20261124_083448_396.mp4,20.95,34,Heavy v18 Teacher,"Heavy v18 Dual-Tier teacher (live=34, rescued=0)"
-68,VID_20261125_163005_377,VID_20261125_163005_377.mp4,21.44,84,Heavy v18 Teacher,"Heavy v18 + IJRC Speed-Sprint teacher (284 SPM)"
+68,VID_20261125_163005_377,VID_20261125_163005_377.mp4,21.44,84,Heavy v18 Teacher,Heavy v18 + IJRC Speed-Sprint teacher (284 SPM)
 69,VID_20261128_042808_887,VID_20261128_042808_887.mp4,15.68,27,Heavy v18 Teacher,"Heavy v18 Dual-Tier teacher (live=27, rescued=0)"
 70,VID_20261128_043248_944,VID_20261128_043248_944.mp4,33.75,61,Heavy v18 Teacher,"Heavy v18 Dual-Tier teacher (live=61, rescued=0)"
 71,VID_20261128_045635_193,VID_20261128_045635_193.mp4,51.43,69,Heavy v18 Teacher,"Heavy v18 Dual-Tier teacher (live=69, rescued=0)"
-72,VID_20261128_045742_748,VID_20261128_045742_748.mp4,19.16,24,Heavy v18 Teacher,"Heavy v18 Dual-Tier teacher (live=24, rescued=0)"
-73,VID_20261128_045755_315,VID_20261128_045755_315.mp4,17.54,0,Human Visual Zero-Jump Override,"Pure shuffle dance without rope (0 jumps); corrected from false Heavy v18 pseudo-label"
-74,VID_20261128_050035_626,VID_20261128_050035_626.mp4,28.66,33,Heavy v18 Teacher,"Heavy v18 Dual-Tier teacher (live=33, rescued=0)"
-75,VID_20261128_050126_992,VID_20261128_050126_992.mp4,19.19,29,Heavy v18 Teacher,"Heavy v18 Dual-Tier teacher (live=29, rescued=0)"
-76,VID_20261128_080649_574,VID_20261128_080649_574.mp4,20.44,28,Heavy v18 Teacher,"Heavy v18 Dual-Tier teacher (live=28, rescued=0)"
+72,VID_20261128_045742_748,VID_20261128_045742_748.mp4,19.16,0,Human Video Review (Zero-Jump),Indoor shuffle dance without rope (user video review); teacher pseudo count 24 is false
+73,VID_20261128_045755_315,VID_20261128_045755_315.mp4,17.54,0,Human Visual Zero-Jump Override,Pure shuffle dance without rope (0 jumps); corrected from false Heavy v18 pseudo-label
+74,VID_20261128_050035_626,VID_20261128_050035_626.mp4,28.66,0,Human Video Review (Zero-Jump),Three-person running-man dance without rope (user video review); teacher pseudo count 33 is false
+75,VID_20261128_050126_992,VID_20261128_050126_992.mp4,19.19,0,Human Video Review (Zero-Jump),Studio footwork without rope (user video review); teacher pseudo count 29 is false
+76,VID_20261128_080649_574,VID_20261128_080649_574.mp4,20.44,0,Human Video Review (Zero-Jump),Mirror-studio criss-cross shuffle without rope (user video review); teacher pseudo count 28 is false
 77,VID_20261128_080926_708,VID_20261128_080926_708.mp4,35.12,59,Heavy v18 Teacher,"Heavy v18 Dual-Tier teacher (live=59, rescued=0)"
-78,VID_20261128_081158_870,VID_20261128_081158_870.mp4,34.77,42,Heavy v18 Teacher,"Heavy v18 Dual-Tier teacher (live=42, rescued=0)"
-79,VID_20261128_081347_668,VID_20261128_081347_668.mp4,15.45,0,Human Visual Zero-Jump Override,"Pure shuffle dance without rope (0 jumps); corrected from false Heavy v18 pseudo-label"
-80,VID_20261128_081358_723,VID_20261128_081358_723.mp4,21.53,21,Heavy v18 Teacher,"Heavy v18 Dual-Tier teacher (live=21, rescued=0)"
+78,VID_20261128_081158_870,VID_20261128_081158_870.mp4,34.77,0,Human Video Review (Zero-Jump),Outdoor dance steps without rope (user video review); teacher pseudo count 42 is false
+79,VID_20261128_081347_668,VID_20261128_081347_668.mp4,15.45,0,Human Visual Zero-Jump Override,Pure shuffle dance without rope (0 jumps); corrected from false Heavy v18 pseudo-label
+80,VID_20261128_081358_723,VID_20261128_081358_723.mp4,21.53,0,Human Video Review (Zero-Jump),Indoor footwork with hands in pockets without rope (user video review); teacher pseudo count 21 is false
 81,VID_20261128_081546_748,VID_20261128_081546_748.mp4,13.98,25,Heavy v18 Teacher,"Heavy v18 Dual-Tier teacher (live=25, rescued=0)"
 82,VID_20261128_081919_320,VID_20261128_081919_320.mp4,66.27,91,Heavy v18 Teacher,"Heavy v18 Dual-Tier teacher (live=90, rescued=1)"
-83,VID_20261128_082045_942,VID_20261128_082045_942.mp4,19.30,21,Heavy v18 Teacher,"Heavy v18 Dual-Tier teacher (live=21, rescued=0)"
-84,VID_20261128_082719_773,VID_20261128_082719_773.mp4,28.62,29,Heavy v18 Teacher,"Heavy v18 Dual-Tier teacher (live=29, rescued=0)"
+83,VID_20261128_082045_942,VID_20261128_082045_942.mp4,19.30,0,Human Video Review (Zero-Jump),Stadium-step dance without rope (user video review); teacher pseudo count 21 is false
+84,VID_20261128_082719_773,VID_20261128_082719_773.mp4,28.62,0,Human Video Review (Zero-Jump),Standing and gesturing before dance instruction without rope (user video review); teacher pseudo count 29 is false
 85,VID_20261128_085142_000,VID_20261128_085142_000.mp4,18.75,9,Heavy v18 Teacher,"Heavy v18 Dual-Tier teacher (live=9, rescued=0)"
-86,VID_20261128_110618_416,VID_20261128_110618_416.mp4,32.08,49,Heavy v18 Teacher,"Heavy v18 Dual-Tier teacher (live=49, rescued=0)"
+86,VID_20261128_110618_416,VID_20261128_110618_416.mp4,32.08,0,Human Video Review (Zero-Jump),Standing and gesturing training intro without rope (user video review); teacher pseudo count 49 is false
 87,VID_20261128_111127_394,VID_20261128_111127_394.mp4,29.29,41,Heavy v18 Teacher,"Heavy v18 Dual-Tier teacher (live=41, rescued=0)"
 88,VID_20261128_111648_840,VID_20261128_111648_840.mp4,27.22,0,Heavy v18 Teacher,"Heavy v18 Dual-Tier teacher (live=0, rescued=0)"
-89,VID_20261128_111710_824,VID_20261128_111710_824.mp4,31.17,5,Heavy v18 Teacher,"Heavy v18 Dual-Tier teacher (live=5, rescued=0)"
-90,VID_20261128_111723_059,VID_20261128_111723_059.mp4,18.30,26,Heavy v18 Teacher,"Heavy v18 Dual-Tier teacher (live=26, rescued=0)"
-91,VID_20261128_111750_386,VID_20261128_111750_386.mp4,18.75,15,Heavy v18 Teacher,"Heavy v18 Dual-Tier teacher (live=15, rescued=0)"
-92,VID_20261128_111820_876,VID_20261128_111820_876.mp4,34.98,44,Heavy v18 Teacher,"Heavy v18 Dual-Tier teacher (live=44, rescued=0)"
-93,VID_20261128_111908_653,VID_20261128_111908_653.mp4,20.02,13,Heavy v18 Teacher,"Heavy v18 Dual-Tier teacher (live=13, rescued=0)"
-94,VID_20261128_111930_145,VID_20261128_111930_145.mp4,21.60,30,Heavy v18 Teacher,"Heavy v18 Dual-Tier teacher (live=30, rescued=0)"
-95,VID_20261128_112005_510,VID_20261128_112005_510.mp4,29.69,53,Heavy v18 Teacher,"Heavy v18 Dual-Tier teacher (live=53, rescued=0)"
-96,VID_20261128_112031_395,VID_20261128_112031_395.mp4,24.25,52,Heavy v18 Teacher,"Heavy v18 Dual-Tier teacher (live=52, rescued=0)"
-97,VID_20261128_112129_393,VID_20261128_112129_393.mp4,24.97,0,Human Visual Zero-Jump Override,"Pure shuffle dance without rope (0 jumps); corrected from false Heavy v18 pseudo-label"
-98,VID_20261128_112142_780,VID_20261128_112142_780.mp4,19.21,34,Heavy v18 Teacher,"Heavy v18 Dual-Tier teacher (live=34, rescued=0)"
-99,VID_20261128_112219_679,VID_20261128_112219_679.mp4,18.93,19,Heavy v18 Teacher,"Heavy v18 Dual-Tier teacher (live=19, rescued=0)"
-100,VID_20261128_112233_079,VID_20261128_112233_079.mp4,18.21,7,Heavy v18 Teacher,"Heavy v18 Dual-Tier teacher (live=7, rescued=0)"
-101,VID_20261128_112307_618,VID_20261128_112307_618.mp4,18.21,10,Heavy v18 Teacher,"Heavy v18 Dual-Tier teacher (live=10, rescued=0)"
-102,VID_20261128_112922_562,VID_20261128_112922_562.mp4,55.40,101,Heavy v18 Teacher,"Heavy v18 Dual-Tier teacher (live=101, rescued=0)"
+89,VID_20261128_111710_824,VID_20261128_111710_824.mp4,31.17,0,Human Video Review (Zero-Jump),Standing hand gestures without rope (user video review); teacher pseudo count 5 is false
+90,VID_20261128_111723_059,VID_20261128_111723_059.mp4,18.30,0,Human Video Review (Zero-Jump),Dance turns and steps without rope (user video review); teacher pseudo count 26 is false
+91,VID_20261128_111750_386,VID_20261128_111750_386.mp4,18.75,0,Human Video Review (Zero-Jump),Barefoot studio dance without rope (user video review); teacher pseudo count 15 is false
+92,VID_20261128_111820_876,VID_20261128_111820_876.mp4,34.98,0,Human Video Review (Zero-Jump),Standing hand gestures without rope (user video review); teacher pseudo count 44 is false
+93,VID_20261128_111908_653,VID_20261128_111908_653.mp4,20.02,0,Human Video Review (Zero-Jump),Track hopping drill without rope (user video review); teacher pseudo count 13 is false
+94,VID_20261128_111930_145,VID_20261128_111930_145.mp4,21.60,0,Human Video Review (Zero-Jump),Shuffle dance tutorial without rope (verified zero-jump)
+95,VID_20261128_112005_510,VID_20261128_112005_510.mp4,29.69,0,Human Video Review (Zero-Jump),Farmer dance steps without rope (user video review); teacher pseudo count 53 is false
+96,VID_20261128_112031_395,VID_20261128_112031_395.mp4,24.25,0,Human Video Review (Zero-Jump),Running and bounding A-skip drill on track without rope (user video review); teacher pseudo count 52 is false
+97,VID_20261128_112129_393,VID_20261128_112129_393.mp4,24.97,0,Human Visual Zero-Jump Override,Pure shuffle dance without rope (0 jumps); corrected from false Heavy v18 pseudo-label
+98,VID_20261128_112142_780,VID_20261128_112142_780.mp4,19.21,0,Human Video Review (Zero-Jump),Seafront dance without rope (user video review); teacher pseudo count 34 is false
+99,VID_20261128_112219_679,VID_20261128_112219_679.mp4,18.93,0,Human Video Review (Zero-Jump),Dance arm and footwork without rope (user video review); teacher pseudo count 19 is false
+100,VID_20261128_112233_079,VID_20261128_112233_079.mp4,18.21,0,Human Video Review (Zero-Jump),Outdoor dance steps without rope (user video review); teacher pseudo count 7 is false
+101,VID_20261128_112307_618,VID_20261128_112307_618.mp4,18.21,0,Human Video Review (Zero-Jump),Rooftop dance steps without rope (user video review); teacher pseudo count 10 is false
+102,VID_20261128_112922_562,VID_20261128_112922_562.mp4,55.40,0,Human Video Review (Zero-Jump),House-step dance against dark studio wall without rope (user video review); teacher pseudo count 101 is false
 103,VID_20261128_112959_788,VID_20261128_112959_788.mp4,27.56,69,Heavy v18 Teacher,"Heavy v18 Dual-Tier teacher (live=69, rescued=0)"
 104,VID_20261129_015000_328,VID_20261129_015000_328.mp4,18.51,21,Heavy v18 Teacher,"Heavy v18 Dual-Tier teacher (live=21, rescued=0)"
 105,VID_20261129_110110_092,VID_20261129_110110_092.mp4,23.44,40,Heavy v18 Teacher,"Heavy v18 Dual-Tier teacher (live=40, rescued=0)"
-106,VID_20261130_024408_620,VID_20261130_024408_620.mp4,19.72,76,Heavy v18 Teacher,"Heavy v18 + IJRC Speed-Sprint teacher (285 SPM)"
+106,VID_20261130_024408_620,VID_20261130_024408_620.mp4,19.72,76,Heavy v18 Teacher,Heavy v18 + IJRC Speed-Sprint teacher (285 SPM)
 107,VID_20261130_030410_202,VID_20261130_030410_202.mp4,18.54,79,Human Manual,"Human Manual Count (IJRC speed-sprint baju hitam, 466 SPM)"
 108,VID_20261130_030554_864,VID_20261130_030554_864.mp4,24.83,32,Heavy v18 Teacher,"Heavy v18 Dual-Tier teacher (live=32, rescued=0)"
 109,VID_20261130_030647_646,VID_20261130_030647_646.mp4,43.42,102,Heavy v18 Teacher,"Heavy v18 Dual-Tier teacher (live=102, rescued=0)"
