@@ -156,7 +156,15 @@ object NeuralVarEngine {
         val T = poseFrames.size
         if (T == 0) return emptyArray()
 
-        val cleanWhip200 = NeuralAudioRopeIsolator.isolateCleanWhipSeries(audioFlux200Hz)
+        val coinc200 = NeuralAudioRopeIsolator.isolateSubBandCoincidentSeries(audioFlux200Hz)
+        var hasCoinc = false
+        for (k in coinc200.indices) {
+            if (coinc200[k] > 1e-4f) {
+                hasCoinc = true
+                break
+            }
+        }
+        val cleanWhip200 = if (hasCoinc) coinc200 else NeuralAudioRopeIsolator.isolateCleanWhipSeries(audioFlux200Hz)
         val rawMidNorm200 = normalizeMidFlux200(audioFlux200Hz)
 
         val extractor = StreamingFeatureExtractor()

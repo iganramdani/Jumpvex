@@ -1,0 +1,97 @@
+{
+  "code_diff_summary": "Ingest 6 verified boxing-footwork hard-negative videos (poses/*.tsv + wavs/*.wav + manifest/GT/intervals/groups/zero_jump) bringing dataset to 159 videos (67 negatives, 108 groups); expand StudioMultiScaleGru._kinematic_coupling from 10->13 channels with 31-frame rolling std of ch0/ch1/ch10 in train_v20.py + paired unit test; sync exp-026A/B Flight Recorder logs (21 runs); configure exp-027A (clean) vs exp-027B (mild jitter 0.04 + time_mask 0.15).",
+  "config": {
+    "model": {
+      "head_dropout": 0.45,
+      "margin_weight": 3.0,
+      "shuffle_loss_weight": 0.7,
+      "shuffle_veto_scale": 4.5,
+      "shuffle_veto_thresh": 0.4,
+      "studio_arch": "v20",
+      "studio_hidden": 48
+    },
+    "training": {
+      "batch_size": 64,
+      "count_loss_weight": 0.35,
+      "epochs": 120,
+      "feature_noise_std": 0.0,
+      "focal_gamma": 0.25,
+      "hard_neg_mult": 4.0,
+      "lr": 0.0008,
+      "oof_epochs": 70,
+      "p_audio_dropout": 0.35,
+      "p_ch19_drop": 1.0,
+      "pos_weight": 3.5,
+      "time_mask_prob": 0.0,
+      "warmup_epochs": 5,
+      "weight_decay": 0.03
+    }
+  },
+  "config_sha256": "e31bfa60217d222c",
+  "data_fingerprint": {
+    "features": "missing",
+    "groups": "34d4246255d1ca15",
+    "intervals": "3e4ef96e17df857c"
+  },
+  "experiment_id": "exp-027a-v21-159vid-bouncevol",
+  "git_commit": "4455f40",
+  "holdout_metrics": {},
+  "hypothesis": "Adding 6 new boxing-footwork/shadowboxing hard-negative videos (153->159 videos, 61->67 negatives, 108 source groups) and 3 ONNX-safe 31-frame rolling volatility channels (ch0 hipMidYNorm, ch1 shoulderMidYNorm, ch10 wristSpanNorm) to StudioMultiScaleGru._kinematic_coupling on top of champion exp-025A (hidden=48, 69.22% Strict) will directly separate wild non-rope bounce (1.64-1.82x std) from metronomic jump rope, slashing negative FP and pushing OOF Strict Acc past 73%.",
+  "metric_diff": {
+    "improved_offenders": [],
+    "parent_run_id": "kaggle-v11-exp025a",
+    "regressed_offenders": [
+      {
+        "current_fp": 70,
+        "delta_fp": 70,
+        "filename": "VID_20261123_041108_722.mp4",
+        "parent_fp": 0
+      },
+      {
+        "current_fp": 56,
+        "delta_fp": 56,
+        "filename": "CLKpw_TnrVw_0jump.mp4",
+        "parent_fp": 0
+      },
+      {
+        "current_fp": 43,
+        "delta_fp": 43,
+        "filename": "VID_20261128_112031_395.mp4",
+        "parent_fp": 0
+      },
+      {
+        "current_fp": 35,
+        "delta_fp": 35,
+        "filename": "VID_20261123_040943_357.mp4",
+        "parent_fp": 0
+      },
+      {
+        "current_fp": 35,
+        "delta_fp": 35,
+        "filename": "VID_20261128_110618_416.mp4",
+        "parent_fp": 0
+      }
+    ]
+  },
+  "metrics": {
+    "negative_fp": 391,
+    "promotion_status": "no_eligible_candidate",
+    "strict_acc": 61.399,
+    "total_gt": 5790,
+    "total_pred": 4527,
+    "vol_acc": 78.1865
+  },
+  "model_sha256": "missing",
+  "notes": "",
+  "parent_run_id": "kaggle-v11-exp025a",
+  "run_id": "kaggle-v13-exp027a",
+  "status": "COMPLETED",
+  "timestamp_utc": "2026-12-11T21:16:06.289322+00:00",
+  "top_offenders": [
+    "VID_20261123_041108_722.mp4:70FP",
+    "CLKpw_TnrVw_0jump.mp4:56FP",
+    "VID_20261128_112031_395.mp4:43FP",
+    "VID_20261128_110618_416.mp4:35FP",
+    "VID_20261123_040943_357.mp4:35FP"
+  ]
+}

@@ -1,0 +1,97 @@
+{
+  "code_diff_summary": "Configure exp027b_config.json (exp-027B mild anti-fit arm of parallel A/B duel on 159 videos + 13-ch kinematic coupling: studio_hidden=48, feature_noise_std=0.04, time_mask_prob=0.15).",
+  "config": {
+    "model": {
+      "head_dropout": 0.45,
+      "margin_weight": 3.0,
+      "shuffle_loss_weight": 0.7,
+      "shuffle_veto_scale": 4.5,
+      "shuffle_veto_thresh": 0.4,
+      "studio_arch": "v20",
+      "studio_hidden": 48
+    },
+    "training": {
+      "batch_size": 64,
+      "count_loss_weight": 0.35,
+      "epochs": 120,
+      "feature_noise_std": 0.04,
+      "focal_gamma": 0.25,
+      "hard_neg_mult": 4.0,
+      "lr": 0.0008,
+      "oof_epochs": 70,
+      "p_audio_dropout": 0.35,
+      "p_ch19_drop": 1.0,
+      "pos_weight": 3.5,
+      "time_mask_prob": 0.15,
+      "warmup_epochs": 5,
+      "weight_decay": 0.03
+    }
+  },
+  "config_sha256": "77b9eeb8c7b7c20d",
+  "data_fingerprint": {
+    "features": "missing",
+    "groups": "34d4246255d1ca15",
+    "intervals": "3e4ef96e17df857c"
+  },
+  "experiment_id": "exp-027b-v21-159vid-bouncevol-mildaug",
+  "git_commit": "4455f40",
+  "holdout_metrics": {},
+  "hypothesis": "Pairing the 159-video dataset (+6 boxing-footwork hard negatives) and 13-ch bounce/wristSpan rolling volatility coupling with mild anti-fit augmentation (feature_noise_std=0.04, time_mask_prob=0.15, under half of exp-026B) will capture exp-026B's 88.27% positive volume recall boost while keeping the hard-negative boundary crisp.",
+  "metric_diff": {
+    "improved_offenders": [],
+    "parent_run_id": "kaggle-v11-exp025a",
+    "regressed_offenders": [
+      {
+        "current_fp": 93,
+        "delta_fp": 93,
+        "filename": "CLKpw_TnrVw_0jump.mp4",
+        "parent_fp": 0
+      },
+      {
+        "current_fp": 73,
+        "delta_fp": 73,
+        "filename": "VID_20261123_041108_722.mp4",
+        "parent_fp": 0
+      },
+      {
+        "current_fp": 38,
+        "delta_fp": 38,
+        "filename": "VID_20261128_112031_395.mp4",
+        "parent_fp": 0
+      },
+      {
+        "current_fp": 35,
+        "delta_fp": 35,
+        "filename": "VID_20261123_041057_815.mp4",
+        "parent_fp": 0
+      },
+      {
+        "current_fp": 33,
+        "delta_fp": 33,
+        "filename": "VID_20261128_110618_416.mp4",
+        "parent_fp": 0
+      }
+    ]
+  },
+  "metrics": {
+    "negative_fp": 401,
+    "promotion_status": "no_eligible_candidate",
+    "strict_acc": 59.3264,
+    "total_gt": 5790,
+    "total_pred": 4395,
+    "vol_acc": 75.9067
+  },
+  "model_sha256": "missing",
+  "notes": "",
+  "parent_run_id": "kaggle-v11-exp025a",
+  "run_id": "kaggle-b8-exp027b",
+  "status": "COMPLETED",
+  "timestamp_utc": "2026-12-11T21:16:06.316808+00:00",
+  "top_offenders": [
+    "CLKpw_TnrVw_0jump.mp4:93FP",
+    "VID_20261123_041108_722.mp4:73FP",
+    "VID_20261128_112031_395.mp4:38FP",
+    "VID_20261123_041057_815.mp4:35FP",
+    "VID_20261128_110618_416.mp4:33FP"
+  ]
+}

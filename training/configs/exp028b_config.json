@@ -1,0 +1,32 @@
+{
+  "experiment_id": "exp-028b-v21-160vid-cleangt-orbit2d-ch19-balneg",
+  "parent_run_id": "kaggle-v11-exp025a",
+  "author": "agent",
+  "hypothesis": "Pairing the clean 160-video dataset (13 VAR GT fixes + 6 new positives), 11-ch 2D wrist_orbit_2d coupling, and unmasked ch19 opticalSubFootRopeEnergy (p_ch19_drop=0.25) with balanced negative penalties (hard_neg_mult=2.5, margin_weight=2.0, shuffle_veto_scale=3.5) will eliminate full-video positive collapse (pred=0) while letting real ch19 optical rope energy cleanly suppress ropeless hard negatives.",
+  "code_diff_summary": "Configure exp028b_config.json (Slot B balanced-negative arm of exp-028 A/B duel on 160 train / 26 hold-out videos with 11-ch 2D wrist_orbit_2d and p_ch19_drop=0.25).",
+  "model": {
+    "studio_arch": "v20",
+    "studio_hidden": 48,
+    "shuffle_veto_scale": 3.5,
+    "shuffle_veto_thresh": 0.40,
+    "margin_weight": 2.0,
+    "shuffle_loss_weight": 0.60,
+    "head_dropout": 0.45
+  },
+  "training": {
+    "epochs": 120,
+    "oof_epochs": 70,
+    "batch_size": 64,
+    "lr": 0.0008,
+    "weight_decay": 0.03,
+    "warmup_epochs": 5,
+    "pos_weight": 3.5,
+    "focal_gamma": 0.25,
+    "count_loss_weight": 0.35,
+    "hard_neg_mult": 2.5,
+    "p_audio_dropout": 0.35,
+    "p_ch19_drop": 0.25,
+    "feature_noise_std": 0.0,
+    "time_mask_prob": 0.0
+  }
+}

@@ -45,6 +45,8 @@ class OpticalRopeTracker {
         const val MIN_HEEL_PHASE_LIFT_NORM = 0.015f
         const val MIN_VALID_LUMA = 22.0f
         const val MAX_VALID_LUMA = 242.0f
+        const val OVERHEAD_TO_SUBFOOT_MIN_MS = 90L
+        const val OVERHEAD_TO_SUBFOOT_MAX_MS = 360L
         const val MIN_VALID_EDGE_CONTRAST = 2.5f
         private const val STATIC_MASK_CALIB_WINDOW_MS = 1_000L
         private const val MIN_WHIP_STREAK_ENERGY = 13.5f
@@ -70,6 +72,7 @@ class OpticalRopeTracker {
     private var lastPassMs = -10_000L
     private var lastTimestampMs = Long.MIN_VALUE
     private var staticCalibStartMs = Long.MIN_VALUE
+    private var lastOverheadPeakMs = Long.MIN_VALUE
     private var wasAirborne = false
     private var currentFlightPasses = 0
     private var lastCompletedFlightPasses = 0
@@ -84,6 +87,7 @@ class OpticalRopeTracker {
         lastPassMs = -10_000L
         lastTimestampMs = Long.MIN_VALUE
         staticCalibStartMs = Long.MIN_VALUE
+        lastOverheadPeakMs = Long.MIN_VALUE
         wasAirborne = false
         currentFlightPasses = 0
         lastCompletedFlightPasses = 0
@@ -323,7 +327,12 @@ class OpticalRopeTracker {
         val threshold = (baselineEnergyEma * 2.25f).coerceAtLeast(MIN_WHIP_STREAK_ENERGY)
         val arcThreshold = (baselineArcEma * 2.35f).coerceAtLeast(12.5f)
         val subPass = streakScore >= threshold
-        val arcAssist = arcStreakRaw >= arcThreshold && streakScore >= threshold * 0.72f
+        if (arcStreakRaw >= arcThreshold) {
+            lastOverheadPeakMs = timestampMs
+        }
+        val overheadLagMs = if (lastOverheadPeakMs != Long.MIN_VALUE) timestampMs - lastOverheadPeakMs else -1L
+        val overheadPhaseLocked = overheadLagMs in OVERHEAD_TO_SUBFOOT_MIN_MS..OVERHEAD_TO_SUBFOOT_MAX_MS
+        val arcAssist = (arcStreakRaw >= arcThreshold || overheadPhaseLocked) && streakScore >= threshold * 0.72f
         val heelPhaseOk = !heelVerticalLiftNorm.isFinite() || heelVerticalLiftNorm >= MIN_HEEL_PHASE_LIFT_NORM
 
         val passDetected = !isUncertain &&

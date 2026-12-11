@@ -125,7 +125,6 @@ VID_20261207_063323_389_68Jump	VID_20261207_063323_389_68Jump.mp4	360	640	poses/
 2_oneshot_redup_sarung_0jump	2_oneshot_redup_sarung_0jump.mp4	360	640	poses/2_oneshot_redup_sarung_0jump.tsv	wavs/2_oneshot_redup_sarung_0jump.wav	184.98
 3_oneshot_samping_0jump	3_oneshot_samping_0jump.mp4	360	640	poses/3_oneshot_samping_0jump.tsv	wavs/3_oneshot_samping_0jump.wav	118.89
 shuffle_neg_B9g15IxopP1_0jump	B9g15IxopP1_0jump.mp4	720	720	poses/B9g15IxopP1_0jump.tsv	wavs/B9g15IxopP1_0jump.wav	57.467
-shuffle_neg_Bfojs6PhZLj_0jump	Bfojs6PhZLj_0jump.mp4	720	720	poses/Bfojs6PhZLj_0jump.tsv	wavs/Bfojs6PhZLj_0jump.wav	35.367
 shuffle_neg_BpVrVXFnFQK_0jump	BpVrVXFnFQK_0jump.mp4	640	640	poses/BpVrVXFnFQK_0jump.tsv	wavs/BpVrVXFnFQK_0jump.wav	44.072
 shuffle_neg_BZcZz3ZHqr6_0jump	BZcZz3ZHqr6_0jump.mp4	720	720	poses/BZcZz3ZHqr6_0jump.tsv	wavs/BZcZz3ZHqr6_0jump.wav	60.033
 shuffle_neg_C8t7xYeM7qC_0jump	C8t7xYeM7qC_0jump.mp4	720	1280	poses/C8t7xYeM7qC_0jump.tsv	wavs/C8t7xYeM7qC_0jump.wav	20.233
@@ -143,7 +142,6 @@ shuffle_neg_Crl3o5XoBHm_0jump	Crl3o5XoBHm_0jump.mp4	720	1280	poses/Crl3o5XoBHm_0
 shuffle_neg_CSE66t6KmNP_0jump	CSE66t6KmNP_0jump.mp4	720	900	poses/CSE66t6KmNP_0jump.tsv	wavs/CSE66t6KmNP_0jump.wav	35.767
 shuffle_neg_CSKcNTrnlAQ_0jump	CSKcNTrnlAQ_0jump.mp4	720	900	poses/CSKcNTrnlAQ_0jump.tsv	wavs/CSKcNTrnlAQ_0jump.wav	35.067
 shuffle_neg_Cuo6Kmmtsj__0jump	Cuo6Kmmtsj__0jump.mp4	720	1280	poses/Cuo6Kmmtsj__0jump.tsv	wavs/Cuo6Kmmtsj__0jump.wav	11.367
-shuffle_neg_Cw5o2dqtig4_0jump	Cw5o2dqtig4_0jump.mp4	720	1280	poses/Cw5o2dqtig4_0jump.tsv	wavs/Cw5o2dqtig4_0jump.wav	36.367
 shuffle_neg_CYZar6Xq9DO_0jump	CYZar6Xq9DO_0jump.mp4	720	1280	poses/CYZar6Xq9DO_0jump.tsv	wavs/CYZar6Xq9DO_0jump.wav	13.167
 shuffle_neg_CZHh_QVqv9__0jump	CZHh_QVqv9__0jump.mp4	720	900	poses/CZHh_QVqv9__0jump.tsv	wavs/CZHh_QVqv9__0jump.wav	14.400
 shuffle_neg_CZt2R35jXZk_0jump	CZt2R35jXZk_0jump.mp4	720	1280	poses/CZt2R35jXZk_0jump.tsv	wavs/CZt2R35jXZk_0jump.wav	14.933
@@ -151,9 +149,12 @@ shuffle_neg_Datd11MTR1y_0jump	Datd11MTR1y_0jump.mp4	720	1280	poses/Datd11MTR1y_0
 shuffle_neg_DcRI-guKCXn_0jump	DcRI-guKCXn_0jump.mp4	720	1280	poses/DcRI-guKCXn_0jump.tsv	wavs/DcRI-guKCXn_0jump.wav	35.667
 shuffle_neg_Dd2HPX1gfmh_0jump	Dd2HPX1gfmh_0jump.mp4	720	1280	poses/Dd2HPX1gfmh_0jump.tsv	wavs/Dd2HPX1gfmh_0jump.wav	14.967
 shuffle_neg_instagram_reel_CpTJK8rOCHn	instagram_reel_CpTJK8rOCHn.mp4	720	1280	poses/instagram_reel_CpTJK8rOCHn.tsv	wavs/instagram_reel_CpTJK8rOCHn.wav	56.367
-boxing_neg_VID_20261211_105205_124	VID_20261211_105205_124.mp4	360	640	poses/VID_20261211_105205_124.tsv	wavs/VID_20261211_105205_124.wav	27.000
 boxing_neg_VID_20261211_105416_745	VID_20261211_105416_745.mp4	360	640	poses/VID_20261211_105416_745.tsv	wavs/VID_20261211_105416_745.wav	34.233
 boxing_neg_VID_20261211_105456_950	VID_20261211_105456_950.mp4	360	640	poses/VID_20261211_105456_950.tsv	wavs/VID_20261211_105456_950.wav	59.733
-boxing_neg_VID_20261211_115449_066	VID_20261211_115449_066.mp4	360	640	poses/VID_20261211_115449_066.tsv	wavs/VID_20261211_115449_066.wav	44.867
 boxing_neg_VID_20261211_115532_244	VID_20261211_115532_244.mp4	360	640	poses/VID_20261211_115532_244.tsv	wavs/VID_20261211_115532_244.wav	55.600
-boxing_neg_VID_20261211_115633_422	VID_20261211_115633_422.mp4	360	640	poses/VID_20261211_115633_422.tsv	wavs/VID_20261211_115633_422.wav	35.500
+VID_20261211_115602_230	VID_20261211_115602_230.mp4	360	640	poses/VID_20261211_115602_230.tsv	wavs/VID_20261211_115602_230.wav	18.80
+VID_20261211_115858_235	VID_20261211_115858_235.mp4	360	640	poses/VID_20261211_115858_235.tsv	wavs/VID_20261211_115858_235.wav	24.80
+VID_20261211_115939_831	VID_20261211_115939_831.mp4	360	640	poses/VID_20261211_115939_831.tsv	wavs/VID_20261211_115939_831.wav	11.90
+VID_20261211_120020_072	VID_20261211_120020_072.mp4	360	640	poses/VID_20261211_120020_072.tsv	wavs/VID_20261211_120020_072.wav	24.30
+VID_20261211_120030_402	VID_20261211_120030_402.mp4	360	640	poses/VID_20261211_120030_402.tsv	wavs/VID_20261211_120030_402.wav	15.00
+VID_20261211_120310_327	VID_20261211_120310_327.mp4	360	640	poses/VID_20261211_120310_327.tsv	wavs/VID_20261211_120310_327.wav	28.20

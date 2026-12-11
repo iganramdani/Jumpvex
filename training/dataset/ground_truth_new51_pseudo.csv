@@ -1,11 +1,11 @@
 index,drive_id,file_name,duration_sec,ground_truth_jumps,method,notes
-65,VID_20261124_083349_736,VID_20261124_083349_736.mp4,19.51,40,Heavy v18 Teacher,"Heavy v18 Dual-Tier teacher (live=40, rescued=0)"
+65,VID_20261124_083349_736,VID_20261124_083349_736.mp4,19.51,34,VAR Physics Audit (Visual Verified),VAR-verified (prev 40): 21 alternating hops 0.5-8.5s + 13 synchronized Double-Unders 8.7-15.3s before IG outro at 15.8s
 66,VID_20261124_083400_923,VID_20261124_083400_923.mp4,22.39,36,Heavy v18 Teacher,"Heavy v18 Dual-Tier teacher (live=35, rescued=1)"
-67,VID_20261124_083448_396,VID_20261124_083448_396.mp4,20.95,34,Heavy v18 Teacher,"Heavy v18 Dual-Tier teacher (live=34, rescued=0)"
-68,VID_20261125_163005_377,VID_20261125_163005_377.mp4,21.44,84,Heavy v18 Teacher,Heavy v18 + IJRC Speed-Sprint teacher (284 SPM)
-69,VID_20261128_042808_887,VID_20261128_042808_887.mp4,15.68,27,Heavy v18 Teacher,"Heavy v18 Dual-Tier teacher (live=27, rescued=0)"
+67,VID_20261124_083448_396,VID_20261124_083448_396.mp4,20.95,44,VAR Physics Audit (Visual Verified),VAR-verified (prev 34): 44 steady rhythmic bounces 0.3-14.5s before walk-out and IG outro at 17.2s
+68,VID_20261125_163005_377,VID_20261125_163005_377.mp4,21.44,96,VAR Physics Audit (Visual Verified),VAR-verified (prev 84): 92 anti-phase alternating speed steps 0.0-12.6s + 2 trick jumps + 2 ending hops before IG outro at 17.2s
+69,VID_20261128_042808_887,VID_20261128_042808_887.mp4,15.68,32,VAR Physics Audit (Visual Verified),VAR-verified (prev 27): 32 periodic bounces 0.2-11.6s excluding flat pause before IG outro at 12.0s
 70,VID_20261128_043248_944,VID_20261128_043248_944.mp4,33.75,61,Heavy v18 Teacher,"Heavy v18 Dual-Tier teacher (live=61, rescued=0)"
-71,VID_20261128_045635_193,VID_20261128_045635_193.mp4,51.43,69,Heavy v18 Teacher,"Heavy v18 Dual-Tier teacher (live=69, rescued=0)"
+71,VID_20261128_045635_193,VID_20261128_045635_193.mp4,51.43,86,VAR Physics Audit (Visual Verified),VAR-verified (prev 69): 86 steady continuous jumps 0.3-47.5s matching audio slaps before IG outro at 48.2s
 72,VID_20261128_045742_748,VID_20261128_045742_748.mp4,19.16,0,Human Video Review (Zero-Jump),Indoor shuffle dance without rope (user video review); teacher pseudo count 24 is false
 73,VID_20261128_045755_315,VID_20261128_045755_315.mp4,17.54,0,Human Visual Zero-Jump Override,Pure shuffle dance without rope (0 jumps); corrected from false Heavy v18 pseudo-label
 74,VID_20261128_050035_626,VID_20261128_050035_626.mp4,28.66,0,Human Video Review (Zero-Jump),Three-person running-man dance without rope (user video review); teacher pseudo count 33 is false
@@ -19,9 +19,9 @@ index,drive_id,file_name,duration_sec,ground_truth_jumps,method,notes
 82,VID_20261128_081919_320,VID_20261128_081919_320.mp4,66.27,91,Heavy v18 Teacher,"Heavy v18 Dual-Tier teacher (live=90, rescued=1)"
 83,VID_20261128_082045_942,VID_20261128_082045_942.mp4,19.30,0,Human Video Review (Zero-Jump),Stadium-step dance without rope (user video review); teacher pseudo count 21 is false
 84,VID_20261128_082719_773,VID_20261128_082719_773.mp4,28.62,0,Human Video Review (Zero-Jump),Standing and gesturing before dance instruction without rope (user video review); teacher pseudo count 29 is false
-85,VID_20261128_085142_000,VID_20261128_085142_000.mp4,18.75,9,Heavy v18 Teacher,"Heavy v18 Dual-Tier teacher (live=9, rescued=0)"
+85,VID_20261128_085142_000,VID_20261128_085142_000.mp4,18.75,18,VAR Physics Audit (Visual Verified),VAR-verified (prev 9): 18 synchronized 2-foot jumps 4.0-14.5s before IG outro at 15.1s
 86,VID_20261128_110618_416,VID_20261128_110618_416.mp4,32.08,0,Human Video Review (Zero-Jump),Standing and gesturing training intro without rope (user video review); teacher pseudo count 49 is false
-87,VID_20261128_111127_394,VID_20261128_111127_394.mp4,29.29,41,Heavy v18 Teacher,"Heavy v18 Dual-Tier teacher (live=41, rescued=0)"
+87,VID_20261128_111127_394,VID_20261128_111127_394.mp4,29.29,57,VAR Physics Audit (Visual Verified),VAR-verified (prev 41): 57 continuous jumps 0.3-22.5s incl. 4 DU/TU spikes; excludes walk-out
 88,VID_20261128_111648_840,VID_20261128_111648_840.mp4,27.22,0,Heavy v18 Teacher,"Heavy v18 Dual-Tier teacher (live=0, rescued=0)"
 89,VID_20261128_111710_824,VID_20261128_111710_824.mp4,31.17,0,Human Video Review (Zero-Jump),Standing hand gestures without rope (user video review); teacher pseudo count 5 is false
 90,VID_20261128_111723_059,VID_20261128_111723_059.mp4,18.30,0,Human Video Review (Zero-Jump),Dance turns and steps without rope (user video review); teacher pseudo count 26 is false
@@ -37,18 +37,18 @@ index,drive_id,file_name,duration_sec,ground_truth_jumps,method,notes
 100,VID_20261128_112233_079,VID_20261128_112233_079.mp4,18.21,0,Human Video Review (Zero-Jump),Outdoor dance steps without rope (user video review); teacher pseudo count 7 is false
 101,VID_20261128_112307_618,VID_20261128_112307_618.mp4,18.21,0,Human Video Review (Zero-Jump),Rooftop dance steps without rope (user video review); teacher pseudo count 10 is false
 102,VID_20261128_112922_562,VID_20261128_112922_562.mp4,55.40,0,Human Video Review (Zero-Jump),House-step dance against dark studio wall without rope (user video review); teacher pseudo count 101 is false
-103,VID_20261128_112959_788,VID_20261128_112959_788.mp4,27.56,69,Heavy v18 Teacher,"Heavy v18 Dual-Tier teacher (live=69, rescued=0)"
+103,VID_20261128_112959_788,VID_20261128_112959_788.mp4,27.56,52,VAR Physics Audit (Visual Verified),VAR-verified (prev 69): 52 prominent anti-phase alternating steps 5.8-27.3s; excludes 0.0-5.5s flat-ankle walk-in
 104,VID_20261129_015000_328,VID_20261129_015000_328.mp4,18.51,21,Heavy v18 Teacher,"Heavy v18 Dual-Tier teacher (live=21, rescued=0)"
-105,VID_20261129_110110_092,VID_20261129_110110_092.mp4,23.44,40,Heavy v18 Teacher,"Heavy v18 Dual-Tier teacher (live=40, rescued=0)"
-106,VID_20261130_024408_620,VID_20261130_024408_620.mp4,19.72,76,Heavy v18 Teacher,Heavy v18 + IJRC Speed-Sprint teacher (285 SPM)
+105,VID_20261129_110110_092,VID_20261129_110110_092.mp4,23.44,34,VAR Physics Audit (Visual Verified),VAR-verified (prev 40): 3 opening + 8 double-foot + 10 alternating + 13 double-foot jumps; excludes 0.0-2.3s flat-ankle swings
+106,VID_20261130_024408_620,VID_20261130_024408_620.mp4,19.72,69,VAR Physics Audit (Visual Verified),VAR-verified (prev 76): 69 fast alternating speed-steps 3.5-9.0s and 10.0-15.5s excluding 9.0-9.8s pause and IG outro at 16.1s
 107,VID_20261130_030410_202,VID_20261130_030410_202.mp4,18.54,79,Human Manual,"Human Manual Count (IJRC speed-sprint baju hitam, 466 SPM)"
-108,VID_20261130_030554_864,VID_20261130_030554_864.mp4,24.83,32,Heavy v18 Teacher,"Heavy v18 Dual-Tier teacher (live=32, rescued=0)"
+108,VID_20261130_030554_864,VID_20261130_030554_864.mp4,24.83,35,VAR Physics Audit (Visual Verified),VAR-verified (prev 32): 34 steady bounces 7.4-20.5s + 1 opening hop at 1.8s before IG outro at 21.2s
 109,VID_20261130_030647_646,VID_20261130_030647_646.mp4,43.42,102,Heavy v18 Teacher,"Heavy v18 Dual-Tier teacher (live=102, rescued=0)"
 110,VID_20261130_030849_399,VID_20261130_030849_399.mp4,30.11,58,Heavy v18 Teacher,"Heavy v18 Dual-Tier teacher (live=58, rescued=0)"
-111,VID_20261130_065845_547,VID_20261130_065845_547.mp4,37.96,118,Heavy v18 Teacher,"Heavy v18 Dual-Tier teacher (live=118, rescued=0)"
+111,VID_20261130_065845_547,VID_20261130_065845_547.mp4,37.96,140,VAR Physics Audit (Visual Verified),VAR-verified (prev 118): 140 fast alternating steps 1.5-32.0s before IG outro at 34.2s
 112,VID_20261130_072347_585,VID_20261130_072347_585.mp4,17.19,28,Heavy v18 Teacher,"Heavy v18 Dual-Tier teacher (live=28, rescued=0)"
 113,VID_20261130_110149_139,VID_20261130_110149_139.mp4,15.84,23,Heavy v18 Teacher,"Heavy v18 Dual-Tier teacher (live=23, rescued=0)"
-114,VID_20261130_212622_609,VID_20261130_212622_609.mp4,14.29,31,Heavy v18 Teacher,"Heavy v18 Dual-Tier teacher (live=31, rescued=0)"
+114,VID_20261130_212622_609,VID_20261130_212622_609.mp4,14.29,39,VAR Physics + MP4 Visual Verified,MP4+VAR-verified (prev 31): official IJRU scoreboard rises 175->19x right-foot = 39 alternating steps before IG outro at 10.0s
 115,VID_20261201_100602_853,VID_20261201_100602_853.mp4,24.97,95,Human Manual,"Human Manual Count (IJRC speed-sprint baju kuning, 363 SPM)"
 116,VID_20261207_061714_835_41jump,VID_20261207_061714_835_41jump.mp4,28.08,41,User Manual Visual,User new video: low-lift 4-5cm boxer skip / heel-to-toe (~41 jumps)
 117,VID_20261207_062200_956_77jump,VID_20261207_062200_956_77jump.mp4,31.50,77,User Manual Visual,User new video: low-lift 4-5cm boxer skip / heel-to-toe (~77 jumps)

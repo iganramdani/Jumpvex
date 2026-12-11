@@ -30,6 +30,8 @@ class PocketImuEngine {
         const val MAX_FLIGHT_MS = 680L
         const val DOUBLE_UNDER_FLIGHT_MS = 260L
         const val MIN_LANDING_IMPULSE_MS2 = 8.5f
+        const val ADAPTIVE_LANDING_MIN_MS2 = 6.5f
+        const val ADAPTIVE_LANDING_MAX_MS2 = 11.5f
         const val FREEFALL_ENTER_MS2 = -3.2f
         const val REFRACTORY_MS = 190L
         const val GRAVITY_EMA_ALPHA = 0.08f
@@ -46,6 +48,8 @@ class PocketImuEngine {
     private var freeFallStartMs = -1L
     private var minFreeFallAccel = 0f
     private var lastJumpMs = -10_000L
+    private var adaptiveLandingThreshold = MIN_LANDING_IMPULSE_MS2
+    private var impactPeakEma = MIN_LANDING_IMPULSE_MS2
 
     var totalJumps: Int = 0
         private set
@@ -64,6 +68,8 @@ class PocketImuEngine {
         freeFallStartMs = -1L
         minFreeFallAccel = 0f
         lastJumpMs = -10_000L
+        adaptiveLandingThreshold = MIN_LANDING_IMPULSE_MS2
+        impactPeakEma = MIN_LANDING_IMPULSE_MS2
         totalJumps = 0
         doubleUnderCount = 0
         lastVerticalAccelMs2 = 0f
@@ -96,6 +102,7 @@ class PocketImuEngine {
         // Dot product with upward unit vector (-g / ||g||) so upward push > 0, free-fall < 0
         val rawVert = -(ax * gx + ay * gy + az * gz) / gMag
         smoothedVert += VERT_EMA_ALPHA * (rawVert - smoothedVert)
+        if (abs(smoothedVert) < 1e-12f) smoothedVert = 0f
         lastVerticalAccelMs2 = smoothedVert
 
         if (!inFreeFall) {
@@ -117,12 +124,15 @@ class PocketImuEngine {
             return null
         }
 
-        // Landing impulse confirmation (rejects gentle walking steps)
-        if (smoothedVert >= MIN_LANDING_IMPULSE_MS2) {
+        // Landing impulse confirmation with adaptive post-warmup threshold (Zero-GC)
+        val effLandingThresh = if (totalJumps >= 3) adaptiveLandingThreshold else MIN_LANDING_IMPULSE_MS2
+        if (smoothedVert >= effLandingThresh) {
             inFreeFall = false
             if (elapsedFlight >= MIN_FLIGHT_MS && abs(minFreeFallAccel) >= 4.0f) {
                 lastJumpMs = timestampMs
                 totalJumps++
+                impactPeakEma += 0.25f * (smoothedVert - impactPeakEma)
+                adaptiveLandingThreshold = (impactPeakEma * 0.62f).coerceIn(ADAPTIVE_LANDING_MIN_MS2, ADAPTIVE_LANDING_MAX_MS2)
                 val isDu = elapsedFlight >= DOUBLE_UNDER_FLIGHT_MS
                 if (isDu) doubleUnderCount++
                 return PocketJumpEvent(

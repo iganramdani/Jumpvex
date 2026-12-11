@@ -1289,7 +1289,15 @@ class VideoJumpAnalyzer(private val context: Context) {
                             studioOnnxPrimaryLoaded = true
                             val temporals = onnx.analyzeSequence(collectedFeatures)
                             val cleanWhipAll = if (hadAudio && audioFlux200Hz.isNotEmpty()) {
-                                NeuralAudioRopeIsolator.isolateCleanWhipSeries(audioFlux200Hz)
+                                val coinc = NeuralAudioRopeIsolator.isolateSubBandCoincidentSeries(audioFlux200Hz)
+                                var hasCoinc = false
+                                for (k in coinc.indices) {
+                                    if (coinc[k] > 1e-4f) {
+                                        hasCoinc = true
+                                        break
+                                    }
+                                }
+                                if (hasCoinc) coinc else NeuralAudioRopeIsolator.isolateCleanWhipSeries(audioFlux200Hz)
                             } else {
                                 FloatArray(0)
                             }

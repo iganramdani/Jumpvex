@@ -64,7 +64,6 @@ no,drive_id,filename,duration_s,ground_truth_jumps,method,notes
 63,1-AHgLx3mD0YZMl_v7WlPVZM_kwHBPAnz,VID_20261123_080907_287.mp4,25.6,51,Human Visual + Raw Curve,Side-profile shuffle skipping @sami.jumps (1.6-21.3s); IG outro 21.6-25.6s excluded
 64,15yjnEEtEndyc4hN2K6dNC3Xsc3H8p9gJ,VID_20261125_163053_520.mp4,36.0,194,Human Visual + Raw Curve,IJRC 30s Stage Speed Sprint @D.LEE___1 (96 steps pre-trip + 98 steps post-trip = 194 steps / 97 Right-Foot Judge Score)
 101,1lNwmUCGpyJM0bmaRLv_Jh_ZY6b8YSf2W,B9g15IxopP1_0jump.mp4,57.467,0,Human Visual Zero-Jump Hard Negative,Shuffle/dance hard-negative from Drive folder Suffle Negative; full-duration negative interval
-102,12KrMak2SrUrPbKYV0RTj0f0waMKGPc-A,Bfojs6PhZLj_0jump.mp4,35.367,0,Human Visual Zero-Jump Hard Negative,Shuffle/dance hard-negative from Drive folder Suffle Negative; full-duration negative interval
 103,15Bqqkhc3pg3TXW7LhkaMDmezDub51rJb,BpVrVXFnFQK_0jump.mp4,44.072,0,Human Visual Zero-Jump Hard Negative,Shuffle/dance hard-negative from Drive folder Suffle Negative; full-duration negative interval
 104,1b3XO4p8L0wDN41aMz-4XHI5J0fLXqOv7,BZcZz3ZHqr6_0jump.mp4,60.033,0,Human Visual Zero-Jump Hard Negative,Shuffle/dance hard-negative from Drive folder Suffle Negative; full-duration negative interval
 105,1_S5aGSS4CDxSTudUvxJa6jC5_NMtkUzE,C8t7xYeM7qC_0jump.mp4,20.233,0,Human Visual Zero-Jump Hard Negative,Shuffle/dance hard-negative from Drive folder Suffle Negative; full-duration negative interval
@@ -82,7 +81,6 @@ no,drive_id,filename,duration_s,ground_truth_jumps,method,notes
 117,1fx1QPnfEuh54QeXZw7dDzjt-hp4zvKXQ,CSE66t6KmNP_0jump.mp4,35.767,0,Human Visual Zero-Jump Hard Negative,Shuffle/dance hard-negative from Drive folder Suffle Negative; full-duration negative interval
 118,1R3WSZP1eee3BQwCei0yoN9WuftMwzvUb,CSKcNTrnlAQ_0jump.mp4,35.067,0,Human Visual Zero-Jump Hard Negative,Shuffle/dance hard-negative from Drive folder Suffle Negative; full-duration negative interval
 119,1g90KINABW0Bclr5ooqokVE-06BWbzGjQ,Cuo6Kmmtsj__0jump.mp4,11.367,0,Human Visual Zero-Jump Hard Negative,Shuffle/dance hard-negative from Drive folder Suffle Negative; full-duration negative interval
-120,10IHJtMhhApL0-9pLp0DPTRNBzZM6sY7W,Cw5o2dqtig4_0jump.mp4,36.367,0,Human Visual Zero-Jump Hard Negative,Shuffle/dance hard-negative from Drive folder Suffle Negative; full-duration negative interval
 121,19LOR-fDbS5ZRUssrtKZYZMQ0PuBSsuzb,CYZar6Xq9DO_0jump.mp4,13.167,0,Human Visual Zero-Jump Hard Negative,Shuffle/dance hard-negative from Drive folder Suffle Negative; full-duration negative interval
 122,1V8X6kTXfhgqA9whFoef0CjkXLginxbiC,CZHh_QVqv9__0jump.mp4,14.400,0,Human Visual Zero-Jump Hard Negative,Shuffle/dance hard-negative from Drive folder Suffle Negative; full-duration negative interval
 123,1xR_45FCj5O6MbJZU7mg-MdAyx7ydHrwB,CZt2R35jXZk_0jump.mp4,14.933,0,Human Visual Zero-Jump Hard Negative,Shuffle/dance hard-negative from Drive folder Suffle Negative; full-duration negative interval
@@ -90,9 +88,12 @@ no,drive_id,filename,duration_s,ground_truth_jumps,method,notes
 125,15eT0x0fDO-eiFRxdXpHqZ_8Jm30S6RdL,DcRI-guKCXn_0jump.mp4,35.667,0,Human Visual Zero-Jump Hard Negative,Shuffle/dance hard-negative from Drive folder Suffle Negative; full-duration negative interval
 126,1hel31os0QDB9hRPtpi1ku7ArDS_Ku-R2,Dd2HPX1gfmh_0jump.mp4,14.967,0,Human Visual Zero-Jump Hard Negative,Shuffle/dance hard-negative from Drive folder Suffle Negative; full-duration negative interval
 127,1vIxufCrBsSAnl1CsTcDxC22uJ4IBC621,instagram_reel_CpTJK8rOCHn.mp4,56.367,0,Human Visual Zero-Jump Hard Negative,Shuffle/dance hard-negative from Drive folder Suffle Negative; full-duration negative interval
-128,1p6oQNr9hVuuT9qDTWpOcP2n8ZMG4N_lH,VID_20261211_105205_124.mp4,27.000,0,Human Visual Zero-Jump Hard Negative,Boxing dance and footwork without rope (@mustyyboxing, outdoor dark); full-duration negative interval
 129,1qLUNe7yVkoq2wAwSRiTaI3EaztV1fAaL,VID_20261211_105416_745.mp4,34.233,0,Human Visual Zero-Jump Hard Negative,Boxing footwork Level 1-4 drill without rope (@almaskhanboxing); full-duration negative interval
 130,1hThC2WT20zc67aFuLiRlN4Yk66w0JKrJ,VID_20261211_105456_950.mp4,59.733,0,Human Visual Zero-Jump Hard Negative,Boxing footwork Level 1-4 drill without rope (@almaskhanboxing); full-duration negative interval
-131,1gkIRaZGdZ7AqD7nkIczHVGFgzWdWXt3j,VID_20261211_115449_066.mp4,44.867,0,Human Visual Zero-Jump Hard Negative,Fast shadowboxing and footwork without rope (@emal_hamdam); full-duration negative interval
 132,12QWm3spYSsQY6WtKBAWQHduNjbc5jO8u,VID_20261211_115532_244.mp4,55.600,0,Human Visual Zero-Jump Hard Negative,Boxing dance hoodie Level 1-3 without rope (@almaskhanboxing); full-duration negative interval
-133,1FHEuK_p-NQdhvM6ySqH6L4bd-C4iZBVf,VID_20261211_115633_422.mp4,35.500,0,Human Visual Zero-Jump Hard Negative,Outdoor Footwork Boxing Level 1-4 without rope (@bayoxz.id); full-duration negative interval
+133,gdrive_jumprope_positive_20261211,VID_20261211_115602_230.mp4,18.800,43,VAR Physics Audit (Visual Verified),VAR-verified new positive: 43 boxer-step/alternating jumps 0.2-15.0s before IG outro
+134,gdrive_jumprope_positive_20261211,VID_20261211_115858_235.mp4,24.800,38,VAR Physics Audit (Visual Verified),VAR-verified new positive: 38 freestyle alternating jumps 0.2-21.0s before IG outro
+135,gdrive_jumprope_positive_20261211,VID_20261211_115939_831.mp4,11.900,26,VAR Physics Audit (Visual Verified),VAR-verified new positive: 26 synchronized 2-foot jumps (15 + 1 DU + 10) before IG outro
+136,gdrive_jumprope_positive_20261211,VID_20261211_120020_072.mp4,24.300,57,VAR Physics Audit (Visual Verified),VAR-verified new positive: 57 continuous jumps with clear rope slaps 0.5-19.6s before IG outro
+137,gdrive_jumprope_positive_20261211,VID_20261211_120030_402.mp4,15.000,28,VAR Physics Audit (Visual Verified),VAR-verified new positive: 28 steady jumps 0.9-10.6s before IG outro
+138,gdrive_jumprope_positive_20261211,VID_20261211_120310_327.mp4,28.200,56,VAR Physics Audit (Visual Verified),VAR-verified new positive: 56 freestyle jumps 0.3-24.0s excluding walk-out and IG outro

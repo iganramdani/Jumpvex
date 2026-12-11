@@ -12,7 +12,8 @@ internal object Camera2Policy {
     ): Selection {
         if (hardwareLevel == null || hardwareLevel == 2) return Selection(null, null, null)
         var fps: Fps? = null
-        if (sprint) {
+        // Lock 60 FPS for sprint or bright-light standard sessions to halve rope motion blur
+        if (sprint || !lowLight) {
             var fallback = -1
             var i = 0
             while (i + 1 < fpsPairs.size) {

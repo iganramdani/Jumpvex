@@ -1,9 +1,9 @@
 {
-  "experiment_id": "exp-027a-v21-159vid-bouncevol",
+  "experiment_id": "exp-028a-v21-160vid-cleangt-orbit2d-ch19",
   "parent_run_id": "kaggle-v11-exp025a",
   "author": "agent",
-  "hypothesis": "Adding 6 new boxing-footwork/shadowboxing hard-negative videos (153->159 videos, 61->67 negatives, 108 source groups) and 3 ONNX-safe 31-frame rolling volatility channels (ch0 hipMidYNorm, ch1 shoulderMidYNorm, ch10 wristSpanNorm) to StudioMultiScaleGru._kinematic_coupling on top of champion exp-025A (hidden=48, 69.22% Strict) will directly separate wild non-rope bounce (1.64-1.82x std) from metronomic jump rope, slashing negative FP and pushing OOF Strict Acc past 73%.",
-  "code_diff_summary": "Ingest 6 verified boxing-footwork hard-negative videos (poses/*.tsv + wavs/*.wav + manifest/GT/intervals/groups/zero_jump) bringing dataset to 159 videos (67 negatives, 108 groups); expand StudioMultiScaleGru._kinematic_coupling from 10->13 channels with 31-frame rolling std of ch0/ch1/ch10 in train_v20.py + paired unit test; sync exp-026A/B Flight Recorder logs (21 runs); configure exp-027A (clean) vs exp-027B (mild jitter 0.04 + time_mask 0.15).",
+  "hypothesis": "Combining 13 visually verified VAR GT corrections (+66 net / 138 abs jumps fixed), 6 new positive videos (160 train videos, 6104 GT jumps), 11-ch 2D wrist_orbit_2d coupling (replacing boomerang bouncevol), and unmasked ch19 opticalSubFootRopeEnergy (p_ch19_drop=0.25 after Colab Drive backfill) will slash ropeless hard-negative FP and push OOF Strict Acc past 78% toward the 80% promotion gate.",
+  "code_diff_summary": "Sync exp-027A/B Flight Recorder logs (23 runs); apply 13 VAR-verified GT fixes in ground_truth_new51_pseudo.csv; ingest 6 new positive videos (+248 jumps -> 160 train); expand Hold-Out to 26 videos (6 diverse negatives, 0 leaks) with [ALLOW-EVAL-EDIT]; upgrade all 4 senses (OpticalRopeTracker causal overhead-to-subfoot phase lock, backfill_ch19_optical.py Sobel cable sweep, VideoJumpAnalyzer/NeuralVarEngine [AI-06] sub-band coincidence parity, train_v20.py 11-ch 2D wrist_orbit_2d, PocketImuEngine adaptive threshold + denormal flush, Camera2Policy bright-light 60 FPS); enable p_ch19_drop=0.25 for exp-028A/B.",
   "model": {
     "studio_arch": "v20",
     "studio_hidden": 48,
@@ -25,7 +25,7 @@
     "count_loss_weight": 0.35,
     "hard_neg_mult": 4.0,
     "p_audio_dropout": 0.35,
-    "p_ch19_drop": 1.0,
+    "p_ch19_drop": 0.25,
     "feature_noise_std": 0.0,
     "time_mask_prob": 0.0
   }
