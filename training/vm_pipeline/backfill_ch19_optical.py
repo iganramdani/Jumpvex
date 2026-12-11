@@ -102,11 +102,12 @@ def extract_optical_series(mp4_path: Path, rows) -> list[tuple[float, float]]:
                     ank_x = int(0.5 * (la[0] + ra[0]))
                     span = max(36, int(abs(la[0] - ra[0]) * 1.8))
                     y0 = max(0, min(h - 10, ank_y - 4))
-                    y1 = min(h, y0 + max(16, int(0.08 * h)))
-                    x0 = max(0, ank_x - span // 2)
-                    x1 = min(w, ank_x + span // 2)
-                    if y1 > y0 + 2 and x1 > x0 + 2:
-                        roi = cv2.resize(gray[y0:y1, x0:x1], (80, 24), interpolation=cv2.INTER_AREA)
+                    y1 = max(0, min(h, y0 + max(16, int(0.08 * h))))
+                    x0 = max(0, min(w - 4, ank_x - span // 2))
+                    x1 = max(0, min(w, ank_x + span // 2))
+                    sub_patch = gray[y0:y1, x0:x1]
+                    if sub_patch.shape[0] > 2 and sub_patch.shape[1] > 2:
+                        roi = cv2.resize(sub_patch, (80, 24), interpolation=cv2.INTER_AREA)
                         if bg_sub is None:
                             bg_sub = roi.copy()
                         else:
@@ -124,12 +125,13 @@ def extract_optical_series(mp4_path: Path, rows) -> list[tuple[float, float]]:
                 nose = lm.get("NOSE")
                 if nose and nose[2] >= 0.25:
                     nx, ny = int(nose[0]), int(nose[1])
-                    oy1 = max(8, ny - int(0.06 * h))
-                    oy0 = max(0, oy1 - max(16, int(0.08 * h)))
-                    ox0 = max(0, nx - max(32, int(0.12 * w)))
-                    ox1 = min(w, nx + max(32, int(0.12 * w)))
-                    if oy1 > oy0 + 2 and ox1 > ox0 + 2:
-                        roi_o = cv2.resize(gray[oy0:oy1, ox0:ox1], (64, 20), interpolation=cv2.INTER_AREA)
+                    oy1 = max(0, min(h, ny - int(0.06 * h)))
+                    oy0 = max(0, min(h, oy1 - max(16, int(0.08 * h))))
+                    ox0 = max(0, min(w, nx - max(32, int(0.12 * w))))
+                    ox1 = max(0, min(w, nx + max(32, int(0.12 * w))))
+                    ovh_patch = gray[oy0:oy1, ox0:ox1]
+                    if ovh_patch.shape[0] > 2 and ovh_patch.shape[1] > 2:
+                        roi_o = cv2.resize(ovh_patch, (64, 20), interpolation=cv2.INTER_AREA)
                         if prev_ovh is not None:
                             ovh_e = float(np.mean(np.abs((roi_o - prev_ovh) - flicker_delta)))
                         prev_ovh = roi_o

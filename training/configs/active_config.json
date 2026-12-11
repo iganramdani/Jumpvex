@@ -1,21 +1,21 @@
 {
-  "experiment_id": "exp-028a-v21-160vid-cleangt-orbit2d-ch19",
-  "parent_run_id": "kaggle-v11-exp025a",
+  "experiment_id": "exp-029a-v21-10ch-antigoodhart-ch19clean-antifit",
+  "parent_run_id": "kaggle-b9-exp028b",
   "author": "agent",
-  "hypothesis": "Combining 13 visually verified VAR GT corrections (+66 net / 138 abs jumps fixed), 6 new positive videos (160 train videos, 6104 GT jumps), 11-ch 2D wrist_orbit_2d coupling (replacing boomerang bouncevol), and unmasked ch19 opticalSubFootRopeEnergy (p_ch19_drop=0.25 after Colab Drive backfill) will slash ropeless hard-negative FP and push OOF Strict Acc past 78% toward the 80% promotion gate.",
-  "code_diff_summary": "Sync exp-027A/B Flight Recorder logs (23 runs); apply 13 VAR-verified GT fixes in ground_truth_new51_pseudo.csv; ingest 6 new positive videos (+248 jumps -> 160 train); expand Hold-Out to 26 videos (6 diverse negatives, 0 leaks) with [ALLOW-EVAL-EDIT]; upgrade all 4 senses (OpticalRopeTracker causal overhead-to-subfoot phase lock, backfill_ch19_optical.py Sobel cable sweep, VideoJumpAnalyzer/NeuralVarEngine [AI-06] sub-band coincidence parity, train_v20.py 11-ch 2D wrist_orbit_2d, PocketImuEngine adaptive threshold + denormal flush, Camera2Policy bright-light 60 FPS); enable p_ch19_drop=0.25 for exp-028A/B.",
+  "hypothesis": "Removing the empirically inverted wrist_orbit_2d channel (AUC 0.426 on boxing negatives, returning _kinematic_coupling to 10 channels), fixing Goodhart's Law in checkpoint_selection_score (capping agg80 at 0.60 and weighting val_loss -0.80 so folds pick the generalization sweet spot instead of overfit Ep 62-70), decoupling ch18/ch19 optical dropout (eliminating 40% ch19 double-dropout), and pairing balanced negative weights with mild anti-overfit augmentation (feature_noise_std=0.06, time_mask_prob=0.10, p_ch19_drop=0.05) will push OOF Strict Acc past 73% and slash negative FP below 350.",
+  "code_diff_summary": "Sync exp-028A/B Kaggle logs to Flight Recorder (25 runs); remove inverted wrist_orbit_2d from StudioMultiScaleGru._kinematic_coupling (11->10 ch); fix Goodhart's Law in checkpoint_selection_score; decouple opt_drop (ch18 only) from p_ch19_drop (ch19 only) in train_v20.py + paired unit tests in test_train_v20.py; configure exp-029A (p_ch19_drop=0.05) vs exp-029B (p_ch19_drop=1.0) A/B duel.",
   "model": {
     "studio_arch": "v20",
     "studio_hidden": 48,
-    "shuffle_veto_scale": 4.5,
+    "shuffle_veto_scale": 3.5,
     "shuffle_veto_thresh": 0.40,
-    "margin_weight": 3.0,
-    "shuffle_loss_weight": 0.70,
+    "margin_weight": 2.0,
+    "shuffle_loss_weight": 0.60,
     "head_dropout": 0.45
   },
   "training": {
-    "epochs": 120,
-    "oof_epochs": 70,
+    "epochs": 100,
+    "oof_epochs": 55,
     "batch_size": 64,
     "lr": 0.0008,
     "weight_decay": 0.03,
@@ -23,10 +23,10 @@
     "pos_weight": 3.5,
     "focal_gamma": 0.25,
     "count_loss_weight": 0.35,
-    "hard_neg_mult": 4.0,
+    "hard_neg_mult": 2.5,
     "p_audio_dropout": 0.35,
-    "p_ch19_drop": 0.25,
-    "feature_noise_std": 0.0,
-    "time_mask_prob": 0.0
+    "p_ch19_drop": 0.05,
+    "feature_noise_std": 0.06,
+    "time_mask_prob": 0.10
   }
 }

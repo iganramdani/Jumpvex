@@ -358,23 +358,21 @@ class TrainV20Tests(unittest.TestCase):
         x_swing[0, :, 12] = torch.tensor([(-1.0) ** i * 2.0 for i in range(40)])
         c_rope = studio._kinematic_coupling(x_rope)
         c_swing = studio._kinematic_coupling(x_swing)
-        self.assertEqual(c_rope.shape[-1], 11)
+        self.assertEqual(c_rope.shape[-1], 10)
         self.assertTrue(torch.isfinite(c_rope).all() and torch.isfinite(c_swing).all())
         self.assertLess(float(c_rope[0, 20, 9]), 0.05)
         self.assertGreater(float(c_swing[0, 20, 9]), 1.5)
         self.assertGreater(float(c_swing[0, 20, 8]), 3.0)
-        # 2D Wrist Orbital Circularity (ch10): circular rope orbit > 0.15 while linear back-and-forth punch cancels near 0
-        t_rad = torch.linspace(0.0, 4.0 * 3.14159265, 40)
-        x_orbit = torch.zeros((1, 40, 20))
-        x_orbit[0, :, 10] = torch.cos(t_rad)
-        x_orbit[0, :, 11] = torch.sin(t_rad)
-        x_linear = torch.zeros((1, 40, 20))
-        x_linear[0, :, 10] = torch.cos(t_rad)
-        x_linear[0, :, 11] = torch.cos(t_rad)
-        c_orbit = studio._kinematic_coupling(x_orbit)
-        c_linear = studio._kinematic_coupling(x_linear)
-        self.assertGreater(float(c_orbit[0, 20, 10]), 0.15)
-        self.assertLess(float(c_linear[0, 20, 10]), 0.05)
+
+    def test_exp029_antigoodhart_checkpoint_score_rejects_overfit_late_epoch(self):
+        # Balanced mid-epoch sweet spot must beat overfit late epoch (higher agg80 but worse val_loss & neg_max)
+        sweet_spot = v20.checkpoint_selection_score(val_mean=0.60, agg80=0.60, val_neg_max=0.80, val_neg_over50=0.03)
+        overfit_late = v20.checkpoint_selection_score(val_mean=0.85, agg80=0.95, val_neg_max=0.99, val_neg_over50=0.06)
+        self.assertGreater(sweet_spot, overfit_late)
+        # Capping agg80 at 0.60 means pushing agg80 from 0.60 -> 0.99 gives zero extra reward
+        s_cap_lo = v20.checkpoint_selection_score(val_mean=0.60, agg80=0.60, val_neg_max=0.75, val_neg_over50=0.01)
+        s_cap_hi = v20.checkpoint_selection_score(val_mean=0.60, agg80=0.99, val_neg_max=0.75, val_neg_over50=0.01)
+        self.assertAlmostEqual(s_cap_lo, s_cap_hi, places=6)
 
 
     def test_exp026_studio_hidden_and_antifit_augment(self):

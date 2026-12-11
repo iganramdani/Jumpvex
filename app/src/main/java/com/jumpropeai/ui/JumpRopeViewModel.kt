@@ -25,7 +25,8 @@ import com.jumpropeai.ai.PlyometricSnapshot
 import com.jumpropeai.ai.PoseFrame
 import com.jumpropeai.ai.signal.FeatureFrame
 import com.jumpropeai.ai.signal.KinematicSignalExtractor
-import com.jumpropeai.ai.temporal.LiveCausalJvx8Core
+import com.jumpropeai.ai.temporal.LiveTemporalLoader
+import com.jumpropeai.ai.temporal.TemporalCore
 import com.jumpropeai.ai.temporal.TemporalOutput
 import com.jumpropeai.ai.trick.TrickClassifier
 import com.jumpropeai.ai.SplitBattleArenaEngine
@@ -206,11 +207,20 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
     private val jumpDetector = JumpDetector()
     private val fusionEngine = FusionEngine()
     private val liveSignalExtractorV18 = KinematicSignalExtractor()
-    private val liveJvx8Core: LiveCausalJvx8Core = runCatching {
-        application.applicationContext.assets.open("models/live_causal_v18.jvxmodel").use { stream ->
-            LiveCausalJvx8Core.fromStream(stream, failLoudOnError = false)
-        }
-    }.getOrElse { LiveCausalJvx8Core.fromBytes(ByteArray(0), failLoudOnError = false) }
+    private val liveTemporalCore: TemporalCore = LiveTemporalLoader.loadBestLiveCore(
+        openAsset = { path -> runCatching { application.applicationContext.assets.open(path) }.getOrNull() },
+        failLoudOnError = false
+    )
+    private val liveGridFeature = FeatureFrame(
+        timestampMs = 0L,
+        channels = FloatArray(FeatureFrame.NUM_CHANNELS),
+        torsoScalePx = 120f,
+        legScalePx = 140f,
+        meanDistalConf = 0f,
+        hasWorld3D = false,
+        isFrontFacing = true
+    )
+    private val liveAudioWindowScratch = FloatArray(2)
     private val liveTrickClassifierV18 = TrickClassifier()
     private var latestLiveNeuralPred: NeuralFramePrediction = NeuralFramePrediction()
     private var latestLiveTemporalV18: TemporalOutput? = null
@@ -652,7 +662,8 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
         val candidate = result.candidate
         val shouldPollBeatAudio = isCountingAllowed && useAudio && (nowMs - lastAudioBeatPollMs >= 500L)
 
-        val audioSnapshot = if (isCountingAllowed && useAudio) {
+        val needFullAudioSnapshot = isCountingAllowed && useAudio && (candidate != null || shouldPollBeatAudio)
+        val audioSnapshot = if (needFullAudioSnapshot) {
             if (shouldPollBeatAudio) lastAudioBeatPollMs = nowMs
             stftAudioEngine.snapshotHistory()
         } else {
@@ -660,26 +671,30 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
         }
 
         val liveNeural = if (isCountingAllowed) {
-            val latestAudioWhip = audioSnapshot.lastOrNull()?.coincidentJumpEnergy ?: 0f
+            val hasAudioWin = useAudio && stftAudioEngine.sampleWindowFeatures(
+                centerTsMs = nowMs,
+                halfWindowMs = 15L,
+                outWhipAndMadZ = liveAudioWindowScratch
+            )
+            val latestAudioWhip = if (hasAudioWin) liveAudioWindowScratch[0] else 0f
+            val latestAudioMadZ = if (hasAudioWin) liveAudioWindowScratch[1] else 0f
             var temporalV18: TemporalOutput? = latestLiveTemporalV18
             liveSignalExtractorV18.extractResampledTo30Fps(
                 frame = frame,
                 audioHpssWhipFlux = latestAudioWhip,
-                audioLocalMadZ = (latestAudioWhip * 2.5f).coerceIn(0f, 6f),
+                audioLocalMadZ = latestAudioMadZ,
                 opticalKneeAnkleEnergy = latestOpticalKneeAnkleEnergy,
                 opticalSubFootRopeEnergy = latestOpticalSubFootRopeEnergy
             ) { gridTsNs, gridChannels ->
-                val gridFeat = FeatureFrame(
-                    timestampMs = gridTsNs / 1_000_000L,
-                    channels = gridChannels,
-                    torsoScalePx = 1f,
-                    legScalePx = 1f,
-                    meanDistalConf = gridChannels[15],
-                    hasWorld3D = false,
-                    isFrontFacing = true
-                )
-                liveTrickClassifierV18.observeFrame(frame, gridFeat)
-                val stepOut = liveJvx8Core.step(gridFeat)
+                System.arraycopy(gridChannels, 0, liveGridFeature.channels, 0, FeatureFrame.NUM_CHANNELS)
+                liveGridFeature.timestampMs = gridTsNs / 1_000_000L
+                liveGridFeature.torsoScalePx = liveSignalExtractorV18.lastTorsoScalePx
+                liveGridFeature.legScalePx = liveSignalExtractorV18.lastLegScalePx
+                liveGridFeature.meanDistalConf = gridChannels[15]
+                liveGridFeature.hasWorld3D = liveSignalExtractorV18.lastHasWorld3D
+                liveGridFeature.isFrontFacing = liveSignalExtractorV18.lastIsFrontFacing
+                liveTrickClassifierV18.observeFrame(frame, liveGridFeature)
+                val stepOut = liveTemporalCore.step(liveGridFeature)
                 if (stepOut != null) temporalV18 = stepOut
             }
             latestLiveTemporalV18 = temporalV18
@@ -1217,7 +1232,7 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
         jumpDetector.reset()
         fusionEngine.reset()
         liveSignalExtractorV18.reset()
-        liveJvx8Core.reset()
+        liveTemporalCore.reset()
         liveTrickClassifierV18.reset()
         latestLiveNeuralPred = NeuralFramePrediction()
         latestLiveTemporalV18 = null
@@ -1286,7 +1301,7 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
         jumpDetector.reset()
         fusionEngine.reset()
         liveSignalExtractorV18.reset()
-        liveJvx8Core.reset()
+        liveTemporalCore.reset()
         liveTrickClassifierV18.reset()
         latestLiveNeuralPred = NeuralFramePrediction()
         latestLiveTemporalV18 = null

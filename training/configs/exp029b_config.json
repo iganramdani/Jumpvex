@@ -1,0 +1,32 @@
+{
+  "experiment_id": "exp-029b-v21-10ch-antigoodhart-ch19mask-antifit",
+  "parent_run_id": "kaggle-b9-exp028b",
+  "author": "agent",
+  "hypothesis": "Running an identical control arm to exp-029A (10-ch _kinematic_coupling without inverted wrist_orbit_2d, anti-Goodhart checkpoint_selection_score, decoupled ch18/ch19 dropout, balanced negative weights, feature_noise_std=0.06, time_mask_prob=0.10) with ch19 fully masked via ONNX channel_mask (p_ch19_drop=1.0) cleanly isolates whether backfilled ch19 opticalSubFootRopeEnergy helps or hurts OOF Strict Acc and negative FP.",
+  "code_diff_summary": "Configure exp029b_config.json (Slot B control arm of exp-029 A/B duel: identical to exp-029A except p_ch19_drop=1.0 to isolate ch19 impact).",
+  "model": {
+    "studio_arch": "v20",
+    "studio_hidden": 48,
+    "shuffle_veto_scale": 3.5,
+    "shuffle_veto_thresh": 0.40,
+    "margin_weight": 2.0,
+    "shuffle_loss_weight": 0.60,
+    "head_dropout": 0.45
+  },
+  "training": {
+    "epochs": 100,
+    "oof_epochs": 55,
+    "batch_size": 64,
+    "lr": 0.0008,
+    "weight_decay": 0.03,
+    "warmup_epochs": 5,
+    "pos_weight": 3.5,
+    "focal_gamma": 0.25,
+    "count_loss_weight": 0.35,
+    "hard_neg_mult": 2.5,
+    "p_audio_dropout": 0.35,
+    "p_ch19_drop": 1.0,
+    "feature_noise_std": 0.06,
+    "time_mask_prob": 0.10
+  }
+}

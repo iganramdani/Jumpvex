@@ -130,7 +130,7 @@ class StudioMultiScaleGru(nn.Module):
         self.register_buffer('channel_mask', ch_mask)
         self.shuffle_veto_scale = float(shuffle_veto_scale)
         self.shuffle_veto_thresh = float(shuffle_veto_thresh)
-        self.stem = nn.Linear(in_ch + 11, hidden)
+        self.stem = nn.Linear(in_ch + 10, hidden)
         self.gru = nn.GRU(hidden, hidden // 2, num_layers=2, batch_first=True, bidirectional=True, dropout=0.25)
         self.convs = nn.ModuleList(nn.Conv1d(hidden, hidden, 3, padding=d, dilation=d) for d in (1, 2, 4))
         se_mid = max(8, hidden // 4)
@@ -152,7 +152,7 @@ class StudioMultiScaleGru(nn.Module):
 
     @staticmethod
     def _kinematic_coupling(normed: torch.Tensor) -> torch.Tensor:
-        """Compute 8 ONNX-safe physical & 2nd-order kinematic invariants from normalized 20-ch pose."""
+        """Compute 10 ONNX-safe physical & 2nd-order kinematic invariants from normalized 20-ch pose."""
         diff = F.pad(normed[:, 1:, :] - normed[:, :-1, :], (0, 0, 1, 0))
         acc = F.pad(diff[:, 1:, :] - diff[:, :-1, :], (0, 0, 1, 0))
         d_ank_l, d_ank_r = diff[..., 2], diff[..., 3]
@@ -167,14 +167,6 @@ class StudioMultiScaleGru(nn.Module):
         wz_mu = F.avg_pool1d(wz, kernel_size=31, stride=1, padding=15)
         wz_var = F.avg_pool1d((wz - wz_mu).pow(2), kernel_size=31, stride=1, padding=15)
         wz_vol = torch.sqrt(wz_var.clamp(min=1e-6)).squeeze(1).clamp(0.0, 8.0)
-        # 2D Wrist Orbital Circularity (100% 2D: works in ML Kit Live even when ch12=0.0):
-        # signed cross-area (x-mu_x)*dy - (y-mu_y)*dx persists for circular rope turns and cancels to ~0 for linear arm swings
-        w2d = torch.stack([normed[..., 10], normed[..., 11]], dim=1)
-        w2d_mu = F.avg_pool1d(w2d, kernel_size=31, stride=1, padding=15)
-        w_cx = w2d[:, 0, :] - w2d_mu[:, 0, :]
-        w_cy = w2d[:, 1, :] - w2d_mu[:, 1, :]
-        signed_area = (w_cx * d_w_cross - w_cy * d_w_span).unsqueeze(1)
-        wrist_orbit_2d = F.avg_pool1d(signed_area, kernel_size=31, stride=1, padding=15).abs().squeeze(1).clamp(0.0, 8.0)
         return torch.stack([
             (d_knee_l * d_knee_r).clamp(-8.0, 8.0),                     # 0: knee anti-coupling (Running Man)
             (d_knee_l - d_knee_r).abs().clamp(0.0, 8.0),                # 1: alternating knee drive
@@ -186,7 +178,6 @@ class StudioMultiScaleGru(nn.Module):
             (d_w_span.abs() + d_w_cross.abs()).clamp(0.0, 8.0),         # 7: wrist kinematics velocity
             d_w_z.abs().clamp(0.0, 8.0),                                # 8: wristDiffZNorm front-back swing velocity
             wz_vol,                                                     # 9: local 31-frame wristDiffZNorm volatility
-            wrist_orbit_2d,                                             # 10: 2D wrist orbital circularity (ML Kit + MediaPipe)
         ], dim=-1)
 
     def forward_with_shuffle(self, features: torch.Tensor):
@@ -415,9 +406,10 @@ def apply_antifit_augment(
 def checkpoint_selection_score(
     val_mean: float, agg80: float, val_neg_max: float, val_neg_over50: float = 0.0
 ) -> float:
-    """Higher-is-better OOF checkpoint score balancing peak readiness (agg80) against negative leakage."""
+    """Higher-is-better OOF checkpoint score balancing capped peak readiness against negative leakage and val_loss."""
     neg_spike = max(0.0, float(val_neg_max) - 0.70)
-    return float(agg80) - 0.25 * neg_spike - 2.0 * float(val_neg_over50) - 0.10 * float(val_mean)
+    ready = 0.50 * min(float(agg80), 0.60)
+    return ready - 0.60 * neg_spike - 2.5 * float(val_neg_over50) - 0.80 * float(val_mean)
 
 
 def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=None,
@@ -511,11 +503,11 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                     feature_noise_std=float(feature_noise_std),
                     time_mask_prob=float(time_mask_prob),
                 )
-            # Single-pass optical modality dropout (20%) plus dedicated ch19 dropout to break old-vs-new dataset shortcut
+            # Decoupled optical dropout: opt_drop (20%) targets ch18 only so p_ch19_drop exclusively controls ch19
             if xb_aug.shape[-1] >= 20:
-                opt_drop = torch.rand(xb_aug.shape[0], 1, 1, device=device) < 0.20
+                opt_drop = torch.rand(xb_aug.shape[0], 1, device=device) < 0.20
                 xb_aug = xb_aug.clone()
-                xb_aug[..., 18:20] = xb_aug[..., 18:20].masked_fill(opt_drop, 0.0)
+                xb_aug[..., 18] = xb_aug[..., 18].masked_fill(opt_drop, 0.0)
                 if 0.0 < float(p_ch19_drop) < 1.0:
                     ch19_drop = torch.rand(xb_aug.shape[0], 1, device=device) < float(p_ch19_drop)
                     xb_aug[..., 19] = xb_aug[..., 19].masked_fill(ch19_drop, 0.0)

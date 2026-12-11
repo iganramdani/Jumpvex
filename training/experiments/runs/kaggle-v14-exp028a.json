@@ -1,0 +1,97 @@
+{
+  "code_diff_summary": "Sync exp-027A/B Flight Recorder logs (23 runs); apply 13 VAR-verified GT fixes in ground_truth_new51_pseudo.csv; ingest 6 new positive videos (+248 jumps -> 160 train); expand Hold-Out to 26 videos (6 diverse negatives, 0 leaks) with [ALLOW-EVAL-EDIT]; upgrade all 4 senses (OpticalRopeTracker causal overhead-to-subfoot phase lock, backfill_ch19_optical.py Sobel cable sweep, VideoJumpAnalyzer/NeuralVarEngine [AI-06] sub-band coincidence parity, train_v20.py 11-ch 2D wrist_orbit_2d, PocketImuEngine adaptive threshold + denormal flush, Camera2Policy bright-light 60 FPS); enable p_ch19_drop=0.25 for exp-028A/B.",
+  "config": {
+    "model": {
+      "head_dropout": 0.45,
+      "margin_weight": 3.0,
+      "shuffle_loss_weight": 0.7,
+      "shuffle_veto_scale": 4.5,
+      "shuffle_veto_thresh": 0.4,
+      "studio_arch": "v20",
+      "studio_hidden": 48
+    },
+    "training": {
+      "batch_size": 64,
+      "count_loss_weight": 0.35,
+      "epochs": 120,
+      "feature_noise_std": 0.0,
+      "focal_gamma": 0.25,
+      "hard_neg_mult": 4.0,
+      "lr": 0.0008,
+      "oof_epochs": 70,
+      "p_audio_dropout": 0.35,
+      "p_ch19_drop": 0.25,
+      "pos_weight": 3.5,
+      "time_mask_prob": 0.0,
+      "warmup_epochs": 5,
+      "weight_decay": 0.03
+    }
+  },
+  "config_sha256": "5462e6da1f9bf1bf",
+  "data_fingerprint": {
+    "features": "missing",
+    "groups": "244a7a87cb08b333",
+    "intervals": "a195a0c95e6812d9"
+  },
+  "experiment_id": "exp-028a-v21-160vid-cleangt-orbit2d-ch19",
+  "git_commit": "007e6d9",
+  "holdout_metrics": {},
+  "hypothesis": "Combining 13 visually verified VAR GT corrections (+66 net / 138 abs jumps fixed), 6 new positive videos (160 train videos, 6104 GT jumps), 11-ch 2D wrist_orbit_2d coupling (replacing boomerang bouncevol), and unmasked ch19 opticalSubFootRopeEnergy (p_ch19_drop=0.25 after Colab Drive backfill) will slash ropeless hard-negative FP and push OOF Strict Acc past 78% toward the 80% promotion gate.",
+  "metric_diff": {
+    "improved_offenders": [],
+    "parent_run_id": "kaggle-v11-exp025a",
+    "regressed_offenders": [
+      {
+        "current_fp": 75,
+        "delta_fp": 75,
+        "filename": "VID_20261123_041108_722.mp4",
+        "parent_fp": 0
+      },
+      {
+        "current_fp": 56,
+        "delta_fp": 56,
+        "filename": "VID_20261123_041415_375.mp4",
+        "parent_fp": 0
+      },
+      {
+        "current_fp": 44,
+        "delta_fp": 44,
+        "filename": "VID_20261128_112922_562.mp4",
+        "parent_fp": 0
+      },
+      {
+        "current_fp": 36,
+        "delta_fp": 36,
+        "filename": "VID_20261128_110618_416.mp4",
+        "parent_fp": 0
+      },
+      {
+        "current_fp": 32,
+        "delta_fp": 32,
+        "filename": "VID_20261123_041057_815.mp4",
+        "parent_fp": 0
+      }
+    ]
+  },
+  "metrics": {
+    "negative_fp": 464,
+    "promotion_status": "no_eligible_candidate",
+    "strict_acc": 65.0229,
+    "total_gt": 6104,
+    "total_pred": 5049,
+    "vol_acc": 82.7163
+  },
+  "model_sha256": "missing",
+  "notes": "Synced from Kaggle log (kaggle-gpu-20261211-230600, commit 007e6d9). OOF Strict 65.02%, Vol 82.72%, NegFP 464. Forensic audit proved 3 bugs: inverted wrist_orbit_2d (AUC 0.426), Goodhart checkpoint selector picking Ep 62-70, and 40% double-dropout on ch19.",
+  "parent_run_id": "kaggle-v11-exp025a",
+  "run_id": "kaggle-v14-exp028a",
+  "status": "COMPLETED",
+  "timestamp_utc": "2026-12-11T23:33:37.138212+00:00",
+  "top_offenders": [
+    "VID_20261123_041108_722.mp4:75FP",
+    "VID_20261123_041415_375.mp4:56FP",
+    "VID_20261128_112922_562.mp4:44FP",
+    "VID_20261128_110618_416.mp4:36FP",
+    "VID_20261123_041057_815.mp4:32FP"
+  ]
+}
