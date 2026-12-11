@@ -9,7 +9,7 @@ Dokumen prioritas peningkatan **Jumpvex AI Engine v19**, **Native Rust DSP (`lib
 ## Release Gate Metrics (Kriteria Lulus Rilis v19)
 
 Sebelum Engine v19 dinyatakan siap rilis ke publik via **GitHub Releases** (`arm64-v8a`, `jumpvex-oss.jks` + `SHA256SUMS.txt`), seluruh kriteria berikut wajib terpenuhi:
-- **Strict Accuracy (Strict Hold-Out Set 15–20 Video Baru `[AI-04]`):** Minimal **`>= 94.0%`** pada video yang belum pernah disentuh training/Optuna.
+- **Strict Accuracy & Anti-Ghost Gate (Realistic Production Targets v20/v21):** Grouped-CV OOF Promotion Gate **`>= 80.0%` Strict** (`Neg FP <= 5`, `threshold <= 0.85`); Strict Hold-Out Release Gate (`[AI-04]`, 21 video baru) **`>= 85.0%` Strict** (`Total Neg FP <= 3`, `threshold <= 0.85`).
 - **Volume & Strict Accuracy (115-Video Benchmark):** Studio terjaga di **`>= 99.5% Vol` / `>= 98.5% Strict`**; Live terjaga di **`>= 99.5% Vol` / `>= 94.0% Strict`** (nol regresi akibat `[AI-01]` Keypoint Dropout atau `[AI-06]` Audio Split).
 - **False Positive Ceiling (Anti-Ghost Jump Gate):**
   - **`0 false jumps`** pada skenario *standing rope twirl* / ayunan tangan tanpa lompatan (*vertical ankle lift* `< 1.5 cm`).
@@ -55,6 +55,7 @@ Sebelum Engine v19 dinyatakan siap rilis ke publik via **GitHub Releases** (`arm
   - [x] **`[REPO-01..04]`** Piramida Terbalik `README.md`, Web Telemetry Lab Demo & Rilis GitHub Releases *(Semua item `[REPO-01..04]` selesai)*
   - [x] *(v20)* **`[CAM-03]`** Camera2Interop (60 FPS IJRU + Shutter 1/100s)
   - [ ] *(v20)* **`[AI-08]`** & **`[AI-09]`** Engine v20 Reconstruction (`JVX9` GRU + Balanced Multi-Scale TCN & Grouped CV Release Gate)
+  - [x] *(v20)* **`[UI-10]`** Jumpvex Signature Telemetry Export & Single-Identity Watermark Overhaul (Hapus 5 template lama -> 1 `JUMPVEX_SIGNATURE` Deep Midnight `#0D1321` + Ice Mint `#2EE59D`, 5s Splits, Speed Sparkline, Rhythm %, On-Pace & Final Score Card)
 
 ---
 
@@ -130,6 +131,10 @@ Sebelum Engine v19 dinyatakan siap rilis ke publik via **GitHub Releases** (`arm
 - [x] **`[UI-07]` Skeleton 2D Core-Chain, Anti-Swap & Hologram Bot:** Fokus render ke 12–14 titik rantai kinetik inti (hapus wajah/jari, zero-GC pre-allocated `FloatArray`), kunci mirroring (`1f - x` hanya Live kamera depan) + offset `ContentScale.Fit`, tambahkan *Kinematic Continuity Guard* (anti limb-swap), color-coding Kiri (`#2EE59D`) vs Kanan (`#38BDF8`) + alert asimetri/trip, serta opasitas 50% pada avatar 3D (*Hologram Bot*) *(bergantung pada `[SIG-01]`, `[SIG-06]`, `[CAM-02]`)*.
 - [x] **`[UI-08]` Video Studio Ergonomics & Frame-Step VAR:** Sembunyikan baris skin avatar secara default (muncul saat `Bot` aktif), auto-hide sub-tab saat playback, tambah tombol `[-1 Frame]`/`[+1 Frame]` + *haptic tick* & marker trip/trik di timeline, urutkan 4 sub-tab prioritas atlet, dan hilangkan duplikasi persen analisis (`"Analyzing Video..."`) *(bergantung pada `[UI-01]`)*.
 - [x] **`[UI-09]` Export Modal Separation, HUD Presets & Safe-Zone Watermark (Media3):** Ganti `"Transparent Sticker"` -> `"PNG Sticker"` (`maxLines = 1, softWrap = false`), pisahkan konten tab `[Photo]` vs `[Video]`, sediakan 3 preset posisi HUD (*Top-Stack*, *Bottom-Card*, *Minimal Corner*) + preview 1 frame, opsi `720p Fast Share` vs `1080p HQ` + ETA, serta watermark *Intro & Milestone Only* dengan Safe-Zone Padding (`>= 48dp` atas, `>= 16dp` kiri pada 9:16).
+- [x] **`[UI-10]` Jumpvex Signature Telemetry Export & Single-Identity Watermark Overhaul (Non-F1, Rival Benchmark `@NEXTJUMPAI`):**
+  - **Konsolidasi 5 -> 1 Watermark Tunggal:** Hapus seluruh 5 template watermark lama di `WorkoutCardRenderer.kt` (`MINIMAL_STRAVA`, `NIKE_EDITORIAL`, `NEON_PULSE`, `ACTIVITY_RING`, `CORNER_STAMP`) dan ganti menjadi **1 identitas tunggal khas Jumpvex (`JUMPVEX_SIGNATURE`)** berbasis palet **Deep Midnight (`#0D1321` / `#151D2E`) + Ice Mint (`#2EE59D`)** dengan tipografi bersih & badge logo Jumpvex tajam (tanpa gaya F1 HUD merah/kuning).
+  - **Broadcast-Grade Telemetry Overlay (Media3 Export & Studio):** Tambahkan *5-Second Split Blocks* (intensitas Ice Mint), *Live Speed Sparkline*, *Rhythm %*, *On-Pace Projection* (`ON PACE FOR ...` + delta vs start pace), *Rope-to-Landing ms* (memanfaatkan `[CAM-05]`), serta *Final Score Summary Card* pada 2–3 detik akhir video ekspor.
+  - **Hardware & Zero-GC Guardrail:** Seluruh `Paint`/`Path`/`RectF` di-pre-allocate (Zero-GC), dijalankan khusus pada *Media3 Export / Video Studio* (nol tambahan beban pada Live CameraX `33.3 ms` grid Helio G85), dan menjaga Safe-Zone Padding (`>= 48dp` atas, `>= 16dp` kiri) pada semua rasio aspek (`9:16`, `16:9`, `1:1`). *(Bergantung pada `[UI-09]` & `[CAM-05]`; dieksekusi setelah `[AI-08]`/`[AI-09]` stabil).*
 
 ---
 

@@ -57,6 +57,7 @@ fun SyncedSlowMoVideoPlayer(
     poseRenderMode: StudioPoseRenderMode = StudioPoseRenderMode.VIDEO_AND_POSE,
     onSelectPoseRenderMode: (StudioPoseRenderMode) -> Unit = {},
     onPlaybackStateChanged: (Boolean) -> Unit = {},
+    forcePause: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     StudioVideoPlayer(
@@ -72,6 +73,7 @@ fun SyncedSlowMoVideoPlayer(
         poseRenderMode = poseRenderMode,
         onSelectPoseRenderMode = onSelectPoseRenderMode,
         onPlaybackStateChanged = onPlaybackStateChanged,
+        forcePause = forcePause,
         modifier = modifier
     )
 }

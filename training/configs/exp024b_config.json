@@ -1,0 +1,29 @@
+{
+  "experiment_id": "exp-024b-v21-clean2gt-veto5x-hn4",
+  "parent_run_id": "kaggle-b4-exp023b",
+  "author": "agent",
+  "hypothesis": "Pairing the 2 ultra-sprint GT fixes with aggressive anti-FP suppression (ch0-only shuffle_veto=5.0@0.40, shuffle_loss_weight=0.65, margin_weight=3.0, hard_neg_mult=4.0), stronger regularization (weight_decay=0.03, head_dropout=0.45), pos_weight=3.5 to protect positive recall, and 70 OOF epochs will crush unseen negative FP (targeting <100 -> <=5 at threshold <=0.85) while keeping OOF Strict Acc climbing toward the 80% promotion gate.",
+  "code_diff_summary": "Configure exp024b_config.json (exp-024B aggressive anti-FP sniper arm of parallel A/B duel: ch0-only shuffle_veto=5.0@0.40, shuffle_loss_weight=0.65, margin_weight=3.0, hard_neg_mult=4.0, weight_decay=0.03, head_dropout=0.45, pos_weight=3.5, oof_epochs=70 on cleaned GT dataset).",
+  "model": {
+    "studio_arch": "v20",
+    "shuffle_veto_scale": 5.0,
+    "shuffle_veto_thresh": 0.40,
+    "margin_weight": 3.0,
+    "shuffle_loss_weight": 0.65,
+    "head_dropout": 0.45
+  },
+  "training": {
+    "epochs": 120,
+    "oof_epochs": 70,
+    "batch_size": 64,
+    "lr": 0.0008,
+    "weight_decay": 0.03,
+    "warmup_epochs": 5,
+    "pos_weight": 3.5,
+    "focal_gamma": 0.25,
+    "count_loss_weight": 0.35,
+    "hard_neg_mult": 4.0,
+    "p_audio_dropout": 0.35,
+    "p_ch19_drop": 1.0
+  }
+}

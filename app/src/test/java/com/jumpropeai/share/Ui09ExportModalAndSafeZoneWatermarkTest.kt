@@ -188,4 +188,52 @@ class Ui09ExportModalAndSafeZoneWatermarkTest {
         }
         assertFalse(WatermarkVisibilityMode.INTRO_AND_MILESTONE == WatermarkVisibilityMode.ALWAYS_ON)
     }
+
+    @Test
+    fun `ui10 consolidates watermark templates into single Jumpvex Signature identity`() {
+        assertEquals(listOf(WatermarkTemplate.JUMPVEX_SIGNATURE), WatermarkTemplate.entries)
+        assertEquals("Jumpvex Signature", WatermarkTemplate.JUMPVEX_SIGNATURE.label)
+    }
+
+    @Test
+    fun `ui10 signature telemetry snapshot computes 5s splits rhythm on-pace sparkline and final score alpha`() {
+        // 30s steady sprint: 1 jump every 300ms (200 RPM) from 300ms to 27,000ms (90 jumps)
+        val events = (1..90).map { j ->
+            VideoTelemetryEvent(
+                timestampMs = j * 300L,
+                jumpNumber = j,
+                currentRpm = 200 + (j / 30) * 10,
+                currentStreak = j,
+                move = KineticMove.REGULAR,
+                calories = j * 0.12
+            )
+        }
+
+        val mid = VideoExportPolicy.computeSignatureTelemetrySnapshot(
+            events = events,
+            presentationTimeMs = 15_000L,
+            totalDurationMs = 30_000L
+        )
+        assertEquals(6, mid.splitJumps.size)
+        assertTrue("First 3 splits should be populated at 15s", mid.splitJumps[0] > 0 && mid.splitJumps[1] > 0 && mid.splitJumps[2] > 0)
+        assertEquals("Splits past 15s should still be 0", 0, mid.splitJumps[4])
+        assertTrue("Steady 300ms intervals must yield high rhythm >= 95%", mid.rhythmConsistencyPct >= 95)
+        assertTrue("On-pace projection for 30s should be >= current jump count", mid.onPaceTargetJumps >= 50)
+        assertTrue("Sparkline should be populated", mid.sparklineCount == VideoExportPolicy.SIGNATURE_SPARKLINE_POINTS)
+        assertEquals("Mid-video final score card alpha must be 0", 0f, mid.finalScoreAlpha, 1e-5f)
+
+        // Closing 2.5s window (27,500ms..30,000ms) fades in Final Score Summary Card
+        val fadeIn = VideoExportPolicy.computeFinalScoreCardAlpha(27_675L, 30_000L)
+        assertTrue("Final score card fade-in should be in (0, 1), got $fadeIn", fadeIn in 0.01f..0.99f)
+        assertEquals(1.0f, VideoExportPolicy.computeFinalScoreCardAlpha(29_000L, 30_000L), 1e-5f)
+
+        // Short < 5s video must not display closing card
+        assertEquals(0f, VideoExportPolicy.computeFinalScoreCardAlpha(3_500L, 4_000L), 1e-5f)
+
+        // Empty events safety
+        val emptySnap = VideoExportPolicy.computeSignatureTelemetrySnapshot(emptyList(), 5_000L, 30_000L)
+        assertEquals(-1, emptySnap.activeSplitIndex)
+        assertEquals(0, emptySnap.rhythmConsistencyPct)
+        assertEquals(0, emptySnap.sparklineCount)
+    }
 }

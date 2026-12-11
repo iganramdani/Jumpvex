@@ -1,28 +1,28 @@
 {
-  "experiment_id": "exp-023a-v21-clean5-cen2x-ch12wristz",
-  "parent_run_id": "kaggle-v8-exp022a",
+  "experiment_id": "exp-024a-v21-clean2gt-veto4x-reg",
+  "parent_run_id": "kaggle-b4-exp023b",
   "author": "agent",
-  "hypothesis": "Relabeling 5 Ropeless Boxing/Footwork Drill videos (-270 false positive GT jumps) to verified 0-jump negatives, aligning 3 cenxiaolin1 IJRC speed-sprint GT counts to total steps (328/272/290 matching the max(p1,p2) decoder), and adding 2 ONNX-safe ch12 wristDiffZNorm coupling features (abs diff + 31-frame rolling volatility, AUC=0.863) with shuffle_loss_weight=0.35 will substantially boost OOF Strict Acc while slashing rhythmic non-rope false positives.",
-  "code_diff_summary": "Clean 5 ropeless footwork drills into verified_zero_jump_sources.csv + full-duration intervals.csv, align 3 cenxiaolin1 IJRC GT counts to total steps in ground_truth_all_videos.csv, add ch12 wristDiffZNorm velocity and 31-frame rolling volatility to StudioMultiScaleGru._kinematic_coupling (8->10 ch) in train_v20.py, record exp-022A/B Flight Recorder logs, polish xray_oof.py fp key and termux_kaggle_watch.py default prefix, and sync .agent/STATE.md + .agent/skills/jumpvex-mlops/SKILL.md.",
+  "hypothesis": "Reverting 2 physically impossible ultra-sprint GT counts (328->164 at 91.5ms/step and 290->145 at 103ms/step) to right-foot IJRU counts while building on exp-023B with stronger anti-overfit regularization (weight_decay=0.025, head_dropout=0.45), sharper ch0-only shuffle_veto (4.0@0.45, shuffle_loss_weight=0.55), and 70 OOF epochs will close the 2.1x train/val generalization gap, slash unseen negative FP, and push OOF Strict Acc past 70% toward the 80% promotion gate.",
+  "code_diff_summary": "Revert 2 ultra-sprint GT counts (051817_914: 328->164, 051943_160: 290->145) in ground_truth_all_videos.csv; calibrate realistic release gates (OOF >=80% Strict / <=5 Neg FP in calibrate_ai08.py, Hold-Out >=85% Strict / <=3 Neg FP in eval_holdout.py); fix xray_oof.py false_peaks key and upgrade termux_kaggle_watch.py with auto-zip; complete [UI-10] Jumpvex Signature single-identity watermark & Studio export auto-pause; sync exp-023A/B Flight Recorder logs and configure exp-024A/B parallel A/B duel.",
   "model": {
     "studio_arch": "v20",
-    "shuffle_veto_scale": 1.5,
-    "shuffle_veto_thresh": 0.65,
-    "margin_weight": 1.5,
-    "shuffle_loss_weight": 0.35,
-    "head_dropout": 0.35
+    "shuffle_veto_scale": 4.0,
+    "shuffle_veto_thresh": 0.45,
+    "margin_weight": 2.2,
+    "shuffle_loss_weight": 0.55,
+    "head_dropout": 0.45
   },
   "training": {
     "epochs": 120,
-    "oof_epochs": 60,
+    "oof_epochs": 70,
     "batch_size": 64,
     "lr": 0.0008,
-    "weight_decay": 0.01,
+    "weight_decay": 0.025,
     "warmup_epochs": 5,
     "pos_weight": 3.0,
-    "focal_gamma": 0.0,
+    "focal_gamma": 0.25,
     "count_loss_weight": 0.35,
-    "hard_neg_mult": 2.5,
+    "hard_neg_mult": 3.0,
     "p_audio_dropout": 0.35,
     "p_ch19_drop": 1.0
   }

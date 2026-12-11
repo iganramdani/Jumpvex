@@ -237,15 +237,32 @@ class MLOpsGovernanceTests(unittest.TestCase):
                 "unconstrained_best": {
                     "parameters": {"threshold": 0.45},
                     "top_error_videos": [{"filename": "vid_a.mp4", "gt": 80, "pred": 0, "abs_err": 80, "is_ijrc": False}],
-                    "top_offending_intervals": [{"filename": "vid_neg.mp4", "fp": 12}],
+                    "top_offending_intervals": [{"filename": "vid_neg.mp4", "false_peaks": 12}],
                 }
             }), encoding="utf-8")
             rep = xray_oof.build_xray_report(oof_p, sum_p, manifest_path=None)
             self.assertEqual(len(rep["top_error_xray"]), 1)
             self.assertEqual(rep["top_error_xray"][0]["diagnosis"], "p3_suppressed")
+            self.assertEqual(rep["top_negative_xray"][0]["fp"], 12)
             table = xray_oof.format_xray_table(rep)
             self.assertIn("vid_a.mp4", table)
             self.assertIn("p3_suppressed", table)
+
+
+    def test_termux_kaggle_watch_auto_zip_bundles_logs(self):
+        import zipfile
+        import termux_kaggle_watch
+
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            f1 = td_p / "exp024a_kaggle_full_logs.txt"
+            f2 = td_p / "exp024b_kaggle_full_logs.txt"
+            f1.write_text("log A " * 200, encoding="utf-8")
+            f2.write_text("log B " * 200, encoding="utf-8")
+            zp = termux_kaggle_watch._bundle_logs_zip([f1, f2], td_p / "exp024_kaggle_logs.zip")
+            self.assertTrue(zp.is_file())
+            with zipfile.ZipFile(zp, "r") as zf:
+                self.assertEqual(sorted(zf.namelist()), [f1.name, f2.name])
 
 if __name__ == "__main__":
     unittest.main()

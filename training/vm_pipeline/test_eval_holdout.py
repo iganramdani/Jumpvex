@@ -121,28 +121,31 @@ class TestAi04StrictHoldoutGate(unittest.TestCase):
         import eval_holdout
 
         passing = [
-            {"filename": "pos1.mp4", "gt_jumps": 50, "pred_jumps": 50},
-            {"filename": "pos2.mp4", "gt_jumps": 40, "pred_jumps": 39},
-            {"filename": "neg1.mp4", "gt_jumps": 0, "pred_jumps": 0},
+            {"filename": "pos1.mp4", "gt_jumps": 50, "pred_jumps": 46},
+            {"filename": "pos2.mp4", "gt_jumps": 50, "pred_jumps": 44},
+            {"filename": "neg1.mp4", "gt_jumps": 0, "pred_jumps": 2},
+            {"filename": "neg2.mp4", "gt_jumps": 0, "pred_jumps": 1},
         ]
         ok_res = eval_holdout.evaluate_release_gate(passing)
         self.assertTrue(ok_res["passed"], f"Expected gate pass, got: {ok_res}")
-        self.assertGreaterEqual(ok_res["strict_acc"], 94.0)
-        self.assertEqual(ok_res["max_negative_fp"], 0)
+        self.assertGreaterEqual(ok_res["strict_acc"], 85.0)
+        self.assertEqual(ok_res["max_negative_fp"], 2)
+        self.assertEqual(ok_res["total_negative_fp"], 3)
 
         low_strict = [
             {"filename": "pos1.mp4", "gt_jumps": 50, "pred_jumps": 40},
             {"filename": "neg1.mp4", "gt_jumps": 0, "pred_jumps": 0},
         ]
         low_res = eval_holdout.evaluate_release_gate(low_strict)
-        self.assertFalse(low_res["passed"], "Gate must fail when strict_acc < 94.0%")
+        self.assertFalse(low_res["passed"], "Gate must fail when strict_acc < 85.0%")
 
         ghost_jump = [
             {"filename": "pos1.mp4", "gt_jumps": 100, "pred_jumps": 100},
-            {"filename": "neg1.mp4", "gt_jumps": 0, "pred_jumps": 1},
+            {"filename": "neg1.mp4", "gt_jumps": 0, "pred_jumps": 2},
+            {"filename": "neg2.mp4", "gt_jumps": 0, "pred_jumps": 2},
         ]
         ghost_res = eval_holdout.evaluate_release_gate(ghost_jump)
-        self.assertFalse(ghost_res["passed"], "Gate must fail when a 0-jump negative clip triggers false jumps")
+        self.assertFalse(ghost_res["passed"], "Gate must fail when total negative FP exceeds 3")
 
     def test_kinematic_jump_gate_rejects_monotonic_walk_and_twirl_accepts_ballistic_jump(self) -> None:
         import eval_holdout

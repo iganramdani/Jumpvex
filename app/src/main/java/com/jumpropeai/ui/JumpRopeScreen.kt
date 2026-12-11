@@ -383,6 +383,7 @@ fun JumpRopeScreen(viewModel: JumpRopeViewModel) {
                         queueIndex = uiState.videoQueueIndex,
                         queueTotal = uiState.videoQueueTotal,
                         batchResults = uiState.batchCompletedResults,
+                        pausePlayback = shareCardTarget != null,
                         onPickVideo = { videoPickerLauncher.launch(arrayOf("video/*")) },
                         onShareResult = { res ->
                             val moveStrMap = LinkedHashMap<String, Int>()

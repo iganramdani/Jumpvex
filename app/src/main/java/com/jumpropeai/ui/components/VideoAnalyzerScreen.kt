@@ -129,6 +129,7 @@ fun VideoAnalyzerScreen(
     queueIndex: Int = 0,
     queueTotal: Int = 0,
     batchResults: List<VideoAnalysisResult> = emptyList(),
+    pausePlayback: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val haptics = LocalHapticFeedback.current
@@ -358,7 +359,8 @@ fun VideoAnalyzerScreen(
                 onSelectSkeletonStyle = onSelectSkeletonStyle,
                 poseRenderMode = poseRenderMode,
                 onSelectPoseRenderMode = onSelectPoseRenderMode,
-                onPlaybackStateChanged = { isVideoPlaying = it }
+                onPlaybackStateChanged = { isVideoPlaying = it },
+                forcePause = pausePlayback
             )
             Spacer(Modifier.height(8.dp))
 

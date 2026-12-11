@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import time
 import urllib.request
+import zipfile
 from pathlib import Path
 
 
@@ -46,9 +47,18 @@ def _quick_xray_summary(raw_log_json: str) -> str:
     return "completed (inspect log)"
 
 
+
+def _bundle_logs_zip(saved_paths: list[Path], out_zip: Path) -> Path:
+    with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
+        for path in saved_paths:
+            if path.is_file():
+                zf.write(path, arcname=path.name)
+    return out_zip
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--prefix", default="exp023", help="Output filename prefix (e.g. exp021 -> exp021a_kaggle_full_logs.txt)")
+    parser.add_argument("--prefix", default="exp024", help="Output filename prefix (e.g. exp021 -> exp021a_kaggle_full_logs.txt)")
     parser.add_argument("--interval", type=int, default=10, help="Polling interval in seconds")
     parser.add_argument("--out-dir", type=Path, default=Path.home() / "storage/downloads")
     parser.add_argument("--slot-a", default="jumpvex-v20-kaggle-gpu-retrain")
@@ -64,6 +74,7 @@ def main() -> int:
     }
     args.out_dir.mkdir(parents=True, exist_ok=True)
     done: set[str] = set()
+    saved_files: list[Path] = []
 
     while len(done) < len(slots):
         ts = time.strftime("%H:%M:%S")
@@ -89,6 +100,7 @@ def main() -> int:
                             dst.write_text(log_txt, encoding="utf-8")
                             summary = _quick_xray_summary(log_txt)
                             done.add(slug)
+                            saved_files.append(dst)
                             print(f"[{ts}] SAVED {dst} ({len(log_txt)} bytes) -> {summary}", flush=True)
                             _notify_android(f"Jumpvex {tag} DONE", summary)
                     except Exception:
@@ -102,6 +114,11 @@ def main() -> int:
         if len(done) < len(slots):
             time.sleep(max(3, args.interval))
 
+    if saved_files:
+        zip_path = _bundle_logs_zip(saved_files, args.out_dir / f"{args.prefix}_kaggle_logs.zip")
+        zip_kb = zip_path.stat().st_size / 1024.0
+        print(f"ZIPPED {len(saved_files)} log(s) -> {zip_path} ({zip_kb:.1f} KB)", flush=True)
+        _notify_android(f"Jumpvex {args.prefix} ZIP READY", f"{zip_path.name} ({zip_kb:.1f} KB)")
     print("ALL SLOTS FINISHED.", flush=True)
     return 0
 

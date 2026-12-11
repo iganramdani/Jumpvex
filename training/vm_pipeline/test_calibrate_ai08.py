@@ -164,6 +164,22 @@ class TestGroupedCalibration(unittest.TestCase):
         self.assertEqual(first["best"]["aggregate"]["negative_fp"], 0)
         self.assertEqual(first["best"]["aggregate"]["strict_acc"], 75.0)
         self.assertEqual(first["best"]["aggregate"]["vol_acc"], 75.0)
+        self.assertEqual(first["promotion_floor_strict_acc"], 80.0)
+        self.assertEqual(first["promotion_max_neg_fp"], 5)
+        self.assertIn("5", first["best_strict_by_fp_budget"])
+        self.assertIsNone(first["promoted"])  # 75.0% < 80.0%
+
+    def test_promotion_gate_accepts_80_strict_and_up_to_5_fp(self):
+        prepared = [record("negative.mp4", .60, gt=0), record("a.mp4", .8),
+                    record("b.mp4", .8), record("c.mp4", .8), record("d.mp4", .8), record("e.mp4", .8)]
+        groups = {rec.name: rec.name for rec in prepared}
+        negatives = {"negative.mp4": [(132, 133)]}
+        candidates = [cv.Candidate(.50, .02, .012, .4)]
+        out = cv.select_best(prepared, groups, negatives, candidates)
+        self.assertTrue(out["eligible_for_promotion"])
+        self.assertEqual(out["promotion_status"], "promoted")
+        self.assertEqual(out["promoted"]["aggregate"]["negative_fp"], 1)
+        self.assertGreaterEqual(out["promoted"]["aggregate"]["strict_acc"], 80.0)
 
     def test_session_inference_follows_training_only_session_ranges(self):
         class FakeSession:

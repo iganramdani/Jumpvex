@@ -114,6 +114,7 @@ fun StudioVideoPlayer(
     poseRenderMode: StudioPoseRenderMode = StudioPoseRenderMode.VIDEO_AND_POSE,
     onSelectPoseRenderMode: (StudioPoseRenderMode) -> Unit = {},
     onPlaybackStateChanged: (Boolean) -> Unit = {},
+    forcePause: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -123,6 +124,19 @@ fun StudioVideoPlayer(
     var activeSurface by remember(sourceUri) { mutableStateOf<Surface?>(null) }
     var isPrepared by remember(sourceUri) { mutableStateOf(false) }
     var isPlaying by remember(sourceUri) { mutableStateOf(false) }
+
+    LaunchedEffect(forcePause, mediaPlayer) {
+        if (forcePause) {
+            val mp = mediaPlayer
+            if (mp != null) {
+                runCatching { if (mp.isPlaying) mp.pause() }
+            }
+            if (isPlaying) {
+                isPlaying = false
+                onPlaybackStateChanged(false)
+            }
+        }
+    }
     var playbackSpeed by remember { mutableFloatStateOf(0.5f) }
     var speedMenuExpanded by remember { mutableStateOf(false) }
     var isExpandedPlayer by remember { mutableStateOf(false) }

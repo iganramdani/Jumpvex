@@ -8,6 +8,7 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.horizontalScroll
@@ -135,7 +136,7 @@ fun ShareCardDialog(
             }
         )
     }
-    var selectedTemplate by remember { mutableStateOf(WatermarkTemplate.MINIMAL_STRAVA) }
+    val selectedTemplate = WatermarkTemplate.JUMPVEX_SIGNATURE
     var watermarkScale by remember { mutableFloatStateOf(1.0f) }
     var savedSuccess by remember(selectedTheme, selectedTemplate, watermarkScale, customPhoto) { mutableStateOf(false) }
 
@@ -351,35 +352,7 @@ fun ShareCardDialog(
 
                 if (activeTab == ExportModalTab.PHOTO) {
                     // ==================== [PHOTO] TAB ====================
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        WatermarkTemplate.entries.forEach { tpl ->
-                            val selected = tpl == selectedTemplate
-                            FilterChip(
-                                selected = selected,
-                                onClick = { selectedTemplate = tpl },
-                                label = {
-                                    Text(
-                                        text = tpl.label,
-                                        fontSize = 11.sp,
-                                        fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.Medium,
-                                        maxLines = 1,
-                                        softWrap = false
-                                    )
-                                },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = IceMint,
-                                    selectedLabelColor = DeepMidnight,
-                                    containerColor = MidnightSurface,
-                                    labelColor = TextPrimary
-                                )
-                            )
-                        }
-                    }
+                    // Single unified Jumpvex Signature watermark identity ([UI-10])
 
                     Row(
                         modifier = Modifier
@@ -549,6 +522,54 @@ fun ShareCardDialog(
                             contentScale = ContentScale.Fit,
                             modifier = Modifier.fillMaxSize()
                         ) }
+                        if (isExportingVideo) {
+                            val overlayEta = VideoExportPolicy.formatExportEta(
+                                VideoExportPolicy.estimateExportEtaSeconds(
+                                    durationMs = session.durationMs,
+                                    resolution = selectedResolution,
+                                    hasPoseOverlay = hasPoseOverlay,
+                                    progressPct = exportProgress
+                                )
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(DeepMidnight.copy(alpha = 0.72f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.padding(horizontal = 18.dp)
+                                ) {
+                                    Text(
+                                        text = "${exportProgress}%",
+                                        color = IceMint,
+                                        fontSize = 32.sp,
+                                        fontWeight = FontWeight.Black,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                    LinearProgressIndicator(
+                                        progress = { (exportProgress / 100f).coerceIn(0f, 1f) },
+                                        color = IceMint,
+                                        trackColor = MidnightSurface,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(6.dp)
+                                            .clip(RoundedCornerShape(4.dp))
+                                    )
+                                    Text(
+                                        text = "Rendering • ETA $overlayEta",
+                                        color = TextPrimary,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            }
+                        }
                     }
 
                     // 3 HUD Position Presets
@@ -593,36 +614,7 @@ fun ShareCardDialog(
                                 }
                             }
 
-                            if (selectedHudPreset == HudPositionPreset.BOTTOM_CARD && exportShowHud) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                ) {
-                                    WatermarkTemplate.entries.forEach { tpl ->
-                                        val selected = tpl == selectedTemplate
-                                        Surface(
-                                            onClick = { if (!isExportingVideo) selectedTemplate = tpl },
-                                            shape = RoundedCornerShape(9.dp),
-                                            color = if (selected) IceMintSoft else DeepMidnight,
-                                            border = BorderStroke(1.dp, if (selected) IceMint else MidnightBorder),
-                                            modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                                        ) {
-                                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)) {
-                                                Text(
-                                                    text = tpl.label,
-                                                    color = if (selected) IceMint else TextSecondary,
-                                                    fontSize = 10.5.sp,
-                                                    fontWeight = FontWeight.Bold,
-                                                    maxLines = 1,
-                                                    softWrap = false
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
+                            // Single unified Jumpvex Signature telemetry deck ([UI-10])
 
                             // 720p Fast Share vs 1080p HQ + ETA
                             Text("Quality & Speed", color = TextSecondary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)

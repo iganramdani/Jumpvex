@@ -1,0 +1,97 @@
+{
+  "code_diff_summary": "Configure exp023b_config.json (exp-023B stronger anti-FP sniper arm of parallel A/B duel: shuffle_loss_weight=0.45, ch0-only shuffle_veto=2.5@0.58, margin_weight=2.2, focal_gamma=0.25, hard_neg_mult=3.0 on clean dataset + ch12 wrist-Z physics).",
+  "config": {
+    "model": {
+      "head_dropout": 0.35,
+      "margin_weight": 2.2,
+      "shuffle_loss_weight": 0.45,
+      "shuffle_veto_scale": 2.5,
+      "shuffle_veto_thresh": 0.58,
+      "studio_arch": "v20"
+    },
+    "training": {
+      "batch_size": 64,
+      "count_loss_weight": 0.35,
+      "epochs": 120,
+      "focal_gamma": 0.25,
+      "hard_neg_mult": 3.0,
+      "lr": 0.0008,
+      "oof_epochs": 60,
+      "p_audio_dropout": 0.35,
+      "p_ch19_drop": 1.0,
+      "pos_weight": 3.0,
+      "warmup_epochs": 5,
+      "weight_decay": 0.01
+    }
+  },
+  "config_sha256": "6345f2d3716db6f9",
+  "data_fingerprint": {
+    "features": "missing",
+    "groups": "2711fd38652c5472",
+    "intervals": "95b35e31d2104a4e"
+  },
+  "experiment_id": "exp-023b-v21-clean5-cen2x-ch12wristz-sniper",
+  "git_commit": "9725da9",
+  "holdout_metrics": {},
+  "hypothesis": "Pairing the clean dataset (5 ropeless drills moved to 0-jump + 3 cenxiaolin1 IJRC total-step alignment) and new ch12 wristDiffZNorm rolling volatility coupling (AUC=0.863) with stronger shuffle_head supervision (shuffle_loss_weight=0.45), sharper ch0-only shuffle_veto (2.5@0.58), margin_weight=2.2, focal_gamma=0.25, and hard_neg_mult=3.0 will sharply reduce non-rope negative FP while lifting OOF Strict Acc.",
+  "metric_diff": {
+    "improved_offenders": [],
+    "negative_fp_delta": 179,
+    "parent_run_id": "kaggle-b3-exp022b",
+    "regressed_offenders": [
+      {
+        "current_fp": 72,
+        "delta_fp": 72,
+        "filename": "CLKpw_TnrVw_0jump.mp4",
+        "parent_fp": 0
+      },
+      {
+        "current_fp": 72,
+        "delta_fp": 72,
+        "filename": "VID_20261123_041108_722.mp4",
+        "parent_fp": 0
+      },
+      {
+        "current_fp": 50,
+        "delta_fp": 50,
+        "filename": "VID_20261123_041415_375.mp4",
+        "parent_fp": 0
+      },
+      {
+        "current_fp": 45,
+        "delta_fp": 45,
+        "filename": "VID_20261128_112031_395.mp4",
+        "parent_fp": 0
+      },
+      {
+        "current_fp": 39,
+        "delta_fp": 39,
+        "filename": "VID_20261128_110618_416.mp4",
+        "parent_fp": 0
+      }
+    ],
+    "strict_acc_delta": 1.4519,
+    "vol_acc_delta": 4.4147
+  },
+  "metrics": {
+    "negative_fp": 443,
+    "promotion_status": "no_eligible_candidate",
+    "strict_acc": 64.568,
+    "total_gt": 6099,
+    "total_pred": 5070,
+    "vol_acc": 83.1284
+  },
+  "model_sha256": "missing",
+  "notes": "Kaggle T4 Slot B exp-023B beat 023A on every metric: Strict 64.57% (+0.93% vs 023A), record Vol 83.13% (+1.07%), NegFP 443 (-10); woke up 041631_919 & 081919_320; pred=146 vs corrected 145 on 051943_160.",
+  "parent_run_id": "kaggle-b3-exp022b",
+  "run_id": "kaggle-b4-exp023b",
+  "status": "COMPLETED",
+  "timestamp_utc": "2026-12-11T17:24:12.496599+00:00",
+  "top_offenders": [
+    "VID_20261123_041108_722.mp4:72FP",
+    "CLKpw_TnrVw_0jump.mp4:72FP",
+    "VID_20261123_041415_375.mp4:50FP",
+    "VID_20261128_112031_395.mp4:45FP",
+    "VID_20261128_110618_416.mp4:39FP"
+  ]
+}

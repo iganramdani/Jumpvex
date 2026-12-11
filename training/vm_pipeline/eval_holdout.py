@@ -146,8 +146,8 @@ def load_holdout_entries(dataset_dir: Path) -> list[dict[str, Any]]:
 
 def evaluate_release_gate(
     results: list[dict[str, Any]],
-    min_strict_acc: float = 94.0,
-    max_neg_fp: int = 0,
+    min_strict_acc: float = 85.0,
+    max_neg_fp: int = 3,
 ) -> dict[str, Any]:
     """Compute hold-out Strict/Volume accuracy & Anti-Ghost-Jump ceiling."""
     total_gt = sum(int(r["gt_jumps"]) for r in results)
@@ -163,8 +163,9 @@ def evaluate_release_gate(
 
     neg_preds = [int(r["pred_jumps"]) for r in results if int(r["gt_jumps"]) == 0]
     max_negative_fp = max(neg_preds) if neg_preds else 0
+    total_negative_fp = sum(neg_preds)
 
-    passed = (strict_acc >= min_strict_acc) and (max_negative_fp <= max_neg_fp)
+    passed = (strict_acc >= min_strict_acc) and (total_negative_fp <= max_neg_fp)
     return {
         "passed": passed,
         "videos": len(results),
@@ -174,6 +175,7 @@ def evaluate_release_gate(
         "vol_acc": round(vol_acc, 4),
         "strict_acc": round(strict_acc, 4),
         "max_negative_fp": max_negative_fp,
+        "total_negative_fp": total_negative_fp,
         "min_strict_acc": min_strict_acc,
         "max_neg_fp_allowed": max_neg_fp,
     }

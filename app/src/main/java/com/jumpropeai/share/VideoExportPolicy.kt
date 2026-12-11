@@ -3,6 +3,7 @@ package com.jumpropeai.share
 import com.jumpropeai.video.VideoTelemetryEvent
 import java.util.Locale
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 enum class ExportModalTab(val label: String) {
     PHOTO("Photo"),
@@ -46,7 +47,50 @@ data class HudPresetRect(
 )
 
 /**
- * Pure-Kotlin Media3 export policy, safe-zone math, HUD preset positioning, ETA & watermark timing ([UI-09]).
+ * Pure-Kotlin snapshot of broadcast-grade telemetry metrics rendered by [WatermarkTemplate.JUMPVEX_SIGNATURE] ([UI-10]).
+ */
+data class SignatureTelemetrySnapshot(
+    val splitJumps: IntArray,
+    val activeSplitIndex: Int,
+    val maxSplitJumps: Int,
+    val rhythmConsistencyPct: Int,
+    val onPaceTargetJumps: Int,
+    val paceDeltaRpm: Int,
+    val sparklineSamples: FloatArray,
+    val sparklineCount: Int,
+    val finalScoreAlpha: Float
+) {
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is SignatureTelemetrySnapshot) return false
+        return splitJumps.contentEquals(other.splitJumps) &&
+            activeSplitIndex == other.activeSplitIndex &&
+            maxSplitJumps == other.maxSplitJumps &&
+            rhythmConsistencyPct == other.rhythmConsistencyPct &&
+            onPaceTargetJumps == other.onPaceTargetJumps &&
+            paceDeltaRpm == other.paceDeltaRpm &&
+            sparklineSamples.contentEquals(other.sparklineSamples) &&
+            sparklineCount == other.sparklineCount &&
+            finalScoreAlpha == other.finalScoreAlpha
+    }
+
+    override fun hashCode(): Int {
+        var result = splitJumps.contentHashCode()
+        result = 31 * result + activeSplitIndex
+        result = 31 * result + maxSplitJumps
+        result = 31 * result + rhythmConsistencyPct
+        result = 31 * result + onPaceTargetJumps
+        result = 31 * result + paceDeltaRpm
+        result = 31 * result + sparklineSamples.contentHashCode()
+        result = 31 * result + sparklineCount
+        result = 31 * result + finalScoreAlpha.hashCode()
+        return result
+    }
+}
+
+/**
+ * Pure-Kotlin Media3 export policy, safe-zone math, HUD preset positioning, ETA,
+ * watermark timing ([UI-09]), and Jumpvex Signature telemetry aggregation ([UI-10]).
  */
 object VideoExportPolicy {
 
@@ -56,6 +100,13 @@ object VideoExportPolicy {
     const val MILESTONE_WATERMARK_MS = 2_000L
     const val WATERMARK_FADE_MS = 400L
     const val MILESTONE_JUMP_INTERVAL = 50
+
+    const val SIGNATURE_SPLIT_BUCKET_MS = 5_000L
+    const val SIGNATURE_SPLIT_COUNT = 6
+    const val SIGNATURE_SPARKLINE_POINTS = 16
+    const val FINAL_SCORE_WINDOW_MS = 2_500L
+    const val FINAL_SCORE_FADE_MS = 350L
+    const val FINAL_SCORE_MIN_VIDEO_MS = 5_000L
 
     fun defaultModalTab(hasSourceVideo: Boolean): ExportModalTab =
         if (hasSourceVideo) ExportModalTab.VIDEO else ExportModalTab.PHOTO
@@ -202,6 +253,175 @@ object VideoExportPolicy {
         }
 
         return maxOf(introAlpha, milestoneAlpha).coerceIn(0f, 1f)
+    }
+
+    /**
+     * Returns the opacity `[0f, 1f]` of the Final Score Summary Card shown during the closing
+     * [FINAL_SCORE_WINDOW_MS] of exported videos that are at least [FINAL_SCORE_MIN_VIDEO_MS] long.
+     */
+    fun computeFinalScoreCardAlpha(
+        presentationTimeMs: Long,
+        totalDurationMs: Long
+    ): Float {
+        if (totalDurationMs < FINAL_SCORE_MIN_VIDEO_MS || presentationTimeMs < 0L) return 0f
+        val startMs = totalDurationMs - FINAL_SCORE_WINDOW_MS
+        if (presentationTimeMs < startMs) return 0f
+        val elapsed = presentationTimeMs - startMs
+        if (elapsed >= FINAL_SCORE_FADE_MS) return 1f
+        return (elapsed.toFloat() / FINAL_SCORE_FADE_MS.toFloat()).coerceIn(0f, 1f)
+    }
+
+    /**
+     * Computes 5-second split blocks, rhythm consistency %, on-pace projection, pace delta vs opening
+     * split, normalized speed sparkline samples, and closing summary card alpha for [UI-10].
+     */
+    fun computeSignatureTelemetrySnapshot(
+        events: List<VideoTelemetryEvent>,
+        presentationTimeMs: Long,
+        totalDurationMs: Long,
+        splitsOut: IntArray = IntArray(SIGNATURE_SPLIT_COUNT),
+        sparklineOut: FloatArray = FloatArray(SIGNATURE_SPARKLINE_POINTS)
+    ): SignatureTelemetrySnapshot {
+        for (i in splitsOut.indices) splitsOut[i] = 0
+        for (i in sparklineOut.indices) sparklineOut[i] = 0f
+
+        val finalAlpha = computeFinalScoreCardAlpha(presentationTimeMs, totalDurationMs)
+        if (events.isEmpty() || presentationTimeMs < 0L) {
+            return SignatureTelemetrySnapshot(
+                splitJumps = splitsOut,
+                activeSplitIndex = -1,
+                maxSplitJumps = 0,
+                rhythmConsistencyPct = 0,
+                onPaceTargetJumps = 0,
+                paceDeltaRpm = 0,
+                sparklineSamples = sparklineOut,
+                sparklineCount = 0,
+                finalScoreAlpha = finalAlpha
+            )
+        }
+
+        val lastIdx = findLastEventAtOrBefore(events, presentationTimeMs)
+        if (lastIdx < 0) {
+            return SignatureTelemetrySnapshot(
+                splitJumps = splitsOut,
+                activeSplitIndex = -1,
+                maxSplitJumps = 0,
+                rhythmConsistencyPct = 0,
+                onPaceTargetJumps = 0,
+                paceDeltaRpm = 0,
+                sparklineSamples = sparklineOut,
+                sparklineCount = 0,
+                finalScoreAlpha = finalAlpha
+            )
+        }
+
+        val firstJumpMs = events[0].timestampMs
+        val windowDurationMs = SIGNATURE_SPLIT_COUNT * SIGNATURE_SPLIT_BUCKET_MS
+        val elapsedFromStartMs = (presentationTimeMs - firstJumpMs).coerceAtLeast(0L)
+        val windowStartMs = if (elapsedFromStartMs >= windowDurationMs) {
+            presentationTimeMs - windowDurationMs + SIGNATURE_SPLIT_BUCKET_MS
+        } else {
+            firstJumpMs
+        }
+
+        var maxSplit = 0
+        var activeBucket = -1
+        for (i in 0..lastIdx) {
+            val t = events[i].timestampMs
+            if (t < windowStartMs) continue
+            val bucket = ((t - windowStartMs) / SIGNATURE_SPLIT_BUCKET_MS)
+                .toInt()
+                .coerceIn(0, splitsOut.lastIndex)
+            splitsOut[bucket] = splitsOut[bucket] + 1
+            if (splitsOut[bucket] > maxSplit) maxSplit = splitsOut[bucket]
+            activeBucket = bucket
+        }
+
+        // Rhythm consistency % from coefficient of variation of recent inter-jump intervals (up to 24 intervals)
+        val intervalStart = (lastIdx - 24).coerceAtLeast(1)
+        var intervalCount = 0
+        var intervalSum = 0.0
+        for (i in intervalStart..lastIdx) {
+            val dt = (events[i].timestampMs - events[i - 1].timestampMs).toDouble()
+            if (dt in 100.0..1_500.0) {
+                intervalSum += dt
+                intervalCount++
+            }
+        }
+        val rhythmPct = if (intervalCount >= 2 && intervalSum > 0.0) {
+            val mean = intervalSum / intervalCount
+            var sqDiff = 0.0
+            for (i in intervalStart..lastIdx) {
+                val dt = (events[i].timestampMs - events[i - 1].timestampMs).toDouble()
+                if (dt in 100.0..1_500.0) {
+                    val d = dt - mean
+                    sqDiff += d * d
+                }
+            }
+            val std = sqrt(sqDiff / intervalCount)
+            val cv = std / mean
+            ((1.0 - cv).coerceIn(0.0, 1.0) * 100.0).roundToInt()
+        } else if (lastIdx >= 0) {
+            100
+        } else {
+            0
+        }
+
+        // On-pace projection across session target duration (minimum 30s horizon for sprint feel)
+        val latest = events[lastIdx]
+        val projectionHorizonMs = totalDurationMs.coerceAtLeast(30_000L)
+        val activeElapsedMs = (presentationTimeMs - firstJumpMs).coerceAtLeast(1_000L)
+        val projectedJumps = if (latest.jumpNumber > 0) {
+            ((latest.jumpNumber.toDouble() / activeElapsedMs.toDouble()) * projectionHorizonMs.toDouble())
+                .roundToInt()
+                .coerceAtLeast(latest.jumpNumber)
+        } else {
+            0
+        }
+
+        // Pace delta vs opening 5s baseline RPM
+        var openingRpmSum = 0
+        var openingRpmCount = 0
+        val openingEndMs = firstJumpMs + SIGNATURE_SPLIT_BUCKET_MS
+        for (i in 0..lastIdx) {
+            val ev = events[i]
+            if (ev.timestampMs > openingEndMs) break
+            if (ev.currentRpm > 0) {
+                openingRpmSum += ev.currentRpm
+                openingRpmCount++
+            }
+        }
+        val baselineRpm = if (openingRpmCount > 0) openingRpmSum / openingRpmCount else latest.currentRpm
+        val paceDelta = if (latest.currentRpm > 0 && baselineRpm > 0) latest.currentRpm - baselineRpm else 0
+
+        // Downsampled normalized RPM sparkline (up to SIGNATURE_SPARKLINE_POINTS)
+        val sampleCount = (lastIdx + 1).coerceAtMost(sparklineOut.size)
+        var maxRpm = 120f
+        for (i in 0..lastIdx) {
+            val r = events[i].currentRpm.toFloat()
+            if (r > maxRpm) maxRpm = r
+        }
+        for (k in 0 until sampleCount) {
+            val srcIdx = if (sampleCount == 1) {
+                lastIdx
+            } else {
+                ((k.toFloat() / (sampleCount - 1).toFloat()) * lastIdx.toFloat()).roundToInt().coerceIn(0, lastIdx)
+            }
+            val rpmVal = events[srcIdx].currentRpm.coerceAtLeast(0).toFloat()
+            sparklineOut[k] = (rpmVal / maxRpm).coerceIn(0.08f, 1f)
+        }
+
+        return SignatureTelemetrySnapshot(
+            splitJumps = splitsOut,
+            activeSplitIndex = activeBucket,
+            maxSplitJumps = maxSplit,
+            rhythmConsistencyPct = rhythmPct,
+            onPaceTargetJumps = projectedJumps,
+            paceDeltaRpm = paceDelta,
+            sparklineSamples = sparklineOut,
+            sparklineCount = sampleCount,
+            finalScoreAlpha = finalAlpha
+        )
     }
 
     private fun windowAlpha(elapsedMs: Long, windowMs: Long): Float {

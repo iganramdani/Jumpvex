@@ -1,0 +1,97 @@
+{
+  "code_diff_summary": "Clean 5 ropeless footwork drills into verified_zero_jump_sources.csv + full-duration intervals.csv, align 3 cenxiaolin1 IJRC GT counts to total steps in ground_truth_all_videos.csv, add ch12 wristDiffZNorm velocity and 31-frame rolling volatility to StudioMultiScaleGru._kinematic_coupling (8->10 ch) in train_v20.py, record exp-022A/B Flight Recorder logs, polish xray_oof.py fp key and termux_kaggle_watch.py default prefix, and sync .agent/STATE.md + .agent/skills/jumpvex-mlops/SKILL.md.",
+  "config": {
+    "model": {
+      "head_dropout": 0.35,
+      "margin_weight": 1.5,
+      "shuffle_loss_weight": 0.35,
+      "shuffle_veto_scale": 1.5,
+      "shuffle_veto_thresh": 0.65,
+      "studio_arch": "v20"
+    },
+    "training": {
+      "batch_size": 64,
+      "count_loss_weight": 0.35,
+      "epochs": 120,
+      "focal_gamma": 0.0,
+      "hard_neg_mult": 2.5,
+      "lr": 0.0008,
+      "oof_epochs": 60,
+      "p_audio_dropout": 0.35,
+      "p_ch19_drop": 1.0,
+      "pos_weight": 3.0,
+      "warmup_epochs": 5,
+      "weight_decay": 0.01
+    }
+  },
+  "config_sha256": "2116441b69669511",
+  "data_fingerprint": {
+    "features": "missing",
+    "groups": "2711fd38652c5472",
+    "intervals": "95b35e31d2104a4e"
+  },
+  "experiment_id": "exp-023a-v21-clean5-cen2x-ch12wristz",
+  "git_commit": "9725da9",
+  "holdout_metrics": {},
+  "hypothesis": "Relabeling 5 Ropeless Boxing/Footwork Drill videos (-270 false positive GT jumps) to verified 0-jump negatives, aligning 3 cenxiaolin1 IJRC speed-sprint GT counts to total steps (328/272/290 matching the max(p1,p2) decoder), and adding 2 ONNX-safe ch12 wristDiffZNorm coupling features (abs diff + 31-frame rolling volatility, AUC=0.863) with shuffle_loss_weight=0.35 will substantially boost OOF Strict Acc while slashing rhythmic non-rope false positives.",
+  "metric_diff": {
+    "improved_offenders": [],
+    "negative_fp_delta": 183,
+    "parent_run_id": "kaggle-v8-exp022a",
+    "regressed_offenders": [
+      {
+        "current_fp": 70,
+        "delta_fp": 70,
+        "filename": "VID_20261123_041108_722.mp4",
+        "parent_fp": 0
+      },
+      {
+        "current_fp": 60,
+        "delta_fp": 60,
+        "filename": "CLKpw_TnrVw_0jump.mp4",
+        "parent_fp": 0
+      },
+      {
+        "current_fp": 50,
+        "delta_fp": 50,
+        "filename": "VID_20261128_112031_395.mp4",
+        "parent_fp": 0
+      },
+      {
+        "current_fp": 40,
+        "delta_fp": 40,
+        "filename": "VID_20261128_110618_416.mp4",
+        "parent_fp": 0
+      },
+      {
+        "current_fp": 35,
+        "delta_fp": 35,
+        "filename": "VID_20261123_041415_375.mp4",
+        "parent_fp": 0
+      }
+    ],
+    "strict_acc_delta": -0.9682,
+    "vol_acc_delta": 0.7155
+  },
+  "metrics": {
+    "negative_fp": 453,
+    "promotion_status": "no_eligible_candidate",
+    "strict_acc": 63.6334,
+    "total_gt": 6099,
+    "total_pred": 5005,
+    "vol_acc": 82.0626
+  },
+  "model_sha256": "missing",
+  "notes": "Kaggle T4 Slot A exp-023A: 5 ropeless drills moved to zero-jump (+189 new-neg FP; old-neg FP dropped 270->264), ch12 wrist-Z cut CLKpw_TnrVw 93->60 (-35.5%), Vol Acc hit record 82.06%; 2 ultra-sprint GTs hit 100ms 30fps refractory ceiling.",
+  "parent_run_id": "kaggle-v8-exp022a",
+  "run_id": "kaggle-v9-exp023a",
+  "status": "COMPLETED",
+  "timestamp_utc": "2026-12-11T17:04:58.981743+00:00",
+  "top_offenders": [
+    "VID_20261123_041108_722.mp4:70FP",
+    "CLKpw_TnrVw_0jump.mp4:60FP",
+    "VID_20261128_112031_395.mp4:50FP",
+    "VID_20261128_110618_416.mp4:40FP",
+    "VID_20261123_041415_375.mp4:35FP"
+  ]
+}
