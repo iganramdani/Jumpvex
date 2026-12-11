@@ -1,0 +1,29 @@
+{
+  "experiment_id": "exp-025b-v21-shufctx1s-veto12-sniper",
+  "parent_run_id": "kaggle-b5-exp024b",
+  "author": "agent",
+  "hypothesis": "Pairing the new 1s-pooled shuffle_head and ch0+ch12 secondary veto with stronger anti-FP supervision (shuffle_veto_scale=6.0@0.35, shuffle_loss_weight=0.85, margin_weight=3.5, hard_neg_mult=4.5) and heavier regularization (weight_decay=0.04, head_dropout=0.50, 75 OOF epochs) will aggressively suppress persistent non-rope videos (CLKpw_TnrVw_0jump, 041108_722) while preserving high positive recall via pos_weight=3.5.",
+  "code_diff_summary": "Configure exp025b_config.json (exp-025B aggressive anti-FP sniper arm of parallel A/B duel: 1s-pooled shuffle_head + ch0/ch12 veto 6.0@0.35, shuffle_loss_weight=0.85, margin_weight=3.5, hard_neg_mult=4.5, weight_decay=0.04, head_dropout=0.50, oof_epochs=75).",
+  "model": {
+    "studio_arch": "v20",
+    "shuffle_veto_scale": 6.0,
+    "shuffle_veto_thresh": 0.35,
+    "margin_weight": 3.5,
+    "shuffle_loss_weight": 0.85,
+    "head_dropout": 0.50
+  },
+  "training": {
+    "epochs": 120,
+    "oof_epochs": 75,
+    "batch_size": 64,
+    "lr": 0.0008,
+    "weight_decay": 0.04,
+    "warmup_epochs": 5,
+    "pos_weight": 3.5,
+    "focal_gamma": 0.25,
+    "count_loss_weight": 0.35,
+    "hard_neg_mult": 4.5,
+    "p_audio_dropout": 0.35,
+    "p_ch19_drop": 1.0
+  }
+}

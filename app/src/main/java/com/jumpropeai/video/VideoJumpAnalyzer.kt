@@ -422,8 +422,8 @@ class VideoJumpAnalyzer(private val context: Context) {
                                 detectedBpm = beatSyncEngine.snapshot().detectedBpm,
                                 beatSyncScore = beatSyncEngine.snapshot().beatSyncScore,
                                 fingerprint = fusionEngine.currentFingerprint(),
-                                previewBitmap = lastDisplayedBitmap,
-                                latestPose = if (isHeartbeat) poseFrame else null
+                                previewBitmap = null,
+                                latestPose = null
                             )
                         )
                     }
@@ -637,8 +637,8 @@ class VideoJumpAnalyzer(private val context: Context) {
                             detectedBpm = beatSnap.detectedBpm,
                             beatSyncScore = beatSnap.beatSyncScore,
                             fingerprint = fusionEngine.currentFingerprint(),
-                            previewBitmap = lastDisplayedBitmap,
-                            latestPose = poseFrame
+                            previewBitmap = null,
+                            latestPose = null
                         )
                     )
                 }
@@ -802,8 +802,8 @@ class VideoJumpAnalyzer(private val context: Context) {
 
                             fun buildUiFlagsAndPreview(srcBmp: Bitmap?): Pair<Boolean, Bitmap?> {
                                 val nowWallMs = System.nanoTime() / 1_000_000L
-                                val wantPreview = srcBmp != null &&
-                                    ((nowWallMs - lastPreviewBitmapWallMs >= 160L) || lastDisplayedBitmap == null)
+                                // Capture only 1 initial thumbnail for finalPreviewBitmap; skip continuous UI video frame copies during analysis
+                                val wantPreview = srcBmp != null && lastDisplayedBitmap == null
                                 val wantUi = wantPreview || (nowWallMs - lastUiEmitWallMs >= 120L)
                                 if (wantUi) lastUiEmitWallMs = nowWallMs
                                 val previewBmp = if (wantPreview && srcBmp != null) {
@@ -1150,7 +1150,8 @@ class VideoJumpAnalyzer(private val context: Context) {
                                 }
 
                                 val nowWallMs = System.nanoTime() / 1_000_000L
-                                val wantPreviewBmp = (nowWallMs - lastPreviewBitmapWallMs >= 160L) || lastDisplayedBitmap == null
+                                // Capture only 1 initial thumbnail for finalPreviewBitmap; skip continuous NV21->ARGB preview copies during analysis
+                                val wantPreviewBmp = lastDisplayedBitmap == null
                                 val wantUiEmit = wantPreviewBmp || (nowWallMs - lastUiEmitWallMs >= 120L)
                                 if (wantUiEmit) lastUiEmitWallMs = nowWallMs
                                 val previewBmp = if (wantPreviewBmp) {

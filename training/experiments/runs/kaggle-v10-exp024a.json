@@ -1,0 +1,88 @@
+{
+  "code_diff_summary": "Revert 2 ultra-sprint GT counts (051817_914: 328->164, 051943_160: 290->145) in ground_truth_all_videos.csv; calibrate realistic release gates (OOF >=80% Strict / <=5 Neg FP in calibrate_ai08.py, Hold-Out >=85% Strict / <=3 Neg FP in eval_holdout.py); fix xray_oof.py false_peaks key and upgrade termux_kaggle_watch.py with auto-zip; complete [UI-10] Jumpvex Signature single-identity watermark & Studio export auto-pause; sync exp-023A/B Flight Recorder logs and configure exp-024A/B parallel A/B duel.",
+  "config": {
+    "model": {
+      "head_dropout": 0.45,
+      "margin_weight": 2.2,
+      "shuffle_loss_weight": 0.55,
+      "shuffle_veto_scale": 4.0,
+      "shuffle_veto_thresh": 0.45,
+      "studio_arch": "v20"
+    },
+    "training": {
+      "batch_size": 64,
+      "count_loss_weight": 0.35,
+      "epochs": 120,
+      "focal_gamma": 0.25,
+      "hard_neg_mult": 3.0,
+      "lr": 0.0008,
+      "oof_epochs": 70,
+      "p_audio_dropout": 0.35,
+      "p_ch19_drop": 1.0,
+      "pos_weight": 3.0,
+      "warmup_epochs": 5,
+      "weight_decay": 0.025
+    }
+  },
+  "config_sha256": "342c80d0148126f7",
+  "data_fingerprint": {
+    "features": "missing",
+    "groups": "2711fd38652c5472",
+    "intervals": "95b35e31d2104a4e"
+  },
+  "experiment_id": "exp-024a-v21-clean2gt-veto4x-reg",
+  "git_commit": "d280230",
+  "holdout_metrics": {},
+  "hypothesis": "Reverting 2 physically impossible ultra-sprint GT counts (328->164 at 91.5ms/step and 290->145 at 103ms/step) to right-foot IJRU counts while building on exp-023B with stronger anti-overfit regularization (weight_decay=0.025, head_dropout=0.45), sharper ch0-only shuffle_veto (4.0@0.45, shuffle_loss_weight=0.55), and 70 OOF epochs will close the 2.1x train/val generalization gap, slash unseen negative FP, and push OOF Strict Acc past 70% toward the 80% promotion gate.",
+  "metric_diff": {
+    "improved_offenders": [
+      {
+        "current_fp": 0,
+        "delta_fp": -72,
+        "filename": "CLKpw_TnrVw_0jump.mp4",
+        "parent_fp": 72
+      },
+      {
+        "current_fp": 0,
+        "delta_fp": -72,
+        "filename": "VID_20261123_041108_722.mp4",
+        "parent_fp": 72
+      },
+      {
+        "current_fp": 0,
+        "delta_fp": -50,
+        "filename": "VID_20261123_041415_375.mp4",
+        "parent_fp": 50
+      },
+      {
+        "current_fp": 0,
+        "delta_fp": -45,
+        "filename": "VID_20261128_112031_395.mp4",
+        "parent_fp": 45
+      },
+      {
+        "current_fp": 0,
+        "delta_fp": -39,
+        "filename": "VID_20261128_110618_416.mp4",
+        "parent_fp": 39
+      }
+    ],
+    "parent_run_id": "kaggle-b4-exp023b",
+    "regressed_offenders": []
+  },
+  "metrics": {
+    "negative_fp": null,
+    "promotion_status": "no_eligible_candidate",
+    "strict_acc": null,
+    "total_gt": null,
+    "total_pred": null,
+    "vol_acc": null
+  },
+  "model_sha256": "missing",
+  "notes": "",
+  "parent_run_id": "kaggle-b4-exp023b",
+  "run_id": "kaggle-v10-exp024a",
+  "status": "COMPLETED",
+  "timestamp_utc": "2026-12-11T17:54:22.390782+00:00",
+  "top_offenders": []
+}

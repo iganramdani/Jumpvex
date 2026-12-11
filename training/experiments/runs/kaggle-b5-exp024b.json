@@ -1,0 +1,88 @@
+{
+  "code_diff_summary": "Configure exp024b_config.json (exp-024B aggressive anti-FP sniper arm of parallel A/B duel: ch0-only shuffle_veto=5.0@0.40, shuffle_loss_weight=0.65, margin_weight=3.0, hard_neg_mult=4.0, weight_decay=0.03, head_dropout=0.45, pos_weight=3.5, oof_epochs=70 on cleaned GT dataset).",
+  "config": {
+    "model": {
+      "head_dropout": 0.45,
+      "margin_weight": 3.0,
+      "shuffle_loss_weight": 0.65,
+      "shuffle_veto_scale": 5.0,
+      "shuffle_veto_thresh": 0.4,
+      "studio_arch": "v20"
+    },
+    "training": {
+      "batch_size": 64,
+      "count_loss_weight": 0.35,
+      "epochs": 120,
+      "focal_gamma": 0.25,
+      "hard_neg_mult": 4.0,
+      "lr": 0.0008,
+      "oof_epochs": 70,
+      "p_audio_dropout": 0.35,
+      "p_ch19_drop": 1.0,
+      "pos_weight": 3.5,
+      "warmup_epochs": 5,
+      "weight_decay": 0.03
+    }
+  },
+  "config_sha256": "d17b781f1af7eea3",
+  "data_fingerprint": {
+    "features": "missing",
+    "groups": "2711fd38652c5472",
+    "intervals": "95b35e31d2104a4e"
+  },
+  "experiment_id": "exp-024b-v21-clean2gt-veto5x-hn4",
+  "git_commit": "d280230",
+  "holdout_metrics": {},
+  "hypothesis": "Pairing the 2 ultra-sprint GT fixes with aggressive anti-FP suppression (ch0-only shuffle_veto=5.0@0.40, shuffle_loss_weight=0.65, margin_weight=3.0, hard_neg_mult=4.0), stronger regularization (weight_decay=0.03, head_dropout=0.45), pos_weight=3.5 to protect positive recall, and 70 OOF epochs will crush unseen negative FP (targeting <100 -> <=5 at threshold <=0.85) while keeping OOF Strict Acc climbing toward the 80% promotion gate.",
+  "metric_diff": {
+    "improved_offenders": [
+      {
+        "current_fp": 0,
+        "delta_fp": -72,
+        "filename": "CLKpw_TnrVw_0jump.mp4",
+        "parent_fp": 72
+      },
+      {
+        "current_fp": 0,
+        "delta_fp": -72,
+        "filename": "VID_20261123_041108_722.mp4",
+        "parent_fp": 72
+      },
+      {
+        "current_fp": 0,
+        "delta_fp": -50,
+        "filename": "VID_20261123_041415_375.mp4",
+        "parent_fp": 50
+      },
+      {
+        "current_fp": 0,
+        "delta_fp": -45,
+        "filename": "VID_20261128_112031_395.mp4",
+        "parent_fp": 45
+      },
+      {
+        "current_fp": 0,
+        "delta_fp": -39,
+        "filename": "VID_20261128_110618_416.mp4",
+        "parent_fp": 39
+      }
+    ],
+    "parent_run_id": "kaggle-b4-exp023b",
+    "regressed_offenders": []
+  },
+  "metrics": {
+    "negative_fp": null,
+    "promotion_status": "no_eligible_candidate",
+    "strict_acc": null,
+    "total_gt": null,
+    "total_pred": null,
+    "vol_acc": null
+  },
+  "model_sha256": "missing",
+  "notes": "",
+  "parent_run_id": "kaggle-b4-exp023b",
+  "run_id": "kaggle-b5-exp024b",
+  "status": "COMPLETED",
+  "timestamp_utc": "2026-12-11T17:54:22.432395+00:00",
+  "top_offenders": []
+}

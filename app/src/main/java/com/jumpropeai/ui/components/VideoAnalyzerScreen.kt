@@ -1,14 +1,21 @@
 package com.jumpropeai.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -67,8 +74,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -98,6 +110,8 @@ import com.jumpropeai.video.VideoAnalysisProgress
 import com.jumpropeai.video.VideoAnalysisResult
 import com.jumpropeai.video.VideoStudioMode
 import java.util.Locale
+import kotlin.math.PI
+import kotlin.math.sin
 
 /**
  * Jumpvex v19 ([UI-08]) — High-Usability Video Studio with fit-inside pillarbox player,
@@ -139,7 +153,7 @@ fun VideoAnalyzerScreen(
     var showFixConsentDialog by remember(result) { mutableStateOf(false) }
 
     val activeBitmap = when {
-        isAnalyzing -> progress?.previewBitmap
+        isAnalyzing -> null
         result != null -> result.finalPreviewBitmap
         else -> null
     }
@@ -252,19 +266,18 @@ fun VideoAnalyzerScreen(
 
         Spacer(Modifier.height(8.dp))
 
-        // 2. 4-Mode AI Engine Selector Strip (collapses to 1 compact chip when result is loaded!)
+        // 2. Streamlined 2-Mode AI Engine Selector Strip: JumpRope vs IJRC Speed
         if (result == null || isAnalyzing) {
+            val isIjrcSelected = studioMode == VideoStudioMode.IJRC_COMPETITION
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 listOf(
-                    VideoStudioMode.AUTO_HYBRID to "Auto",
-                    VideoStudioMode.IJRC_COMPETITION to "IJRC Speed",
-                    VideoStudioMode.FREESTYLE_TRICKS to "Freestyle",
-                    VideoStudioMode.SHUFFLE_FOOTWORK to "Shuffle"
+                    VideoStudioMode.AUTO_HYBRID to "JumpRope",
+                    VideoStudioMode.IJRC_COMPETITION to "IJRC Speed"
                 ).forEach { (modeItem, shortTitle) ->
-                    val selected = studioMode == modeItem
+                    val selected = if (modeItem == VideoStudioMode.IJRC_COMPETITION) isIjrcSelected else !isIjrcSelected
                     Surface(
                         onClick = {
                             if (!isAnalyzing) {
@@ -272,18 +285,18 @@ fun VideoAnalyzerScreen(
                                 onSelectStudioMode(modeItem)
                             }
                         },
-                        shape = RoundedCornerShape(12.dp),
+                        shape = RoundedCornerShape(14.dp),
                         color = if (selected) IceMint else MidnightSurface,
                         border = BorderStroke(1.dp, if (selected) IceMint else MidnightBorder),
                         modifier = Modifier
                             .weight(1f)
-                            .defaultMinSize(minHeight = 40.dp)
+                            .defaultMinSize(minHeight = 48.dp)
                     ) {
-                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 4.dp)) {
+                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 8.dp)) {
                             Text(
                                 text = shortTitle,
                                 color = if (selected) DeepMidnight else TextSecondary,
-                                fontSize = 12.sp,
+                                fontSize = 13.5.sp,
                                 fontWeight = FontWeight.Bold,
                                 textAlign = TextAlign.Center,
                                 maxLines = 1,
@@ -296,18 +309,8 @@ fun VideoAnalyzerScreen(
             }
             Spacer(Modifier.height(8.dp))
         } else {
-            val allModes = listOf(
-                VideoStudioMode.AUTO_HYBRID,
-                VideoStudioMode.IJRC_COMPETITION,
-                VideoStudioMode.FREESTYLE_TRICKS,
-                VideoStudioMode.SHUFFLE_FOOTWORK
-            )
-            val modeLabel = when (studioMode) {
-                VideoStudioMode.AUTO_HYBRID -> "Auto Hybrid"
-                VideoStudioMode.IJRC_COMPETITION -> "IJRC Speed"
-                VideoStudioMode.FREESTYLE_TRICKS -> "Freestyle"
-                VideoStudioMode.SHUFFLE_FOOTWORK -> "Shuffle"
-            }
+            val isIjrcSelected = studioMode == VideoStudioMode.IJRC_COMPETITION
+            val modeLabel = if (isIjrcSelected) "IJRC Speed" else "JumpRope"
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -316,8 +319,8 @@ fun VideoAnalyzerScreen(
                 Surface(
                     onClick = {
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        val nextIdx = (allModes.indexOf(studioMode) + 1) % allModes.size
-                        onSelectStudioMode(allModes[nextIdx])
+                        val nextMode = if (isIjrcSelected) VideoStudioMode.AUTO_HYBRID else VideoStudioMode.IJRC_COMPETITION
+                        onSelectStudioMode(nextMode)
                     },
                     shape = CircleShape,
                     color = MidnightSurface,
@@ -425,14 +428,23 @@ fun VideoAnalyzerScreen(
                     border = BorderStroke(1.dp, MidnightBorder),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(if (isPortraitVideo) 270.dp else 220.dp)
+                        .height(if (isAnalyzing) 256.dp else if (isPortraitVideo) 270.dp else 220.dp)
                 ) {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
                             .padding(10.dp)
                     ) {
-                        if (imageBitmap != null) {
+                        if (isAnalyzing) {
+                            StudioNeuralAnalysisVisualizer(
+                                progress = progress,
+                                liveJumpCount = liveJumpCount,
+                                isShuffleMode = isShuffleMode,
+                                precisionTier = precisionTier,
+                                badgeScale = badgeScale,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else if (imageBitmap != null) {
                             Box(
                                 modifier = Modifier
                                     .fillMaxSize()
@@ -608,8 +620,49 @@ fun VideoAnalyzerScreen(
                                 modifier = Modifier.weight(1f)
                             )
                         }
+                        Spacer(Modifier.height(10.dp))
+                        // Secondary 3-stat live telemetry strip utilizing lower card space
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = DeepMidnight.copy(alpha = 0.72f),
+                            border = BorderStroke(1.dp, MidnightBorder),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 8.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.SpaceEvenly,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                CompactStudioStat(
+                                    value = "${progress?.currentStreak ?: 0}",
+                                    label = "Streak",
+                                    accent = IceMint,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                CompactStudioStat(
+                                    value = String.format(Locale.US, "%.1f", progress?.estimatedCalories ?: 0f),
+                                    label = "Est. kcal",
+                                    accent = TextPrimary,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                CompactStudioStat(
+                                    value = if ((progress?.beatSyncScore ?: 0) > 0) "${progress?.beatSyncScore}%" else "--",
+                                    label = "Beat Sync",
+                                    accent = Color(0xFF38BDF8),
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
                     }
                 }
+
+                // Live 3-stage Neural VAR Pipeline checklist to utilize lower viewport meaningfully
+                StudioNeuralPipelineCard(
+                    progress = progress,
+                    precisionTier = precisionTier
+                )
             } else if (result != null) {
                 when (activeSubTab) {
                     StudioResultSubTab.OVERVIEW -> {
@@ -1139,5 +1192,383 @@ private fun CompactStudioStat(
             fontWeight = FontWeight.Medium,
             maxLines = 1
         )
+    }
+}
+
+
+/**
+ * Lightweight zero-video Neural VAR loading visualizer shown during Studio analysis so the UI
+ * stays engaging while keeping CPU/RAM 100% focused on MediaPipe Pose + ONNX inference.
+ */
+@Composable
+private fun StudioNeuralAnalysisVisualizer(
+    progress: VideoAnalysisProgress?,
+    liveJumpCount: Int,
+    isShuffleMode: Boolean,
+    precisionTier: StudioPrecisionTier,
+    badgeScale: Float,
+    modifier: Modifier = Modifier
+) {
+    val fraction = (progress?.fraction ?: 0f).coerceIn(0f, 1f)
+    val pct = (fraction * 100f).toInt().coerceIn(0, 100)
+    val currentRpm = progress?.currentRpm ?: 0
+    val currentTimeMs = progress?.currentTimeMs ?: 0L
+    val durationMs = progress?.durationMs ?: 0L
+
+    val infiniteTransition = rememberInfiniteTransition(label = "studioNeuralScanner")
+    val orbitAngle by infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 3600, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "neuralOrbitAngle"
+    )
+    val wavePhase by infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = (2.0 * PI).toFloat(),
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1500, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "neuralWavePhase"
+    )
+    val pulseRadiusFrac by infiniteTransition.animateFloat(
+        initialValue = 0.72f,
+        targetValue = 1.18f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1900, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "neuralPulse"
+    )
+
+    val skyMint = Color(0xFF38BDF8)
+    val deepPanel = Color(0xFF0A101D)
+
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(16.dp))
+            .background(
+                Brush.radialGradient(
+                    colors = listOf(Color(0xFF132238), deepPanel)
+                )
+            )
+    ) {
+        // Pure-Canvas animated radar ring + 20-ch live telemetry waveform (zero bitmap allocations)
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val cx = size.width * 0.5f
+            val cy = size.height * 0.45f
+            val baseRadius = minOf(size.width, size.height) * 0.25f
+
+            // Subtle tactical grid lines
+            val gridColor = Color.White.copy(alpha = 0.04f)
+            val step = 28.dp.toPx()
+            var gx = step
+            while (gx < size.width) {
+                drawLine(gridColor, Offset(gx, 0f), Offset(gx, size.height), strokeWidth = 1f)
+                gx += step
+            }
+            var gy = step
+            while (gy < size.height) {
+                drawLine(gridColor, Offset(0f, gy), Offset(size.width, gy), strokeWidth = 1f)
+                gy += step
+            }
+
+            // Expanding sonar pulse ring
+            val pulseAlpha = ((1.18f - pulseRadiusFrac) / 0.46f).coerceIn(0f, 1f) * 0.28f
+            drawCircle(
+                color = IceMint.copy(alpha = pulseAlpha),
+                radius = baseRadius * pulseRadiusFrac,
+                center = Offset(cx, cy),
+                style = Stroke(width = 1.5.dp.toPx())
+            )
+
+            // Outer subtle track ring
+            drawCircle(
+                color = Color.White.copy(alpha = 0.08f),
+                radius = baseRadius,
+                center = Offset(cx, cy),
+                style = Stroke(width = 5.dp.toPx())
+            )
+
+            // Active progress arc (Ice Mint -> Sky Mint)
+            val arcTopLeft = Offset(cx - baseRadius, cy - baseRadius)
+            val arcSize = Size(baseRadius * 2f, baseRadius * 2f)
+            drawArc(
+                brush = Brush.sweepGradient(listOf(IceMint, skyMint, IceMint)),
+                startAngle = -90f,
+                sweepAngle = (fraction * 360f).coerceAtLeast(18f),
+                useCenter = false,
+                topLeft = arcTopLeft,
+                size = arcSize,
+                style = Stroke(width = 5.dp.toPx(), cap = StrokeCap.Round)
+            )
+
+            // Rotating outer scanner accent arc
+            val outerR = baseRadius + 9.dp.toPx()
+            drawArc(
+                color = skyMint.copy(alpha = 0.55f),
+                startAngle = orbitAngle,
+                sweepAngle = 54f,
+                useCenter = false,
+                topLeft = Offset(cx - outerR, cy - outerR),
+                size = Size(outerR * 2f, outerR * 2f),
+                style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round)
+            )
+
+            // 16-bar animated kinematic signal equalizer along lower band
+            val barCount = 16
+            val barAreaWidth = size.width * 0.72f
+            val barStartX = (size.width - barAreaWidth) * 0.5f
+            val barSlot = barAreaWidth / barCount
+            val barWidth = (barSlot * 0.48f).coerceAtLeast(3.dp.toPx())
+            val maxBarH = 22.dp.toPx()
+            val minBarH = 4.dp.toPx()
+            val barBottomY = size.height - 28.dp.toPx()
+            val energyBoost = if (currentRpm > 0) (currentRpm / 180f).coerceIn(0.45f, 1.0f) else 0.55f
+
+            for (i in 0 until barCount) {
+                val centerWeight = 1f - kotlin.math.abs((i - (barCount - 1) * 0.5f) / (barCount * 0.5f)) * 0.45f
+                val wave = 0.5f + 0.5f * sin(wavePhase + i * 0.62f)
+                val barH = minBarH + (maxBarH - minBarH) * wave * energyBoost * centerWeight
+                val bx = barStartX + i * barSlot + (barSlot - barWidth) * 0.5f
+                val barColor = if (i % 3 == 0) skyMint.copy(alpha = 0.72f) else IceMint.copy(alpha = 0.78f)
+                drawRoundRect(
+                    color = barColor,
+                    topLeft = Offset(bx, barBottomY - barH),
+                    size = Size(barWidth, barH),
+                    cornerRadius = CornerRadius(barWidth * 0.5f, barWidth * 0.5f)
+                )
+            }
+        }
+
+        // Top-Left: Detected Move / Scanning Status Pill
+        val topLeftLabel = if (progress != null && liveJumpCount > 0) {
+            buildString {
+                append(progress.currentMove.label.uppercase(Locale.US))
+                if (progress.detectedBpm > 0) append(" • ${progress.detectedBpm} BPM")
+            }
+        } else {
+            if (precisionTier == StudioPrecisionTier.HEAVY_VAR) "NEURAL VAR SCAN" else "FAST 30FPS SCAN"
+        }
+        Surface(
+            shape = CircleShape,
+            color = DeepMidnight.copy(alpha = 0.86f),
+            border = BorderStroke(1.dp, IceMint.copy(alpha = 0.40f)),
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .padding(10.dp)
+        ) {
+            Text(
+                text = topLeftLabel,
+                color = IceMint,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp)
+            )
+        }
+
+        // Top-Right: Pulsing Live Jump Counter Badge
+        Surface(
+            shape = CircleShape,
+            color = IceMint,
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(10.dp)
+                .scale(badgeScale)
+        ) {
+            Text(
+                text = "$liveJumpCount ${if (isShuffleMode) "Moves" else "Jumps"}",
+                color = DeepMidnight,
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.ExtraBold,
+                style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = "tnum"),
+                modifier = Modifier.padding(horizontal = 13.dp, vertical = 5.dp)
+            )
+        }
+
+        // Center: Percentage + Compact Engine Caption inside the Orbital Ring
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier
+                .align(Alignment.Center)
+                .padding(bottom = 22.dp)
+        ) {
+            Text(
+                text = "$pct%",
+                color = TextPrimary,
+                fontSize = 26.sp,
+                fontWeight = FontWeight.ExtraBold,
+                style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = "tnum")
+            )
+            Text(
+                text = if (durationMs > 0L) {
+                    "${formatStudioClock(currentTimeMs)} / ${formatStudioClock(durationMs)}"
+                } else {
+                    "20-CH POSE + ROPE"
+                },
+                color = TextSecondary,
+                fontSize = 10.5.sp,
+                fontWeight = FontWeight.Medium,
+                style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = "tnum")
+            )
+        }
+
+        // Bottom: Slim Progress Bar
+        LinearProgressIndicator(
+            progress = { fraction },
+            color = IceMint,
+            trackColor = Color.White.copy(alpha = 0.14f),
+            strokeCap = StrokeCap.Round,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp)
+                .height(6.dp)
+        )
+    }
+}
+
+private fun formatStudioClock(ms: Long): String {
+    val totalSec = (ms.coerceAtLeast(0L) / 1000L).toInt()
+    val min = totalSec / 60
+    val sec = totalSec % 60
+    return String.format(Locale.US, "%d:%02d", min, sec)
+}
+
+
+@Composable
+private fun StudioNeuralPipelineCard(
+    progress: VideoAnalysisProgress?,
+    precisionTier: StudioPrecisionTier
+) {
+    val fraction = (progress?.fraction ?: 0f).coerceIn(0f, 1f)
+    val bpm = progress?.detectedBpm ?: 0
+    val currentTimeMs = progress?.currentTimeMs ?: 0L
+    val durationMs = progress?.durationMs ?: 0L
+
+    val audioDone = fraction >= 0.12f
+    val poseDone = fraction >= 0.94f
+    val poseActive = audioDone && !poseDone
+    val varActive = poseDone
+
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = MidnightSurface,
+        border = BorderStroke(1.dp, MidnightBorder),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Neural VAR Pipeline",
+                    color = TextPrimary,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = if (precisionTier == StudioPrecisionTier.HEAVY_VAR) "CPU-OPTIMIZED • NO PREVIEW" else "FAST 30FPS • NO PREVIEW",
+                    color = Color(0xFF38BDF8),
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+
+            PipelineStageRow(
+                title = "1. Audio & Beat-Sync DSP",
+                detail = if (bpm > 0) "$bpm BPM rhythm locked" else "Scanning shoe impact & rope whoosh",
+                status = if (audioDone) "DONE" else "ACTIVE",
+                isDone = audioDone,
+                isActive = !audioDone
+            )
+            PipelineStageRow(
+                title = "2. 30 FPS Pose & Rope Vision",
+                detail = if (durationMs > 0L) {
+                    "Scanned ${formatStudioClock(currentTimeMs)} of ${formatStudioClock(durationMs)}"
+                } else {
+                    "Extracting 20-ch kinematic signals"
+                },
+                status = when {
+                    poseDone -> "DONE"
+                    poseActive -> "ACTIVE"
+                    else -> "NEXT"
+                },
+                isDone = poseDone,
+                isActive = poseActive
+            )
+            PipelineStageRow(
+                title = "3. Bidirectional VAR Peak Lock",
+                detail = "Anti-FP shuffle suppression & sub-frame refinement",
+                status = if (varActive) "ACTIVE" else "NEXT",
+                isDone = false,
+                isActive = varActive
+            )
+        }
+    }
+}
+
+@Composable
+private fun PipelineStageRow(
+    title: String,
+    detail: String,
+    status: String,
+    isDone: Boolean,
+    isActive: Boolean
+) {
+    val badgeBg = when {
+        isDone -> IceMintSoft
+        isActive -> Color(0xFF38BDF8).copy(alpha = 0.16f)
+        else -> DeepMidnight.copy(alpha = 0.7f)
+    }
+    val badgeFg = when {
+        isDone -> IceMint
+        isActive -> Color(0xFF38BDF8)
+        else -> TextSecondary
+    }
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                color = if (isDone || isActive) TextPrimary else TextSecondary,
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = detail,
+                color = TextSecondary,
+                fontSize = 11.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Spacer(Modifier.width(8.dp))
+        Surface(
+            shape = CircleShape,
+            color = badgeBg,
+            border = BorderStroke(1.dp, badgeFg.copy(alpha = 0.4f))
+        ) {
+            Text(
+                text = status,
+                color = badgeFg,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
+            )
+        }
     }
 }

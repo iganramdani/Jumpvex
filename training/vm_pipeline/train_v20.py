@@ -131,7 +131,7 @@ class StudioMultiScaleGru(nn.Module):
         self.shuffle_veto_scale = float(shuffle_veto_scale)
         self.shuffle_veto_thresh = float(shuffle_veto_thresh)
         self.stem = nn.Linear(in_ch + 10, hidden)
-        self.gru = nn.GRU(hidden, hidden // 2, num_layers=2, batch_first=True, bidirectional=True, dropout=0.1)
+        self.gru = nn.GRU(hidden, hidden // 2, num_layers=2, batch_first=True, bidirectional=True, dropout=0.25)
         self.convs = nn.ModuleList(nn.Conv1d(hidden, hidden, 3, padding=d, dilation=d) for d in (1, 2, 4))
         se_mid = max(8, hidden // 4)
         self.se = nn.Sequential(
@@ -146,7 +146,7 @@ class StudioMultiScaleGru(nn.Module):
         self.shuffle_head = nn.Sequential(
             nn.Linear(hidden, max(8, hidden // 2)),
             nn.SiLU(),
-            nn.Dropout(0.2),
+            nn.Dropout(0.35),
             nn.Linear(max(8, hidden // 2), 1),
         )
 
@@ -195,15 +195,17 @@ class StudioMultiScaleGru(nn.Module):
         se_scale = self.se(se_ctx)
         h_fused = h + (c_ms * se_scale).transpose(1, 2)
         raw_logits = self.head(self.head_drop(h_fused))
-        shuffle_logits = self.shuffle_head(h_fused)
+        # Pool ~1s local temporal context (31 frames @ 30 FPS) before shuffle_head so non-rope detection is rhythm-aware and ONNX-safe
+        shuf_ctx = F.avg_pool1d(h_fused.transpose(1, 2), kernel_size=31, stride=1, padding=15).transpose(1, 2)
+        shuffle_logits = self.shuffle_head(shuf_ctx)
         if self.shuffle_veto_scale > 0.0:
             shuffle_prob = torch.sigmoid(shuffle_logits)
             # Detach veto prob during training to prevent focal/margin double-gradient collapse on shuffle_head;
             # ONNX export runs in eval() mode so shuffle_head stays mathematically connected to logits.
             veto_prob = shuffle_prob.detach() if self.training else shuffle_prob
             veto = self.shuffle_veto_scale * F.relu(veto_prob - self.shuffle_veto_thresh)
-            # Apply shuffle veto strictly to ch0 (standard bilateral jump) so IJRC ch1/2 alternating steps are never suppressed
-            logits = torch.cat([raw_logits[..., :1] - veto, raw_logits[..., 1:]], dim=-1)
+            # Apply full veto to ch0 and 0.6x secondary veto to ch1..2 to close p12 negative leakage while keeping ch3 clean
+            logits = torch.cat([raw_logits[..., :1] - veto, raw_logits[..., 1:3] - 0.6 * veto, raw_logits[..., 3:]], dim=-1)
         else:
             logits = raw_logits
         return logits, shuffle_logits
