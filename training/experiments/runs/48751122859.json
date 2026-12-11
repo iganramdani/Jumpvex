@@ -1,0 +1,54 @@
+{
+  "code_diff_summary": "Upgrade hard_negative_margin_loss to window-max + mean pooling; include shuffle BCE in OOF val_loss; start EMA at epochs//4; fix refit-live loss component logging and flight_recorder git_commit/holdout-log persistence across rebase retries; remove unused use_mined_peaks config flag.",
+  "config": {
+    "model": {
+      "margin_weight": 0.5,
+      "shuffle_loss_weight": 0.5,
+      "shuffle_veto_scale": 2.0,
+      "shuffle_veto_thresh": 0.6,
+      "studio_arch": "v20"
+    },
+    "training": {
+      "batch_size": 64,
+      "count_loss_weight": 0.15,
+      "epochs": 120,
+      "focal_gamma": 1.5,
+      "hard_neg_mult": 2.5,
+      "lr": 0.0008,
+      "oof_epochs": 60,
+      "pos_weight": 2.0,
+      "warmup_epochs": 5
+    }
+  },
+  "config_sha256": "55c5a823a3391b4c",
+  "data_fingerprint": {
+    "features": "ce4aeb7259848b06",
+    "groups": "2711fd38652c5472",
+    "intervals": "1d474354a8cd95c7"
+  },
+  "experiment_id": "exp-016-v21-clean-dataset-topk-margin",
+  "git_commit": "93e2c36",
+  "holdout_metrics": {},
+  "hypothesis": "Training on the 0d7fb9f cleaned dataset (22 non-rope videos relabeled, 685 fake GT jumps removed) with window-max hard-negative margin loss, shuffle-aware OOF validation, earlier EMA (epochs//4), and balanced pos_weight=2.0 / veto=2.0@0.60 will sharply reduce negative FP while lifting OOF strict accuracy toward >=94%.",
+  "metrics": {
+    "negative_fp": 9,
+    "promotion_status": "no_eligible_candidate",
+    "strict_acc": 24.2741,
+    "total_gt": 5924,
+    "total_pred": 1704,
+    "vol_acc": 28.7643
+  },
+  "model_sha256": "9b1a4af59198482f",
+  "notes": "CI workflow_dispatch (pipeline=v20)",
+  "parent_run_id": "48742250916",
+  "run_id": "48751122859",
+  "status": "COMPLETED",
+  "timestamp_utc": "2026-12-11T09:43:26.310507+00:00",
+  "top_offenders": [
+    "VID_20261128_082045_942.mp4:2FP",
+    "VID_20261122_054122_000.mp4:2FP",
+    "VID_20261122_055036_328.mp4:1FP",
+    "VID_20261123_034736_786.mp4:1FP",
+    "VID_20261123_040943_357.mp4:1FP"
+  ]
+}
