@@ -15,7 +15,7 @@ Input: `{{args}}` (`readme` | `release-notes` | `topics` | `landing-page` | `awe
 
 2. **Jumpvex-Specific Audit Pillars:**
    - **Dual-Persona Hook (Athlete vs. AI Engineer):** Ensure `README.md` hooks end-users in <5 seconds (visual motion demo + 1-click APK/Web Demo) while exposing enough Edge-AI architectural depth (Hybrid Pose + ONNX + 200Hz DSP pipeline) to earn stars from Android/ML engineers.
-   - **Search Intent & Topic Calibration:** Strip internal version jargon (`JVX8`, `v18.1`) from high-weight SEO slots (Repo Description & H1). Optimize the 20 GitHub Topics using high-discovery terms (`pose-estimation`, `edge-ai`, `fitness-tracker`, `onnx-runtime`, `mediapipe`).
+   - **Search Intent & Topic Calibration:** Avoid internal codenames or build jargon in high-weight SEO slots (Repo Description & H1) so visitors immediately understand what Jumpvex does. Optimize the 20 GitHub Topics using high-discovery terms (`pose-estimation`, `edge-ai`, `fitness-tracker`, `onnx-runtime`, `mediapipe`).
    - **Zero-Friction Proof:** Prioritize the interactive Web Telemetry Lab (`No Install`) as the primary low-friction CTA alongside the signed `arm64-v8a` APK.
    - **Release Velocity & External Hooks:** Format release notes with scannable user benefits, technical changelog diffs, and ready-to-post launch copy tailored for `r/jumprope`, `r/androidapps`, `r/LocalLLaMA` / Edge-AI communities, and Hacker News.
 

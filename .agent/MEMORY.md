@@ -9,7 +9,7 @@
 - Bug Guard: reproduce via failing edge-case test first; guard division/NaN, torn buffer reads & JNI lifetimes.
 - Camera: exposure <= 10 ms; Camera2 LEGACY falls back to Auto-AE.
 - Schema: 20 channels, `KinematicSignalExtractor.kt` <-> `extract_poses.py`.
-- R8 keep: `ai.onnxruntime.**`, `com.google.mediapipe.**`, `*.jvx8`.
+- R8 keep: `ai.onnxruntime.**`, `com.google.mediapipe.**`, `JVX8`/`JVX9` model loaders.
 ## Learned (auto)
 - 2026-12-06 [Vision/Pose] [AI-05]: Py3.12 CI requires mediapipe==0.10.21 (0.10.14 lacks Py3.12 wheel) in requirements.txt
 - 2026-12-06 [Vision/Pose] [SIG-07]: Legacy Mali-G52/Adreno 3xx-612 & Helio G85 GPUs stall on MediaPipe GPU; force XNNPACK via SocGpuBlacklist.
