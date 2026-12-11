@@ -1,27 +1,27 @@
 {
-  "experiment_id": "exp-021a-v21-5fix-focus-ch19mask-g00",
-  "parent_run_id": "kaggle-v6-exp020a",
+  "experiment_id": "exp-022a-v21-antifit-ch3free-ch0veto",
+  "parent_run_id": "kaggle-v7-exp021a",
   "author": "agent",
-  "hypothesis": "Fixing all five structural bottlenecks together (downstream-aligned checkpoint_selection_score, 4x/2x/0.25x channel-weighted focal loss on channels 0..3, ONNX-embedded channel_mask zeroing ch19 identically in train and eval, local 31-frame temporal SE pooling for train-vs-session length parity, and conservative shuffle_veto 0.75@0.75 to stop IJRC speed-skipping friendly fire) with focal_gamma=0.0 and gradient-scaled margin_weight=2.5 + count_loss_weight=0.30 will lift both OOF Strict/Volume recall and negative FP suppression simultaneously.",
-  "code_diff_summary": "Fix 5 structural bottlenecks in train_v20.py: add ONNX-safe channel_mask buffer (mask_ch19 when p_ch19_drop>=1.0), replace global SE pooling with local 31-frame avg_pool1d, apply 4.0/2.0/0.25 channel importance weighting in event_peak_focal_loss, switch OOF checkpointing to checkpoint_selection_score(val_mean, agg80, val_neg_max, neg_fp50), scale margin_weight=2.5 and count_loss_weight=0.30 to match the 4.28x focused focal gradient, and record exp-020A/B Flight Recorder logs.",
+  "hypothesis": "Removing channel 3 (active_session) from hard_negative_margin_loss (channels=3), gating count_calibration_loss to strong peak targets (target_max>=0.8) to eliminate the 0.50 Dice floor on ch1/2, restricting shuffle_veto strictly to channel 0 (1.5@0.65) so IJRC alternating-foot jumps are never vetoed, and strengthening regularization (weight_decay=0.01, head_dropout=0.35, margin_weight=1.5) will close the 3.3x train/val overfit gap and recover pred=0 boxer-skip and IJRC videos.",
+  "code_diff_summary": "Apply 3 surgical fixes in train_v20.py (hard_negative_margin_loss channels=3 to prevent p3 collapse on unseen athletes, strong-target gate target_max>=0.8 in count_calibration_loss, channel-0-only shuffle_veto preserving IJRC ch1/2), add pure-NumPy xray_oof.py per-channel OOF diagnostics wired into Kaggle Cell 6, and include industry logging upgrades (run_digest.json, auto metric-diff, termux_kaggle_watch.py) plus exp-021A/B Flight Recorder logs.",
   "model": {
     "studio_arch": "v20",
-    "shuffle_veto_scale": 0.75,
-    "shuffle_veto_thresh": 0.75,
-    "margin_weight": 2.5,
+    "shuffle_veto_scale": 1.5,
+    "shuffle_veto_thresh": 0.65,
+    "margin_weight": 1.5,
     "shuffle_loss_weight": 0.25,
-    "head_dropout": 0.25
+    "head_dropout": 0.35
   },
   "training": {
     "epochs": 120,
     "oof_epochs": 60,
     "batch_size": 64,
     "lr": 0.0008,
-    "weight_decay": 0.002,
+    "weight_decay": 0.01,
     "warmup_epochs": 5,
     "pos_weight": 3.0,
     "focal_gamma": 0.0,
-    "count_loss_weight": 0.3,
+    "count_loss_weight": 0.35,
     "hard_neg_mult": 2.5,
     "p_audio_dropout": 0.35,
     "p_ch19_drop": 1.0

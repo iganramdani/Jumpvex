@@ -1,0 +1,104 @@
+{
+  "code_diff_summary": "Configure exp021b_config.json (exp-021B stronger anti-FP arm of parallel A/B duel: focal_gamma=0.5, margin_weight=4.0, count_loss_weight=0.30, hard_neg_mult=3.0, shuffle_veto_scale=1.0@0.70, p_ch19_drop=1.0) scaled to match the 4.28x focused focal gradient in train_v20.py.",
+  "config": {
+    "model": {
+      "head_dropout": 0.25,
+      "margin_weight": 4.0,
+      "shuffle_loss_weight": 0.25,
+      "shuffle_veto_scale": 1.0,
+      "shuffle_veto_thresh": 0.7,
+      "studio_arch": "v20"
+    },
+    "training": {
+      "batch_size": 64,
+      "count_loss_weight": 0.3,
+      "epochs": 120,
+      "focal_gamma": 0.5,
+      "hard_neg_mult": 3.0,
+      "lr": 0.0008,
+      "oof_epochs": 60,
+      "p_audio_dropout": 0.35,
+      "p_ch19_drop": 1.0,
+      "pos_weight": 3.0,
+      "warmup_epochs": 5,
+      "weight_decay": 0.002
+    }
+  },
+  "config_sha256": "8f877ae0b239dbc1",
+  "data_fingerprint": {
+    "features": "missing",
+    "groups": "2711fd38652c5472",
+    "intervals": "1d474354a8cd95c7"
+  },
+  "experiment_id": "exp-021b-v21-5fix-focus-ch19mask-m40",
+  "git_commit": "fb8721f",
+  "holdout_metrics": {},
+  "hypothesis": "Pairing all five structural train_v20.py fixes (checkpoint_selection_score, channel-weighted focal loss, ONNX-embedded ch19 mask, local 31-frame SE pooling, and conservative shuffle veto 1.0@0.70) with focal_gamma=0.5, gradient-scaled hard_negative_margin_loss (margin_weight=4.0), count_loss_weight=0.30, and hard_neg_mult=3.0 will push OOF negative FP toward 0 on rhythmic non-rope negatives while keeping OOF recall high.",
+  "metric_diff": {
+    "improved_offenders": [
+      {
+        "current_fp": 0,
+        "delta_fp": -21,
+        "filename": "VID_20261128_082045_942.mp4",
+        "parent_fp": 21
+      },
+      {
+        "current_fp": 33,
+        "delta_fp": -9,
+        "filename": "VID_20261128_110618_416.mp4",
+        "parent_fp": 42
+      },
+      {
+        "current_fp": 20,
+        "delta_fp": -6,
+        "filename": "VID_20261128_111908_653.mp4",
+        "parent_fp": 26
+      },
+      {
+        "current_fp": 84,
+        "delta_fp": -3,
+        "filename": "CLKpw_TnrVw_0jump.mp4",
+        "parent_fp": 87
+      }
+    ],
+    "negative_fp_delta": -10,
+    "parent_run_id": "kaggle-v6-exp020a",
+    "regressed_offenders": [
+      {
+        "current_fp": 30,
+        "delta_fp": 30,
+        "filename": "CA4qlPSnJ-e_0jump.mp4",
+        "parent_fp": 0
+      },
+      {
+        "current_fp": 34,
+        "delta_fp": 6,
+        "filename": "VID_20261128_112922_562.mp4",
+        "parent_fp": 28
+      }
+    ],
+    "strict_acc_delta": -3.0891,
+    "vol_acc_delta": -13.9602
+  },
+  "metrics": {
+    "negative_fp": 261,
+    "promotion_status": "no_eligible_candidate",
+    "strict_acc": 60.5503,
+    "total_gt": 5924,
+    "total_pred": 4543,
+    "vol_acc": 76.688
+  },
+  "model_sha256": "missing",
+  "notes": "Kaggle T4 x2 parallel run synced from exp021b_kaggle_full_logs.txt",
+  "parent_run_id": "kaggle-v6-exp020a",
+  "run_id": "kaggle-b2-exp021b",
+  "status": "COMPLETED",
+  "timestamp_utc": "2026-12-11T14:15:54.186257+00:00",
+  "top_offenders": [
+    "CLKpw_TnrVw_0jump.mp4:84FP",
+    "VID_20261128_112922_562.mp4:34FP",
+    "VID_20261128_110618_416.mp4:33FP",
+    "CA4qlPSnJ-e_0jump.mp4:30FP",
+    "VID_20261128_111908_653.mp4:20FP"
+  ]
+}

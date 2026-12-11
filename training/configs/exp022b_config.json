@@ -1,0 +1,29 @@
+{
+  "experiment_id": "exp-022b-v21-antifit-ch3free-ch0veto-sniper",
+  "parent_run_id": "kaggle-b2-exp021b",
+  "author": "agent",
+  "hypothesis": "Pairing the 3 surgical train_v20.py fixes (channels=3 margin loss, strong-target Dice gate, channel-0-only shuffle veto) and stronger anti-overfitting (weight_decay=0.01, head_dropout=0.35) with stronger channel-0 shuffle_veto (2.5@0.60), margin_weight=2.5, focal_gamma=0.5, and hard_neg_mult=3.0 will crush rhythmic non-rope false positives like CLKpw_TnrVw while preserving IJRC and alternating-ankle recall.",
+  "code_diff_summary": "Configure exp022b_config.json (exp-022B stronger anti-FP sniper arm of parallel A/B duel: weight_decay=0.01, head_dropout=0.35, margin_weight=2.5 on ch0..2, channel-0-only shuffle_veto=2.5@0.60, focal_gamma=0.5, hard_neg_mult=3.0, count_loss_weight=0.35).",
+  "model": {
+    "studio_arch": "v20",
+    "shuffle_veto_scale": 2.5,
+    "shuffle_veto_thresh": 0.6,
+    "margin_weight": 2.5,
+    "shuffle_loss_weight": 0.25,
+    "head_dropout": 0.35
+  },
+  "training": {
+    "epochs": 120,
+    "oof_epochs": 60,
+    "batch_size": 64,
+    "lr": 0.0008,
+    "weight_decay": 0.01,
+    "warmup_epochs": 5,
+    "pos_weight": 3.0,
+    "focal_gamma": 0.5,
+    "count_loss_weight": 0.35,
+    "hard_neg_mult": 3.0,
+    "p_audio_dropout": 0.35,
+    "p_ch19_drop": 1.0
+  }
+}

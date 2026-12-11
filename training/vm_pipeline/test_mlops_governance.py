@@ -156,5 +156,96 @@ class MLOpsGovernanceTests(unittest.TestCase):
             self.assertEqual(rec["git_commit"], "422f437")
 
 
+    def test_flight_recorder_writes_run_digest_and_metric_diff(self):
+        import subprocess
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            runs_dir = root / "runs"
+            runs_dir.mkdir()
+            (runs_dir / "parent-run.json").write_text(json.dumps({
+                "run_id": "parent-run",
+                "timestamp_utc": "2026-12-10T00:00:00+00:00",
+                "status": "COMPLETED",
+                "experiment_id": "exp-parent",
+                "metrics": {"strict_acc": 60.0, "vol_acc": 80.0, "negative_fp": 100},
+                "top_offenders": ["a.mp4:80FP", "b.mp4:20FP"],
+            }), encoding="utf-8")
+            cfg_path = root / "cfg.json"
+            cfg_path.write_text(json.dumps({
+                "experiment_id": "exp-child",
+                "parent_run_id": "parent-run",
+                "hypothesis": "Structured digest and metric diff regression test.",
+                "model": {"margin_weight": 2.5},
+                "training": {"lr": 0.0008},
+            }), encoding="utf-8")
+            sum_path = root / "summary.json"
+            sum_path.write_text(json.dumps({
+                "promotion_status": "no_eligible_candidate",
+                "best": {"aggregate": {"strict_acc": 10.0, "negative_fp": 0}, "parameters": {"threshold": 0.9}},
+                "unconstrained_best": {
+                    "aggregate": {"strict_acc": 75.5, "vol_acc": 92.0, "negative_fp": 15, "total_pred": 5400, "total_gt": 5924},
+                    "parameters": {"threshold": 0.5},
+                    "top_offending_intervals": [{"filename": "a.mp4", "false_peaks": 10, "start_ms": 0, "end_ms": 5000}],
+                    "top_error_videos": [{"filename": "pos.mp4", "gt": 100, "pred": 90, "abs_err": 10}],
+                },
+                "best_strict_by_fp_budget": {"0": {"aggregate": {"strict_acc": 10.0, "negative_fp": 0}}},
+            }), encoding="utf-8")
+            digest_path = root / "run_digest.json"
+            md_path = root / "TRAINING_LOG.md"
+            proc = subprocess.run([
+                sys.executable, "training/vm_pipeline/flight_recorder.py",
+                "--run-id", "child-run",
+                "--config", str(cfg_path),
+                "--summary-json", str(sum_path),
+                "--runs-dir", str(runs_dir),
+                "--md-out", str(md_path),
+                "--digest-out", str(digest_path),
+            ], capture_output=True, text=True, check=True)
+            self.assertIn("Metric Diff vs parent-run", proc.stdout)
+            digest = json.loads(digest_path.read_text(encoding="utf-8"))
+            self.assertEqual(digest["metric_diff"]["strict_acc_delta"], 15.5)
+            self.assertEqual(digest["metric_diff"]["negative_fp_delta"], -85)
+            self.assertEqual(digest["metric_diff"]["improved_offenders"][0]["filename"], "a.mp4")
+
+
+    def test_xray_oof_diagnoses_p3_suppression_and_p12_starvation(self):
+        import numpy as np
+        import xray_oof
+
+        # Case 1: high p0 (+3.0 -> ~0.95) crushed by low p3 (-5.0 -> ~0.007) => p3_suppressed
+        logits_p3 = np.full((60, 19), -5.0, dtype=np.float32)
+        logits_p3[:, 0] = 3.0
+        res1 = xray_oof.summarize_video_logits(logits_p3, is_ijrc=False, threshold=0.45)
+        self.assertEqual(res1["diagnosis"], "p3_suppressed")
+        self.assertGreater(res1["p0_p95"], 0.90)
+        self.assertLess(res1["agg_p95"], 0.45)
+
+        # Case 2: IJRC video with high p0 & p3 but starved p1/p2 => p12_starved_p0_ok
+        logits_ijrc = np.full((60, 19), -4.0, dtype=np.float32)
+        logits_ijrc[:, 0] = 3.0
+        logits_ijrc[:, 3] = 3.0
+        res2 = xray_oof.summarize_video_logits(logits_ijrc, is_ijrc=True, threshold=0.45)
+        self.assertEqual(res2["diagnosis"], "p12_starved_p0_ok")
+
+        # Case 3: End-to-end build_xray_report + format_xray_table
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            oof_p = td_p / "oof.npz"
+            np.savez_compressed(oof_p, **{"vid_a.mp4": logits_p3, "vid_neg.mp4": logits_ijrc})
+            sum_p = td_p / "summary.json"
+            sum_p.write_text(json.dumps({
+                "unconstrained_best": {
+                    "parameters": {"threshold": 0.45},
+                    "top_error_videos": [{"filename": "vid_a.mp4", "gt": 80, "pred": 0, "abs_err": 80, "is_ijrc": False}],
+                    "top_offending_intervals": [{"filename": "vid_neg.mp4", "fp": 12}],
+                }
+            }), encoding="utf-8")
+            rep = xray_oof.build_xray_report(oof_p, sum_p, manifest_path=None)
+            self.assertEqual(len(rep["top_error_xray"]), 1)
+            self.assertEqual(rep["top_error_xray"][0]["diagnosis"], "p3_suppressed")
+            table = xray_oof.format_xray_table(rep)
+            self.assertIn("vid_a.mp4", table)
+            self.assertIn("p3_suppressed", table)
+
 if __name__ == "__main__":
     unittest.main()

@@ -195,7 +195,8 @@ class StudioMultiScaleGru(nn.Module):
             # ONNX export runs in eval() mode so shuffle_head stays mathematically connected to logits.
             veto_prob = shuffle_prob.detach() if self.training else shuffle_prob
             veto = self.shuffle_veto_scale * F.relu(veto_prob - self.shuffle_veto_thresh)
-            logits = torch.cat([raw_logits[..., :3] - veto, raw_logits[..., 3:]], dim=-1)
+            # Apply shuffle veto strictly to ch0 (standard bilateral jump) so IJRC ch1/2 alternating steps are never suppressed
+            logits = torch.cat([raw_logits[..., :1] - veto, raw_logits[..., 1:]], dim=-1)
         else:
             logits = raw_logits
         return logits, shuffle_logits
@@ -275,7 +276,8 @@ def count_calibration_loss(logits, targets, mask=None):
     safe_targets = torch.where(valid, ev_targets, torch.zeros_like(ev_targets)).clamp(0, 1)
     v = valid.to(probs.dtype)
     target_sum = (safe_targets * v).sum(dim=1)
-    pos_pair = target_sum > 0.5
+    target_max = (safe_targets * v).max(dim=1).values
+    pos_pair = (target_sum > 0.5) & (target_max >= 0.8)
     if not bool(pos_pair.any()):
         return _zero_loss(logits)
     inter = (probs * safe_targets * v).sum(dim=1)
@@ -471,7 +473,7 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                     shuf_loss = torch.tensor(0.0, device=device)
                 f_loss = event_peak_focal_loss(studio_out, yb_aug, gamma=focal_gamma, mask=mb_aug, pos_weight=pos_weight)
                 c_loss = float(count_loss_weight) * count_calibration_loss(studio_out, yb_aug, mask=mb_aug)
-                m_loss = float(margin_weight) * hard_negative_margin_loss(studio_out, frame_hn, mask=mb_aug, channels=4)
+                m_loss = float(margin_weight) * hard_negative_margin_loss(studio_out, frame_hn, mask=mb_aug, channels=3)
                 loss = loss + f_loss + c_loss + m_loss + shuf_loss
                 ep_focal, ep_count, ep_margin, ep_shuf = (
                     float(f_loss.item()), float(c_loss.item()), float(m_loss.item()), float(shuf_loss.item())
@@ -480,7 +482,7 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                 live_out = live(((xb_aug - mean_d) / std_d).clamp(-8.0, 8.0))
                 lf_loss = event_peak_focal_loss(live_out, yb_aug, gamma=focal_gamma, mask=mb_aug, pos_weight=pos_weight)
                 lc_loss = float(count_loss_weight) * count_calibration_loss(live_out, yb_aug, mask=mb_aug)
-                lm_loss = float(margin_weight) * hard_negative_margin_loss(live_out, frame_hn, mask=mb_aug, channels=4)
+                lm_loss = float(margin_weight) * hard_negative_margin_loss(live_out, frame_hn, mask=mb_aug, channels=3)
                 loss = loss + lf_loss + lc_loss + lm_loss
                 if studio is None:
                     ep_focal, ep_count, ep_margin = float(lf_loss.item()), float(lc_loss.item()), float(lm_loss.item())
@@ -548,7 +550,7 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                         vl = (vl
                               + event_peak_focal_loss(studio_val, vyb, gamma=focal_gamma, mask=vmb, pos_weight=pos_weight)
                               + float(count_loss_weight) * count_calibration_loss(studio_val, vyb, mask=vmb)
-                              + float(margin_weight) * hard_negative_margin_loss(studio_val, vnf_b, mask=vmb, channels=4))
+                              + float(margin_weight) * hard_negative_margin_loss(studio_val, vnf_b, mask=vmb, channels=3))
                     if live is not None:
                         vxb_live = ((vxb - mean_d) / std_d).clamp(-8.0, 8.0)
                         live_val = live(vxb_live)
@@ -557,7 +559,7 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                         vl = (vl
                               + event_peak_focal_loss(live_val, vyb, gamma=focal_gamma, mask=vmb, pos_weight=pos_weight)
                               + float(count_loss_weight) * count_calibration_loss(live_val, vyb, mask=vmb)
-                              + float(margin_weight) * hard_negative_margin_loss(live_val, vnf_b, mask=vmb, channels=4))
+                              + float(margin_weight) * hard_negative_margin_loss(live_val, vnf_b, mask=vmb, channels=3))
                     if torch.isfinite(vl):
                         val_losses.append(float(vl.item()))
                     valid_m = vmb.squeeze(-1) > 0

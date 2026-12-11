@@ -328,5 +328,24 @@ class TrainV20Tests(unittest.TestCase):
         self.assertGreater(mature, early)
 
 
+    def test_exp022_ch0_only_veto_and_strong_target_dice(self):
+        # 1. shuffle_veto must modify ch0 only and preserve ch1..2 for IJRC alternating steps
+        studio = v20.StudioMultiScaleGru(hidden=16, shuffle_veto_scale=4.0, shuffle_veto_thresh=0.0)
+        with torch.no_grad():
+            studio.shuffle_head[-1].bias.fill_(5.0)
+        studio.eval()
+        x = torch.randn(1, 16, 20)
+        logits_veto = studio(x)
+        studio.shuffle_veto_scale = 0.0
+        logits_raw = studio(x)
+        self.assertTrue((logits_veto[..., 0] < logits_raw[..., 0] - 1.0).all())
+        self.assertTrue(torch.allclose(logits_veto[..., 1:], logits_raw[..., 1:], atol=1e-6))
+        # 2. count_calibration_loss ignores weak 0.5-only channels so standard ch1/2 have no 0.50 Dice floor
+        logits = torch.zeros((1, 32, 19))
+        targets = torch.zeros((1, 32, 19))
+        targets[0, 10, 1] = 0.5
+        targets[0, 11, 1] = 0.5
+        self.assertEqual(float(v20.count_calibration_loss(logits, targets).item()), 0.0)
+
 if __name__ == '__main__':
     unittest.main()

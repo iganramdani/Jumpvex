@@ -58,6 +58,79 @@ def compute_config_sha256(cfg: dict[str, Any]) -> str:
     return hashlib.sha256(json.dumps(hp_payload, sort_keys=True).encode("utf-8")).hexdigest()[:16]
 
 
+def _parse_offenders_map(items: list[str] | None) -> dict[str, int]:
+    out: dict[str, int] = {}
+    for raw in items or []:
+        m = re.match(r"^(.+):([0-9]+)FP$", str(raw).strip())
+        if m:
+            out[m.group(1)] = int(m.group(2))
+    return out
+
+
+def compute_metric_diff(record: dict[str, Any], runs_dir: Path) -> dict[str, Any]:
+    """Compare current run headline metrics and top offenders against parent_run_id."""
+    parent_id = str(record.get("parent_run_id") or "").strip()
+    if not parent_id:
+        return {}
+    parent_path = runs_dir / f"{parent_id}.json"
+    if not parent_path.exists():
+        return {}
+    try:
+        parent = json.loads(parent_path.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+    cur_m = record.get("metrics") or {}
+    par_m = parent.get("metrics") or {}
+    diff: dict[str, Any] = {"parent_run_id": parent_id}
+    for key in ("strict_acc", "vol_acc", "negative_fp"):
+        cv, pv = cur_m.get(key), par_m.get(key)
+        if isinstance(cv, (int, float)) and isinstance(pv, (int, float)):
+            delta = round(float(cv) - float(pv), 4)
+            diff[f"{key}_delta"] = int(delta) if key == "negative_fp" else delta
+    cur_off = _parse_offenders_map(record.get("top_offenders"))
+    par_off = _parse_offenders_map(parent.get("top_offenders"))
+    improved, regressed = [], []
+    for fname in sorted(set(cur_off) | set(par_off)):
+        c_fp = cur_off.get(fname, 0)
+        p_fp = par_off.get(fname, 0)
+        if c_fp < p_fp:
+            improved.append({"filename": fname, "parent_fp": p_fp, "current_fp": c_fp, "delta_fp": c_fp - p_fp})
+        elif c_fp > p_fp:
+            regressed.append({"filename": fname, "parent_fp": p_fp, "current_fp": c_fp, "delta_fp": c_fp - p_fp})
+    diff["improved_offenders"] = sorted(improved, key=lambda r: r["delta_fp"])
+    diff["regressed_offenders"] = sorted(regressed, key=lambda r: -r["delta_fp"])
+    return diff
+
+
+def build_run_digest(record: dict[str, Any], summary: dict[str, Any] | None, metric_diff: dict[str, Any]) -> dict[str, Any]:
+    """Build a compact (~3 KB) structured digest for fast human/agent inspection."""
+    s = summary or {}
+    unc = s.get("unconstrained_best") or {}
+    best = s.get("best") or {}
+    pareto_raw = s.get("best_strict_by_fp_budget") or {}
+    pareto = {
+        str(k): (v.get("aggregate") if isinstance(v, dict) else None)
+        for k, v in pareto_raw.items()
+    }
+    return {
+        "run_id": record.get("run_id"),
+        "timestamp_utc": record.get("timestamp_utc"),
+        "status": record.get("status"),
+        "git_commit": record.get("git_commit"),
+        "experiment_id": record.get("experiment_id"),
+        "parent_run_id": record.get("parent_run_id"),
+        "config_sha256": record.get("config_sha256"),
+        "metrics": record.get("metrics") or {},
+        "holdout_metrics": record.get("holdout_metrics") or {},
+        "metric_diff": metric_diff,
+        "best_0fp": {"aggregate": best.get("aggregate"), "parameters": best.get("parameters")} if best else None,
+        "unconstrained_best": {"aggregate": unc.get("aggregate"), "parameters": unc.get("parameters")} if unc else None,
+        "pareto_fp_budget": pareto,
+        "top_offending_intervals": (unc.get("top_offending_intervals") or [])[:10],
+        "top_error_videos": (unc.get("top_error_videos") or [])[:10],
+    }
+
+
 def rebuild_training_log(runs_dir: Path, md_out: Path) -> int:
     """Deterministically rebuild .agent/memory/TRAINING_LOG.md from runs/*.json."""
     records: list[dict[str, Any]] = []
@@ -123,12 +196,14 @@ def main() -> int:
     p.add_argument("--md-out", type=Path, default=Path(".agent/memory/TRAINING_LOG.md"))
     p.add_argument("--git-commit", default="")
     p.add_argument("--notes", default="")
+    p.add_argument("--digest-out", type=Path, default=None)
     args = p.parse_args()
 
     cfg: dict[str, Any] = {}
     if args.config.exists():
         cfg = json.loads(args.config.read_text(encoding="utf-8"))
 
+    summary: dict[str, Any] | None = None
     metrics: dict[str, Any] = {}
     top_offenders: list[str] = []
     if args.summary_json is not None and args.summary_json.exists():
@@ -173,10 +248,25 @@ def main() -> int:
 
     args.runs_dir.mkdir(parents=True, exist_ok=True)
     out_file = args.runs_dir / f"{args.run_id}.json"
+    metric_diff = compute_metric_diff(record, args.runs_dir)
+    if metric_diff:
+        record["metric_diff"] = metric_diff
     out_file.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+    if args.digest_out is not None:
+        digest = build_run_digest(record, summary, metric_diff)
+        args.digest_out.parent.mkdir(parents=True, exist_ok=True)
+        args.digest_out.write_text(json.dumps(digest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
     count = rebuild_training_log(args.runs_dir, args.md_out)
     print(f"Flight Recorder: wrote {out_file} and rebuilt {args.md_out} ({count} runs)")
+    if metric_diff and "strict_acc_delta" in metric_diff:
+        print(
+            f"Metric Diff vs {metric_diff['parent_run_id']}: "
+            f"Strict {metric_diff.get('strict_acc_delta', 0.0):+.2f}% | "
+            f"Vol {metric_diff.get('vol_acc_delta', 0.0):+.2f}% | "
+            f"NegFP {metric_diff.get('negative_fp_delta', 0):+d}"
+        )
     return 0
 
 
