@@ -42,6 +42,7 @@ description: Jumpvex Core Laws, Zero-Trust MLOps Lock, Approvals, Swarm & 3-Phas
     | Compose UI, Media3, HUD, Live/Studio screen, `[UI-*]` | `jumpvex-android-ui` |
     | signing, R8, release APK, keystore, privacy, `.jvxfix` | `jumpvex-release-security` |
     | stars, README, growth, community, `[REPO-*]` | `jumpvex-github-growth` |
+    | code audit, diff review, pre-commit, refactor, NaN/leak/CI/R8 check | `jumpvex-code-audit` |
     - **Routing Rules:**
       1. **Auto-Discovery:** If a new `.agent/skills/*/SKILL.md` exists on disk beyond the table above, match its YAML `description` keywords automatically.
       2. **Narrowest Match & Budget:** Select the single narrowest skill (`<= 1` domain skill per Phase B).
@@ -51,7 +52,7 @@ description: Jumpvex Core Laws, Zero-Trust MLOps Lock, Approvals, Swarm & 3-Phas
   - **Deletion-First & Minimal Diff:** State root cause in `<= 2` sentences; delete/collapse dead branches first; strict YAGNI; reuse existing helpers; contiguous SoA + branchless math (`coerceIn`/`maxOf`/`minOf`, no `try/catch` in hot paths); ship minimal diff without cutting safety guards. *(ML Training Exception: in `training/vm_pipeline/`, never strip padding masks, biomechanical augmentation, `pos_weight` + `1.0x` negative balancing, LR scheduling, `overfit-1-batch` tests, or fail-fast telemetry for smaller diffs.)*
   - **3x Retry Stop:** After 3 consecutive failures of the same unresolved cause, stop that attempt and report diagnostics. Preserve all working changes. Never run blanket checkout/reset/restore. Any requested rollback must show the exact task-owned hunks, preserve pre-existing edits, and obtain destructive-action approval before applying it.
 - **Phase C (Audit, 0-Token Scripts & Learning):**
-  - Single-pass audit against Core Laws + blast-radius; report deleted/reused/skipped + residual risk.
+  - Single-pass line-by-line audit (`git diff -U5`) using `skills/jumpvex-code-audit/SKILL.md` against Core Laws + blast-radius; report deleted/reused/skipped + residual risk.
   - Run deterministic scripts (fix reported lines on failure):
     - `python3 .agent/scripts/check_zero_gc.py`
     - `python3 .agent/scripts/verify_schema_parity.py`
