@@ -26,7 +26,7 @@ Prevent silent hyperparameter drift, metric gaming, and repeated architectural f
 - **ONNX dead-code elimination (DCE):** Any auxiliary head not mathematically connected to exported `logits` in `eval()` is silently stripped on export.
 - **Auxiliary loss hijacking checkpoints:** Never let noisy auxiliary BCE (such as raw `val_shuf`) dominate checkpoint selection; use `checkpoint_selection_score(val_mean, agg80, val_neg_max, neg_fp50)` past `min_checkpoint_epoch`.
 - **Channel 3 (`active_session`) collapse:** Keep `hard_negative_margin_loss` on `channels=3` (`ch 0..2` only); penalizing `ch 3` with large `margin_weight` collapses `p3 -> 0` on unseen athletes and multiplies `agg` by `0.30-0.35`.
-- **IJRC friendly fire & Dice floor:** Apply `shuffle_veto` strictly to `ch 0` so alternating-ankle IJRC channels `1..2` are never vetoed, and gate `count_calibration_loss` to strong peak targets (`target_max >= 0.8`) so `0.5` soft targets on standard `ch 1/2` do not create a `0.50` Dice loss floor.
+- **Shuffle veto & Dice floor:** Pool 1s local temporal context (`avg_pool1d` 31-frame) before `shuffle_head`, apply `1.0x` veto on `ch 0` + `0.6x` secondary veto on `ch 1..2` (leaving `ch 3` clean), and gate `count_calibration_loss` to strong peak targets (`target_max >= 0.8`) so `0.5` soft targets on standard `ch 1/2` do not create a `0.50` Dice loss floor.
 
 ## Promoted Fixes
 - [MLOps] Boot sequence: read TRAINING_LOG.md and active_config.json before any train-bound edit or cloud dispatch.

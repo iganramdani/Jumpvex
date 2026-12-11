@@ -1,11 +1,12 @@
 {
-  "experiment_id": "exp-025a-v21-shufctx1s-veto12-reg",
-  "parent_run_id": "kaggle-b5-exp024b",
+  "experiment_id": "exp-026a-v21-hidden32-antifit",
+  "parent_run_id": "kaggle-v11-exp025a",
   "author": "agent",
-  "hypothesis": "Adding ONNX-safe 1-second temporal average pooling (31-frame avg_pool1d) before shuffle_head, extending a 0.6x secondary veto to ch1..2 to close the 0.52-0.60 p12 negative leak, and increasing GRU/shuffle_head dropout (0.25/0.35) on top of winning exp-024B will cut train/val overfitting, slash unseen negative FP well below 250, and push OOF Strict Acc past 72%.",
-  "code_diff_summary": "Add 31-frame temporal context pooling to shuffle_head, 0.6x secondary veto on ch1..2, and higher GRU/shuffle_head dropout (0.25/0.35) in train_v20.py; sync exp-024A/B Flight Recorder logs (17 runs); upgrade Android Video Studio to zero-video Neural VAR Scanner loading + 3-stat strip + Pipeline card + streamlined 2-tab (JumpRope | IJRC Speed) UI while disabling continuous preview bitmap copying in VideoJumpAnalyzer.kt.",
+  "hypothesis": "Reducing StudioMultiScaleGru hidden width from 48 to 32 (~55% fewer parameters) on top of champion exp-025A (69.22% Strict, 409 neg FP) will break training-video memorization on 153 videos, close the 2.2x train/val overfit gap, slash unseen negative FP below 250, and push OOF Strict Acc past 73%.",
+  "code_diff_summary": "Wire configurable studio_hidden (default 48) and optional apply_antifit_augment (feature_noise_std, time_mask_prob) into train_v20.py with unit test in test_train_v20.py; configure exp-026A (hidden=32) vs exp-026B (feature_noise_std=0.10, time_mask_prob=0.35) anti-overfit duel; sync exp-025A/B Flight Recorder logs (19 runs), termux_exp_go.py one-command launcher, .agent/STATE.md, .agent/MEMORY.md, and .agent/skills.",
   "model": {
     "studio_arch": "v20",
+    "studio_hidden": 32,
     "shuffle_veto_scale": 4.5,
     "shuffle_veto_thresh": 0.40,
     "margin_weight": 3.0,
@@ -24,6 +25,8 @@
     "count_loss_weight": 0.35,
     "hard_neg_mult": 4.0,
     "p_audio_dropout": 0.35,
-    "p_ch19_drop": 1.0
+    "p_ch19_drop": 1.0,
+    "feature_noise_std": 0.0,
+    "time_mask_prob": 0.0
   }
 }

@@ -26,3 +26,4 @@ Deliver glanceable, zero-layout-shift workout and Studio interfaces with rock-so
 - [UI-05] Enforce WakeLock and orientation lock during active workouts.
 - [UI-08] Auto-hide sub-tabs during playback, pause on +/-1 frame step with haptic tick, and hide avatar bar until Bot is active.
 - [UI-09] Enforce >=48dp top and >=16dp left safe-zone watermark padding on 9:16 Media3 exports.
+- [UI-10] Unified single-identity Jumpvex Signature watermark, auto-pause StudioVideoPlayer during ShareCardDialog/export, Zero-Video StudioNeuralAnalysisVisualizer loading (1 initial thumbnail only), and streamlined 2-tab Studio mode (JumpRope | IJRC Speed).

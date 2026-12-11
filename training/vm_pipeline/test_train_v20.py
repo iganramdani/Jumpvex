@@ -364,5 +364,39 @@ class TrainV20Tests(unittest.TestCase):
         self.assertGreater(float(c_swing[0, 20, 9]), 1.5)
         self.assertGreater(float(c_swing[0, 20, 8]), 3.0)
 
+
+    def test_exp026_studio_hidden_and_antifit_augment(self):
+        # 1. Configurable studio_hidden=32 produces valid output and significantly fewer params than 48
+        m32 = v20.StudioMultiScaleGru(hidden=32).eval()
+        m48 = v20.StudioMultiScaleGru(hidden=48).eval()
+        p32 = sum(p.numel() for p in m32.parameters())
+        p48 = sum(p.numel() for p in m48.parameters())
+        self.assertLess(p32, p48 * 0.60)
+        x = torch.randn(2, 16, 20)
+        with torch.no_grad():
+            self.assertEqual(tuple(m32(x).shape), (2, 16, 19))
+        # 2. apply_antifit_augment is an exact no-op when disabled and masks to mean when enabled
+        mean = torch.linspace(-1.0, 1.0, 20)
+        std = torch.full((20,), 0.5)
+        xb = torch.full((2, 32, 20), 3.0)
+        self.assertTrue(torch.equal(v20.apply_antifit_augment(xb, mean, std, 0.0, 0.0), xb))
+        torch.manual_seed(0)
+        masked = v20.apply_antifit_augment(xb, mean, std, feature_noise_std=0.0, time_mask_prob=1.0, time_mask_max_len=8)
+        self.assertTrue(torch.isfinite(masked).all())
+        eq_mean = torch.allclose(masked[0], mean.unsqueeze(0).expand_as(masked[0]))
+        self.assertFalse(eq_mean)  # not all frames masked
+        row_is_mean = (masked[0] - mean.unsqueeze(0)).abs().max(dim=-1).values < 1e-6
+        self.assertGreaterEqual(int(row_is_mean.sum().item()), 3)
+        # 3. Edge case T=2 and Gaussian jitter stay finite
+        short_out = v20.apply_antifit_augment(torch.ones(1, 2, 20), mean, std, feature_noise_std=0.10, time_mask_prob=1.0)
+        self.assertEqual(tuple(short_out.shape), (1, 2, 20))
+        self.assertTrue(torch.isfinite(short_out).all())
+        # 4. active_config.json exposes studio_hidden, feature_noise_std, and time_mask_prob
+        import json
+        cfg = json.loads(Path('training/configs/active_config.json').read_text(encoding='utf-8'))
+        self.assertIn('studio_hidden', cfg['model'])
+        self.assertIn('feature_noise_std', cfg['training'])
+        self.assertIn('time_mask_prob', cfg['training'])
+
 if __name__ == '__main__':
     unittest.main()

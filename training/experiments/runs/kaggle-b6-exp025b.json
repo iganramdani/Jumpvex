@@ -1,0 +1,57 @@
+{
+  "code_diff_summary": "Configure exp025b_config.json (exp-025B aggressive anti-FP sniper arm of parallel A/B duel: 1s-pooled shuffle_head + ch0/ch12 veto 6.0@0.35, shuffle_loss_weight=0.85, margin_weight=3.5, hard_neg_mult=4.5, weight_decay=0.04, head_dropout=0.50, oof_epochs=75).",
+  "config": {
+    "model": {
+      "head_dropout": 0.5,
+      "margin_weight": 3.5,
+      "shuffle_loss_weight": 0.85,
+      "shuffle_veto_scale": 6.0,
+      "shuffle_veto_thresh": 0.35,
+      "studio_arch": "v20"
+    },
+    "training": {
+      "batch_size": 64,
+      "count_loss_weight": 0.35,
+      "epochs": 120,
+      "focal_gamma": 0.25,
+      "hard_neg_mult": 4.5,
+      "lr": 0.0008,
+      "oof_epochs": 75,
+      "p_audio_dropout": 0.35,
+      "p_ch19_drop": 1.0,
+      "pos_weight": 3.5,
+      "warmup_epochs": 5,
+      "weight_decay": 0.04
+    }
+  },
+  "config_sha256": "f85dca0e0ec44c76",
+  "data_fingerprint": {
+    "features": "missing",
+    "groups": "2711fd38652c5472",
+    "intervals": "95b35e31d2104a4e"
+  },
+  "experiment_id": "exp-025b-v21-shufctx1s-veto12-sniper",
+  "git_commit": "0261ad0",
+  "holdout_metrics": {},
+  "hypothesis": "Pairing the new 1s-pooled shuffle_head and ch0+ch12 secondary veto with stronger anti-FP supervision (shuffle_veto_scale=6.0@0.35, shuffle_loss_weight=0.85, margin_weight=3.5, hard_neg_mult=4.5) and heavier regularization (weight_decay=0.04, head_dropout=0.50, 75 OOF epochs) will aggressively suppress persistent non-rope videos (CLKpw_TnrVw_0jump, 041108_722) while preserving high positive recall via pos_weight=3.5.",
+  "metric_diff": {
+    "improved_offenders": [],
+    "parent_run_id": "kaggle-b5-exp024b",
+    "regressed_offenders": []
+  },
+  "metrics": {
+    "negative_fp": null,
+    "promotion_status": "no_eligible_candidate",
+    "strict_acc": null,
+    "total_gt": null,
+    "total_pred": null,
+    "vol_acc": null
+  },
+  "model_sha256": "missing",
+  "notes": "",
+  "parent_run_id": "kaggle-b5-exp024b",
+  "run_id": "kaggle-b6-exp025b",
+  "status": "COMPLETED",
+  "timestamp_utc": "2026-12-11T19:07:33.241896+00:00",
+  "top_offenders": []
+}

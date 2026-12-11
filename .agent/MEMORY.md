@@ -16,3 +16,4 @@
 - 2026-12-06 [SchemaParity] [SIG-01]/[SIG-03]: Flush denormals <1e-12 in Rust/Kotlin DSP filters and mirror exact math in extract_poses.py
 - 2026-12-08 [Training/v20] [AI-08]/[AI-09]: Keep per-frame negative weights at 1.0x, pair with positive-frame pos_weight + class-balanced sampling + overfit-1-batch test so positive recall never collapses.
 - 2026-12-08 [Vision/Parity] [CAM-02]/[AI-09]: ML Kit Pose Fast masks 3D wristDiffZNorm to 0.0; verify Live/Studio parity before adding any 3D channel in v20.
+- 2026-12-12 [Rust/Roadmap] [AI-09]: Post-Release-Gate Rust migration target: offload LiveCausalJvx9Core and KinematicSignalExtractor (20-ch One-Euro/VFR math) into libjumpvex_core.so for ARM NEON SIMD, true Zero-GC, and cross-platform portability once v20/v21 passes Hold-Out Gate (>=85% Strict, <=3 FP); keep Compose UI, Camera2, Media3, and ONNX/MediaPipe in Kotlin, verified against golden_vectors_v20.json (atol<=1e-4) with Kotlin JVM fallback.

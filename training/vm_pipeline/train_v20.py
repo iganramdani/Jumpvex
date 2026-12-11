@@ -369,6 +369,40 @@ def min_checkpoint_epoch(epochs: int, warmup_epochs: int) -> int:
     return min(ep, max(1, warm + 10))
 
 
+
+def apply_antifit_augment(
+    xb: torch.Tensor,
+    norm_mean: torch.Tensor,
+    norm_std: torch.Tensor,
+    feature_noise_std: float = 0.0,
+    time_mask_prob: float = 0.0,
+    time_mask_max_len: int = 10,
+) -> torch.Tensor:
+    """Apply optional scale-aware Gaussian feature jitter and mean-value SpecAugment temporal masking."""
+    noise_s = float(feature_noise_std)
+    mask_p = float(time_mask_prob)
+    if noise_s <= 0.0 and mask_p <= 0.0:
+        return xb
+    if xb.numel() == 0:
+        return xb
+    out = xb.clone()
+    if noise_s > 0.0:
+        std_v = norm_std.to(device=out.device, dtype=out.dtype).clamp(min=1e-4).view(1, 1, -1)
+        out = out + torch.randn_like(out) * (std_v * noise_s)
+    bsz, t_len, _ = out.shape
+    if mask_p > 0.0 and t_len >= 6:
+        mean_v = norm_mean.to(device=out.device, dtype=out.dtype)
+        max_span = min(max(3, int(time_mask_max_len)), max(3, t_len // 4))
+        if max_span < t_len:
+            apply_flags = torch.rand(bsz, device=out.device) < mask_p
+            for b in range(bsz):
+                if bool(apply_flags[b].item()):
+                    span = int(torch.randint(3, max_span + 1, (1,)).item())
+                    start = int(torch.randint(0, t_len - span + 1, (1,)).item())
+                    out[b, start:start + span, :] = mean_v
+    return out
+
+
 def checkpoint_selection_score(
     val_mean: float, agg80: float, val_neg_max: float, val_neg_over50: float = 0.0
 ) -> float:
@@ -383,7 +417,8 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
           studio_arch='v20', use_ema=True, hard_neg_mult=2.5,
           warmup_epochs=5, margin_weight=0.4, shuffle_loss_weight=0.5,
           shuffle_veto_scale=3.0, shuffle_veto_thresh=0.50,
-          weight_decay=2e-3, p_audio_dropout=0.35, p_ch19_drop=0.70, head_dropout=0.25):
+          weight_decay=2e-3, p_audio_dropout=0.35, p_ch19_drop=0.70, head_dropout=0.25,
+          studio_hidden=48, feature_noise_std=0.0, time_mask_prob=0.0):
     if studio_only and live_only:
         raise ValueError('Cannot set both studio_only and live_only')
     torch.manual_seed(seed)
@@ -404,7 +439,11 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
     elif studio_arch == 'v18':
         studio = StudioBiGruTcn(mean.numpy(), std.numpy()).to(device)
     else:
+        hid = int(studio_hidden)
+        if hid < 8 or (hid % 2) != 0:
+            raise ValueError(f'studio_hidden must be an even integer >= 8, got {hid}')
         studio = StudioMultiScaleGru(
+            hidden=hid,
             shuffle_veto_scale=shuffle_veto_scale,
             shuffle_veto_thresh=shuffle_veto_thresh,
             head_dropout=head_dropout,
@@ -457,6 +496,12 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                 xb_raw, yb, is_live=False, norm_std=std_d,
                 p_mlkit_mask=0.50, p_audio_dropout=float(p_audio_dropout), fw=mb, hn_mask=nf_b,
             )
+            if float(feature_noise_std) > 0.0 or float(time_mask_prob) > 0.0:
+                xb_aug = apply_antifit_augment(
+                    xb_aug, mean_d, std_d,
+                    feature_noise_std=float(feature_noise_std),
+                    time_mask_prob=float(time_mask_prob),
+                )
             # Single-pass optical modality dropout (20%) plus dedicated ch19 dropout to break old-vs-new dataset shortcut
             if xb_aug.shape[-1] >= 20:
                 opt_drop = torch.rand(xb_aug.shape[0], 1, 1, device=device) < 0.20
@@ -680,6 +725,9 @@ def main():
     p.add_argument('--p-audio-dropout', type=float, default=None)
     p.add_argument('--p-ch19-drop', type=float, default=None)
     p.add_argument('--head-dropout', type=float, default=None)
+    p.add_argument('--studio-hidden', type=int, default=None)
+    p.add_argument('--feature-noise-std', type=float, default=None)
+    p.add_argument('--time-mask-prob', type=float, default=None)
     args = p.parse_args()
     cfg_model, cfg_train = {}, {}
     if args.config is not None:
@@ -708,6 +756,9 @@ def main():
     args.p_audio_dropout = float(_pick(args.p_audio_dropout, cfg_train, 'p_audio_dropout', 0.35))
     args.p_ch19_drop = float(_pick(args.p_ch19_drop, cfg_train, 'p_ch19_drop', 0.70))
     args.head_dropout = float(_pick(args.head_dropout, cfg_model, 'head_dropout', 0.25))
+    args.studio_hidden = int(_pick(args.studio_hidden, cfg_model, 'studio_hidden', 48))
+    args.feature_noise_std = float(_pick(args.feature_noise_std, cfg_train, 'feature_noise_std', 0.0))
+    args.time_mask_prob = float(_pick(args.time_mask_prob, cfg_train, 'time_mask_prob', 0.0))
     if args.batch_size < 1 or (args.num_threads is not None and args.num_threads < 1):
         p.error('batch size and thread count must be positive')
     if (args.mode == 'oof-fold') != (args.fold_index is not None):
@@ -733,7 +784,9 @@ def main():
               margin_weight=args.margin_weight, shuffle_loss_weight=args.shuffle_loss_weight,
               shuffle_veto_scale=args.shuffle_veto_scale, shuffle_veto_thresh=args.shuffle_veto_thresh,
               weight_decay=args.weight_decay, p_audio_dropout=args.p_audio_dropout,
-              p_ch19_drop=args.p_ch19_drop, head_dropout=args.head_dropout)
+              p_ch19_drop=args.p_ch19_drop, head_dropout=args.head_dropout,
+              studio_hidden=args.studio_hidden, feature_noise_std=args.feature_noise_std,
+              time_mask_prob=args.time_mask_prob)
 
     if args.oof_epochs > 0 and args.mode != 'refit-final':
         oof_scores = {}

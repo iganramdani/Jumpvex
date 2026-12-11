@@ -264,5 +264,30 @@ class MLOpsGovernanceTests(unittest.TestCase):
             with zipfile.ZipFile(zp, "r") as zf:
                 self.assertEqual(sorted(zf.namelist()), [f1.name, f2.name])
 
+    def test_termux_exp_go_bundle_lookup_and_payload(self):
+        import time
+        import termux_exp_go as go
+
+        with tempfile.TemporaryDirectory() as tmp:
+            dl = Path(tmp)
+            old_b = dl / "jumpvex_exp026_old.bundle.txt"
+            new_b = dl / "jumpvex_exp026_final.bundle (1).txt"
+            other = dl / "exp026_kaggle_logs.zip"
+            old_b.write_text("old", encoding="utf-8")
+            time.sleep(0.02)
+            new_b.write_text("new", encoding="utf-8")
+            other.write_text("zip", encoding="utf-8")
+
+            found = go.find_latest_bundle(dl, "exp026")
+            self.assertEqual(found, new_b)
+            self.assertIsNone(go.find_latest_bundle(dl, "exp999"))
+
+            payload = json.loads(go.build_kaggle_push_payload(
+                "alice", "jumpvex-v20-kaggle-gpu-retrain-b", "Title B", '{"nb":1}'
+            ).decode("utf-8"))
+            self.assertEqual(payload["slug"], "alice/jumpvex-v20-kaggle-gpu-retrain-b")
+            self.assertEqual(payload["machineShape"], "NvidiaTeslaT4")
+            self.assertTrue(payload["enableGpu"])
+
 if __name__ == "__main__":
     unittest.main()

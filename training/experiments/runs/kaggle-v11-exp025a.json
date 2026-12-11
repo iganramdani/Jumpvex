@@ -1,0 +1,57 @@
+{
+  "code_diff_summary": "Add 31-frame temporal context pooling to shuffle_head, 0.6x secondary veto on ch1..2, and higher GRU/shuffle_head dropout (0.25/0.35) in train_v20.py; sync exp-024A/B Flight Recorder logs (17 runs); upgrade Android Video Studio to zero-video Neural VAR Scanner loading + 3-stat strip + Pipeline card + streamlined 2-tab (JumpRope | IJRC Speed) UI while disabling continuous preview bitmap copying in VideoJumpAnalyzer.kt.",
+  "config": {
+    "model": {
+      "head_dropout": 0.45,
+      "margin_weight": 3.0,
+      "shuffle_loss_weight": 0.7,
+      "shuffle_veto_scale": 4.5,
+      "shuffle_veto_thresh": 0.4,
+      "studio_arch": "v20"
+    },
+    "training": {
+      "batch_size": 64,
+      "count_loss_weight": 0.35,
+      "epochs": 120,
+      "focal_gamma": 0.25,
+      "hard_neg_mult": 4.0,
+      "lr": 0.0008,
+      "oof_epochs": 70,
+      "p_audio_dropout": 0.35,
+      "p_ch19_drop": 1.0,
+      "pos_weight": 3.5,
+      "warmup_epochs": 5,
+      "weight_decay": 0.03
+    }
+  },
+  "config_sha256": "53a13fcd37f7c8be",
+  "data_fingerprint": {
+    "features": "missing",
+    "groups": "2711fd38652c5472",
+    "intervals": "95b35e31d2104a4e"
+  },
+  "experiment_id": "exp-025a-v21-shufctx1s-veto12-reg",
+  "git_commit": "0261ad0",
+  "holdout_metrics": {},
+  "hypothesis": "Adding ONNX-safe 1-second temporal average pooling (31-frame avg_pool1d) before shuffle_head, extending a 0.6x secondary veto to ch1..2 to close the 0.52-0.60 p12 negative leak, and increasing GRU/shuffle_head dropout (0.25/0.35) on top of winning exp-024B will cut train/val overfitting, slash unseen negative FP well below 250, and push OOF Strict Acc past 72%.",
+  "metric_diff": {
+    "improved_offenders": [],
+    "parent_run_id": "kaggle-b5-exp024b",
+    "regressed_offenders": []
+  },
+  "metrics": {
+    "negative_fp": null,
+    "promotion_status": "no_eligible_candidate",
+    "strict_acc": null,
+    "total_gt": null,
+    "total_pred": null,
+    "vol_acc": null
+  },
+  "model_sha256": "missing",
+  "notes": "",
+  "parent_run_id": "kaggle-b5-exp024b",
+  "run_id": "kaggle-v11-exp025a",
+  "status": "COMPLETED",
+  "timestamp_utc": "2026-12-11T19:07:33.197632+00:00",
+  "top_offenders": []
+}
