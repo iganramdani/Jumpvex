@@ -62,8 +62,10 @@ class TrainV20Tests(unittest.TestCase):
             path = Path(d) / 'live.jvxmodel'
             v20.export_jvx9(live, np.zeros(20, np.float32), np.ones(20, np.float32), path)
             self.assertEqual(path.read_bytes()[:4], b'JVX9')
+            import inspect
+            _onnx_kw = {'dynamo': False} if 'dynamo' in inspect.signature(torch.onnx.export).parameters else {}
             torch.onnx.export(studio, x, str(Path(d) / 'studio.onnx'),
-                              input_names=['features'], output_names=['logits'], opset_version=17)
+                              input_names=['features'], output_names=['logits'], opset_version=17, **_onnx_kw)
             self.assertGreater((Path(d) / 'studio.onnx').stat().st_size, 0)
 
     def test_studio_embeds_normalization_for_raw_onnx_inference(self):

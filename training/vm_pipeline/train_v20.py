@@ -694,9 +694,11 @@ def main():
     if live is not None:
         export_jvx9(live, mean, std, args.out_dir / 'live_causal_v20.jvxmodel')
     if studio is not None:
+        import inspect
+        _onnx_kw = {'dynamo': False} if 'dynamo' in inspect.signature(torch.onnx.export).parameters else {}
         torch.onnx.export(studio, torch.zeros(1, 64, NUM_CHANNELS), str(args.out_dir / 'studio_temporal_v20.onnx'),
                           input_names=['features'], output_names=['logits'],
-                          dynamic_axes={'features': {1: 'seq_len'}, 'logits': {1: 'seq_len'}}, opset_version=17)
+                          dynamic_axes={'features': {1: 'seq_len'}, 'logits': {1: 'seq_len'}}, opset_version=17, **_onnx_kw)
         # Export real non-zero golden vectors for PyTorch <-> ONNX Runtime parity verification
         sample_rec = next((r for r in records if len(r.get('feats', [])) >= 32), records[0])
         sample_feats = np.nan_to_num(

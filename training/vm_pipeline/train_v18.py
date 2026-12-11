@@ -965,6 +965,8 @@ def train_models(
     onnx_path = out_dir / "studio_temporal_v18.onnx"
     if train_studio or not onnx_path.exists():
         dummy = torch.randn(1, 64, NUM_CHANNELS, dtype=torch.float32)
+        import inspect
+        _onnx_kw = {"dynamo": False} if "dynamo" in inspect.signature(torch.onnx.export).parameters else {}
         torch.onnx.export(
             studio_model,
             dummy,
@@ -973,6 +975,7 @@ def train_models(
             output_names=["logits"],
             dynamic_axes={"features": {1: "seq_len"}, "logits": {1: "seq_len"}},
             opset_version=14,
+            **_onnx_kw,
         )
         print(f"Exported {onnx_path} ({onnx_path.stat().st_size / 1024:.1f} KB)", flush=True)
 
