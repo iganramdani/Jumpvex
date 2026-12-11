@@ -302,5 +302,31 @@ class TrainV20Tests(unittest.TestCase):
         self.assertIn('head_dropout', cfg['model'])
 
 
+    def test_structural_fixes_ch19_mask_local_se_focal_weights_and_ckpt_score(self):
+        # 1. ONNX-embedded channel_mask zeroes ch19 identically in eval()
+        studio = v20.StudioMultiScaleGru(hidden=16, mask_ch19=True).eval()
+        x_a = torch.randn(1, 32, 20)
+        x_b = x_a.clone()
+        x_b[..., 19] = 7.5
+        with torch.no_grad():
+            self.assertTrue(torch.allclose(studio(x_a), studio(x_b), atol=1e-6))
+        # 2. Local 31-frame SE pooling works cleanly at T=1 and T=64
+        with torch.no_grad():
+            self.assertEqual(tuple(studio(torch.zeros(1, 1, 20)).shape), (1, 1, 19))
+            self.assertEqual(tuple(studio(torch.zeros(1, 64, 20)).shape), (1, 64, 19))
+        # 3. Channel-weighted focal loss prioritizes channel 0..2 error over aux channel 10 error
+        base_logits = torch.full((1, 8, 19), -4.0)
+        base_targets = torch.zeros((1, 8, 19))
+        err_jump = base_logits.clone(); err_jump[0, 3, 0] = 4.0
+        err_aux = base_logits.clone(); err_aux[0, 3, 10] = 4.0
+        loss_jump = float(v20.event_peak_focal_loss(err_jump, base_targets, gamma=0.0).item())
+        loss_aux = float(v20.event_peak_focal_loss(err_aux, base_targets, gamma=0.0).item())
+        self.assertGreater(loss_jump, loss_aux * 5.0)
+        # 4. checkpoint_selection_score prefers mature agg80 over undertrained early checkpoint
+        early = v20.checkpoint_selection_score(val_mean=0.43, agg80=0.00, val_neg_max=0.55, val_neg_over50=0.01)
+        mature = v20.checkpoint_selection_score(val_mean=0.50, agg80=0.42, val_neg_max=0.90, val_neg_over50=0.02)
+        self.assertGreater(mature, early)
+
+
 if __name__ == '__main__':
     unittest.main()

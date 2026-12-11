@@ -1,0 +1,58 @@
+{
+  "code_diff_summary": "Set focal_gamma=0.0 and pos_weight=3.5 in active_config.json (exp-020A Recall/Peak-Confidence arm of parallel A/B duel); log selected best_epoch/best_agg80/best_neg_max per fold in train_v20.py; add CONFIG_PATH routing and top_offending_intervals/top_error_videos X-Ray stdout printout in Kaggle retrain notebook.",
+  "config": {
+    "model": {
+      "head_dropout": 0.25,
+      "margin_weight": 0.85,
+      "shuffle_loss_weight": 0.35,
+      "shuffle_veto_scale": 2.0,
+      "shuffle_veto_thresh": 0.65,
+      "studio_arch": "v20"
+    },
+    "training": {
+      "batch_size": 64,
+      "count_loss_weight": 0.15,
+      "epochs": 120,
+      "focal_gamma": 0.0,
+      "hard_neg_mult": 2.5,
+      "lr": 0.0008,
+      "oof_epochs": 60,
+      "p_audio_dropout": 0.35,
+      "p_ch19_drop": 0.7,
+      "pos_weight": 3.5,
+      "warmup_epochs": 5,
+      "weight_decay": 0.002
+    }
+  },
+  "config_sha256": "13bb2ce2f46dc2df",
+  "data_fingerprint": {
+    "features": "missing",
+    "groups": "2711fd38652c5472",
+    "intervals": "1d474354a8cd95c7"
+  },
+  "experiment_id": "exp-020a-v21-nogamma-pw35",
+  "git_commit": "6549475",
+  "holdout_metrics": {},
+  "hypothesis": "Disabling focal dampening (focal_gamma=0.0) and increasing positive peak weighting (pos_weight=3.5) on top of exp-019's ch19/audio dropout and shuffle veto (2.0@0.65) will lift confident true jump scores above the 0.80 decoder threshold (raising val_agg80 and OOF Strict/Volume recall) without regressing negative FP suppression.",
+  "metrics": {
+    "negative_fp": 271,
+    "promotion_status": "no_eligible_candidate",
+    "strict_acc": 63.6394,
+    "total_gt": 5924,
+    "total_pred": 5370,
+    "vol_acc": 90.6482
+  },
+  "model_sha256": "missing",
+  "notes": "Kaggle T4 x2 Version #6 (exp-020A: focal_gamma=0.0, pos_weight=3.5). Strict 63.64%, Vol 90.65% (5370/5924), Neg FP 271 (CLKpw_TnrVw_0jump.mp4=87 FP); Fold 0/2/3/4 locked early at ep15-29.",
+  "parent_run_id": "kaggle-v5-exp019",
+  "run_id": "kaggle-v6-exp020a",
+  "status": "COMPLETED",
+  "timestamp_utc": "2026-12-11T13:28:27.216422+00:00",
+  "top_offenders": [
+    "CLKpw_TnrVw_0jump.mp4:87FP",
+    "VID_20261128_110618_416.mp4:42FP",
+    "VID_20261128_112922_562.mp4:28FP",
+    "VID_20261128_111908_653.mp4:26FP",
+    "VID_20261128_082045_942.mp4:21FP"
+  ]
+}

@@ -119,10 +119,15 @@ def hard_negative_margin_loss(logits, hard_neg_mask, mask=None, margin=0.08, cha
 class StudioMultiScaleGru(nn.Module):
     """ONNX-exportable BiGRU + Multi-Scale TCN + SE + Active ONNX-Connected Shuffle-Suppression Veto Head."""
     def __init__(self, in_ch=NUM_CHANNELS, out_ch=NUM_OUTPUTS, hidden=48,
-                 shuffle_veto_scale=3.0, shuffle_veto_thresh=0.50, head_dropout=0.25):
+                 shuffle_veto_scale=3.0, shuffle_veto_thresh=0.50, head_dropout=0.25,
+                 mask_ch19=False):
         super().__init__()
         self.register_buffer('norm_mean', torch.zeros(in_ch))
         self.register_buffer('norm_std', torch.ones(in_ch))
+        ch_mask = torch.ones(in_ch)
+        if mask_ch19 and in_ch >= 20:
+            ch_mask[19] = 0.0
+        self.register_buffer('channel_mask', ch_mask)
         self.shuffle_veto_scale = float(shuffle_veto_scale)
         self.shuffle_veto_thresh = float(shuffle_veto_thresh)
         self.stem = nn.Linear(in_ch + 8, hidden)
@@ -170,7 +175,7 @@ class StudioMultiScaleGru(nn.Module):
 
     def forward_with_shuffle(self, features: torch.Tensor):
         clean = torch.nan_to_num(features, nan=0.0, posinf=8.0, neginf=-8.0)
-        normed = ((clean - self.norm_mean) / self.norm_std.clamp(min=1e-4)).clamp(-8.0, 8.0)
+        normed = ((clean - self.norm_mean) / self.norm_std.clamp(min=1e-4)).clamp(-8.0, 8.0) * self.channel_mask
         coup = self._kinematic_coupling(normed)
         enriched = torch.cat([normed, coup], dim=-1)
         x = F.relu(self.stem(enriched))
@@ -178,7 +183,9 @@ class StudioMultiScaleGru(nn.Module):
         h = x + g
         c = h.transpose(1, 2)
         c_ms = sum(F.relu(conv(c)) for conv in self.convs) / len(self.convs)
-        se_scale = self.se(c_ms.mean(dim=2, keepdim=True))
+        # Local ~1s temporal SE pooling keeps train (T=192) and full-session eval (T=600..3500) identical
+        se_ctx = F.avg_pool1d(c_ms, kernel_size=31, stride=1, padding=15)
+        se_scale = self.se(se_ctx)
         h_fused = h + (c_ms * se_scale).transpose(1, 2)
         raw_logits = self.head(self.head_drop(h_fused))
         shuffle_logits = self.shuffle_head(h_fused)
@@ -224,7 +231,14 @@ def event_peak_focal_loss(logits, targets, gamma=1.5, mask=None, pos_weight=3.0)
     probs = torch.sigmoid(safe_logits)
     pt = safe_targets * probs + (1.0 - safe_targets) * (1.0 - probs)
     loss = (1.0 - pt).clamp(min=1e-4).pow(max(0.0, float(gamma))) * bce
-    return (loss * valid.to(loss.dtype)).sum() / valid.sum().clamp(min=1)
+    ch_w = torch.ones(ch, device=logits.device, dtype=loss.dtype)
+    if ch >= 4:
+        ch_w[0:3] = 4.0
+        ch_w[3] = 2.0
+        if ch > 4:
+            ch_w[4:] = 0.25
+    elem_w = valid.to(loss.dtype) * ch_w
+    return (loss * elem_w).sum() / elem_w.sum().clamp(min=1e-6)
 
 
 def export_jvx9(model, norm_mean, norm_std, out_path):
@@ -344,6 +358,14 @@ def min_checkpoint_epoch(epochs: int, warmup_epochs: int) -> int:
     return min(ep, max(1, warm + 10))
 
 
+def checkpoint_selection_score(
+    val_mean: float, agg80: float, val_neg_max: float, val_neg_over50: float = 0.0
+) -> float:
+    """Higher-is-better OOF checkpoint score balancing peak readiness (agg80) against negative leakage."""
+    neg_spike = max(0.0, float(val_neg_max) - 0.70)
+    return float(agg80) - 0.25 * neg_spike - 2.0 * float(val_neg_over50) - 0.10 * float(val_mean)
+
+
 def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=None,
           count_loss_weight=0.15, neg_intervals=None, studio_only=False, live_only=False,
           lr=8e-4, pos_weight=3.0, focal_gamma=1.5,
@@ -375,6 +397,7 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
             shuffle_veto_scale=shuffle_veto_scale,
             shuffle_veto_thresh=shuffle_veto_thresh,
             head_dropout=head_dropout,
+            mask_ch19=(float(p_ch19_drop) >= 1.0),
         ).to(device)
         studio.norm_mean.copy_(mean_d)
         studio.norm_std.copy_(std_d)
@@ -400,7 +423,8 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
             vx_raw = None
 
     best_val = float('inf')
-    best_epoch, best_agg80, best_neg_max = 0, 0.0, 0.0
+    best_score = -float('inf')
+    best_epoch, best_agg80, best_neg_max, best_neg_fp50 = 0, 0.0, 0.0, 0.0
     best_live = best_studio = None
     ema_studio = None
     ema_start = max(1, epochs // 4)
@@ -427,7 +451,7 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                 opt_drop = torch.rand(xb_aug.shape[0], 1, 1, device=device) < 0.20
                 xb_aug = xb_aug.clone()
                 xb_aug[..., 18:20] = xb_aug[..., 18:20].masked_fill(opt_drop, 0.0)
-                if float(p_ch19_drop) > 0.0:
+                if 0.0 < float(p_ch19_drop) < 1.0:
                     ch19_drop = torch.rand(xb_aug.shape[0], 1, device=device) < float(p_ch19_drop)
                     xb_aug[..., 19] = xb_aug[..., 19].masked_fill(ch19_drop, 0.0)
             frame_hn = nf_aug > 0.5
@@ -498,6 +522,7 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
             val_losses, val_shuf_losses = [], []
             val_max_p, val_pred_pos, val_gt_pos = 0.0, 0.0, 0.0
             val_agg80_hit, val_agg80_tot, val_neg_max = 0.0, 0.0, 0.0
+            val_neg_over50_hit, val_neg_over50_tot = 0.0, 0.0
             with torch.no_grad():
                 for start in range(0, len(vx_raw), batch_size):
                     vxb = vx_raw[start:start + batch_size].to(device)
@@ -550,16 +575,22 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                         neg_v = vnf_b.squeeze(-1)[valid_m]
                         if neg_v.any():
                             val_neg_max = max(val_neg_max, float(agg[neg_v].max().item()))
+                            val_neg_over50_hit += float((agg[neg_v] >= 0.50).sum().item())
+                            val_neg_over50_tot += float(neg_v.sum().item())
             if val_losses:
                 val_mean = sum(val_losses) / len(val_losses)
                 val_shuf_mean = sum(val_shuf_losses) / max(1, len(val_shuf_losses))
                 ratio = val_pred_pos / max(1.0, val_gt_pos)
                 agg80 = val_agg80_hit / max(1.0, val_agg80_tot)
-                if (epoch + 1) >= ckpt_min_epoch and val_mean < best_val:
+                neg_fp50 = val_neg_over50_hit / max(1.0, val_neg_over50_tot)
+                ckpt_score = checkpoint_selection_score(val_mean, agg80, val_neg_max, neg_fp50)
+                if (epoch + 1) >= ckpt_min_epoch and ckpt_score > best_score:
+                    best_score = ckpt_score
                     best_val = val_mean
                     best_epoch = epoch + 1
                     best_agg80 = agg80
                     best_neg_max = val_neg_max
+                    best_neg_fp50 = neg_fp50
                     if live is not None:
                         best_live = copy.deepcopy(live.state_dict())
                     if studio is not None:
@@ -568,7 +599,8 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                     print(f"[v20] epoch={epoch+1}/{epochs} lr={cur_lr:.2e} train={train_mean:.4f} "
                           f"(focal={f_mean:.4f} count={c_mean:.4f} margin={m_mean:.4f} shuf={s_mean:.4f}) "
                           f"val={val_mean:.4f} val_shuf={val_shuf_mean:.4f} val_max_p={val_max_p:.3f} "
-                          f"val_pos_ratio={ratio:.2f} val_agg80={agg80:.2f} val_neg_max={val_neg_max:.3f}", flush=True)
+                          f"val_pos_ratio={ratio:.2f} val_agg80={agg80:.2f} val_neg_max={val_neg_max:.3f} "
+                          f"val_neg_fp50={neg_fp50:.4f} ckpt_score={ckpt_score:.4f}", flush=True)
                 if epochs >= 20 and epoch + 1 == 20 and val_gt_pos > 0:
                     if val_max_p < 0.35 or ratio < 0.15 or ratio > 8.0:
                         raise RuntimeError(
@@ -584,8 +616,8 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
     if best_epoch > 0:
         print(
             f"[v20] selected best_epoch={best_epoch}/{epochs} "
-            f"(ckpt_min_epoch={ckpt_min_epoch}) best_val={best_val:.4f} "
-            f"best_agg80={best_agg80:.2f} best_neg_max={best_neg_max:.3f}",
+            f"(ckpt_min_epoch={ckpt_min_epoch}) best_score={best_score:.4f} best_val={best_val:.4f} "
+            f"best_agg80={best_agg80:.2f} best_neg_max={best_neg_max:.3f} best_neg_fp50={best_neg_fp50:.4f}",
             flush=True,
         )
     if live is not None and best_live is not None:

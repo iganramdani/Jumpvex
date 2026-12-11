@@ -1,0 +1,29 @@
+{
+  "experiment_id": "exp-021b-v21-5fix-focus-ch19mask-m40",
+  "parent_run_id": "kaggle-v6-exp020a",
+  "author": "agent",
+  "hypothesis": "Pairing all five structural train_v20.py fixes (checkpoint_selection_score, channel-weighted focal loss, ONNX-embedded ch19 mask, local 31-frame SE pooling, and conservative shuffle veto 1.0@0.70) with focal_gamma=0.5, gradient-scaled hard_negative_margin_loss (margin_weight=4.0), count_loss_weight=0.30, and hard_neg_mult=3.0 will push OOF negative FP toward 0 on rhythmic non-rope negatives while keeping OOF recall high.",
+  "code_diff_summary": "Configure exp021b_config.json (exp-021B stronger anti-FP arm of parallel A/B duel: focal_gamma=0.5, margin_weight=4.0, count_loss_weight=0.30, hard_neg_mult=3.0, shuffle_veto_scale=1.0@0.70, p_ch19_drop=1.0) scaled to match the 4.28x focused focal gradient in train_v20.py.",
+  "model": {
+    "studio_arch": "v20",
+    "shuffle_veto_scale": 1.0,
+    "shuffle_veto_thresh": 0.7,
+    "margin_weight": 4.0,
+    "shuffle_loss_weight": 0.25,
+    "head_dropout": 0.25
+  },
+  "training": {
+    "epochs": 120,
+    "oof_epochs": 60,
+    "batch_size": 64,
+    "lr": 0.0008,
+    "weight_decay": 0.002,
+    "warmup_epochs": 5,
+    "pos_weight": 3.0,
+    "focal_gamma": 0.5,
+    "count_loss_weight": 0.3,
+    "hard_neg_mult": 3.0,
+    "p_audio_dropout": 0.35,
+    "p_ch19_drop": 1.0
+  }
+}

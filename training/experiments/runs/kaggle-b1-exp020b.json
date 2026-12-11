@@ -1,0 +1,58 @@
+{
+  "code_diff_summary": "Add exp020b_config.json (exp-020B Anti-FP/Zero-ch19 arm of parallel A/B duel: p_ch19_drop=1.0, shuffle_veto_scale=3.0, margin_weight=1.2) paired with train_v20.py best_epoch X-Ray telemetry and CONFIG_PATH-routed Kaggle notebook.",
+  "config": {
+    "model": {
+      "head_dropout": 0.25,
+      "margin_weight": 1.2,
+      "shuffle_loss_weight": 0.35,
+      "shuffle_veto_scale": 3.0,
+      "shuffle_veto_thresh": 0.65,
+      "studio_arch": "v20"
+    },
+    "training": {
+      "batch_size": 64,
+      "count_loss_weight": 0.15,
+      "epochs": 120,
+      "focal_gamma": 0.5,
+      "hard_neg_mult": 2.5,
+      "lr": 0.0008,
+      "oof_epochs": 60,
+      "p_audio_dropout": 0.35,
+      "p_ch19_drop": 1.0,
+      "pos_weight": 2.5,
+      "warmup_epochs": 5,
+      "weight_decay": 0.002
+    }
+  },
+  "config_sha256": "798f0a08a67999b7",
+  "data_fingerprint": {
+    "features": "missing",
+    "groups": "2711fd38652c5472",
+    "intervals": "1d474354a8cd95c7"
+  },
+  "experiment_id": "exp-020b-v21-ch19zero-veto30-m12",
+  "git_commit": "6549475",
+  "holdout_metrics": {},
+  "hypothesis": "Fully zeroing channel-19 during training (p_ch19_drop=1.0) eliminates any remaining old-vs-new dataset covariate shortcut, while strengthening shuffle_veto_scale to 3.0@0.65 and hard-negative margin_weight to 1.2 will push unseen val_neg_max below 0.85 across all 5 folds and slash OOF negative FP toward 0.",
+  "metrics": {
+    "negative_fp": 95,
+    "promotion_status": "no_eligible_candidate",
+    "strict_acc": 27.5658,
+    "total_gt": 5924,
+    "total_pred": 2377,
+    "vol_acc": 40.1249
+  },
+  "model_sha256": "missing",
+  "notes": "Kaggle T4 x2 Version #1 slot-B (exp-020B: p_ch19_drop=1.0, veto=3.0@0.65, margin=1.2). Strict 27.57%, Vol 40.12%, Neg FP 95; all 5 folds locked early at ep15-21 with val_agg80=0.00.",
+  "parent_run_id": "kaggle-v5-exp019",
+  "run_id": "kaggle-b1-exp020b",
+  "status": "COMPLETED",
+  "timestamp_utc": "2026-12-11T13:28:27.278709+00:00",
+  "top_offenders": [
+    "VID_20261128_110618_416.mp4:47FP",
+    "VID_20261128_111908_653.mp4:23FP",
+    "CLKpw_TnrVw_0jump.mp4:10FP",
+    "3_oneshot_samping_0jump.mp4:6FP",
+    "VID_20261128_082045_942.mp4:4FP"
+  ]
+}
