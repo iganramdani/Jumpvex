@@ -1,0 +1,55 @@
+{
+  "code_diff_summary": "Apocalyptic audit fixes: propagate hn_mask through apply_biomechanical_augment so synthetic negatives supervise shuffle_head and margin_loss; upgrade hard_negative_margin_loss to frame-level negative intervals; restrict Soft Dice count_calibration_loss to positive windows; enforce bilateral ankle GT target generation and active-frame masking on aux channels 5/9/16; use norm_std-scaled raw jitter, nearest target stretch, single-pass audio dropout, and EMA parity during OOF validation.",
+  "config": {
+    "model": {
+      "margin_weight": 0.4,
+      "shuffle_loss_weight": 0.5,
+      "shuffle_veto_scale": 3.0,
+      "shuffle_veto_thresh": 0.5,
+      "studio_arch": "v20"
+    },
+    "training": {
+      "batch_size": 64,
+      "count_loss_weight": 0.15,
+      "epochs": 120,
+      "focal_gamma": 1.5,
+      "hard_neg_mult": 2.5,
+      "lr": 0.0008,
+      "oof_epochs": 60,
+      "pos_weight": 3.0,
+      "use_mined_peaks": true,
+      "warmup_epochs": 5
+    }
+  },
+  "config_sha256": "4edd73aa3cc35b34",
+  "data_fingerprint": {
+    "features": "34f51b9738782015",
+    "groups": "2711fd38652c5472",
+    "intervals": "1d474354a8cd95c7"
+  },
+  "experiment_id": "exp-015-v21-apocalyptic-clean-math",
+  "git_commit": "108d70d",
+  "holdout_metrics": {},
+  "hypothesis": "Fixing synthetic hard-negative hn_b poisoning, Soft Dice 0-jump gradient explosion, frame-level negative interval masking, bilateral GT peak selection with active-masked aux channels, scale-aware raw noise, single audio dropout, and OOF/refit EMA parity will unlock >94% Strict Acc with 0 Neg FP.",
+  "metrics": {
+    "negative_fp": 275,
+    "promotion_status": "no_eligible_candidate",
+    "strict_acc": 64.2651,
+    "total_gt": 6579,
+    "total_pred": 5504,
+    "vol_acc": 83.6601
+  },
+  "model_sha256": "c20c874dc08c5a88",
+  "notes": "CI workflow_dispatch (pipeline=v20)",
+  "parent_run_id": "48634518848",
+  "run_id": "48742250916",
+  "status": "COMPLETED",
+  "timestamp_utc": "2026-12-11T08:50:58.376711+00:00",
+  "top_offenders": [
+    "CLKpw_TnrVw_0jump.mp4:82FP",
+    "DcRI-guKCXn_0jump.mp4:35FP",
+    "CYZar6Xq9DO_0jump.mp4:30FP",
+    "CZt2R35jXZk_0jump.mp4:30FP",
+    "CA4qlPSnJ-e_0jump.mp4:22FP"
+  ]
+}
