@@ -50,7 +50,7 @@ class SidecarAndGpuBlacklistTest {
 
             val loaded = SidecarTelemetryCache.readSidecarMapped(sidecarFile)
             assertNotNull("MappedByteBuffer sidecar read must succeed", loaded)
-            assertEquals(1, loaded!!.schemaVersion)
+            assertEquals(SidecarTelemetryCache.SCHEMA_VERSION, loaded!!.schemaVersion)
             assertEquals(33.0f, loaded.meanDtMs, 0.2f)
             assertEquals(150, loaded.features.size)
 

@@ -1,6 +1,7 @@
 package com.jumpropeai.ai.temporal
 
 import com.jumpropeai.ai.signal.FeatureFrame
+import java.io.InputStream
 
 /**
  * Unified per-frame neural output emitted by both Live (`JVX8`) and Studio (`ONNX`) temporal cores.
@@ -83,4 +84,84 @@ interface TemporalCore : AutoCloseable {
     fun reset()
     fun step(feature: FeatureFrame): TemporalOutput?
     fun analyzeSequence(features: List<FeatureFrame>): List<TemporalOutput>
+}
+
+/**
+ * Dynamic calibration metadata exported by `calibrate_ai08.py` (`models/model_meta.json`).
+ * Keeps threshold, active-session weight, and physical refractory floor decoupled from Kotlin builds.
+ */
+data class ModelCalibrationMeta(
+    val threshold: Float = 0.54f,
+    val activeWeight: Float = 0.65f,
+    val minRefractoryMs: Long = 100L,
+    val modelVersion: String = "v18"
+) {
+    companion object {
+        private val FLOAT_REGEX = Regex("\"([a-zA-Z0-9_]+)\"\\s*:\\s*(-?[0-9]+(?:\\.[0-9]+)?)")
+        private val STRING_REGEX = Regex("\"([a-zA-Z0-9_]+)\"\\s*:\\s*\"([^\"]*)\"")
+
+        fun fromStream(stream: InputStream?): ModelCalibrationMeta {
+            if (stream == null) return ModelCalibrationMeta()
+            val text = runCatching { stream.bufferedReader(Charsets.UTF_8).use { it.readText() } }
+                .getOrNull() ?: return ModelCalibrationMeta()
+            return fromJson(text)
+        }
+
+        fun fromJson(json: String): ModelCalibrationMeta {
+            val floats = HashMap<String, Float>()
+            for (m in FLOAT_REGEX.findAll(json)) {
+                val v = m.groupValues[2].toFloatOrNull()
+                if (v != null && v.isFinite()) floats[m.groupValues[1]] = v
+            }
+            val strings = HashMap<String, String>()
+            for (m in STRING_REGEX.findAll(json)) {
+                strings[m.groupValues[1]] = m.groupValues[2]
+            }
+            val thresh = (floats["threshold"] ?: floats["best_threshold"] ?: 0.54f).coerceIn(0.20f, 0.85f)
+            val actW = (floats["active_weight"] ?: floats["p_active_weight"] ?: 0.65f).coerceIn(0.0f, 1.0f)
+            val refrac = (floats["min_refractory_ms"] ?: 100f).toLong().coerceIn(100L, 400L)
+            val ver = strings["model_version"] ?: strings["version"] ?: "v20"
+            return ModelCalibrationMeta(
+                threshold = thresh,
+                activeWeight = actW,
+                minRefractoryMs = refrac,
+                modelVersion = ver
+            )
+        }
+    }
+}
+
+/**
+ * Unified Live temporal model loader: prefers JVX9 (`live_causal_v20.jvxmodel`) with clean
+ * fallback to JVX8 (`live_causal_v18.jvxmodel`) and deterministic degraded fallback.
+ */
+object LiveTemporalLoader {
+    fun loadBestLiveCore(
+        openAsset: (String) -> InputStream?,
+        failLoudOnError: Boolean = false
+    ): TemporalCore {
+        val jvx9 = runCatching {
+            openAsset("models/live_causal_v20.jvxmodel")?.use { stream ->
+                LiveCausalJvx9Core.fromStream(
+                    stream = stream,
+                    modelId = "live_causal_v20.jvxmodel",
+                    failLoudOnError = failLoudOnError
+                )
+            }
+        }.getOrNull()
+        if (jvx9 != null && jvx9.loadStatus.loaded) return jvx9
+
+        val jvx8 = runCatching {
+            openAsset("models/live_causal_v18.jvxmodel")?.use { stream ->
+                LiveCausalJvx8Core.fromStream(
+                    stream = stream,
+                    modelId = "live_causal_v18.jvxmodel",
+                    failLoudOnError = failLoudOnError
+                )
+            }
+        }.getOrNull()
+        if (jvx8 != null && jvx8.loadStatus.loaded) return jvx8
+
+        return LiveCausalJvx9Core.fromBytes(ByteArray(0), failLoudOnError = false)
+    }
 }

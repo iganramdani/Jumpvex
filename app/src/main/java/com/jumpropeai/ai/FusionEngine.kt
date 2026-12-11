@@ -169,6 +169,12 @@ class FusionEngine {
         var pllBridged = 0
         var tripDetected = false
 
+        // [AI-10] Early & Mid-Session Neural Veto: allow confident neural rejection from jump #0
+        if (hasNeural && neuralActiveProb < 0.14f && neuralVarProb < 0.16f && prom < 0.18f) {
+            pendingJump = null
+            return buildDecision(0, 0, false, hasAudio)
+        }
+
         // Neural VAR Walk-Away / IG-Outro Hard-Negative Rejection after an established set pause:
         if (hasNeural && acceptedAmplitudes.size >= 12 && lastAcceptedTimeMs != null && (pt - lastAcceptedTimeMs!!) > 1350L) {
             if (neuralActiveProb < 0.16f && neuralVarProb < 0.22f && prom < 0.14f) {

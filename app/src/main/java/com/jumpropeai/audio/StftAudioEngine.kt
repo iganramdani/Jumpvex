@@ -462,6 +462,76 @@ class StftAudioEngine(
     fun snapshotHistory(): List<FluxSample> = synchronized(lock) { ringBuffer.toList() }
 
     /**
+     * [AI-10] Zero-GC windowed audio feature reader matching `extract_poses.py` (`ch16` & `ch17`).
+     * Writes `[maxCoincidentWhip, madZScore]` into `outWhipAndMadZ` (`size >= 2`) over
+     * `[centerTsMs - halfWindowMs, centerTsMs + halfWindowMs]` without copying `ringBuffer`.
+     */
+    fun sampleWindowFeatures(
+        centerTsMs: Long,
+        halfWindowMs: Long = 15L,
+        outWhipAndMadZ: FloatArray
+    ): Boolean {
+        if (outWhipAndMadZ.size < 2) return false
+        synchronized(lock) {
+            val totalSize = ringBuffer.size
+            if (totalSize == 0) {
+                outWhipAndMadZ[0] = 0f
+                outWhipAndMadZ[1] = 0f
+                return false
+            }
+            val loTs = centerTsMs - halfWindowMs
+            val hiTs = centerTsMs + halfWindowMs
+            var maxWhip = 0f
+            var found = false
+            var idx = totalSize - 1
+            while (idx >= 0) {
+                val s = ringBuffer[idx]
+                if (s.timestampMs < loTs) break
+                if (s.timestampMs <= hiTs) {
+                    val v = s.coincidentJumpEnergy
+                    if (v.isFinite() && v > maxWhip) maxWhip = v
+                    found = true
+                }
+                idx--
+            }
+            if (!found) {
+                val last = ringBuffer[totalSize - 1].coincidentJumpEnergy
+                maxWhip = if (last.isFinite() && last > 0f) last else 0f
+            }
+            val count = min(150, totalSize)
+            val startIdx = totalSize - count
+            var madZ = 0f
+            if (count >= 10) {
+                for (i in 0 until count) {
+                    audioFluxScratch[i] = ringBuffer[startIdx + i].coincidentJumpEnergy
+                }
+                Arrays.sort(audioFluxScratch, 0, count)
+                val midIdx = count / 2
+                val rawMed = if (count % 2 == 0) {
+                    (audioFluxScratch[midIdx - 1] + audioFluxScratch[midIdx]) * 0.5f
+                } else {
+                    audioFluxScratch[midIdx]
+                }
+                val med = rawMed + 1e-5f
+                for (i in 0 until count) {
+                    audioFluxScratch[i] = abs(ringBuffer[startIdx + i].coincidentJumpEnergy - med)
+                }
+                Arrays.sort(audioFluxScratch, 0, count)
+                val rawMad = if (count % 2 == 0) {
+                    (audioFluxScratch[midIdx - 1] + audioFluxScratch[midIdx]) * 0.5f
+                } else {
+                    audioFluxScratch[midIdx]
+                }
+                val mad = rawMad + 1e-4f
+                madZ = ((maxWhip - med) / mad).coerceIn(-2f, 6f)
+            }
+            outWhipAndMadZ[0] = maxWhip.coerceIn(0f, 4f)
+            outWhipAndMadZ[1] = if (madZ.isFinite()) madZ else 0f
+            return true
+        }
+    }
+
+    /**
      * Pure Kotlin 256-point Radix-2 FFT computing positive log-magnitude spectral flux across 5 bands
      * plus narrowband IJRU competition buzzer tone prominence (`800–1450 Hz`).
      */

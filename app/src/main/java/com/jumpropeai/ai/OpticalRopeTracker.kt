@@ -51,6 +51,13 @@ class OpticalRopeTracker {
         private const val STATIC_MASK_CALIB_WINDOW_MS = 1_000L
         private const val MIN_WHIP_STREAK_ENERGY = 13.5f
         private const val REFRACTORY_MS = 95L
+        /** Matches `extract_poses.py:505` (`clip(opt_subfoot / 10.0, 0.0, 6.0)`). */
+        const val CH19_PYTHON_SCALE_DIVISOR = 10.0f
+
+        fun normalizedCh19Energy(signal: OpticalRopeSignal): Float {
+            if (signal.isOpticalUncertain || !signal.horizontalMotionEnergy.isFinite()) return 0f
+            return (signal.horizontalMotionEnergy / CH19_PYTHON_SCALE_DIVISOR).coerceIn(0f, 6f)
+        }
     }
 
     private val subFootBuf = ByteArray(ROI_SIZE)
@@ -120,7 +127,8 @@ class OpticalRopeTracker {
         effH: Int,
         poseFrame: PoseFrame,
         isAirborne: Boolean,
-        heelVerticalLiftNorm: Float = Float.NaN
+        heelVerticalLiftNorm: Float = Float.NaN,
+        isMirrored: Boolean = false
     ): OpticalRopeSignal {
         val yPlaneLen = imgW * imgH
         if (imgW <= 8 || imgH <= 8 || effW <= 8 || effH <= 8 || nv21.size < yPlaneLen) {
@@ -419,7 +427,8 @@ class OpticalRopeTracker {
         boxY1: Int,
         outW: Int,
         outH: Int,
-        outBuf: ByteArray
+        outBuf: ByteArray,
+        isMirrored: Boolean = false
     ) {
         val spanX = max(1, boxX1 - boxX0)
         val spanY = max(1, boxY1 - boxY0)
@@ -429,7 +438,8 @@ class OpticalRopeTracker {
             val ey = (boxY0 + (ry * spanY) / outH).coerceIn(0, effH - 1)
             val rowOff = ry * outW
             for (rx in 0 until outW) {
-                val ex = (boxX0 + (rx * spanX) / outW).coerceIn(0, effW - 1)
+                val rawEx = (boxX0 + (rx * spanX) / outW).coerceIn(0, effW - 1)
+                val ex = if (isMirrored) (effW - 1 - rawEx) else rawEx
                 val sx: Int
                 val sy: Int
                 when (rot) {
@@ -526,5 +536,156 @@ class OpticalRopeTracker {
         hasLegPrev = true
 
         return (max(0f, legEnergy - bgEnergy * 1.15f) / 10f).coerceIn(0f, 6f)
+    }
+
+    /**
+     * Zero-Copy CameraX Y-plane (`ImageProxy.planes[0]`) entry point for Live Camera (`< 0.3 ms/frame`).
+     * Reads only the heel-anchored `80x24` and overhead `64x20` luma patches directly from the plane
+     * `ByteBuffer` without allocating an NV21 array or RGB Bitmap.
+     */
+    fun processLumaPlane(
+        yBuffer: ByteBuffer,
+        rowStride: Int,
+        pixelStride: Int,
+        imgW: Int,
+        imgH: Int,
+        rotationDegrees: Int,
+        effW: Int,
+        effH: Int,
+        poseFrame: PoseFrame,
+        isAirborne: Boolean,
+        heelVerticalLiftNorm: Float = Float.NaN
+    ): OpticalRopeSignal {
+        if (imgW <= 8 || imgH <= 8 || effW <= 8 || effH <= 8 || rowStride <= 0 || pixelStride <= 0) {
+            return OpticalRopeSignal(verifiedPassCount = verifiedPassCount)
+        }
+        val lHeel = poseFrame.landmarks[BodyLandmark.LEFT_HEEL]
+            ?: poseFrame.landmarks[BodyLandmark.LEFT_FOOT_INDEX]
+            ?: poseFrame.landmarks[BodyLandmark.LEFT_ANKLE]
+        val rHeel = poseFrame.landmarks[BodyLandmark.RIGHT_HEEL]
+            ?: poseFrame.landmarks[BodyLandmark.RIGHT_FOOT_INDEX]
+            ?: poseFrame.landmarks[BodyLandmark.RIGHT_ANKLE]
+        if (lHeel == null && rHeel == null) {
+            return OpticalRopeSignal(verifiedPassCount = verifiedPassCount)
+        }
+
+        val lSh = poseFrame.landmarks[BodyLandmark.LEFT_SHOULDER]
+        val rSh = poseFrame.landmarks[BodyLandmark.RIGHT_SHOULDER]
+        val lHip = poseFrame.landmarks[BodyLandmark.LEFT_HIP]
+        val rHip = poseFrame.landmarks[BodyLandmark.RIGHT_HIP]
+        val shY = when {
+            lSh != null && rSh != null -> 0.5f * (lSh.y + rSh.y)
+            lSh != null -> lSh.y
+            rSh != null -> rSh.y
+            else -> effH * 0.3f
+        }
+        val hipY = when {
+            lHip != null && rHip != null -> 0.5f * (lHip.y + rHip.y)
+            lHip != null -> lHip.y
+            rHip != null -> rHip.y
+            else -> shY + effH * 0.22f
+        }
+        val torsoScale = max(abs(hipY - shY), effH * 0.08f)
+        val footCenterX = when {
+            lHeel != null && rHeel != null -> 0.5f * (lHeel.x + rHeel.x)
+            lHeel != null -> lHeel.x
+            rHeel != null -> rHeel.x
+            else -> return OpticalRopeSignal(verifiedPassCount = verifiedPassCount)
+        }
+        val maxFootY = when {
+            lHeel != null && rHeel != null -> max(lHeel.y, rHeel.y)
+            lHeel != null -> lHeel.y
+            rHeel != null -> rHeel.y
+            else -> return OpticalRopeSignal(verifiedPassCount = verifiedPassCount)
+        }
+
+        val maxX0 = (effW - 5).coerceAtLeast(0)
+        val maxY0 = (effH - 5).coerceAtLeast(0)
+        val subX0 = (footCenterX - torsoScale * 0.75f).roundToInt().coerceIn(0, maxX0)
+        val subX1 = (footCenterX + torsoScale * 0.75f).roundToInt().coerceIn((subX0 + 4).coerceAtMost(effW - 1), effW - 1)
+        val subY0 = (maxFootY - torsoScale * 0.02f).roundToInt().coerceIn(0, maxY0)
+        val subY1 = (maxFootY + torsoScale * 0.24f).roundToInt().coerceIn((subY0 + 4).coerceAtMost(effH - 1), effH - 1)
+
+        sampleRotatedLumaPlanePatch(
+            yBuffer, rowStride, pixelStride, imgW, imgH, rotationDegrees, effW, effH,
+            subX0, subY0, subX1, subY1, ROI_W, ROI_H, subFootBuf, isMirrored
+        )
+
+        val nose = poseFrame.landmarks[BodyLandmark.NOSE]
+        val headX = nose?.x ?: footCenterX
+        val headY = nose?.y ?: (shY - torsoScale * 0.35f)
+        val arcX0 = (headX - torsoScale * 0.70f).roundToInt().coerceIn(0, maxX0)
+        val arcX1 = (headX + torsoScale * 0.70f).roundToInt().coerceIn((arcX0 + 4).coerceAtMost(effW - 1), effW - 1)
+        val arcY0 = (headY - torsoScale * 0.65f).roundToInt().coerceIn(0, maxY0)
+        val arcY1 = (headY - torsoScale * 0.18f).roundToInt().coerceIn((arcY0 + 4).coerceAtMost(effH - 1), effH - 1)
+
+        sampleRotatedLumaPlanePatch(
+            yBuffer, rowStride, pixelStride, imgW, imgH, rotationDegrees, effW, effH,
+            arcX0, arcY0, arcX1, arcY1, ARC_W, ARC_H, arcBuf, isMirrored
+        )
+
+        val arcStreak = computeDirectionalCableStreak(arcBuf, prevArcLuma, ARC_W, ARC_H, hasPrev)
+        System.arraycopy(arcBuf, 0, prevArcLuma, 0, ARC_SIZE)
+
+        return processSubToeLumaRoi(
+            lumaRoi = subFootBuf,
+            timestampMs = poseFrame.timestampMs,
+            isAirborne = isAirborne,
+            arcStreakRaw = arcStreak,
+            heelVerticalLiftNorm = heelVerticalLiftNorm
+        )
+    }
+
+    private fun sampleRotatedLumaPlanePatch(
+        yBuffer: ByteBuffer,
+        rowStride: Int,
+        pixelStride: Int,
+        imgW: Int,
+        imgH: Int,
+        rotationDegrees: Int,
+        effW: Int,
+        effH: Int,
+        boxX0: Int,
+        boxY0: Int,
+        boxX1: Int,
+        boxY1: Int,
+        outW: Int,
+        outH: Int,
+        outBuf: ByteArray
+    ) {
+        val spanX = max(1, boxX1 - boxX0)
+        val spanY = max(1, boxY1 - boxY0)
+        val rot = ((rotationDegrees % 360) + 360) % 360
+        val limit = yBuffer.limit()
+
+        for (ry in 0 until outH) {
+            val ey = (boxY0 + (ry * spanY) / outH).coerceIn(0, effH - 1)
+            val rowOff = ry * outW
+            for (rx in 0 until outW) {
+                val ex = (boxX0 + (rx * spanX) / outW).coerceIn(0, effW - 1)
+                val sx: Int
+                val sy: Int
+                when (rot) {
+                    90 -> {
+                        sx = ey.coerceIn(0, imgW - 1)
+                        sy = (imgH - 1 - ex).coerceIn(0, imgH - 1)
+                    }
+                    180 -> {
+                        sx = (imgW - 1 - ex).coerceIn(0, imgW - 1)
+                        sy = (imgH - 1 - ey).coerceIn(0, imgH - 1)
+                    }
+                    270 -> {
+                        sx = (imgW - 1 - ey).coerceIn(0, imgW - 1)
+                        sy = ex.coerceIn(0, imgH - 1)
+                    }
+                    else -> {
+                        sx = ex.coerceIn(0, imgW - 1)
+                        sy = ey.coerceIn(0, imgH - 1)
+                    }
+                }
+                val idx = sy * rowStride + sx * pixelStride
+                outBuf[rowOff + rx] = if (idx in 0 until limit) yBuffer.get(idx) else 0
+            }
+        }
     }
 }

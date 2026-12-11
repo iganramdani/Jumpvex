@@ -40,8 +40,11 @@ import com.jumpropeai.ai.RopeAngularVelocityEngine
 import com.jumpropeai.ai.decoder.RopeToLandingEstimator
 import com.jumpropeai.ai.signal.FeatureFrame
 import com.jumpropeai.ai.signal.KinematicSignalExtractor
-import com.jumpropeai.ai.temporal.LiveCausalJvx8Core
+import com.jumpropeai.ai.decoder.IjrcSprintDecoder
+import com.jumpropeai.ai.temporal.LiveTemporalLoader
+import com.jumpropeai.ai.temporal.ModelCalibrationMeta
 import com.jumpropeai.ai.temporal.StudioOnnxTemporalCore
+import com.jumpropeai.ai.temporal.TemporalCore
 import com.jumpropeai.ai.trick.TrickClassifier
 import com.jumpropeai.audio.BeatSyncEngine
 import com.jumpropeai.audio.FluxSample
@@ -281,11 +284,10 @@ class VideoJumpAnalyzer(private val context: Context) {
         val kineticTrickCoach = KineticTrickCoach()
         val opticalRopeTracker = OpticalRopeTracker()
         val signalExtractorV18 = KinematicSignalExtractor()
-        val liveJvx8Core = runCatching {
-            context.assets.open("models/live_causal_v18.jvxmodel").use { stream ->
-                LiveCausalJvx8Core.fromStream(stream, failLoudOnError = false)
-            }
-        }.getOrElse { LiveCausalJvx8Core.fromBytes(ByteArray(0), failLoudOnError = false) }
+        val liveJvx8Core: TemporalCore = LiveTemporalLoader.loadBestLiveCore(
+            openAsset = { path -> runCatching { context.assets.open(path) }.getOrNull() },
+            failLoudOnError = false
+        )
         val trickClassifierV18 = TrickClassifier()
         val plyometricAnalyzer = PlyometricAnalyzer()
         val ijrcEngine = IjrcSpeedSprintEngine()
@@ -468,9 +470,7 @@ class VideoJumpAnalyzer(private val context: Context) {
                 }
 
                 val audioWhipNow = if (hadAudio && audioFlux100Hz.isNotEmpty()) {
-                    val idx = ((currentMs / 10L).toInt()).coerceIn(0, audioFlux100Hz.lastIndex)
-                    val s = audioFlux100Hz[idx]
-                    maxOf(s.wideHigh, s.high1)
+                    sampleFluxMaxInWindow(audioFlux100Hz, currentMs, 15L)
                 } else {
                     0f
                 }
@@ -478,8 +478,8 @@ class VideoJumpAnalyzer(private val context: Context) {
                     frame = poseFrame,
                     audioHpssWhipFlux = audioWhipNow,
                     audioLocalMadZ = (audioWhipNow * 2.5f).coerceIn(0f, 6f),
-                    opticalKneeAnkleEnergy = ropeSignal.kneeAnkleOpticalEnergy,
-                    opticalSubFootRopeEnergy = if (ropeSignal.isOpticalUncertain) 0f else ropeSignal.horizontalMotionEnergy
+                    opticalKneeAnkleEnergy = 0f,
+                    opticalSubFootRopeEnergy = OpticalRopeTracker.normalizedCh19Energy(ropeSignal)
                 )
                 if (collectedFeatures.size < 18_000) {
                     collectedFeatures.add(featV18)
@@ -1280,40 +1280,61 @@ class VideoJumpAnalyzer(private val context: Context) {
                     collectedFeatures
                 )
             }
+            val calibMeta = runCatching {
+                context.assets.open("models/model_meta.json").use { ModelCalibrationMeta.fromStream(it) }
+            }.getOrDefault(ModelCalibrationMeta())
+            val activeW = calibMeta.activeWeight
+            val baseW = 1f - activeW
+
+            // [AI-10] Compute HPSS sub-band audio & MAD Z-score BEFORE ONNX so ch16/ch17 match extract_poses.py
+            val cleanWhipAll = if (hadAudio && audioFlux200Hz.isNotEmpty()) {
+                val coinc = NeuralAudioRopeIsolator.isolateSubBandCoincidentSeries(audioFlux200Hz)
+                var hasCoinc = false
+                for (k in coinc.indices) {
+                    if (coinc[k] > 1e-4f) {
+                        hasCoinc = true
+                        break
+                    }
+                }
+                if (hasCoinc) coinc else NeuralAudioRopeIsolator.isolateCleanWhipSeries(audioFlux200Hz)
+            } else {
+                FloatArray(0)
+            }
+            if (cleanWhipAll.isNotEmpty() && collectedFeatures.isNotEmpty()) {
+                val madZAll = computeSeriesMadZ(cleanWhipAll)
+                for (idx in collectedFeatures.indices) {
+                    val tsMs = collectedFeatures[idx].timestampMs
+                    val (wMax, zMax) = sampleSeriesMaxInWindow(audioFlux200Hz, cleanWhipAll, madZAll, tsMs, 15L)
+                    collectedFeatures[idx].channels[16] = wMax.coerceIn(0f, 4f)
+                    collectedFeatures[idx].channels[17] = zMax.coerceIn(-2f, 6f)
+                }
+            }
+
             var studioOnnxPrimaryLoaded = false
+            var onnxInputFeatures: List<FeatureFrame> = collectedFeatures
+            var onnxTemporals: List<com.jumpropeai.ai.temporal.TemporalOutput> = emptyList()
             val biNeuralPreds = if (useHeavyVar && collectedPoses.isNotEmpty() && collectedFeatures.isNotEmpty()) {
                 NativeRuntimeGuard.withNativeLock("STUDIO_ONNX") {
                     runCatching {
                         val onnx = acquireReusableOnnxCore()
                         if (onnx != null && !onnx.isClosed && onnx.loadStatus.loaded) {
                             studioOnnxPrimaryLoaded = true
-                            val temporals = onnx.analyzeSequence(collectedFeatures)
-                            val cleanWhipAll = if (hadAudio && audioFlux200Hz.isNotEmpty()) {
-                                val coinc = NeuralAudioRopeIsolator.isolateSubBandCoincidentSeries(audioFlux200Hz)
-                                var hasCoinc = false
-                                for (k in coinc.indices) {
-                                    if (coinc[k] > 1e-4f) {
-                                        hasCoinc = true
-                                        break
-                                    }
-                                }
-                                if (hasCoinc) coinc else NeuralAudioRopeIsolator.isolateCleanWhipSeries(audioFlux200Hz)
-                            } else {
-                                FloatArray(0)
-                            }
-                            Array(temporals.size) { idx ->
-                                val t = temporals[idx]
+                            // [AI-10] Resample 60 FPS / 24 FPS / VFR videos onto fixed 33.3 ms (30 FPS) grid
+                            onnxInputFeatures = KinematicSignalExtractor.resampleSequenceTo30Fps(collectedFeatures)
+                            onnxTemporals = onnx.analyzeSequence(onnxInputFeatures)
+                            Array(collectedPoses.size) { idx ->
+                                val tsMs = collectedPoses[idx].timestampMs
+                                val tIdx = findNearestFeatureIndex(onnxInputFeatures, tsMs)
+                                val t = onnxTemporals[tIdx]
                                 val whip = if (cleanWhipAll.isNotEmpty()) {
-                                    val aIdx = ((collectedPoses[idx].timestampMs / 5L).toInt())
-                                        .coerceIn(0, cleanWhipAll.lastIndex)
-                                    cleanWhipAll[aIdx]
+                                    sampleSingleSeriesMaxInWindow(audioFlux200Hz, cleanWhipAll, tsMs, 15L)
                                 } else {
                                     collectedAudioWhip.getOrElse(idx) { 0f }
                                 }
                                 NeuralFramePrediction(
                                     jumpPeakProb = t.pJump,
                                     activeSkippingProb = t.pActive,
-                                    combinedVarProb = (t.pJump * (0.45f + 0.55f * t.pActive)).coerceIn(0f, 1f),
+                                    combinedVarProb = (t.pJump * (baseW + activeW * t.pActive)).coerceIn(0f, 1f),
                                     cleanWhipEnergy = whip
                                 )
                             }
@@ -1328,22 +1349,45 @@ class VideoJumpAnalyzer(private val context: Context) {
                 null
             }
             var onnxSubFramePeaks: List<Double>? = null
+            if (useIjrcResult && studioOnnxPrimaryLoaded && onnxTemporals.size == onnxInputFeatures.size && onnxTemporals.size >= 3) {
+                // [AI-10] Wire neural IJRC decoder so IJRC Speed leverages ONNX pLeftStep/pRightStep
+                val ijrcDecoder = IjrcSprintDecoder(targetDurationMs = 30_000L)
+                val ijrcEvents = ijrcDecoder.finalizeBatch(onnxInputFeatures, onnxTemporals)
+                if (ijrcEvents.isNotEmpty() && jumpTimestamps.isEmpty()) {
+                    for (ev in ijrcEvents) {
+                        if (!ev.isTrip) {
+                            metricsTracker.recordJump(ev.timestampMs)
+                            jumpTimestamps.add(ev.timestampMs)
+                        }
+                    }
+                }
+            }
             if (!useIjrcResult && biNeuralPreds != null && collectedPoses.size == biNeuralPreds.size) {
-                val resolvedTimestamps: List<Long>? = if (studioOnnxPrimaryLoaded) {
-                    // Primary Heavy VAR counter: Studio Bidirectional ONNX peak-finder + parabolic sub-frame refinement ([CAM-05])
+                val resolvedTimestamps: List<Long>? = if (studioOnnxPrimaryLoaded && onnxTemporals.size == onnxInputFeatures.size) {
+                    // [AI-10] Primary Heavy VAR counter: pJump * ((1-w) + w*pActive), time-based >= 100ms refractory,
+                    // and explicit 0-jump output on negative videos (never falls back to Pass-1 false positives!)
                     val onnxPeaks = ArrayList<Long>()
                     val subPeaks = ArrayList<Double>()
-                    val n = biNeuralPreds.size
-                    val minDistFrames = 5
-                    var lastPeakIdx = -minDistFrames
+                    val peakScores = ArrayList<Float>()
+                    val n = onnxTemporals.size
+                    val minRefractoryMs = calibMeta.minRefractoryMs
+                    val scoreThr = calibMeta.threshold
+                    var lastPeakMs = Long.MIN_VALUE
                     for (i in 0 until n) {
-                        val p = biNeuralPreds[i].jumpPeakProb
-                        if (p < 0.54f) continue
-                        val prevP = if (i > 0) biNeuralPreds[i - 1].jumpPeakProb else 0f
-                        val nextP = if (i + 1 < n) biNeuralPreds[i + 1].jumpPeakProb else 0f
+                        val tCur = onnxTemporals[i]
+                        val p = (tCur.pJump * (baseW + activeW * tCur.pActive)).coerceIn(0f, 1f)
+                        if (p < scoreThr) continue
+                        val prevP = if (i > 0) {
+                            val tp = onnxTemporals[i - 1]
+                            (tp.pJump * (baseW + activeW * tp.pActive)).coerceIn(0f, 1f)
+                        } else 0f
+                        val nextP = if (i + 1 < n) {
+                            val tn = onnxTemporals[i + 1]
+                            (tn.pJump * (baseW + activeW * tn.pActive)).coerceIn(0f, 1f)
+                        } else 0f
                         if (p >= prevP && p > nextP) {
                             val stepMs = if (i in 1 until n - 1) {
-                                ((collectedPoses[i + 1].timestampMs - collectedPoses[i - 1].timestampMs) * 0.5)
+                                ((onnxInputFeatures[i + 1].timestampMs - onnxInputFeatures[i - 1].timestampMs) * 0.5)
                                     .coerceIn(5.0, 100.0)
                             } else {
                                 33.3333
@@ -1352,24 +1396,25 @@ class VideoJumpAnalyzer(private val context: Context) {
                                 yPrev = prevP,
                                 yCurr = p,
                                 yNext = nextP,
-                                frameTimestampMs = collectedPoses[i].timestampMs.toDouble(),
+                                frameTimestampMs = onnxInputFeatures[i].timestampMs.toDouble(),
                                 frameStepMs = stepMs
                             )
                             val roundedMs = kotlin.math.round(refinedMs).toLong()
-                            if (i - lastPeakIdx >= minDistFrames) {
+                            if (lastPeakMs == Long.MIN_VALUE || (roundedMs - lastPeakMs) >= minRefractoryMs) {
                                 onnxPeaks.add(roundedMs)
                                 subPeaks.add(refinedMs)
-                                lastPeakIdx = i
-                            } else if (onnxPeaks.isNotEmpty() && p > biNeuralPreds[lastPeakIdx].jumpPeakProb) {
-                                // Keep the strictly higher peak within the refractory window
+                                peakScores.add(p)
+                                lastPeakMs = roundedMs
+                            } else if (peakScores.isNotEmpty() && p > peakScores[peakScores.lastIndex]) {
                                 onnxPeaks[onnxPeaks.lastIndex] = roundedMs
                                 subPeaks[subPeaks.lastIndex] = refinedMs
-                                lastPeakIdx = i
+                                peakScores[peakScores.lastIndex] = p
+                                lastPeakMs = roundedMs
                             }
                         }
                     }
                     if (subPeaks.isNotEmpty()) onnxSubFramePeaks = subPeaks
-                    if (onnxPeaks.isNotEmpty()) onnxPeaks else null
+                    onnxPeaks
                 } else if (!effectiveShuffle && !jumpDetector.hadSpeedSprint) {
                     val rescuedTimes = NeuralVarEngine.rescueMissedRhythmicJumps(collectedPoses, biNeuralPreds, jumpTimestamps)
                     if (rescuedTimes.isNotEmpty()) (jumpTimestamps + rescuedTimes).sorted() else null
@@ -2036,6 +2081,116 @@ class VideoJumpAnalyzer(private val context: Context) {
             runCatching { codec?.stop() }
             runCatching { codec?.release() }
             runCatching { extractor.release() }
+        }
+    }
+
+    private fun findNearestFeatureIndex(features: List<FeatureFrame>, tsMs: Long): Int {
+        if (features.isEmpty()) return 0
+        var lo = 0
+        var hi = features.lastIndex
+        while (lo < hi) {
+            val mid = (lo + hi) ushr 1
+            if (features[mid].timestampMs < tsMs) lo = mid + 1 else hi = mid
+        }
+        return lo.coerceIn(0, features.lastIndex)
+    }
+
+    private fun sampleFluxMaxInWindow(flux: List<FluxSample>, tsMs: Long, halfWinMs: Long): Float {
+        if (flux.isEmpty()) return 0f
+        val loTs = tsMs - halfWinMs
+        val hiTs = tsMs + halfWinMs
+        var lo = 0
+        var hi = flux.lastIndex
+        while (lo < hi) {
+            val mid = (lo + hi) ushr 1
+            if (flux[mid].timestampMs < loTs) lo = mid + 1 else hi = mid
+        }
+        var best = 0f
+        var idx = lo
+        while (idx < flux.size && flux[idx].timestampMs <= hiTs) {
+            val s = flux[idx]
+            val v = maxOf(s.coincidentJumpEnergy, maxOf(s.wideHigh, s.high1))
+            if (v.isFinite() && v > best) best = v
+            idx++
+        }
+        return best
+    }
+
+    private fun sampleSingleSeriesMaxInWindow(
+        flux: List<FluxSample>,
+        series: FloatArray,
+        tsMs: Long,
+        halfWinMs: Long
+    ): Float {
+        val n = minOf(flux.size, series.size)
+        if (n == 0) return 0f
+        val loTs = tsMs - halfWinMs
+        val hiTs = tsMs + halfWinMs
+        var lo = 0
+        var hi = n - 1
+        while (lo < hi) {
+            val mid = (lo + hi) ushr 1
+            if (flux[mid].timestampMs < loTs) lo = mid + 1 else hi = mid
+        }
+        var best = 0f
+        var idx = lo
+        while (idx < n && flux[idx].timestampMs <= hiTs) {
+            val v = series[idx]
+            if (v.isFinite() && v > best) best = v
+            idx++
+        }
+        return best
+    }
+
+    private fun sampleSeriesMaxInWindow(
+        flux: List<FluxSample>,
+        whip: FloatArray,
+        madZ: FloatArray,
+        tsMs: Long,
+        halfWinMs: Long
+    ): Pair<Float, Float> {
+        val n = minOf(flux.size, minOf(whip.size, madZ.size))
+        if (n == 0) return 0f to 0f
+        val loTs = tsMs - halfWinMs
+        val hiTs = tsMs + halfWinMs
+        var lo = 0
+        var hi = n - 1
+        while (lo < hi) {
+            val mid = (lo + hi) ushr 1
+            if (flux[mid].timestampMs < loTs) lo = mid + 1 else hi = mid
+        }
+        var wBest = 0f
+        var zBest = 0f
+        var idx = lo
+        while (idx < n && flux[idx].timestampMs <= hiTs) {
+            val w = whip[idx]
+            val z = madZ[idx]
+            if (w.isFinite() && w > wBest) wBest = w
+            if (z.isFinite() && z > zBest) zBest = z
+            idx++
+        }
+        return wBest to zBest
+    }
+
+    private fun computeSeriesMadZ(series: FloatArray): FloatArray {
+        val n = series.size
+        if (n == 0) return FloatArray(0)
+        val step = max(1, n / 512)
+        val sub = FloatArray((n + step - 1) / step)
+        var sc = 0
+        var i = 0
+        while (i < n && sc < sub.size) {
+            sub[sc++] = if (series[i].isFinite()) series[i] else 0f
+            i += step
+        }
+        sub.sort(0, sc)
+        val med = if (sc > 0) sub[sc / 2] + 1e-5f else 1e-5f
+        for (k in 0 until sc) sub[k] = kotlin.math.abs(sub[k] - med)
+        sub.sort(0, sc)
+        val mad = if (sc > 0) sub[sc / 2] + 1e-4f else 1e-4f
+        return FloatArray(n) { idx ->
+            val v = if (series[idx].isFinite()) series[idx] else 0f
+            ((v - med) / mad).coerceIn(-2f, 6f)
         }
     }
 }

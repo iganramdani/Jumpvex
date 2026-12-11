@@ -323,6 +323,7 @@ fun JumpRopeScreen(viewModel: JumpRopeViewModel) {
                         latestPoseFlow = viewModel.latestPose,
                         isCameraAllowedOnTab = true,
                         onPoseFrame = viewModel::onPoseFrame,
+                        onOpticalRopeEnergy = viewModel::updateLiveOpticalRopeEnergy,
                         onToggleSession = viewModel::toggleSession,
                         onCancelCountdown = viewModel::cancelPreStartCountdown,
                         onCycleCountdown = {
@@ -612,6 +613,7 @@ private fun DynamicRingLiveHud(
     latestPoseFlow: StateFlow<PoseFrame?>,
     isCameraAllowedOnTab: Boolean,
     onPoseFrame: (PoseFrame) -> Unit,
+    onOpticalRopeEnergy: (Float, Float) -> Unit = { _, _ -> },
     onToggleSession: () -> Unit,
     onCancelCountdown: () -> Unit,
     onCycleCountdown: () -> Unit,
@@ -688,6 +690,7 @@ private fun DynamicRingLiveHud(
             isPreviewEnabled = !isRunningEco,
             isIjruSprint = config.mode == WorkoutModeType.IJRU_SPEED_30S,
             onPoseFrame = onPoseFrame,
+            onOpticalRopeEnergy = onOpticalRopeEnergy,
             modifier = Modifier.fillMaxSize()
         )
 

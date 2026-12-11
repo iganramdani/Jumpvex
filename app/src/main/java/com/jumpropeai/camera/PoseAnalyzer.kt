@@ -6,6 +6,7 @@ import androidx.annotation.OptIn
 import androidx.camera.core.ExperimentalGetImage
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
+import com.jumpropeai.ai.OpticalRopeTracker
 import com.jumpropeai.ai.PoseFrame
 import com.jumpropeai.ai.pose.FrameInput
 import com.jumpropeai.ai.pose.NativeRuntimeGuard
@@ -23,11 +24,13 @@ import com.jumpropeai.sync.MonotonicClockSync
 class PoseAnalyzer(
     context: Context,
     private val isFrontCameraProvider: () -> Boolean,
-    private val onPoseFrame: (PoseFrame) -> Unit
+    private val onPoseFrame: (PoseFrame) -> Unit,
+    private val onOpticalRopeEnergy: ((kneeAnkleEnergy: Float, subFootRopeEnergy: Float) -> Unit)? = null
 ) : ImageAnalysis.Analyzer {
 
     private val provider: PoseProvider = PoseProviderFactory.create(context.applicationContext, PoseProfile.LIVE_FAST)
     private val clockSync = MonotonicClockSync()
+    private val opticalRopeTracker = OpticalRopeTracker()
 
     @Volatile
     var lastPoseInferenceMs: Float = 0f
@@ -69,6 +72,24 @@ class PoseAnalyzer(
             val dtMs = (System.nanoTime() - t0) / 1_000_000f
             lastPoseInferenceMs = dtMs
             val enrichedFrame = if (frame.inferenceMs <= 0f) frame.copy(inferenceMs = dtMs) else frame
+            val optCb = onOpticalRopeEnergy
+            if (optCb != null && enrichedFrame.landmarks.isNotEmpty() && mediaImage.planes.isNotEmpty()) {
+                val yPlane = mediaImage.planes[0]
+                val optSig = opticalRopeTracker.processLumaPlane(
+                    yBuffer = yPlane.buffer,
+                    rowStride = yPlane.rowStride,
+                    pixelStride = yPlane.pixelStride,
+                    imgW = rawW,
+                    imgH = rawH,
+                    rotationDegrees = normRot,
+                    effW = effW,
+                    effH = effH,
+                    poseFrame = enrichedFrame,
+                    isAirborne = true,
+                    isMirrored = isMirrored
+                )
+                optCb(0f, OpticalRopeTracker.normalizedCh19Energy(optSig))
+            }
             onPoseFrame(enrichedFrame)
         } finally {
             imageProxy.close()

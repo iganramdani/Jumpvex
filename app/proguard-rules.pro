@@ -34,3 +34,6 @@
 -keep,includedescriptorclasses class com.jumpropeai.nativebridge.JumpvexNativeBridge {
     native <methods>;
 }
+
+# Keep Jumpvex JVX8/JVX9/ONNX temporal loaders and calibration metadata
+-keep class com.jumpropeai.ai.temporal.** { *; }

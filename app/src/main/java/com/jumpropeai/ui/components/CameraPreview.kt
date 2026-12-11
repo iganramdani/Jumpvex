@@ -49,12 +49,14 @@ fun CameraPreview(
     isPreviewEnabled: Boolean,
     isIjruSprint: Boolean,
     onPoseFrame: (PoseFrame) -> Unit,
+    onOpticalRopeEnergy: (kneeAnkleEnergy: Float, subFootRopeEnergy: Float) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val currentLensFacing by rememberUpdatedState(lensFacing)
     val currentOnPoseFrame by rememberUpdatedState(onPoseFrame)
+    val currentOnOpticalRopeEnergy by rememberUpdatedState(onOpticalRopeEnergy)
 
     val previewView = remember {
         PreviewView(context).apply {
@@ -72,7 +74,8 @@ fun CameraPreview(
         PoseAnalyzer(
             context = context,
             isFrontCameraProvider = { currentLensFacing == CameraSelector.LENS_FACING_FRONT },
-            onPoseFrame = { frame -> currentOnPoseFrame(frame) }
+            onPoseFrame = { frame -> currentOnPoseFrame(frame) },
+            onOpticalRopeEnergy = { kneeAnkle, subFoot -> currentOnOpticalRopeEnergy(kneeAnkle, subFoot) }
         )
     }
     val cameraHolder = remember {

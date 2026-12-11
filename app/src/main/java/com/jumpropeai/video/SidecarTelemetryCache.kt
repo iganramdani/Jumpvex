@@ -39,7 +39,7 @@ data class SidecarReadResult(
  */
 object SidecarTelemetryCache {
 
-    const val SCHEMA_VERSION = 1
+    const val SCHEMA_VERSION = 2
     const val HEADER_BYTES = 32
     const val RECORD_BYTES = 104
     const val FLAG_HAS_WORLD_3D = 1 shl 0

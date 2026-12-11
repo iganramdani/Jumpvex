@@ -106,6 +106,71 @@ class KinematicSignalExtractor {
         const val WALKING_MAX_HIP_VEL = 0.95f
         const val WALKING_MAX_ANKLE_VEL = 2.4f
         const val WALKING_PLANTED_ANKLE_MAX = 0.025f
+
+        /**
+         * Resamples an offline feature sequence onto the fixed 33.333 ms (30 FPS) temporal grid
+         * when median inter-frame dt deviates > 20% from 33.333 ms (e.g., 60 FPS, 24 FPS, or VFR).
+         */
+        fun resampleSequenceTo30Fps(features: List<FeatureFrame>): List<FeatureFrame> {
+            val n = features.size
+            if (n < 3) return features
+            val dts = LongArray(n - 1)
+            var validCount = 0
+            for (i in 1 until n) {
+                val dt = features[i].timestampMs - features[i - 1].timestampMs
+                if (dt in 1L..500L) dts[validCount++] = dt
+            }
+            if (validCount < 2) return features
+            dts.sort(0, validCount)
+            val medDtMs = dts[validCount / 2].toFloat()
+            val relDev = abs(medDtMs - 33.333332f) / 33.333332f
+            if (relDev <= DT_DEVIATION_THRESHOLD) return features
+
+            val startMs = features[0].timestampMs
+            val endMs = features[n - 1].timestampMs
+            if (endMs <= startMs) return features
+            val stepMs = 33.333333333333336
+            val estCount = (((endMs - startMs) / stepMs).toInt() + 2).coerceAtMost(24_000)
+            val out = ArrayList<FeatureFrame>(estCount)
+            var cursor = 0
+            var k = 0
+            while (out.size < 24_000) {
+                val targetMsDouble = startMs + k * stepMs
+                if (targetMsDouble > endMs.toDouble() + 1e-3) break
+                val targetMs = targetMsDouble.toLong()
+                while (cursor + 1 < n && features[cursor + 1].timestampMs < targetMs) {
+                    cursor++
+                }
+                val f0 = features[cursor]
+                val f1 = if (cursor + 1 < n) features[cursor + 1] else f0
+                val span = (f1.timestampMs - f0.timestampMs).toDouble()
+                val alpha = if (span > 1e-3 && span <= 250.0) {
+                    ((targetMsDouble - f0.timestampMs.toDouble()) / span).toFloat().coerceIn(0f, 1f)
+                } else 0f
+                val ch = FloatArray(FeatureFrame.NUM_CHANNELS)
+                for (c in 0 until FeatureFrame.NUM_CHANNELS) {
+                    ch[c] = f0.channels[c] + alpha * (f1.channels[c] - f0.channels[c])
+                }
+                out.add(
+                    FeatureFrame(
+                        timestampMs = targetMs,
+                        channels = ch,
+                        torsoScalePx = f0.torsoScalePx + alpha * (f1.torsoScalePx - f0.torsoScalePx),
+                        legScalePx = f0.legScalePx + alpha * (f1.legScalePx - f0.legScalePx),
+                        meanDistalConf = f0.meanDistalConf + alpha * (f1.meanDistalConf - f0.meanDistalConf),
+                        hasWorld3D = f0.hasWorld3D,
+                        isFrontFacing = f0.isFrontFacing,
+                        ankleJerkNormPerSec3 = f0.ankleJerkNormPerSec3,
+                        landingAsymmetryNorm = f0.landingAsymmetryNorm,
+                        isTripJerkFlag = f0.isTripJerkFlag || (alpha > 0.5f && f1.isTripJerkFlag),
+                        isWalkingStepFlag = f0.isWalkingStepFlag && f1.isWalkingStepFlag,
+                        wristZOffsetNorm = f0.wristZOffsetNorm + alpha * (f1.wristZOffsetNorm - f0.wristZOffsetNorm)
+                    )
+                )
+                k++
+            }
+            return if (out.size >= 3) out else features
+        }
     }
 
     private var smTorso = 120f
@@ -113,7 +178,16 @@ class KinematicSignalExtractor {
     private var smHipY = 0f
     private var smShoulderY = 0f
     private var smAnkleY = 0f
+    private var prevAnkMidY = Float.NaN
     private var hasBaseline = false
+    var lastTorsoScalePx: Float = 120f
+        private set
+    var lastLegScalePx: Float = 140f
+        private set
+    var lastHasWorld3D: Boolean = false
+        private set
+    var lastIsFrontFacing: Boolean = true
+        private set
 
     private var lastTimestampNs = Long.MIN_VALUE
     private var prevHipNorm = 0f
@@ -174,7 +248,12 @@ class KinematicSignalExtractor {
         smHipY = 0f
         smShoulderY = 0f
         smAnkleY = 0f
+        prevAnkMidY = Float.NaN
         hasBaseline = false
+        lastTorsoScalePx = 120f
+        lastLegScalePx = 140f
+        lastHasWorld3D = false
+        lastIsFrontFacing = true
         lastTimestampNs = Long.MIN_VALUE
         prevHipNorm = 0f
         prevAnkleNorm = 0f
@@ -326,8 +405,20 @@ class KinematicSignalExtractor {
         // Synchronized 200 Hz audio & optical-flow channels
         ch[16] = audioHpssWhipFlux.coerceIn(0f, 4f)
         ch[17] = audioLocalMadZ.coerceIn(-2f, 6f)
-        ch[18] = opticalKneeAnkleEnergy.coerceIn(0f, 6f)
-        ch[19] = opticalSubFootRopeEnergy.coerceIn(0f, 6f)
+        val proxyCh18 = if (prevAnkMidY.isFinite()) {
+            (abs(ankMidY - prevAnkMidY) / (legScale * 0.12f)).coerceIn(0f, 6f)
+        } else 0f
+        prevAnkMidY = ankMidY
+        ch[18] = if (opticalKneeAnkleEnergy.isFinite() && opticalKneeAnkleEnergy > 0f) {
+            opticalKneeAnkleEnergy.coerceIn(0f, 6f)
+        } else {
+            proxyCh18
+        }
+        ch[19] = if (opticalSubFootRopeEnergy.isFinite()) opticalSubFootRopeEnergy.coerceIn(0f, 6f) else 0f
+        lastTorsoScalePx = scale
+        lastLegScalePx = legScale
+        lastHasWorld3D = has3D
+        lastIsFrontFacing = yawRatio >= 0.34f
 
         // [AI-03] & [CAM-02] Actual-dt velocity, acceleration, ankle jerk & landing asymmetry (Zero-GC)
         val ankMidNorm = 0.5f * (ch[2] + ch[3])
