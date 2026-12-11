@@ -1,46 +1,29 @@
 ---
 name: jumpvex-mlops
-description: Zero-Trust MLOps governance for Jumpvex — TRAINING_LOG boot, active_config experiment_id/parent_run_id/hypothesis, immutable AI-08 evaluators, anti metric-gaming, ONNX auxiliary-head connectivity, bilateral kinematic physics, golden-vector export parity.
+description: Enforce Jumpvex Zero-Trust MLOps governance across TRAINING_LOG.md, active_config.json, immutable AI-08 evaluators, ONNX head connectivity, and golden-vector parity. Use whenever planning experiments, editing training configs or train_v20.py, diagnosing failed runs, or checking release governance locks.
 ---
+# Jumpvex Zero-Trust MLOps Governance
 
-# Jumpvex MLOps Governance
+Prevent silent hyperparameter drift, metric gaming, and repeated architectural failures across every training iteration.
 
-## Scope
-`.agent/rules/01-jumpvex-core.md` (Zero-Trust MLOps Lock), `.agent/memory/TRAINING_LOG.md`, `training/configs/active_config.json`, `training/experiments/runs/*.json`, governance around `train_v20.py` / `train-model.yml` without editing locked evaluators.
+## When to Use
 
-## Mandatory Boot (READ-BEFORE-WRITE)
-1. Read `.agent/memory/TRAINING_LOG.md` (COMPLETED / FAILED / ABORTED history).
-2. Read `training/configs/active_config.json` (`experiment_id`, `parent_run_id`, hypers).
-3. Never replay FAILED architectural patterns (e.g. disconnecting aux heads from ONNX graph, audio bypass of bilateral ankle symmetry).
+- Before any training code edit, config update, or cloud training dispatch (Kaggle GPU T4 or GitHub Actions).
+- Reviewing experiment logs (`TRAINING_LOG.md`, `training/experiments/runs/*.json`) or verifying governance locks.
 
-## Immutable Evaluation Surface
-Forbidden without human `[ALLOW-EVAL-EDIT]` in commit message:
-- `training/vm_pipeline/calibrate_ai08.py`
-- `training/vm_pipeline/eval_holdout.py`
-- `training/vm_pipeline/verify_governance_lock.py`
-- `training/dataset/manifest_holdout20.tsv`
-- `training/dataset/ground_truth_holdout20.csv`
+## Steps
 
-Fix false positives in the **network objective / features** (`train_v20.py`, sampling, kinematics) — not by inflating post-process thresholds on hold-out.
+1. **Read Before Write:** Inspect `.agent/STATE.md`, `.agent/memory/TRAINING_LOG.md`, and `training/configs/active_config.json` first so failed patterns (disconnected ONNX heads, audio bypassing bilateral symmetry) are never replayed.
+2. **Single Source of Truth Config:** Store all hyperparameters in `training/configs/active_config.json`, incrementing `experiment_id`, updating `parent_run_id`, and writing a falsifiable `hypothesis` (>= 25 chars) and accurate `code_diff_summary`.
+3. **Respect Immutable Evaluators:** Never edit `calibrate_ai08.py`, `eval_holdout.py`, `verify_governance_lock.py`, `manifest_holdout20.tsv`, or `ground_truth_holdout20.csv` without explicit user approval and `[ALLOW-EVAL-EDIT]` in the commit message.
+4. **Fix False Positives at the Source:** Suppress false positives via training objectives, sampling, and kinematic features (`train_v20.py`), never by inflating thresholds on hold-out.
+5. **Verify Locks:** Run `python3 training/vm_pipeline/verify_governance_lock.py --base origin/main` before committing.
 
-## Experiment Protocol
-1. Increment `experiment_id` (e.g. `exp-015-...`).
-2. Set `parent_run_id` to latest GHA Run ID from TRAINING_LOG.
-3. Write falsifiable `hypothesis` (>= 25 characters) with expected metric delta.
-4. Document `code_diff_summary` accurately.
-5. All hypers (`lr`, `epochs`, `oof_epochs`, `hard_neg_mult`, `margin_weight`, `shuffle_veto_scale`, ...) live only in `active_config.json`.
+## Gotchas
 
-## Mobile Edge Constraints
-- Every auxiliary head must contribute to exported `logits` (survive ONNX DCE).
-- Jump detection: bilateral ankle phase + vertical CoM acceleration; audio never overrides kinematic symmetry.
-- After Live/Studio model changes: real non-zero `golden_vectors_v20.json` + `export_and_verify.py --version v20` (`atol <= 1e-4`).
-
-## Cross-Skill Handoff
-- Training code / sampling / OOF -> load `jumpvex-training-pipeline` (narrowest domain skill for code edits).
-- Thresholds / StrictAcc / neg FP diagnosis -> `jumpvex-cv-evaluation` (scripts only; do not unlock eval files).
-- Export / ONNX / JVX9 -> `jumpvex-model-export-parity`.
-- This skill governs **process & locks**; it does not replace domain skills for surgical code changes.
+- **ONNX dead-code elimination (DCE):** Any auxiliary head not mathematically connected to exported `logits` in `eval()` is silently stripped on export.
+- **Auxiliary loss hijacking checkpoints:** Never let noisy auxiliary BCE (such as raw `val_shuf`) dominate `best_val` checkpoint selection.
 
 ## Promoted Fixes
-- [MLOps] Boot sequence: TRAINING_LOG + active_config before any train-bound edit or workflow_dispatch.
-- [MLOps] Never weaken hold-out gates or edit locked evaluators to suppress neg FP; fix in train objective + features.
+- [MLOps] Boot sequence: read TRAINING_LOG.md and active_config.json before any train-bound edit or cloud dispatch.
+- [MLOps] Never weaken hold-out gates or edit locked evaluators to suppress neg FP; fix in train objective and features.

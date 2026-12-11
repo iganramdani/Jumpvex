@@ -1,16 +1,24 @@
 ---
 name: jumpvex-model-export-parity
-description: Jumpvex model export & train-serve parity (JVX8/JVX9, ONNX, golden-vector atol<=1e-4, norm_mean/std embedding, latency target, R8 keep).
+description: Enforce Jumpvex model export and train-to-serve numerical parity for ONNX (studio_temporal_v20.onnx), JVX9 (live_causal_v20.jvxmodel), and golden vectors. Use whenever exporting models, running export_and_verify.py, updating StudioMultiScaleGru/LiveCausalJvx9, or checking PyTorch 2.9+ ONNX compatibility and Helio G85 latency.
 ---
+# Jumpvex Model Export and Train-Serve Parity
 
-# Jumpvex Model Export & Parity
+Ensure exported ONNX and `JVX9` binary artifacts match PyTorch outputs within `atol <= 1e-4` and run cleanly on `arm64-v8a` Android devices.
 
-## Scope
-`training/vm_pipeline/export_and_verify.py`, `.jvxmodel`, `.onnx`, `JVX8`/`JVX9`, golden-vector verification, R8 keep rules.
+## When to Use
 
-## Export & Verification Rules
-1. **Format & Embedding:** Export `JVX8`/`JVX9` and `.onnx` with `norm_mean` and `norm_std` embedded in the artifact/metadata so runtime never drifts from training normalization.
-2. **Golden-Vector Parity:** Run `python3 training/vm_pipeline/export_and_verify.py --check`. Assert paired Python vs exported/ONNX numerical outputs within `atol <= 1e-4`, including boundary inputs (`NaN`/`Inf` sanitized, zero-padded tails).
-3. **Output Contract:** Preserve main event logits and auxiliary heads; never inject negative gate bias into main event logits.
-4. **Latency & Size:** Target universal `arm64-v8a` (Helio G85 baseline: Live `<= 0.80x`, `<= 22 ms/frame`) on `33.3 ms` (30 FPS) grid.
-5. **R8 / ProGuard:** Ensure JNI/ONNX/model-loader classes and native entrypoints have R8 keep rules before release.
+- Modifying `export_jvx9()`, `torch.onnx.export`, `golden_vectors_v20.json`, `export_and_verify.py`, or `LiveCausalJvx9Core.kt`.
+- Troubleshooting ONNX opset/dynamo export failures or numerical drift between Python and Android.
+
+## Steps
+
+1. **Embed Normalization Inside Artifacts:** Keep `norm_mean` and `norm_std` inside `StudioMultiScaleGru` buffers (ONNX) and `JVX9` binary headers so runtimes accept raw 20-channel features without external scaler drift.
+2. **Guard PyTorch 2.9+ ONNX Export:** Pass `dynamo=False` (guarded via `inspect.signature(torch.onnx.export)`) so `dynamic_axes` and opset 17 legacy export work reliably on Kaggle and CI.
+3. **Verify Golden-Vector Parity:** Generate real non-zero `golden_vectors_v20.json` and run `python3 training/vm_pipeline/export_and_verify.py --version v20` asserting `atol <= 1e-4`, including `NaN`/`Inf` and zero-padded edge cases.
+4. **Preserve Latency and Packaging:** Target Helio G85 Live `RealtimeFactor <= 0.80x` (`<= 22 ms/frame`) on the `33.3 ms` grid and verify R8 keep rules for ONNX Runtime and `JVX9` loaders before release.
+
+## Gotchas
+
+- **PyTorch 2.9+ `dynamo=True` default:** Omitting `dynamo=False` breaks dynamic sequence axes and opset 17 `Pad` conversion in `StudioMultiScaleGru` / `StudioBiGruTcn`.
+- **Synthetic all-zero golden vectors:** Never verify export parity using only all-zero tensors; always sample real non-zero feature frames.

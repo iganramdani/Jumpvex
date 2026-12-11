@@ -1,15 +1,24 @@
 ---
 name: jumpvex-cv-evaluation
-description: Jumpvex grouped CV, hold-out evaluation gates, and AI-08 calibration rules (calibrate_ai08.py, eval_holdout.py, StrictAcc, VolAcc, neg FP).
+description: Enforce Jumpvex source-disjoint grouped 5-fold CV calibration, hold-out release gates, and AI-08 negative-interval diagnostics across calibrate_ai08.py, eval_holdout.py, and diagnose_ai08_negatives.py. Use whenever interpreting OOF summaries, tuning calibration diagnostics, or checking the 21-video hold-out gate.
 ---
+# Jumpvex Grouped CV and Hold-Out Evaluation
 
-# Jumpvex CV & Evaluation
+Guarantee leak-free generalization measurement and strict anti-ghost-jump enforcement before any model ships to Android.
 
-## Scope
-`training/vm_pipeline/calibrate_ai08.py`, `ai08_calibration.py`, `eval_holdout.py`, `diagnose_ai08_negatives.py`.
+## When to Use
 
-## Evaluation & Calibration Rules
-1. **Source-Disjoint Grouped 5-Fold CV:** All threshold, gate, and decoder calibration MUST run strictly on source-disjoint grouped 5-fold CV over training data. Empty folds are hard errors.
-2. **No Hold-Out Tuning:** NEVER tune hyperparameters, thresholds, or gates on the reserved hold-out set.
-3. **Hold-Out Release Gate:** Target `StrictAcc >= 94%`, `VolAcc` within spec, and `0` negative-clip false positives (`neg FP == 0`).
-4. **AI-08 Negative Diagnosis:** Peak mining inside reviewed negative intervals must stay coherent with score aggregation and session splits (`diagnose_ai08_negatives.py`).
+- Analyzing `ai08_grouped_cv_summary_v20.json`, OOF fold metrics, top error videos, or offending negative intervals.
+- Running `eval_holdout.py --check-only` or verifying release-gate eligibility.
+
+## Steps
+
+1. **Use Source-Disjoint Grouped 5-Fold CV:** Calibrate thresholds and physical gates strictly on grouped folds from `verified_groups.csv` (never synthetic index-modulo splits); treat empty folds as hard errors.
+2. **Keep Hold-Out Untouched:** Never tune hyperparameters, thresholds, or gates on the reserved 21-video hold-out set (`manifest_holdout20.tsv`).
+3. **Enforce Release Gate Criteria:** Promotion requires `StrictAcc >= 94.0%`, `0` negative-clip false positives (`neg FP == 0`), and calibration `threshold <= 0.85`.
+4. **Diagnose Negatives Coherently:** Keep `diagnose_ai08_negatives.py` aligned with `aggregate_jump_scores` and `studio_session_ranges` so mined false peaks reflect real inference behavior.
+
+## Gotchas
+
+- **Do not edit locked evaluators:** Fix calibration failures in `train_v20.py` or dataset labels, not by modifying `calibrate_ai08.py` or `eval_holdout.py`.
+- **Unconstrained vs zero-FP gap:** Always inspect both `unconstrained_best` and `best_strict_by_fp_budget` (0, 1, 3 FP) to separate recall ceilings from false-positive overlap.
