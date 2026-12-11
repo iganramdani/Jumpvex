@@ -2,6 +2,7 @@
 HSPLcom/jumpropeai/ai/AiEngineSession;->processLiveFrame(Lcom/jumpropeai/ai/PoseFrame;FFFFII)Lcom/jumpropeai/ai/SessionEvent;
 HSPLcom/jumpropeai/ai/signal/KinematicSignalExtractor;->extract(Lcom/jumpropeai/ai/PoseFrame;FFFF)Lcom/jumpropeai/ai/signal/FeatureFrame;
 HSPLcom/jumpropeai/ai/temporal/LiveCausalJvx8Core;->step(Lcom/jumpropeai/ai/signal/FeatureFrame;)Lcom/jumpropeai/ai/temporal/TemporalOutput;
+HSPLcom/jumpropeai/ai/temporal/LiveCausalJvx9Core;->step(Lcom/jumpropeai/ai/signal/FeatureFrame;)Lcom/jumpropeai/ai/temporal/TemporalOutput;
 HSPLcom/jumpropeai/ai/decoder/IjrcSprintDecoder;->processFrame(Lcom/jumpropeai/ai/signal/FeatureFrame;Lcom/jumpropeai/ai/temporal/TemporalOutput;)Lcom/jumpropeai/ai/decoder/DecodedEvent;
 HSPLcom/jumpropeai/ai/trick/TrickClassifier;->observeFrame(Lcom/jumpropeai/ai/PoseFrame;Lcom/jumpropeai/ai/signal/FeatureFrame;)V
 HSPLcom/jumpropeai/ai/OpticalRopeTracker;->processNv21Frame([BIIIIILcom/jumpropeai/ai/PoseFrame;Z)Lcom/jumpropeai/ai/OpticalRopeSignal;
