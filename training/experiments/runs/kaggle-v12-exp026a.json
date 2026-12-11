@@ -1,0 +1,60 @@
+{
+  "code_diff_summary": "Wire configurable studio_hidden (default 48) and optional apply_antifit_augment (feature_noise_std, time_mask_prob) into train_v20.py with unit test in test_train_v20.py; configure exp-026A (hidden=32) vs exp-026B (feature_noise_std=0.10, time_mask_prob=0.35) anti-overfit duel; sync exp-025A/B Flight Recorder logs (19 runs), termux_exp_go.py one-command launcher, .agent/STATE.md, .agent/MEMORY.md, and .agent/skills.",
+  "config": {
+    "model": {
+      "head_dropout": 0.45,
+      "margin_weight": 3.0,
+      "shuffle_loss_weight": 0.7,
+      "shuffle_veto_scale": 4.5,
+      "shuffle_veto_thresh": 0.4,
+      "studio_arch": "v20",
+      "studio_hidden": 32
+    },
+    "training": {
+      "batch_size": 64,
+      "count_loss_weight": 0.35,
+      "epochs": 120,
+      "feature_noise_std": 0.0,
+      "focal_gamma": 0.25,
+      "hard_neg_mult": 4.0,
+      "lr": 0.0008,
+      "oof_epochs": 70,
+      "p_audio_dropout": 0.35,
+      "p_ch19_drop": 1.0,
+      "pos_weight": 3.5,
+      "time_mask_prob": 0.0,
+      "warmup_epochs": 5,
+      "weight_decay": 0.03
+    }
+  },
+  "config_sha256": "9303317f93c2517a",
+  "data_fingerprint": {
+    "features": "missing",
+    "groups": "2711fd38652c5472",
+    "intervals": "95b35e31d2104a4e"
+  },
+  "experiment_id": "exp-026a-v21-hidden32-antifit",
+  "git_commit": "e1d7040",
+  "holdout_metrics": {},
+  "hypothesis": "Reducing StudioMultiScaleGru hidden width from 48 to 32 (~55% fewer parameters) on top of champion exp-025A (69.22% Strict, 409 neg FP) will break training-video memorization on 153 videos, close the 2.2x train/val overfit gap, slash unseen negative FP below 250, and push OOF Strict Acc past 73%.",
+  "metric_diff": {
+    "improved_offenders": [],
+    "parent_run_id": "kaggle-v11-exp025a",
+    "regressed_offenders": []
+  },
+  "metrics": {
+    "negative_fp": null,
+    "promotion_status": "no_eligible_candidate",
+    "strict_acc": null,
+    "total_gt": null,
+    "total_pred": null,
+    "vol_acc": null
+  },
+  "model_sha256": "missing",
+  "notes": "Kaggle T4 x2 Slot A (exp-026A: studio_hidden=32 capacity reduction). Strict 66.27% (-2.95% vs 025A), Vol 86.96%, Neg FP 436 (+27); shrinking hidden 48->32 hurt both recall and negative suppression (CLKpw_TnrVw 56->90 FP).",
+  "parent_run_id": "kaggle-v11-exp025a",
+  "run_id": "kaggle-v12-exp026a",
+  "status": "COMPLETED",
+  "timestamp_utc": "2026-12-11T19:40:49.775992+00:00",
+  "top_offenders": []
+}

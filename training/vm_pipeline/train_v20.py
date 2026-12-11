@@ -130,7 +130,7 @@ class StudioMultiScaleGru(nn.Module):
         self.register_buffer('channel_mask', ch_mask)
         self.shuffle_veto_scale = float(shuffle_veto_scale)
         self.shuffle_veto_thresh = float(shuffle_veto_thresh)
-        self.stem = nn.Linear(in_ch + 10, hidden)
+        self.stem = nn.Linear(in_ch + 13, hidden)
         self.gru = nn.GRU(hidden, hidden // 2, num_layers=2, batch_first=True, bidirectional=True, dropout=0.25)
         self.convs = nn.ModuleList(nn.Conv1d(hidden, hidden, 3, padding=d, dilation=d) for d in (1, 2, 4))
         se_mid = max(8, hidden // 4)
@@ -162,11 +162,12 @@ class StudioMultiScaleGru(nn.Module):
         d_yaw = diff[..., 13]
         acc_hip = acc[..., 0]
         acc_ank_phase = (acc[..., 2] * acc[..., 3]).clamp(-8.0, 8.0)
-        # Local ~1s rolling volatility of wristDiffZNorm (ch12): AUC=0.863 separator (locked rope handles vs free-swinging arms)
-        wz = normed[..., 12:13].transpose(1, 2)
-        wz_mu = F.avg_pool1d(wz, kernel_size=31, stride=1, padding=15)
-        wz_var = F.avg_pool1d((wz - wz_mu).pow(2), kernel_size=31, stride=1, padding=15)
-        wz_vol = torch.sqrt(wz_var.clamp(min=1e-6)).squeeze(1).clamp(0.0, 8.0)
+        # Local ~1s rolling volatility (31 frames @ 30 FPS) for wristDiffZ (ch12), hipMidY (ch0), shoulderMidY (ch1), wristSpan (ch10)
+        vol_in = torch.stack([normed[..., 12], normed[..., 0], normed[..., 1], normed[..., 10]], dim=1)
+        vol_mu = F.avg_pool1d(vol_in, kernel_size=31, stride=1, padding=15)
+        vol_var = F.avg_pool1d((vol_in - vol_mu).pow(2), kernel_size=31, stride=1, padding=15)
+        vol_std = torch.sqrt(vol_var.clamp(min=1e-6)).clamp(0.0, 8.0)
+        wz_vol, hip_vol, shldr_vol, wspan_vol = vol_std[:, 0, :], vol_std[:, 1, :], vol_std[:, 2, :], vol_std[:, 3, :]
         return torch.stack([
             (d_knee_l * d_knee_r).clamp(-8.0, 8.0),                     # 0: knee anti-coupling (Running Man)
             (d_knee_l - d_knee_r).abs().clamp(0.0, 8.0),                # 1: alternating knee drive
@@ -178,6 +179,9 @@ class StudioMultiScaleGru(nn.Module):
             (d_w_span.abs() + d_w_cross.abs()).clamp(0.0, 8.0),         # 7: wrist kinematics velocity
             d_w_z.abs().clamp(0.0, 8.0),                                # 8: wristDiffZNorm front-back swing velocity
             wz_vol,                                                     # 9: local 31-frame wristDiffZNorm volatility
+            hip_vol,                                                    # 10: local 31-frame hipMidYNorm bounce volatility
+            shldr_vol,                                                  # 11: local 31-frame shoulderMidYNorm bounce volatility
+            wspan_vol,                                                  # 12: local 31-frame wristSpanNorm stability volatility
         ], dim=-1)
 
     def forward_with_shuffle(self, features: torch.Tensor):

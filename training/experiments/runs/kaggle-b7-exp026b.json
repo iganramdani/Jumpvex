@@ -1,0 +1,60 @@
+{
+  "code_diff_summary": "Configure exp026b_config.json (exp-026B input-perturbation anti-overfit arm of parallel A/B duel: champion exp-025A params + studio_hidden=48 + feature_noise_std=0.10 + time_mask_prob=0.35).",
+  "config": {
+    "model": {
+      "head_dropout": 0.45,
+      "margin_weight": 3.0,
+      "shuffle_loss_weight": 0.7,
+      "shuffle_veto_scale": 4.5,
+      "shuffle_veto_thresh": 0.4,
+      "studio_arch": "v20",
+      "studio_hidden": 48
+    },
+    "training": {
+      "batch_size": 64,
+      "count_loss_weight": 0.35,
+      "epochs": 120,
+      "feature_noise_std": 0.1,
+      "focal_gamma": 0.25,
+      "hard_neg_mult": 4.0,
+      "lr": 0.0008,
+      "oof_epochs": 70,
+      "p_audio_dropout": 0.35,
+      "p_ch19_drop": 1.0,
+      "pos_weight": 3.5,
+      "time_mask_prob": 0.35,
+      "warmup_epochs": 5,
+      "weight_decay": 0.03
+    }
+  },
+  "config_sha256": "fd92214c6fad03e2",
+  "data_fingerprint": {
+    "features": "missing",
+    "groups": "2711fd38652c5472",
+    "intervals": "95b35e31d2104a4e"
+  },
+  "experiment_id": "exp-026b-v21-jitter-timemask",
+  "git_commit": "e1d7040",
+  "holdout_metrics": {},
+  "hypothesis": "Keeping champion exp-025A capacity (studio_hidden=48) while adding scale-aware Gaussian feature jitter (feature_noise_std=0.10) and mean-value SpecAugment temporal span masking (time_mask_prob=0.35, 3..10 frames) will prevent single-frame memorization of training videos, improve rhythmic generalization on unseen negatives, and push OOF Strict Acc past 73%.",
+  "metric_diff": {
+    "improved_offenders": [],
+    "parent_run_id": "kaggle-v11-exp025a",
+    "regressed_offenders": []
+  },
+  "metrics": {
+    "negative_fp": null,
+    "promotion_status": "no_eligible_candidate",
+    "strict_acc": null,
+    "total_gt": null,
+    "total_pred": null,
+    "vol_acc": null
+  },
+  "model_sha256": "missing",
+  "notes": "Kaggle T4 x2 Slot B (exp-026B: feature_noise_std=0.10, time_mask_prob=0.35). Strict 67.86% (-1.36% vs 025A), Vol 88.27% (NEW ALL-TIME VOL BEST +0.74%), Neg FP 489 (+80); input noise/masking lifted positive volume recall but blurred negative boundary.",
+  "parent_run_id": "kaggle-v11-exp025a",
+  "run_id": "kaggle-b7-exp026b",
+  "status": "COMPLETED",
+  "timestamp_utc": "2026-12-11T19:40:49.805014+00:00",
+  "top_offenders": []
+}

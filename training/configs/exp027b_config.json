@@ -1,0 +1,32 @@
+{
+  "experiment_id": "exp-027b-v21-159vid-bouncevol-mildaug",
+  "parent_run_id": "kaggle-v11-exp025a",
+  "author": "agent",
+  "hypothesis": "Pairing the 159-video dataset (+6 boxing-footwork hard negatives) and 13-ch bounce/wristSpan rolling volatility coupling with mild anti-fit augmentation (feature_noise_std=0.04, time_mask_prob=0.15, under half of exp-026B) will capture exp-026B's 88.27% positive volume recall boost while keeping the hard-negative boundary crisp.",
+  "code_diff_summary": "Configure exp027b_config.json (exp-027B mild anti-fit arm of parallel A/B duel on 159 videos + 13-ch kinematic coupling: studio_hidden=48, feature_noise_std=0.04, time_mask_prob=0.15).",
+  "model": {
+    "studio_arch": "v20",
+    "studio_hidden": 48,
+    "shuffle_veto_scale": 4.5,
+    "shuffle_veto_thresh": 0.40,
+    "margin_weight": 3.0,
+    "shuffle_loss_weight": 0.70,
+    "head_dropout": 0.45
+  },
+  "training": {
+    "epochs": 120,
+    "oof_epochs": 70,
+    "batch_size": 64,
+    "lr": 0.0008,
+    "weight_decay": 0.03,
+    "warmup_epochs": 5,
+    "pos_weight": 3.5,
+    "focal_gamma": 0.25,
+    "count_loss_weight": 0.35,
+    "hard_neg_mult": 4.0,
+    "p_audio_dropout": 0.35,
+    "p_ch19_drop": 1.0,
+    "feature_noise_std": 0.04,
+    "time_mask_prob": 0.15
+  }
+}

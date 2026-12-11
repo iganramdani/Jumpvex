@@ -358,11 +358,19 @@ class TrainV20Tests(unittest.TestCase):
         x_swing[0, :, 12] = torch.tensor([(-1.0) ** i * 2.0 for i in range(40)])
         c_rope = studio._kinematic_coupling(x_rope)
         c_swing = studio._kinematic_coupling(x_swing)
-        self.assertEqual(c_rope.shape[-1], 10)
+        self.assertEqual(c_rope.shape[-1], 13)
         self.assertTrue(torch.isfinite(c_rope).all() and torch.isfinite(c_swing).all())
         self.assertLess(float(c_rope[0, 20, 9]), 0.05)
         self.assertGreater(float(c_swing[0, 20, 9]), 1.5)
         self.assertGreater(float(c_swing[0, 20, 8]), 3.0)
+        # Wild vertical bounce on ch0/ch1 must register high hip_vol (10) and shldr_vol (11)
+        x_wild = torch.zeros((1, 40, 20))
+        x_wild[0, :, 0] = torch.tensor([(-1.0) ** i * 2.0 for i in range(40)])
+        x_wild[0, :, 1] = torch.tensor([(-1.0) ** i * 2.0 for i in range(40)])
+        c_wild = studio._kinematic_coupling(x_wild)
+        self.assertGreater(float(c_wild[0, 20, 10]), 1.5)
+        self.assertGreater(float(c_wild[0, 20, 11]), 1.5)
+        self.assertLess(float(c_rope[0, 20, 10]), 0.05)
 
 
     def test_exp026_studio_hidden_and_antifit_augment(self):

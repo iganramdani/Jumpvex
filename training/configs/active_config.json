@@ -1,12 +1,12 @@
 {
-  "experiment_id": "exp-026a-v21-hidden32-antifit",
+  "experiment_id": "exp-027a-v21-159vid-bouncevol",
   "parent_run_id": "kaggle-v11-exp025a",
   "author": "agent",
-  "hypothesis": "Reducing StudioMultiScaleGru hidden width from 48 to 32 (~55% fewer parameters) on top of champion exp-025A (69.22% Strict, 409 neg FP) will break training-video memorization on 153 videos, close the 2.2x train/val overfit gap, slash unseen negative FP below 250, and push OOF Strict Acc past 73%.",
-  "code_diff_summary": "Wire configurable studio_hidden (default 48) and optional apply_antifit_augment (feature_noise_std, time_mask_prob) into train_v20.py with unit test in test_train_v20.py; configure exp-026A (hidden=32) vs exp-026B (feature_noise_std=0.10, time_mask_prob=0.35) anti-overfit duel; sync exp-025A/B Flight Recorder logs (19 runs), termux_exp_go.py one-command launcher, .agent/STATE.md, .agent/MEMORY.md, and .agent/skills.",
+  "hypothesis": "Adding 6 new boxing-footwork/shadowboxing hard-negative videos (153->159 videos, 61->67 negatives, 108 source groups) and 3 ONNX-safe 31-frame rolling volatility channels (ch0 hipMidYNorm, ch1 shoulderMidYNorm, ch10 wristSpanNorm) to StudioMultiScaleGru._kinematic_coupling on top of champion exp-025A (hidden=48, 69.22% Strict) will directly separate wild non-rope bounce (1.64-1.82x std) from metronomic jump rope, slashing negative FP and pushing OOF Strict Acc past 73%.",
+  "code_diff_summary": "Ingest 6 verified boxing-footwork hard-negative videos (poses/*.tsv + wavs/*.wav + manifest/GT/intervals/groups/zero_jump) bringing dataset to 159 videos (67 negatives, 108 groups); expand StudioMultiScaleGru._kinematic_coupling from 10->13 channels with 31-frame rolling std of ch0/ch1/ch10 in train_v20.py + paired unit test; sync exp-026A/B Flight Recorder logs (21 runs); configure exp-027A (clean) vs exp-027B (mild jitter 0.04 + time_mask 0.15).",
   "model": {
     "studio_arch": "v20",
-    "studio_hidden": 32,
+    "studio_hidden": 48,
     "shuffle_veto_scale": 4.5,
     "shuffle_veto_thresh": 0.40,
     "margin_weight": 3.0,
