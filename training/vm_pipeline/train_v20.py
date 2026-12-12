@@ -136,7 +136,7 @@ class StudioMultiScaleGru(nn.Module):
         self.register_buffer('channel_mask', ch_mask)
         self.shuffle_veto_scale = float(shuffle_veto_scale)
         self.shuffle_veto_thresh = float(shuffle_veto_thresh)
-        self.stem = nn.Linear(in_ch + 17, hidden)
+        self.stem = nn.Linear(in_ch + 19, hidden)
         self.gru = nn.GRU(hidden, hidden // 2, num_layers=2, batch_first=True, bidirectional=True, dropout=0.25)
         self.convs = nn.ModuleList(nn.Conv1d(hidden, hidden, 3, padding=d, dilation=d) for d in (1, 2, 4))
         se_mid = max(8, hidden // 4)
@@ -210,7 +210,24 @@ class StudioMultiScaleGru(nn.Module):
             wh_phase = torch.zeros_like(wz_vol)
             wy_guard_mu = torch.zeros_like(wz_vol)
             wh_plv = torch.zeros_like(wz_vol)
-        # 24-ch extra kinematic invariants: ch22 comVertKeRatio rolling mean (AUC=0.845 All / 0.707 Top-7) + ch23 elbowHipDist volatility
+        # ONNX-safe 31-frame rolling jump-rope cadence periodicity (lags 9,12,15,19 = 1.6-3.3 Hz at 30fps)
+        def _rolling_periodicity(sig_1ct: torch.Tensor) -> torch.Tensor:
+            mu = F.avg_pool1d(sig_1ct, kernel_size=31, stride=1, padding=15)
+            vc = sig_1ct - mu
+            pwr = F.avg_pool1d(vc.pow(2), kernel_size=31, stride=1, padding=15).clamp(min=1e-4)
+            ac_max = None
+            for lag in (9, 12, 15, 19):
+                vl = F.pad(vc, (lag, 0))[:, :, :-lag]
+                ac = (F.avg_pool1d(vc * vl, kernel_size=31, stride=1, padding=15) / pwr).clamp(-1.0, 1.0)
+                ac_max = ac if ac_max is None else torch.maximum(ac_max, ac)
+            return ac_max.squeeze(1)
+
+        hip_per = _rolling_periodicity(diff[..., 0:1].transpose(1, 2))
+        if normed.shape[-1] >= 22:
+            wri_per = _rolling_periodicity(diff[..., 20:21].transpose(1, 2))
+        else:
+            wri_per = torch.zeros_like(wz_vol)
+        # 24-ch extra kinematic invariants: ch22 comVertKeRatio rolling mean + ch23 elbowRelShoulderY rolling volatility (AUC 0.782 Top-5)
         if normed.shape[-1] >= 24:
             hl = normed[..., 22:23].transpose(1, 2)
             hl_mu = F.avg_pool1d(hl, kernel_size=31, stride=1, padding=15).squeeze(1).clamp(-8.0, 8.0)
@@ -236,9 +253,11 @@ class StudioMultiScaleGru(nn.Module):
             wy_vol,                                                     # 11: local 31-frame 2D wristMidYRelHip volatility
             wh_phase,                                                   # 12: 31-frame wrist-to-hip vertical phase coupling
             hl_mu,                                                      # 13: 31-frame rolling mean of comVertKeRatio (ch22)
-            el_vol,                                                     # 14: 31-frame rolling volatility of elbowHipDist (ch23)
+            el_vol,                                                     # 14: 31-frame rolling volatility of elbowRelShoulderY (ch23)
             wy_guard_mu,                                                # 15: 31-frame rolling mean of wristMidYRelHip (anti-boxing guard)
             wh_plv,                                                     # 16: ONNX-safe analytic wrist-to-hip Phase-Locking Value (PLV)
+            hip_per,                                                    # 17: 31-frame rolling hip vertical cadence periodicity
+            wri_per,                                                    # 18: 31-frame rolling wrist vertical cadence periodicity (AUC 0.797)
         ], dim=-1)
 
     def forward_with_shuffle(self, features: torch.Tensor):
