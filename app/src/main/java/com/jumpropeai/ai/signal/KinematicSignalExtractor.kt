@@ -19,7 +19,7 @@ import kotlin.math.min
  */
 data class FeatureFrame(
     var timestampMs: Long,
-    var channels: FloatArray, // length == NUM_CHANNELS (22)
+    var channels: FloatArray, // length == NUM_CHANNELS (24)
     var torsoScalePx: Float,
     var legScalePx: Float,
     var meanDistalConf: Float,
@@ -33,7 +33,7 @@ data class FeatureFrame(
 ) {
     companion object {
         const val LEGACY_V18_NUM_CHANNELS = 20
-        const val NUM_CHANNELS = 22
+        const val NUM_CHANNELS = 24
 
         val CHANNEL_NAMES: Array<String> = arrayOf(
             "hipMidYNorm",            // 0
@@ -57,10 +57,12 @@ data class FeatureFrame(
             "opticalKneeAnkleEnergy", // 18
             "opticalSubFootRopeEnergy",// 19
             "wristMidYRelHip",        // 20 (pure 2D vertical wrist height above hip, normalized by torso scale)
-            "wristDiffYNorm"          // 21 (pure 2D vertical left-minus-right wrist asymmetry, normalized by torso scale)
+            "wristDiffYNorm",         // 21 (pure 2D vertical left-minus-right wrist asymmetry, normalized by torso scale)
+            "hipLateralSpeed",        // 22 (pure 2D horizontal hip travel speed per frame, normalized by torso scale)
+            "elbowHipDist"            // 23 (pure 2D mean elbow-to-hip Euclidean distance, normalized by torso scale)
         )
 
-        /** 8-byte SHA-256 prefix of the ordered 22-channel names — verified in JVX9/JVF8 headers. */
+        /** 8-byte SHA-256 prefix of the ordered 24-channel names — verified in JVX9/JVF8 headers. */
         val CHANNEL_SCHEMA_SHA256_PREFIX: ByteArray by lazy {
             val md = MessageDigest.getInstance("SHA-256")
             md.update(CHANNEL_NAMES.joinToString(",").toByteArray(Charsets.UTF_8))
@@ -189,6 +191,7 @@ class KinematicSignalExtractor {
     private var smShoulderY = 0f
     private var smAnkleY = 0f
     private var prevAnkMidY = Float.NaN
+    private var prevHipMidX = Float.NaN
     private var hasBaseline = false
     var lastTorsoScalePx: Float = 120f
         private set
@@ -259,6 +262,7 @@ class KinematicSignalExtractor {
         smShoulderY = 0f
         smAnkleY = 0f
         prevAnkMidY = Float.NaN
+        prevHipMidX = Float.NaN
         hasBaseline = false
         lastTorsoScalePx = 120f
         lastLegScalePx = 140f
@@ -327,6 +331,8 @@ class KinematicSignalExtractor {
         val rHeel = gated(frame, BodyLandmark.RIGHT_HEEL, DISTAL_MIN_CONF)
         val lToe = gated(frame, BodyLandmark.LEFT_FOOT_INDEX, DISTAL_MIN_CONF)
         val rToe = gated(frame, BodyLandmark.RIGHT_FOOT_INDEX, DISTAL_MIN_CONF)
+        val lElbow = gated(frame, BodyLandmark.LEFT_ELBOW, DISTAL_MIN_CONF)
+        val rElbow = gated(frame, BodyLandmark.RIGHT_ELBOW, DISTAL_MIN_CONF)
         val lWrist = gated(frame, BodyLandmark.LEFT_WRIST, DISTAL_MIN_CONF)
         val rWrist = gated(frame, BodyLandmark.RIGHT_WRIST, DISTAL_MIN_CONF)
 
@@ -440,6 +446,35 @@ class KinematicSignalExtractor {
             ch[20] = 0f
             ch[21] = 0f
         }
+        // Pure 2D horizontal hip travel speed (ch22) & elbow-to-hip tuck distance (ch23)
+        val hipMidX = when {
+            lHip != null && rHip != null -> 0.5f * (lHip.x + rHip.x)
+            lHip != null -> lHip.x
+            rHip != null -> rHip.x
+            else -> Float.NaN
+        }
+        if (hipMidX.isFinite() && prevHipMidX.isFinite()) {
+            val latSpeed = abs(hipMidX - prevHipMidX) / scale
+            ch[22] = if (latSpeed.isFinite()) latSpeed.coerceIn(0f, 2.0f) else 0f
+        } else {
+            ch[22] = 0f
+        }
+        if (hipMidX.isFinite()) {
+            prevHipMidX = hipMidX
+        }
+        val dElbL = if (lElbow != null && lHip != null) {
+            kotlin.math.hypot(lElbow.x - lHip.x, lElbow.y - lHip.y) / scale
+        } else Float.NaN
+        val dElbR = if (rElbow != null && rHip != null) {
+            kotlin.math.hypot(rElbow.x - rHip.x, rElbow.y - rHip.y) / scale
+        } else Float.NaN
+        val elbowDist = when {
+            dElbL.isFinite() && dElbR.isFinite() -> 0.5f * (dElbL + dElbR)
+            dElbL.isFinite() -> dElbL
+            dElbR.isFinite() -> dElbR
+            else -> 0f
+        }
+        ch[23] = if (elbowDist.isFinite()) elbowDist.coerceIn(0f, 3.0f) else 0f
         lastTorsoScalePx = scale
         lastLegScalePx = legScale
         lastHasWorld3D = has3D
