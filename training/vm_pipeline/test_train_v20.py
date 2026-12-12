@@ -255,6 +255,8 @@ class TrainV20Tests(unittest.TestCase):
         feats[25, 3] = 0.4
         y = v20.build_count_calibrated_targets(dict(feats=feats, gt_jumps=1, is_ijrc=0))
         self.assertEqual(float(y[25, 0]), 1.0)
+        self.assertEqual(float(y[25, 1]), 1.0)
+        self.assertEqual(float(y[25, 2]), 1.0)
         self.assertEqual(float(y[10, 0]), 0.0)
         # Inactive frames far from peak (frame 0) must keep aux channels 5, 9, 16 at 0.0
         self.assertEqual(float(y[0, 5]), 0.0)

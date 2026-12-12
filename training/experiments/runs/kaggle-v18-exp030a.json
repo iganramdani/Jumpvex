@@ -1,0 +1,62 @@
+{
+  "code_diff_summary": "Sync exp-029A/B Kaggle logs to Flight Recorder (27 runs); upgrade JVF8/Kotlin feature schema 20->22 channels (ch20 wristMidYRelHip, ch21 wristDiffYNorm) across extract_poses.py, KinematicSignalExtractor.kt, and backward-compatible v18 Android loaders; extend StudioMultiScaleGru._kinematic_coupling (10->12 ch) with ONNX-safe 2D wristY velocity/volatility, add mask_wrist_y/p_wrist_y_drop control-arm masking, and enforce ckpt_min_agg80=0.20 floor in train_v20.py + paired unit tests; append [AI-11] and [UI-11] findings to docs/Quick_Wins.md; configure exp-030A (wristY ON) vs exp-030B (wristY OFF control) A/B duel.",
+  "config": {
+    "model": {
+      "head_dropout": 0.45,
+      "margin_weight": 2.0,
+      "shuffle_loss_weight": 0.6,
+      "shuffle_veto_scale": 3.5,
+      "shuffle_veto_thresh": 0.4,
+      "studio_arch": "v20",
+      "studio_hidden": 48
+    },
+    "training": {
+      "batch_size": 64,
+      "ckpt_min_agg80": 0.2,
+      "count_loss_weight": 0.35,
+      "epochs": 100,
+      "feature_noise_std": 0.06,
+      "focal_gamma": 0.25,
+      "hard_neg_mult": 2.5,
+      "lr": 0.0008,
+      "oof_epochs": 55,
+      "p_audio_dropout": 0.35,
+      "p_ch19_drop": 0.05,
+      "p_wrist_y_drop": 0.0,
+      "pos_weight": 3.5,
+      "time_mask_prob": 0.1,
+      "warmup_epochs": 5,
+      "weight_decay": 0.03
+    }
+  },
+  "config_sha256": "05c399a5b62e075f",
+  "data_fingerprint": {
+    "features": "missing",
+    "groups": "244a7a87cb08b333",
+    "intervals": "a195a0c95e6812d9"
+  },
+  "experiment_id": "exp-030a-v21-22ch-wristy2d-aggfloor",
+  "git_commit": "355ecd3",
+  "holdout_metrics": {},
+  "hypothesis": "Upgrading the JVF8 feature schema from 20 to 22 channels with two pure-2D vertical wrist features (ch20 wristMidYRelHip, zero-leakage AUROC 0.852 vs Top-6 hard negatives; ch21 wristDiffYNorm, AUROC 0.813 vs all negatives) plus their ONNX-safe velocity and 31-frame volatility coupling (10->12 ch), paired with ch19 ON (p_ch19_drop=0.05) and an agg80>=0.20 checkpoint selection floor that eliminates Fold 1 and Fold 3 premature Ep-15 collapse, will push OOF Strict Acc past 72% and slash negative FP below 200 compared to the identical no-wristY control arm exp-030B.",
+  "metric_diff": {
+    "improved_offenders": [],
+    "parent_run_id": "kaggle-v15-exp029a",
+    "regressed_offenders": []
+  },
+  "metrics": {
+    "negative_fp": 283,
+    "promotion_status": "no_eligible_candidate",
+    "strict_acc": 68.8729,
+    "total_gt": 6104,
+    "total_pred": 5082,
+    "vol_acc": 83.2569
+  },
+  "model_sha256": "missing",
+  "notes": "exp-030A (22-ch 2D wristY ON + ckpt_min_agg80=0.20): beat control exp-030B on 5/5 folds (mean val_loss 0.6167 vs 0.7052, -12.5%), Strict 68.87% (+5.95%), Vol 83.26% (+3.62%), NegFP 283 (-76 vs B, -171 vs exp-028B). Obliterated #1 boxing negative VID_20261123_041108_722 (74->4 FP).",
+  "parent_run_id": "kaggle-v15-exp029a",
+  "run_id": "kaggle-v18-exp030a",
+  "status": "COMPLETED",
+  "timestamp_utc": "2026-12-12T01:38:25.959002+00:00",
+  "top_offenders": []
+}
