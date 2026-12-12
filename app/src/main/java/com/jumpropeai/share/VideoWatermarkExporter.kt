@@ -357,8 +357,8 @@ object VideoWatermarkExporter {
      * Frame-accurate Dynamic Telemetry + Skeleton Studio Media3 [BitmapOverlay].
      *
      * Reuses a single capped (`<= 1080p`) [Bitmap], [Canvas], and [SkeletonStyleRenderer].
-     * Bypasses the 80 ms bucket throttle whenever pose rendering is active so skeleton layers
-     * animate smoothly at full video frame rate.
+     * Renders frame-accurately at full video frame rate so skeleton layers, pop boosts,
+     * sparklines, Dual Concentric Arcs, and Apex Outro fades animate smoothly.
      */
     @UnstableApi
     private class DynamicTelemetryBitmapOverlay(
@@ -422,7 +422,7 @@ object VideoWatermarkExporter {
             val canvas = reusableCanvas ?: Canvas(bmp).also { reusableCanvas = it }
 
             val timeMs = (presentationTimeUs / 1000L).coerceAtLeast(0L)
-            val bucket = if (isPoseActive) presentationTimeUs else (timeMs / 80L)
+            val bucket = presentationTimeUs
             if (bucket != lastRenderedBucket) {
                 lastRenderedBucket = bucket
 
