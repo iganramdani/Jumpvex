@@ -4,9 +4,11 @@
 Automates:
   1. Finding the newest matching git bundle in ~/storage/downloads (handles Android .txt/(1) renames),
      pulling refs/heads/main, and pushing to GitHub origin main.
-  2. Pushing Kaggle GPU T4 Slot A (active_config.json) and Slot B (<prefix>b_config.json) via
-     pure-Python stdlib REST API (~/.kaggle/kaggle.json) with staggered GPU launch to prevent ghost queues.
-  3. Launching termux_kaggle_watch.py --prefix <prefix> with 3-minute per-slot ghost-queue auto-heal.
+  2. Pushing Kaggle GPU Slot A (active_config.json) and Slot B (<prefix>b_config.json) via
+     pure-Python stdlib REST API (~/.kaggle/kaggle.json) with staggered GPU launch and Auto-Switch
+     GPU pool support (default machineShape='Gpu', optional '--gpu t4').
+  3. Launching termux_kaggle_watch.py --prefix <prefix> with 3-minute per-slot ghost-queue auto-heal
+     and automatic Gpu <-> NvidiaTeslaT4 fallback on ghost-queue repush.
 """
 
 from __future__ import annotations
@@ -19,6 +21,28 @@ import subprocess
 import sys
 import time
 import urllib.request
+from typing import Optional
+
+NOTEBOOK_REL = "training/Jumpvex_v20_Kaggle_GPU_Retrain.ipynb"
+DEFAULT_CONFIG_REL = "training/configs/active_config.json"
+DEFAULT_MACHINE_SHAPE = "Gpu"
+T4_MACHINE_SHAPE = "NvidiaTeslaT4"
+
+
+def resolve_machine_shape(gpu_mode: str) -> str:
+    """Map CLI '--gpu' mode ('auto' | 't4') to Kaggle API machineShape."""
+    norm = (gpu_mode or "auto").strip().lower()
+    if norm in ("t4", "nvidiateslat4"):
+        return T4_MACHINE_SHAPE
+    return DEFAULT_MACHINE_SHAPE
+
+
+def alternate_machine_shape(current_shape: str) -> str:
+    """Flip Kaggle GPU pool between generic 'Gpu' (P100/T4 auto) and strict 'NvidiaTeslaT4'."""
+    if (current_shape or "").strip().lower() == T4_MACHINE_SHAPE.lower():
+        return DEFAULT_MACHINE_SHAPE
+    return T4_MACHINE_SHAPE
+
 
 def parse_kaggle_push_response(raw_text: str) -> tuple[bool, int, str]:
     try:
@@ -31,10 +55,6 @@ def parse_kaggle_push_response(raw_text: str) -> tuple[bool, int, str]:
     if has_err or ver <= 0:
         return False, ver, err or f"versionNumber={ver}"
     return True, ver, ""
-from typing import Optional
-
-NOTEBOOK_REL = "training/Jumpvex_v20_Kaggle_GPU_Retrain.ipynb"
-DEFAULT_CONFIG_REL = "training/configs/active_config.json"
 
 
 def find_latest_bundle(downloads_dir: pathlib.Path, prefix: str) -> Optional[pathlib.Path]:
@@ -57,8 +77,9 @@ def build_kaggle_push_payload(
     slug_suffix: str,
     title: str,
     notebook_text: str,
+    machine_shape: str = DEFAULT_MACHINE_SHAPE,
 ) -> bytes:
-    """Build Kaggle kernels/push JSON payload for NvidiaTeslaT4 GPU."""
+    """Build Kaggle kernels/push JSON payload (defaults to machineShape='Gpu' for fastest pool)."""
     return json.dumps({
         "slug": f"{username}/{slug_suffix}",
         "newTitle": title,
@@ -69,7 +90,7 @@ def build_kaggle_push_payload(
         "enableGpu": True,
         "enableTpu": False,
         "enableInternet": True,
-        "machineShape": "NvidiaTeslaT4",
+        "machineShape": machine_shape or DEFAULT_MACHINE_SHAPE,
         "datasetDataSources": [],
         "competitionDataSources": [],
         "kernelDataSources": [],
@@ -113,7 +134,7 @@ def wait_stagger_before_slot_b(
     if stagger_sec <= 0:
         return
     deadline = time.monotonic() + stagger_sec
-    print(f"[GO] Staggering Slot B up to {stagger_sec}s so Slot A acquires T4 first...", flush=True)
+    print(f"[GO] Staggering Slot B up to {stagger_sec}s so Slot A acquires GPU first...", flush=True)
     while time.monotonic() < deadline:
         time.sleep(min(5.0, max(1.0, deadline - time.monotonic())))
         try:
@@ -132,13 +153,14 @@ def run_step(cmd: list[str], cwd: pathlib.Path) -> None:
 
 def main(argv: Optional[list[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="One-command Jumpvex Termux pull/push + Kaggle dual-slot launcher.")
-    parser.add_argument("prefix", help="Experiment prefix, e.g. exp034")
+    parser.add_argument("prefix", help="Experiment prefix, e.g. exp037")
     parser.add_argument("--repo", default=str(pathlib.Path.home() / "Jumpvex"), help="Path to Jumpvex git repository")
     parser.add_argument("--downloads", default=str(pathlib.Path.home() / "storage" / "downloads"), help="Termux Downloads directory")
     parser.add_argument("--kaggle-json", default=str(pathlib.Path.home() / ".kaggle" / "kaggle.json"), help="Path to kaggle.json")
     parser.add_argument("--slot-b-config", default="", help="Optional explicit Slot B config path relative to repo")
     parser.add_argument("--slot-a-only", action="store_true", help="Push and watch only Slot A")
     parser.add_argument("--slot-b-only", action="store_true", help="Push and watch only Slot B")
+    parser.add_argument("--gpu", choices=["auto", "t4"], default="auto", help="Initial Kaggle GPU pool: 'auto' (Gpu, default) or 't4' (NvidiaTeslaT4)")
     parser.add_argument("--stagger-sec", type=int, default=30, help="Seconds to wait between Slot A and Slot B push (default 30s)")
     parser.add_argument("--ghost-timeout", type=int, default=180, help="Ghost-queue auto-repush timeout in seconds (default 180s = 3m)")
     parser.add_argument("--skip-git", action="store_true", help="Skip git bundle pull and git push")
@@ -152,6 +174,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     repo = pathlib.Path(args.repo).expanduser().resolve()
     downloads = pathlib.Path(args.downloads).expanduser().resolve()
     prefix = args.prefix.strip()
+    machine_shape = resolve_machine_shape(args.gpu)
 
     if not args.skip_git:
         bundle = find_latest_bundle(downloads, prefix)
@@ -180,8 +203,9 @@ def main(argv: Optional[list[str]] = None) -> int:
             slug_suffix=slot_a_slug,
             title="Jumpvex v20 Kaggle GPU Retrain",
             notebook_text=nb_text,
+            machine_shape=machine_shape,
         )
-        print("[GO] Pushing Kaggle Slot A...")
+        print(f"[GO] Pushing Kaggle Slot A (machineShape={machine_shape})...")
         resp_a = push_kaggle_kernel(username, api_key, payload_a)
         print(resp_a)
         ok_a, _, err_a = parse_kaggle_push_response(resp_a)
@@ -200,8 +224,9 @@ def main(argv: Optional[list[str]] = None) -> int:
                 slug_suffix=slot_b_slug,
                 title="Jumpvex v20 Kaggle GPU Retrain B",
                 notebook_text=nb_text_b,
+                machine_shape=machine_shape,
             )
-            print(f"[GO] Pushing Kaggle Slot B ({slot_b_rel})...")
+            print(f"[GO] Pushing Kaggle Slot B ({slot_b_rel}, machineShape={machine_shape})...")
             resp_b = push_kaggle_kernel(username, api_key, payload_b)
             print(resp_b)
             ok_b, _, err_b = parse_kaggle_push_response(resp_b)
@@ -227,6 +252,7 @@ def main(argv: Optional[list[str]] = None) -> int:
             "training/vm_pipeline/termux_kaggle_watch.py",
             "--prefix", prefix,
             "--only-slot", only_slot,
+            "--gpu", args.gpu,
             "--ghost-timeout", str(args.ghost_timeout),
             "--repo", str(repo),
         ]

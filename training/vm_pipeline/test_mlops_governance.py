@@ -286,7 +286,11 @@ class MLOpsGovernanceTests(unittest.TestCase):
                 "alice", "jumpvex-v20-kaggle-gpu-retrain-b", "Title B", '{"nb":1}'
             ).decode("utf-8"))
             self.assertEqual(payload["slug"], "alice/jumpvex-v20-kaggle-gpu-retrain-b")
-            self.assertEqual(payload["machineShape"], "NvidiaTeslaT4")
+            self.assertEqual(payload["machineShape"], "Gpu")
+            self.assertEqual(go.resolve_machine_shape("auto"), "Gpu")
+            self.assertEqual(go.resolve_machine_shape("t4"), "NvidiaTeslaT4")
+            self.assertEqual(go.alternate_machine_shape("Gpu"), "NvidiaTeslaT4")
+            self.assertEqual(go.alternate_machine_shape("NvidiaTeslaT4"), "Gpu")
             self.assertTrue(payload["enableGpu"])
 
     def test_termux_kaggle_watch_ghost_queue_guard_isolates_slots(self):
@@ -348,6 +352,31 @@ class MLOpsGovernanceTests(unittest.TestCase):
         self.assertTrue(kw.is_stale_kaggle_log(stale_log, "exp-035b-v21-24ch-legchaos-lowlift35"))
         self.assertFalse(kw.is_stale_kaggle_log(fresh_log, "exp-035b-v21-24ch-legchaos-lowlift35"))
         self.assertFalse(kw.is_stale_kaggle_log(stale_log, ""))
+
+
+    def test_termux_install_personal_model_from_zip(self):
+        import zipfile
+        import termux_install_personal_model as inst
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fake_repo = root / "repo"
+            fake_repo.mkdir()
+            zpath = root / "jumpvex_v20_kaggle_bundle.zip"
+            with zipfile.ZipFile(zpath, "w") as zf:
+                zf.writestr("studio_temporal_v20.onnx", b"ONNX" + b"\x00" * 2048)
+                zf.writestr("live_causal_v20.jvxmodel", b"JVX9" + b"\x00" * 128)
+                zf.writestr("ai08_grouped_cv_summary_v20.json", json.dumps({
+                    "experiment_id": "exp-035b-v21-24ch-legchaos-lowlift35",
+                    "unconstrained_best": {"threshold": 0.45, "strict_acc": 75.10},
+                }))
+            meta = inst.install_from_zip(zpath, fake_repo)
+            self.assertEqual(meta["threshold"], 0.45)
+            self.assertEqual(meta["model_version"], "exp-035b-v21-24ch-legchaos-lowlift35")
+            self.assertEqual(meta["channel_schema_sha256"], "7e1d7ae103b71088")
+            self.assertTrue((fake_repo / "app/src/main/assets/models/studio_temporal_v20.onnx").is_file())
+            self.assertTrue((fake_repo / "app/src/main/assets/models/live_causal_v20.jvxmodel").is_file())
+            self.assertTrue((fake_repo / "app/src/main/assets/models/model_meta.json").is_file())
 
 
 if __name__ == "__main__":

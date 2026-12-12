@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Termux one-command Kaggle GPU dual-slot watcher with 3-minute per-slot ghost-queue auto-heal,
-Android notifications, and local X-Ray summary.
+automatic Gpu <-> NvidiaTeslaT4 pool switching, Android notifications, and local X-Ray summary.
 """
 
 from __future__ import annotations
@@ -19,6 +19,23 @@ from pathlib import Path
 
 DEFAULT_NOTEBOOK_REL = "training/Jumpvex_v20_Kaggle_GPU_Retrain.ipynb"
 DEFAULT_CONFIG_REL = "training/configs/active_config.json"
+DEFAULT_MACHINE_SHAPE = "Gpu"
+T4_MACHINE_SHAPE = "NvidiaTeslaT4"
+
+
+def resolve_machine_shape(gpu_mode: str) -> str:
+    """Map CLI '--gpu' mode ('auto' | 't4') to Kaggle API machineShape."""
+    norm = (gpu_mode or "auto").strip().lower()
+    if norm in ("t4", "nvidiateslat4"):
+        return T4_MACHINE_SHAPE
+    return DEFAULT_MACHINE_SHAPE
+
+
+def alternate_machine_shape(current_shape: str) -> str:
+    """Flip Kaggle GPU pool between generic 'Gpu' (P100/T4 auto) and strict 'NvidiaTeslaT4'."""
+    if (current_shape or "").strip().lower() == T4_MACHINE_SHAPE.lower():
+        return DEFAULT_MACHINE_SHAPE
+    return T4_MACHINE_SHAPE
 
 
 class GhostQueueGuard:
@@ -155,6 +172,7 @@ def _repush_single_slot(
     title: str,
     repo: Path,
     config_rel: str | None,
+    machine_shape: str = DEFAULT_MACHINE_SHAPE,
 ) -> str:
     nb_path = repo / DEFAULT_NOTEBOOK_REL
     if not nb_path.is_file():
@@ -173,7 +191,7 @@ def _repush_single_slot(
         "enableGpu": True,
         "enableTpu": False,
         "enableInternet": True,
-        "machineShape": "NvidiaTeslaT4",
+        "machineShape": machine_shape or DEFAULT_MACHINE_SHAPE,
         "datasetDataSources": [],
         "competitionDataSources": [],
         "kernelDataSources": [],
@@ -195,12 +213,13 @@ def _repush_single_slot(
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--prefix", default="exp024", help="Output filename prefix (e.g. exp034 -> exp034a_kaggle_full_logs.txt)")
+    parser.add_argument("--prefix", default="exp024", help="Output filename prefix (e.g. exp037 -> exp037a_kaggle_full_logs.txt)")
     parser.add_argument("--interval", type=int, default=10, help="Polling interval in seconds")
     parser.add_argument("--out-dir", type=Path, default=Path.home() / "storage/downloads")
     parser.add_argument("--slot-a", default="jumpvex-v20-kaggle-gpu-retrain")
     parser.add_argument("--slot-b", default="jumpvex-v20-kaggle-gpu-retrain-b")
     parser.add_argument("--only-slot", choices=["both", "a", "b"], default="both", help="Watch both slots or a single slot")
+    parser.add_argument("--gpu", choices=["auto", "t4"], default="auto", help="Initial GPU pool used on launch (auto-flips Gpu <-> NvidiaTeslaT4 on ghost queue)")
     parser.add_argument("--ghost-timeout", type=int, default=180, help="Seconds in queued before auto-repush (default 180s = 3m; 0 disables)")
     parser.add_argument("--max-repush", type=int, default=2, help="Max automatic single-slot repush retries per slot")
     parser.add_argument("--repo", type=Path, default=Path.cwd(), help="Jumpvex repository root for single-slot auto-repush")
@@ -221,6 +240,8 @@ def main() -> int:
 
     args.out_dir.mkdir(parents=True, exist_ok=True)
     guard = GhostQueueGuard(timeout_sec=float(args.ghost_timeout), max_repush=args.max_repush)
+    initial_shape = resolve_machine_shape(args.gpu)
+    slot_shapes: dict[str, str] = {slug: initial_shape for slug in slots}
     done_status: dict[str, str] = {}
     saved_files: list[Path] = []
 
@@ -248,8 +269,10 @@ def main() -> int:
 
                 if action == "repush":
                     attempt = guard.repush_count.get(slug, 1)
+                    prev_shape = slot_shapes.get(slug, initial_shape)
+                    next_shape = alternate_machine_shape(prev_shape)
                     print(
-                        f"[{ts}] GHOST QUEUE (>={args.ghost_timeout}s) on {tag} -> AUTO-REPUSH #{attempt}/{args.max_repush} (other slot untouched)",
+                        f"[{ts}] GHOST QUEUE (>={args.ghost_timeout}s) on {tag} -> AUTO-SWITCH GPU {prev_shape} -> {next_shape} (#{attempt}/{args.max_repush}, other slot untouched)",
                         flush=True,
                     )
                     try:
@@ -260,13 +283,15 @@ def main() -> int:
                             title=title,
                             repo=args.repo,
                             config_rel=cfg_rel,
+                            machine_shape=next_shape,
                         )
                         ok_push, ver_num, push_err = parse_kaggle_push_response(resp_txt)
                         if ok_push:
-                            print(f"[{ts}] AUTO-REPUSH {tag} OK (v{ver_num}): {resp_txt[:120]}", flush=True)
+                            slot_shapes[slug] = next_shape
+                            print(f"[{ts}] AUTO-REPUSH {tag} OK ({next_shape}, v{ver_num}): {resp_txt[:120]}", flush=True)
                             _notify_android(
-                                f"Jumpvex {tag} Auto-Repush #{attempt}",
-                                f"Queued >= {args.ghost_timeout}s; auto-repushed {slug} (v{ver_num})",
+                                f"Jumpvex {tag} Auto-Switch #{attempt}",
+                                f"Switched {prev_shape}->{next_shape} on {slug} (v{ver_num})",
                             )
                         else:
                             print(f"[{ts}] AUTO-REPUSH {tag} REJECTED: {push_err}", flush=True)
@@ -289,12 +314,12 @@ def main() -> int:
                         )
                 elif action == "alert_manual":
                     print(
-                        f"[{ts}] GHOST QUEUE PERSISTING on {tag} after {args.max_repush} auto-repushes -> Cancel ONLY {slug} in Kaggle Active Events!",
+                        f"[{ts}] GHOST QUEUE PERSISTING on {tag} after {args.max_repush} auto-switches -> Cancel ONLY {slug} in Kaggle Active Events!",
                         flush=True,
                     )
                     _notify_android(
                         f"Jumpvex {tag} GHOST QUEUE!",
-                        f"Still queued after {args.max_repush} retries. Cancel {slug} in Active Events.",
+                        f"Still queued after {args.max_repush} GPU switches. Cancel {slug} in Active Events.",
                     )
 
                 if status == "complete":
@@ -315,9 +340,14 @@ def main() -> int:
                         pass
                 elif status in ("error", "cancelacknowledged"):
                     saved_err_log = False
+                    stale_cancel = False
                     try:
                         log_txt = _fetch_kaggle_log(cred["username"], slug, hdr)
-                        if log_txt:
+                        expected_exp_id = _read_expected_experiment_id(args.repo, cfg_rel)
+                        if status == "cancelacknowledged" and log_txt and is_stale_kaggle_log(log_txt, expected_exp_id):
+                            stale_cancel = True
+                            row[-1] = f"{tag}=cancel(stale-prev-run, waiting...)"
+                        elif log_txt:
                             dst = args.out_dir / out_name
                             dst.write_text(log_txt, encoding="utf-8")
                             summary = _quick_xray_summary(log_txt)
@@ -326,8 +356,9 @@ def main() -> int:
                             print(f"[{ts}] SAVED ERROR LOG {dst} ({len(log_txt)} bytes) -> {summary}", flush=True)
                     except Exception:
                         pass
-                    done_status[slug] = "ERR_SAVED" if saved_err_log else "ERROR"
-                    _notify_android(f"Jumpvex {tag} {status.upper()}", err[:120] or "Check saved Kaggle log")
+                    if not stale_cancel:
+                        done_status[slug] = "ERR_SAVED" if saved_err_log else "ERROR"
+                        _notify_android(f"Jumpvex {tag} {status.upper()}", err[:120] or "Check saved Kaggle log")
             except Exception:
                 row.append(f"{tag}=net_err")
         print(f"[{ts}] " + " | ".join(row), flush=True)
