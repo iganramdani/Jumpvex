@@ -1,9 +1,9 @@
 {
-  "experiment_id": "exp-039a-v21-24ch-h48-ch19drop20-agg30-supcon",
+  "experiment_id": "exp-040a-v21-24ch-h48-ch19drop20-agg30-swa",
   "parent_run_id": "kaggle-gpu-20261212-163735",
   "author": "agent",
-  "hypothesis": "Building on the exp-038B winner (261 FP, 89.83% VolAcc, p_ch19_drop=0.20) while fixing the verified Fold-3 premature-stop bug (ckpt_min_agg80=0.30) and adding window-level Supervised Contrastive Loss (supcon_weight=0.15, temp=0.10) on h_fused will push ropeless hard-negative embeddings apart from skipping styles and lift OOF Strict Acc past 76.5% with Neg FP under 220.",
-  "code_diff_summary": "Sync exp-038A (73.94%, 272 FP) and exp-038B (74.13%, 261 FP) to Flight Recorder (45 runs); add ONNX-zero-overhead supervised_contrastive_loss and online Group DRO (group_dro_batch_weights, update_group_dro_weights) to train_v20.py with full unit tests; raise ckpt_min_agg80 to 0.30; configure Wave 5 exp-039A (SupCon) vs exp-039B (Group DRO).",
+  "hypothesis": "Isolating the verified exp-038B winner (261 FP, 89.83% VolAcc, p_ch19_drop=0.20) plus the verified Fold-3 premature-stop fix (ckpt_min_agg80=0.30) without SupCon/DRO interference, and adding validation-gated Stochastic Weight Averaging over the final 30% of epochs (swa_start_frac=0.70), will lift OOF Strict Acc past 75.5% and drive Neg FP below 245 with zero ONNX inference overhead.",
+  "code_diff_summary": "Sync exp-039A (72.21%, 312 FP) and exp-039B (73.43%, 271 FP) to Flight Recorder (47 runs); add validation-gated SWA (update_swa_state, swa_start_frac) and training-only SupConProjectionHead MLP (supcon_proj_dim, ONNX-zero-overhead) to train_v20.py with unit tests; configure Wave 6 exp-040A (clean 038B+agg30+SWA) vs exp-040B (+MLP-head SupCon 0.025).",
   "model": {
     "studio_arch": "v20",
     "studio_hidden": 48,
@@ -33,8 +33,10 @@
     "valley_weight": 0.0,
     "ohem_top_frac": 0.0,
     "ckpt_min_agg80": 0.3,
-    "supcon_weight": 0.15,
+    "swa_start_frac": 0.7,
+    "supcon_weight": 0.0,
     "supcon_temp": 0.1,
+    "supcon_proj_dim": 32,
     "group_dro_eta": 0.0,
     "feature_noise_std": 0.06,
     "time_mask_prob": 0.1
