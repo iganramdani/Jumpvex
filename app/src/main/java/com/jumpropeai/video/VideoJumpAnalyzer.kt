@@ -941,7 +941,7 @@ class VideoJumpAnalyzer(private val context: Context) {
                                                             )
                                                             argbScratch = reusedArr
                                                             poseBmp = bmp
-                                                            if (workerIdx == 0 && localPreviewBmp == null) {
+                                                            if (workerIdx == 0 && localPreviewBmp == null && bmp != null) {
                                                                 localPreviewBmp = copyRotatedPreviewBitmap(
                                                                     srcBmp = bmp,
                                                                     rotationDegrees = rotationDegrees,
