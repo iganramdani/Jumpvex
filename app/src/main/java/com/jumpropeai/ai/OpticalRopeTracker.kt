@@ -65,6 +65,8 @@ class OpticalRopeTracker {
         ByteBuffer.allocateDirect(ROI_SIZE).order(ByteOrder.LITTLE_ENDIAN)
     private val subFootPrevDirect: ByteBuffer =
         ByteBuffer.allocateDirect(ROI_SIZE).order(ByteOrder.LITTLE_ENDIAN)
+    private val subFootPrev2Direct: ByteBuffer =
+        ByteBuffer.allocateDirect(ROI_SIZE).order(ByteOrder.LITTLE_ENDIAN)
     private val subFootBgMaskDirect: ByteBuffer =
         ByteBuffer.allocateDirect(ROI_SIZE).order(ByteOrder.LITTLE_ENDIAN)
     private val subFootStateDirect: ByteBuffer =
@@ -74,6 +76,10 @@ class OpticalRopeTracker {
     private val prevArcLuma = ByteArray(ARC_SIZE)
 
     private var hasPrev = false
+    private var hasPrev2 = false
+    private var prevFrameWasTransient = false
+    private var groundedFloorY = 0f
+    private var hasGroundedFloorY = false
     private var baselineEnergyEma = 4.0f
     private var baselineArcEma = 3.5f
     private var lastPassMs = -10_000L
@@ -89,6 +95,10 @@ class OpticalRopeTracker {
 
     fun reset() {
         hasPrev = false
+        hasPrev2 = false
+        prevFrameWasTransient = false
+        groundedFloorY = 0f
+        hasGroundedFloorY = false
         baselineEnergyEma = 4.0f
         baselineArcEma = 3.5f
         lastPassMs = -10_000L
@@ -102,6 +112,7 @@ class OpticalRopeTracker {
         for (i in 0 until ROI_SIZE) {
             subFootBgMaskDirect.put(i, 0)
             subFootPrevDirect.put(i, 0)
+            subFootPrev2Direct.put(i, 0)
         }
         for (i in 0 until JumpvexNativeBridge.OPTICAL_STATE_FLOATS) {
             subFootStateDirect.putFloat(i * 4, 0f)
@@ -115,6 +126,8 @@ class OpticalRopeTracker {
     /** Clears only the previous ROI luma snapshot on IDLE -> ACTIVE wake so stale luma is never diffed. */
     fun resetPrevFrame() {
         hasPrev = false
+        hasPrev2 = false
+        prevFrameWasTransient = false
         lastTimestampMs = Long.MIN_VALUE
     }
 
@@ -180,13 +193,36 @@ class OpticalRopeTracker {
             else -> return OpticalRopeSignal(verifiedPassCount = verifiedPassCount)
         }
 
-        // Dynamic sub-heel clearance zone: 2–5 cm below shoe sole (safe edge-clamped!)
+        // Grounded-heel floor-anchored ROI ([SIG-11]): tracks floor line when grounded and spans
+        // lifted shoe sole -> grounded floor when airborne so floor-skimming & elevated cables are both captured.
+        if (!isAirborne && maxFootY.isFinite()) {
+            if (!hasGroundedFloorY) {
+                groundedFloorY = maxFootY
+                hasGroundedFloorY = true
+            } else {
+                groundedFloorY += 0.25f * (maxFootY - groundedFloorY)
+            }
+        }
+        val floorAnchorY = if (hasGroundedFloorY) groundedFloorY else maxFootY
         val maxX0 = (effW - 5).coerceAtLeast(0)
         val maxY0 = (effH - 5).coerceAtLeast(0)
         val subX0 = (footCenterX - torsoScale * 0.75f).roundToInt().coerceIn(0, maxX0)
         val subX1 = (footCenterX + torsoScale * 0.75f).roundToInt().coerceIn((subX0 + 4).coerceAtMost(effW - 1), effW - 1)
-        val subY0 = (maxFootY - torsoScale * 0.02f).roundToInt().coerceIn(0, maxY0)
-        val subY1 = (maxFootY + torsoScale * 0.24f).roundToInt().coerceIn((subY0 + 4).coerceAtMost(effH - 1), effH - 1)
+        val rawSubY0 = if (isAirborne) {
+            min(maxFootY, floorAnchorY) - torsoScale * 0.02f
+        } else {
+            maxFootY - torsoScale * 0.02f
+        }
+        val rawSubY1 = if (isAirborne) {
+            min(
+                max(maxFootY + torsoScale * 0.24f, floorAnchorY + torsoScale * 0.14f),
+                maxFootY + torsoScale * 0.90f
+            )
+        } else {
+            maxFootY + torsoScale * 0.24f
+        }
+        val subY0 = rawSubY0.roundToInt().coerceIn(0, maxY0)
+        val subY1 = rawSubY1.roundToInt().coerceIn((subY0 + 4).coerceAtMost(effH - 1), effH - 1)
 
         sampleRotatedLumaPatch(
             nv21 = nv21,
@@ -270,20 +306,25 @@ class OpticalRopeTracker {
         if (!hasPrev) {
             for (i in 0 until ROI_SIZE) {
                 subFootPrevDirect.put(i, lumaRoi[i])
+                subFootPrev2Direct.put(i, lumaRoi[i])
             }
             if (!isAirborne) {
-                JumpvexNativeBridge.evalOpticalRoiDirect(
+                JumpvexNativeBridge.evalOpticalRoiRadon3FrameDirect(
                     currDirect = subFootCurrDirect,
                     prevDirect = subFootPrevDirect,
+                    prev2Direct = subFootPrev2Direct,
                     bgMaskDirect = subFootBgMaskDirect,
                     stateDirect = subFootStateDirect,
                     width = ROI_W,
                     height = ROI_H,
                     learnStaticMask = true,
+                    use3Frame = false,
                     dtMs = 33.333f
                 )
             }
             hasPrev = true
+            hasPrev2 = false
+            prevFrameWasTransient = false
             lastTimestampMs = timestampMs
             wasAirborne = isAirborne
             return OpticalRopeSignal(verifiedPassCount = verifiedPassCount)
@@ -300,19 +341,18 @@ class OpticalRopeTracker {
             staticCalibStartMs != Long.MIN_VALUE &&
             (timestampMs - staticCalibStartMs) in 0L..STATIC_MASK_CALIB_WINDOW_MS
 
-        val evalOk = JumpvexNativeBridge.evalOpticalRoiDirect(
+        val evalOk = JumpvexNativeBridge.evalOpticalRoiRadon3FrameDirect(
             currDirect = subFootCurrDirect,
             prevDirect = subFootPrevDirect,
+            prev2Direct = subFootPrev2Direct,
             bgMaskDirect = subFootBgMaskDirect,
             stateDirect = subFootStateDirect,
             width = ROI_W,
             height = ROI_H,
             learnStaticMask = learnStaticMask,
+            use3Frame = hasPrev2,
             dtMs = dtMs
         )
-        for (i in 0 until ROI_SIZE) {
-            subFootPrevDirect.put(i, lumaRoi[i])
-        }
 
         val streakScore = if (evalOk) {
             subFootStateDirect.getFloat(JumpvexNativeBridge.OPTICAL_OUT_STREAK_OFFSET)
@@ -337,6 +377,18 @@ class OpticalRopeTracker {
             meanLuma < MIN_VALID_LUMA ||
             meanLuma > MAX_VALID_LUMA ||
             edgeContrast < MIN_VALID_EDGE_CONTRAST
+
+        val currWasTransient = !isUncertain && !flickerSuppressed && streakScore >= MIN_WHIP_STREAK_ENERGY
+        if (!prevFrameWasTransient) {
+            for (i in 0 until ROI_SIZE) {
+                subFootPrev2Direct.put(i, subFootPrevDirect.get(i))
+            }
+            hasPrev2 = true
+        }
+        for (i in 0 until ROI_SIZE) {
+            subFootPrevDirect.put(i, lumaRoi[i])
+        }
+        prevFrameWasTransient = currWasTransient
 
         val threshold = (baselineEnergyEma * 2.25f).coerceAtLeast(MIN_WHIP_STREAK_ENERGY)
         val arcThreshold = (baselineArcEma * 2.35f).coerceAtLeast(12.5f)
@@ -606,12 +658,34 @@ class OpticalRopeTracker {
             else -> return OpticalRopeSignal(verifiedPassCount = verifiedPassCount)
         }
 
+        if (!isAirborne && maxFootY.isFinite()) {
+            if (!hasGroundedFloorY) {
+                groundedFloorY = maxFootY
+                hasGroundedFloorY = true
+            } else {
+                groundedFloorY += 0.25f * (maxFootY - groundedFloorY)
+            }
+        }
+        val floorAnchorY = if (hasGroundedFloorY) groundedFloorY else maxFootY
         val maxX0 = (effW - 5).coerceAtLeast(0)
         val maxY0 = (effH - 5).coerceAtLeast(0)
         val subX0 = (footCenterX - torsoScale * 0.75f).roundToInt().coerceIn(0, maxX0)
         val subX1 = (footCenterX + torsoScale * 0.75f).roundToInt().coerceIn((subX0 + 4).coerceAtMost(effW - 1), effW - 1)
-        val subY0 = (maxFootY - torsoScale * 0.02f).roundToInt().coerceIn(0, maxY0)
-        val subY1 = (maxFootY + torsoScale * 0.24f).roundToInt().coerceIn((subY0 + 4).coerceAtMost(effH - 1), effH - 1)
+        val rawSubY0 = if (isAirborne) {
+            min(maxFootY, floorAnchorY) - torsoScale * 0.02f
+        } else {
+            maxFootY - torsoScale * 0.02f
+        }
+        val rawSubY1 = if (isAirborne) {
+            min(
+                max(maxFootY + torsoScale * 0.24f, floorAnchorY + torsoScale * 0.14f),
+                maxFootY + torsoScale * 0.90f
+            )
+        } else {
+            maxFootY + torsoScale * 0.24f
+        }
+        val subY0 = rawSubY0.roundToInt().coerceIn(0, maxY0)
+        val subY1 = rawSubY1.roundToInt().coerceIn((subY0 + 4).coerceAtMost(effH - 1), effH - 1)
 
         sampleRotatedLumaPlanePatch(
             yBuffer, rowStride, pixelStride, imgW, imgH, rotationDegrees, effW, effH,

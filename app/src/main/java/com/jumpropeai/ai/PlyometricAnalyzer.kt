@@ -22,13 +22,16 @@ data class PlyometricSnapshot(
 )
 
 /**
- * Jumpvex v4.5 / v19 — Virtual Plyometric Force-Plate & Bilateral Asymmetry Tracker (Zero-GC).
+ * Jumpvex v4.5 / v19 / [SIG-12] - Virtual Plyometric Force-Plate v2 & Bilateral Asymmetry Tracker (Zero-GC).
  *
- * Derives sports-science lab metrics strictly from smartphone camera + 100 Hz audio timestamps:
+ * Derives sports-science lab metrics strictly from smartphone camera + optional 100 Hz audio timestamps:
+ * - Sub-frame parabolic velocity crossing for takeoff/landing edges at 30/60 FPS camera cadence
+ * - Optional 100 Hz audio-fused landing snap within +/-35 ms of the visual landing edge
  * - Flight Time (t_f, ms) & Ballistic Jump Height: h = (1/8) * g * t_f^2 (cm)
  * - Ground Contact Time (GCT, ms) between consecutive airborne phases
- * - Reactive Strength Index: RSI = h(m) / GCT(s)
- * - Bilateral Asymmetry Index (`[SIG-06]`): Left vs Right peak ankle lift + wrist circle amplitude.
+ * - Reactive Strength Index (flight-ratio): RSI_flight = t_f / t_c
+ * - Cycle-pair trick-gated Bilateral Asymmetry Index (`[SIG-06]` / `[SIG-12]`): evaluates alternating
+ *   footwork (Boxer Step / Heel-Toe) over 2-jump pairs so intentional alternation is not penalized as injury.
  */
 class PlyometricAnalyzer {
 
@@ -39,15 +42,32 @@ class PlyometricAnalyzer {
         const val MIN_GCT_MS = 70L
         const val MAX_GCT_MS = 600L
         const val RING_SIZE = 32
+        const val MIN_INTERP_DT_MS = 10L
+        const val MAX_INTERP_DT_MS = 60L
+        const val AUDIO_SNAP_WINDOW_MS = 35f
+        const val ALTERNATING_BIAS_PRODUCT_THRESH = -0.08f
     }
 
     private var wasAirborne = false
-    private var takeoffMs = -1L
-    private var lastLandingMs = -1L
+    private var takeoffMs = -1.0f
+    private var lastLandingMs = -1.0f
+
+    // 3-point ankle Y trajectory buffer for sub-frame parabolic velocity crossing (Zero-GC)
+    private var histCount = 0
+    private var histT0 = 0L
+    private var histT1 = 0L
+    private var histT2 = 0L
+    private var histY0 = Float.NaN
+    private var histY1 = Float.NaN
+    private var histY2 = Float.NaN
 
     private val heightRing = FloatArray(RING_SIZE)
     private var heightHead = 0
     private var heightCount = 0
+
+    private val flightRing = FloatArray(RING_SIZE)
+    private var flightHead = 0
+    private var flightCount = 0
 
     private val gctRing = IntArray(RING_SIZE)
     private var gctHead = 0
@@ -72,6 +92,12 @@ class PlyometricAnalyzer {
     private var flightMaxLeftLift = 0f
     private var flightMaxRightLift = 0f
 
+    // Cycle-pair state for alternating footwork (Boxer Step / Heel-Toe) symmetry gating
+    private var hasPrevJumpLift = false
+    private var prevJumpLeftLift = 0f
+    private var prevJumpRightLift = 0f
+    private var prevJumpAnkleBias = 0f
+
     private var hasLeftWristCycle = false
     private var lWristMinY = 0f
     private var lWristMaxY = 0f
@@ -95,10 +121,19 @@ class PlyometricAnalyzer {
 
     fun reset() {
         wasAirborne = false
-        takeoffMs = -1L
-        lastLandingMs = -1L
+        takeoffMs = -1.0f
+        lastLandingMs = -1.0f
+        histCount = 0
+        histT0 = 0L
+        histT1 = 0L
+        histT2 = 0L
+        histY0 = Float.NaN
+        histY1 = Float.NaN
+        histY2 = Float.NaN
         heightHead = 0
         heightCount = 0
+        flightHead = 0
+        flightCount = 0
         gctHead = 0
         gctCount = 0
         ankleAsymHead = 0
@@ -113,6 +148,10 @@ class PlyometricAnalyzer {
         baseRightAnkleY = 0f
         flightMaxLeftLift = 0f
         flightMaxRightLift = 0f
+        hasPrevJumpLift = false
+        prevJumpLeftLift = 0f
+        prevJumpRightLift = 0f
+        prevJumpAnkleBias = 0f
         hasLeftWristCycle = false
         hasRightWristCycle = false
         hasLeftWristX = false
@@ -130,12 +169,19 @@ class PlyometricAnalyzer {
     fun processPoseFrame(
         timestampMs: Long,
         isAirborne: Boolean,
-        poseFrame: PoseFrame
+        poseFrame: PoseFrame,
+        audioLandingTimestampMs: Long = -1L,
+        isAlternatingTrick: Boolean = false
     ): PlyometricSnapshot {
         val h = poseFrame.imageHeight
         val w = poseFrame.imageWidth
         if (h <= 0 || w <= 0) {
-            return processFrame(timestampMs = timestampMs, isAirborne = isAirborne)
+            return processFrame(
+                timestampMs = timestampMs,
+                isAirborne = isAirborne,
+                audioLandingTimestampMs = audioLandingTimestampMs,
+                isAlternatingTrick = isAlternatingTrick
+            )
         }
         val invH = 1f / h.toFloat()
         val invW = 1f / w.toFloat()
@@ -159,8 +205,46 @@ class PlyometricAnalyzer {
             leftWristY = lWriY,
             rightWristY = rWriY,
             leftWristX = lWriX,
-            rightWristX = rWriX
+            rightWristX = rWriX,
+            audioLandingTimestampMs = audioLandingTimestampMs,
+            isAlternatingTrick = isAlternatingTrick
         )
+    }
+
+    /**
+     * Sub-frame parabolic velocity zero-crossing / transition refinement when consecutive frames
+     * arrive at dense camera cadence (10..60 ms). Falls back to exact [fallbackMs] on sparse steps.
+     */
+    private fun refineEdgeSubFrameMs(fallbackMs: Long, isTakeoff: Boolean): Float {
+        if (histCount < 3 || !histY0.isFinite() || !histY1.isFinite() || !histY2.isFinite()) {
+            return fallbackMs.toFloat()
+        }
+        val dt1 = histT1 - histT0
+        val dt2 = histT2 - histT1
+        if (dt1 !in MIN_INTERP_DT_MS..MAX_INTERP_DT_MS || dt2 !in MIN_INTERP_DT_MS..MAX_INTERP_DT_MS) {
+            return fallbackMs.toFloat()
+        }
+        // Screen Y decreases upward: takeoff transitions velocity from >=0 to <0; landing from >0 to <=0
+        val v1 = (histY1 - histY0) / dt1.toFloat()
+        val v2 = (histY2 - histY1) / dt2.toFloat()
+        val dv = v2 - v1
+        val hasCrossing = if (isTakeoff) {
+            v1 >= 0f && v2 < 0f && abs(dv) > 1e-6f
+        } else {
+            v1 > 0f && v2 <= 0f && abs(dv) > 1e-6f
+        }
+        if (!hasCrossing) {
+            return fallbackMs.toFloat()
+        }
+        val tMid1 = 0.5f * (histT0 + histT1).toFloat()
+        val tMid2 = 0.5f * (histT1 + histT2).toFloat()
+        val frac = (-v1 / dv).coerceIn(0f, 1f)
+        val refined = tMid1 + frac * (tMid2 - tMid1)
+        return if (refined.isFinite()) {
+            refined.coerceIn(histT1.toFloat(), histT2.toFloat())
+        } else {
+            fallbackMs.toFloat()
+        }
     }
 
     /**
@@ -175,8 +259,24 @@ class PlyometricAnalyzer {
         leftWristY: Float = Float.NaN,
         rightWristY: Float = Float.NaN,
         leftWristX: Float = Float.NaN,
-        rightWristX: Float = Float.NaN
+        rightWristX: Float = Float.NaN,
+        audioLandingTimestampMs: Long = -1L,
+        isAlternatingTrick: Boolean = false
     ): PlyometricSnapshot {
+        val meanAnkleY = when {
+            leftAnkleY.isFinite() && rightAnkleY.isFinite() -> 0.5f * (leftAnkleY + rightAnkleY)
+            leftAnkleY.isFinite() -> leftAnkleY
+            rightAnkleY.isFinite() -> rightAnkleY
+            else -> Float.NaN
+        }
+        histT0 = histT1
+        histT1 = histT2
+        histT2 = timestampMs
+        histY0 = histY1
+        histY1 = histY2
+        histY2 = meanAnkleY
+        if (histCount < 3) histCount++
+
         if (!isAirborne) {
             if (leftAnkleY.isFinite()) {
                 baseLeftAnkleY = if (!hasLeftAnkleBase) {
@@ -262,12 +362,13 @@ class PlyometricAnalyzer {
 
         var snapshotDirty = false
         if (isAirborne && !wasAirborne) {
-            // Takeoff edge
-            takeoffMs = timestampMs
+            // Takeoff edge with sub-frame parabolic velocity crossing refinement
+            val refinedTakeoff = refineEdgeSubFrameMs(timestampMs, isTakeoff = true)
+            takeoffMs = refinedTakeoff
             flightMaxLeftLift = 0f
             flightMaxRightLift = 0f
-            if (lastLandingMs > 0L) {
-                val gct = (timestampMs - lastLandingMs).toInt()
+            if (lastLandingMs > 0f) {
+                val gct = (refinedTakeoff - lastLandingMs).roundToInt()
                 if (gct in MIN_GCT_MS..MAX_GCT_MS) {
                     lastGctMs = gct
                     gctRing[gctHead] = gct
@@ -276,11 +377,15 @@ class PlyometricAnalyzer {
                     snapshotDirty = true
                 }
             }
-        } else if (!isAirborne && wasAirborne && takeoffMs > 0L) {
-            // Landing edge
-            val flightMs = timestampMs - takeoffMs
-            lastLandingMs = timestampMs
-            if (flightMs in MIN_FLIGHT_MS..MAX_FLIGHT_MS) {
+        } else if (!isAirborne && wasAirborne && takeoffMs > 0f) {
+            // Landing edge with sub-frame parabolic refinement + optional 100 Hz audio-fused snap
+            var refinedLanding = refineEdgeSubFrameMs(timestampMs, isTakeoff = false)
+            if (audioLandingTimestampMs > 0L && abs(audioLandingTimestampMs.toFloat() - refinedLanding) <= AUDIO_SNAP_WINDOW_MS) {
+                refinedLanding = audioLandingTimestampMs.toFloat()
+            }
+            val flightMs = refinedLanding - takeoffMs
+            lastLandingMs = refinedLanding
+            if (flightMs >= MIN_FLIGHT_MS.toFloat() && flightMs <= MAX_FLIGHT_MS.toFloat()) {
                 val tfSec = flightMs / 1000f
                 // h = 1/8 * g * t_f^2 in meters -> * 100 for cm
                 val heightCm = (0.125f * GRAVITY_MS2 * tfSec * tfSec * 100f).coerceIn(1.0f, 55.0f)
@@ -288,18 +393,45 @@ class PlyometricAnalyzer {
                 heightRing[heightHead] = heightCm
                 heightHead = (heightHead + 1) % RING_SIZE
                 if (heightCount < RING_SIZE) heightCount++
+
+                flightRing[flightHead] = flightMs
+                flightHead = (flightHead + 1) % RING_SIZE
+                if (flightCount < RING_SIZE) flightCount++
             }
 
             var hasAnkleBias = false
             var ankleBias = 0f
             if (flightMaxLeftLift > 1e-4f || flightMaxRightLift > 1e-4f) {
-                val denom = max(flightMaxLeftLift, flightMaxRightLift).coerceAtLeast(1e-4f)
-                val asym = (100f * abs(flightMaxLeftLift - flightMaxRightLift) / denom).coerceIn(0f, 100f)
-                ankleBias = ((flightMaxLeftLift - flightMaxRightLift) / denom).coerceIn(-1f, 1f)
+                val rawDenom = max(flightMaxLeftLift, flightMaxRightLift).coerceAtLeast(1e-4f)
+                val rawAnkleBias = ((flightMaxLeftLift - flightMaxRightLift) / rawDenom).coerceIn(-1f, 1f)
+                val isAlternatingPair = isAlternatingTrick ||
+                    (hasPrevJumpLift && (prevJumpAnkleBias * rawAnkleBias) < ALTERNATING_BIAS_PRODUCT_THRESH)
+
+                val evalL = if (isAlternatingPair && hasPrevJumpLift) {
+                    max(prevJumpLeftLift, flightMaxLeftLift)
+                } else {
+                    flightMaxLeftLift
+                }
+                val evalR = if (isAlternatingPair && hasPrevJumpLift) {
+                    max(prevJumpRightLift, flightMaxRightLift)
+                } else {
+                    flightMaxRightLift
+                }
+                val denom = max(evalL, evalR).coerceAtLeast(1e-4f)
+                val asym = (100f * abs(evalL - evalR) / denom).coerceIn(0f, 100f)
+                ankleBias = ((evalL - evalR) / denom).coerceIn(-1f, 1f)
                 hasAnkleBias = true
-                ankleAsymRing[ankleAsymHead] = asym
-                ankleAsymHead = (ankleAsymHead + 1) % RING_SIZE
-                if (ankleAsymCount < RING_SIZE) ankleAsymCount++
+
+                // Only record into the injury-asymmetry ring on non-alternating jumps or completed alternating pairs
+                if (!isAlternatingTrick || hasPrevJumpLift) {
+                    ankleAsymRing[ankleAsymHead] = asym
+                    ankleAsymHead = (ankleAsymHead + 1) % RING_SIZE
+                    if (ankleAsymCount < RING_SIZE) ankleAsymCount++
+                }
+                prevJumpLeftLift = flightMaxLeftLift
+                prevJumpRightLift = flightMaxRightLift
+                prevJumpAnkleBias = rawAnkleBias
+                hasPrevJumpLift = true
             }
             var hasWristBias = false
             var wristBias = 0f
@@ -340,7 +472,7 @@ class PlyometricAnalyzer {
         }
         wasAirborne = isAirborne
 
-        if (isAirborne && leftAnkleY.isFinite() && rightAnkleY.isFinite() && bodyHeightNorm > 0.1f) {
+        if (isAirborne && !isAlternatingTrick && leftAnkleY.isFinite() && rightAnkleY.isFinite() && bodyHeightNorm > 0.1f) {
             val asymRatio = abs(leftAnkleY - rightAnkleY) / bodyHeightNorm
             val frameSym = (100f - asymRatio * 420f).coerceIn(45f, 100f)
             symSum += frameSym
@@ -362,14 +494,21 @@ class PlyometricAnalyzer {
             s / heightCount
         } else 0f
 
+        val avgFlightMs = if (flightCount > 0) {
+            var s = 0f
+            for (i in 0 until flightCount) s += flightRing[i]
+            s / flightCount
+        } else 0f
+
         val avgGct = if (gctCount > 0) {
             var s = 0
             for (i in 0 until gctCount) s += gctRing[i]
             s / gctCount
         } else 0
 
-        val rsi = if (avgH > 0f && avgGct > 0) {
-            (avgH / 100f) / (avgGct / 1000f)
+        // [SIG-12] RSI_flight = t_f / t_c (dimensionless flight-to-contact ratio)
+        val rsi = if (avgFlightMs > 0f && avgGct > 0) {
+            (avgFlightMs / avgGct.toFloat()).coerceIn(0f, 6.0f)
         } else 0f
 
         val sym = if (symCount > 0) (symSum / symCount).roundToInt().coerceIn(0, 100) else 100
@@ -409,8 +548,8 @@ class PlyometricAnalyzer {
         val label = when {
             heightCount < 3 -> "Calibrating Force-Plate..."
             avgGct in 1..155 && avgH <= 6.5f -> "Elite Elastic Spring (GCT ${avgGct}ms)"
-            avgH > 11.5f -> "High Clearance (${String.format(Locale.US, "%.1f", avgH)}cm) — Relax jump height"
-            avgGct > 225 -> "Heavy Landing (${avgGct}ms) — Stay on balls of feet"
+            avgH > 11.5f -> "High Clearance (${String.format(Locale.US, "%.1f", avgH)}cm) - Relax jump height"
+            avgGct > 225 -> "Heavy Landing (${avgGct}ms) - Stay on balls of feet"
             else -> "Balanced Plyometrics (RSI ${String.format(Locale.US, "%.2f", rsi)})"
         }
 

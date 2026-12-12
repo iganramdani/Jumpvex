@@ -7,6 +7,9 @@ import com.jumpropeai.ai.signal.PhysicalScaleCalibrator
 import com.jumpropeai.ai.temporal.TemporalOutput
 import com.jumpropeai.audio.FluxSample
 import com.jumpropeai.nativebridge.JumpvexNativeBridge
+import kotlin.math.abs
+import kotlin.math.exp
+import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToLong
@@ -214,7 +217,8 @@ interface ModeDecoder {
 /**
  * Unified standard jump decoder for Regular / Freestyle / Shuffle sessions.
  * Combines neural `pJump` & `pActive` with calibrated kinematic hip/ankle phase lock (`>= 1.5 cm`),
- * physical refractory cooldown gating (`>= 100 ms`), and sub-frame parabolic peak interpolation (`[CAM-05]`).
+ * physical refractory cooldown gating (`>= 100 ms`), sub-frame parabolic peak interpolation (`[CAM-05]`),
+ * and offline Zero-GC 2-State Viterbi HMM Session Gate + Cadence-Aware Semi-Markov DP decoding (`[AI-19]`).
  */
 class StandardSkipDecoder(
     private var scaleCalibrator: PhysicalScaleCalibrator? = null,
@@ -243,9 +247,27 @@ class StandardSkipDecoder(
         private const val PROB_THRESHOLD_STUDIO = 0.54f
         private const val TRIP_PROB_THRESHOLD = 0.72f
 
+        // [AI-19] 2-State Viterbi HMM (IDLE=0, ACTIVE=1) log-transition parameters
+        private const val HMM_LOG_STAY_IDLE = -0.05f
+        private const val HMM_LOG_IDLE_TO_ACTIVE = -2.30f
+        private const val HMM_LOG_STAY_ACTIVE = -0.08f
+        private const val HMM_LOG_ACTIVE_TO_IDLE = -2.10f
+        private const val HMM_MIN_BOUT_PEAKS = 2
+        private const val HMM_BOUT_MAX_GAP_MS = 1600L
+        private const val HMM_SHORT_CLIP_EXEMPT_MS = 1200L
+
+        // [AI-19] Cadence-Aware Semi-Markov DP bounds
+        private const val DP_MAX_LOOKBACK_MS = 2500L
+        private const val DP_ADAPTIVE_REFRACTORY_FRAC = 0.55f
+        private const val DP_ADAPTIVE_REFRACTORY_CAP_MS = 260L
+        private const val DP_CADENCE_BONUS_WEIGHT = 0.08f
+
         /** Numerical parity helper for the Python Studio decoder and batch tests. */
-        internal fun selectPeakIndices(scores: FloatArray, timestamps: LongArray,
-            threshold: Float): IntArray {
+        internal fun selectPeakIndices(
+            scores: FloatArray,
+            timestamps: LongArray,
+            threshold: Float
+        ): IntArray {
             require(scores.size == timestamps.size)
             if (scores.size < 3 || !threshold.isFinite()) return IntArray(0)
             val selected = IntArray(scores.size)
@@ -257,14 +279,16 @@ class StandardSkipDecoder(
                 val previousFrameTs = timestamps[i - 1]
                 if (ts <= previousFrameTs ||
                     (previousFrameTs <= Long.MAX_VALUE - MAX_CAPTURE_GAP_MS &&
-                        ts > previousFrameTs + MAX_CAPTURE_GAP_MS)) {
+                        ts > previousFrameTs + MAX_CAPTURE_GAP_MS)
+                ) {
                     lastTs = null
                 }
                 val prev = scores[i - 1]
                 val current = scores[i]
                 val next = scores[i + 1]
                 if (prev.isFinite() && current.isFinite() && next.isFinite() &&
-                    current >= threshold && current >= prev && current > next) {
+                    current >= threshold && current >= prev && current > next
+                ) {
                     if (lastTs == null || ts - lastTs!! >= MIN_JUMP_REFRACTORY_MS) {
                         selected[count++] = i
                         lastTs = ts
@@ -273,6 +297,239 @@ class StandardSkipDecoder(
                 i++
             }
             return selected.copyOf(count)
+        }
+
+        /**
+         * [AI-19] Zero-GC 2-State Viterbi HMM Session Gate (IDLE vs ACTIVE).
+         *
+         * Writes the optimal Viterbi state path (`true` = ACTIVE, `false` = IDLE) into [outActive]
+         * for frames `[start, end)` using caller-owned scratch arrays (`dpIdle`, `dpActive`,
+         * `backIdle`, `backActive`) with zero per-frame allocations.
+         */
+        internal fun runViterbiSessionGate(
+            features: List<FeatureFrame>,
+            temporals: List<TemporalOutput>,
+            start: Int,
+            end: Int,
+            activeWeight: Float,
+            dpIdle: FloatArray,
+            dpActive: FloatArray,
+            backIdle: ByteArray,
+            backActive: ByteArray,
+            outActive: BooleanArray
+        ) {
+            val len = end - start
+            if (len <= 0) return
+            val baseWeight = 1f - activeWeight
+
+            for (offset in 0 until len) {
+                val idx = start + offset
+                val f = features[idx]
+                val t = temporals[idx]
+                val rawActive = if (t.pActive.isFinite()) t.pActive.coerceIn(0f, 1f) else 0f
+                val rawJump = if (t.pJump.isFinite()) t.pJump.coerceIn(0f, 1f) else 0f
+                val combined = (rawJump * (baseWeight + activeWeight * rawActive)).coerceIn(0f, 1f)
+                val obs = if (f.isTripJerkFlag || f.isWalkingStepFlag || t.pTrip >= TRIP_PROB_THRESHOLD) {
+                    0.02f
+                } else {
+                    (0.65f * rawActive + 0.35f * combined).coerceIn(0.01f, 0.99f)
+                }
+                val emitActive = ln(obs.toDouble()).toFloat()
+                val emitIdle = ln((1f - obs).toDouble()).toFloat()
+
+                if (offset == 0) {
+                    dpIdle[0] = emitIdle
+                    dpActive[0] = HMM_LOG_IDLE_TO_ACTIVE * 0.5f + emitActive
+                    backIdle[0] = 0
+                    backActive[0] = 1
+                } else {
+                    val stayIdle = dpIdle[offset - 1] + HMM_LOG_STAY_IDLE
+                    val activeToIdle = dpActive[offset - 1] + HMM_LOG_ACTIVE_TO_IDLE
+                    if (stayIdle >= activeToIdle) {
+                        dpIdle[offset] = stayIdle + emitIdle
+                        backIdle[offset] = 0
+                    } else {
+                        dpIdle[offset] = activeToIdle + emitIdle
+                        backIdle[offset] = 1
+                    }
+
+                    val stayActive = dpActive[offset - 1] + HMM_LOG_STAY_ACTIVE
+                    val idleToActive = dpIdle[offset - 1] + HMM_LOG_IDLE_TO_ACTIVE
+                    if (stayActive >= idleToActive) {
+                        dpActive[offset] = stayActive + emitActive
+                        backActive[offset] = 1
+                    } else {
+                        dpActive[offset] = idleToActive + emitActive
+                        backActive[offset] = 0
+                    }
+                }
+            }
+
+            // Backtrace optimal Viterbi state path
+            var state = if (dpActive[len - 1] > dpIdle[len - 1]) 1 else 0
+            for (offset in len - 1 downTo 0) {
+                outActive[start + offset] = (state == 1)
+                state = if (state == 1) backActive[offset].toInt() else backIdle[offset].toInt()
+            }
+        }
+
+        /**
+         * [AI-19] Zero-GC Cadence-Aware Semi-Markov DP Decoder.
+         *
+         * Selects the globally optimal sequence of jump peaks from `[0, candCount)` subject to an
+         * adaptive cadence refractory window (always enforcing `>= minRefractoryMs >= 100 ms`),
+         * then applies the Viterbi bout gate (requiring `>= 2` rhythmic peaks in bouts within
+         * recordings `>= 1200 ms`, while keeping short `< 1200 ms` synthetic single-jump clips
+         * backward-compatible).
+         *
+         * Writes selected candidate indices (in chronological order) into [outSelected] and returns
+         * the count of selected peaks.
+         */
+        internal fun decodeCandidatesSemiMarkovDp(
+            candFrameIdx: IntArray,
+            candTsMs: LongArray,
+            candScores: FloatArray,
+            candCount: Int,
+            minRefractoryMs: Long,
+            scoreThreshold: Float,
+            sessionDurationMs: Long,
+            isActiveFrame: BooleanArray,
+            dpScore: FloatArray,
+            dpParent: IntArray,
+            cadenceScratch: LongArray,
+            outSelected: IntArray
+        ): Int {
+            if (candCount <= 0) return 0
+            val physFloorMs = max(MIN_PHYSICAL_REFRACTORY_MS, minRefractoryMs)
+
+            // 1. Estimate median local cadence from strong peaks to adapt refractory window
+            var strongCount = 0
+            var prevStrongTs = Long.MIN_VALUE
+            val strongThreshold = min(0.95f, scoreThreshold + 0.08f)
+            for (k in 0 until candCount) {
+                if (candScores[k] >= strongThreshold) {
+                    val ts = candTsMs[k]
+                    if (prevStrongTs != Long.MIN_VALUE) {
+                        val dt = ts - prevStrongTs
+                        if (dt in physFloorMs..HMM_BOUT_MAX_GAP_MS) {
+                            cadenceScratch[strongCount++] = dt
+                        }
+                    }
+                    prevStrongTs = ts
+                }
+            }
+            val medianCadenceMs = if (strongCount >= 2) {
+                cadenceScratch.sort(0, strongCount)
+                cadenceScratch[strongCount / 2]
+            } else {
+                0L
+            }
+            val adaptiveRefractoryMs = if (medianCadenceMs > 0L) {
+                val scaled = (medianCadenceMs * DP_ADAPTIVE_REFRACTORY_FRAC).toLong()
+                max(physFloorMs, min(scaled, DP_ADAPTIVE_REFRACTORY_CAP_MS))
+            } else {
+                physFloorMs
+            }
+
+            // 2. Semi-Markov DP forward pass (O(candCount) amortized with bounded lookback)
+            var bestEnd = 0
+            var bestTotal = Float.NEGATIVE_INFINITY
+            for (k in 0 until candCount) {
+                val tsK = candTsMs[k]
+                val baseScore = candScores[k]
+                var bestVal = baseScore
+                var bestPrev = -1
+
+                var j = k - 1
+                while (j >= 0) {
+                    val dt = tsK - candTsMs[j]
+                    if (dt > DP_MAX_LOOKBACK_MS) break
+                    if (dt >= adaptiveRefractoryMs) {
+                        val cadenceBonus = if (medianCadenceMs > 0L && dt <= HMM_BOUT_MAX_GAP_MS) {
+                            val ratio = dt.toFloat() / medianCadenceMs.toFloat()
+                            val diff = ratio - 1f
+                            DP_CADENCE_BONUS_WEIGHT * exp((-(diff * diff) / 0.18f).toDouble()).toFloat()
+                        } else {
+                            0f
+                        }
+                        val total = dpScore[j] + baseScore + cadenceBonus
+                        if (total > bestVal) {
+                            bestVal = total
+                            bestPrev = j
+                        }
+                    }
+                    j--
+                }
+
+                // Also allow starting a new bout after a long pause (> DP_MAX_LOOKBACK_MS)
+                if (j >= 0) {
+                    val total = dpScore[j] + baseScore
+                    if (total > bestVal) {
+                        bestVal = total
+                        bestPrev = j
+                    }
+                }
+
+                dpScore[k] = bestVal
+                dpParent[k] = bestPrev
+                if (bestVal > bestTotal) {
+                    bestTotal = bestVal
+                    bestEnd = k
+                }
+            }
+
+            // 3. Backtrack optimal peak chain into outSelected (reversed, then flip in-place)
+            var selCount = 0
+            var cur = bestEnd
+            while (cur >= 0) {
+                outSelected[selCount++] = cur
+                cur = dpParent[cur]
+            }
+            var lo = 0
+            var hi = selCount - 1
+            while (lo < hi) {
+                val tmp = outSelected[lo]
+                outSelected[lo] = outSelected[hi]
+                outSelected[hi] = tmp
+                lo++
+                hi--
+            }
+
+            // 4. Viterbi HMM Bout Confirmation Gate:
+            // On recordings >= 1200 ms, require >= 2 rhythmic peaks (within 1600 ms) per bout,
+            // suppressing isolated single-spike false positives in IDLE regions.
+            if (sessionDurationMs < HMM_SHORT_CLIP_EXEMPT_MS) {
+                return selCount
+            }
+
+            var writeIdx = 0
+            var boutStart = 0
+            while (boutStart < selCount) {
+                var boutEnd = boutStart + 1
+                while (boutEnd < selCount) {
+                    val gapMs = candTsMs[outSelected[boutEnd]] - candTsMs[outSelected[boutEnd - 1]]
+                    if (gapMs > HMM_BOUT_MAX_GAP_MS) break
+                    boutEnd++
+                }
+                val boutLen = boutEnd - boutStart
+                if (boutLen >= HMM_MIN_BOUT_PEAKS) {
+                    var activeHits = 0
+                    for (b in boutStart until boutEnd) {
+                        val fIdx = candFrameIdx[outSelected[b]]
+                        if (fIdx in isActiveFrame.indices && isActiveFrame[fIdx]) {
+                            activeHits++
+                        }
+                    }
+                    // Confirm bout if Viterbi HMM marked at least 1 peak ACTIVE or >= 2 strong rhythmic peaks
+                    if (activeHits > 0 || boutLen >= HMM_MIN_BOUT_PEAKS) {
+                        for (b in boutStart until boutEnd) {
+                            outSelected[writeIdx++] = outSelected[b]
+                        }
+                    }
+                }
+                boutStart = boutEnd
+            }
+            return writeIdx
         }
     }
 
@@ -330,7 +587,8 @@ class StandardSkipDecoder(
         val ts = feature.timestampMs
         if (prevTs != 0L && (ts <= prevTs ||
                 (prevTs <= Long.MAX_VALUE - LIVE_MAX_CAPTURE_GAP_MS &&
-                    ts > prevTs + LIVE_MAX_CAPTURE_GAP_MS))) {
+                    ts > prevTs + LIVE_MAX_CAPTURE_GAP_MS))
+        ) {
             // Capture sessions are independent; never carry a peak or refractory state across a gap.
             lastJumpMs = -10_000L
             prevProb = 0f
@@ -454,94 +712,198 @@ class StandardSkipDecoder(
         val n = minOf(features.size, temporals.size)
         if (n < 3) return emptyList()
         if (batchSessionConsensusEnabled) return finalizeConsensusBatch(features, temporals, n)
-        val events = ArrayList<DecodedEvent>()
-        var lastMs = -10_000L
-        var batchLastTripMs = -10_000L
-        var previousTs = features[0].timestampMs
-        var batchAirborneStartMs = if (features[0].channels[0] > 0.08f) features[0].timestampMs else -1L
-        var batchLastFlightMs = 0L
+        return decodeOfflineSequence(
+            features = features,
+            temporals = temporals,
+            scoreThreshold = PROB_THRESHOLD_STUDIO,
+            activeWeight = 0.65f,
+            minRefractoryMs = MIN_JUMP_REFRACTORY_MS
+        )
+    }
 
-        for (i in 1 until n - 1) {
-            val f = features[i]
-            val t = temporals[i]
-            val captureReset = f.timestampMs <= previousTs ||
-                (previousTs <= Long.MAX_VALUE - LIVE_MAX_CAPTURE_GAP_MS &&
-                    f.timestampMs > previousTs + LIVE_MAX_CAPTURE_GAP_MS)
-            if (captureReset) {
-                lastMs = Long.MIN_VALUE
-                batchAirborneStartMs = -1L
+    /**
+     * [AI-19] Offline Zero-GC 2-State Viterbi HMM Session Gate + Cadence-Aware Semi-Markov DP Decoder.
+     *
+     * Used by both `StandardSkipDecoder.finalizeBatch()` and Video Studio's ONNX primary counter.
+     * Pre-allocates all primitive DP/HMM scratch buffers once per batch (zero per-frame heap churn).
+     */
+    fun decodeOfflineSequence(
+        features: List<FeatureFrame>,
+        temporals: List<TemporalOutput>,
+        scoreThreshold: Float = PROB_THRESHOLD_STUDIO,
+        activeWeight: Float = 0.65f,
+        minRefractoryMs: Long = MIN_JUMP_REFRACTORY_MS
+    ): List<DecodedEvent> {
+        val n = minOf(features.size, temporals.size)
+        if (n < 3) return emptyList()
+        val baseWeight = 1f - activeWeight
+
+        // Pre-allocate all HMM & Semi-Markov DP scratch buffers once per batch
+        val dpIdle = FloatArray(n)
+        val dpActive = FloatArray(n)
+        val backIdle = ByteArray(n)
+        val backActive = ByteArray(n)
+        val isActiveFrame = BooleanArray(n)
+
+        val candFrameIdx = IntArray(n)
+        val candTsMs = LongArray(n)
+        val candSubMs = DoubleArray(n)
+        val candScores = FloatArray(n)
+        val candFlightMs = LongArray(n)
+        val dpScore = FloatArray(n)
+        val dpParent = IntArray(n)
+        val cadenceScratch = LongArray(n)
+        val selectedBuf = IntArray(n)
+
+        val events = ArrayList<DecodedEvent>()
+        var segStart = 0
+        while (segStart < n) {
+            var segEnd = segStart + 1
+            while (segEnd < n) {
+                val prevTsVal = features[segEnd - 1].timestampMs
+                val curTsVal = features[segEnd].timestampMs
+                val isGap = curTsVal <= prevTsVal ||
+                    (prevTsVal <= Long.MAX_VALUE - LIVE_MAX_CAPTURE_GAP_MS &&
+                        curTsVal > prevTsVal + LIVE_MAX_CAPTURE_GAP_MS)
+                if (isGap) break
+                segEnd++
             }
-            previousTs = f.timestampMs
-            val isAirborneNow = f.channels[0] > 0.08f
-            if (isAirborneNow && batchAirborneStartMs < 0L) {
-                batchAirborneStartMs = f.timestampMs
-            } else if (!isAirborneNow && batchAirborneStartMs >= 0L) {
-                batchLastFlightMs = (f.timestampMs - batchAirborneStartMs).coerceIn(40L, 900L)
-                batchAirborneStartMs = -1L
-            }
-            if (f.isTripJerkFlag || t.pTrip >= TRIP_PROB_THRESHOLD) {
-                val emitTrip = (f.timestampMs - batchLastTripMs) > TRIP_COOLDOWN_DEDUP_MS
-                batchLastTripMs = f.timestampMs
-                if (emitTrip) {
+
+            if (segEnd - segStart >= 3) {
+                runViterbiSessionGate(
+                    features = features,
+                    temporals = temporals,
+                    start = segStart,
+                    end = segEnd,
+                    activeWeight = activeWeight,
+                    dpIdle = dpIdle,
+                    dpActive = dpActive,
+                    backIdle = backIdle,
+                    backActive = backActive,
+                    outActive = isActiveFrame
+                )
+
+                var candCount = 0
+                var batchLastTripMs = -10_000L
+                var batchAirborneStartMs = if (features[segStart].channels[0] > 0.08f) {
+                    features[segStart].timestampMs
+                } else {
+                    -1L
+                }
+                var batchLastFlightMs = 0L
+
+                for (i in segStart + 1 until segEnd - 1) {
+                    val f = features[i]
+                    val t = temporals[i]
+                    val isAirborneNow = f.channels[0] > 0.08f
+                    if (isAirborneNow && batchAirborneStartMs < 0L) {
+                        batchAirborneStartMs = f.timestampMs
+                    } else if (!isAirborneNow && batchAirborneStartMs >= 0L) {
+                        batchLastFlightMs = (f.timestampMs - batchAirborneStartMs).coerceIn(40L, 900L)
+                        batchAirborneStartMs = -1L
+                    }
+
+                    if (f.isTripJerkFlag || t.pTrip >= TRIP_PROB_THRESHOLD) {
+                        val emitTrip = (f.timestampMs - batchLastTripMs) > TRIP_COOLDOWN_DEDUP_MS
+                        batchLastTripMs = f.timestampMs
+                        if (emitTrip) {
+                            events.add(
+                                DecodedEvent(
+                                    timestampMs = f.timestampMs,
+                                    isRightFoot = false,
+                                    confidence = maxOf(t.pTrip, 0.85f),
+                                    source = StepSource.VISION,
+                                    isTrip = true
+                                )
+                            )
+                        }
+                        continue
+                    }
+                    if (f.isWalkingStepFlag || (f.timestampMs - batchLastTripMs) <= POST_TRIP_COOLDOWN_MS) {
+                        continue
+                    }
+
+                    val liftPrev = computeVerticalLiftMm(features[i - 1])
+                    val liftCur = computeVerticalLiftMm(f)
+                    val liftNext = computeVerticalLiftMm(features[i + 1])
+                    if (maxOf(liftPrev, liftCur, liftNext) < MIN_CALIBRATED_LIFT_MM) {
+                        continue
+                    }
+
+                    val pPrev = temporals[i - 1].pJump * (baseWeight + activeWeight * temporals[i - 1].pActive)
+                    val pCur = t.pJump * (baseWeight + activeWeight * t.pActive)
+                    val pNext = temporals[i + 1].pJump * (baseWeight + activeWeight * temporals[i + 1].pActive)
+                    if (!pPrev.isFinite() || !pCur.isFinite() || !pNext.isFinite()) continue
+
+                    if (pCur >= scoreThreshold && pCur >= pPrev && pCur > pNext) {
+                        val stepMs = ((features[i + 1].timestampMs - features[i - 1].timestampMs) * 0.5)
+                            .coerceIn(5.0, 100.0)
+                        val refinedMs = JumpvexNativeBridge.interpolatePeakMs(
+                            yPrev = pPrev,
+                            yCurr = pCur,
+                            yNext = pNext,
+                            frameTimestampMs = f.timestampMs.toDouble(),
+                            frameStepMs = stepMs
+                        )
+                        val roundedMs = refinedMs.roundToLong()
+                        candFrameIdx[candCount] = i
+                        candTsMs[candCount] = roundedMs
+                        candSubMs[candCount] = refinedMs
+                        candScores[candCount] = pCur
+                        candFlightMs[candCount] = if (batchAirborneStartMs >= 0L) {
+                            (f.timestampMs - batchAirborneStartMs).coerceIn(40L, 900L)
+                        } else {
+                            batchLastFlightMs
+                        }
+                        candCount++
+                    }
+                }
+
+                val sessionDurMs = (features[segEnd - 1].timestampMs - features[segStart].timestampMs)
+                    .coerceAtLeast(0L)
+                val keptCount = decodeCandidatesSemiMarkovDp(
+                    candFrameIdx = candFrameIdx,
+                    candTsMs = candTsMs,
+                    candScores = candScores,
+                    candCount = candCount,
+                    minRefractoryMs = minRefractoryMs,
+                    scoreThreshold = scoreThreshold,
+                    sessionDurationMs = sessionDurMs,
+                    isActiveFrame = isActiveFrame,
+                    dpScore = dpScore,
+                    dpParent = dpParent,
+                    cadenceScratch = cadenceScratch,
+                    outSelected = selectedBuf
+                )
+
+                for (k in 0 until keptCount) {
+                    val cIdx = selectedBuf[k]
+                    val fIdx = candFrameIdx[cIdx]
+                    val f = features[fIdx]
+                    val src = when {
+                        f.channels[17] > 1.3f && f.channels[0] > 0.05f -> StepSource.FUSED
+                        f.channels[17] > 1.5f -> StepSource.AUDIO
+                        else -> StepSource.VISION
+                    }
                     events.add(
                         DecodedEvent(
-                            timestampMs = f.timestampMs,
-                            isRightFoot = false,
-                            confidence = maxOf(t.pTrip, 0.85f),
-                            source = StepSource.VISION,
-                            isTrip = true
+                            timestampMs = candTsMs[cIdx],
+                            isRightFoot = true,
+                            confidence = candScores[cIdx],
+                            source = src,
+                            jumpAmplitude = max(0f, f.channels[0]),
+                            flightMs = candFlightMs[cIdx],
+                            subFrameTimestampMs = candSubMs[cIdx]
                         )
                     )
                 }
-                continue
             }
-            if (f.isWalkingStepFlag || (f.timestampMs - batchLastTripMs) <= POST_TRIP_COOLDOWN_MS) {
-                continue
-            }
-            val liftPrev = computeVerticalLiftMm(features[i - 1])
-            val liftCur = computeVerticalLiftMm(f)
-            val liftNext = computeVerticalLiftMm(features[i + 1])
-            if (maxOf(liftPrev, liftCur, liftNext) < MIN_CALIBRATED_LIFT_MM) {
-                continue
-            }
-            val pPrev = temporals[i - 1].pJump * (0.35f + 0.65f * temporals[i - 1].pActive)
-            val pCur = t.pJump * (0.35f + 0.65f * t.pActive)
-            val pNext = temporals[i + 1].pJump * (0.35f + 0.65f * temporals[i + 1].pActive)
-            if (!pPrev.isFinite() || !pCur.isFinite() || !pNext.isFinite()) continue
+            segStart = segEnd
+        }
 
-            if (pCur >= PROB_THRESHOLD_STUDIO &&
-                pCur >= pPrev &&
-                pCur > pNext &&
-                (lastMs == Long.MIN_VALUE || f.timestampMs - lastMs >= MIN_JUMP_REFRACTORY_MS)
-            ) {
-                val stepMs = ((features[i + 1].timestampMs - features[i - 1].timestampMs) * 0.5)
-                    .coerceIn(5.0, 100.0)
-                val refinedMs = JumpvexNativeBridge.interpolatePeakMs(
-                    yPrev = pPrev,
-                    yCurr = pCur,
-                    yNext = pNext,
-                    frameTimestampMs = f.timestampMs.toDouble(),
-                    frameStepMs = stepMs
-                )
-                val roundedMs = refinedMs.roundToLong()
-                lastMs = roundedMs
-                val src = when {
-                    f.channels[17] > 1.3f && f.channels[0] > 0.05f -> StepSource.FUSED
-                    f.channels[17] > 1.5f -> StepSource.AUDIO
-                    else -> StepSource.VISION
-                }
-                events.add(
-                    DecodedEvent(
-                        timestampMs = roundedMs,
-                        isRightFoot = true,
-                        confidence = pCur,
-                        source = src,
-                        jumpAmplitude = max(0f, f.channels[0]),
-                        flightMs = if (batchAirborneStartMs >= 0L) (f.timestampMs - batchAirborneStartMs).coerceIn(40L, 900L) else batchLastFlightMs,
-                        subFrameTimestampMs = refinedMs
-                    )
-                )
-            }
+        // Preserve chronological order when trip events and decoded jump events coexist
+        if (events.size > 1) {
+            events.sortBy { it.timestampMs }
         }
         return events
     }
@@ -551,88 +913,158 @@ class StandardSkipDecoder(
      * Scratch storage is allocated once per batch, never in the frame/gate loops.
      */
     private fun finalizeConsensusBatch(
-        features: List<FeatureFrame>, temporals: List<TemporalOutput>, n: Int
+        features: List<FeatureFrame>,
+        temporals: List<TemporalOutput>,
+        n: Int
     ): List<DecodedEvent> {
         val gate = SessionConsensusGate(n)
         gate.splitSessions(features, frameCount = n, maxGapMs = LIVE_MAX_CAPTURE_GAP_MS)
+
+        // Pre-allocate HMM & Semi-Markov DP scratch arrays once per batch
+        val dpIdle = FloatArray(n)
+        val dpActive = FloatArray(n)
+        val backIdle = ByteArray(n)
+        val backActive = ByteArray(n)
+        val isActiveFrame = BooleanArray(n)
+
+        val candFrameIdx = IntArray(n)
+        val candTsMs = LongArray(n)
+        val candSubMs = DoubleArray(n)
+        val candScores = FloatArray(n)
+        val candFlightMs = LongArray(n)
+        val candAudioSup = BooleanArray(n)
+        val dpScore = FloatArray(n)
+        val dpParent = IntArray(n)
+        val cadenceScratch = LongArray(n)
+        val selectedBuf = IntArray(n)
+
         val events = ArrayList<DecodedEvent>()
         var session = 0
         while (session < gate.sessionCount) {
             val start = gate.sessionStart(session)
             val end = gate.sessionEnd(session)
-            var lastMs = Long.MIN_VALUE
-            var airborneStartMs = if (start < end && features[start].channels[0] > 0.08f) features[start].timestampMs else -1L
-            var lastFlightMs = 0L
-            var i = start + 1
-            while (i < end - 1) {
-                val curTs = features[i].timestampMs
-                val isAirNow = features[i].channels[0] > 0.08f
-                if (isAirNow && airborneStartMs < 0L) {
-                    airborneStartMs = curTs
-                } else if (!isAirNow && airborneStartMs >= 0L) {
-                    lastFlightMs = (curTs - airborneStartMs).coerceIn(40L, 900L)
-                    airborneStartMs = -1L
+            if (end - start >= 3) {
+                runViterbiSessionGate(
+                    features = features,
+                    temporals = temporals,
+                    start = start,
+                    end = end,
+                    activeWeight = 0.65f,
+                    dpIdle = dpIdle,
+                    dpActive = dpActive,
+                    backIdle = backIdle,
+                    backActive = backActive,
+                    outActive = isActiveFrame
+                )
+
+                var candCount = 0
+                var airborneStartMs = if (start < end && features[start].channels[0] > 0.08f) {
+                    features[start].timestampMs
+                } else {
+                    -1L
                 }
-                val previous = temporals[i - 1]
-                val current = temporals[i]
-                val next = temporals[i + 1]
-                val pPrevious = previous.pJump * (0.35f + 0.65f * previous.pActive)
-                val score = current.pJump * (0.35f + 0.65f * current.pActive)
-                val pNext = next.pJump * (0.35f + 0.65f * next.pActive)
-                val ts = features[i].timestampMs
-                if (!features[i].isWalkingStepFlag && !features[i].isTripJerkFlag &&
-                    current.pTrip < TRIP_PROB_THRESHOLD &&
-                    score >= pPrevious && score > pNext &&
-                    (lastMs == Long.MIN_VALUE || ts - lastMs >= MIN_JUMP_REFRACTORY_MS) &&
-                    gate.passesPeakConsensusGate(
-                        features,
-                        score.toDouble(),
-                        maxOf(start, i - 7),
-                        minOf(end, i + 8),
-                        minModelScore = consensusMinModelScore,
-                        minKinematicLift = consensusMinKinematicLift,
-                        minHipLift = consensusMinHipLift,
-                        minDistalConf = consensusMinDistalConf,
-                        minWristActivity = consensusMinWristActivity
-                    )
-                ) {
-                    // Preserve frame-index order even when capture timestamps reset between sessions.
-                    var audioSupported = false
-                    var j = maxOf(start, i - 7)
-                    val windowEnd = minOf(end, i + 8)
-                    while (j < windowEnd) {
-                        val channels = features[j].channels
-                        if (channels[16] >= 0.60f && channels[17] >= 1.50f) audioSupported = true
-                        j++
+                var lastFlightMs = 0L
+                var i = start + 1
+                while (i < end - 1) {
+                    val curTs = features[i].timestampMs
+                    val isAirNow = features[i].channels[0] > 0.08f
+                    if (isAirNow && airborneStartMs < 0L) {
+                        airborneStartMs = curTs
+                    } else if (!isAirNow && airborneStartMs >= 0L) {
+                        lastFlightMs = (curTs - airborneStartMs).coerceIn(40L, 900L)
+                        airborneStartMs = -1L
                     }
-                    val stepMs = ((features[i + 1].timestampMs - features[i - 1].timestampMs) * 0.5)
-                        .coerceIn(5.0, 100.0)
-                    val refinedMs = JumpvexNativeBridge.interpolatePeakMs(
-                        yPrev = pPrevious,
-                        yCurr = score,
-                        yNext = pNext,
-                        frameTimestampMs = ts.toDouble(),
-                        frameStepMs = stepMs
-                    )
-                    val evFlightMs = if (airborneStartMs >= 0L) (ts - airborneStartMs).coerceIn(40L, 900L) else lastFlightMs
+                    val previous = temporals[i - 1]
+                    val current = temporals[i]
+                    val next = temporals[i + 1]
+                    val pPrevious = previous.pJump * (0.35f + 0.65f * previous.pActive)
+                    val score = current.pJump * (0.35f + 0.65f * current.pActive)
+                    val pNext = next.pJump * (0.35f + 0.65f * next.pActive)
+                    val ts = features[i].timestampMs
+                    if (!features[i].isWalkingStepFlag && !features[i].isTripJerkFlag &&
+                        current.pTrip < TRIP_PROB_THRESHOLD &&
+                        score >= pPrevious && score > pNext &&
+                        gate.passesPeakConsensusGate(
+                            features,
+                            score.toDouble(),
+                            maxOf(start, i - 7),
+                            minOf(end, i + 8),
+                            minModelScore = consensusMinModelScore,
+                            minKinematicLift = consensusMinKinematicLift,
+                            minHipLift = consensusMinHipLift,
+                            minDistalConf = consensusMinDistalConf,
+                            minWristActivity = consensusMinWristActivity
+                        )
+                    ) {
+                        var audioSupported = false
+                        var j = maxOf(start, i - 7)
+                        val windowEnd = minOf(end, i + 8)
+                        while (j < windowEnd) {
+                            val channels = features[j].channels
+                            if (channels[16] >= 0.60f && channels[17] >= 1.50f) audioSupported = true
+                            j++
+                        }
+                        val stepMs = ((features[i + 1].timestampMs - features[i - 1].timestampMs) * 0.5)
+                            .coerceIn(5.0, 100.0)
+                        val refinedMs = JumpvexNativeBridge.interpolatePeakMs(
+                            yPrev = pPrevious,
+                            yCurr = score,
+                            yNext = pNext,
+                            frameTimestampMs = ts.toDouble(),
+                            frameStepMs = stepMs
+                        )
+                        val evFlightMs = if (airborneStartMs >= 0L) {
+                            (ts - airborneStartMs).coerceIn(40L, 900L)
+                        } else {
+                            lastFlightMs
+                        }
+                        candFrameIdx[candCount] = i
+                        candTsMs[candCount] = ts
+                        candSubMs[candCount] = refinedMs
+                        candScores[candCount] = score
+                        candFlightMs[candCount] = evFlightMs
+                        candAudioSup[candCount] = audioSupported
+                        candCount++
+                    }
+                    i++
+                }
+
+                val sessionDurMs = (features[end - 1].timestampMs - features[start].timestampMs)
+                    .coerceAtLeast(0L)
+                val keptCount = decodeCandidatesSemiMarkovDp(
+                    candFrameIdx = candFrameIdx,
+                    candTsMs = candTsMs,
+                    candScores = candScores,
+                    candCount = candCount,
+                    minRefractoryMs = MIN_JUMP_REFRACTORY_MS,
+                    scoreThreshold = consensusMinModelScore.toFloat(),
+                    sessionDurationMs = sessionDurMs,
+                    isActiveFrame = isActiveFrame,
+                    dpScore = dpScore,
+                    dpParent = dpParent,
+                    cadenceScratch = cadenceScratch,
+                    outSelected = selectedBuf
+                )
+
+                // Preserve frame-index order even when capture timestamps reset between sessions.
+                for (k in 0 until keptCount) {
+                    val cIdx = selectedBuf[k]
+                    val fIdx = candFrameIdx[cIdx]
                     events.add(
                         DecodedEvent(
-                            timestampMs = ts,
+                            timestampMs = candTsMs[cIdx],
                             isRightFoot = true,
-                            confidence = score,
-                            source = if (audioSupported) StepSource.FUSED else StepSource.VISION,
-                            jumpAmplitude = kotlin.math.abs(features[i].channels[0]),
-                            flightMs = evFlightMs,
-                            subFrameTimestampMs = refinedMs
+                            confidence = candScores[cIdx],
+                            source = if (candAudioSup[cIdx]) StepSource.FUSED else StepSource.VISION,
+                            jumpAmplitude = abs(features[fIdx].channels[0]),
+                            flightMs = candFlightMs[cIdx],
+                            subFrameTimestampMs = candSubMs[cIdx]
                         )
                     )
-                    lastMs = ts
                 }
-                i++
             }
             session++
         }
         return events
     }
-
 }

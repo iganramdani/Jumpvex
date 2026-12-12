@@ -1,10 +1,12 @@
 package com.jumpropeai.ui.studio
 
+import android.graphics.RectF
 import android.graphics.SurfaceTexture
 import android.media.MediaPlayer
 import android.media.PlaybackParams
 import android.net.Uri
 import android.os.Build
+import android.os.SystemClock
 import android.view.HapticFeedbackConstants
 import android.view.Surface
 import android.view.TextureView
@@ -18,7 +20,6 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -32,13 +33,15 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ChevronLeft
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material3.DropdownMenu
@@ -57,6 +60,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -65,6 +69,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -79,12 +85,14 @@ import androidx.compose.ui.unit.min
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.jumpropeai.ai.PoseFrame
-import com.jumpropeai.ui.components.PoseOverlay
-import com.jumpropeai.ui.shared.SkeletonCoordinateMapper
+import com.jumpropeai.ui.shared.RopeArcProjection
+import com.jumpropeai.ui.shared.RopePhaseKalmanSolver
 import com.jumpropeai.ui.shared.SignatureGender
+import com.jumpropeai.ui.shared.SkeletonCoordinateMapper
 import com.jumpropeai.ui.shared.SkeletonStyle
+import com.jumpropeai.ui.shared.SkeletonStyleRenderer
 import com.jumpropeai.ui.shared.StudioPoseRenderMode
-import com.jumpropeai.ui.shared.findNearestPoseFrame
+import com.jumpropeai.ui.shared.resolveBracketingPoseFrames
 import com.jumpropeai.ui.theme.DeepMidnight
 import com.jumpropeai.ui.theme.IceMint
 import com.jumpropeai.ui.theme.IceMintSoft
@@ -94,17 +102,24 @@ import com.jumpropeai.ui.theme.MidnightSurface
 import com.jumpropeai.ui.theme.TextPrimary
 import com.jumpropeai.ui.theme.TextSecondary
 import com.jumpropeai.video.VideoAnalysisResult
-import kotlinx.coroutines.delay
+import com.jumpropeai.video.VideoTelemetryEvent
 import java.util.Locale
+import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.max
 
 private val TripMarkerCoral = Color(0xFFFB7185)
 private val TrickMarkerGold = Color(0xFFF59E0B)
+private const val AB_LOOP_HALF_WINDOW_MS = 1_500L
+private const val DRAG_SEEK_THROTTLE_MS = 50L
+private const val EXTERNAL_SCRUB_NOTIFY_INTERVAL_MS = 33L
+private const val TWO_PI_F = (2.0 * PI).toFloat()
+private const val HALF_PI_F = (PI / 2.0).toFloat()
 
 /**
- * Jumpvex v19 ([UI-08]) — Fit-Inside Pillarbox Video Studio Player with Frame-Step VAR,
- * Trip/Trick Timeline Markers + Haptic Tick, Bot-gated Avatar Skin Bar, & Playback Sub-Tab Callback.
+ * Jumpvex v20 ([UI-16]) — 60 FPS Sub-Frame Interpolated VAR Studio Player with 3D Rope Phase Arc,
+ * 1-Tap Trick/Trip A-B Looper, Fast Sync Scrubbing + Exact Release Seek, WCAG AA >= 48dp Controls,
+ * and Bot-gated Avatar Skin Bar.
  */
 @Composable
 fun StudioVideoPlayer(
@@ -132,6 +147,25 @@ fun StudioVideoPlayer(
     var activeSurface by remember(sourceUri) { mutableStateOf<Surface?>(null) }
     var isPrepared by remember(sourceUri) { mutableStateOf(false) }
     var isPlaying by remember(sourceUri) { mutableStateOf(false) }
+    var isDraggingTimeline by remember(sourceUri) { mutableStateOf(false) }
+    var displayTimeMs by remember(sourceUri) { mutableLongStateOf(scrubTimeMs) }
+
+    // 1-Tap Trick/Trip A-B Looper state
+    var abLoopEnabled by remember(sourceUri) { mutableStateOf(false) }
+    var abLoopStartMs by remember(sourceUri) { mutableLongStateOf(0L) }
+    var abLoopEndMs by remember(sourceUri) { mutableLongStateOf(0L) }
+
+    // Zero-GC 60 FPS skeleton + 3D rope arc renderer instances
+    val skeletonRenderer = remember(sourceUri) { SkeletonStyleRenderer() }
+    val ropePhaseSolver = remember(sourceUri) { RopePhaseKalmanSolver() }
+    val poseDestRect = remember { RectF() }
+    val poseBracketIndices = remember { IntArray(2) }
+
+    LaunchedEffect(scrubTimeMs, isPlaying, isDraggingTimeline) {
+        if (!isPlaying && !isDraggingTimeline) {
+            displayTimeMs = scrubTimeMs
+        }
+    }
 
     LaunchedEffect(forcePause, mediaPlayer) {
         if (forcePause) {
@@ -179,10 +213,32 @@ fun StudioVideoPlayer(
     val currentScrubTimeState by rememberUpdatedState(scrubTimeMs)
     val currentMarkersState by rememberUpdatedState(timelineMarkers)
     val currentOnScrubChanged by rememberUpdatedState(onScrubTimeChanged)
+    val currentPlaybackSpeed by rememberUpdatedState(playbackSpeed)
+    val currentAbLoopEnabled by rememberUpdatedState(abLoopEnabled)
+    val currentAbLoopStartMs by rememberUpdatedState(abLoopStartMs)
+    val currentAbLoopEndMs by rememberUpdatedState(abLoopEndMs)
+    val currentResult by rememberUpdatedState(result)
 
     fun triggerTickHaptic() {
         view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+    }
+
+    fun releasePlayerSafely() {
+        isPrepared = false
+        isPlaying = false
+        val mp = mediaPlayer
+        mediaPlayer = null
+        if (mp != null) {
+            runCatching { mp.setOnPreparedListener(null) }
+            runCatching { mp.setOnErrorListener(null) }
+            runCatching { mp.setSurface(null) }
+            runCatching { if (mp.isPlaying) mp.stop() }
+            runCatching { mp.release() }
+        }
+        val surf = activeSurface
+        activeSurface = null
+        runCatching { surf?.release() }
     }
 
     fun pauseIfPlaying() {
@@ -195,14 +251,77 @@ fun StudioVideoPlayer(
     fun stepFrame(deltaFrames: Int) {
         pauseIfPlaying()
         val next = StudioErgonomics.stepFrameTimestampMs(
-            currentMs = scrubTimeMs,
+            currentMs = displayTimeMs,
             durationMs = durationMs,
             deltaFrames = deltaFrames,
             frameStepMs = frameStepMs
         )
         triggerTickHaptic()
+        displayTimeMs = next
         onScrubTimeChanged(next)
-        if (isPrepared) mediaPlayer?.seekToSafe(next)
+        if (isPrepared) mediaPlayer?.seekToSafe(next, exact = true)
+    }
+
+    fun configureAbLoopAround(anchorMs: Long) {
+        val safeDur = durationMs.coerceAtLeast(1L)
+        val clampedAnchor = anchorMs.coerceIn(0L, safeDur)
+        val start = (clampedAnchor - AB_LOOP_HALF_WINDOW_MS).coerceIn(0L, safeDur)
+        val end = (clampedAnchor + AB_LOOP_HALF_WINDOW_MS).coerceIn(start, safeDur)
+        if (end - start >= 200L) {
+            abLoopStartMs = start
+            abLoopEndMs = end
+        } else {
+            abLoopStartMs = 0L
+            abLoopEndMs = safeDur
+        }
+    }
+
+    fun jumpToAdjacentMarker(direction: Int) {
+        val markers = currentMarkersState
+        if (markers.isEmpty()) return
+        val curMs = displayTimeMs
+        val target = if (direction < 0) {
+            markers.lastOrNull { it.timestampMs < curMs - 60L } ?: markers.last()
+        } else {
+            markers.firstOrNull { it.timestampMs > curMs + 60L } ?: markers.first()
+        }
+        triggerTickHaptic()
+        if (abLoopEnabled) {
+            configureAbLoopAround(target.timestampMs)
+            val seekTarget = abLoopStartMs
+            displayTimeMs = seekTarget
+            currentOnScrubChanged(seekTarget)
+            if (isPrepared) mediaPlayer?.seekToSafe(seekTarget, exact = true)
+        } else {
+            pauseIfPlaying()
+            displayTimeMs = target.timestampMs
+            currentOnScrubChanged(target.timestampMs)
+            if (isPrepared) mediaPlayer?.seekToSafe(target.timestampMs, exact = true)
+        }
+    }
+
+    fun toggleAbLoop() {
+        triggerTickHaptic()
+        if (abLoopEnabled) {
+            abLoopEnabled = false
+            return
+        }
+        val nearestMarker = findNearestMarker(currentMarkersState, displayTimeMs, maxDeltaMs = AB_LOOP_HALF_WINDOW_MS)
+        val anchor = nearestMarker?.timestampMs ?: displayTimeMs
+        configureAbLoopAround(anchor)
+        abLoopEnabled = true
+        val startMs = abLoopStartMs
+        displayTimeMs = startMs
+        currentOnScrubChanged(startMs)
+        val mp = mediaPlayer
+        if (mp != null && isPrepared) {
+            mp.seekToSafe(startMs, exact = true)
+            if (!isPlaying && !forcePause) {
+                applySpeedSafe(mp, playbackSpeed)
+                runCatching { mp.start() }
+                isPlaying = true
+            }
+        }
     }
 
     // Determine upright aspect ratio from pose frames or preview bitmap (fallback 9:16 or 16:9)
@@ -225,39 +344,92 @@ fun StudioVideoPlayer(
     DisposableEffect(sourceUri) {
         onDispose {
             onPlaybackStateChanged(false)
-            isPrepared = false
-            runCatching { mediaPlayer?.stop() }
-            runCatching { mediaPlayer?.release() }
-            mediaPlayer = null
-            runCatching { activeSurface?.release() }
-            activeSurface = null
+            skeletonRenderer.reset()
+            ropePhaseSolver.reset()
+            releasePlayerSafely()
         }
     }
 
+    // 60 FPS withFrameNanos sub-frame clock + 3D RopePhaseKalmanSolver + A-B Looper
     LaunchedEffect(isPlaying, isPrepared, mediaPlayer) {
-        while (isPlaying && isPrepared && mediaPlayer != null) {
-            val pos = runCatching { mediaPlayer?.currentPosition?.toLong() ?: currentScrubTimeState }
-                .getOrDefault(currentScrubTimeState)
-                .coerceIn(0L, max(1L, durationMs))
-            if (pos != currentScrubTimeState) {
-                currentOnScrubChanged(pos)
+        if (!isPlaying || !isPrepared || mediaPlayer == null) return@LaunchedEffect
+        val safeDur = max(1L, durationMs)
+        var lastFrameNanos = 0L
+        var smoothMs = displayTimeMs.toDouble().coerceIn(0.0, safeDur.toDouble())
+        var lastNotifiedWallMs = 0L
+        var prevTickMs = displayTimeMs
+
+        while (isPlaying && isPrepared) {
+            val mp = mediaPlayer ?: break
+            withFrameNanos { frameNanos ->
+                val rawPos = runCatching { mp.currentPosition.toLong() }
+                    .getOrDefault(smoothMs.toLong())
+                    .coerceIn(0L, safeDur)
+
+                val dtSec = if (lastFrameNanos == 0L) {
+                    0.016f
+                } else {
+                    ((frameNanos - lastFrameNanos).coerceIn(0L, 100_000_000L) / 1_000_000_000f)
+                }
+                lastFrameNanos = frameNanos
+
+                val spd = currentPlaybackSpeed.coerceIn(0.25f, 2.0f)
+                smoothMs += dtSec.toDouble() * 1000.0 * spd.toDouble()
+
+                // Anchor to MediaPlayer hardware clock if drift exceeds 80 ms or looped
+                if (abs(smoothMs - rawPos.toDouble()) > 80.0) {
+                    smoothMs = rawPos.toDouble()
+                }
+
+                // Enforce 1-Tap A-B Loop window
+                if (currentAbLoopEnabled && currentAbLoopEndMs > currentAbLoopStartMs) {
+                    if (smoothMs >= currentAbLoopEndMs.toDouble() || rawPos >= currentAbLoopEndMs) {
+                        mp.seekToSafe(currentAbLoopStartMs, exact = true)
+                        smoothMs = currentAbLoopStartMs.toDouble()
+                        prevTickMs = currentAbLoopStartMs
+                    }
+                }
+
+                val clampedMs = smoothMs.toLong().coerceIn(0L, safeDur)
+                displayTimeMs = clampedMs
+
+                // Advance Zero-GC RopePhaseKalmanSolver at 60 FPS
+                val res = currentResult
+                val events = res?.telemetryEvents
+                val localRpm = resolveCadenceRpm(events, clampedMs, res?.averageRpm ?: 0)
+                if (localRpm > 0f) {
+                    ropePhaseSolver.updateFromSpm(localRpm)
+                    ropePhaseSolver.predict(dtSec * spd)
+                    val passes = res?.visualPassTimestampsMs
+                    if (crossedTimestampInRange(passes, prevTickMs, clampedMs) ||
+                        crossedEventInRange(events, prevTickMs, clampedMs)
+                    ) {
+                        ropePhaseSolver.updateFromJumpPeak()
+                    }
+                }
+                prevTickMs = clampedMs
+
+                val nowWallMs = SystemClock.uptimeMillis()
+                if (clampedMs != currentScrubTimeState &&
+                    (nowWallMs - lastNotifiedWallMs >= EXTERNAL_SCRUB_NOTIFY_INTERVAL_MS ||
+                        abs(clampedMs - currentScrubTimeState) >= 80L)
+                ) {
+                    lastNotifiedWallMs = nowWallMs
+                    currentOnScrubChanged(clampedMs)
+                }
             }
-            delay(66L)
         }
     }
 
-    val activePose = remember(poseFrames, scrubTimeMs) {
-        findNearestPoseFrame(poseFrames, scrubTimeMs, maxDeltaMs = 180L)
+    val nearRopePass = remember(result, displayTimeMs) {
+        val passes = result?.visualPassTimestampsMs
+        hasPassNearMs(passes, displayTimeMs, windowMs = 85L)
     }
-    val nearRopePass = remember(result, scrubTimeMs) {
-        val passes = result?.visualPassTimestampsMs ?: LongArray(0)
-        passes.any { abs(it - scrubTimeMs) <= 85L }
+    val nearEvent = remember(result, displayTimeMs) {
+        findNearestEvent(result?.telemetryEvents, displayTimeMs, maxDeltaMs = 120L)
     }
-    val nearEvent = remember(result, scrubTimeMs) {
-        result?.telemetryEvents?.firstOrNull { abs(it.timestampMs - scrubTimeMs) <= 120L }
-    }
-    val nearMarker = remember(timelineMarkers, scrubTimeMs) {
-        timelineMarkers.firstOrNull { abs(it.timestampMs - scrubTimeMs) <= 140L }
+    val nearMarker = remember(timelineMarkers, displayTimeMs) {
+        findNearestMarker(timelineMarkers, displayTimeMs, maxDeltaMs = 140L)
     }
 
     val showVideoLayer = poseRenderMode != StudioPoseRenderMode.SKELETON_ONLY
@@ -293,7 +465,7 @@ fun StudioVideoPlayer(
                 val fitW = min(maxWidth, maxHeight * videoAspect)
                 val fitH = fitW / videoAspect
 
-                // Single Aspect-Locked Box wrapping both TextureView and PoseOverlay
+                // Single Aspect-Locked Box wrapping both TextureView and 60 FPS Interpolated Pose + Rope Arc Canvas
                 Box(
                     modifier = Modifier
                         .width(fitW)
@@ -301,99 +473,144 @@ fun StudioVideoPlayer(
                         .background(Color.Black)
                 ) {
                     key(sourceUri) {
-                    AndroidView(
-                        factory = { ctx ->
-                            TextureView(ctx).apply {
-                                surfaceTextureListener = object : TextureView.SurfaceTextureListener {
-                                    override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) {
-                                        isPrepared = false
-                                        runCatching { mediaPlayer?.stop() }
-                                        runCatching { mediaPlayer?.release() }
-                                        mediaPlayer = null
-                                        runCatching { activeSurface?.release() }
-                                        activeSurface = null
+                        AndroidView(
+                            factory = { ctx ->
+                                TextureView(ctx).apply {
+                                    surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                                        override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) {
+                                            releasePlayerSafely()
 
-                                        var surf: Surface? = null
-                                        var mp: MediaPlayer? = null
-                                        try {
-                                            surf = Surface(st)
-                                            mp = MediaPlayer()
-                                            mp.setDataSource(context, sourceUri)
-                                            mp.setSurface(surf)
-                                            mp.isLooping = true
-                                            mp.setOnErrorListener { _, _, _ ->
+                                            var surf: Surface? = null
+                                            var mp: MediaPlayer? = null
+                                            try {
+                                                surf = Surface(st)
+                                                mp = MediaPlayer()
+                                                mp.setDataSource(context, sourceUri)
+                                                mp.setSurface(surf)
+                                                mp.isLooping = true
+                                                mp.setOnErrorListener { _, _, _ ->
+                                                    isPrepared = false
+                                                    isPlaying = false
+                                                    onPlaybackStateChanged(false)
+                                                    true
+                                                }
+                                                mp.setOnPreparedListener { preparedMp ->
+                                                    if (mediaPlayer !== preparedMp) return@setOnPreparedListener
+                                                    isPrepared = true
+                                                    preparedMp.seekToSafe(currentScrubTimeState, exact = true)
+                                                }
+                                                activeSurface = surf
+                                                mediaPlayer = mp
+                                                mp.prepareAsync()
+                                            } catch (_: Exception) {
                                                 isPrepared = false
-                                                isPlaying = false
-                                                onPlaybackStateChanged(false)
-                                                true
+                                                if (mediaPlayer === mp) mediaPlayer = null
+                                                if (activeSurface === surf) activeSurface = null
+                                                runCatching { mp?.setSurface(null) }
+                                                runCatching { mp?.release() }
+                                                runCatching { surf?.release() }
                                             }
-                                            mp.setOnPreparedListener { preparedMp ->
-                                                if (mediaPlayer !== preparedMp) return@setOnPreparedListener
-                                                isPrepared = true
-                                                preparedMp.seekToSafe(currentScrubTimeState)
-                                            }
-                                            activeSurface = surf
-                                            mediaPlayer = mp
-                                            mp.prepareAsync()
-                                        } catch (_: Exception) {
-                                            isPrepared = false
-                                            if (mediaPlayer === mp) mediaPlayer = null
-                                            if (activeSurface === surf) activeSurface = null
-                                            runCatching { mp?.release() }
-                                            runCatching { surf?.release() }
                                         }
+
+                                        override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, w: Int, h: Int) = Unit
+
+                                        override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
+                                            onPlaybackStateChanged(false)
+                                            releasePlayerSafely()
+                                            return true
+                                        }
+
+                                        override fun onSurfaceTextureUpdated(st: SurfaceTexture) = Unit
                                     }
-
-                                    override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, w: Int, h: Int) = Unit
-
-                                    override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
-                                        isPrepared = false
-                                        isPlaying = false
-                                        onPlaybackStateChanged(false)
-                                        runCatching { mediaPlayer?.release() }
-                                        mediaPlayer = null
-                                        runCatching { activeSurface?.release() }
-                                        activeSurface = null
-                                        return true
+                                }
+                            },
+                            update = {
+                                val mp = mediaPlayer
+                                if (mp != null && isPrepared && !isPlaying && !isDraggingTimeline) {
+                                    val currentPos = runCatching { mp.currentPosition.toLong() }.getOrNull() ?: return@AndroidView
+                                    val diff = abs(currentPos - scrubTimeMs)
+                                    if (diff >= 25L) {
+                                        mp.seekToSafe(scrubTimeMs, exact = true)
                                     }
-
-                                    override fun onSurfaceTextureUpdated(st: SurfaceTexture) = Unit
                                 }
-                            }
-                        },
-                        update = {
-                            val mp = mediaPlayer
-                            if (mp != null && isPrepared && !isPlaying) {
-                                val currentPos = runCatching { mp.currentPosition.toLong() }.getOrNull() ?: return@AndroidView
-                                val diff = abs(currentPos - scrubTimeMs)
-                                if (diff >= 25L) {
-                                    mp.seekToSafe(scrubTimeMs)
-                                }
-                            }
-                        },
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .alpha(if (showVideoLayer) 1f else 0f)
-                    )
+                            },
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .alpha(if (showVideoLayer) 1f else 0f)
+                        )
                     }
 
                     if (showPoseLayer) {
-                        key(sourceUri) {
-                            PoseOverlay(
-                                poseFrame = activePose,
-                                isAirborne = nearEvent != null || nearRopePass,
-                                fitCenter = true,
-                                skeletonStyle = selectedSkeletonStyle,
-                                signatureGender = selectedSignatureGender,
-                                isLiveFrontCamera = false,
-                                isAsymmetryOrTripAlert = nearMarker?.type == TimelineMarkerType.TRIP,
-                                hologramOpacity = if (poseRenderMode == StudioPoseRenderMode.SKELETON_ONLY) {
-                                    1.0f
-                                } else {
-                                    SkeletonCoordinateMapper.HOLOGRAM_AVATAR_OPACITY
-                                },
-                                modifier = Modifier.fillMaxSize()
+                        val avatarOpacity = if (poseRenderMode == StudioPoseRenderMode.SKELETON_ONLY) {
+                            1.0f
+                        } else {
+                            SkeletonCoordinateMapper.HOLOGRAM_AVATAR_OPACITY
+                        }
+                        val isTripAlert = nearMarker?.type == TimelineMarkerType.TRIP
+                        val isAirborneNow = nearEvent != null || nearRopePass
+
+                        Canvas(modifier = Modifier.fillMaxSize()) {
+                            val tMs = displayTimeMs
+                            val poseFadeAlpha = resolveBracketingPoseFrames(
+                                poseFrames = poseFrames,
+                                timestampMs = tMs,
+                                outIndices = poseBracketIndices
                             )
+                            if (poseFadeAlpha <= 0.01f || poseBracketIndices[0] < 0 || poseBracketIndices[1] < 0) {
+                                skeletonRenderer.reset()
+                                return@Canvas
+                            }
+                            val frameA = poseFrames[poseBracketIndices[0]]
+                            val frameB = poseFrames[poseBracketIndices[1]]
+                            poseDestRect.set(0f, 0f, size.width, size.height)
+
+                            drawIntoCanvas { composeCanvas ->
+                                val nativeCanvas = composeCanvas.nativeCanvas
+                                skeletonRenderer.drawInterpolated(
+                                    canvas = nativeCanvas,
+                                    frameA = frameA,
+                                    frameB = frameB,
+                                    timestampMs = tMs,
+                                    destRect = poseDestRect,
+                                    style = selectedSkeletonStyle,
+                                    isAirborne = isAirborneNow,
+                                    fitCenter = true,
+                                    isLiveFrontCamera = false,
+                                    isAsymmetryOrTripAlert = isTripAlert,
+                                    hologramOpacity = avatarOpacity,
+                                    signatureGender = selectedSignatureGender,
+                                    fadeAlpha = poseFadeAlpha
+                                )
+
+                                // Wire 3D catenary rope phase arc for live VAR parity (Zero-GC)
+                                val cadenceRpm = resolveCadenceRpm(
+                                    events = result?.telemetryEvents,
+                                    timestampMs = tMs,
+                                    fallbackAvgRpm = result?.averageRpm ?: 0
+                                )
+                                if (cadenceRpm > 0f || isAirborneNow) {
+                                    val thetaRad = if (isPlaying && ropePhaseSolver.omegaRadPerSec > 0.1f) {
+                                        ropePhaseSolver.thetaRad
+                                    } else {
+                                        computeDeterministicRopeThetaRad(
+                                            timestampMs = tMs,
+                                            cadenceRpm = if (cadenceRpm > 0f) cadenceRpm else 120f,
+                                            passes = result?.visualPassTimestampsMs,
+                                            events = result?.telemetryEvents
+                                        )
+                                    }
+                                    skeletonRenderer.drawRopePhaseArc(
+                                        canvas = nativeCanvas,
+                                        width = size.width,
+                                        height = size.height,
+                                        frame = frameA,
+                                        thetaRad = thetaRad,
+                                        projection = RopeArcProjection.FRONT,
+                                        mirrorX = false,
+                                        fitCenter = true
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -426,7 +643,7 @@ fun StudioVideoPlayer(
                             text = String.format(
                                 Locale.US,
                                 "%05.2fs / %.1fs",
-                                scrubTimeMs / 1000.0,
+                                displayTimeMs / 1000.0,
                                 durationMs / 1000.0
                             ),
                             color = IceMint,
@@ -471,7 +688,7 @@ fun StudioVideoPlayer(
                     }
                 }
 
-                // Top-right Expand/Compact pill
+                // Top-right Expand/Compact pill (>= 48dp touch target)
                 Surface(
                     onClick = {
                         triggerTickHaptic()
@@ -500,9 +717,10 @@ fun StudioVideoPlayer(
 
             Spacer(Modifier.height(6.dp))
 
-            // Interactive VAR Timeline with Trip & Trick Markers + Haptic Tick on Marker Crossing
+            // Interactive VAR Timeline with Trip/Trick Markers, A-B Loop Band, & Fast Sync + Exact Release Scrubbing
             val tripTrianglePath = remember { Path() }
             var dragPrevMs by remember { mutableLongStateOf(0L) }
+            var lastDragSeekWallMs by remember { mutableLongStateOf(0L) }
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -514,30 +732,43 @@ fun StudioVideoPlayer(
                     Canvas(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(28.dp)
+                            .height(32.dp)
                             .pointerInput(sourceUri, durationMs) {
                                 detectTapGestures { offset ->
                                     if (durationMs <= 0L) return@detectTapGestures
                                     pauseIfPlaying()
                                     val frac = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
                                     val nextMs = (frac * durationMs).toLong().coerceIn(0L, durationMs)
-                                    val prevMs = currentScrubTimeState
-                                    val tappedNear = currentMarkersState.firstOrNull {
-                                        abs(it.timestampMs - nextMs) <= 180L
-                                    }
+                                    val prevMs = displayTimeMs
+                                    val tappedNear = findNearestMarker(currentMarkersState, nextMs, maxDeltaMs = 180L)
                                     val targetMs = tappedNear?.timestampMs ?: nextMs
                                     if (tappedNear != null || StudioErgonomics.findCrossedMarker(prevMs, targetMs, currentMarkersState) != null) {
                                         triggerTickHaptic()
                                     }
+                                    displayTimeMs = targetMs
                                     currentOnScrubChanged(targetMs)
-                                    if (isPrepared) mediaPlayer?.seekToSafe(targetMs)
+                                    if (isPrepared) mediaPlayer?.seekToSafe(targetMs, exact = true)
                                 }
                             }
                             .pointerInput(sourceUri, durationMs) {
                                 detectHorizontalDragGestures(
                                     onDragStart = {
+                                        isDraggingTimeline = true
                                         pauseIfPlaying()
-                                        dragPrevMs = currentScrubTimeState
+                                        dragPrevMs = displayTimeMs
+                                        lastDragSeekWallMs = 0L
+                                    },
+                                    onDragEnd = {
+                                        isDraggingTimeline = false
+                                        if (isPrepared) {
+                                            mediaPlayer?.seekToSafe(dragPrevMs, exact = true)
+                                        }
+                                    },
+                                    onDragCancel = {
+                                        isDraggingTimeline = false
+                                        if (isPrepared) {
+                                            mediaPlayer?.seekToSafe(dragPrevMs, exact = true)
+                                        }
                                     },
                                     onHorizontalDrag = { change, _ ->
                                         change.consume()
@@ -548,7 +779,13 @@ fun StudioVideoPlayer(
                                             triggerTickHaptic()
                                         }
                                         dragPrevMs = nextMs
+                                        displayTimeMs = nextMs
                                         currentOnScrubChanged(nextMs)
+                                        val nowWallMs = SystemClock.uptimeMillis()
+                                        if (isPrepared && (nowWallMs - lastDragSeekWallMs >= DRAG_SEEK_THROTTLE_MS)) {
+                                            lastDragSeekWallMs = nowWallMs
+                                            mediaPlayer?.seekToSafe(nextMs, exact = false)
+                                        }
                                     }
                                 )
                             }
@@ -558,8 +795,9 @@ fun StudioVideoPlayer(
                         if (w <= 12f || h <= 0f) return@Canvas
                         val trackH = 6f
                         val trackTop = (h - trackH) * 0.5f
+                        val safeDur = durationMs.coerceAtLeast(1L).toFloat()
                         val progressFrac = if (durationMs > 0L) {
-                            (scrubTimeMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+                            (displayTimeMs.toFloat() / safeDur).coerceIn(0f, 1f)
                         } else {
                             0f
                         }
@@ -577,8 +815,32 @@ fun StudioVideoPlayer(
                             size = Size(w * progressFrac, trackH)
                         )
 
+                        // Active A-B Loop highlight window
+                        if (abLoopEnabled && abLoopEndMs > abLoopStartMs && durationMs > 0L) {
+                            val startX = ((abLoopStartMs.toFloat() / safeDur) * w).coerceIn(0f, w)
+                            val endX = ((abLoopEndMs.toFloat() / safeDur) * w).coerceIn(startX, w)
+                            drawRect(
+                                color = TrickMarkerGold.copy(alpha = 0.24f),
+                                topLeft = Offset(startX, trackTop - 5f),
+                                size = Size((endX - startX).coerceAtLeast(2f), trackH + 10f)
+                            )
+                            drawLine(
+                                color = TrickMarkerGold,
+                                start = Offset(startX, trackTop - 6f),
+                                end = Offset(startX, trackTop + trackH + 6f),
+                                strokeWidth = 2.4f
+                            )
+                            drawLine(
+                                color = TrickMarkerGold,
+                                start = Offset(endX, trackTop - 6f),
+                                end = Offset(endX, trackTop + trackH + 6f),
+                                strokeWidth = 2.4f
+                            )
+                        }
+
                         // Trip (Coral triangle) & Trick (Gold dot) markers
-                        for (marker in timelineMarkers) {
+                        for (i in timelineMarkers.indices) {
+                            val marker = timelineMarkers[i]
                             val mx = (marker.fraction * w).coerceIn(4f, w - 4f)
                             if (marker.type == TimelineMarkerType.TRIP) {
                                 tripTrianglePath.reset()
@@ -617,26 +879,46 @@ fun StudioVideoPlayer(
                         )
                     }
 
-                    if (timelineMarkers.isNotEmpty()) {
+                    if (timelineMarkers.isNotEmpty() || abLoopEnabled) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            val tripCount = timelineMarkers.count { it.type == TimelineMarkerType.TRIP }
-                            val trickCount = timelineMarkers.count { it.type == TimelineMarkerType.TRICK }
+                            val tripCount = remember(timelineMarkers) {
+                                timelineMarkers.count { it.type == TimelineMarkerType.TRIP }
+                            }
+                            val trickCount = remember(timelineMarkers) {
+                                timelineMarkers.count { it.type == TimelineMarkerType.TRICK }
+                            }
                             Text(
-                                text = "● $trickCount Tricks  ▲ $tripCount Trips",
-                                color = TextSecondary,
-                                fontSize = 10.sp,
+                                text = if (abLoopEnabled) {
+                                    String.format(
+                                        Locale.US,
+                                        "Loop %.1fs - %.1fs",
+                                        abLoopStartMs / 1000.0,
+                                        abLoopEndMs / 1000.0
+                                    )
+                                } else {
+                                    "$trickCount Tricks  •  $tripCount Trips"
+                                },
+                                color = if (abLoopEnabled) TrickMarkerGold else TextSecondary,
+                                style = TextStyle(
+                                    fontFeatureSettings = "tnum",
+                                    fontSize = 10.sp,
+                                    fontWeight = if (abLoopEnabled) FontWeight.Bold else FontWeight.Normal
+                                ),
                                 maxLines = 1,
                                 softWrap = false
                             )
                             Text(
                                 text = "${frameStepMs}ms/frame",
                                 color = IceMint.copy(alpha = 0.85f),
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.SemiBold,
+                                style = TextStyle(
+                                    fontFeatureSettings = "tnum",
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                ),
                                 maxLines = 1,
                                 softWrap = false
                             )
@@ -647,7 +929,7 @@ fun StudioVideoPlayer(
 
             Spacer(Modifier.height(6.dp))
 
-            // Row 1: [-1 Frame], Play/Pause, [+1 Frame], & Speed Dropdown (>= 48dp touch height)
+            // Row 1: [-1 Frame], Play/Pause, [+1 Frame], & Speed Dropdown (all >= 48dp WCAG AA touch targets)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -655,31 +937,34 @@ fun StudioVideoPlayer(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Surface(
                         onClick = { stepFrame(-1) },
-                        shape = RoundedCornerShape(10.dp),
+                        shape = RoundedCornerShape(12.dp),
                         color = MidnightElevated,
                         border = BorderStroke(1.dp, MidnightBorder),
-                        modifier = Modifier.defaultMinSize(minHeight = 40.dp)
+                        modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.SkipPrevious,
-                                contentDescription = "-1 Frame",
+                                contentDescription = "Previous frame",
                                 tint = TextPrimary,
                                 modifier = Modifier.size(16.dp)
                             )
                             Text(
                                 text = "-1 Frame",
                                 color = TextPrimary,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
+                                style = TextStyle(
+                                    fontFeatureSettings = "tnum",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold
+                                ),
                                 maxLines = 1,
                                 softWrap = false
                             )
@@ -695,6 +980,13 @@ fun StudioVideoPlayer(
                                 runCatching { mp.pause() }
                                 isPlaying = false
                             } else {
+                                if (abLoopEnabled && abLoopEndMs > abLoopStartMs &&
+                                    (displayTimeMs < abLoopStartMs || displayTimeMs >= abLoopEndMs)
+                                ) {
+                                    mp.seekToSafe(abLoopStartMs, exact = true)
+                                    displayTimeMs = abLoopStartMs
+                                    onScrubTimeChanged(abLoopStartMs)
+                                }
                                 applySpeedSafe(mp, playbackSpeed)
                                 runCatching { mp.start() }
                                 isPlaying = true
@@ -702,41 +994,44 @@ fun StudioVideoPlayer(
                         },
                         shape = CircleShape,
                         color = IceMint,
-                        modifier = Modifier.size(42.dp)
+                        modifier = Modifier.size(48.dp)
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
                                 imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                                 contentDescription = if (isPlaying) "Pause" else "Play",
                                 tint = DeepMidnight,
-                                modifier = Modifier.size(24.dp)
+                                modifier = Modifier.size(26.dp)
                             )
                         }
                     }
 
                     Surface(
                         onClick = { stepFrame(1) },
-                        shape = RoundedCornerShape(10.dp),
+                        shape = RoundedCornerShape(12.dp),
                         color = MidnightElevated,
                         border = BorderStroke(1.dp, MidnightBorder),
-                        modifier = Modifier.defaultMinSize(minHeight = 40.dp)
+                        modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
                             Text(
                                 text = "+1 Frame",
                                 color = TextPrimary,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
+                                style = TextStyle(
+                                    fontFeatureSettings = "tnum",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold
+                                ),
                                 maxLines = 1,
                                 softWrap = false
                             )
                             Icon(
                                 imageVector = Icons.Rounded.SkipNext,
-                                contentDescription = "+1 Frame",
+                                contentDescription = "Next frame",
                                 tint = TextPrimary,
                                 modifier = Modifier.size(16.dp)
                             )
@@ -744,32 +1039,35 @@ fun StudioVideoPlayer(
                     }
                 }
 
-                // 1-Button Speed Dropdown (0.25x, 0.5x, 0.75x, 1.0x)
+                // 1-Button Speed Dropdown (0.25x, 0.5x, 0.75x, 1.0x) — >= 48dp touch target
                 Box {
                     Surface(
                         onClick = { speedMenuExpanded = true },
-                        shape = RoundedCornerShape(10.dp),
+                        shape = RoundedCornerShape(12.dp),
                         color = MidnightElevated,
                         border = BorderStroke(1.dp, IceMint.copy(alpha = 0.5f)),
-                        modifier = Modifier.defaultMinSize(minHeight = 40.dp)
+                        modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
                                 text = formatSpeedLabel(playbackSpeed),
                                 color = IceMint,
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.Bold,
+                                style = TextStyle(
+                                    fontFeatureSettings = "tnum",
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Bold
+                                ),
                                 maxLines = 1,
                                 softWrap = false
                             )
                             Icon(
                                 imageVector = Icons.Rounded.KeyboardArrowDown,
-                                contentDescription = null,
+                                contentDescription = "Playback speed",
                                 tint = IceMint,
-                                modifier = Modifier.size(14.dp)
+                                modifier = Modifier.size(16.dp)
                             )
                         }
                     }
@@ -782,8 +1080,11 @@ fun StudioVideoPlayer(
                                 text = {
                                     Text(
                                         text = formatSpeedLabel(spd),
-                                        fontWeight = if (playbackSpeed == spd) FontWeight.Bold else FontWeight.Normal,
-                                        color = if (playbackSpeed == spd) IceMint else TextPrimary
+                                        style = TextStyle(
+                                            fontFeatureSettings = "tnum",
+                                            fontWeight = if (playbackSpeed == spd) FontWeight.Bold else FontWeight.Normal,
+                                            color = if (playbackSpeed == spd) IceMint else TextPrimary
+                                        )
                                     )
                                 },
                                 onClick = {
@@ -801,7 +1102,117 @@ fun StudioVideoPlayer(
 
             Spacer(Modifier.height(6.dp))
 
-            // Row 2: 3-Mode Pose Toggle (Video | Skeleton | Both) + Bot Toggle
+            // Row 1B: 1-Tap Trick/Trip A-B Looper Controls (<- Marker | Loop ±1.5s | Marker ->), all >= 48dp
+            val hasMarkers = timelineMarkers.isNotEmpty()
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(
+                    onClick = { if (hasMarkers) jumpToAdjacentMarker(-1) },
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (hasMarkers) MidnightElevated else DeepMidnight,
+                    border = BorderStroke(1.dp, if (hasMarkers) MidnightBorder else MidnightBorder.copy(alpha = 0.5f)),
+                    modifier = Modifier
+                        .weight(1f)
+                        .defaultMinSize(minHeight = 48.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ChevronLeft,
+                            contentDescription = "Previous marker",
+                            tint = if (hasMarkers) TextPrimary else TextSecondary.copy(alpha = 0.45f),
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = "Marker",
+                            color = if (hasMarkers) TextPrimary else TextSecondary.copy(alpha = 0.45f),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+
+                Surface(
+                    onClick = { toggleAbLoop() },
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (abLoopEnabled) IceMintSoft else MidnightElevated,
+                    border = BorderStroke(
+                        1.dp,
+                        if (abLoopEnabled) IceMint else MidnightBorder
+                    ),
+                    modifier = Modifier
+                        .weight(1.35f)
+                        .defaultMinSize(minHeight = 48.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Repeat,
+                            contentDescription = "Toggle A-B loop",
+                            tint = if (abLoopEnabled) IceMint else TextPrimary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = if (abLoopEnabled) "Looping ±1.5s" else "Loop ±1.5s",
+                            color = if (abLoopEnabled) IceMint else TextPrimary,
+                            style = TextStyle(
+                                fontFeatureSettings = "tnum",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+
+                Surface(
+                    onClick = { if (hasMarkers) jumpToAdjacentMarker(1) },
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (hasMarkers) MidnightElevated else DeepMidnight,
+                    border = BorderStroke(1.dp, if (hasMarkers) MidnightBorder else MidnightBorder.copy(alpha = 0.5f)),
+                    modifier = Modifier
+                        .weight(1f)
+                        .defaultMinSize(minHeight = 48.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Marker",
+                            color = if (hasMarkers) TextPrimary else TextSecondary.copy(alpha = 0.45f),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                        Icon(
+                            imageVector = Icons.Rounded.ChevronRight,
+                            contentDescription = "Next marker",
+                            tint = if (hasMarkers) TextPrimary else TextSecondary.copy(alpha = 0.45f),
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(6.dp))
+
+            // Row 2: 3-Mode Pose Toggle (Video | Skeleton | Both) + Bot Toggle (>= 48dp WCAG AA touch targets)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -814,14 +1225,14 @@ fun StudioVideoPlayer(
                             triggerTickHaptic()
                             onSelectPoseRenderMode(mode)
                         },
-                        shape = RoundedCornerShape(10.dp),
+                        shape = RoundedCornerShape(12.dp),
                         color = if (selected) IceMint else MidnightElevated,
                         border = BorderStroke(1.dp, if (selected) IceMint else MidnightBorder),
                         modifier = Modifier
                             .weight(1f)
-                            .defaultMinSize(minHeight = 38.dp)
+                            .defaultMinSize(minHeight = 48.dp)
                     ) {
-                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp)) {
+                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp)) {
                             Text(
                                 text = mode.label,
                                 color = if (selected) DeepMidnight else TextSecondary,
@@ -847,7 +1258,7 @@ fun StudioVideoPlayer(
                             )
                         }
                     },
-                    shape = RoundedCornerShape(10.dp),
+                    shape = RoundedCornerShape(12.dp),
                     color = when {
                         !showPoseLayer -> DeepMidnight
                         isBotActive -> IceMintSoft
@@ -861,9 +1272,9 @@ fun StudioVideoPlayer(
                             else -> MidnightBorder
                         }
                     ),
-                    modifier = Modifier.defaultMinSize(minHeight = 38.dp)
+                    modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                 ) {
-                    Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)) {
+                    Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
                         Text(
                             text = "Bot",
                             color = when {
@@ -932,12 +1343,14 @@ private fun formatSpeedLabel(spd: Float): String = when (spd) {
     else -> "1.0x"
 }
 
-private fun MediaPlayer.seekToSafe(timeMs: Long) {
+private fun MediaPlayer.seekToSafe(timeMs: Long, exact: Boolean = true) {
+    val safeMs = timeMs.coerceAtLeast(0L)
     runCatching {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            seekTo(timeMs, MediaPlayer.SEEK_CLOSEST)
+            val mode = if (exact) MediaPlayer.SEEK_CLOSEST else MediaPlayer.SEEK_PREVIOUS_SYNC
+            seekTo(safeMs, mode)
         } else {
-            seekTo(timeMs.toInt())
+            seekTo(safeMs.toInt())
         }
     }
 }
@@ -948,4 +1361,140 @@ private fun applySpeedSafe(mp: MediaPlayer, speed: Float) {
         params.speed = speed.coerceIn(0.25f, 2.0f)
         mp.playbackParams = params
     }
+}
+
+private fun hasPassNearMs(passes: LongArray?, timestampMs: Long, windowMs: Long): Boolean {
+    if (passes == null || passes.isEmpty()) return false
+    var lo = 0
+    var hi = passes.size
+    while (lo < hi) {
+        val mid = (lo + hi) ushr 1
+        if (passes[mid] < timestampMs) lo = mid + 1 else hi = mid
+    }
+    if (lo < passes.size && abs(passes[lo] - timestampMs) <= windowMs) return true
+    if (lo > 0 && abs(passes[lo - 1] - timestampMs) <= windowMs) return true
+    return false
+}
+
+private fun crossedTimestampInRange(passes: LongArray?, prevMs: Long, nextMs: Long): Boolean {
+    if (passes == null || passes.isEmpty() || nextMs <= prevMs) return false
+    var lo = 0
+    var hi = passes.size
+    while (lo < hi) {
+        val mid = (lo + hi) ushr 1
+        if (passes[mid] <= prevMs) lo = mid + 1 else hi = mid
+    }
+    return lo < passes.size && passes[lo] <= nextMs
+}
+
+private fun crossedEventInRange(events: List<VideoTelemetryEvent>?, prevMs: Long, nextMs: Long): Boolean {
+    if (events.isNullOrEmpty() || nextMs <= prevMs) return false
+    var lo = 0
+    var hi = events.size
+    while (lo < hi) {
+        val mid = (lo + hi) ushr 1
+        if (events[mid].timestampMs <= prevMs) lo = mid + 1 else hi = mid
+    }
+    return lo < events.size && events[lo].timestampMs <= nextMs
+}
+
+private fun findNearestEvent(
+    events: List<VideoTelemetryEvent>?,
+    timestampMs: Long,
+    maxDeltaMs: Long
+): VideoTelemetryEvent? {
+    if (events.isNullOrEmpty()) return null
+    var lo = 0
+    var hi = events.size
+    while (lo < hi) {
+        val mid = (lo + hi) ushr 1
+        if (events[mid].timestampMs < timestampMs) lo = mid + 1 else hi = mid
+    }
+    var best: VideoTelemetryEvent? = null
+    var bestDist = Long.MAX_VALUE
+    if (lo < events.size) {
+        val d = abs(events[lo].timestampMs - timestampMs)
+        if (d <= maxDeltaMs) {
+            best = events[lo]
+            bestDist = d
+        }
+    }
+    if (lo > 0) {
+        val d = abs(events[lo - 1].timestampMs - timestampMs)
+        if (d <= maxDeltaMs && d < bestDist) {
+            best = events[lo - 1]
+        }
+    }
+    return best
+}
+
+private fun findNearestMarker(
+    markers: List<StudioTimelineMarker>,
+    timestampMs: Long,
+    maxDeltaMs: Long
+): StudioTimelineMarker? {
+    if (markers.isEmpty()) return null
+    var lo = 0
+    var hi = markers.size
+    while (lo < hi) {
+        val mid = (lo + hi) ushr 1
+        if (markers[mid].timestampMs < timestampMs) lo = mid + 1 else hi = mid
+    }
+    var best: StudioTimelineMarker? = null
+    var bestDist = Long.MAX_VALUE
+    if (lo < markers.size) {
+        val d = abs(markers[lo].timestampMs - timestampMs)
+        if (d <= maxDeltaMs) {
+            best = markers[lo]
+            bestDist = d
+        }
+    }
+    if (lo > 0) {
+        val d = abs(markers[lo - 1].timestampMs - timestampMs)
+        if (d <= maxDeltaMs && d < bestDist) {
+            best = markers[lo - 1]
+        }
+    }
+    return best
+}
+
+private fun resolveCadenceRpm(
+    events: List<VideoTelemetryEvent>?,
+    timestampMs: Long,
+    fallbackAvgRpm: Int
+): Float {
+    val near = findNearestEvent(events, timestampMs, maxDeltaMs = 1_500L)
+    val rpm = near?.currentRpm ?: fallbackAvgRpm
+    return rpm.coerceIn(0, 600).toFloat()
+}
+
+private fun computeDeterministicRopeThetaRad(
+    timestampMs: Long,
+    cadenceRpm: Float,
+    passes: LongArray?,
+    events: List<VideoTelemetryEvent>?
+): Float {
+    val omega = (cadenceRpm.coerceIn(30f, 600f) / 60f) * TWO_PI_F
+    var anchorMs = 0L
+    if (passes != null && passes.isNotEmpty()) {
+        var lo = 0
+        var hi = passes.size
+        while (lo < hi) {
+            val mid = (lo + hi) ushr 1
+            if (passes[mid] < timestampMs) lo = mid + 1 else hi = mid
+        }
+        anchorMs = when {
+            lo == 0 -> passes[0]
+            lo >= passes.size -> passes[passes.size - 1]
+            timestampMs - passes[lo - 1] <= passes[lo] - timestampMs -> passes[lo - 1]
+            else -> passes[lo]
+        }
+    } else if (!events.isNullOrEmpty()) {
+        val near = findNearestEvent(events, timestampMs, maxDeltaMs = 30_000L)
+        if (near != null) anchorMs = near.timestampMs
+    }
+    val dtSec = (timestampMs - anchorMs) / 1000f
+    var theta = (HALF_PI_F + dtSec * omega) % TWO_PI_F
+    if (theta < 0f) theta += TWO_PI_F
+    return theta
 }

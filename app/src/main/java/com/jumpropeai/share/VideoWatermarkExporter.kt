@@ -79,7 +79,8 @@ data class VideoExportConfig(
     val muteAudio: Boolean = false,
     val hudPreset: HudPositionPreset = HudPositionPreset.BOTTOM_CARD,
     val resolutionPreset: ExportResolutionPreset = ExportResolutionPreset.FAST_SHARE_720P,
-    val watermarkMode: WatermarkVisibilityMode = WatermarkVisibilityMode.INTRO_AND_MILESTONE
+    val watermarkMode: WatermarkVisibilityMode = WatermarkVisibilityMode.INTRO_AND_MILESTONE,
+    val trimToActiveSet: Boolean = false
 )
 
 /**
@@ -97,8 +98,69 @@ object VideoWatermarkExporter {
         }
     }
 
-
     private const val MAX_OVERLAY_DIM = 1920
+    private const val ACTIVE_SET_TRIM_PADDING_MS = 1_500L
+    private const val CLEAN_MODE_REDRAW_BUCKET_US = 33_333L
+
+    @Volatile
+    private var studioTrimToActiveSetPreference: Boolean = false
+
+    fun setStudioTrimToActiveSetPreference(enabled: Boolean) {
+        studioTrimToActiveSetPreference = enabled
+    }
+
+    /**
+     * Computes a non-destructive active-set trim window (`firstJump - paddingMs` to `lastJump + paddingMs`)
+     * to remove tripod walk-in and walk-out idle footage while keeping `±1.5s` of breathing room.
+     * Returns `null` when no meaningful trim can be applied.
+     */
+    internal fun computeActiveSetTrimWindowMs(
+        telemetryEvents: List<VideoTelemetryEvent>,
+        totalDurationMs: Long,
+        paddingMs: Long = ACTIVE_SET_TRIM_PADDING_MS
+    ): Pair<Long, Long>? {
+        if (telemetryEvents.isEmpty() || totalDurationMs <= 1_000L) return null
+        var firstJumpMs = Long.MAX_VALUE
+        var lastJumpMs = Long.MIN_VALUE
+        for (i in telemetryEvents.indices) {
+            val ts = telemetryEvents[i].timestampMs
+            if (ts < firstJumpMs) firstJumpMs = ts
+            if (ts > lastJumpMs) lastJumpMs = ts
+        }
+        if (firstJumpMs == Long.MAX_VALUE || lastJumpMs == Long.MIN_VALUE) return null
+        val safePad = paddingMs.coerceAtLeast(0L)
+        val startMs = (firstJumpMs - safePad).coerceIn(0L, totalDurationMs)
+        val endMs = (lastJumpMs + safePad).coerceIn(startMs, totalDurationMs)
+        if (endMs - startMs < 500L) return null
+        if (startMs <= 0L && endMs >= totalDurationMs) return null
+        return startMs to endMs
+    }
+
+    /**
+     * Zero-GC `O(log N)` binary search checking whether any sorted [VideoTelemetryEvent]
+     * lies within `±windowMs` of [timestampMs].
+     */
+    internal fun hasEventNearMs(
+        events: List<VideoTelemetryEvent>,
+        timestampMs: Long,
+        windowMs: Long = 110L
+    ): Boolean {
+        val n = events.size
+        if (n == 0) return false
+        var lo = 0
+        var hi = n
+        while (lo < hi) {
+            val mid = (lo + hi) ushr 1
+            if (events[mid].timestampMs < timestampMs) {
+                lo = mid + 1
+            } else {
+                hi = mid
+            }
+        }
+        if (lo < n && abs(events[lo].timestampMs - timestampMs) <= windowMs) return true
+        if (lo > 0 && abs(events[lo - 1].timestampMs - timestampMs) <= windowMs) return true
+        return false
+    }
 
     @OptIn(UnstableApi::class)
     fun exportDynamicTelemetryVideo(
@@ -111,6 +173,7 @@ object VideoWatermarkExporter {
         overlayScale: Float,
         poseFrames: List<PoseFrame> = emptyList(),
         exportConfig: VideoExportConfig = VideoExportConfig(),
+        trimToActiveSet: Boolean = false,
         onProgress: (Int) -> Unit,
         onSuccess: (File, Boolean) -> Unit,
         onError: (String) -> Unit
@@ -128,7 +191,19 @@ object VideoWatermarkExporter {
             ExportVisualMode.SKELETON_ONLY -> if (exportConfig.skeletonBackdrop == SkeletonBackdrop.CHROMA_GREEN_00FF00) "SkeletonGreen" else "SkeletonBlack"
         }
         val resTag = if (exportConfig.resolutionPreset == ExportResolutionPreset.FAST_SHARE_720P) "720p" else "1080p"
-        val outFile = File(outDir, "Jumpvex_${modeSlug}_${resTag}_${System.currentTimeMillis()}.mp4")
+        val effectiveTrimToActiveSet = trimToActiveSet || exportConfig.trimToActiveSet || studioTrimToActiveSetPreference
+        val safeTotalDurationMs = totalDurationMs.coerceAtLeast(1000L)
+        val trimWindow = if (effectiveTrimToActiveSet) {
+            computeActiveSetTrimWindowMs(
+                telemetryEvents = telemetryEvents,
+                totalDurationMs = safeTotalDurationMs,
+                paddingMs = ACTIVE_SET_TRIM_PADDING_MS
+            )
+        } else {
+            null
+        }
+        val trimSlug = if (trimWindow != null) "_Trim" else ""
+        val outFile = File(outDir, "Jumpvex_${modeSlug}_${resTag}${trimSlug}_${System.currentTimeMillis()}.mp4")
 
         val fallbackSize = withContext(Dispatchers.IO) { readVideoDisplaySize(context, sourceVideoUri) }
         val (targetW, targetH) = VideoExportPolicy.computeTargetExportDimensions(
@@ -136,13 +211,15 @@ object VideoWatermarkExporter {
             sourceH = fallbackSize.second,
             preset = exportConfig.resolutionPreset
         )
+        val clipStartOffsetMs = trimWindow?.first ?: 0L
         val dynamicOverlay = DynamicTelemetryBitmapOverlay(
             appContext = context.applicationContext,
             session = session,
             events = telemetryEvents,
             poseFrames = poseFrames,
             exportConfig = exportConfig,
-            totalDurationMs = totalDurationMs.coerceAtLeast(1000L),
+            totalDurationMs = safeTotalDurationMs,
+            clipStartOffsetMs = clipStartOffsetMs,
             template = template,
             userOverlayScale = overlayScale,
             fallbackVideoWidth = targetW,
@@ -164,9 +241,19 @@ object VideoWatermarkExporter {
         videoEffects.add(overlayEffect)
         val effects = Effects(emptyList(), videoEffects)
 
+        val mediaItemBuilder = MediaItem.Builder().setUri(sourceVideoUri)
+        if (trimWindow != null) {
+            mediaItemBuilder.setClippingConfiguration(
+                MediaItem.ClippingConfiguration.Builder()
+                    .setStartPositionMs(trimWindow.first)
+                    .setEndPositionMs(trimWindow.second)
+                    .build()
+            )
+        }
+
         val removeAudio = exportConfig.muteAudio ||
             withContext(Dispatchers.IO) { !hasMuxableAacAudioTrack(context, sourceVideoUri) }
-        val editedMediaItem = EditedMediaItem.Builder(MediaItem.fromUri(sourceVideoUri))
+        val editedMediaItem = EditedMediaItem.Builder(mediaItemBuilder.build())
             .setRemoveAudio(removeAudio)
             .setEffects(effects)
             .build()
@@ -358,8 +445,8 @@ object VideoWatermarkExporter {
      * Frame-accurate Dynamic Telemetry + Skeleton Studio Media3 [BitmapOverlay].
      *
      * Reuses a single capped (`<= 1080p`) [Bitmap], [Canvas], and [SkeletonStyleRenderer].
-     * Renders frame-accurately at full video frame rate so skeleton layers, pop boosts,
-     * sparklines, Dual Concentric Arcs, and Apex Outro fades animate smoothly.
+     * Renders frame-accurately at full video frame rate when skeleton overlay is active,
+     * and quantizes clean HUD-only mode (`VIDEO_CLEAN`) to 30 Hz for faster mid-range exports.
      */
     @UnstableApi
     private class DynamicTelemetryBitmapOverlay(
@@ -369,6 +456,7 @@ object VideoWatermarkExporter {
         private val poseFrames: List<PoseFrame>,
         private val exportConfig: VideoExportConfig,
         private val totalDurationMs: Long,
+        private val clipStartOffsetMs: Long,
         private val template: WatermarkTemplate,
         private val userOverlayScale: Float,
         private val fallbackVideoWidth: Int,
@@ -411,8 +499,12 @@ object VideoWatermarkExporter {
             }
             val canvas = reusableCanvas ?: Canvas(bmp).also { reusableCanvas = it }
 
-            val timeMs = (presentationTimeUs / 1000L).coerceAtLeast(0L)
-            val bucket = presentationTimeUs
+            val timeMs = (presentationTimeUs / 1000L).coerceAtLeast(0L) + clipStartOffsetMs
+            val bucket = if (isPoseActive) {
+                presentationTimeUs
+            } else {
+                presentationTimeUs / CLEAN_MODE_REDRAW_BUCKET_US
+            }
             if (bucket != lastRenderedBucket) {
                 lastRenderedBucket = bucket
 
@@ -433,7 +525,7 @@ object VideoWatermarkExporter {
                     if (poseFadeAlpha > 0.01f && bracketIndices[0] >= 0 && bracketIndices[1] >= 0) {
                         val frameA = poseFrames[bracketIndices[0]]
                         val frameB = poseFrames[bracketIndices[1]]
-                        val isAirborne = events.any { abs(it.timestampMs - timeMs) <= 110L }
+                        val isAirborne = hasEventNearMs(events, timeMs, windowMs = 110L)
                         val w = bmp.width.toFloat()
                         val h = bmp.height.toFloat()
                         when (exportConfig.visualMode) {

@@ -28,6 +28,58 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
+      - name: Set up Rust Toolchain (arm64-v8a)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Cache Cargo & Rust Target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/.cargo/bin
+            app/src/main/rust/target
+          key: cargo-android-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('app/src/main/rust/Cargo.lock', 'app/src/main/rust/Cargo.toml', 'app/src/main/rust/src/**') }}
+          restore-keys: |
+            cargo-android-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Install cargo-ndk
+        run: |
+          if ! command -v cargo-ndk >/dev/null 2>&1; then
+            cargo install cargo-ndk --locked
+          fi
+          cargo-ndk --version
+
+      - name: Test Rust Core & Build arm64-v8a libjumpvex_core.so (16 KB Page Aligned)
+        run: |
+          cargo test --manifest-path app/src/main/rust/Cargo.toml
+          NDK_PATH="${ANDROID_NDK_HOME:-${ANDROID_NDK_LATEST_HOME:-}}"
+          if [ -z "$NDK_PATH" ] && [ -n "${ANDROID_HOME:-}" ] && [ -d "${ANDROID_HOME}/ndk" ]; then
+            NDK_PATH="$(find "${ANDROID_HOME}/ndk" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
+          fi
+          if [ -z "$NDK_PATH" ] || [ ! -d "$NDK_PATH" ]; then
+            echo "ERROR: Android NDK not found in ANDROID_NDK_HOME / ANDROID_NDK_LATEST_HOME / ANDROID_HOME/ndk"
+            exit 1
+          fi
+          export ANDROID_NDK_HOME="$NDK_PATH"
+          echo "ANDROID_NDK_HOME=$NDK_PATH" >> "$GITHUB_ENV"
+          mkdir -p app/src/main/jniLibs/arm64-v8a
+          RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384 -C target-feature=+neon,+fp-armv8" \
+            cargo ndk \
+            --manifest-path app/src/main/rust/Cargo.toml \
+            -t arm64-v8a \
+            -p 26 \
+            -o app/src/main/jniLibs \
+            build --release --features android
+          SO_PATH="app/src/main/jniLibs/arm64-v8a/libjumpvex_core.so"
+          test -f "$SO_PATH"
+          ls -lh "$SO_PATH"
+          if command -v readelf >/dev/null 2>&1; then
+            readelf -l "$SO_PATH" | grep -E "LOAD|0x4000" || true
+          fi
+
       - name: Setup Gradle Cache
         uses: gradle/actions/setup-gradle@v4
 

@@ -35,7 +35,10 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -153,6 +156,7 @@ fun StudioSpeedAndSplitsGraphs(
     modifier: Modifier = Modifier
 ) {
     val series: RichTelemetrySeries = result.telemetrySeries
+    val haptics = LocalHapticFeedback.current
     var showPerMinute by remember { mutableStateOf(true) }
     val decimated = remember(result) { decimateTelemetryPeakPreserving(series.points, 180) }
     val cachedStepPath = remember(result) { Path() }
@@ -223,8 +227,16 @@ fun StudioSpeedAndSplitsGraphs(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text("● Rope: $ropeLabel", color = IceMint, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                        Text("● Step: $stepLabel", color = SkyCyan, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Text(
+                            text = "● Rope: $ropeLabel",
+                            color = IceMint,
+                            style = TextStyle(fontFeatureSettings = "tnum", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        )
+                        Text(
+                            text = "● Step: $stepLabel",
+                            color = SkyCyan,
+                            style = TextStyle(fontFeatureSettings = "tnum", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        )
                     }
 
                     Spacer(Modifier.height(8.dp))
@@ -338,7 +350,10 @@ fun StudioSpeedAndSplitsGraphs(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("5-Second Pace Splits", color = TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("5-Second Pace Splits", color = TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                            Text("Tap any split to jump", color = TextSecondary, fontSize = 10.5.sp)
+                        }
                         val dropTxt = if (series.fatigueDropPct >= 0f) {
                             String.format(Locale.US, "Fatigue: -%.1f%%", series.fatigueDropPct)
                         } else {
@@ -347,39 +362,66 @@ fun StudioSpeedAndSplitsGraphs(
                         Text(
                             text = dropTxt,
                             color = if (series.fatigueDropPct <= 12f) IceMint else GoldAccent,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold
+                            style = TextStyle(fontFeatureSettings = "tnum", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         )
                     }
 
                     Spacer(Modifier.height(10.dp))
 
                     val maxSplitSteps = (series.splits5s.maxOfOrNull { it.totalSteps } ?: 1).coerceAtLeast(1)
+                    val safeDurationMs = result.durationMs.coerceAtLeast(0L)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(104.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            .height(112.dp),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
                         verticalAlignment = Alignment.Bottom
                     ) {
                         series.splits5s.take(8).forEach { sp ->
                             val frac = (sp.totalSteps.toFloat() / maxSplitSteps.toFloat()).coerceIn(0.08f, 1f)
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.Bottom
+                            val startMs = (sp.startSec.toLong() * 1000L).coerceIn(0L, safeDurationMs)
+                            val endMs = (sp.endSec.toLong() * 1000L).coerceAtLeast(startMs + 1L)
+                            val isActiveSplit = scrubTimeMs in startMs until endMs
+                            Surface(
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onScrubTimeChanged(startMs)
+                                },
+                                shape = RoundedCornerShape(8.dp),
+                                color = if (isActiveSplit) MidnightElevated else Color.Transparent,
+                                border = if (isActiveSplit) BorderStroke(1.dp, IceMint.copy(alpha = 0.65f)) else null,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .defaultMinSize(minHeight = 48.dp)
                             ) {
-                                Text("${sp.totalSteps}", color = IceMint, fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold)
-                                Spacer(Modifier.height(3.dp))
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height((58f * frac).dp)
-                                        .clip(RoundedCornerShape(topStart = 6.dp, topEnd = 6.dp))
-                                        .background(IceMint.copy(alpha = 0.85f))
-                                )
-                                Spacer(Modifier.height(4.dp))
-                                Text(sp.label, color = TextSecondary, fontSize = 10.sp, textAlign = TextAlign.Center, maxLines = 1)
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 2.dp, vertical = 4.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Bottom
+                                ) {
+                                    Text(
+                                        text = "${sp.totalSteps}",
+                                        color = if (isActiveSplit) IceMint else IceMint.copy(alpha = 0.9f),
+                                        style = TextStyle(fontFeatureSettings = "tnum", fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold),
+                                        maxLines = 1
+                                    )
+                                    Spacer(Modifier.height(3.dp))
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height((56f * frac).dp)
+                                            .clip(RoundedCornerShape(topStart = 6.dp, topEnd = 6.dp))
+                                            .background(if (isActiveSplit) IceMint else IceMint.copy(alpha = 0.72f))
+                                    )
+                                    Spacer(Modifier.height(4.dp))
+                                    Text(
+                                        text = sp.label,
+                                        color = if (isActiveSplit) TextPrimary else TextSecondary,
+                                        style = TextStyle(fontFeatureSettings = "tnum", fontSize = 10.sp, fontWeight = if (isActiveSplit) FontWeight.Bold else FontWeight.Normal),
+                                        textAlign = TextAlign.Center,
+                                        maxLines = 1
+                                    )
+                                }
                             }
                         }
                     }
@@ -438,8 +480,7 @@ fun StudioVarAndLegDriveGraphs(
                         Text(
                             text = "P=${(activePt.neuralVarProb * 100f).roundToInt()}%",
                             color = IceMint,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.ExtraBold
+                            style = TextStyle(fontFeatureSettings = "tnum", fontSize = 14.sp, fontWeight = FontWeight.ExtraBold)
                         )
                     }
 

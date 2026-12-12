@@ -7,6 +7,8 @@ import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.sin
+import kotlin.math.exp
+import kotlin.math.ln
 import kotlin.math.sqrt
 
 object JumpvexNativeBridge {
@@ -35,6 +37,21 @@ object JumpvexNativeBridge {
 
     const val WIND_HPF_DEFAULT_CUTOFF_HZ = 80.0f
     const val WIND_HPF_STATE_BYTES = 8
+    const val OPTICAL_OUT_BEST_SLOPE_OFFSET = 22 * 4
+    const val RADON_SLOPE_DIVISOR = 8
+
+    const val KALMAN_STATE_FLOATS = 8
+    const val KALMAN_STATE_BYTES = KALMAN_STATE_FLOATS * 4
+    const val KALMAN_OUT_THETA_OFFSET = 0
+    const val KALMAN_OUT_OMEGA_OFFSET = 4
+    const val KALMAN_OUT_RPM_OFFSET = 6 * 4
+
+    const val SUPERFLUX_OUT_FLOATS = 4
+    const val SUPERFLUX_OUT_BYTES = SUPERFLUX_OUT_FLOATS * 4
+    const val SUPERFLUX_OUT_IMPACT_OFFSET = 0
+    const val SUPERFLUX_OUT_WHOOSH_OFFSET = 4
+    const val SUPERFLUX_OUT_SFM_OFFSET = 8
+    const val SUPERFLUX_OUT_GATED_WHOOSH_OFFSET = 12
 
     private val isNativeLoaded = AtomicBoolean(false)
     private val hpssMedianScratch: ThreadLocal<FloatArray> = ThreadLocal.withInitial {
@@ -49,6 +66,10 @@ object JumpvexNativeBridge {
     private val opticalRowAvgScratch: ThreadLocal<FloatArray> = ThreadLocal.withInitial {
         FloatArray(OPTICAL_ROI_MAX_H)
     }
+    private val opticalDiffMapScratch: ThreadLocal<FloatArray> = ThreadLocal.withInitial {
+        FloatArray(OPTICAL_ROI_MAX_BYTES)
+    }
+    private val radonSlopes = intArrayOf(-2, -1, 0, 1, 2)
 
     init {
         try {
@@ -646,6 +667,576 @@ object JumpvexNativeBridge {
         return true
     }
 
+    private fun medianRowSignedDelta(
+        currDirect: ByteBuffer,
+        refDirect: ByteBuffer,
+        width: Int,
+        height: Int,
+        rowSort: FloatArray
+    ): Int {
+        for (r in 0 until height) {
+            val rowOff = r * width
+            var sSum = 0
+            for (c in 0 until width) {
+                val p = rowOff + c
+                sSum += (currDirect.get(p).toInt() and 0xFF) - (refDirect.get(p).toInt() and 0xFF)
+            }
+            rowSort[r] = sSum.toFloat() / width.toFloat()
+        }
+        for (i in 1 until height) {
+            val key = rowSort[i]
+            var j = i
+            while (j > 0 && rowSort[j - 1] > key) {
+                rowSort[j] = rowSort[j - 1]
+                j--
+            }
+            rowSort[j] = key
+        }
+        val mid = height ushr 1
+        val med = if ((height and 1) == 1) rowSort[mid] else 0.5f * (rowSort[mid - 1] + rowSort[mid])
+        return if (med.isFinite()) kotlin.math.round(med).toInt() else 0
+    }
+
+    /**
+     * Zero-GC 5-Slope Radon Slant-Stack (`m in {-2,-1,0,1,2}`) + optional 3-frame min-diff ([SIG-11]).
+     * Automatically falls back to pure-Kotlin Zero-GC math when native `.so` is unavailable on JVM CI.
+     */
+    fun evalOpticalRoiRadon3FrameDirect(
+        currDirect: ByteBuffer,
+        prevDirect: ByteBuffer,
+        prev2Direct: ByteBuffer,
+        bgMaskDirect: ByteBuffer,
+        stateDirect: ByteBuffer,
+        width: Int,
+        height: Int,
+        learnStaticMask: Boolean,
+        use3Frame: Boolean,
+        dtMs: Float = 33.333f
+    ): Boolean {
+        if (width <= 0 || height <= 0 || width > OPTICAL_ROI_MAX_W || height > OPTICAL_ROI_MAX_H) {
+            return false
+        }
+        val len = width * height
+        if (!currDirect.isDirect || !prevDirect.isDirect || !prev2Direct.isDirect ||
+            !bgMaskDirect.isDirect || !stateDirect.isDirect
+        ) {
+            return false
+        }
+        if (bgMaskDirect === currDirect || bgMaskDirect === prevDirect || bgMaskDirect === prev2Direct ||
+            bgMaskDirect === stateDirect || stateDirect === currDirect || stateDirect === prevDirect ||
+            stateDirect === prev2Direct
+        ) {
+            return false
+        }
+        if (currDirect.capacity() < len ||
+            prevDirect.capacity() < len ||
+            prev2Direct.capacity() < len ||
+            bgMaskDirect.capacity() < len ||
+            stateDirect.capacity() < OPTICAL_STATE_BYTES
+        ) {
+            return false
+        }
+        if (isNativeLoaded.get() && stateDirect.order() == ByteOrder.LITTLE_ENDIAN) {
+            val status = nativeEvalOpticalRoiRadon3FrameDirect(
+                currDirect,
+                prevDirect,
+                prev2Direct,
+                bgMaskDirect,
+                stateDirect,
+                width,
+                height,
+                learnStaticMask,
+                use3Frame,
+                dtMs
+            )
+            if (status == 1) return true
+            if (status == -5) return false
+        }
+
+        val rowSort = opticalSortScratch.get() ?: return false
+        val lineAvgs = opticalRowAvgScratch.get() ?: return false
+        val diffMap = opticalDiffMapScratch.get() ?: return false
+
+        var currSum = 0.0f
+        var prevSum = 0.0f
+        var edgeSum = 0.0f
+        for (r in 0 until height) {
+            val rowOff = r * width
+            for (c in 0 until width) {
+                val p = rowOff + c
+                val cur = currDirect.get(p).toInt() and 0xFF
+                val prv = prevDirect.get(p).toInt() and 0xFF
+                currSum += cur.toFloat()
+                prevSum += prv.toFloat()
+                val dx = if (c > 0) abs(cur - (currDirect.get(p - 1).toInt() and 0xFF)) else 0
+                val dy = if (r > 0) abs(cur - (currDirect.get(p - width).toInt() and 0xFF)) else 0
+                val edge = dx + dy
+                if (r > 0 && c > 0) {
+                    edgeSum += edge.toFloat()
+                }
+                if (learnStaticMask && edge >= 28) {
+                    val v = if (edge > 255) 255 else edge
+                    val curMask = bgMaskDirect.get(p).toInt() and 0xFF
+                    if (v > curMask) bgMaskDirect.put(p, v.toByte())
+                    if (c > 0 && v > (bgMaskDirect.get(p - 1).toInt() and 0xFF)) bgMaskDirect.put(p - 1, v.toByte())
+                    if (c + 1 < width && v > (bgMaskDirect.get(p + 1).toInt() and 0xFF)) bgMaskDirect.put(p + 1, v.toByte())
+                    if (r > 0 && v > (bgMaskDirect.get(p - width).toInt() and 0xFF)) bgMaskDirect.put(p - width, v.toByte())
+                    if (r + 1 < height && v > (bgMaskDirect.get(p + width).toInt() and 0xFF)) bgMaskDirect.put(p + width, v.toByte())
+                }
+            }
+        }
+
+        val currMean = currSum / len.toFloat()
+        val prevMean = prevSum / len.toFloat()
+        val edgeDenom = if (width > 1 && height > 1) ((width - 1) * (height - 1)).toFloat() else len.toFloat()
+        val edgeContrast = flushDenormal(edgeSum / edgeDenom)
+
+        val medianDelta1Round = medianRowSignedDelta(currDirect, prevDirect, width, height, rowSort)
+        val medianDelta2Round = if (use3Frame) {
+            medianRowSignedDelta(currDirect, prev2Direct, width, height, rowSort)
+        } else {
+            0
+        }
+
+        val globalDelta = currMean - prevMean
+        var head = (stateDirect.getInt(8 * 4) and 0x7FFF_FFFF) % OPTICAL_FLICKER_HISTORY
+        var count = stateDirect.getInt(9 * 4).coerceIn(0, OPTICAL_FLICKER_HISTORY)
+        stateDirect.putFloat(head * 4, if (globalDelta.isFinite()) globalDelta else 0.0f)
+        head = (head + 1) % OPTICAL_FLICKER_HISTORY
+        if (count < OPTICAL_FLICKER_HISTORY) count++
+        val active = count.coerceAtMost(OPTICAL_FLICKER_HISTORY)
+
+        var signFlips = 0
+        if (active >= 2) {
+            val firstPos = (head + OPTICAL_FLICKER_HISTORY - active) % OPTICAL_FLICKER_HISTORY
+            var prevD = stateDirect.getFloat(firstPos * 4)
+            for (idx in 1 until active) {
+                val pos = (head + OPTICAL_FLICKER_HISTORY - active + idx) % OPTICAL_FLICKER_HISTORY
+                val curD = stateDirect.getFloat(pos * 4)
+                if (prevD * curD < -16.0f) {
+                    signFlips++
+                }
+                prevD = curD
+            }
+        }
+
+        var totalCentered = 0.0f
+        for (p in 0 until len) {
+            val curI = currDirect.get(p).toInt() and 0xFF
+            val d1 = abs((curI - (prevDirect.get(p).toInt() and 0xFF)) - medianDelta1Round)
+            var mag = if (use3Frame) {
+                val d2 = abs((curI - (prev2Direct.get(p).toInt() and 0xFF)) - medianDelta2Round)
+                (if (d1 < d2) d1 else d2).toFloat()
+            } else {
+                d1.toFloat()
+            }
+            if ((bgMaskDirect.get(p).toInt() and 0xFF) >= 28) {
+                mag *= 0.25f
+            }
+            diffMap[p] = mag
+            totalCentered += mag
+        }
+        val rawDiffEnergy = flushDenormal(totalCentered / len.toFloat())
+
+        val halfW = width ushr 1
+        val minValidCols = (width ushr 1).coerceAtLeast(1)
+        var bestRawStreak = 0.0f
+        var bestSlope = 0
+        var bestPeakLine = 0.0f
+        var bestBroadRows = 0
+        var bestValidRows = 0
+
+        for (sIdx in 0 until radonSlopes.size) {
+            val slope = radonSlopes[sIdx]
+            var peakLine = 0.0f
+            var secondLine = 0.0f
+            var meanLine = 0.0f
+            var validRows = 0
+
+            for (r0 in 0 until height) {
+                var lineSum = 0.0f
+                var validCols = 0
+                for (c in 0 until width) {
+                    val rr = r0 + (slope * (c - halfW)) / RADON_SLOPE_DIVISOR
+                    if (rr in 0 until height) {
+                        lineSum += diffMap[rr * width + c]
+                        validCols++
+                    }
+                }
+                if (validCols >= minValidCols) {
+                    val avg = lineSum / validCols.toFloat()
+                    lineAvgs[validRows++] = avg
+                    meanLine += avg
+                    if (avg > peakLine) {
+                        secondLine = peakLine
+                        peakLine = avg
+                    } else if (avg > secondLine) {
+                        secondLine = avg
+                    }
+                }
+            }
+
+            if (validRows == 0) continue
+            meanLine /= validRows.toFloat()
+            val top2 = 0.65f * peakLine + 0.35f * secondLine
+            val slopeStreak = flushDenormal((top2 - meanLine * 0.38f).coerceAtLeast(0.0f))
+
+            var broadRows = 0
+            if (peakLine > 1.0f) {
+                val thresh = 0.45f * peakLine
+                for (k in 0 until validRows) {
+                    if (lineAvgs[k] >= thresh) broadRows++
+                }
+            }
+
+            if (slopeStreak > bestRawStreak || (bestValidRows == 0 && slope == 0)) {
+                bestRawStreak = slopeStreak
+                bestSlope = if (slopeStreak > 0.0f) slope else 0
+                bestPeakLine = peakLine
+                bestBroadRows = broadRows
+                bestValidRows = validRows
+            }
+        }
+
+        val safeDt = if (dtMs.isFinite() && dtMs > 0.0f) dtMs else 33.333f
+        if (safeDt < 0.0f) return false
+        val flickerRatio = flushDenormal((abs(globalDelta) / (abs(globalDelta) + bestRawStreak + 1e-4f)).coerceIn(0.0f, 1.0f))
+        val broadBand = bestPeakLine > 1.0f && bestValidRows > 0 && bestBroadRows * 3 > bestValidRows
+        val isAcOscillation = signFlips >= 3
+        val isFlickerSuppressed = (isAcOscillation && (broadBand || bestRawStreak < 12.0f)) ||
+            (abs(globalDelta) >= 10.0f && bestRawStreak < 6.0f)
+        val streakEnergy = if (isFlickerSuppressed) 0.0f else bestRawStreak
+        val finalSlope = if (isFlickerSuppressed) 0 else bestSlope
+
+        stateDirect.putInt(8 * 4, head)
+        stateDirect.putInt(9 * 4, count)
+        stateDirect.putFloat(OPTICAL_OUT_STREAK_OFFSET, streakEnergy)
+        stateDirect.putFloat(OPTICAL_OUT_RAW_DIFF_OFFSET, rawDiffEnergy)
+        stateDirect.putFloat(OPTICAL_OUT_MEAN_LUMA_OFFSET, flushDenormal(currMean))
+        stateDirect.putFloat(OPTICAL_OUT_EDGE_CONTRAST_OFFSET, edgeContrast)
+        stateDirect.putFloat(OPTICAL_OUT_FLICKER_RATIO_OFFSET, flickerRatio)
+        stateDirect.putFloat(OPTICAL_OUT_FLICKER_SUPPRESSED_OFFSET, if (isFlickerSuppressed) 1.0f else 0.0f)
+        stateDirect.putFloat(OPTICAL_OUT_BEST_SLOPE_OFFSET, finalSlope.toFloat())
+        return true
+    }
+
+    private fun remEuclidTau(angle: Float, tau: Float): Float {
+        if (!angle.isFinite()) return 0.0f
+        var a = angle % tau
+        if (a < 0.0f) a += tau
+        return a
+    }
+
+    private fun wrapPi(angle: Float, pi: Float, tau: Float): Float {
+        if (!angle.isFinite()) return 0.0f
+        var a = (angle + pi) % tau
+        if (a < 0.0f) a += tau
+        return a - pi
+    }
+
+    /**
+     * Zero-GC 2-state [phase_rad, angular_vel_rad_s] Kalman solver step backed by a 32-byte DirectByteBuffer.
+     */
+    fun ropePhaseKalmanStepDirect(
+        stateDirect: ByteBuffer,
+        dtSec: Float,
+        hasBottomHit: Boolean,
+        measurementNoiseVar: Float = 0.05f,
+        initialRpm: Float = 120.0f
+    ): Boolean {
+        if (!stateDirect.isDirect || stateDirect.capacity() < KALMAN_STATE_BYTES) return false
+        if (isNativeLoaded.get() && stateDirect.order() == ByteOrder.LITTLE_ENDIAN) {
+            val status = nativeRopePhaseKalmanStepDirect(
+                stateDirect, dtSec, hasBottomHit, measurementNoiseVar, initialRpm
+            )
+            if (status == 1) return true
+        }
+
+        val pi = PI.toFloat()
+        val tau = (2.0 * PI).toFloat()
+        val initialized = stateDirect.getFloat(7 * 4)
+        var theta: Float
+        var omega: Float
+        var p00: Float
+        var p01: Float
+        var p10: Float
+        var p11: Float
+
+        if (initialized.isFinite() && initialized >= 0.5f) {
+            val rawTheta = stateDirect.getFloat(0)
+            val rawOmega = stateDirect.getFloat(4)
+            val rawP00 = stateDirect.getFloat(8)
+            val rawP01 = stateDirect.getFloat(12)
+            val rawP10 = stateDirect.getFloat(16)
+            val rawP11 = stateDirect.getFloat(20)
+            theta = if (rawTheta.isFinite()) remEuclidTau(rawTheta, tau) else 0.0f
+            omega = if (rawOmega.isFinite()) rawOmega.coerceIn(tau * 0.5f, tau * 12.0f) else tau * 2.0f
+            p00 = if (rawP00.isFinite() && rawP00 >= 1e-6f) rawP00 else 0.25f
+            p01 = if (rawP01.isFinite()) rawP01 else 0.0f
+            p10 = if (rawP10.isFinite()) rawP10 else 0.0f
+            p11 = if (rawP11.isFinite() && rawP11 >= 1e-6f) rawP11 else 1.0f
+        } else {
+            val rpm = if (initialRpm.isFinite() && initialRpm > 0.0f) initialRpm else 120.0f
+            theta = 0.0f
+            omega = tau * (rpm / 60.0f)
+            p00 = 0.25f
+            p01 = 0.0f
+            p10 = 0.0f
+            p11 = 1.0f
+        }
+
+        if (dtSec.isFinite() && dtSec > 0.0f) {
+            theta = remEuclidTau(theta + omega * dtSec, tau)
+            val qTheta = 0.02f * dtSec
+            val qOmega = 0.50f * dtSec
+            val p00New = p00 + dtSec * (p10 + p01) + dtSec * dtSec * p11 + qTheta
+            val p01New = p01 + dtSec * p11
+            val p10New = p10 + dtSec * p11
+            val p11New = p11 + qOmega
+            p00 = p00New
+            p01 = p01New
+            p10 = p10New
+            p11 = p11New
+        }
+
+        if (hasBottomHit) {
+            val rVar = if (measurementNoiseVar.isFinite() && measurementNoiseVar >= 0.0f) {
+                measurementNoiseVar
+            } else {
+                0.05f
+            }
+            val innovation = wrapPi(0.0f - theta, pi, tau)
+            val s = (p00 + rVar).coerceAtLeast(1e-5f)
+            val k0 = p00 / s
+            val k1 = p10 / s
+            theta = remEuclidTau(theta + k0 * innovation, tau)
+            omega = (omega + k1 * innovation).coerceIn(tau * 0.5f, tau * 12.0f)
+            val p00Old = p00
+            val p01Old = p01
+            p00 = (p00 - k0 * p00Old).coerceAtLeast(1e-6f)
+            p01 -= k0 * p01Old
+            p10 -= k1 * p00Old
+            p11 = (p11 - k1 * p01Old).coerceAtLeast(1e-6f)
+        }
+
+        val currentRpm = (omega / tau) * 60.0f
+        stateDirect.putFloat(0, theta)
+        stateDirect.putFloat(4, omega)
+        stateDirect.putFloat(8, p00)
+        stateDirect.putFloat(12, p01)
+        stateDirect.putFloat(16, p10)
+        stateDirect.putFloat(20, p11)
+        stateDirect.putFloat(KALMAN_OUT_RPM_OFFSET, currentRpm)
+        stateDirect.putFloat(7 * 4, 1.0f)
+        return true
+    }
+
+    /**
+     * Zero-GC single-pass fused YUV420 -> (Packed Y + ARGB8888) converter ([CAM-06]).
+     */
+    fun yuv420ToYAndArgbDirect(
+        yDirect: ByteBuffer,
+        uDirect: ByteBuffer,
+        vDirect: ByteBuffer,
+        yRowStride: Int,
+        uvRowStride: Int,
+        uvPixelStride: Int,
+        width: Int,
+        height: Int,
+        outYDirect: ByteBuffer,
+        outArgbDirect: ByteBuffer
+    ): Boolean {
+        if (width <= 0 || height <= 0 || yRowStride < width || uvRowStride <= 0 || uvPixelStride <= 0) {
+            return false
+        }
+        if (!yDirect.isDirect || !uDirect.isDirect || !vDirect.isDirect ||
+            !outYDirect.isDirect || !outArgbDirect.isDirect
+        ) {
+            return false
+        }
+        if (outYDirect === yDirect || outYDirect === uDirect || outYDirect === vDirect ||
+            outArgbDirect === yDirect || outArgbDirect === uDirect || outArgbDirect === vDirect ||
+            outYDirect === outArgbDirect
+        ) {
+            return false
+        }
+        val pixels = width.toLong() * height.toLong()
+        val argbBytes = pixels * 4L
+        if (outYDirect.capacity().toLong() < pixels || outArgbDirect.capacity().toLong() < argbBytes) {
+            return false
+        }
+        val maxYIdx = (height - 1).toLong() * yRowStride.toLong() + (width - 1).toLong()
+        val uvRows = (height + 1) ushr 1
+        val uvCols = (width + 1) ushr 1
+        val maxUvIdx = (uvRows - 1).toLong() * uvRowStride.toLong() + (uvCols - 1).toLong() * uvPixelStride.toLong()
+        if (maxYIdx >= yDirect.capacity().toLong() ||
+            maxUvIdx >= uDirect.capacity().toLong() ||
+            maxUvIdx >= vDirect.capacity().toLong()
+        ) {
+            return false
+        }
+
+        if (isNativeLoaded.get() && outArgbDirect.order() == ByteOrder.LITTLE_ENDIAN) {
+            val status = nativeYuv420ToYAndArgbDirect(
+                yDirect, uDirect, vDirect, yRowStride, uvRowStride, uvPixelStride,
+                width, height, outYDirect, outArgbDirect
+            )
+            if (status == pixels.toInt()) return true
+            if (status == -5) return false
+        }
+
+        for (row in 0 until height) {
+            val yRowOff = row * yRowStride
+            val uvRowOff = (row ushr 1) * uvRowStride
+            val dstRowOff = row * width
+            var col = 0
+            while (col + 1 < width) {
+                val uvIdx = uvRowOff + (col ushr 1) * uvPixelStride
+                val d = (uDirect.get(uvIdx).toInt() and 0xFF) - 128
+                val e = (vDirect.get(uvIdx).toInt() and 0xFF) - 128
+                val rChr = 409 * e
+                val gChr = -100 * d - 208 * e
+                val bChr = 516 * d
+
+                val y0Byte = yDirect.get(yRowOff + col)
+                val y1Byte = yDirect.get(yRowOff + col + 1)
+                val idx0 = dstRowOff + col
+                val idx1 = idx0 + 1
+                outYDirect.put(idx0, y0Byte)
+                outYDirect.put(idx1, y1Byte)
+
+                val c0 = ((y0Byte.toInt() and 0xFF) - 16).coerceAtLeast(0) * 298
+                val r0 = ((c0 + rChr + 128) shr 8).coerceIn(0, 255)
+                val g0 = ((c0 + gChr + 128) shr 8).coerceIn(0, 255)
+                val b0 = ((c0 + bChr + 128) shr 8).coerceIn(0, 255)
+                outArgbDirect.putInt(idx0 * 4, (0xFF shl 24) or (r0 shl 16) or (g0 shl 8) or b0)
+
+                val c1 = ((y1Byte.toInt() and 0xFF) - 16).coerceAtLeast(0) * 298
+                val r1 = ((c1 + rChr + 128) shr 8).coerceIn(0, 255)
+                val g1 = ((c1 + gChr + 128) shr 8).coerceIn(0, 255)
+                val b1 = ((c1 + bChr + 128) shr 8).coerceIn(0, 255)
+                outArgbDirect.putInt(idx1 * 4, (0xFF shl 24) or (r1 shl 16) or (g1 shl 8) or b1)
+                col += 2
+            }
+            if (col < width) {
+                val uvIdx = uvRowOff + (col ushr 1) * uvPixelStride
+                val d = (uDirect.get(uvIdx).toInt() and 0xFF) - 128
+                val e = (vDirect.get(uvIdx).toInt() and 0xFF) - 128
+                val rChr = 409 * e
+                val gChr = -100 * d - 208 * e
+                val bChr = 516 * d
+
+                val y0Byte = yDirect.get(yRowOff + col)
+                val idx0 = dstRowOff + col
+                outYDirect.put(idx0, y0Byte)
+                val c0 = ((y0Byte.toInt() and 0xFF) - 16).coerceAtLeast(0) * 298
+                val r0 = ((c0 + rChr + 128) shr 8).coerceIn(0, 255)
+                val g0 = ((c0 + gChr + 128) shr 8).coerceIn(0, 255)
+                val b0 = ((c0 + bChr + 128) shr 8).coerceIn(0, 255)
+                outArgbDirect.putInt(idx0 * 4, (0xFF shl 24) or (r0 shl 16) or (g0 shl 8) or b0)
+            }
+        }
+        return true
+    }
+
+    /**
+     * Zero-GC Dual-Path SuperFlux + Spectral Flatness (SFM) audio helper ([SIG-12]).
+     */
+    fun dualPathSuperFluxSfmDirect(
+        currMagDirect: ByteBuffer,
+        prevMagDirect: ByteBuffer,
+        numBins: Int,
+        impactStart: Int,
+        impactEnd: Int,
+        whooshStart: Int,
+        whooshEnd: Int,
+        maxFilterRadius: Int = 1,
+        outDirect: ByteBuffer
+    ): Boolean {
+        if (numBins <= 0) return false
+        if (!currMagDirect.isDirect || !prevMagDirect.isDirect || !outDirect.isDirect) return false
+        if (outDirect === currMagDirect || outDirect === prevMagDirect) return false
+        val magBytes = numBins.toLong() * 4L
+        if (currMagDirect.capacity().toLong() < magBytes ||
+            prevMagDirect.capacity().toLong() < magBytes ||
+            outDirect.capacity() < SUPERFLUX_OUT_BYTES
+        ) {
+            return false
+        }
+        val isLittleEndian = currMagDirect.order() == ByteOrder.LITTLE_ENDIAN &&
+            prevMagDirect.order() == ByteOrder.LITTLE_ENDIAN &&
+            outDirect.order() == ByteOrder.LITTLE_ENDIAN
+        if (isNativeLoaded.get() && isLittleEndian) {
+            val status = nativeDualPathSuperFluxSfmDirect(
+                currMagDirect, prevMagDirect, numBins,
+                impactStart, impactEnd, whooshStart, whooshEnd, maxFilterRadius, outDirect
+            )
+            if (status == 1) return true
+            if (status == -5) return false
+        }
+
+        val radius = maxFilterRadius.coerceIn(0, 8)
+        val imp0 = impactStart.coerceIn(0, numBins)
+        val imp1 = impactEnd.coerceIn(0, numBins)
+        var impactSf = 0.0f
+        if (imp0 < imp1) {
+            for (k in imp0 until imp1) {
+                val lo = (k - radius).coerceAtLeast(0)
+                val hi = (k + radius).coerceAtMost(numBins - 1)
+                var refMax = 0.0f
+                for (j in lo..hi) {
+                    val s = sanitizeFlux(prevMagDirect.getFloat(j * 4))
+                    if (s > refMax) refMax = s
+                }
+                val cur = sanitizeFlux(currMagDirect.getFloat(k * 4))
+                val diff = cur - refMax
+                if (diff > 0.0f) impactSf += diff
+            }
+        }
+
+        val who0 = whooshStart.coerceIn(0, numBins)
+        val who1 = whooshEnd.coerceIn(0, numBins)
+        var whooshSf = 0.0f
+        var whooshSfm = 0.0f
+        if (who0 < who1) {
+            val eps = 1e-10
+            var logSum = 0.0
+            var powSum = 0.0
+            val count = (who1 - who0).toDouble()
+            for (k in who0 until who1) {
+                val lo = (k - radius).coerceAtLeast(0)
+                val hi = (k + radius).coerceAtMost(numBins - 1)
+                var refMax = 0.0f
+                for (j in lo..hi) {
+                    val s = sanitizeFlux(prevMagDirect.getFloat(j * 4))
+                    if (s > refMax) refMax = s
+                }
+                val cur = sanitizeFlux(currMagDirect.getFloat(k * 4))
+                val diff = cur - refMax
+                if (diff > 0.0f) whooshSf += diff
+                val pwr = cur.toDouble() * cur.toDouble()
+                powSum += pwr
+                logSum += ln(pwr + eps)
+            }
+            val arithMean = powSum / count
+            if (arithMean > 1e-12) {
+                val geomMean = exp(logSum / count)
+                whooshSfm = (geomMean / (arithMean + eps)).toFloat().coerceIn(0.0f, 1.0f)
+            }
+        }
+
+        val impOut = flushDenormal(impactSf)
+        val whoOut = flushDenormal(whooshSf)
+        val sfmWeight = ((whooshSfm - 0.08f) / 0.22f).coerceIn(0.0f, 1.0f)
+        val gatedWho = flushDenormal(whoOut * sfmWeight)
+
+        outDirect.putFloat(SUPERFLUX_OUT_IMPACT_OFFSET, impOut)
+        outDirect.putFloat(SUPERFLUX_OUT_WHOOSH_OFFSET, whoOut)
+        outDirect.putFloat(SUPERFLUX_OUT_SFM_OFFSET, flushDenormal(whooshSfm))
+        outDirect.putFloat(SUPERFLUX_OUT_GATED_WHOOSH_OFFSET, gatedWho)
+        return true
+    }
+
     @JvmStatic
     private external fun nativeInterpolatePeakMs(
         yPrev: Float,
@@ -710,5 +1301,55 @@ object JumpvexNativeBridge {
         count: Int,
         sampleRate: Float,
         cutoffHz: Float
+    ): Int
+
+    @JvmStatic
+    private external fun nativeEvalOpticalRoiRadon3FrameDirect(
+        currBuf: ByteBuffer,
+        prevBuf: ByteBuffer,
+        prev2Buf: ByteBuffer,
+        bgMaskBuf: ByteBuffer,
+        stateBuf: ByteBuffer,
+        width: Int,
+        height: Int,
+        learnStaticMask: Boolean,
+        use3Frame: Boolean,
+        dtMs: Float
+    ): Int
+
+    @JvmStatic
+    private external fun nativeRopePhaseKalmanStepDirect(
+        stateBuf: ByteBuffer,
+        dtSec: Float,
+        hasBottomHit: Boolean,
+        measurementNoiseVar: Float,
+        initialRpm: Float
+    ): Int
+
+    @JvmStatic
+    private external fun nativeYuv420ToYAndArgbDirect(
+        yBuf: ByteBuffer,
+        uBuf: ByteBuffer,
+        vBuf: ByteBuffer,
+        yRowStride: Int,
+        uvRowStride: Int,
+        uvPixelStride: Int,
+        width: Int,
+        height: Int,
+        outYBuf: ByteBuffer,
+        outArgbBuf: ByteBuffer
+    ): Int
+
+    @JvmStatic
+    private external fun nativeDualPathSuperFluxSfmDirect(
+        currMagBuf: ByteBuffer,
+        prevMagBuf: ByteBuffer,
+        numBins: Int,
+        impactStart: Int,
+        impactEnd: Int,
+        whooshStart: Int,
+        whooshEnd: Int,
+        maxFilterRadius: Int,
+        outBuf: ByteBuffer
     ): Int
 }

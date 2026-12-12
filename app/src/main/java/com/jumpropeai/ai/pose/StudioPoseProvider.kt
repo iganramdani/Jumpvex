@@ -1,6 +1,12 @@
 package com.jumpropeai.ai.pose
 
 import android.content.Context
+import android.opengl.EGL14
+import android.opengl.EGLConfig
+import android.opengl.EGLContext
+import android.opengl.EGLDisplay
+import android.opengl.EGLSurface
+import android.opengl.GLES20
 import android.util.Log
 import com.google.mediapipe.framework.image.BitmapImageBuilder
 import com.google.mediapipe.tasks.core.BaseOptions
@@ -43,6 +49,86 @@ class StudioPoseProvider(
         @Volatile
         var lastProcessGpuFallbackReason: String? = null
             private set
+
+        @Volatile
+        private var cachedGlRenderer: String? = null
+
+        /**
+         * [SIG-11] Probes actual `GLES20.glGetString(GLES20.GL_RENDERER)` via a lightweight 1x1
+         * EGL14 pbuffer context so `SocGpuBlacklist` accurately detects Mali-G52 / Adreno 5xx/610
+         * GPUs. Falls back safely to `""` on JVM/Robolectric unit tests where EGL14 is unavailable.
+         */
+        internal fun probeGlRendererSafely(): String {
+            cachedGlRenderer?.let { return it }
+            val probed = runCatching {
+                var display: EGLDisplay = EGL14.EGL_NO_DISPLAY
+                var surface: EGLSurface = EGL14.EGL_NO_SURFACE
+                var eglContext: EGLContext = EGL14.EGL_NO_CONTEXT
+                try {
+                    display = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
+                    if (display == EGL14.EGL_NO_DISPLAY) return@runCatching ""
+                    val version = IntArray(2)
+                    if (!EGL14.eglInitialize(display, version, 0, version, 1)) return@runCatching ""
+
+                    val configAttribs = intArrayOf(
+                        EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
+                        EGL14.EGL_SURFACE_TYPE, EGL14.EGL_PBUFFER_BIT,
+                        EGL14.EGL_RED_SIZE, 8,
+                        EGL14.EGL_GREEN_SIZE, 8,
+                        EGL14.EGL_BLUE_SIZE, 8,
+                        EGL14.EGL_NONE
+                    )
+                    val configs = arrayOfNulls<EGLConfig>(1)
+                    val numConfigs = IntArray(1)
+                    if (!EGL14.eglChooseConfig(display, configAttribs, 0, configs, 0, 1, numConfigs, 0) ||
+                        numConfigs[0] <= 0 || configs[0] == null
+                    ) {
+                        return@runCatching ""
+                    }
+                    val chosenConfig = configs[0]!!
+
+                    val surfaceAttribs = intArrayOf(
+                        EGL14.EGL_WIDTH, 1,
+                        EGL14.EGL_HEIGHT, 1,
+                        EGL14.EGL_NONE
+                    )
+                    surface = EGL14.eglCreatePbufferSurface(display, chosenConfig, surfaceAttribs, 0)
+                    if (surface == EGL14.EGL_NO_SURFACE) return@runCatching ""
+
+                    val contextAttribs = intArrayOf(
+                        EGL14.EGL_CONTEXT_CLIENT_VERSION, 2,
+                        EGL14.EGL_NONE
+                    )
+                    eglContext = EGL14.eglCreateContext(display, chosenConfig, EGL14.EGL_NO_CONTEXT, contextAttribs, 0)
+                    if (eglContext == EGL14.EGL_NO_CONTEXT) return@runCatching ""
+
+                    if (!EGL14.eglMakeCurrent(display, surface, surface, eglContext)) {
+                        return@runCatching ""
+                    }
+                    GLES20.glGetString(GLES20.GL_RENDERER)?.trim().orEmpty()
+                } finally {
+                    if (display != EGL14.EGL_NO_DISPLAY) {
+                        runCatching {
+                            EGL14.eglMakeCurrent(
+                                display,
+                                EGL14.EGL_NO_SURFACE,
+                                EGL14.EGL_NO_SURFACE,
+                                EGL14.EGL_NO_CONTEXT
+                            )
+                        }
+                        if (surface != EGL14.EGL_NO_SURFACE) {
+                            runCatching { EGL14.eglDestroySurface(display, surface) }
+                        }
+                        if (eglContext != EGL14.EGL_NO_CONTEXT) {
+                            runCatching { EGL14.eglDestroyContext(display, eglContext) }
+                        }
+                        runCatching { EGL14.eglTerminate(display) }
+                    }
+                }
+            }.getOrDefault("")
+            cachedGlRenderer = probed
+            return probed
+        }
     }
 
     private val appContext: Context = context.applicationContext
@@ -113,10 +199,11 @@ class StudioPoseProvider(
             rebuildCpuOnPoseThread("parallel_cpu_worker")
             return
         }
-        val gpuDecision = SocGpuBlacklist.evaluateCurrentDevice()
+        val probedRenderer = probeGlRendererSafely()
+        val gpuDecision = SocGpuBlacklist.evaluateCurrentDevice(renderer = probedRenderer)
         if (gpuDecision.forceCpuXnnpack) {
             val reason = "soc_gpu_blacklist:${gpuDecision.reason ?: "blacklisted"}"
-            Log.i(TAG, "Bypassing GPU delegate via SoC blacklist ($reason)")
+            Log.i(TAG, "Bypassing GPU delegate via SoC blacklist ($reason, renderer='$probedRenderer')")
             gpuDelegateFailedInProcess = true
             lastProcessGpuFallbackReason = reason
             rebuildCpuOnPoseThread(reason)

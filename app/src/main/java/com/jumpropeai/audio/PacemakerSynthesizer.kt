@@ -13,11 +13,14 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.PI
+import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sin
+import kotlin.math.sqrt
+import kotlin.math.tan
 
 enum class PacemakerMode(val label: String) {
     OFF("Off"),
@@ -27,11 +30,18 @@ enum class PacemakerMode(val label: String) {
 }
 
 /**
- * Jumpvex v6.1 / v19 - Sample-Accurate Procedural PCM Audio Pacemaker (+/-0.05 ms precision, 0 KB assets).
+ * Jumpvex v6.1 / v19 / [SIG-12] - Sample-Accurate Procedural PCM Audio Pacemaker (+/-0.05 ms precision, 0 KB assets).
  *
  * Eliminates coroutine delay() jitter by writing exact silent PCM sample spans directly into the
  * hardware AudioTrack ring stream, supporting 30 up to 300 RPM freestyle cadence training
  * with optional Bluetooth TWS audio latency compensation (-300..0 ms, default -150 ms).
+ *
+ * [SIG-12] Acoustic Separation:
+ * - Synthesizes crisp low-pass-shaped woodblock clicks strictly below 2.0 kHz (1150 Hz normal,
+ *   1520 Hz accent, 2-pole Butterworth LPF at 1850 Hz) so click harmonics do not leak into the
+ *   2.5-7.5 kHz airborne rope whoosh detection band.
+ * - Narrows the mic echo-mute window to 35 ms (down from 140 ms) so 200-300 RPM cadence training
+ *   never blinds the acoustic rope detector.
  */
 class PacemakerSynthesizer(
     private val onTickPlayed: (Long) -> Unit = {},
@@ -39,9 +49,14 @@ class PacemakerSynthesizer(
 ) {
     companion object {
         private const val SAMPLE_RATE = 22_050
-        private const val CLICK_SAMPLES = 440 // ~20 ms crisp percussive woodblock
+        private const val CLICK_SAMPLES = 396 // ~18 ms crisp low-pass-shaped woodblock
         private const val CHUNK_SILENCE_MAX = 2048
         private const val VISUAL_QUEUE_CAPACITY = 8
+
+        const val NORMAL_CLICK_FREQ_HZ = 1150.0
+        const val ACCENT_CLICK_FREQ_HZ = 1520.0
+        const val CLICK_LPF_CUTOFF_HZ = 1850.0
+        const val CLICK_ECHO_MUTE_MS = 35L
 
         const val DEFAULT_BLUETOOTH_OFFSET_MS = -150
         const val MIN_BLUETOOTH_OFFSET_MS = -300
@@ -67,8 +82,8 @@ class PacemakerSynthesizer(
     private val sessionToken = AtomicLong(0L)
     @Volatile
     private var activeTrack: AudioTrack? = null
-    private val normalClickPcm: ShortArray = synthesizeClick(freqHz = 1180.0, decay = 9.5)
-    private val accentClickPcm: ShortArray = synthesizeClick(freqHz = 1960.0, decay = 7.0)
+    private val normalClickPcm: ShortArray = synthesizeClick(freqHz = NORMAL_CLICK_FREQ_HZ, decay = 9.0)
+    private val accentClickPcm: ShortArray = synthesizeClick(freqHz = ACCENT_CLICK_FREQ_HZ, decay = 7.5)
     private val zeroPcm = ShortArray(CHUNK_SILENCE_MAX)
 
     // Bounded Zero-GC visual-beat delay queue serviced by a single reusable coroutine
@@ -139,7 +154,8 @@ class PacemakerSynthesizer(
                         else -> (beatIndex % 8 == 0)
                     }
                     val pcm = if (isAccent) accentClickPcm else normalClickPcm
-                    onTickPlayed(140L)
+                    // [SIG-12] Narrow 35 ms echo-mute window preserves 2.5-7.5 kHz rope whoosh detection at 200-300 RPM
+                    onTickPlayed(CLICK_ECHO_MUTE_MS)
                     val visualDelayMs = computeVisualBeatDelayMs(bluetoothOffsetMs)
                     val currentBeat = beatIndex
                     if (visualDelayMs > 0L) {
@@ -304,13 +320,41 @@ class PacemakerSynthesizer(
             .build()
     }.getOrNull()
 
+    /**
+     * Synthesizes a band-limited woodblock click strictly below 2.0 kHz:
+     * - Fundamental (1150 Hz normal / 1520 Hz accent) + sub-body (0.5x) + warm upper body (1.2x, <= 1824 Hz)
+     * - Raised-cosine 1.5 ms attack ramp to prevent broadband step transients above 2.5 kHz
+     * - 2-pole Butterworth low-pass filter at 1850 Hz to attenuate upper harmonics out of the rope whoosh band
+     */
     private fun synthesizeClick(freqHz: Double, decay: Double): ShortArray {
         val out = ShortArray(CLICK_SAMPLES)
+        val attackSamples = max(1, (SAMPLE_RATE * 0.0015).roundToInt())
+        val k = tan(PI * CLICK_LPF_CUTOFF_HZ / SAMPLE_RATE.toDouble())
+        val norm = 1.0 / (1.0 + sqrt(2.0) * k + k * k)
+        val b0 = k * k * norm
+        val b1 = 2.0 * b0
+        val b2 = b0
+        val a1 = 2.0 * (k * k - 1.0) * norm
+        val a2 = (1.0 - sqrt(2.0) * k + k * k) * norm
+        var z1 = 0.0
+        var z2 = 0.0
+
         for (i in 0 until CLICK_SAMPLES) {
             val t = i.toDouble() / SAMPLE_RATE.toDouble()
-            val env = exp(-decay * i.toDouble() / CLICK_SAMPLES.toDouble())
-            val wave = sin(2.0 * PI * freqHz * t) * 0.72 + sin(2.0 * PI * freqHz * 1.5 * t) * 0.28
-            out[i] = (wave * env * 22_000.0).roundToInt().coerceIn(-32767, 32767).toShort()
+            val attack = if (i < attackSamples) {
+                0.5 * (1.0 - cos(PI * i.toDouble() / attackSamples.toDouble()))
+            } else {
+                1.0
+            }
+            val env = attack * exp(-decay * i.toDouble() / CLICK_SAMPLES.toDouble())
+            val wave = sin(2.0 * PI * freqHz * t) * 0.72 +
+                sin(2.0 * PI * (freqHz * 0.5) * t) * 0.16 +
+                sin(2.0 * PI * (freqHz * 1.2) * t) * 0.12
+            val x = wave * env
+            val y = b0 * x + z1
+            z1 = b1 * x - a1 * y + z2
+            z2 = b2 * x - a2 * y
+            out[i] = (y * 23_500.0).roundToInt().coerceIn(-32767, 32767).toShort()
         }
         return out
     }

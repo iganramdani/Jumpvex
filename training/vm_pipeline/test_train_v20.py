@@ -361,7 +361,7 @@ class TrainV20Tests(unittest.TestCase):
         x_swing[0, :, 12] = torch.tensor([(-1.0) ** i * 2.0 for i in range(40)])
         c_rope = studio._kinematic_coupling(x_rope)
         c_swing = studio._kinematic_coupling(x_swing)
-        self.assertEqual(c_rope.shape[-1], 23)
+        self.assertEqual(c_rope.shape[-1], 27)
         self.assertTrue(torch.isfinite(c_rope).all() and torch.isfinite(c_swing).all())
         self.assertLess(float(c_rope[0, 20, 9]), 0.05)
         self.assertGreater(float(c_swing[0, 20, 9]), 1.5)
@@ -423,7 +423,7 @@ class TrainV20Tests(unittest.TestCase):
         x_high[0, :, 23] = wave
         c_low = studio._kinematic_coupling(x_low)
         c_high = studio._kinematic_coupling(x_high)
-        self.assertEqual(c_low.shape[-1], 23)
+        self.assertEqual(c_low.shape[-1], 27)
         self.assertLess(float(c_low[0, 20, 11]), 0.05)
         self.assertGreater(float(c_high[0, 20, 11]), 1.0)
         self.assertGreater(float(c_high[0, 20, 10]), 2.0)
@@ -460,7 +460,7 @@ class TrainV20Tests(unittest.TestCase):
         x_locked[0, :, 0] = sine
         x_locked[0, :, 20] = sine + 1.5
         c_locked = studio._kinematic_coupling(x_locked)
-        self.assertEqual(c_locked.shape[-1], 23)
+        self.assertEqual(c_locked.shape[-1], 27)
         self.assertTrue(torch.isfinite(c_locked).all())
         self.assertGreater(float(c_locked[0, 32, 15]), 1.2)    # wy_guard_mu tracks elevated ch20 baseline
         self.assertGreater(float(c_locked[0, 32, 16]), 0.70)   # wh_plv locks strongly to coherent oscillation
@@ -479,7 +479,7 @@ class TrainV20Tests(unittest.TestCase):
         x_per[0, :, 0] = wave
         x_per[0, :, 20] = wave
         c_per = v20.StudioMultiScaleGru._kinematic_coupling(x_per)
-        self.assertEqual(c_per.shape[-1], 23)
+        self.assertEqual(c_per.shape[-1], 27)
         self.assertGreater(float(c_per[0, 40, 17]), 0.65)  # hip_per
         self.assertGreater(float(c_per[0, 40, 18]), 0.65)  # wri_per
         # Non-periodic linear drift should score low periodicity
@@ -492,7 +492,7 @@ class TrainV20Tests(unittest.TestCase):
         # Short sequence (T=5 < max lag 19) must remain finite with exact shape
         x_short = torch.randn(1, 5, v20.NUM_CHANNELS)
         c_short = v20.StudioMultiScaleGru._kinematic_coupling(x_short)
-        self.assertEqual(tuple(c_short.shape), (1, 5, 23))
+        self.assertEqual(tuple(c_short.shape), (1, 5, 27))
         self.assertTrue(torch.isfinite(c_short).all())
 
 
@@ -506,7 +506,7 @@ class TrainV20Tests(unittest.TestCase):
         x_pos[0, :, 8] = 1.2
         x_pos[0, :, 9] = 1.2
         c_pos = v20.StudioMultiScaleGru._kinematic_coupling(x_pos)
-        self.assertEqual(c_pos.shape[-1], 23)
+        self.assertEqual(c_pos.shape[-1], 27)
         self.assertTrue(torch.isfinite(c_pos).all())
 
         # 2. Chaotic ropeless negative: low ch12 (-1.0), oscillating ch18 chaos, zero ch19, low foot pitch (-0.5)
@@ -914,6 +914,93 @@ class TrainV20Tests(unittest.TestCase):
                     '--no-exclude-ijrc',
                     '--output', str(root / 'ai08_fail.json'),
                 ])
+
+
+    def test_exp043_sig10_coupling_expected_count_loss_and_config_wiring(self):
+        # 1. [SIG-10] 27 derived channels: footPitch_LR_corr (23), ankle_LR_vcorr (24), amdf_60_360 (25), plv_wy_ank (26)
+        studio = v20.StudioMultiScaleGru(hidden=16).eval()
+        self.assertEqual(studio.stem.in_features, v20.NUM_CHANNELS + 27)
+        t = torch.arange(96, dtype=torch.float32)
+        wave = torch.sin(2.0 * math.pi * t / 15.0)
+        x_pos = torch.zeros((1, 96, v20.NUM_CHANNELS))
+        x_pos[0, :, 0] = wave
+        x_pos[0, :, 1] = wave
+        x_pos[0, :, 2] = wave
+        x_pos[0, :, 3] = wave
+        x_pos[0, :, 8] = wave
+        x_pos[0, :, 9] = wave
+        x_pos[0, :, 20] = torch.sin(2.0 * math.pi * t / 15.0 + 0.5)
+        c_pos = studio._kinematic_coupling(x_pos)
+        self.assertEqual(tuple(c_pos.shape), (1, 96, 27))
+        self.assertTrue(torch.isfinite(c_pos).all())
+        self.assertGreater(float(c_pos[0, 48, 23]), 0.85)  # footPitch_LR_corr in-phase
+        self.assertGreater(float(c_pos[0, 48, 24]), 0.85)  # ankle_LR_vcorr in-phase
+        self.assertGreater(float(c_pos[0, 48, 25]), 0.75)  # amdf_60_360 periodic bounce
+        self.assertGreater(float(c_pos[0, 48, 26]), 0.70)  # plv_wy_ank phase locked
+
+        # Anti-phase shuffle legs & silent bounce must separate cleanly
+        x_anti = torch.zeros((1, 96, v20.NUM_CHANNELS))
+        x_anti[0, :, 2] = wave
+        x_anti[0, :, 3] = -wave
+        x_anti[0, :, 8] = wave
+        x_anti[0, :, 9] = -wave
+        c_anti = studio._kinematic_coupling(x_anti)
+        self.assertTrue(torch.isfinite(c_anti).all())
+        self.assertLess(float(c_anti[0, 48, 23]), -0.85)  # footPitch_LR_corr anti-phase
+        self.assertLess(float(c_anti[0, 48, 24]), -0.85)  # ankle_LR_vcorr anti-phase
+        self.assertLess(float(c_anti[0, 48, 25]), 0.05)   # amdf_60_360 silent bounce -> ~0
+
+        # Short T=1 edge case with NaN safety
+        c_t1 = studio._kinematic_coupling(torch.zeros((1, 1, v20.NUM_CHANNELS)))
+        self.assertEqual(tuple(c_t1.shape), (1, 1, 27))
+        self.assertTrue(torch.isfinite(c_t1).all())
+
+        # 2. [AI-19] expected_count_loss: zero-jump gating, shift invariance, NaN safety, and monotonic count gradient
+        zero_logits = torch.full((2, 32, 19), -2.0, requires_grad=True)
+        zero_targets = torch.zeros((2, 32, 19))
+        mask = torch.ones((2, 32, 1))
+        l_zero = v20.expected_count_loss(zero_logits, zero_targets, mask=mask)
+        self.assertEqual(float(l_zero.item()), 0.0)
+        l_zero.backward()
+        self.assertEqual(float(zero_logits.grad.abs().max().item()), 0.0)
+
+        targets_pos = torch.zeros((1, 32, 19))
+        targets_pos[0, 8, 0] = 1.0
+        targets_pos[0, 16, 0] = 1.0
+        logits_aligned = torch.full((1, 32, 19), -8.0)
+        logits_aligned[0, 8, 0] = 8.0
+        logits_aligned[0, 16, 0] = 8.0
+        logits_shifted = torch.full((1, 32, 19), -8.0)
+        logits_shifted[0, 10, 0] = 8.0
+        logits_shifted[0, 18, 0] = 8.0
+        logits_under = torch.full((1, 32, 19), -8.0, requires_grad=True)
+
+        l_aligned = v20.expected_count_loss(logits_aligned, targets_pos, mask=torch.ones((1, 32, 1)))
+        l_shifted = v20.expected_count_loss(logits_shifted, targets_pos, mask=torch.ones((1, 32, 1)))
+        l_under = v20.expected_count_loss(logits_under, targets_pos, mask=torch.ones((1, 32, 1)))
+        self.assertAlmostEqual(float(l_aligned.item()), float(l_shifted.item()), places=5)
+        self.assertLess(float(l_aligned.item()), 0.02)
+        self.assertGreater(float(l_under.item()), float(l_aligned.item()) + 0.5)
+        l_under.backward()
+        self.assertTrue(torch.isfinite(logits_under.grad).all())
+
+        # NaN in padded frames ignored cleanly
+        logits_nan = logits_aligned.clone()
+        logits_nan[0, 24:, :3] = float('nan')
+        m_pad = torch.ones((1, 32, 1))
+        m_pad[0, 24:, 0] = 0.0
+        self.assertTrue(torch.isfinite(v20.expected_count_loss(logits_nan, targets_pos, mask=m_pad)))
+
+        # 3. Wave 9 Dual-Slot config schema wiring check
+        import json
+        cfg_a = json.loads(Path('training/configs/active_config.json').read_text(encoding='utf-8'))
+        self.assertIn('expected_count_weight', cfg_a['training'])
+        self.assertGreaterEqual(float(cfg_a['training']['expected_count_weight']), 0.0)
+        cfg_b_path = Path('training/configs/exp043b_config.json')
+        if cfg_b_path.is_file():
+            cfg_b = json.loads(cfg_b_path.read_text(encoding='utf-8'))
+            self.assertGreater(float(cfg_b['training']['expected_count_weight']), 0.0)
+            self.assertEqual(int(cfg_b['training']['soup_top_k']), 3)
 
 
 if __name__ == '__main__':

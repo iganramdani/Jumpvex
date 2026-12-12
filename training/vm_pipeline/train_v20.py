@@ -151,7 +151,7 @@ class StudioMultiScaleGru(nn.Module):
         self.register_buffer('channel_mask', ch_mask)
         self.shuffle_veto_scale = float(shuffle_veto_scale)
         self.shuffle_veto_thresh = float(shuffle_veto_thresh)
-        self.stem = nn.Linear(in_ch + 23, hidden)
+        self.stem = nn.Linear(in_ch + 27, hidden)
         self.gru = nn.GRU(hidden, hidden // 2, num_layers=2, batch_first=True, bidirectional=True, dropout=0.25)
         self.convs = nn.ModuleList(nn.Conv1d(hidden, hidden, 3, padding=d, dilation=d) for d in (1, 2, 4))
         se_mid = max(8, hidden // 4)
@@ -174,7 +174,7 @@ class StudioMultiScaleGru(nn.Module):
 
     @staticmethod
     def _kinematic_coupling(normed: torch.Tensor) -> torch.Tensor:
-        """Compute 23 ONNX-safe physical & 2nd-order kinematic invariants from normalized 24-ch pose."""
+        """Compute 27 ONNX-safe physical & 2nd-order kinematic invariants from normalized 24-ch pose."""
         diff = F.pad(normed[:, 1:, :] - normed[:, :-1, :], (0, 0, 1, 0))
         acc = F.pad(diff[:, 1:, :] - diff[:, :-1, :], (0, 0, 1, 0))
         d_ank_l, d_ank_r = diff[..., 2], diff[..., 3]
@@ -220,12 +220,28 @@ class StudioMultiScaleGru(nn.Module):
             plv_re = F.avg_pool1d(cr / cm, kernel_size=31, stride=1, padding=15)
             plv_im = F.avg_pool1d(ci / cm, kernel_size=31, stride=1, padding=15)
             wh_plv = torch.sqrt((plv_re.pow(2) + plv_im.pow(2)).clamp(min=1e-6)).squeeze(1).clamp(0.0, 1.0)
+            # [SIG-10] (d) plv_wy_ank: analytic quadrature PLV between ch20 (wristMidYRelHip) and ch01 (ankleBounce)
+            ank = normed[..., 1:2].transpose(1, 2)
+            ank_mu = F.avg_pool1d(ank, kernel_size=31, stride=1, padding=15)
+            ank_u = ank - ank_mu
+            ank_u_rms = torch.sqrt(F.avg_pool1d(ank_u.pow(2), kernel_size=31, stride=1, padding=15).clamp_min(1e-6))
+            d_ank_t = diff[..., 1:2].transpose(1, 2)
+            da_rms = torch.sqrt(F.avg_pool1d(d_ank_t.pow(2), kernel_size=31, stride=1, padding=15).clamp_min(1e-6))
+            ank_re = ank_u / ank_u_rms
+            ank_im = d_ank_t / da_rms
+            cr_a = wy_re * ank_re + wy_im * ank_im
+            ci_a = wy_im * ank_re - wy_re * ank_im
+            cm_a = torch.sqrt((cr_a.pow(2) + ci_a.pow(2)).clamp_min(1e-6))
+            plv_a_re = F.avg_pool1d(cr_a / cm_a, kernel_size=31, stride=1, padding=15)
+            plv_a_im = F.avg_pool1d(ci_a / cm_a, kernel_size=31, stride=1, padding=15)
+            plv_wy_ank = torch.sqrt((plv_a_re.pow(2) + plv_a_im.pow(2)).clamp_min(1e-6)).squeeze(1).clamp(0.0, 1.0)
         else:
             d_wy_mid = torch.zeros_like(d_w_z)
             wy_vol = torch.zeros_like(wz_vol)
             wh_phase = torch.zeros_like(wz_vol)
             wy_guard_mu = torch.zeros_like(wz_vol)
             wh_plv = torch.zeros_like(wz_vol)
+            plv_wy_ank = torch.zeros_like(wz_vol)
         # ONNX-safe 31-frame rolling jump-rope cadence periodicity (lags 9,12,15,19 = 1.6-3.3 Hz at 30fps)
         def _rolling_periodicity(sig_1ct: torch.Tensor) -> torch.Tensor:
             mu = F.avg_pool1d(sig_1ct, kernel_size=31, stride=1, padding=15)
@@ -271,6 +287,37 @@ class StudioMultiScaleGru(nn.Module):
         else:
             opt_leg_vol = torch.zeros_like(wz_vol)
             opt_rope_leg_diff = torch.zeros_like(wz_vol)
+        # [SIG-10] (a) footPitch_LR_corr: 31-frame rolling correlation between ch08 & ch09 (AUROC 0.763)
+        fp_l = normed[..., 8:9].transpose(1, 2)
+        fp_r = normed[..., 9:10].transpose(1, 2)
+        fp_l_u = fp_l - F.avg_pool1d(fp_l, kernel_size=31, stride=1, padding=15)
+        fp_r_u = fp_r - F.avg_pool1d(fp_r, kernel_size=31, stride=1, padding=15)
+        fp_cov = F.avg_pool1d(fp_l_u * fp_r_u, kernel_size=31, stride=1, padding=15)
+        fp_l_rms = torch.sqrt(F.avg_pool1d(fp_l_u.pow(2), kernel_size=31, stride=1, padding=15).clamp_min(1e-6))
+        fp_r_rms = torch.sqrt(F.avg_pool1d(fp_r_u.pow(2), kernel_size=31, stride=1, padding=15).clamp_min(1e-6))
+        foot_pitch_lr_corr = (fp_cov / (fp_l_rms * fp_r_rms).clamp_min(1e-6)).squeeze(1).clamp(-1.0, 1.0)
+        # [SIG-10] (b) ankle_LR_vcorr: 31-frame rolling correlation between L/R ankle vertical velocities (AUROC 0.686)
+        da_l = diff[..., 2:3].transpose(1, 2)
+        da_r = diff[..., 3:4].transpose(1, 2)
+        da_l_u = da_l - F.avg_pool1d(da_l, kernel_size=31, stride=1, padding=15)
+        da_r_u = da_r - F.avg_pool1d(da_r, kernel_size=31, stride=1, padding=15)
+        da_cov = F.avg_pool1d(da_l_u * da_r_u, kernel_size=31, stride=1, padding=15)
+        da_l_rms = torch.sqrt(F.avg_pool1d(da_l_u.pow(2), kernel_size=31, stride=1, padding=15).clamp_min(1e-6))
+        da_r_rms = torch.sqrt(F.avg_pool1d(da_r_u.pow(2), kernel_size=31, stride=1, padding=15).clamp_min(1e-6))
+        ankle_lr_vcorr = (da_cov / (da_l_rms * da_r_rms).clamp_min(1e-6)).squeeze(1).clamp(-1.0, 1.0)
+        # [SIG-10] (c) amdf_60_360: ONNX-safe multi-lag AMDF periodicity (60-360 RPM) on hip/ankle bounce (AUROC 0.802)
+        b_sig = (0.5 * (normed[..., 0:1] + normed[..., 1:2])).transpose(1, 2)
+        b_u = b_sig - F.avg_pool1d(b_sig, kernel_size=31, stride=1, padding=15)
+        b_mad = F.avg_pool1d(b_u.abs(), kernel_size=31, stride=1, padding=15)
+        b_denom = b_mad.clamp_min(1e-4)
+        amdf_min = None
+        for lag in (5, 7, 10, 15, 22, 30):
+            b_lag = F.pad(b_u, (lag, 0))[:, :, :-lag]
+            diff_lag = F.avg_pool1d((b_u - b_lag).abs(), kernel_size=31, stride=1, padding=15)
+            norm_amdf = (diff_lag / b_denom).clamp(0.0, 2.0)
+            amdf_min = norm_amdf if amdf_min is None else torch.minimum(amdf_min, norm_amdf)
+        b_active = (b_mad / (b_mad + 0.05)).clamp(0.0, 1.0)
+        amdf_60_360 = ((1.0 - 0.5 * amdf_min).clamp(0.0, 1.0) * b_active).squeeze(1)
         return torch.stack([
             (d_knee_l * d_knee_r).clamp(-8.0, 8.0),                     # 0: knee anti-coupling (Running Man)
             (d_knee_l - d_knee_r).abs().clamp(0.0, 8.0),                # 1: alternating knee drive
@@ -295,6 +342,10 @@ class StudioMultiScaleGru(nn.Module):
             opt_leg_vol,                                                # 20: 31-frame rolling volatility of opticalKneeAnkleEnergy (ch18, inv AUC 0.826)
             opt_rope_leg_diff,                                          # 21: 31-frame rolling contrast of sub-foot rope (ch19) vs knee-ankle chaos (ch18)
             foot_pitch_mu,                                              # 22: 31-frame rolling mean of bilateral foot pitch (ch08/ch09, AUC 0.622)
+            foot_pitch_lr_corr,                                         # 23: [SIG-10] 31-frame rolling correlation between ch08 & ch09 (AUROC 0.763)
+            ankle_lr_vcorr,                                             # 24: [SIG-10] 31-frame rolling correlation between L/R ankle velocities (AUROC 0.686)
+            amdf_60_360,                                                # 25: [SIG-10] multi-lag AMDF periodicity 60-360 RPM on hip/ankle bounce (AUROC 0.802)
+            plv_wy_ank,                                                 # 26: [SIG-10] analytic quadrature PLV between ch20 (wristMidYRelHip) & ch01 (ankleBounce)
         ], dim=-1)
 
     def forward_with_shuffle(self, features: torch.Tensor, return_embed: bool = False):
@@ -545,6 +596,32 @@ def count_calibration_loss(logits, targets, mask=None):
     return dice_loss[pos_pair].mean()
 
 
+def expected_count_loss(logits, targets, mask=None, beta=0.25):
+    """[AI-19] Shift-invariant differentiable expected-count SmoothL1 loss on jump channels (0..2)
+    over positive/active windows only so zero-jump windows never destabilize training.
+    """
+    if logits.numel() == 0:
+        return _zero_loss(logits)
+    ev_logits = logits[..., :3]
+    ev_targets = targets[..., :3]
+    valid = torch.isfinite(ev_logits) & torch.isfinite(ev_targets)
+    if mask is not None:
+        valid = valid & torch.isfinite(mask) & (mask > 0)
+    probs = torch.sigmoid(torch.where(valid, ev_logits, torch.zeros_like(ev_logits)).clamp(-30.0, 30.0))
+    safe_targets = torch.where(valid, ev_targets, torch.zeros_like(ev_targets)).clamp(0.0, 1.0)
+    v = valid.to(probs.dtype)
+    target_sum = (safe_targets * v).sum(dim=1)
+    target_max = (safe_targets * v).max(dim=1).values
+    pos_pair = (target_sum > 0.5) & (target_max >= 0.8)
+    if not bool(pos_pair.any()):
+        return _zero_loss(logits)
+    pred_sum = (probs * v).sum(dim=1)
+    denom = target_sum.clamp(min=1.0)
+    pred_ratio = pred_sum / denom
+    tgt_ratio = target_sum / denom
+    return F.smooth_l1_loss(pred_ratio[pos_pair], tgt_ratio[pos_pair], beta=float(beta), reduction='mean')
+
+
 def make_windows(records, length=192, stride=96, neg_intervals=None,
                  return_hard_neg=False, return_neg_frame_mask=False,
                  return_group_ids=False, groups_map=None):
@@ -783,7 +860,8 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
           p_wrist_y_drop=0.0, p_extra24_drop=0.0, p_low_lift_aug=0.0, ckpt_min_agg80=0.20,
           p_time_stretch=0.0, valley_weight=0.0, ohem_top_frac=0.0,
           groups_map=None, supcon_weight=0.0, supcon_temp=0.10, supcon_proj_dim=32,
-          group_dro_eta=0.0, swa_start_frac=0.0, soup_top_k=0, low_lift_scale_min=0.55):
+          group_dro_eta=0.0, swa_start_frac=0.0, soup_top_k=0, low_lift_scale_min=0.55,
+          expected_count_weight=0.0):
     if studio_only and live_only:
         raise ValueError('Cannot set both studio_only and live_only')
     torch.manual_seed(seed)
@@ -943,7 +1021,7 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
             supcon_proj.train()
         if live is not None:
             live.train()
-        train_losses, focal_losses, count_losses, margin_losses, shuffle_losses, sc_losses = [], [], [], [], [], []
+        train_losses, focal_losses, count_losses, margin_losses, shuffle_losses, sc_losses, ec_losses = [], [], [], [], [], [], []
         ep_idx = epoch_window_indices(positive, hard_neg, seed=seed + epoch, hard_neg_mult=hard_neg_mult)
         for ids in np.array_split(ep_idx, max(1, (len(ep_idx) + batch_size - 1) // batch_size)):
             if not len(ids):
@@ -988,7 +1066,7 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                     xb_aug[..., 23] = xb_aug[..., 23].masked_fill(ex_drop, 0.0)
             frame_hn = nf_aug > 0.5
             loss = torch.tensor(0.0, device=device)
-            ep_focal = ep_count = ep_margin = ep_shuf = ep_sc = 0.0
+            ep_focal = ep_count = ep_margin = ep_shuf = ep_sc = ep_ec = 0.0
             if studio is not None:
                 use_supcon = float(supcon_weight) > 0.0 and hasattr(studio, 'forward_with_shuffle')
                 use_dro = float(group_dro_eta) > 0.0
@@ -1036,12 +1114,17 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                         pos_weight=pos_weight, valley_weight=float(valley_weight),
                     )
                 c_loss = float(count_loss_weight) * count_calibration_loss(studio_out, yb_aug, mask=mb_aug)
+                ec_loss = (
+                    float(expected_count_weight) * expected_count_loss(studio_out, yb_aug, mask=mb_aug)
+                    if float(expected_count_weight) > 0.0
+                    else torch.tensor(0.0, device=device)
+                )
                 m_loss = float(margin_weight) * hard_negative_margin_loss(
                     studio_out, frame_hn, mask=mb_aug, channels=3, ohem_top_frac=float(ohem_top_frac),
                 )
-                loss = loss + f_loss + c_loss + m_loss + shuf_loss + sc_loss
-                ep_focal, ep_count, ep_margin, ep_shuf, ep_sc = (
-                    float(f_loss.item()), float(c_loss.item()), float(m_loss.item()), float(shuf_loss.item()), float(sc_loss.item())
+                loss = loss + f_loss + c_loss + ec_loss + m_loss + shuf_loss + sc_loss
+                ep_focal, ep_count, ep_margin, ep_shuf, ep_sc, ep_ec = (
+                    float(f_loss.item()), float(c_loss.item()), float(m_loss.item()), float(shuf_loss.item()), float(sc_loss.item()), float(ec_loss.item())
                 )
             if live is not None:
                 live_out = live(((xb_aug - mean_d) / std_d).clamp(-8.0, 8.0))
@@ -1050,12 +1133,19 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                     pos_weight=pos_weight, valley_weight=float(valley_weight),
                 )
                 lc_loss = float(count_loss_weight) * count_calibration_loss(live_out, yb_aug, mask=mb_aug)
+                lec_loss = (
+                    float(expected_count_weight) * expected_count_loss(live_out, yb_aug, mask=mb_aug)
+                    if float(expected_count_weight) > 0.0
+                    else torch.tensor(0.0, device=device)
+                )
                 lm_loss = float(margin_weight) * hard_negative_margin_loss(
                     live_out, frame_hn, mask=mb_aug, channels=3, ohem_top_frac=float(ohem_top_frac),
                 )
-                loss = loss + lf_loss + lc_loss + lm_loss
+                loss = loss + lf_loss + lc_loss + lec_loss + lm_loss
                 if studio is None:
-                    ep_focal, ep_count, ep_margin = float(lf_loss.item()), float(lc_loss.item()), float(lm_loss.item())
+                    ep_focal, ep_count, ep_margin, ep_ec = (
+                        float(lf_loss.item()), float(lc_loss.item()), float(lm_loss.item()), float(lec_loss.item())
+                    )
             if not torch.isfinite(loss):
                 continue
             optimizer.zero_grad(); loss.backward()
@@ -1074,7 +1164,7 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
             train_losses.append(float(loss.item()))
             focal_losses.append(ep_focal); count_losses.append(ep_count)
             margin_losses.append(ep_margin); shuffle_losses.append(ep_shuf)
-            sc_losses.append(ep_sc)
+            sc_losses.append(ep_sc); ec_losses.append(ep_ec)
         scheduler.step()
         if use_swa and (epoch + 1) >= swa_start_epoch:
             swa_n += 1
@@ -1086,7 +1176,9 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
         m_mean = sum(margin_losses) / max(1, len(margin_losses))
         s_mean = sum(shuffle_losses) / max(1, len(shuffle_losses))
         sc_mean = sum(sc_losses) / max(1, len(sc_losses))
+        ec_mean = sum(ec_losses) / max(1, len(ec_losses))
         sc_tag = f" sc={sc_mean:.4f}" if float(supcon_weight) > 0.0 else ""
+        ec_tag = f" expcnt={ec_mean:.4f}" if float(expected_count_weight) > 0.0 else ""
         cur_lr = float(optimizer.param_groups[0]['lr'])
 
         if vx_raw is not None:
@@ -1133,7 +1225,7 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                                 top_k_studio.pop()
                 if epoch == 0 or (epoch + 1) % 10 == 0 or epoch + 1 == epochs:
                     print(f"[v20] epoch={epoch+1}/{epochs} lr={cur_lr:.2e} train={train_mean:.4f} "
-                          f"(focal={f_mean:.4f} count={c_mean:.4f} margin={m_mean:.4f} shuf={s_mean:.4f}{sc_tag}) "
+                          f"(focal={f_mean:.4f} count={c_mean:.4f} margin={m_mean:.4f} shuf={s_mean:.4f}{sc_tag}{ec_tag}) "
                           f"val={val_mean:.4f} val_shuf={val_shuf_mean:.4f} val_max_p={val_max_p:.3f} "
                           f"val_pos_ratio={ratio:.2f} val_agg80={agg80:.2f} val_neg_max={val_neg_max:.3f} "
                           f"val_neg_fp50={neg_fp50:.4f} ckpt_score={ckpt_score:.4f}", flush=True)
@@ -1147,7 +1239,7 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                 studio.load_state_dict(raw_studio_backup)
         elif epoch == 0 or (epoch + 1) % 10 == 0 or epoch + 1 == epochs:
             print(f"[v20] refit epoch={epoch+1}/{epochs} lr={cur_lr:.2e} train={train_mean:.4f} "
-                  f"(focal={f_mean:.4f} count={c_mean:.4f} margin={m_mean:.4f} shuf={s_mean:.4f}{sc_tag})", flush=True)
+                  f"(focal={f_mean:.4f} count={c_mean:.4f} margin={m_mean:.4f} shuf={s_mean:.4f}{sc_tag}{ec_tag})", flush=True)
 
     # Validation-gated Top-K Checkpoint Soup (averages top-K best-val epochs from the generalization sweet spot)
     if soup_k >= 2 and len(top_k_studio) >= 2 and studio is not None and vx_raw is not None:
@@ -1259,6 +1351,7 @@ def main():
     p.add_argument('--pos-weight', type=float, default=None)
     p.add_argument('--focal-gamma', type=float, default=None)
     p.add_argument('--count-loss-weight', type=float, default=None)
+    p.add_argument('--expected-count-weight', type=float, default=None)
     p.add_argument('--studio-arch', choices=['v18', 'v20'], default=None)
     p.add_argument('--no-ema', action='store_true')
     p.add_argument('--hard-neg-mult', type=float, default=None)
@@ -1307,6 +1400,7 @@ def main():
     args.pos_weight = float(_pick(args.pos_weight, cfg_train, 'pos_weight', 3.0))
     args.focal_gamma = float(_pick(args.focal_gamma, cfg_train, 'focal_gamma', 1.5))
     args.count_loss_weight = float(_pick(args.count_loss_weight, cfg_train, 'count_loss_weight', 0.15))
+    args.expected_count_weight = float(_pick(args.expected_count_weight, cfg_train, 'expected_count_weight', 0.0))
     args.hard_neg_mult = float(_pick(args.hard_neg_mult, cfg_train, 'hard_neg_mult', 2.5))
     args.studio_arch = str(_pick(args.studio_arch, cfg_model, 'studio_arch', 'v20'))
     args.margin_weight = float(_pick(args.margin_weight, cfg_model, 'margin_weight', 0.4))
@@ -1379,7 +1473,8 @@ def main():
               group_dro_eta=args.group_dro_eta,
               swa_start_frac=args.swa_start_frac,
               soup_top_k=args.soup_top_k,
-              low_lift_scale_min=args.low_lift_scale_min)
+              low_lift_scale_min=args.low_lift_scale_min,
+              expected_count_weight=args.expected_count_weight)
 
     if args.oof_epochs > 0 and args.mode != 'refit-final':
         oof_scores = {}

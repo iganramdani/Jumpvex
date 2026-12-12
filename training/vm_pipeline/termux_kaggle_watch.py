@@ -16,6 +16,7 @@ import time
 import urllib.request
 import zipfile
 from pathlib import Path
+from typing import Any
 
 DEFAULT_NOTEBOOK_REL = "training/Jumpvex_v20_Kaggle_GPU_Retrain.ipynb"
 DEFAULT_CONFIG_REL = "training/configs/active_config.json"
@@ -130,23 +131,133 @@ def is_stale_kaggle_log(raw_log_json: str, expected_experiment_id: str) -> bool:
     return bool(found_ids)
 
 
-def _quick_xray_summary(raw_log_json: str) -> str:
+def _decode_kaggle_log_text(raw_log_json: str) -> str:
     try:
         chunks = json.loads(raw_log_json)
-        text = "".join(c.get("data", "") for c in chunks)
+        if isinstance(chunks, list):
+            return "".join(c.get("data", "") for c in chunks if isinstance(c, dict))
     except Exception:
-        text = raw_log_json
-    m_unc = re.search(
-        r"Unconstrained best aggregate:\s*\{[^}]*\"negative_fp\":\s*([0-9]+)[^}]*\"strict_acc\":\s*([0-9.]+)[^}]*\"vol_acc\":\s*([0-9.]+)",
-        text,
-        re.DOTALL,
-    )
-    if m_unc:
-        fp, strict, vol = m_unc.group(1), m_unc.group(2), m_unc.group(3)
-        return f"Strict={strict}% | Vol={vol}% | NegFP={fp}"
+        pass
+    return raw_log_json
+
+
+def parse_log_metrics(raw_log_json: str) -> dict[str, Any]:
+    """Extract Strict/Vol/NegFP metrics from a Kaggle training log (JSON chunks or plain text)."""
+    text = _decode_kaggle_log_text(raw_log_json)
+    out: dict[str, Any] = {}
+    m_block = re.search(r"Unconstrained best aggregate:\s*(\{[^}]*\})", text, re.DOTALL)
+    if m_block:
+        block = m_block.group(1)
+        try:
+            obj = json.loads(block)
+            if isinstance(obj, dict):
+                if "strict_acc" in obj:
+                    out["strict_acc"] = float(obj["strict_acc"])
+                if "vol_acc" in obj:
+                    out["vol_acc"] = float(obj["vol_acc"])
+                if "negative_fp" in obj:
+                    out["negative_fp"] = int(obj["negative_fp"])
+        except Exception:
+            m_s = re.search(r'"strict_acc"\s*:\s*([0-9.]+)', block)
+            m_v = re.search(r'"vol_acc"\s*:\s*([0-9.]+)', block)
+            m_f = re.search(r'"negative_fp"\s*:\s*([0-9]+)', block)
+            if m_s:
+                out["strict_acc"] = float(m_s.group(1))
+            if m_v:
+                out["vol_acc"] = float(m_v.group(1))
+            if m_f:
+                out["negative_fp"] = int(m_f.group(1))
+    if "strict_acc" not in out:
+        m_s2 = re.search(r"Strict(?: Accuracy)?\s*[:=]\s*([0-9]+(?:\.[0-9]+)?)%", text, re.IGNORECASE)
+        if m_s2:
+            out["strict_acc"] = float(m_s2.group(1))
+    if "vol_acc" not in out:
+        m_v2 = re.search(r"Vol(?: Accuracy)?\s*[:=]\s*([0-9]+(?:\.[0-9]+)?)%", text, re.IGNORECASE)
+        if m_v2:
+            out["vol_acc"] = float(m_v2.group(1))
+    if "negative_fp" not in out:
+        m_f2 = re.search(r"(?:Neg(?:ative)?\s*FP|NegFP)\s*[:=]\s*([0-9]+)", text, re.IGNORECASE)
+        if m_f2:
+            out["negative_fp"] = int(m_f2.group(1))
+    return out
+
+
+def _quick_xray_summary(raw_log_json: str) -> str:
+    metrics = parse_log_metrics(raw_log_json)
+    if "strict_acc" in metrics or "vol_acc" in metrics or "negative_fp" in metrics:
+        parts: list[str] = []
+        if "strict_acc" in metrics:
+            parts.append(f"Strict={metrics['strict_acc']:.2f}%")
+        if "vol_acc" in metrics:
+            parts.append(f"Vol={metrics['vol_acc']:.2f}%")
+        if "negative_fp" in metrics:
+            parts.append(f"NegFP={metrics['negative_fp']}")
+        return " | ".join(parts)
+    text = _decode_kaggle_log_text(raw_log_json)
     if "Traceback" in text or "ERROR" in text:
         return "ERROR detected in log"
     return "completed (inspect log)"
+
+
+def find_local_summary_json(out_dir: Path, tag: str) -> Path | None:
+    """Locate a local ai08 summary JSON for this slot in out_dir if downloaded alongside the log."""
+    candidates = [
+        out_dir / f"{tag}_ai08_summary.json",
+        out_dir / f"{tag}_summary.json",
+        out_dir / f"ai08_grouped_cv_summary_{tag}.json",
+        out_dir / "ai08_grouped_cv_summary_v20.json",
+    ]
+    for path in candidates:
+        if path.is_file():
+            return path
+    return None
+
+
+def sync_or_remind_flight_recorder(
+    repo: Path,
+    out_dir: Path,
+    tag: str,
+    cfg_rel: str | None,
+) -> str:
+    """Invoke local flight_recorder.py cleanly if a summary JSON is present; otherwise return a concise reminder."""
+    cfg_rel_eff = cfg_rel or DEFAULT_CONFIG_REL
+    cfg_path = repo / cfg_rel_eff
+    fr_script = repo / "training/vm_pipeline/flight_recorder.py"
+    ts_run = time.strftime("%Y%m%d-%H%M%S")
+    run_id = f"kaggle-gpu-{ts_run}-{tag}"
+    summary_json = find_local_summary_json(out_dir, tag)
+
+    if summary_json is not None and fr_script.is_file() and cfg_path.is_file():
+        try:
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    str(fr_script),
+                    "--run-id",
+                    run_id,
+                    "--config",
+                    str(cfg_path),
+                    "--summary-json",
+                    str(summary_json),
+                ],
+                cwd=str(repo),
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=30,
+            )
+            if proc.returncode == 0:
+                first_line = (proc.stdout or "").strip().splitlines()[0] if (proc.stdout or "").strip() else f"synced {run_id}"
+                return f"Flight Recorder synced ({summary_json.name}): {first_line}"
+            err_msg = (proc.stderr or proc.stdout or "").strip().splitlines()[-1] if (proc.stderr or proc.stdout or "").strip() else f"rc={proc.returncode}"
+            return f"Flight Recorder failed ({err_msg}); run manually with --summary-json {summary_json}"
+        except Exception as exc:
+            return f"Flight Recorder skipped ({exc}); run manually with --summary-json {summary_json}"
+
+    return (
+        f"Flight Recorder reminder ({tag}): python3 training/vm_pipeline/flight_recorder.py "
+        f"--run-id {run_id} --config {cfg_rel_eff} --summary-json <ai08_summary.json>"
+    )
 
 
 def _bundle_logs_zip(saved_paths: list[Path], out_zip: Path) -> Path:
@@ -244,6 +355,7 @@ def main() -> int:
     slot_shapes: dict[str, str] = {slug: initial_shape for slug in slots}
     done_status: dict[str, str] = {}
     saved_files: list[Path] = []
+    completed_summaries: list[tuple[str, str, str | None]] = []
 
     while len(done_status) < len(slots):
         ts = time.strftime("%H:%M:%S")
@@ -334,7 +446,10 @@ def main() -> int:
                             summary = _quick_xray_summary(log_txt)
                             done_status[slug] = "SAVED"
                             saved_files.append(dst)
+                            completed_summaries.append((tag, summary, cfg_rel))
                             print(f"[{ts}] SAVED {dst} ({len(log_txt)} bytes) -> {summary}", flush=True)
+                            fr_note = sync_or_remind_flight_recorder(args.repo, args.out_dir, tag, cfg_rel)
+                            print(f"[{ts}] {fr_note}", flush=True)
                             _notify_android(f"Jumpvex {tag} DONE", summary)
                     except Exception:
                         pass
@@ -369,6 +484,10 @@ def main() -> int:
         zip_path = _bundle_logs_zip(saved_files, args.out_dir / f"{args.prefix}_kaggle_logs.zip")
         zip_kb = zip_path.stat().st_size / 1024.0
         print(f"ZIPPED {len(saved_files)} log(s) -> {zip_path} ({zip_kb:.1f} KB)", flush=True)
+        if completed_summaries:
+            print("=== COMPLETED WAVE SUMMARY ===", flush=True)
+            for tag, summary, _ in completed_summaries:
+                print(f"  {tag}: {summary}", flush=True)
         _notify_android(f"Jumpvex {args.prefix} ZIP READY", f"{zip_path.name} ({zip_kb:.1f} KB)")
     print("ALL SLOTS FINISHED.", flush=True)
     return 0

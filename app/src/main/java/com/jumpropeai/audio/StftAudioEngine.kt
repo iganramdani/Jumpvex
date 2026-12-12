@@ -17,6 +17,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.exp
+import kotlin.math.ln
 import kotlin.math.ln1p
 import kotlin.math.max
 import kotlin.math.min
@@ -24,11 +26,11 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 
 enum class AcousticBand(val label: String, val lowHz: Int, val highHz: Int) {
-    BASS("60–250 Hz", 60, 250),
-    MID("0.8–2.5 kHz", 800, 2500),
-    HIGH_1("2.5–4.5 kHz", 2500, 4500),
-    HIGH_2("4.5–7.0 kHz", 4500, 7000),
-    WIDE_HIGH("2.5–6.5 kHz", 2500, 6500)
+    BASS("60-250 Hz", 60, 250),
+    MID("0.8-2.5 kHz", 800, 2500),
+    HIGH_1("2.5-4.5 kHz", 2500, 4500),
+    HIGH_2("4.5-7.0 kHz", 4500, 7000),
+    WIDE_HIGH("2.5-6.5 kHz", 2500, 6500)
 }
 
 data class FluxSample(
@@ -54,9 +56,12 @@ data class FluxSample(
 /**
  * Lightweight pure-Kotlin 256-point Radix-2 STFT Spectral Flux engine (16 kHz, 10ms/5ms hop = 100/200 Hz).
  *
- * v16 Upgrades:
+ * v16 / [SIG-12] Upgrades:
+ * - Zero-GC 15-tap Blackman-windowed sinc FIR anti-aliasing resampler eliminating >8 kHz cymbal aliasing.
+ * - Dual-Path SuperFlux + Spectral Flatness (SFM) sub-band detection: preserves coincident impact+whoosh
+ *   while recovering decoupled airborne rope whips (DU/TU) and soft-mat jumps without accepting tonal shouts.
  * - Supports High-Resolution `200 Hz` (`5ms` hop = 80 samples) offline mode for high-speed rope whips.
- * - Extracts `tonalBuzzer` (`800–1450 Hz` narrowband tone excess) for narrowband tone prominence monitoring.
+ * - Extracts `tonalBuzzer` (`800-1450 Hz` narrowband tone excess) for narrowband tone prominence monitoring.
  * - Integrates Zero-GC `DoubleClapDetector` in live capture for hands-free Start/Pause from 5+ meters.
  */
 class StftAudioEngine(
@@ -69,10 +74,11 @@ class StftAudioEngine(
         (0.5 * (1.0 - cos(2.0 * PI * i / (fftSize - 1)))).toFloat()
     }
 
-    // Pre-allocated FFT buffers (Zero-GC at 100/200 Hz)
+    // Pre-allocated FFT & SuperFlux buffers (Zero-GC at 100/200 Hz)
     private val fftRe = FloatArray(fftSize)
     private val fftIm = FloatArray(fftSize)
     private val prevLogMag = FloatArray(fftSize / 2 + 1)
+    private val curLogMag = FloatArray(fftSize / 2 + 1)
     private var hasPrevSpectrum = false
     private val doubleClapDetector = DoubleClapDetector()
     private val subBandStateBuf: ByteBuffer =
@@ -85,6 +91,10 @@ class StftAudioEngine(
 
     @Volatile
     var latestCoincidentJumpEnergy: Float = 0f
+        private set
+
+    @Volatile
+    var latestWhooshSpectralFlatness: Float = 0f
         private set
 
     @Volatile
@@ -126,6 +136,7 @@ class StftAudioEngine(
         synchronized(lock) {
             ringBuffer.clear()
             prevLogMag.fill(0f)
+            curLogMag.fill(0f)
             offlineRing.fill(0f)
             hasPrevSpectrum = false
             for (i in 0 until JumpvexNativeBridge.SUBBAND_STATE_FLOATS) {
@@ -134,6 +145,7 @@ class StftAudioEngine(
             windHpfStateBuf.putFloat(0, 0f)
             windHpfStateBuf.putFloat(4, 0f)
             latestCoincidentJumpEnergy = 0f
+            latestWhooshSpectralFlatness = 0f
             adaptiveNoiseFloorThreshold = 0f
             noiseFloorCalibFrames = 200
             noiseFloorSamplesSeen = 0
@@ -406,6 +418,7 @@ class StftAudioEngine(
 
     /**
      * O(1)-memory streaming offline PCM -> 100 Hz / 200 Hz STFT consumer for long videos.
+     * [SIG-12] Uses pre-computed 15-tap Blackman-windowed sinc FIR anti-aliasing (Zero-GC).
      */
     inner class StreamingOfflineSession(
         inputSampleRate: Int,
@@ -414,7 +427,9 @@ class StftAudioEngine(
     ) {
         private val inSr = inputSampleRate.coerceAtLeast(8_000)
         private val step = inSr.toDouble() / sampleRate.toDouble()
-        private val filterRadius = max(1, (step * 0.5).toInt())
+        private val firKernel = buildBlackmanSincKernel(inSr, sampleRate)
+        private val firHistory = FloatArray(FIR_TAPS - 1)
+        private var firHistoryLen = 0
         private val effHop = if (highRes200Hz) hopSize / 2 else hopSize
         private val dtMs = if (highRes200Hz) 5L else 10L
         private var srcPos = 0.0
@@ -457,15 +472,36 @@ class StftAudioEngine(
                 }
                 return
             }
+            if (step <= 1.05) {
+                while (srcPos < length) {
+                    val idx = srcPos.toInt().coerceIn(0, length - 1)
+                    val nextIdx = (idx + 1).coerceAtMost(length - 1)
+                    val frac = (srcPos - idx).toFloat()
+                    appendStreamSample(chunk[idx] * (1f - frac) + chunk[nextIdx] * frac)
+                    srcPos += step
+                }
+                srcPos -= length.toDouble()
+                if (srcPos < 0.0) srcPos = 0.0
+                return
+            }
+
+            // [SIG-12] Zero-GC 15-tap Blackman-windowed sinc FIR decimation with chunk overlap history
             while (srcPos < length) {
                 val center = srcPos.toInt().coerceIn(0, length - 1)
                 var acc = 0f
                 var wSum = 0f
-                val startK = (center - filterRadius).coerceAtLeast(0)
-                val endK = (center + filterRadius).coerceAtMost(length - 1)
-                for (k in startK..endK) {
-                    val w = (filterRadius + 1 - abs(k - center)).toFloat()
-                    acc += chunk[k] * w
+                for (tap in 0 until FIR_TAPS) {
+                    val k = center + tap - FIR_HALF
+                    val sampleVal = when {
+                        k >= 0 && k < length -> chunk[k]
+                        k < 0 -> {
+                            val histIdx = firHistoryLen + k
+                            if (histIdx in 0 until firHistoryLen) firHistory[histIdx] else chunk[0]
+                        }
+                        else -> chunk[length - 1]
+                    }
+                    val w = firKernel[tap]
+                    acc += sampleVal * w
                     wSum += w
                 }
                 val filtered = if (wSum > 0f) acc / wSum else chunk[center]
@@ -474,6 +510,20 @@ class StftAudioEngine(
             }
             srcPos -= length.toDouble()
             if (srcPos < 0.0) srcPos = 0.0
+
+            // Maintain trailing (FIR_TAPS - 1) samples for seamless next-chunk convolution
+            val keep = FIR_TAPS - 1
+            if (length >= keep) {
+                System.arraycopy(chunk, length - keep, firHistory, 0, keep)
+                firHistoryLen = keep
+            } else {
+                val shift = min(firHistoryLen, keep - length)
+                if (shift > 0) {
+                    System.arraycopy(firHistory, firHistoryLen - shift, firHistory, 0, shift)
+                }
+                System.arraycopy(chunk, 0, firHistory, shift, length)
+                firHistoryLen = shift + length
+            }
         }
 
         private fun push16kSample(s: Float) {
@@ -591,8 +641,9 @@ class StftAudioEngine(
     }
 
     /**
-     * Pure Kotlin 256-point Radix-2 FFT computing positive log-magnitude spectral flux across 5 bands
-     * plus narrowband tone prominence (`800–1450 Hz`).
+     * Pure Kotlin 256-point Radix-2 FFT computing positive log-magnitude spectral flux across 5 bands,
+     * 3-bin SuperFlux vibrato-immune onset flux, Spectral Flatness (SFM) in 2.5-7.5 kHz,
+     * and Dual-Path airborne/coincident jump energy (Zero-GC).
      */
     internal fun processFftFrame(samples: FloatArray, timestampMs: Long, skipNoiseFloorUpdate: Boolean = false): FluxSample {
         for (i in 0 until fftSize) {
@@ -608,6 +659,9 @@ class StftAudioEngine(
         var sumHi2 = 0f; var cntHi2 = 0
         var sumWide = 0f; var cntWide = 0
         var sumWhoosh = 0f; var cntWhoosh = 0
+        var sumLogWhooshMag = 0.0
+        var sumLinWhooshMag = 0.0
+        var cntSfmBins = 0
         var peakToneLinear = 0f
         var sumBroadLinear = 0f; var cntBroadLinear = 0
 
@@ -616,8 +670,17 @@ class StftAudioEngine(
         for (k in 1..half) {
             val mag = sqrt(fftRe[k] * fftRe[k] + fftIm[k] * fftIm[k]) / fftSize
             val logMag = ln1p(100.0 * mag).toFloat()
+            curLogMag[k] = logMag
+
             val diff = if (hadPrev) max(0f, logMag - prevLogMag[k]) else 0f
-            prevLogMag[k] = logMag
+            // [SIG-12] 3-bin frequency max-filtered SuperFlux suppresses music vibrato/pitch-modulation
+            val superDiff = if (hadPrev) {
+                val pPrev = prevLogMag[max(1, k - 1)]
+                val pCur = prevLogMag[k]
+                val pNext = prevLogMag[min(half, k + 1)]
+                val prevMax = max(pCur, max(pPrev, pNext))
+                max(0f, logMag - prevMax)
+            } else 0f
 
             val freq = k * binHz
             if (freq in 60f..255f) { sumBass += diff; cntBass++ }
@@ -625,14 +688,29 @@ class StftAudioEngine(
             if (freq in 2500f..4500f) { sumHi1 += diff; cntHi1++ }
             if (freq in 4500f..7000f) { sumHi2 += diff; cntHi2++ }
             if (freq in 2500f..6500f) { sumWide += diff; cntWide++ }
-            if (freq in 2500f..8000f) { sumWhoosh += diff; cntWhoosh++ }
+            if (freq in 2500f..8000f) { sumWhoosh += superDiff; cntWhoosh++ }
+            if (freq in 2500f..7500f) {
+                sumLogWhooshMag += ln((mag + 1e-7f).toDouble())
+                sumLinWhooshMag += mag.toDouble()
+                cntSfmBins++
+            }
             if (freq in 750f..1500f && mag > peakToneLinear) { peakToneLinear = mag }
             if (freq in 250f..5000f) { sumBroadLinear += mag; cntBroadLinear++ }
         }
+        System.arraycopy(curLogMag, 1, prevLogMag, 1, half)
         hasPrevSpectrum = true
 
         val bassVal = if (cntBass > 0) sumBass / cntBass else 0f
         val whooshVal = if (cntWhoosh > 0) sumWhoosh / cntWhoosh else 0f
+        val meanWhooshLin = if (cntSfmBins > 0) (sumLinWhooshMag / cntSfmBins.toDouble()).toFloat() else 0f
+        val sfmWhoosh = if (cntSfmBins > 0 && sumLinWhooshMag > 1e-7) {
+            val geoMean = exp(sumLogWhooshMag / cntSfmBins.toDouble())
+            val ariMean = sumLinWhooshMag / cntSfmBins.toDouble()
+            (geoMean / (ariMean + 1e-9)).toFloat().coerceIn(0f, 1f)
+        } else 0f
+        latestWhooshSpectralFlatness = sfmWhoosh
+
+        // Path A: Coincident Impact (<250 Hz) + Whoosh (2.5-7.5 kHz) HPSS gate
         var rawCoincident = 0f
         var impPerc = 0f
         var whoPerc = 0f
@@ -651,8 +729,24 @@ class StftAudioEngine(
             rawCoincident = subBandStateBuf.getFloat(JumpvexNativeBridge.SUBBAND_STATE_OUT_GATED_OFFSET)
         }
 
+        // [SIG-12] Path B: Decoupled Broadband Airborne Whoosh (SFM-gated) for DU/TU whips & soft-mat jumps.
+        // Narrowband tonal shouts/whistles have SFM < 0.15 and are strictly rejected; low-level wind is
+        // rejected by both meanWhooshLin and whoPerc floors plus the adaptive noise floor.
+        val decoupledWhoosh = if (
+            hadPrev &&
+            sfmWhoosh >= SFM_BROADBAND_THRESHOLD &&
+            whoPerc >= DECOUPLED_WHOOSH_MIN_PERC &&
+            meanWhooshLin >= DECOUPLED_WHOOSH_MIN_LIN_MAG
+        ) {
+            val sfmGain = ((sfmWhoosh - SFM_BROADBAND_THRESHOLD) / (1f - SFM_BROADBAND_THRESHOLD)).coerceIn(0f, 1f)
+            whoPerc * (0.55f + 0.45f * sfmGain)
+        } else {
+            0f
+        }
+        val rawDualPath = max(rawCoincident, decoupledWhoosh)
+
         // [SIG-03] 2-second adaptive noise floor estimation & wind gust suppression
-        val floorSignal = if (hadPrev) max(rawCoincident, 0.35f * (impPerc + whoPerc)) else 0f
+        val floorSignal = if (hadPrev) max(rawDualPath, 0.35f * (impPerc + whoPerc)) else 0f
         val curThresh = if (noiseFloorSamplesSeen == 0) 0f else (noiseFloorMean + 3.0f * noiseFloorDevEma).coerceAtLeast(0f)
         val isTransientSpike = noiseFloorSamplesSeen >= 25 && floorSignal > (curThresh * 2.5f + 0.05f)
         if (hadPrev && !isTransientSpike && !skipNoiseFloorUpdate) {
@@ -671,7 +765,7 @@ class StftAudioEngine(
         }
         val activeFloor = if (noiseFloorSamplesSeen == 0) 0f else (noiseFloorMean + 3.0f * noiseFloorDevEma).coerceAtLeast(0f)
         adaptiveNoiseFloorThreshold = if (abs(activeFloor) < 1e-12f) 0f else activeFloor
-        val coincidentEnergy = (rawCoincident - adaptiveNoiseFloorThreshold).coerceAtLeast(0f)
+        val coincidentEnergy = (rawDualPath - adaptiveNoiseFloorThreshold).coerceAtLeast(0f)
         latestCoincidentJumpEnergy = coincidentEnergy
 
         val broadFloor = if (cntBroadLinear > 0) sumBroadLinear / cntBroadLinear else 0f
@@ -700,7 +794,7 @@ class StftAudioEngine(
 
     /**
      * Zero-GC Audio-Only v14 online onset detector (must be called while holding [lock]).
-     * Gated strictly on sub-band HPSS coincident jump energy ([AI-06]).
+     * Gated strictly on Dual-Path SuperFlux + HPSS jump energy ([AI-06], [SIG-12]).
      */
     internal fun evaluateAudioOnlyStepLocked(sample: FluxSample): Long? {
         val curCoincident = sample.coincidentJumpEnergy
@@ -788,6 +882,47 @@ class StftAudioEngine(
     }
 
     companion object {
+        internal const val FIR_TAPS = 15
+        internal const val FIR_HALF = FIR_TAPS / 2
+        internal const val SFM_BROADBAND_THRESHOLD = 0.42f
+        internal const val DECOUPLED_WHOOSH_MIN_PERC = 0.040f
+        internal const val DECOUPLED_WHOOSH_MIN_LIN_MAG = 0.0020f
+
+        /**
+         * Pre-computes a normalized 15-tap Blackman-windowed sinc FIR low-pass kernel
+         * for anti-aliased decimation from [fromSr] to [toSr].
+         */
+        internal fun buildBlackmanSincKernel(fromSr: Int, toSr: Int): FloatArray {
+            val kernel = FloatArray(FIR_TAPS)
+            val safeFrom = max(1, fromSr).toDouble()
+            val safeTo = max(1, toSr).toDouble()
+            val fc = min(0.45 * safeTo / safeFrom, 0.45)
+            var sum = 0.0
+            for (n in 0 until FIR_TAPS) {
+                val x = n - FIR_HALF
+                val sinc = if (x == 0) {
+                    2.0 * fc
+                } else {
+                    sin(2.0 * PI * fc * x) / (PI * x)
+                }
+                val w = 0.42 -
+                    0.5 * cos(2.0 * PI * n / (FIR_TAPS - 1)) +
+                    0.08 * cos(4.0 * PI * n / (FIR_TAPS - 1))
+                val v = sinc * w
+                kernel[n] = v.toFloat()
+                sum += v
+            }
+            if (sum > 1e-9) {
+                val inv = (1.0 / sum).toFloat()
+                for (n in 0 until FIR_TAPS) {
+                    kernel[n] *= inv
+                }
+            } else {
+                kernel[FIR_HALF] = 1f
+            }
+            return kernel
+        }
+
         internal fun fftRadix2(re: FloatArray, im: FloatArray) {
             val n = re.size
             var j = 0
@@ -833,8 +968,9 @@ class StftAudioEngine(
         }
 
         /**
-         * Anti-aliased low-pass decimation resampler preventing >8 kHz noise/hi-hats from folding
-         * into the 2.5–7.0 kHz rope-slap spectrum when downsampling 44.1/48 kHz video audio to 16 kHz.
+         * [SIG-12] Anti-aliased 15-tap Blackman-windowed sinc FIR decimation resampler preventing
+         * >8 kHz cymbals/hi-hats from folding into the 2.5-7.0 kHz rope-whoosh spectrum when
+         * downsampling 44.1/48 kHz video audio to 16 kHz.
          */
         internal fun resampleAntiAliased(input: FloatArray, fromSr: Int, toSr: Int): FloatArray {
             if (input.isEmpty() || fromSr <= 0) return FloatArray(0)
@@ -852,15 +988,15 @@ class StftAudioEngine(
                 return out
             }
 
-            val radius = max(1, (ratio * 0.5).toInt())
+            val kernel = buildBlackmanSincKernel(fromSr, toSr)
+            val lastIdx = input.lastIndex
             for (i in 0 until outLen) {
-                val center = (i * ratio).toInt().coerceIn(0, input.lastIndex)
-                val startK = (center - radius).coerceAtLeast(0)
-                val endK = (center + radius).coerceAtMost(input.lastIndex)
+                val center = (i * ratio).toInt().coerceIn(0, lastIdx)
                 var sum = 0f
                 var wSum = 0f
-                for (k in startK..endK) {
-                    val w = (radius + 1 - abs(k - center)).toFloat()
+                for (tap in 0 until FIR_TAPS) {
+                    val k = (center + tap - FIR_HALF).coerceIn(0, lastIdx)
+                    val w = kernel[tap]
                     sum += input[k] * w
                     wSum += w
                 }

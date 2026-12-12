@@ -1,7 +1,6 @@
 package com.jumpropeai.ai.signal
 
 import com.jumpropeai.ai.BodyLandmark
-import com.jumpropeai.ai.LandmarkPoint
 import com.jumpropeai.ai.PoseFrame
 import com.jumpropeai.nativebridge.JumpvexNativeBridge
 import java.nio.ByteBuffer
@@ -62,7 +61,7 @@ data class FeatureFrame(
             "elbowRelShoulderY"       // 23 (pure 2D vertical elbow drop below shoulder, normalized by torso scale)
         )
 
-        /** 8-byte SHA-256 prefix of the ordered 24-channel names — verified in JVX9/JVF8 headers. */
+        /** 8-byte SHA-256 prefix of the ordered 24-channel names - verified in JVX9/JVF8 headers. */
         val CHANNEL_SCHEMA_SHA256_PREFIX: ByteArray by lazy {
             val md = MessageDigest.getInstance("SHA-256")
             md.update(CHANNEL_NAMES.joinToString(",").toByteArray(Charsets.UTF_8))
@@ -79,14 +78,23 @@ data class FeatureFrame(
 }
 
 /**
- * AI Engine v20/v21 — Unified Pure-Kotlin Zero-GC Kinematic Signal Extractor.
+ * AI Engine v20/v21 / [AI-20] - Unified Pure-Kotlin Zero-GC Kinematic Signal Extractor.
  *
  * Replaces legacy duplicated feature extraction across `JumpDetector`, `KineticTrickCoach`,
  * and `NeuralVarEngine`. Applies distal landmark confidence gating (`>= 0.40f`)
- * with single-frame dropout hold/interpolation, torso/leg scale normalization, foot-triangle pitch,
- * knee flexion (`Δθ_knee`), and explicit `hasWorld3D == false` Z-channel masking.
+ * with Zero-GC pre-allocated dropout pool hold, torso/leg scale normalization, foot-triangle pitch,
+ * knee flexion (`delta_theta_knee`), 5-point causal Savitzky-Golay velocity/jerk derivative smoothing,
+ * and explicit `hasWorld3D == false` Z-channel masking.
  */
 class KinematicSignalExtractor {
+
+    /** Pre-allocated Zero-GC slot eliminating heap `LandmarkPoint` allocations on keypoint dropouts. */
+    private class MutableLandmarkSlot(
+        var x: Float = 0f,
+        var y: Float = 0f,
+        var confidence: Float = 0f,
+        var torsoNormalizedZ: Float = 0f
+    )
 
     companion object {
         const val DISTAL_MIN_CONF = 0.40f
@@ -106,6 +114,9 @@ class KinematicSignalExtractor {
         private const val FOOT_SLOT_R_ANKLE = 1
         private const val FOOT_SLOT_L_HEEL = 2
         private const val FOOT_SLOT_R_HEEL = 3
+
+        // [AI-20] 5-point causal Savitzky-Golay derivative window size
+        private const val SG_WINDOW = 5
 
         // [CAM-02] Ankle jerk trip detection, walking rejection & 3D wrist-Z EB disambiguation
         const val MAX_JERK_ABS = 20_000f
@@ -217,6 +228,13 @@ class KinematicSignalExtractor {
     private var prevAnkleAccel = 0f
     private var derivativeFrameCount = 0
 
+    // [AI-20] Pre-allocated 5-point Savitzky-Golay derivative history buffers (Zero-GC)
+    private val sgHipHist = FloatArray(SG_WINDOW)
+    private val sgAnkHist = FloatArray(SG_WINDOW)
+    private val sgLAnkHist = FloatArray(SG_WINDOW)
+    private val sgRAnkHist = FloatArray(SG_WINDOW)
+    private var sgCount = 0
+
     var lastDtSec: Float = NOMINAL_DT_SEC
         private set
     var hipVelocityNormPerSec: Float = 0f
@@ -261,6 +279,8 @@ class KinematicSignalExtractor {
         ByteBuffer.allocateDirect(ONE_EURO_WINDOW * 4).order(ByteOrder.LITTLE_ENDIAN)
     private val footCounts = IntArray(4)
 
+    // [AI-20] Pre-allocated Zero-GC dropout slot pool (eliminates LandmarkPoint heap allocation)
+    private val gatedPool = Array(BodyLandmark.entries.size) { MutableLandmarkSlot() }
     private val lastValidY = FloatArray(BodyLandmark.entries.size)
     private val lastValidX = FloatArray(BodyLandmark.entries.size)
     private val lastValidZ = FloatArray(BodyLandmark.entries.size)
@@ -294,6 +314,11 @@ class KinematicSignalExtractor {
         prevRightAnkleVel = 0f
         prevAnkleAccel = 0f
         derivativeFrameCount = 0
+        sgHipHist.fill(0f)
+        sgAnkHist.fill(0f)
+        sgLAnkHist.fill(0f)
+        sgRAnkHist.fill(0f)
+        sgCount = 0
         lastDtSec = NOMINAL_DT_SEC
         hipVelocityNormPerSec = 0f
         hipAccelNormPerSec2 = 0f
@@ -315,6 +340,35 @@ class KinematicSignalExtractor {
     }
 
     private fun makeOwnedChannels(): FloatArray = FloatArray(FeatureFrame.NUM_CHANNELS)
+
+    private fun pushSgHistory(hipVal: Float, ankVal: Float, lAnkVal: Float, rAnkVal: Float) {
+        if (sgCount < SG_WINDOW) {
+            sgHipHist[sgCount] = hipVal
+            sgAnkHist[sgCount] = ankVal
+            sgLAnkHist[sgCount] = lAnkVal
+            sgRAnkHist[sgCount] = rAnkVal
+            sgCount++
+        } else {
+            for (i in 0 until SG_WINDOW - 1) {
+                sgHipHist[i] = sgHipHist[i + 1]
+                sgAnkHist[i] = sgAnkHist[i + 1]
+                sgLAnkHist[i] = sgLAnkHist[i + 1]
+                sgRAnkHist[i] = sgRAnkHist[i + 1]
+            }
+            sgHipHist[SG_WINDOW - 1] = hipVal
+            sgAnkHist[SG_WINDOW - 1] = ankVal
+            sgLAnkHist[SG_WINDOW - 1] = lAnkVal
+            sgRAnkHist[SG_WINDOW - 1] = rAnkVal
+        }
+    }
+
+    /**
+     * 5-point causal Savitzky-Golay 1st derivative (quadratic fit evaluated at right endpoint u = +2,
+     * 0-frame latency): `(26*h[0] - 27*h[1] - 40*h[2] - 13*h[3] + 54*h[4]) / (70 * dtSec)`.
+     */
+    private fun sgVelocity5(hist: FloatArray, dtSec: Float): Float {
+        return (26f * hist[0] - 27f * hist[1] - 40f * hist[2] - 13f * hist[3] + 54f * hist[4]) / (70f * dtSec)
+    }
 
     fun extract(
         frame: PoseFrame,
@@ -403,7 +457,7 @@ class KinematicSignalExtractor {
         ch[3] = if (rAnkY != null) ((smAnkleY - rAnkY) / legScale).coerceIn(-3f, 3f) else 0f
         ch[4] = if (lAnkY != null && rAnkY != null) ((lAnkY - rAnkY) / legScale).coerceIn(-2.5f, 2.5f) else 0f
 
-        // Knee flexion angles (Δθ_knee in radians, 0 = straight leg, >0 = bent)
+        // Knee flexion angles (delta_theta_knee in radians, 0 = straight leg, >0 = bent)
         ch[5] = kneeFlexionRad(lHip, lKnee, lAnk)
         ch[6] = kneeFlexionRad(rHip, rKnee, rAnk)
         ch[7] = if (lKnee != null && rKnee != null) ((lKnee.y - rKnee.y) / legScale).coerceIn(-2.5f, 2.5f) else 0f
@@ -508,7 +562,7 @@ class KinematicSignalExtractor {
         lastHasWorld3D = has3D
         lastIsFrontFacing = yawRatio >= 0.34f
 
-        // [AI-03] & [CAM-02] Actual-dt velocity, acceleration, ankle jerk & landing asymmetry (Zero-GC)
+        // [AI-03], [CAM-02] & [AI-20] 5-point Savitzky-Golay velocity/acceleration/ankle jerk (Zero-GC)
         val ankMidNorm = 0.5f * (ch[2] + ch[3])
         var tripFlag = false
         var walkFlag = false
@@ -519,10 +573,12 @@ class KinematicSignalExtractor {
             val dtNs = timestampNs - lastTimestampNs
             if (dtNs in 1L until MAX_DERIVATIVE_DT_NS) {
                 val dtSec = dtNs * 1e-9f
-                val rawHipVel = (ch[0] - prevHipNorm) / dtSec
-                val rawAnkVel = (ankMidNorm - prevAnkleNorm) / dtSec
-                val rawLAnkVel = (ch[2] - prevLeftAnkleNorm) / dtSec
-                val rawRAnkVel = (ch[3] - prevRightAnkleNorm) / dtSec
+                pushSgHistory(ch[0], ankMidNorm, ch[2], ch[3])
+                val useSg = sgCount >= SG_WINDOW && dtSec in 0.015f..0.080f
+                val rawHipVel = if (useSg) sgVelocity5(sgHipHist, dtSec) else (ch[0] - prevHipNorm) / dtSec
+                val rawAnkVel = if (useSg) sgVelocity5(sgAnkHist, dtSec) else (ankMidNorm - prevAnkleNorm) / dtSec
+                val rawLAnkVel = if (useSg) sgVelocity5(sgLAnkHist, dtSec) else (ch[2] - prevLeftAnkleNorm) / dtSec
+                val rawRAnkVel = if (useSg) sgVelocity5(sgRAnkHist, dtSec) else (ch[3] - prevRightAnkleNorm) / dtSec
                 val hipVel = if (rawHipVel.isFinite()) rawHipVel else 0f
                 val ankVel = if (rawAnkVel.isFinite()) rawAnkVel else 0f
                 val lAnkVel = if (rawLAnkVel.isFinite()) rawLAnkVel else 0f
@@ -576,11 +632,15 @@ class KinematicSignalExtractor {
                 prevRightAnkleVel = 0f
                 prevAnkleAccel = 0f
                 derivativeFrameCount = 0
+                sgCount = 0
+                pushSgHistory(ch[0], ankMidNorm, ch[2], ch[3])
             }
         } else {
             ankleJerkNormPerSec3 = 0f
             landingAsymmetryNorm = asym
             derivativeFrameCount = 0
+            sgCount = 0
+            pushSgHistory(ch[0], ankMidNorm, ch[2], ch[3])
         }
         isTripDetectedByJerk = tripFlag
         isWalkingStepSuspected = walkFlag
@@ -695,8 +755,9 @@ class KinematicSignalExtractor {
         return emitted
     }
 
-    private fun gated(frame: PoseFrame, lm: BodyLandmark, minConf: Float): LandmarkPoint? {
+    private fun gated(frame: PoseFrame, lm: BodyLandmark, minConf: Float): MutableLandmarkSlot? {
         val idx = lm.ordinal
+        val slot = gatedPool[idx]
         val p = frame.landmarks[lm]
         if (p != null && p.confidence >= minConf && p.x.isFinite() && p.y.isFinite()) {
             lastValidX[idx] = p.x
@@ -704,18 +765,20 @@ class KinematicSignalExtractor {
             lastValidZ[idx] = p.torsoNormalizedZ
             hasLastValid[idx] = true
             dropoutFrames[idx] = 0
-            return p
+            slot.x = p.x
+            slot.y = p.y
+            slot.confidence = p.confidence
+            slot.torsoNormalizedZ = p.torsoNormalizedZ
+            return slot
         }
-        // Single-frame dropout hold (prevents occluded-limb spikes without smearing long occlusions)
+        // [AI-20] Zero-GC single-frame dropout hold using pre-allocated slot pool
         if (hasLastValid[idx] && dropoutFrames[idx] < 2) {
             dropoutFrames[idx]++
-            return LandmarkPoint(
-                x = lastValidX[idx],
-                y = lastValidY[idx],
-                confidence = minConf,
-                z = 0f,
-                torsoNormalizedZ = lastValidZ[idx]
-            )
+            slot.x = lastValidX[idx]
+            slot.y = lastValidY[idx]
+            slot.confidence = minConf
+            slot.torsoNormalizedZ = lastValidZ[idx]
+            return slot
         }
         return null
     }
@@ -727,7 +790,7 @@ class KinematicSignalExtractor {
         else -> fallback
     }
 
-    private fun kneeFlexionRad(hip: LandmarkPoint?, knee: LandmarkPoint?, ankle: LandmarkPoint?): Float {
+    private fun kneeFlexionRad(hip: MutableLandmarkSlot?, knee: MutableLandmarkSlot?, ankle: MutableLandmarkSlot?): Float {
         if (hip == null || knee == null || ankle == null) return 0f
         val ax = hip.x - knee.x
         val ay = hip.y - knee.y

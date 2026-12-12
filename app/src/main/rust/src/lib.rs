@@ -210,6 +210,29 @@ impl RopePhaseKalmanSolver {
     pub fn current_rpm(&self) -> f32 {
         (self.omega / TAU) * 60.0
     }
+
+    pub fn from_state(
+        theta: f32,
+        omega: f32,
+        p00: f32,
+        p01: f32,
+        p10: f32,
+        p11: f32,
+    ) -> Self {
+        Self {
+            theta: if theta.is_finite() { theta.rem_euclid(TAU) } else { 0.0 },
+            omega: if omega.is_finite() { omega.clamp(TAU * 0.5, TAU * 12.0) } else { TAU * 2.0 },
+            p00: if p00.is_finite() && p00 >= 1e-6 { p00 } else { 0.25 },
+            p01: if p01.is_finite() { p01 } else { 0.0 },
+            p10: if p10.is_finite() { p10 } else { 0.0 },
+            p11: if p11.is_finite() && p11 >= 1e-6 { p11 } else { 1.0 },
+        }
+    }
+
+    #[inline]
+    pub fn covariance(&self) -> (f32, f32, f32, f32) {
+        (self.p00, self.p01, self.p10, self.p11)
+    }
 }
 
 // ============================================================================
@@ -825,6 +848,464 @@ impl AdaptiveNoiseFloorGate {
 }
 
 // ============================================================================
+// [SIG-11] Multi-Angle 5-Slope Slant-Stack (Radon) Rope Detector + 3-Frame Diff
+// ============================================================================
+pub const RADON_SLOPES: [i32; 5] = [-2, -1, 0, 1, 2];
+pub const RADON_SLOPE_DIVISOR: i32 = 8;
+pub const KALMAN_STATE_FLOATS: usize = 8;
+pub const SUPERFLUX_OUT_FLOATS: usize = 4;
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct OpticalRoiRadonResult {
+    pub streak_energy: f32,
+    pub raw_diff_energy: f32,
+    pub mean_luma: f32,
+    pub edge_contrast: f32,
+    pub flicker_ratio: f32,
+    pub is_flicker_suppressed: bool,
+    pub best_slope: i32,
+}
+
+fn median_row_signed_delta(curr_y: &[u8], ref_y: &[u8], w: usize, h: usize) -> i32 {
+    let mut sort_buf = [0.0f32; OPTICAL_ROI_MAX_H];
+    for r in 0..h {
+        let row_off = r * w;
+        let mut s_sum = 0i32;
+        for c in 0..w {
+            let p = row_off + c;
+            s_sum += curr_y[p] as i32 - ref_y[p] as i32;
+        }
+        sort_buf[r] = s_sum as f32 / (w as f32);
+    }
+    for i in 1..h {
+        let key = sort_buf[i];
+        let mut j = i;
+        while j > 0 && sort_buf[j - 1] > key {
+            sort_buf[j] = sort_buf[j - 1];
+            j -= 1;
+        }
+        sort_buf[j] = key;
+    }
+    let mid = h / 2;
+    let med = if (h & 1) == 1 {
+        sort_buf[mid]
+    } else {
+        0.5 * (sort_buf[mid - 1] + sort_buf[mid])
+    };
+    if med.is_finite() {
+        med.round() as i32
+    } else {
+        0
+    }
+}
+
+/// Zero-GC stack-allocated 5-slope Radon slant-stack (`m in {-2,-1,0,1,2}`) + optional 3-frame min-diff
+/// for detecting angled Criss-Cross / EB / Side-Swing ropes while rejecting AC flicker & grout jitter.
+#[allow(clippy::too_many_arguments)]
+pub fn evaluate_optical_roi_radon_3frame(
+    curr_y: &[u8],
+    prev_y: &[u8],
+    prev2_y: &[u8],
+    bg_mask: &mut [u8],
+    w: usize,
+    h: usize,
+    learn_static_mask: bool,
+    use_3frame: bool,
+    luma_delta_hist: &mut [f32; OPTICAL_FLICKER_HISTORY],
+    hist_head: &mut usize,
+    hist_count: &mut usize,
+    dt_ms: f32,
+) -> OpticalRoiRadonResult {
+    if w == 0 || h == 0 || w > OPTICAL_ROI_MAX_W || h > OPTICAL_ROI_MAX_H {
+        return OpticalRoiRadonResult::default();
+    }
+    let len = w * h;
+    if curr_y.len() < len || prev_y.len() < len || bg_mask.len() < len {
+        return OpticalRoiRadonResult::default();
+    }
+    let eff_3frame = use_3frame && prev2_y.len() >= len;
+
+    let mut curr_sum = 0.0f32;
+    let mut prev_sum = 0.0f32;
+    let mut edge_sum = 0.0f32;
+
+    for r in 0..h {
+        let row_off = r * w;
+        for c in 0..w {
+            let p = row_off + c;
+            let cur = curr_y[p] as i32;
+            curr_sum += cur as f32;
+            prev_sum += prev_y[p] as f32;
+            let dx = if c > 0 { (cur - curr_y[p - 1] as i32).abs() } else { 0 };
+            let dy = if r > 0 { (cur - curr_y[p - w] as i32).abs() } else { 0 };
+            let edge = dx + dy;
+            if r > 0 && c > 0 {
+                edge_sum += edge as f32;
+            }
+            if learn_static_mask && edge >= 28 {
+                let val = edge.min(255) as u8;
+                bg_mask[p] = bg_mask[p].max(val);
+                if c > 0 {
+                    bg_mask[p - 1] = bg_mask[p - 1].max(val);
+                }
+                if c + 1 < w {
+                    bg_mask[p + 1] = bg_mask[p + 1].max(val);
+                }
+                if r > 0 {
+                    bg_mask[p - w] = bg_mask[p - w].max(val);
+                }
+                if r + 1 < h {
+                    bg_mask[p + w] = bg_mask[p + w].max(val);
+                }
+            }
+        }
+    }
+
+    let curr_mean = curr_sum / (len as f32);
+    let prev_mean = prev_sum / (len as f32);
+    let edge_denom = if w > 1 && h > 1 {
+        ((w - 1) * (h - 1)) as f32
+    } else {
+        len as f32
+    };
+    let edge_contrast = flush_denormal(edge_sum / edge_denom);
+
+    let median_delta1_round = median_row_signed_delta(curr_y, prev_y, w, h);
+    let median_delta2_round = if eff_3frame {
+        median_row_signed_delta(curr_y, prev2_y, w, h)
+    } else {
+        0
+    };
+
+    let global_delta = curr_mean - prev_mean;
+    let h_idx = *hist_head % OPTICAL_FLICKER_HISTORY;
+    luma_delta_hist[h_idx] = if global_delta.is_finite() { global_delta } else { 0.0 };
+    *hist_head = (h_idx + 1) % OPTICAL_FLICKER_HISTORY;
+    if *hist_count < OPTICAL_FLICKER_HISTORY {
+        *hist_count += 1;
+    }
+    let active = (*hist_count).min(OPTICAL_FLICKER_HISTORY);
+
+    let mut sign_flips = 0usize;
+    if active >= 2 {
+        let first_pos = (*hist_head + OPTICAL_FLICKER_HISTORY - active) % OPTICAL_FLICKER_HISTORY;
+        let mut prev_d = luma_delta_hist[first_pos];
+        for idx in 1..active {
+            let pos = (*hist_head + OPTICAL_FLICKER_HISTORY - active + idx) % OPTICAL_FLICKER_HISTORY;
+            let cur_d = luma_delta_hist[pos];
+            if prev_d * cur_d < -16.0 {
+                sign_flips += 1;
+            }
+            prev_d = cur_d;
+        }
+    }
+
+    let mut diff_map = [0.0f32; OPTICAL_ROI_MAX_BYTES];
+    let mut total_centered = 0.0f32;
+    for p in 0..len {
+        let cur_i = curr_y[p] as i32;
+        let d1 = ((cur_i - prev_y[p] as i32) - median_delta1_round).abs();
+        let mut mag = if eff_3frame {
+            let d2 = ((cur_i - prev2_y[p] as i32) - median_delta2_round).abs();
+            d1.min(d2) as f32
+        } else {
+            d1 as f32
+        };
+        if bg_mask[p] >= 28 {
+            mag *= 0.25;
+        }
+        diff_map[p] = mag;
+        total_centered += mag;
+    }
+    let raw_diff_energy = flush_denormal(total_centered / (len as f32));
+
+    let half_w = (w / 2) as i32;
+    let min_valid_cols = (w / 2).max(1);
+    let mut line_avgs = [0.0f32; OPTICAL_ROI_MAX_H];
+    let mut best_raw_streak = 0.0f32;
+    let mut best_slope = 0i32;
+    let mut best_peak_line = 0.0f32;
+    let mut best_broad_rows = 0usize;
+    let mut best_valid_rows = 0usize;
+
+    for &slope in &RADON_SLOPES {
+        let mut peak_line = 0.0f32;
+        let mut second_line = 0.0f32;
+        let mut mean_line = 0.0f32;
+        let mut valid_rows = 0usize;
+
+        for r0 in 0..h {
+            let mut line_sum = 0.0f32;
+            let mut valid_cols = 0usize;
+            for c in 0..w {
+                let rr = r0 as i32 + (slope * (c as i32 - half_w)) / RADON_SLOPE_DIVISOR;
+                if rr >= 0 && (rr as usize) < h {
+                    line_sum += diff_map[(rr as usize) * w + c];
+                    valid_cols += 1;
+                }
+            }
+            if valid_cols >= min_valid_cols {
+                let avg = line_sum / (valid_cols as f32);
+                line_avgs[valid_rows] = avg;
+                valid_rows += 1;
+                mean_line += avg;
+                if avg > peak_line {
+                    second_line = peak_line;
+                    peak_line = avg;
+                } else if avg > second_line {
+                    second_line = avg;
+                }
+            }
+        }
+
+        if valid_rows == 0 {
+            continue;
+        }
+        mean_line /= valid_rows as f32;
+        let top2 = 0.65 * peak_line + 0.35 * second_line;
+        let slope_streak = flush_denormal((top2 - mean_line * 0.38).max(0.0));
+
+        let mut broad_rows = 0usize;
+        if peak_line > 1.0 {
+            let thresh = 0.45 * peak_line;
+            for &avg in line_avgs.iter().take(valid_rows) {
+                if avg >= thresh {
+                    broad_rows += 1;
+                }
+            }
+        }
+
+        if slope_streak > best_raw_streak || (best_valid_rows == 0 && slope == 0) {
+            best_raw_streak = slope_streak;
+            best_slope = if slope_streak > 0.0 { slope } else { 0 };
+            best_peak_line = peak_line;
+            best_broad_rows = broad_rows;
+            best_valid_rows = valid_rows;
+        }
+    }
+
+    let _safe_dt = if dt_ms.is_finite() && dt_ms > 0.0 { dt_ms } else { 33.333 };
+    let flicker_ratio = flush_denormal(
+        (global_delta.abs() / (global_delta.abs() + best_raw_streak + 1e-4)).clamp(0.0, 1.0),
+    );
+    let broad_band = best_peak_line > 1.0 && best_valid_rows > 0 && best_broad_rows * 3 > best_valid_rows;
+    let is_ac_oscillation = sign_flips >= 3;
+    let is_flicker_suppressed = (is_ac_oscillation && (broad_band || best_raw_streak < 12.0))
+        || (global_delta.abs() >= 10.0 && best_raw_streak < 6.0);
+    let streak_energy = if is_flicker_suppressed { 0.0 } else { best_raw_streak };
+
+    OpticalRoiRadonResult {
+        streak_energy,
+        raw_diff_energy,
+        mean_luma: flush_denormal(curr_mean),
+        edge_contrast,
+        flicker_ratio,
+        is_flicker_suppressed,
+        best_slope: if is_flicker_suppressed { 0 } else { best_slope },
+    }
+}
+
+// ============================================================================
+// [CAM-06] Fast Single-Pass Fused YUV420 -> (Packed Y + ARGB8888) Converter
+// ============================================================================
+#[inline]
+fn bt601_yuv_to_argb_pixel(y_u8: u8, r_chr: i32, g_chr: i32, b_chr: i32) -> u32 {
+    let c = (y_u8 as i32 - 16).max(0);
+    let c298 = 298 * c;
+    let r = ((c298 + r_chr + 128) >> 8).clamp(0, 255) as u32;
+    let g = ((c298 + g_chr + 128) >> 8).clamp(0, 255) as u32;
+    let b = ((c298 + b_chr + 128) >> 8).clamp(0, 255) as u32;
+    0xFF00_0000u32 | (r << 16) | (g << 8) | b
+}
+
+/// Fused single-pass YUV420_888 -> contiguous Y plane + ARGB8888 pixel buffer.
+/// Processes 2 horizontal luma pixels per chroma lookup for ARM64 NEON auto-vectorization.
+#[allow(clippy::too_many_arguments)]
+pub fn yuv420_to_y_and_argb(
+    y_plane: &[u8],
+    u_plane: &[u8],
+    v_plane: &[u8],
+    y_row_stride: usize,
+    uv_row_stride: usize,
+    uv_pixel_stride: usize,
+    width: usize,
+    height: usize,
+    out_y: &mut [u8],
+    out_argb: &mut [u32],
+) -> bool {
+    if width == 0 || height == 0 || y_row_stride < width || uv_pixel_stride == 0 {
+        return false;
+    }
+    let pixels = match width.checked_mul(height) {
+        Some(v) => v,
+        None => return false,
+    };
+    if out_y.len() < pixels || out_argb.len() < pixels {
+        return false;
+    }
+    let max_y_idx = match (height - 1)
+        .checked_mul(y_row_stride)
+        .and_then(|v| v.checked_add(width - 1))
+    {
+        Some(v) => v,
+        None => return false,
+    };
+    if max_y_idx >= y_plane.len() {
+        return false;
+    }
+    let uv_rows = (height + 1) / 2;
+    let uv_cols = (width + 1) / 2;
+    let max_uv_idx = match (uv_rows - 1)
+        .checked_mul(uv_row_stride)
+        .and_then(|row_off| {
+            (uv_cols - 1)
+                .checked_mul(uv_pixel_stride)
+                .and_then(|col_off| row_off.checked_add(col_off))
+        }) {
+        Some(v) => v,
+        None => return false,
+    };
+    if max_uv_idx >= u_plane.len() || max_uv_idx >= v_plane.len() {
+        return false;
+    }
+
+    for row in 0..height {
+        let y_row_off = row * y_row_stride;
+        let uv_row_off = (row >> 1) * uv_row_stride;
+        let dst_row_off = row * width;
+
+        let mut col = 0usize;
+        while col + 1 < width {
+            let uv_idx = uv_row_off + (col >> 1) * uv_pixel_stride;
+            let d = u_plane[uv_idx] as i32 - 128;
+            let e = v_plane[uv_idx] as i32 - 128;
+            let r_chr = 409 * e;
+            let g_chr = -100 * d - 208 * e;
+            let b_chr = 516 * d;
+
+            let y0 = y_plane[y_row_off + col];
+            let y1 = y_plane[y_row_off + col + 1];
+            out_y[dst_row_off + col] = y0;
+            out_y[dst_row_off + col + 1] = y1;
+            out_argb[dst_row_off + col] = bt601_yuv_to_argb_pixel(y0, r_chr, g_chr, b_chr);
+            out_argb[dst_row_off + col + 1] = bt601_yuv_to_argb_pixel(y1, r_chr, g_chr, b_chr);
+            col += 2;
+        }
+        if col < width {
+            let uv_idx = uv_row_off + (col >> 1) * uv_pixel_stride;
+            let d = u_plane[uv_idx] as i32 - 128;
+            let e = v_plane[uv_idx] as i32 - 128;
+            let r_chr = 409 * e;
+            let g_chr = -100 * d - 208 * e;
+            let b_chr = 516 * d;
+
+            let y0 = y_plane[y_row_off + col];
+            out_y[dst_row_off + col] = y0;
+            out_argb[dst_row_off + col] = bt601_yuv_to_argb_pixel(y0, r_chr, g_chr, b_chr);
+        }
+    }
+    true
+}
+
+// ============================================================================
+// [SIG-12] Dual-Path SuperFlux + Spectral Flatness (SFM) Audio Helper
+// ============================================================================
+#[derive(Clone, Copy, Debug, Default)]
+pub struct DualPathSuperFluxResult {
+    pub impact_superflux: f32,
+    pub whoosh_superflux: f32,
+    pub whoosh_sfm: f32,
+    pub sfm_gated_whoosh: f32,
+}
+
+/// Zero-GC Dual-Path SuperFlux (vibrato-resilient max-filtered spectral flux on impact & whoosh bands)
+/// plus Wiener Spectral Flatness Measure (SFM) gating to reject tonal synth/vocals and pass broadband whip.
+pub fn compute_dual_path_superflux_sfm(
+    curr_mag: &[f32],
+    prev_mag: &[f32],
+    impact_start: usize,
+    impact_end: usize,
+    whoosh_start: usize,
+    whoosh_end: usize,
+    max_filter_radius: usize,
+) -> DualPathSuperFluxResult {
+    let n = curr_mag.len().min(prev_mag.len());
+    if n == 0 {
+        return DualPathSuperFluxResult::default();
+    }
+    let radius = max_filter_radius.min(8);
+
+    let imp0 = impact_start.min(n);
+    let imp1 = impact_end.min(n);
+    let mut impact_sf = 0.0f32;
+    if imp0 < imp1 {
+        for k in imp0..imp1 {
+            let lo = k.saturating_sub(radius);
+            let hi = (k + radius).min(n - 1);
+            let mut ref_max = 0.0f32;
+            for &pv in &prev_mag[lo..=hi] {
+                let s = sanitize_flux(pv);
+                if s > ref_max {
+                    ref_max = s;
+                }
+            }
+            let cur = sanitize_flux(curr_mag[k]);
+            let diff = cur - ref_max;
+            if diff > 0.0 {
+                impact_sf += diff;
+            }
+        }
+    }
+
+    let who0 = whoosh_start.min(n);
+    let who1 = whoosh_end.min(n);
+    let mut whoosh_sf = 0.0f32;
+    let mut whoosh_sfm = 0.0f32;
+    if who0 < who1 {
+        let eps = 1e-10f64;
+        let mut log_sum = 0.0f64;
+        let mut pow_sum = 0.0f64;
+        let count = (who1 - who0) as f64;
+        for k in who0..who1 {
+            let lo = k.saturating_sub(radius);
+            let hi = (k + radius).min(n - 1);
+            let mut ref_max = 0.0f32;
+            for &pv in &prev_mag[lo..=hi] {
+                let s = sanitize_flux(pv);
+                if s > ref_max {
+                    ref_max = s;
+                }
+            }
+            let cur = sanitize_flux(curr_mag[k]);
+            let diff = cur - ref_max;
+            if diff > 0.0 {
+                whoosh_sf += diff;
+            }
+            let pwr = (cur as f64) * (cur as f64);
+            pow_sum += pwr;
+            log_sum += (pwr + eps).ln();
+        }
+        let arith_mean = pow_sum / count;
+        if arith_mean > 1e-12 {
+            let geom_mean = (log_sum / count).exp();
+            whoosh_sfm = ((geom_mean / (arith_mean + eps)) as f32).clamp(0.0, 1.0);
+        }
+    }
+
+    let impact_superflux = flush_denormal(impact_sf);
+    let whoosh_superflux = flush_denormal(whoosh_sf);
+    let sfm_weight = ((whoosh_sfm - 0.08) / 0.22).clamp(0.0, 1.0);
+    let sfm_gated_whoosh = flush_denormal(whoosh_superflux * sfm_weight);
+
+    DualPathSuperFluxResult {
+        impact_superflux,
+        whoosh_superflux,
+        whoosh_sfm: flush_denormal(whoosh_sfm),
+        sfm_gated_whoosh,
+    }
+}
+
+// ============================================================================
 // Android JNI Bindings (Package: com.jumpropeai.nativebridge) — Zero-Panic
 // ============================================================================
 #[cfg(feature = "android")]
@@ -1360,6 +1841,489 @@ mod android_jni {
         });
         res.unwrap_or(-4)
     }
+
+    /// Zero-GC 5-Slope Radon Slant-Stack + 3-Frame Min-Diff optical rope evaluator ([SIG-11]).
+    #[no_mangle]
+    #[allow(clippy::too_many_arguments)]
+    pub extern "system" fn Java_com_jumpropeai_nativebridge_JumpvexNativeBridge_nativeEvalOpticalRoiRadon3FrameDirect(
+        env: JNIEnv,
+        _class: JClass,
+        curr_buf: JByteBuffer,
+        prev_buf: JByteBuffer,
+        prev2_buf: JByteBuffer,
+        bg_mask_buf: JByteBuffer,
+        state_buf: JByteBuffer,
+        width: jint,
+        height: jint,
+        learn_static_mask: jboolean,
+        use_3frame: jboolean,
+        dt_ms: jfloat,
+    ) -> jint {
+        if width <= 0 || height <= 0 {
+            return -3;
+        }
+        let w = width as usize;
+        let h = height as usize;
+        if w > OPTICAL_ROI_MAX_W || h > OPTICAL_ROI_MAX_H {
+            return -3;
+        }
+        let len = match w.checked_mul(h) {
+            Some(v) => v,
+            None => return -3,
+        };
+        let state_bytes = OPTICAL_STATE_FLOATS * std::mem::size_of::<f32>();
+
+        let curr_ptr = match env.get_direct_buffer_address(&curr_buf) {
+            Ok(ptr) if !ptr.is_null() => ptr as *const u8,
+            _ => return -1,
+        };
+        let prev_ptr = match env.get_direct_buffer_address(&prev_buf) {
+            Ok(ptr) if !ptr.is_null() => ptr as *const u8,
+            _ => return -1,
+        };
+        let prev2_ptr = match env.get_direct_buffer_address(&prev2_buf) {
+            Ok(ptr) if !ptr.is_null() => ptr as *const u8,
+            _ => return -1,
+        };
+        let bg_ptr = match env.get_direct_buffer_address(&bg_mask_buf) {
+            Ok(ptr) if !ptr.is_null() => ptr,
+            _ => return -2,
+        };
+        let state_ptr = match env.get_direct_buffer_address(&state_buf) {
+            Ok(ptr) if !ptr.is_null() => ptr,
+            _ => return -2,
+        };
+
+        let curr_cap = env.get_direct_buffer_capacity(&curr_buf).unwrap_or(0);
+        let prev_cap = env.get_direct_buffer_capacity(&prev_buf).unwrap_or(0);
+        let prev2_cap = env.get_direct_buffer_capacity(&prev2_buf).unwrap_or(0);
+        let bg_cap = env.get_direct_buffer_capacity(&bg_mask_buf).unwrap_or(0);
+        let state_cap = env.get_direct_buffer_capacity(&state_buf).unwrap_or(0);
+        if curr_cap < len || prev_cap < len || prev2_cap < len || bg_cap < len || state_cap < state_bytes {
+            return -3;
+        }
+
+        let curr_addr = curr_ptr as usize;
+        let prev_addr = prev_ptr as usize;
+        let prev2_addr = prev2_ptr as usize;
+        let bg_addr = bg_ptr as usize;
+        let state_addr = state_ptr as usize;
+        if ranges_overlap_sizes(bg_addr, len, curr_addr, len)
+            || ranges_overlap_sizes(bg_addr, len, prev_addr, len)
+            || ranges_overlap_sizes(bg_addr, len, prev2_addr, len)
+            || ranges_overlap_sizes(bg_addr, len, state_addr, state_bytes)
+            || ranges_overlap_sizes(state_addr, state_bytes, curr_addr, len)
+            || ranges_overlap_sizes(state_addr, state_bytes, prev_addr, len)
+            || ranges_overlap_sizes(state_addr, state_bytes, prev2_addr, len)
+        {
+            return -5;
+        }
+
+        let learn = learn_static_mask != 0;
+        let eff_3frame = use_3frame != 0;
+        let res = catch_unwind(|| {
+            let curr_slice = unsafe { std::slice::from_raw_parts(curr_addr as *const u8, len) };
+            let prev_slice = unsafe { std::slice::from_raw_parts(prev_addr as *const u8, len) };
+            let prev2_slice = unsafe { std::slice::from_raw_parts(prev2_addr as *const u8, len) };
+            let bg_slice = unsafe { std::slice::from_raw_parts_mut(bg_addr as *mut u8, len) };
+            let state_ro = state_addr as *const u8;
+            let state_rw = state_addr as *mut u8;
+
+            let mut hist = [0.0f32; OPTICAL_FLICKER_HISTORY];
+            for (k, slot) in hist.iter_mut().enumerate() {
+                *slot = unsafe { read_le_f32(state_ro, k) };
+            }
+            let mut head = (unsafe { read_le_u32(state_ro, 8) } as usize) % OPTICAL_FLICKER_HISTORY;
+            let mut count = (unsafe { read_le_u32(state_ro, 9) } as usize).min(OPTICAL_FLICKER_HISTORY);
+
+            let out = evaluate_optical_roi_radon_3frame(
+                curr_slice,
+                prev_slice,
+                prev2_slice,
+                bg_slice,
+                w,
+                h,
+                learn,
+                eff_3frame,
+                &mut hist,
+                &mut head,
+                &mut count,
+                dt_ms,
+            );
+
+            for (k, &v) in hist.iter().enumerate() {
+                unsafe { write_le_f32(state_rw, k, v) };
+            }
+            unsafe {
+                write_le_u32(state_rw, 8, head as u32);
+                write_le_u32(state_rw, 9, count as u32);
+                write_le_f32(state_rw, 16, out.streak_energy);
+                write_le_f32(state_rw, 17, out.raw_diff_energy);
+                write_le_f32(state_rw, 18, out.mean_luma);
+                write_le_f32(state_rw, 19, out.edge_contrast);
+                write_le_f32(state_rw, 20, out.flicker_ratio);
+                write_le_f32(state_rw, 21, if out.is_flicker_suppressed { 1.0 } else { 0.0 });
+                write_le_f32(state_rw, 22, out.best_slope as f32);
+            }
+            1
+        });
+        res.unwrap_or(-4)
+    }
+
+    /// Zero-GC JNI binding for 2-state RopePhaseKalmanSolver backed by a 32-byte DirectByteBuffer.
+    #[no_mangle]
+    pub extern "system" fn Java_com_jumpropeai_nativebridge_JumpvexNativeBridge_nativeRopePhaseKalmanStepDirect(
+        env: JNIEnv,
+        _class: JClass,
+        state_buf: JByteBuffer,
+        dt_sec: jfloat,
+        has_bottom_hit: jboolean,
+        measurement_noise_var: jfloat,
+        initial_rpm: jfloat,
+    ) -> jint {
+        let state_bytes = KALMAN_STATE_FLOATS * std::mem::size_of::<f32>();
+        let state_ptr = match env.get_direct_buffer_address(&state_buf) {
+            Ok(ptr) if !ptr.is_null() => ptr,
+            _ => return -1,
+        };
+        let state_cap = env.get_direct_buffer_capacity(&state_buf).unwrap_or(0);
+        if state_cap < state_bytes {
+            return -3;
+        }
+
+        let state_addr = state_ptr as usize;
+        let hit = has_bottom_hit != 0;
+        let res = catch_unwind(|| {
+            let ro = state_addr as *const u8;
+            let rw = state_addr as *mut u8;
+            let initialized = unsafe { read_le_f32(ro, 7) };
+            let mut kf = if initialized.is_finite() && initialized >= 0.5 {
+                let theta = unsafe { read_le_f32(ro, 0) };
+                let omega = unsafe { read_le_f32(ro, 1) };
+                let p00 = unsafe { read_le_f32(ro, 2) };
+                let p01 = unsafe { read_le_f32(ro, 3) };
+                let p10 = unsafe { read_le_f32(ro, 4) };
+                let p11 = unsafe { read_le_f32(ro, 5) };
+                RopePhaseKalmanSolver::from_state(theta, omega, p00, p01, p10, p11)
+            } else {
+                RopePhaseKalmanSolver::new(initial_rpm)
+            };
+
+            kf.predict(dt_sec);
+            if hit {
+                kf.update_bottom_hit(measurement_noise_var);
+            }
+
+            let (p00, p01, p10, p11) = kf.covariance();
+            unsafe {
+                write_le_f32(rw, 0, kf.theta);
+                write_le_f32(rw, 1, kf.omega);
+                write_le_f32(rw, 2, p00);
+                write_le_f32(rw, 3, p01);
+                write_le_f32(rw, 4, p10);
+                write_le_f32(rw, 5, p11);
+                write_le_f32(rw, 6, kf.current_rpm());
+                write_le_f32(rw, 7, 1.0);
+            }
+            1
+        });
+        res.unwrap_or(-4)
+    }
+
+    /// Zero-GC single-pass fused YUV420 -> (Packed Y + ARGB8888) converter over DirectByteBuffers ([CAM-06]).
+    #[no_mangle]
+    #[allow(clippy::too_many_arguments)]
+    pub extern "system" fn Java_com_jumpropeai_nativebridge_JumpvexNativeBridge_nativeYuv420ToYAndArgbDirect(
+        env: JNIEnv,
+        _class: JClass,
+        y_buf: JByteBuffer,
+        u_buf: JByteBuffer,
+        v_buf: JByteBuffer,
+        y_row_stride: jint,
+        uv_row_stride: jint,
+        uv_pixel_stride: jint,
+        width: jint,
+        height: jint,
+        out_y_buf: JByteBuffer,
+        out_argb_buf: JByteBuffer,
+    ) -> jint {
+        if width <= 0 || height <= 0 || y_row_stride < width || uv_row_stride <= 0 || uv_pixel_stride <= 0 {
+            return -3;
+        }
+        let w = width as usize;
+        let h = height as usize;
+        let y_stride = y_row_stride as usize;
+        let uv_stride = uv_row_stride as usize;
+        let uv_pix = uv_pixel_stride as usize;
+
+        let pixels = match w.checked_mul(h) {
+            Some(v) => v,
+            None => return -3,
+        };
+        let argb_bytes = match pixels.checked_mul(std::mem::size_of::<u32>()) {
+            Some(v) => v,
+            None => return -3,
+        };
+
+        let y_ptr = match env.get_direct_buffer_address(&y_buf) {
+            Ok(ptr) if !ptr.is_null() => ptr as *const u8,
+            _ => return -1,
+        };
+        let u_ptr = match env.get_direct_buffer_address(&u_buf) {
+            Ok(ptr) if !ptr.is_null() => ptr as *const u8,
+            _ => return -1,
+        };
+        let v_ptr = match env.get_direct_buffer_address(&v_buf) {
+            Ok(ptr) if !ptr.is_null() => ptr as *const u8,
+            _ => return -1,
+        };
+        let out_y_ptr = match env.get_direct_buffer_address(&out_y_buf) {
+            Ok(ptr) if !ptr.is_null() => ptr,
+            _ => return -2,
+        };
+        let out_argb_ptr = match env.get_direct_buffer_address(&out_argb_buf) {
+            Ok(ptr) if !ptr.is_null() => ptr,
+            _ => return -2,
+        };
+
+        let y_cap = env.get_direct_buffer_capacity(&y_buf).unwrap_or(0);
+        let u_cap = env.get_direct_buffer_capacity(&u_buf).unwrap_or(0);
+        let v_cap = env.get_direct_buffer_capacity(&v_buf).unwrap_or(0);
+        let out_y_cap = env.get_direct_buffer_capacity(&out_y_buf).unwrap_or(0);
+        let out_argb_cap = env.get_direct_buffer_capacity(&out_argb_buf).unwrap_or(0);
+        if out_y_cap < pixels || out_argb_cap < argb_bytes {
+            return -3;
+        }
+
+        let max_y_idx = match (h - 1).checked_mul(y_stride).and_then(|v| v.checked_add(w - 1)) {
+            Some(v) => v,
+            None => return -3,
+        };
+        let uv_rows = (h + 1) / 2;
+        let uv_cols = (w + 1) / 2;
+        let max_uv_idx = match (uv_rows - 1).checked_mul(uv_stride).and_then(|row_off| {
+            (uv_cols - 1)
+                .checked_mul(uv_pix)
+                .and_then(|col_off| row_off.checked_add(col_off))
+        }) {
+            Some(v) => v,
+            None => return -3,
+        };
+        if max_y_idx >= y_cap || max_uv_idx >= u_cap || max_uv_idx >= v_cap {
+            return -3;
+        }
+
+        let y_addr = y_ptr as usize;
+        let u_addr = u_ptr as usize;
+        let v_addr = v_ptr as usize;
+        let out_y_addr = out_y_ptr as usize;
+        let out_argb_addr = out_argb_ptr as usize;
+        if ranges_overlap_sizes(out_y_addr, pixels, y_addr, y_cap)
+            || ranges_overlap_sizes(out_y_addr, pixels, u_addr, u_cap)
+            || ranges_overlap_sizes(out_y_addr, pixels, v_addr, v_cap)
+            || ranges_overlap_sizes(out_argb_addr, argb_bytes, y_addr, y_cap)
+            || ranges_overlap_sizes(out_argb_addr, argb_bytes, u_addr, u_cap)
+            || ranges_overlap_sizes(out_argb_addr, argb_bytes, v_addr, v_cap)
+            || ranges_overlap_sizes(out_y_addr, pixels, out_argb_addr, argb_bytes)
+        {
+            return -5;
+        }
+
+        let res = catch_unwind(|| {
+            let y_slice = unsafe { std::slice::from_raw_parts(y_addr as *const u8, y_cap) };
+            let u_slice = unsafe { std::slice::from_raw_parts(u_addr as *const u8, u_cap) };
+            let v_slice = unsafe { std::slice::from_raw_parts(v_addr as *const u8, v_cap) };
+            let out_y_slice = unsafe { std::slice::from_raw_parts_mut(out_y_addr as *mut u8, pixels) };
+            let out_argb_rw = out_argb_addr as *mut u8;
+
+            for row in 0..h {
+                let y_row_off = row * y_stride;
+                let uv_row_off = (row >> 1) * uv_stride;
+                let dst_row_off = row * w;
+
+                let mut col = 0usize;
+                while col + 1 < w {
+                    let uv_idx = uv_row_off + (col >> 1) * uv_pix;
+                    let d = u_slice[uv_idx] as i32 - 128;
+                    let e = v_slice[uv_idx] as i32 - 128;
+                    let r_chr = 409 * e;
+                    let g_chr = -100 * d - 208 * e;
+                    let b_chr = 516 * d;
+
+                    let y0 = y_slice[y_row_off + col];
+                    let y1 = y_slice[y_row_off + col + 1];
+                    let idx0 = dst_row_off + col;
+                    let idx1 = idx0 + 1;
+                    out_y_slice[idx0] = y0;
+                    out_y_slice[idx1] = y1;
+                    let p0 = bt601_yuv_to_argb_pixel(y0, r_chr, g_chr, b_chr);
+                    let p1 = bt601_yuv_to_argb_pixel(y1, r_chr, g_chr, b_chr);
+                    unsafe {
+                        write_le_u32(out_argb_rw, idx0, p0);
+                        write_le_u32(out_argb_rw, idx1, p1);
+                    }
+                    col += 2;
+                }
+                if col < w {
+                    let uv_idx = uv_row_off + (col >> 1) * uv_pix;
+                    let d = u_slice[uv_idx] as i32 - 128;
+                    let e = v_slice[uv_idx] as i32 - 128;
+                    let r_chr = 409 * e;
+                    let g_chr = -100 * d - 208 * e;
+                    let b_chr = 516 * d;
+
+                    let y0 = y_slice[y_row_off + col];
+                    let idx0 = dst_row_off + col;
+                    out_y_slice[idx0] = y0;
+                    let p0 = bt601_yuv_to_argb_pixel(y0, r_chr, g_chr, b_chr);
+                    unsafe {
+                        write_le_u32(out_argb_rw, idx0, p0);
+                    }
+                }
+            }
+            pixels as jint
+        });
+        res.unwrap_or(-4)
+    }
+
+    /// Zero-GC Dual-Path SuperFlux + Spectral Flatness (SFM) audio helper over DirectByteBuffers ([SIG-12]).
+    #[no_mangle]
+    #[allow(clippy::too_many_arguments)]
+    pub extern "system" fn Java_com_jumpropeai_nativebridge_JumpvexNativeBridge_nativeDualPathSuperFluxSfmDirect(
+        env: JNIEnv,
+        _class: JClass,
+        curr_mag_buf: JByteBuffer,
+        prev_mag_buf: JByteBuffer,
+        num_bins: jint,
+        impact_start: jint,
+        impact_end: jint,
+        whoosh_start: jint,
+        whoosh_end: jint,
+        max_filter_radius: jint,
+        out_buf: JByteBuffer,
+    ) -> jint {
+        if num_bins <= 0 {
+            return -3;
+        }
+        let n = num_bins as usize;
+        let mag_bytes = match n.checked_mul(std::mem::size_of::<f32>()) {
+            Some(v) => v,
+            None => return -3,
+        };
+        let out_bytes = SUPERFLUX_OUT_FLOATS * std::mem::size_of::<f32>();
+
+        let curr_ptr = match env.get_direct_buffer_address(&curr_mag_buf) {
+            Ok(ptr) if !ptr.is_null() => ptr as *const u8,
+            _ => return -1,
+        };
+        let prev_ptr = match env.get_direct_buffer_address(&prev_mag_buf) {
+            Ok(ptr) if !ptr.is_null() => ptr as *const u8,
+            _ => return -1,
+        };
+        let out_ptr = match env.get_direct_buffer_address(&out_buf) {
+            Ok(ptr) if !ptr.is_null() => ptr,
+            _ => return -2,
+        };
+
+        let curr_cap = env.get_direct_buffer_capacity(&curr_mag_buf).unwrap_or(0);
+        let prev_cap = env.get_direct_buffer_capacity(&prev_mag_buf).unwrap_or(0);
+        let out_cap = env.get_direct_buffer_capacity(&out_buf).unwrap_or(0);
+        if curr_cap < mag_bytes || prev_cap < mag_bytes || out_cap < out_bytes {
+            return -3;
+        }
+
+        let curr_addr = curr_ptr as usize;
+        let prev_addr = prev_ptr as usize;
+        let out_addr = out_ptr as usize;
+        if ranges_overlap_sizes(out_addr, out_bytes, curr_addr, mag_bytes)
+            || ranges_overlap_sizes(out_addr, out_bytes, prev_addr, mag_bytes)
+        {
+            return -5;
+        }
+
+        let radius = max_filter_radius.clamp(0, 8) as usize;
+        let imp0 = impact_start.max(0) as usize;
+        let imp1 = impact_end.max(0) as usize;
+        let who0 = whoosh_start.max(0) as usize;
+        let who1 = whoosh_end.max(0) as usize;
+
+        let res = catch_unwind(|| {
+            let curr_ro = curr_addr as *const u8;
+            let prev_ro = prev_addr as *const u8;
+            let out_rw = out_addr as *mut u8;
+
+            let mut impact_sf = 0.0f32;
+            let c_imp0 = imp0.min(n);
+            let c_imp1 = imp1.min(n);
+            if c_imp0 < c_imp1 {
+                for k in c_imp0..c_imp1 {
+                    let lo = k.saturating_sub(radius);
+                    let hi = (k + radius).min(n - 1);
+                    let mut ref_max = 0.0f32;
+                    for j in lo..=hi {
+                        let s = sanitize_flux(unsafe { read_le_f32(prev_ro, j) });
+                        if s > ref_max {
+                            ref_max = s;
+                        }
+                    }
+                    let cur = sanitize_flux(unsafe { read_le_f32(curr_ro, k) });
+                    let diff = cur - ref_max;
+                    if diff > 0.0 {
+                        impact_sf += diff;
+                    }
+                }
+            }
+
+            let mut whoosh_sf = 0.0f32;
+            let mut whoosh_sfm = 0.0f32;
+            let c_who0 = who0.min(n);
+            let c_who1 = who1.min(n);
+            if c_who0 < c_who1 {
+                let eps = 1e-10f64;
+                let mut log_sum = 0.0f64;
+                let mut pow_sum = 0.0f64;
+                let count = (c_who1 - c_who0) as f64;
+                for k in c_who0..c_who1 {
+                    let lo = k.saturating_sub(radius);
+                    let hi = (k + radius).min(n - 1);
+                    let mut ref_max = 0.0f32;
+                    for j in lo..=hi {
+                        let s = sanitize_flux(unsafe { read_le_f32(prev_ro, j) });
+                        if s > ref_max {
+                            ref_max = s;
+                        }
+                    }
+                    let cur = sanitize_flux(unsafe { read_le_f32(curr_ro, k) });
+                    let diff = cur - ref_max;
+                    if diff > 0.0 {
+                        whoosh_sf += diff;
+                    }
+                    let pwr = (cur as f64) * (cur as f64);
+                    pow_sum += pwr;
+                    log_sum += (pwr + eps).ln();
+                }
+                let arith_mean = pow_sum / count;
+                if arith_mean > 1e-12 {
+                    let geom_mean = (log_sum / count).exp();
+                    whoosh_sfm = ((geom_mean / (arith_mean + eps)) as f32).clamp(0.0, 1.0);
+                }
+            }
+
+            let imp_out = flush_denormal(impact_sf);
+            let who_out = flush_denormal(whoosh_sf);
+            let sfm_weight = ((whoosh_sfm - 0.08) / 0.22).clamp(0.0, 1.0);
+            let gated_who = flush_denormal(who_out * sfm_weight);
+
+            unsafe {
+                write_le_f32(out_rw, 0, imp_out);
+                write_le_f32(out_rw, 1, who_out);
+                write_le_f32(out_rw, 2, flush_denormal(whoosh_sfm));
+                write_le_f32(out_rw, 3, gated_who);
+            }
+            1
+        });
+        res.unwrap_or(-4)
+    }
 }
 
 // ============================================================================
@@ -1814,5 +2778,167 @@ mod tests {
         // Real jump impact+whoosh burst clearly passes above noise floor
         let jump_out = gate.observe_and_gate(0.35);
         assert!(jump_out > 0.25, "Real jump must clear noise floor, got {}", jump_out);
+    }
+
+    #[test]
+    fn test_radon_5_slope_detects_angled_crisscross_rope_and_kills_3frame_ghost() {
+        let w = 80usize;
+        let h = 24usize;
+        let bg = [70u8; 1920];
+        let mut angled_rope = [70u8; 1920];
+        // Paint a diagonal Criss-Cross/EB rope with slope m = +2 (rr = 12 + (2 * (c - 40)) / 8)
+        let half_w = (w / 2) as i32;
+        for c in 0..w {
+            let center_r = 12i32 + (2 * (c as i32 - half_w)) / RADON_SLOPE_DIVISOR;
+            for dr in -1..=1 {
+                let rr = center_r + dr;
+                if rr >= 0 && (rr as usize) < h {
+                    angled_rope[(rr as usize) * w + c] = 225;
+                }
+            }
+        }
+
+        let mut bg_mask = [0u8; 1920];
+        let mut hist = [0.0f32; OPTICAL_FLICKER_HISTORY];
+        let mut head = 0usize;
+        let mut count = 0usize;
+
+        let radon_out = evaluate_optical_roi_radon_3frame(
+            &angled_rope,
+            &bg,
+            &bg,
+            &mut bg_mask,
+            w,
+            h,
+            false,
+            true,
+            &mut hist,
+            &mut head,
+            &mut count,
+            33.3,
+        );
+        // Compare against horizontal-only evaluator on the exact same angled cable
+        let mut h_mask = [0u8; 1920];
+        let mut h_hist = [0.0f32; OPTICAL_FLICKER_HISTORY];
+        let mut h_head = 0usize;
+        let mut h_count = 0usize;
+        let horiz_out = evaluate_optical_roi_diff(
+            &angled_rope,
+            &bg,
+            &mut h_mask,
+            w,
+            h,
+            false,
+            &mut h_hist,
+            &mut h_head,
+            &mut h_count,
+            33.3,
+        );
+        assert!(!radon_out.is_flicker_suppressed);
+        assert_eq!(radon_out.best_slope, 2);
+        assert!(
+            radon_out.streak_energy > 90.0,
+            "Expected strong Radon streak for m=+2 rope, got {}",
+            radon_out.streak_energy
+        );
+        assert!(
+            radon_out.streak_energy > horiz_out.streak_energy * 2.0,
+            "Radon ({}) should beat horizontal-only ({}) by >2x on angled rope",
+            radon_out.streak_energy,
+            horiz_out.streak_energy
+        );
+
+        // Departure frame (bg after angled_rope, with prev2 = bg): 3-frame min-diff must suppress ghost to 0
+        let ghost_out = evaluate_optical_roi_radon_3frame(
+            &bg,
+            &angled_rope,
+            &bg,
+            &mut bg_mask,
+            w,
+            h,
+            false,
+            true,
+            &mut hist,
+            &mut head,
+            &mut count,
+            33.3,
+        );
+        assert!(
+            ghost_out.streak_energy < 1e-4,
+            "3-frame min-diff must suppress departure ghost, got {}",
+            ghost_out.streak_energy
+        );
+    }
+
+    #[test]
+    fn test_kalman_from_state_roundtrip_and_nan_resilience() {
+        let mut kf = RopePhaseKalmanSolver::new(150.0);
+        kf.predict(0.40);
+        kf.update_bottom_hit(0.03);
+        let (p00, p01, p10, p11) = kf.covariance();
+        let restored = RopePhaseKalmanSolver::from_state(kf.theta, kf.omega, p00, p01, p10, p11);
+        assert!((restored.theta - kf.theta).abs() < 1e-6);
+        assert!((restored.omega - kf.omega).abs() < 1e-6);
+        assert!((restored.current_rpm() - kf.current_rpm()).abs() < 1e-5);
+
+        let sanitized = RopePhaseKalmanSolver::from_state(f32::NAN, f32::INFINITY, -1.0, f32::NAN, f32::NEG_INFINITY, 0.0);
+        assert!(sanitized.theta.is_finite());
+        assert!(sanitized.omega.is_finite());
+        assert!(sanitized.current_rpm() > 25.0 && sanitized.current_rpm() < 750.0);
+    }
+
+    #[test]
+    fn test_yuv420_to_y_and_argb_single_pass_parity_and_bounds() {
+        let w = 4usize;
+        let h = 2usize;
+        // Neutral gray (Y=128, U=128, V=128) in semi-planar (uv_pixel_stride = 2)
+        let y_plane = [128u8, 235, 16, 128, 128, 235, 16, 128];
+        let u_plane = [128u8, 0, 128, 0];
+        let v_plane = [128u8, 0, 128, 0];
+        let mut out_y = [0u8; 8];
+        let mut out_argb = [0u32; 8];
+        let ok = yuv420_to_y_and_argb(&y_plane, &u_plane, &v_plane, w, 4, 2, w, h, &mut out_y, &mut out_argb);
+        assert!(ok);
+        assert_eq!(out_y, y_plane);
+        // Y=235, U=128, V=128 -> pure white 0xFFFFFFFF
+        assert_eq!(out_argb[1], 0xFFFF_FFFF);
+        // Y=16, U=128, V=128 -> pure black 0xFF000000
+        assert_eq!(out_argb[2], 0xFF00_0000);
+        // Bounds check: undersized output buffer rejected cleanly
+        let mut tiny_y = [0u8; 2];
+        assert!(!yuv420_to_y_and_argb(&y_plane, &u_plane, &v_plane, w, 4, 2, w, h, &mut tiny_y, &mut out_argb));
+    }
+
+    #[test]
+    fn test_dual_path_superflux_sfm_rejects_vibrato_and_tonal_accepts_whoosh() {
+        // 1. Vibrato 1-bin frequency shift must yield ~0 SuperFlux with max_filter_radius = 1
+        let mut prev_vib = [0.0f32; 64];
+        let mut curr_vib = [0.0f32; 64];
+        prev_vib[30] = 2.0;
+        curr_vib[31] = 2.0;
+        let vib = compute_dual_path_superflux_sfm(&curr_vib, &prev_vib, 2, 10, 20, 50, 1);
+        assert_eq!(vib.whoosh_superflux, 0.0);
+
+        // 2. Pure tonal whistle/synth spike (single bin) -> very low SFM -> sfm_gated_whoosh == 0
+        let prev_zero = [0.0f32; 64];
+        let mut tonal = [0.0f32; 64];
+        tonal[35] = 3.0;
+        let tonal_out = compute_dual_path_superflux_sfm(&tonal, &prev_zero, 2, 10, 20, 50, 1);
+        assert!(tonal_out.whoosh_superflux > 2.5);
+        assert!(tonal_out.whoosh_sfm < 0.08, "Tonal spike SFM too high: {}", tonal_out.whoosh_sfm);
+        assert_eq!(tonal_out.sfm_gated_whoosh, 0.0);
+
+        // 3. Broadband air-cutting rope whoosh + shoe impact -> high SFM -> strong gated output
+        let mut broadband = [0.0f32; 64];
+        for k in 2..8 {
+            broadband[k] = 0.9;
+        }
+        for k in 20..50 {
+            broadband[k] = 0.5;
+        }
+        let bb_out = compute_dual_path_superflux_sfm(&broadband, &prev_zero, 2, 10, 20, 50, 1);
+        assert!(bb_out.impact_superflux > 4.0);
+        assert!(bb_out.whoosh_sfm > 0.95, "Broadband flat spectrum SFM should be ~1.0, got {}", bb_out.whoosh_sfm);
+        assert!(bb_out.sfm_gated_whoosh > 10.0);
     }
 }

@@ -45,6 +45,7 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCut
 import androidx.compose.material.icons.rounded.FolderZip
 import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.MoreVert
@@ -63,9 +64,13 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -92,8 +97,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.jumpropeai.ai.KineticMove
 import com.jumpropeai.ai.signal.FeatureFrame
 import com.jumpropeai.debug.CorrectionLabel
+import com.jumpropeai.share.VideoWatermarkExporter
 import com.jumpropeai.ui.shared.SignatureGender
 import com.jumpropeai.ui.shared.SkeletonStyle
 import com.jumpropeai.ui.shared.StudioPoseRenderMode
@@ -114,6 +121,7 @@ import com.jumpropeai.video.VideoAnalysisResult
 import com.jumpropeai.video.VideoStudioMode
 import java.util.Locale
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.sin
 
 /**
@@ -149,6 +157,8 @@ fun VideoAnalyzerScreen(
     queueTotal: Int = 0,
     batchResults: List<VideoAnalysisResult> = emptyList(),
     pausePlayback: Boolean = false,
+    trimExportToActiveSet: Boolean = false,
+    onToggleTrimExportToActiveSet: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val haptics = LocalHapticFeedback.current
@@ -156,6 +166,17 @@ fun VideoAnalyzerScreen(
     var activeSubTab by remember(result) { mutableStateOf(StudioResultSubTab.OVERVIEW) }
     var isVideoPlaying by remember(result) { mutableStateOf(false) }
     var showFixConsentDialog by remember(result) { mutableStateOf(false) }
+    var localTrimToActiveSet by remember(result, trimExportToActiveSet) {
+        mutableStateOf(trimExportToActiveSet)
+    }
+    LaunchedEffect(localTrimToActiveSet) {
+        VideoWatermarkExporter.setStudioTrimToActiveSetPreference(localTrimToActiveSet)
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            VideoWatermarkExporter.setStudioTrimToActiveSetPreference(false)
+        }
+    }
 
     val activeBitmap = when {
         isAnalyzing -> null
@@ -821,6 +842,92 @@ fun VideoAnalyzerScreen(
                             }
                         }
 
+                        val activeTrimWindow = remember(result) {
+                            VideoWatermarkExporter.computeActiveSetTrimWindowMs(
+                                telemetryEvents = result.telemetryEvents,
+                                totalDurationMs = result.durationMs
+                            )
+                        }
+                        val canTrimActiveSet = activeTrimWindow != null
+                        Surface(
+                            onClick = {
+                                if (canTrimActiveSet) {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    val next = !localTrimToActiveSet
+                                    localTrimToActiveSet = next
+                                    onToggleTrimExportToActiveSet(next)
+                                }
+                            },
+                            shape = RoundedCornerShape(16.dp),
+                            color = MidnightSurface,
+                            border = BorderStroke(
+                                1.dp,
+                                if (localTrimToActiveSet && canTrimActiveSet) IceMint.copy(alpha = 0.65f) else MidnightBorder
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 52.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.ContentCut,
+                                        contentDescription = null,
+                                        tint = if (localTrimToActiveSet && canTrimActiveSet) IceMint else TextSecondary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(Modifier.width(10.dp))
+                                    Column {
+                                        Text(
+                                            text = "Trim to Active Set",
+                                            color = if (canTrimActiveSet) TextPrimary else TextSecondary,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = if (activeTrimWindow != null) {
+                                                "Skip walk-in/out (±1.5s): ${formatStudioClock(activeTrimWindow.first)} - ${formatStudioClock(activeTrimWindow.second)}"
+                                            } else {
+                                                "Active jumps cover full clip"
+                                            },
+                                            color = if (localTrimToActiveSet && canTrimActiveSet) IceMint else TextSecondary,
+                                            style = androidx.compose.ui.text.TextStyle(
+                                                fontFeatureSettings = "tnum",
+                                                fontSize = 11.sp
+                                            ),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                                Spacer(Modifier.width(8.dp))
+                                Switch(
+                                    checked = localTrimToActiveSet && canTrimActiveSet,
+                                    enabled = canTrimActiveSet,
+                                    onCheckedChange = { checked ->
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        localTrimToActiveSet = checked
+                                        onToggleTrimExportToActiveSet(checked)
+                                    },
+                                    colors = SwitchDefaults.colors(
+                                        checkedThumbColor = DeepMidnight,
+                                        checkedTrackColor = IceMint,
+                                        uncheckedThumbColor = TextSecondary,
+                                        uncheckedTrackColor = MidnightElevated
+                                    )
+                                )
+                            }
+                        }
+
                         Button(
                             onClick = { onShareResult(result) },
                             shape = CircleShape,
@@ -935,39 +1042,83 @@ fun VideoAnalyzerScreen(
                                         )
                                     }
                                     if (result.moveCounts.isNotEmpty()) {
+                                        if (result.telemetryEvents.isNotEmpty()) {
+                                            Text(
+                                                text = "Tap any trick chip to jump to its timestamp",
+                                                color = TextSecondary,
+                                                fontSize = 10.5.sp
+                                            )
+                                        }
                                         @OptIn(ExperimentalLayoutApi::class)
                                         FlowRow(
                                             horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                            verticalArrangement = Arrangement.spacedBy(5.dp)
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
                                         ) {
                                             result.moveCounts.entries.sortedByDescending { it.value }.forEach { (move, count) ->
+                                                val matchingEvents = remember(result, move) {
+                                                    result.telemetryEvents.filter { it.move == move }
+                                                }
+                                                val isActiveMove = matchingEvents.any { abs(it.timestampMs - scrubTimeMs) <= 200L }
                                                 Surface(
+                                                    onClick = {
+                                                        if (matchingEvents.isNotEmpty()) {
+                                                            val nextEvent = matchingEvents.firstOrNull { it.timestampMs > scrubTimeMs + 100L }
+                                                                ?: matchingEvents.first()
+                                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                            scrubTimeMs = nextEvent.timestampMs.coerceIn(0L, result.durationMs.coerceAtLeast(0L))
+                                                        }
+                                                    },
                                                     shape = CircleShape,
-                                                    color = MidnightElevated,
-                                                    border = BorderStroke(1.dp, MidnightBorder)
+                                                    color = if (isActiveMove) IceMintSoft else MidnightElevated,
+                                                    border = BorderStroke(1.dp, if (isActiveMove) IceMint else MidnightBorder),
+                                                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
                                                 ) {
-                                                    Text(
-                                                        text = "${move.label} ×$count",
-                                                        color = TextPrimary,
-                                                        fontSize = 11.sp,
-                                                        fontWeight = FontWeight.SemiBold,
-                                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
-                                                    )
+                                                    Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
+                                                        Text(
+                                                            text = "${move.label} x$count",
+                                                            color = if (isActiveMove) IceMint else TextPrimary,
+                                                            style = androidx.compose.ui.text.TextStyle(
+                                                                fontFeatureSettings = "tnum",
+                                                                fontSize = 11.5.sp,
+                                                                fontWeight = FontWeight.SemiBold
+                                                            ),
+                                                            maxLines = 1,
+                                                            softWrap = false
+                                                        )
+                                                    }
                                                 }
                                             }
                                             if (result.comboCount > 0) {
+                                                val comboEvents = remember(result) {
+                                                    result.telemetryEvents.filter { it.move != KineticMove.REGULAR }
+                                                }
                                                 Surface(
+                                                    onClick = {
+                                                        if (comboEvents.isNotEmpty()) {
+                                                            val nextEvent = comboEvents.firstOrNull { it.timestampMs > scrubTimeMs + 100L }
+                                                                ?: comboEvents.first()
+                                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                            scrubTimeMs = nextEvent.timestampMs.coerceIn(0L, result.durationMs.coerceAtLeast(0L))
+                                                        }
+                                                    },
                                                     shape = CircleShape,
                                                     color = IceMintSoft,
-                                                    border = BorderStroke(1.dp, IceMint.copy(alpha = 0.5f))
+                                                    border = BorderStroke(1.dp, IceMint.copy(alpha = 0.5f)),
+                                                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
                                                 ) {
-                                                    Text(
-                                                        text = "${result.comboCount} Combos",
-                                                        color = IceMint,
-                                                        fontSize = 11.sp,
-                                                        fontWeight = FontWeight.Bold,
-                                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
-                                                    )
+                                                    Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
+                                                        Text(
+                                                            text = "${result.comboCount} Combos",
+                                                            color = IceMint,
+                                                            style = androidx.compose.ui.text.TextStyle(
+                                                                fontFeatureSettings = "tnum",
+                                                                fontSize = 11.5.sp,
+                                                                fontWeight = FontWeight.Bold
+                                                            ),
+                                                            maxLines = 1,
+                                                            softWrap = false
+                                                        )
+                                                    }
                                                 }
                                             }
                                         }
@@ -1049,7 +1200,7 @@ fun VideoAnalyzerScreen(
                                             fontWeight = FontWeight.Bold
                                         )
                                         Text(
-                                            text = "Export anonymous +-1.5s 20-ch keypoints (~3 KB, no video/face)",
+                                            text = "Export anonymous +-1.5s 24-ch keypoints (~3 KB, no video/face)",
                                             color = TextSecondary,
                                             fontSize = 11.sp,
                                             maxLines = 1,
@@ -1322,7 +1473,7 @@ private fun StudioNeuralAnalysisVisualizer(
                 )
             )
     ) {
-        // Pure-Canvas animated radar ring + 20-ch live telemetry waveform (zero bitmap allocations)
+        // Pure-Canvas animated radar ring + 24-ch live telemetry waveform (zero bitmap allocations)
         Canvas(modifier = Modifier.fillMaxSize()) {
             val cx = size.width * 0.5f
             val cy = size.height * 0.45f
@@ -1473,7 +1624,7 @@ private fun StudioNeuralAnalysisVisualizer(
                 text = if (durationMs > 0L) {
                     "${formatStudioClock(currentTimeMs)} / ${formatStudioClock(durationMs)}"
                 } else {
-                    "20-CH POSE + ROPE"
+                    "24-CH POSE + ROPE"
                 },
                 color = TextSecondary,
                 fontSize = 10.5.sp,
@@ -1561,7 +1712,7 @@ private fun StudioNeuralPipelineCard(
                 detail = if (durationMs > 0L) {
                     "Scanned ${formatStudioClock(currentTimeMs)} of ${formatStudioClock(durationMs)}"
                 } else {
-                    "Extracting 20-ch kinematic signals"
+                    "Extracting 24-ch kinematic signals"
                 },
                 status = when {
                     poseDone -> "DONE"
