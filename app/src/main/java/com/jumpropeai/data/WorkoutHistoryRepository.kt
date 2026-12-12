@@ -72,6 +72,7 @@ class WorkoutHistoryRepository(
 
     fun clearAll(): List<WorkoutSession> = synchronized(lock) {
         memoryCache = emptyList()
+        runCatching { sqliteStore?.clearAll() }
         writeSessionsAtomically(emptyList())
         emptyList()
     }
@@ -173,6 +174,14 @@ class WorkoutHistoryRepository(
                             comboCount = obj.optInt("comboCount", 0),
                             ropeTypeLabel = obj.optString("ropeTypeLabel", "Speed Cable"),
                             moveBreakdown = movesMap,
+                            avgJumpHeightCm = obj.optDouble("avgJumpHeightCm", 0.0).toFloat()
+                                .takeIf { it.isFinite() } ?: 0f,
+                            avgGctMs = obj.optInt("avgGctMs", 0),
+                            avgRsi = obj.optDouble("avgRsi", 0.0).toFloat()
+                                .takeIf { it.isFinite() } ?: 0f,
+                            postWorkoutBpm = obj.optInt("postWorkoutBpm", 0),
+                            hrr60DropBpm = obj.optInt("hrr60DropBpm", 0),
+                            topTripCause = obj.optString("topTripCause", ""),
                             sessionSource = sessionSource
                         )
                     )
@@ -209,6 +218,12 @@ class WorkoutHistoryRepository(
                     put("detectedBpm", s.detectedBpm)
                     put("comboCount", s.comboCount)
                     put("ropeTypeLabel", s.ropeTypeLabel)
+                    put("avgJumpHeightCm", if (s.avgJumpHeightCm.isFinite()) s.avgJumpHeightCm.toDouble() else 0.0)
+                    put("avgGctMs", s.avgGctMs)
+                    put("avgRsi", if (s.avgRsi.isFinite()) s.avgRsi.toDouble() else 0.0)
+                    put("postWorkoutBpm", s.postWorkoutBpm)
+                    put("hrr60DropBpm", s.hrr60DropBpm)
+                    put("topTripCause", s.topTripCause)
                     put("sessionSource", s.sessionSource.name)
                     if (movesObj.length() > 0) {
                         put("moveBreakdown", movesObj)

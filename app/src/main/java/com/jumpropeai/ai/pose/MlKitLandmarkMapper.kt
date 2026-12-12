@@ -9,11 +9,11 @@ import java.util.EnumMap
 import kotlin.math.max
 
 /**
- * Canonical 17-landmark ML Kit Pose Fast -> Jumpvex `PoseFrame` mapper.
+ * Canonical 17-landmark ML Kit Pose Fast -> Jumpvex PoseFrame mapper.
  *
- * ML Kit returns `position.x` / `position.y` already in upright rotated pixel coordinates
- * `(0..effW, 0..effH)`. This mapper populates `normalizedX`, `normalizedY`, and `confidence`
- * identically to `MediaPipeLandmarkMapper`.
+ * ML Kit returns position.x / position.y already in upright rotated pixel coordinates
+ * (0..effW, 0..effH). This mapper populates normalizedX, normalizedY, and confidence
+ * identically to MediaPipeLandmarkMapper.
  */
 object MlKitLandmarkMapper {
 
@@ -51,19 +51,41 @@ object MlKitLandmarkMapper {
         if (pose == null || pose.allPoseLandmarks.isEmpty()) {
             return PoseFrame(emptyMap(), timestampMs, imageWidth, imageHeight, isMirrored, capabilities, false, inferenceMs)
         }
-        val rawMap = EnumMap<BodyLandmark, RawPoint>(BodyLandmark::class.java)
+        val map = EnumMap<BodyLandmark, LandmarkPoint>(BodyLandmark::class.java)
+        val widthF = max(imageWidth, 1).toFloat()
+        val heightF = max(imageHeight, 1).toFloat()
+
         for ((mlType, bodyLm) in MLKIT_LANDMARK_TYPES) {
             val lm = pose.getPoseLandmark(mlType) ?: continue
             val pos3d = lm.position3D
-            rawMap[bodyLm] = RawPoint(pos3d.x, pos3d.y, pos3d.z, lm.inFrameLikelihood)
+            val rawX = pos3d.x
+            val rawY = pos3d.y
+            if (!rawX.isFinite() || !rawY.isFinite()) continue
+            val rawZ = pos3d.z
+            val safeZ = if (rawZ.isFinite()) rawZ else 0f
+            val likelihood = lm.inFrameLikelihood
+            val conf = if (likelihood.isFinite()) likelihood.coerceIn(0f, 1f) else 0f
+            val nx = (rawX / widthF).coerceIn(-0.2f, 1.2f)
+            val ny = (rawY / heightF).coerceIn(-0.2f, 1.2f)
+            map[bodyLm] = LandmarkPoint(
+                x = rawX,
+                y = rawY,
+                confidence = conf,
+                z = safeZ,
+                normalizedX = nx,
+                normalizedY = ny,
+                torsoNormalizedZ = 0f
+            )
         }
-        return mapRawPointsToPoseFrame(
-            rawPoints = rawMap,
+
+        return PoseFrame(
+            landmarks = map,
             timestampMs = timestampMs,
             imageWidth = imageWidth,
             imageHeight = imageHeight,
             isMirrored = isMirrored,
             capabilities = capabilities,
+            isIdleSkipped = false,
             inferenceMs = inferenceMs
         )
     }
@@ -86,14 +108,16 @@ object MlKitLandmarkMapper {
         val heightF = max(imageHeight, 1).toFloat()
 
         for ((bodyLm, pt) in rawPoints) {
+            if (!pt.x.isFinite() || !pt.y.isFinite()) continue
+            val safeZ = if (pt.z.isFinite()) pt.z else 0f
             val nx = (pt.x / widthF).coerceIn(-0.2f, 1.2f)
             val ny = (pt.y / heightF).coerceIn(-0.2f, 1.2f)
-            val conf = pt.inFrameLikelihood.coerceIn(0f, 1f)
+            val conf = if (pt.inFrameLikelihood.isFinite()) pt.inFrameLikelihood.coerceIn(0f, 1f) else 0f
             map[bodyLm] = LandmarkPoint(
                 x = pt.x,
                 y = pt.y,
                 confidence = conf,
-                z = pt.z,
+                z = safeZ,
                 normalizedX = nx,
                 normalizedY = ny,
                 torsoNormalizedZ = 0f

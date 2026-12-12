@@ -497,7 +497,9 @@ class KineticTrickCoach {
                     lastShuffleCandidateMs = nowMs
                     if (isShuffleMode) {
                         shuffleStepDetected = true
-                        recordMoveAndInterval(candidateMove, nowMs)
+                        if (!jumpAccepted) {
+                            recordMoveAndInterval(candidateMove, nowMs)
+                        }
                     } else {
                         currentMove = candidateMove
                     }
@@ -910,6 +912,7 @@ class KineticTrickCoach {
             val mid = (lo + hi) ushr 1
             if (audioHistory[mid].timestampMs < startMs) lo = mid + 1 else hi = mid
         }
+        if (audioHistory[lo].timestampMs < startMs) return 0f
         var peak = 0f
         var i = lo
         while (i < audioHistory.size && audioHistory[i].timestampMs <= nowMs + 60L) {

@@ -32,12 +32,12 @@ class ProV6EngineTest {
         engine.updateGravity(9.81f, 0f, 0f)
 
         var detectedRegular = false
-        // Free-fall for 180 ms along gravity axis (+X -> rawVert = -ax), then sharp landing impulse (-X -> rawVert = +ax)
+        // Free-fall for 180 ms along upward gravity axis (+X -> rawVert = +ax < 0), then sharp landing impulse (+X -> rawVert = +ax > 0)
         for (t in 0L..180L step 10L) {
-            engine.processLinearAcceleration(ax = 7.5f, ay = 0f, az = 0f, timestampMs = t)
+            engine.processLinearAcceleration(ax = -7.5f, ay = 0f, az = 0f, timestampMs = t)
         }
         for (t in 190L..230L step 10L) {
-            val ev = engine.processLinearAcceleration(ax = -18.0f, ay = 0f, az = 0f, timestampMs = t)
+            val ev = engine.processLinearAcceleration(ax = 18.0f, ay = 0f, az = 0f, timestampMs = t)
             if (ev != null) {
                 detectedRegular = !ev.isDoubleUnder
             }
@@ -47,10 +47,10 @@ class ProV6EngineTest {
         // Longer 310 ms free-fall should classify as Double Under
         var detectedDu = false
         for (t in 600L..910L step 10L) {
-            engine.processLinearAcceleration(ax = 8.5f, ay = 0f, az = 0f, timestampMs = t)
+            engine.processLinearAcceleration(ax = -8.5f, ay = 0f, az = 0f, timestampMs = t)
         }
         for (t in 920L..970L step 10L) {
-            val ev = engine.processLinearAcceleration(ax = -20.0f, ay = 0f, az = 0f, timestampMs = t)
+            val ev = engine.processLinearAcceleration(ax = 20.0f, ay = 0f, az = 0f, timestampMs = t)
             if (ev != null && ev.isDoubleUnder) {
                 detectedDu = true
             }

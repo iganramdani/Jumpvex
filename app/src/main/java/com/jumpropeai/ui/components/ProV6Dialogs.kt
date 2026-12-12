@@ -114,7 +114,7 @@ fun OpticalHeartRateDialog(
     var waveHead by remember { mutableIntStateOf(0) }
     var waveTick by remember { mutableIntStateOf(0) }
     var cameraRef by remember { mutableStateOf<Camera?>(null) }
-    var torchActive by remember { mutableStateOf(true) }
+    var torchActive by remember { mutableStateOf(false) }
 
     val stabilityColor = when (snapshot.signalStability) {
         RppgSignalStability.NO_SIGNAL -> Color(0xFFEF4444)
@@ -198,8 +198,12 @@ fun OpticalHeartRateDialog(
                     analysis
                 )
                 cameraRef = cam
-                torchActive = true
-                cam.cameraControl.enableTorch(true)
+                val torchFuture = cam.cameraControl.enableTorch(true)
+                torchFuture.addListener({
+                    if (bindingGuard.isCurrent(token) && runCatching { torchFuture.get() }.isSuccess) {
+                        torchActive = true
+                    }
+                }, mainExecutor)
             }
         }, mainExecutor)
 
@@ -208,7 +212,10 @@ fun OpticalHeartRateDialog(
             runCatching { cameraRef?.cameraControl?.enableTorch(false) }
             cameraRef = null
             torchActive = false
-            ownedAnalysis?.let { analysis -> runCatching { boundProvider?.unbind(analysis) } }
+            ownedAnalysis?.let { analysis ->
+                runCatching { analysis.clearAnalyzer() }
+                runCatching { boundProvider?.unbind(analysis) }
+            }
             executor.shutdown()
         }
     }
@@ -222,6 +229,7 @@ fun OpticalHeartRateDialog(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
                     .padding(20.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
@@ -320,6 +328,7 @@ fun OpticalHeartRateDialog(
                 Spacer(Modifier.height(12.dp))
 
                 // Live Scrolling Capillary PPG Pulse Waveform Chart
+                val wavePath = remember { Path() }
                 Surface(
                     shape = RoundedCornerShape(14.dp),
                     color = DeepMidnight,
@@ -328,12 +337,13 @@ fun OpticalHeartRateDialog(
                         .fillMaxWidth()
                         .height(68.dp)
                 ) {
-                    val triggerRedraw = waveTick
                     Canvas(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 10.dp, vertical = 8.dp)
                     ) {
+                        val triggerRedraw = waveTick
+                        if (size.width <= 0f || size.height <= 4f) return@Canvas
                         if (triggerRedraw >= 0) {
                             val midY = size.height * 0.5f
                             drawLine(
@@ -342,16 +352,17 @@ fun OpticalHeartRateDialog(
                                 end = Offset(size.width, midY),
                                 strokeWidth = 1.dp.toPx()
                             )
-                            val path = Path()
+                            wavePath.rewind()
                             val n = waveRing.size
                             for (i in 0 until n) {
-                                val v = waveRing[(waveHead + i) % n]
+                                val raw = waveRing[(waveHead + i) % n]
+                                val v = if (raw.isFinite()) raw else 0f
                                 val px = (i.toFloat() / (n - 1).toFloat()) * size.width
                                 val py = (midY - v * midY * 0.82f).coerceIn(2f, size.height - 2f)
-                                if (i == 0) path.moveTo(px, py) else path.lineTo(px, py)
+                                if (i == 0) wavePath.moveTo(px, py) else wavePath.lineTo(px, py)
                             }
                             drawPath(
-                                path = path,
+                                path = wavePath,
                                 color = if (snapshot.isFingerDetected) stabilityColor else TextSecondary.copy(alpha = 0.45f),
                                 style = Stroke(width = 2.2.dp.toPx(), cap = StrokeCap.Round)
                             )

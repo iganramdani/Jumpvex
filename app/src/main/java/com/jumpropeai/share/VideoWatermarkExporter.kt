@@ -293,6 +293,7 @@ object VideoWatermarkExporter {
             .addListener(object : Transformer.Listener {
                 override fun onCompleted(composition: Composition, exportResult: ExportResult) {
                     isFinished = true
+                    handle.cancelAction = null
                     pollRunnableRef?.let { mainHandler.removeCallbacks(it) }
                     if (handle.cancelled) {
                         outFile.delete()
@@ -315,6 +316,7 @@ object VideoWatermarkExporter {
                     exportException: ExportException
                 ) {
                     isFinished = true
+                    handle.cancelAction = null
                     pollRunnableRef?.let { mainHandler.removeCallbacks(it) }
                     if (handle.cancelled) {
                         outFile.delete()

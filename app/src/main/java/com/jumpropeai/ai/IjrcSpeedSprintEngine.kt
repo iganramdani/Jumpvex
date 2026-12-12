@@ -334,7 +334,7 @@ class IjrcSpeedSprintEngine {
 
             val lLegLen = if (lAnk != null) hypot(lHip.x - lAnk.x, lHip.y - lAnk.y) else 0f
             val rLegLen = if (rAnk != null) hypot(rHip.x - rAnk.x, rHip.y - rAnk.y) else 0f
-            val legScale = maxOf(lLegLen, rLegLen, shSpan * 1.55f, fr.imageHeight * 0.20f)
+            val legScale = maxOf(lLegLen, rLegLen, shSpan * 1.55f, fr.imageHeight * 0.20f, 1f)
 
             val kneeDy = if (lKnee != null && rKnee != null) (lKnee.y - rKnee.y) / legScale else 0f
             val kneeDx = if (lKnee != null && rKnee != null) (lKnee.x - rKnee.x) / legScale else 0f

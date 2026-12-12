@@ -22,6 +22,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -49,6 +50,7 @@ import com.jumpropeai.ui.theme.MidnightSurface
 import com.jumpropeai.ui.theme.TextPrimary
 import com.jumpropeai.ui.theme.TextSecondary
 import com.jumpropeai.video.VideoAnalysisResult
+import com.jumpropeai.video.VideoTelemetryEvent
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.max
@@ -70,6 +72,26 @@ internal fun nearestTelemetryIndex(points: List<TelemetryChartPoint>, timeMs: Lo
     if (lo == 0) return 0
     if (lo == points.size) return points.lastIndex
     return if (timeMs - points[lo - 1].timeMs <= points[lo].timeMs - timeMs) lo - 1 else lo
+}
+
+private fun lowerBoundTelemetryPoint(points: List<TelemetryChartPoint>, targetTimeMs: Long): Int {
+    var lo = 0
+    var hi = points.size
+    while (lo < hi) {
+        val mid = (lo + hi) ushr 1
+        if (points[mid].timeMs < targetTimeMs) lo = mid + 1 else hi = mid
+    }
+    return lo
+}
+
+private fun lowerBoundTelemetryEvent(events: List<VideoTelemetryEvent>, targetTimeMs: Long): Int {
+    var lo = 0
+    var hi = events.size
+    while (lo < hi) {
+        val mid = (lo + hi) ushr 1
+        if (events[mid].timestampMs < targetTimeMs) lo = mid + 1 else hi = mid
+    }
+    return lo
 }
 
 
@@ -213,8 +235,8 @@ fun StudioSpeedAndSplitsGraphs(
                             colors = listOf(IceMint.copy(alpha = 0.24f), Color.Transparent)
                         )
                     }
-                    var lastCanvasW by remember(result, showPerMinute) { mutableStateOf(-1f) }
-                    var lastCanvasH by remember(result, showPerMinute) { mutableStateOf(-1f) }
+                    val lastCanvasSize = remember(result, showPerMinute) { FloatArray(2) { -1f } }
+                    val currentOnScrubChanged by rememberUpdatedState(onScrubTimeChanged)
 
                     Canvas(
                         modifier = Modifier
@@ -225,14 +247,14 @@ fun StudioSpeedAndSplitsGraphs(
                             .pointerInput(result.durationMs) {
                                 detectTapGestures { offset ->
                                     val frac = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                                    onScrubTimeChanged((frac * result.durationMs).toLong())
+                                    currentOnScrubChanged((frac * result.durationMs).toLong())
                                 }
                             }
                             .pointerInput(result.durationMs) {
                                 detectHorizontalDragGestures { change, _ ->
                                     change.consume()
                                     val frac = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                                    onScrubTimeChanged((frac * result.durationMs).toLong())
+                                    currentOnScrubChanged((frac * result.durationMs).toLong())
                                 }
                             }
                     ) {
@@ -246,9 +268,9 @@ fun StudioSpeedAndSplitsGraphs(
                             drawLine(MidnightBorder.copy(alpha = 0.50f), Offset(0f, gy), Offset(w, gy), 1f)
                         }
 
-                        if (w != lastCanvasW || h != lastCanvasH) {
-                            lastCanvasW = w
-                            lastCanvasH = h
+                        if (w != lastCanvasSize[0] || h != lastCanvasSize[1]) {
+                            lastCanvasSize[0] = w
+                            lastCanvasSize[1] = h
                             cachedStepPath.reset()
                             cachedRopePath.reset()
                             cachedRopeFill.reset()
@@ -426,8 +448,8 @@ fun StudioVarAndLegDriveGraphs(
                     val probBrush = remember {
                         Brush.verticalGradient(colors = listOf(IceMint.copy(alpha = 0.28f), Color.Transparent))
                     }
-                    var lastW by remember(result) { mutableStateOf(-1f) }
-                    var lastH by remember(result) { mutableStateOf(-1f) }
+                    val lastCanvasSize = remember(result) { FloatArray(2) { -1f } }
+                    val currentOnScrubChanged by rememberUpdatedState(onScrubTimeChanged)
 
                     Canvas(
                         modifier = Modifier
@@ -438,14 +460,14 @@ fun StudioVarAndLegDriveGraphs(
                             .pointerInput(result.durationMs) {
                                 detectTapGestures { offset ->
                                     val frac = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                                    onScrubTimeChanged((frac * result.durationMs).toLong())
+                                    currentOnScrubChanged((frac * result.durationMs).toLong())
                                 }
                             }
                             .pointerInput(result.durationMs) {
                                 detectHorizontalDragGestures { change, _ ->
                                     change.consume()
                                     val frac = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                                    onScrubTimeChanged((frac * result.durationMs).toLong())
+                                    currentOnScrubChanged((frac * result.durationMs).toLong())
                                 }
                             }
                     ) {
@@ -457,9 +479,9 @@ fun StudioVarAndLegDriveGraphs(
                         val y50 = padV + plotH * 0.5f
                         drawLine(MidnightBorder, Offset(0f, y50), Offset(w, y50), 1f)
 
-                        if (w != lastW || h != lastH) {
-                            lastW = w
-                            lastH = h
+                        if (w != lastCanvasSize[0] || h != lastCanvasSize[1]) {
+                            lastCanvasSize[0] = w
+                            lastCanvasSize[1] = h
                             cachedProbPath.reset()
                             cachedProbFill.reset()
                             for (i in decimated.indices) {
@@ -532,8 +554,10 @@ fun StudioVarAndLegDriveGraphs(
 
                         oscPath.reset()
                         var started = false
-                        for (pt in series.points) {
-                            if (pt.timeMs < tLo) continue
+                        val points = series.points
+                        var ptIdx = lowerBoundTelemetryPoint(points, tLo)
+                        while (ptIdx < points.size) {
+                            val pt = points[ptIdx]
                             if (pt.timeMs > tHi) break
                             val x = ((pt.timeMs - tLo).toFloat() / (winHalfMs * 2f)) * w
                             val barH = max(pt.cleanWhipEnergy, pt.whipEnergy) * (h * 0.82f)
@@ -551,6 +575,7 @@ fun StudioVarAndLegDriveGraphs(
                             } else {
                                 oscPath.lineTo(x, wy)
                             }
+                            ptIdx++
                         }
                         if (started) {
                             drawPath(
@@ -560,8 +585,10 @@ fun StudioVarAndLegDriveGraphs(
                             )
                         }
 
-                        for (ev in result.telemetryEvents) {
-                            if (ev.timestampMs < tLo) continue
+                        val events = result.telemetryEvents
+                        var evIdx = lowerBoundTelemetryEvent(events, tLo)
+                        while (evIdx < events.size) {
+                            val ev = events[evIdx]
                             if (ev.timestampMs > tHi) break
                             val x = ((ev.timestampMs - tLo).toFloat() / (winHalfMs * 2f)) * w
                             val isRight = (ev.jumpNumber % 2 == 1)
@@ -570,6 +597,7 @@ fun StudioVarAndLegDriveGraphs(
                                 radius = if (isRight) 5.0f else 3.8f,
                                 center = Offset(x, if (isRight) h * 0.22f else h * 0.78f)
                             )
+                            evIdx++
                         }
 
                         drawLine(Color.White, Offset(w * 0.5f, 0f), Offset(w * 0.5f, h), 2f)

@@ -18,10 +18,10 @@ data class PocketJumpEvent(
 )
 
 /**
- * Jumpvex v4.2 — 100% Phone-Only Pocket / Waistband 100 Hz IMU Jump Counter (Zero-GC).
+ * Jumpvex v4.2 - 100% Phone-Only Pocket / Waistband 100 Hz IMU Jump Counter (Zero-GC).
  *
  * Projects 3-axis linear acceleration onto the live gravity unit vector:
- *   a_vert(t) = a_lin(t) · (g(t) / ||g(t)||)
+ *   a_vert(t) = a_lin(t) . (g(t) / ||g(t)||)
  * so phone orientation inside a pocket or running belt never degrades accuracy.
  * Detects ballistic free-fall followed by landing impulse while rejecting walking gait.
  */
@@ -38,6 +38,7 @@ class PocketImuEngine {
         const val REFRACTORY_MS = 190L
         const val GRAVITY_EMA_ALPHA = 0.08f
         const val VERT_EMA_ALPHA = 0.35f
+        const val DENORMAL_EPS = 1e-12f
     }
 
     private var gx = 0f
@@ -53,12 +54,19 @@ class PocketImuEngine {
     private var adaptiveLandingThreshold = MIN_LANDING_IMPULSE_MS2
     private var impactPeakEma = MIN_LANDING_IMPULSE_MS2
 
+    @Volatile
     var totalJumps: Int = 0
         private set
+
+    @Volatile
     var doubleUnderCount: Int = 0
         private set
+
+    @Volatile
     var lastVerticalAccelMs2: Float = 0f
         private set
+
+    private fun flushDenormal(v: Float): Float = if (abs(v) < DENORMAL_EPS) 0f else v
 
     fun reset() {
         gx = 0f
@@ -78,15 +86,16 @@ class PocketImuEngine {
     }
 
     fun updateGravity(x: Float, y: Float, z: Float) {
+        if (!x.isFinite() || !y.isFinite() || !z.isFinite()) return
         if (!hasGravity) {
-            gx = x
-            gy = y
-            gz = z
+            gx = flushDenormal(x)
+            gy = flushDenormal(y)
+            gz = flushDenormal(z)
             hasGravity = true
         } else {
-            gx += GRAVITY_EMA_ALPHA * (x - gx)
-            gy += GRAVITY_EMA_ALPHA * (y - gy)
-            gz += GRAVITY_EMA_ALPHA * (z - gz)
+            gx = flushDenormal(gx + GRAVITY_EMA_ALPHA * (x - gx))
+            gy = flushDenormal(gy + GRAVITY_EMA_ALPHA * (y - gy))
+            gz = flushDenormal(gz + GRAVITY_EMA_ALPHA * (z - gz))
         }
     }
 
@@ -100,11 +109,13 @@ class PocketImuEngine {
         az: Float,
         timestampMs: Long
     ): PocketJumpEvent? {
+        if (!ax.isFinite() || !ay.isFinite() || !az.isFinite()) return null
         val gMag = sqrt(gx * gx + gy * gy + gz * gz).coerceAtLeast(0.1f)
-        // Dot product with upward unit vector (-g / ||g||) so upward push > 0, free-fall < 0
-        val rawVert = -(ax * gx + ay * gy + az * gz) / gMag
+        // Android TYPE_GRAVITY points upward (opposite gravity), so dot product yields free-fall < 0 and landing > 0
+        val rawVert = (ax * gx + ay * gy + az * gz) / gMag
+        if (!rawVert.isFinite()) return null
         smoothedVert += VERT_EMA_ALPHA * (rawVert - smoothedVert)
-        if (abs(smoothedVert) < 1e-12f) smoothedVert = 0f
+        smoothedVert = flushDenormal(smoothedVert)
         lastVerticalAccelMs2 = smoothedVert
 
         if (!inFreeFall) {
@@ -157,11 +168,18 @@ class PocketImuEngine {
         private val onJump: (PocketJumpEvent) -> Unit
     ) : SensorEventListener {
 
-        private val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+        private val appContext = context.applicationContext
+        private val sensorManager = appContext.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
         private val linearAccelSensor = sensorManager?.getDefaultSensor(Sensor.TYPE_LINEAR_ACCELERATION)
         private val gravitySensor = sensorManager?.getDefaultSensor(Sensor.TYPE_GRAVITY)
         private val fallbackAccelSensor = sensorManager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+
+        @Volatile
         private var isRunning = false
+
+        @Volatile
+        private var hasActiveGravitySensor = false
+
         private var sensorThread: HandlerThread? = null
         private var sensorHandler: Handler? = null
 
@@ -174,27 +192,42 @@ class PocketImuEngine {
             val handler = Handler(thread.looper)
             sensorThread = thread
             sensorHandler = handler
+            isRunning = true
             // [SIG-09] 10_000 us (100 Hz) avoids Android 12+ HIGH_SAMPLING_RATE_SENSORS SecurityException
             val safeRateUs = 10_000
-            gravitySensor?.let {
-                sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME, handler)
+            val mainRegistered = try {
+                hasActiveGravitySensor = gravitySensor?.let {
+                    sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME, handler)
+                } == true
+                sensorManager.registerListener(this, mainSensor, safeRateUs, handler)
+            } catch (_: SecurityException) {
+                false
             }
-            sensorManager.registerListener(this, mainSensor, safeRateUs, handler)
-            isRunning = true
+            if (!mainRegistered) {
+                isRunning = false
+                hasActiveGravitySensor = false
+                runCatching { sensorManager.unregisterListener(this) }
+                sensorHandler = null
+                thread.quitSafely()
+                sensorThread = null
+                return false
+            }
             return true
         }
 
         @Synchronized
         fun stop() {
             if (!isRunning) return
-            sensorManager?.unregisterListener(this)
+            isRunning = false
+            hasActiveGravitySensor = false
+            runCatching { sensorManager?.unregisterListener(this) }
             sensorHandler = null
             sensorThread?.quitSafely()
             sensorThread = null
-            isRunning = false
         }
 
         override fun onSensorChanged(event: SensorEvent) {
+            if (!isRunning) return
             val nowMs = event.timestamp / 1_000_000L
             when (event.sensor.type) {
                 Sensor.TYPE_GRAVITY -> engine.updateGravity(event.values[0], event.values[1], event.values[2])
@@ -208,7 +241,9 @@ class PocketImuEngine {
                 }
                 Sensor.TYPE_ACCELEROMETER -> {
                     // Fallback when device lacks dedicated linear accel sensor
-                    engine.updateGravity(event.values[0], event.values[1], event.values[2])
+                    if (!hasActiveGravitySensor) {
+                        engine.updateGravity(event.values[0], event.values[1], event.values[2])
+                    }
                     val linX = event.values[0] - engine.gx
                     val linY = event.values[1] - engine.gy
                     val linZ = event.values[2] - engine.gz

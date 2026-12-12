@@ -8,13 +8,13 @@ import java.util.EnumMap
 /**
  * Pure-Kotlin budget-aware adaptive pose stride & linear landmark interpolator for Video Studio Heavy VAR.
  *
- * Keeps wall-clock runtime within the `<= 1.2x` SLA across 60 FPS clips and CPU-fallback devices
+ * Keeps wall-clock runtime within the <= 1.2x SLA across 60 FPS clips and CPU-fallback devices
  * without injecting stale-frame velocity plateaus:
- * - Warmup: first 12 active frames run 1:1 to measure rolling `emaPoseMs` (`alpha = 0.15`).
- * - Target budget: `targetMs = (1000.0 / effectiveInputFps) * 1.05`.
- * - Modes: `1:1` (no skip), `3:2` (skip every 3rd active frame), `2:1` (skip every 2nd active frame).
- * - Linear interpolation: `interpolate(prev, next, targetTsMs)` interpolates landmarks present in
- *   both endpoints cleanly, preserving full-FPS chronological delivery for `OpticalRopeTracker` + AI.
+ * - Warmup: first 12 active frames run 1:1 to measure rolling emaPoseMs (alpha = 0.15).
+ * - Target budget: targetMs = (1000.0 / effectiveInputFps) * 1.05.
+ * - Modes: 1:1 (no skip), 3:2 (skip every 3rd active frame), 2:1 (skip every 2nd active frame).
+ * - Linear interpolation: interpolate(prev, next, targetTsMs) interpolates landmarks present in
+ *   both endpoints cleanly, preserving full-FPS chronological delivery for OpticalRopeTracker + AI.
  */
 class PoseStrideInterpolator(
     effectiveInputFps: Float
@@ -64,7 +64,11 @@ class PoseStrideInterpolator(
         }
     }
 
-    val safeEffectiveFps: Float = effectiveInputFps.coerceIn(10f, 120f)
+    val safeEffectiveFps: Float = if (effectiveInputFps.isFinite()) {
+        effectiveInputFps.coerceIn(10f, 120f)
+    } else {
+        30f
+    }
     val targetMs: Double = (1000.0 / safeEffectiveFps.toDouble()) * BUDGET_MULTIPLIER
 
     var strideMode: StrideMode = StrideMode.FULL_1_TO_1
@@ -95,6 +99,7 @@ class PoseStrideInterpolator(
 
     /** Updates EMA latency after a real MediaPipe inference and adapts stride mode post-warmup. */
     fun recordInferenceMs(dtMs: Float) {
+        if (!dtMs.isFinite()) return
         val d = dtMs.toDouble().coerceAtLeast(0.0)
         inferredFrames++
         emaPoseMs = if (inferredFrames == 1) d else emaPoseMs * (1.0 - EMA_ALPHA) + d * EMA_ALPHA

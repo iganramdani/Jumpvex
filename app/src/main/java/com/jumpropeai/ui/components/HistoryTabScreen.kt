@@ -664,11 +664,12 @@ private fun computeLast7DaysBars(sessions: List<WorkoutSession>): List<DayBarDat
         dayStarts[idx] = c.timeInMillis
         labels[idx] = dayLabels[c.get(Calendar.DAY_OF_WEEK) - 1]
     }
+    val tomorrowStart = (cal.clone() as Calendar).apply { add(Calendar.DAY_OF_YEAR, 1) }.timeInMillis
+    val dayEnds = LongArray(7) { i -> if (i < 6) dayStarts[i + 1] else tomorrowStart }
     val totals = IntArray(7)
-    val oneDayMs = 24L * 60L * 60L * 1000L
     for (s in sessions) {
         for (i in 0 until 7) {
-            if (s.timestampMillis >= dayStarts[i] && s.timestampMillis < dayStarts[i] + oneDayMs) {
+            if (s.timestampMillis >= dayStarts[i] && s.timestampMillis < dayEnds[i]) {
                 totals[i] += s.jumpCount
                 break
             }

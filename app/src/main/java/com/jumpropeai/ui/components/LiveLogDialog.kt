@@ -203,8 +203,10 @@ fun LiveLogDialog(
                 ) {
                     OutlinedButton(
                         onClick = {
-                            clipboard.setText(AnnotatedString(lines.joinToString("\n")))
-                            copiedBanner = true
+                            val safeTail = lines.takeLast(600).joinToString("\n").takeLast(64_000)
+                            copiedBanner = runCatching {
+                                clipboard.setText(AnnotatedString(safeTail))
+                            }.isSuccess
                         },
                         enabled = lines.isNotEmpty(),
                         shape = RoundedCornerShape(12.dp),

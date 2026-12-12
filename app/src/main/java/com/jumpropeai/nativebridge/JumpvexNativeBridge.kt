@@ -163,13 +163,14 @@ object JumpvexNativeBridge {
             }
             val rD = tau * safeDCutoff * dtSec
             val aD = if (rD.isFinite() && rD > 0.0f) (rD / (rD + 1.0f)).coerceIn(0.0f, 1.0f) else 0.0f
-            val dx = (x - xPrev) / dtSec
+            val dxDouble = (x.toDouble() - xPrev.toDouble()) / dtSec.toDouble()
+            val dx = dxDouble.coerceIn(-Float.MAX_VALUE.toDouble(), Float.MAX_VALUE.toDouble()).toFloat()
             val dxHat = flushDenormal(aD * dx + (1.0f - aD) * dxPrev)
 
             val cutoff = safeMinCutoff + safeBeta * abs(dxHat)
             val r = tau * cutoff * dtSec
             val a = if (r.isFinite() && r > 0.0f) (r / (r + 1.0f)).coerceIn(0.0f, 1.0f) else 0.0f
-            val xHat = flushDenormal(a * x + (1.0f - a) * xPrev)
+            val xHat = flushDenormal((a.toDouble() * x.toDouble() + (1.0f - a).toDouble() * xPrev.toDouble()).toFloat())
 
             outputDirect.putFloat(byteOffset, xHat)
             xPrev = xHat

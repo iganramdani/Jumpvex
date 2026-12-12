@@ -7,6 +7,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -26,11 +27,11 @@ enum class PacemakerMode(val label: String) {
 }
 
 /**
- * Jumpvex v6.1 / v19 — Sample-Accurate Procedural PCM Audio Pacemaker (`±0.05 ms` precision, 0 KB assets!).
+ * Jumpvex v6.1 / v19 - Sample-Accurate Procedural PCM Audio Pacemaker (+/-0.05 ms precision, 0 KB assets).
  *
- * Eliminates coroutine `delay()` jitter by writing exact silent PCM sample spans directly into the
- * hardware `AudioTrack` ring stream — supporting `100` up to `420–500 SPM` for IJRC Speed Sprint training
- * with optional Bluetooth TWS audio latency compensation (`-300..0 ms`, default `-150 ms`).
+ * Eliminates coroutine delay() jitter by writing exact silent PCM sample spans directly into the
+ * hardware AudioTrack ring stream, supporting 100 up to 420-500 SPM for IJRC Speed Sprint training
+ * with optional Bluetooth TWS audio latency compensation (-300..0 ms, default -150 ms).
  */
 class PacemakerSynthesizer(
     private val onTickPlayed: (Long) -> Unit = {},
@@ -40,6 +41,7 @@ class PacemakerSynthesizer(
         private const val SAMPLE_RATE = 22_050
         private const val CLICK_SAMPLES = 440 // ~20 ms crisp percussive woodblock
         private const val CHUNK_SILENCE_MAX = 2048
+        private const val VISUAL_QUEUE_CAPACITY = 8
 
         const val DEFAULT_BLUETOOTH_OFFSET_MS = -150
         const val MIN_BLUETOOTH_OFFSET_MS = -300
@@ -60,13 +62,23 @@ class PacemakerSynthesizer(
         }
     }
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var loopJob: Job? = null
     @Volatile
     private var activeTrack: AudioTrack? = null
     private val normalClickPcm: ShortArray = synthesizeClick(freqHz = 1180.0, decay = 9.5)
     private val accentClickPcm: ShortArray = synthesizeClick(freqHz = 1960.0, decay = 7.0)
     private val zeroPcm = ShortArray(CHUNK_SILENCE_MAX)
+
+    // Bounded Zero-GC visual-beat delay queue serviced by a single reusable coroutine
+    private val visualLock = Any()
+    private val visualDueNs = LongArray(VISUAL_QUEUE_CAPACITY)
+    private val visualBeatIndex = IntArray(VISUAL_QUEUE_CAPACITY)
+    private val visualIsAccent = BooleanArray(VISUAL_QUEUE_CAPACITY)
+    private val visualEffectiveRpm = IntArray(VISUAL_QUEUE_CAPACITY)
+    private var visualHead = 0
+    private var visualCount = 0
+    private var visualBeatJob: Job? = null
 
     @Volatile
     var mode: PacemakerMode = PacemakerMode.OFF
@@ -96,10 +108,11 @@ class PacemakerSynthesizer(
         targetRpm = newRpm.coerceIn(30, maxRpm)
     }
 
+    @Synchronized
     fun start() {
         stop()
         if (mode == PacemakerMode.OFF || targetRpm <= 0) return
-        loopJob = scope.launch {
+        loopJob = scope.launch(Dispatchers.IO) {
             var beatIndex = 0
             var totalFramesWritten = 0L
             val track = buildAudioTrack() ?: return@launch
@@ -119,7 +132,7 @@ class PacemakerSynthesizer(
                     val periodSamples = computePeriodSamples(effectiveRpm)
                     val isAccent = when (mode) {
                         PacemakerMode.DOUBLE_UNDER_DRILL -> (beatIndex % 5 == 4)
-                        PacemakerMode.IJRC_SPRINT -> (beatIndex % 2 == 0) // Right-foot IJRC accent!
+                        PacemakerMode.IJRC_SPRINT -> (beatIndex % 2 == 0) // Right-foot IJRC accent
                         else -> (beatIndex % 8 == 0)
                     }
                     val pcm = if (isAccent) accentClickPcm else normalClickPcm
@@ -127,28 +140,33 @@ class PacemakerSynthesizer(
                     val visualDelayMs = computeVisualBeatDelayMs(bluetoothOffsetMs)
                     val currentBeat = beatIndex
                     if (visualDelayMs > 0L) {
-                        launch {
-                            delay(visualDelayMs)
-                            if (isActive && mode != PacemakerMode.OFF && targetRpm > 0) {
-                                onVisualBeat(currentBeat, isAccent, effectiveRpm)
-                            }
-                        }
+                        enqueueVisualBeat(currentBeat, isAccent, effectiveRpm, visualDelayMs)
                     } else {
                         onVisualBeat(currentBeat, isAccent, effectiveRpm)
                     }
-                    track.write(pcm, 0, pcm.size)
 
-                    var remSilence = periodSamples - pcm.size
+                    val clickWritten = track.write(pcm, 0, pcm.size)
+                    if (clickWritten <= 0) break
+
+                    var remSilence = (periodSamples - clickWritten).coerceAtLeast(0)
+                    var writeFailed = false
                     while (remSilence > 0 && isActive && mode != PacemakerMode.OFF && targetRpm > 0) {
                         val n = min(remSilence, CHUNK_SILENCE_MAX)
-                        track.write(zeroPcm, 0, n)
-                        remSilence -= n
+                        val written = track.write(zeroPcm, 0, n)
+                        if (written <= 0) {
+                            writeFailed = true
+                            break
+                        }
+                        remSilence -= written
                     }
+                    if (writeFailed) break
+
                     totalFramesWritten += periodSamples
                     beatIndex++
                 }
             } catch (_: Exception) {
             } finally {
+                cancelVisualBeatTimer()
                 if (activeTrack === track) activeTrack = null
                 runCatching { track.pause() }
                 runCatching { track.flush() }
@@ -158,15 +176,100 @@ class PacemakerSynthesizer(
         }
     }
 
+    @Synchronized
     fun stop() {
         loopJob?.cancel()
         loopJob = null
+        cancelVisualBeatTimer()
         val track = activeTrack
         activeTrack = null
         if (track != null) {
-            runCatching { track.pause() }
-            runCatching { track.flush() }
             runCatching { track.stop() }
+        }
+    }
+
+    @Synchronized
+    fun release() {
+        stop()
+        scope.cancel()
+    }
+
+    private fun enqueueVisualBeat(beatIndex: Int, isAccent: Boolean, effectiveRpm: Int, delayMs: Long) {
+        val dueNs = System.nanoTime() + delayMs * 1_000_000L
+        synchronized(visualLock) {
+            val tail = (visualHead + visualCount) % VISUAL_QUEUE_CAPACITY
+            if (visualCount == VISUAL_QUEUE_CAPACITY) {
+                visualHead = (visualHead + 1) % VISUAL_QUEUE_CAPACITY
+            } else {
+                visualCount++
+            }
+            visualDueNs[tail] = dueNs
+            visualBeatIndex[tail] = beatIndex
+            visualIsAccent[tail] = isAccent
+            visualEffectiveRpm[tail] = effectiveRpm
+
+            if (visualBeatJob == null) {
+                visualBeatJob = scope.launch(Dispatchers.Default) {
+                    runVisualBeatLoop()
+                }
+            }
+        }
+    }
+
+    private suspend fun CoroutineScope.runVisualBeatLoop() {
+        try {
+            while (isActive && mode != PacemakerMode.OFF && targetRpm > 0) {
+                var waitMs = 0L
+                var hasReady = false
+                var beatIdx = 0
+                var accent = false
+                var rpm = 0
+
+                synchronized(visualLock) {
+                    if (visualCount == 0) {
+                        visualBeatJob = null
+                        return
+                    }
+                    val nowNs = System.nanoTime()
+                    val dueNs = visualDueNs[visualHead]
+                    val remainingNs = dueNs - nowNs
+                    if (remainingNs <= 0L) {
+                        beatIdx = visualBeatIndex[visualHead]
+                        accent = visualIsAccent[visualHead]
+                        rpm = visualEffectiveRpm[visualHead]
+                        visualHead = (visualHead + 1) % VISUAL_QUEUE_CAPACITY
+                        visualCount--
+                        hasReady = true
+                    } else {
+                        waitMs = ((remainingNs + 999_999L) / 1_000_000L).coerceIn(1L, 300L)
+                    }
+                }
+
+                if (hasReady) {
+                    if (isActive && mode != PacemakerMode.OFF && targetRpm > 0) {
+                        onVisualBeat(beatIdx, accent, rpm)
+                    }
+                } else {
+                    delay(waitMs)
+                }
+            }
+        } finally {
+            synchronized(visualLock) {
+                if (visualBeatJob === coroutineContext[Job]) {
+                    visualHead = 0
+                    visualCount = 0
+                    visualBeatJob = null
+                }
+            }
+        }
+    }
+
+    private fun cancelVisualBeatTimer() {
+        synchronized(visualLock) {
+            visualBeatJob?.cancel()
+            visualBeatJob = null
+            visualHead = 0
+            visualCount = 0
         }
     }
 

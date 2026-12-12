@@ -9,11 +9,11 @@ import kotlin.math.abs
 import kotlin.math.max
 
 /**
- * Canonical 17-landmark MediaPipe -> Jumpvex `PoseFrame` mapper.
+ * Canonical 17-landmark MediaPipe -> Jumpvex PoseFrame mapper.
  *
- * When `ImageProcessingOptions.setRotationDegrees(rotationDegrees)` is used with an unrotated
+ * When ImageProcessingOptions.setRotationDegrees(rotationDegrees) is used with an unrotated
  * input Bitmap, MediaPipe projects returned normalized landmarks back into the unrotated input
- * coordinate space. `rotateNormalizedToUpright` projects them into upright `(effW, effH)` space.
+ * coordinate space. rotateNormalizedToUpright projects them into upright (effW, effH) space.
  */
 object MediaPipeLandmarkMapper {
 
@@ -38,8 +38,8 @@ object MediaPipeLandmarkMapper {
     )
 
     /**
-     * Projects unrotated normalized `(rawX, rawY)` into upright normalized `(nx, ny)` for clockwise
-     * image rotation `rotationDegrees` in `{0, 90, 180, 270}`.
+     * Projects unrotated normalized (rawX, rawY) into upright normalized (nx, ny) for clockwise
+     * image rotation rotationDegrees in {0, 90, 180, 270}.
      */
     fun rotateNormalizedToUpright(rawX: Float, rawY: Float, rotationDegrees: Int): Pair<Float, Float> {
         val normRot = ((rotationDegrees % 360) + 360) % 360
@@ -100,22 +100,31 @@ object MediaPipeLandmarkMapper {
         val rShY = rotateUprightY(lms[12].x(), lms[12].y(), normRot) * heightF
         val lHipY = rotateUprightY(lms[23].x(), lms[23].y(), normRot) * heightF
         val rHipY = rotateUprightY(lms[24].x(), lms[24].y(), normRot) * heightF
-        val torsoPx = max(abs(0.5f * (lHipY + rHipY) - 0.5f * (lShY + rShY)), PoseFrame.MIN_TORSO_PX)
+        val torsoSpan = if (lShY.isFinite() && rShY.isFinite() && lHipY.isFinite() && rHipY.isFinite()) {
+            abs(0.5f * (lHipY + rHipY) - 0.5f * (lShY + rShY))
+        } else {
+            PoseFrame.MIN_TORSO_PX
+        }
+        val torsoPx = if (torsoSpan.isFinite()) max(torsoSpan, PoseFrame.MIN_TORSO_PX) else PoseFrame.MIN_TORSO_PX
 
         for ((mpIdx, bodyLm) in MEDIAPIPE_LANDMARK_INDICES) {
             val lm = lms[mpIdx]
             val rawX = lm.x()
             val rawY = lm.y()
+            if (!rawX.isFinite() || !rawY.isFinite()) continue
             val rotX = rotateUprightX(rawX, rawY, normRot)
             val rotY = rotateUprightY(rawX, rawY, normRot)
             val nx = rotX.coerceIn(-0.2f, 1.2f)
             val ny = rotY.coerceIn(-0.2f, 1.2f)
             val px = nx * widthF
             val py = ny * heightF
-            val rawZPx = lm.z() * widthF
-            val torsoZ = (rawZPx / torsoPx).coerceIn(-3f, 3f)
-            val vis = lm.visibility().orElse(0.85f)
-            val pres = lm.presence().orElse(0.85f)
+            val rawZ = lm.z()
+            val rawZPx = if (rawZ.isFinite()) rawZ * widthF else 0f
+            val torsoZ = if (rawZPx.isFinite()) (rawZPx / torsoPx).coerceIn(-3f, 3f) else 0f
+            val rawVis = lm.visibility().orElse(0.85f)
+            val vis = if (rawVis.isFinite()) rawVis.coerceIn(0f, 1f) else 0f
+            val rawPres = lm.presence().orElse(0.85f)
+            val pres = if (rawPres.isFinite()) rawPres.coerceIn(0f, 1f) else 0f
             val conf = (vis * pres).coerceIn(0f, 1f)
             map[bodyLm] = LandmarkPoint(
                 x = px,
