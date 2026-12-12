@@ -411,7 +411,7 @@ class OpticalHeartRateScanner {
                     }
                 }
             }
-            if (sqiAcceptable && subFramePeakMs.isFinite()) {
+            if (filterSettled && sqiAcceptable && subFramePeakMs.isFinite()) {
                 lastPeakMs = subFramePeakMs
             }
         }
