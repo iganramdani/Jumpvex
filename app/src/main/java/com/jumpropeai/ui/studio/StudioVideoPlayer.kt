@@ -623,10 +623,10 @@ fun StudioVideoPlayer(
                         shape = RoundedCornerShape(10.dp),
                         color = MidnightElevated,
                         border = BorderStroke(1.dp, MidnightBorder),
-                        modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                        modifier = Modifier.defaultMinSize(minHeight = 44.dp)
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
@@ -680,10 +680,10 @@ fun StudioVideoPlayer(
                         shape = RoundedCornerShape(10.dp),
                         color = MidnightElevated,
                         border = BorderStroke(1.dp, MidnightBorder),
-                        modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                        modifier = Modifier.defaultMinSize(minHeight = 44.dp)
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
@@ -712,10 +712,10 @@ fun StudioVideoPlayer(
                         shape = RoundedCornerShape(10.dp),
                         color = MidnightElevated,
                         border = BorderStroke(1.dp, IceMint.copy(alpha = 0.5f)),
-                        modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                        modifier = Modifier.defaultMinSize(minHeight = 44.dp)
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 8.dp),
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(

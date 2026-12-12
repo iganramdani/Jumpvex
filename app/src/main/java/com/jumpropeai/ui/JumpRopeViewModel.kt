@@ -1528,6 +1528,19 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
         syncAudioCapture()
     }
 
+    /**
+     * Called when navigating away from the Video tab via the bottom navigation bar.
+     * Keeps any active VAR analysis running in the background and preserves finished results
+     * so accidentally tapping Workout or History never cancels an in-progress VAR scan.
+     */
+    fun leaveVideoTab() {
+        val isRunning = videoJob?.isActive == true
+        if (!isRunning) {
+            videoAnalyzer.releaseStudioSession()
+        }
+        _uiState.update { it.copy(showVideoSheet = false) }
+    }
+
     fun closeVideoSheet() {
         videoJob?.cancel()
         videoJob = null

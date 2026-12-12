@@ -180,35 +180,73 @@ fun VideoAnalyzerScreen(
             .statusBarsPadding()
             .padding(horizontal = 18.dp, vertical = 14.dp)
     ) {
-        // 1. Pinned Top Bar: Title + Precision Tier Switch + Pick / Cancel Action
-        Row(
+        // 1. Pinned Top Bar: Two-row layout so title is strictly single-line and never squished
+        Column(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Column(modifier = Modifier.weight(1f)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 Text(
                     text = "Video Studio",
                     color = TextPrimary,
                     fontSize = 24.sp,
                     fontWeight = FontWeight.Bold,
-                    letterSpacing = (-0.5).sp
+                    letterSpacing = (-0.5).sp,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
                 )
-                if (queueTotal > 1) {
-                    Text(
-                        text = if (isAnalyzing) {
-                            "Batch Queue • $queueIndex of $queueTotal"
-                        } else {
-                            "Batch Complete • ${batchResults.size}/$queueTotal Videos"
+                Spacer(Modifier.width(8.dp))
+                if (isAnalyzing) {
+                    OutlinedButton(
+                        onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            onCancelAnalysis()
                         },
-                        color = IceMint,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
+                        shape = CircleShape,
+                        border = BorderStroke(1.dp, DangerSoft),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = DangerSoft),
+                        modifier = Modifier.defaultMinSize(minHeight = 44.dp)
+                    ) {
+                        Icon(Icons.Rounded.Close, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = "Cancel",
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                } else {
+                    OutlinedButton(
+                        onClick = onPickVideo,
+                        shape = CircleShape,
+                        border = BorderStroke(1.dp, IceMint),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = IceMint),
+                        modifier = Modifier.defaultMinSize(minHeight = 44.dp)
+                    ) {
+                        Text(
+                            text = "Pick Video(s)",
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
                 }
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 // 1-Tap Precision Pill: Heavy VAR vs Fast 30fps
                 Surface(
                     onClick = {
@@ -223,43 +261,36 @@ fun VideoAnalyzerScreen(
                         1.dp,
                         if (precisionTier == StudioPrecisionTier.HEAVY_VAR) IceMint else MidnightBorder
                     ),
-                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                    modifier = Modifier.defaultMinSize(minHeight = 40.dp)
                 ) {
-                    Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 12.dp)) {
+                    Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
                         Text(
                             text = precisionTier.badge,
                             color = if (precisionTier == StudioPrecisionTier.HEAVY_VAR) IceMint else TextPrimary,
                             fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
 
-                if (isAnalyzing) {
-                    OutlinedButton(
-                        onClick = {
-                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                            onCancelAnalysis()
+                if (queueTotal > 1) {
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = if (isAnalyzing) {
+                            "Queue $queueIndex/$queueTotal"
+                        } else {
+                            "${batchResults.size}/$queueTotal Done"
                         },
-                        shape = CircleShape,
-                        border = BorderStroke(1.dp, DangerSoft),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = DangerSoft),
-                        modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                    ) {
-                        Icon(Icons.Rounded.Close, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Cancel", fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
-                    }
-                } else {
-                    OutlinedButton(
-                        onClick = onPickVideo,
-                        shape = CircleShape,
-                        border = BorderStroke(1.dp, IceMint),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = IceMint),
-                        modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                    ) {
-                        Text("Pick Video(s)", fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
-                    }
+                        color = IceMint,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
         }
@@ -422,18 +453,31 @@ fun VideoAnalyzerScreen(
         ) {
             // Live decoding preview or Empty State when no completed result player is pinned
             if (isAnalyzing || result?.sourceUri == null) {
+                val isFixedPreviewCard = isAnalyzing || imageBitmap != null
                 Surface(
                     shape = RoundedCornerShape(22.dp),
                     color = MidnightSurface,
                     border = BorderStroke(1.dp, MidnightBorder),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(if (isAnalyzing) 256.dp else if (isPortraitVideo) 270.dp else 220.dp)
+                    modifier = if (isFixedPreviewCard) {
+                        Modifier
+                            .fillMaxWidth()
+                            .height(if (isAnalyzing) 256.dp else if (isPortraitVideo) 270.dp else 220.dp)
+                    } else {
+                        Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 220.dp)
+                    }
                 ) {
                     Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(10.dp)
+                        modifier = if (isFixedPreviewCard) {
+                            Modifier
+                                .fillMaxSize()
+                                .padding(10.dp)
+                        } else {
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(10.dp)
+                        }
                     ) {
                         if (isAnalyzing) {
                             StudioNeuralAnalysisVisualizer(
@@ -522,8 +566,8 @@ fun VideoAnalyzerScreen(
                         } else {
                             Column(
                                 modifier = Modifier
-                                    .fillMaxSize()
-                                    .padding(18.dp),
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 18.dp, vertical = 22.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.Center
                             ) {
