@@ -77,6 +77,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.jumpropeai.ai.PoseFrame
 import com.jumpropeai.ui.components.PoseOverlay
+import com.jumpropeai.ui.shared.SkeletonCoordinateMapper
 import com.jumpropeai.ui.shared.SkeletonStyle
 import com.jumpropeai.ui.shared.StudioPoseRenderMode
 import com.jumpropeai.ui.shared.findNearestPoseFrame
@@ -349,15 +350,23 @@ fun StudioVideoPlayer(
                     )
                     }
 
-                    if (showPoseLayer && activePose != null) {
-                        PoseOverlay(
-                            poseFrame = activePose,
-                            isAirborne = nearEvent != null || nearRopePass,
-                            fitCenter = true,
-                            skeletonStyle = selectedSkeletonStyle,
-                            isLiveFrontCamera = false,
-                            modifier = Modifier.fillMaxSize()
-                        )
+                    if (showPoseLayer) {
+                        key(sourceUri) {
+                            PoseOverlay(
+                                poseFrame = activePose,
+                                isAirborne = nearEvent != null || nearRopePass,
+                                fitCenter = true,
+                                skeletonStyle = selectedSkeletonStyle,
+                                isLiveFrontCamera = false,
+                                isAsymmetryOrTripAlert = nearMarker?.type == TimelineMarkerType.TRIP,
+                                hologramOpacity = if (poseRenderMode == StudioPoseRenderMode.SKELETON_ONLY) {
+                                    1.0f
+                                } else {
+                                    SkeletonCoordinateMapper.HOLOGRAM_AVATAR_OPACITY
+                                },
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
                     }
                 }
 

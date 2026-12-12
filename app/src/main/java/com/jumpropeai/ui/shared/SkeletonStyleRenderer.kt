@@ -327,6 +327,10 @@ class SkeletonStyleRenderer {
     private val scratchPath = Path()
     private val scratchRect = RectF()
 
+    fun reset() {
+        smoother.reset()
+    }
+
     fun draw(
         canvas: Canvas,
         frame: PoseFrame,
@@ -339,7 +343,10 @@ class SkeletonStyleRenderer {
         isAsymmetryOrTripAlert: Boolean = false,
         hologramOpacity: Float = SkeletonCoordinateMapper.HOLOGRAM_AVATAR_OPACITY
     ) {
-        if (frame.imageWidth <= 0 || frame.imageHeight <= 0 || frame.landmarks.isEmpty()) return
+        if (frame.imageWidth <= 0 || frame.imageHeight <= 0 || frame.landmarks.isEmpty()) {
+            smoother.reset()
+            return
+        }
         val w = destRect.width()
         val h = destRect.height()
         if (w <= 1f || h <= 1f) return
@@ -390,9 +397,13 @@ class SkeletonStyleRenderer {
             return
         }
 
-        // [UI-07] 3D / Character Avatar (Hologram Bot): 50% opacity via saveLayerAlpha
+        // [UI-07 / UI-12] 3D / Character Avatar: skip expensive full-screen saveLayerAlpha when fully opaque (e.g. SKELETON_ONLY / Chroma Key)
         val hologramAlpha = (hologramOpacity.coerceIn(0f, 1f) * 255f).toInt()
-        val layerSaveCount = canvas.saveLayerAlpha(destRect, hologramAlpha)
+        val layerSaveCount = if (hologramAlpha < 255) {
+            canvas.saveLayerAlpha(destRect, hologramAlpha)
+        } else {
+            -1
+        }
         try {
             val torsoH = computeTorsoHeight(u)
             val bodyUnit = (torsoH / 100f).coerceIn(0.45f * u, 2.8f * u)
@@ -412,16 +423,16 @@ class SkeletonStyleRenderer {
 
             // 2. Back-side limbs + back-side foot + back-side joint caps (occluded cleanly behind torso & front leg)
             drawTaperedBodySide(canvas, isLeft = true, color = pal.backLimb, rim = rimOverride, u = u, bodyUnit = bodyUnit, scale = pal.limbScale, isNeon = pal.isNeon)
-            drawFootSide(canvas, isLeft = true, u = u, bodyUnit = bodyUnit, pal = pal)
-            drawJointCaps(canvas, style, pal, bodyUnit, LEFT_JOINT_CAP_INDICES)
+            drawFootSide(canvas, isLeft = true, u = u, bodyUnit = bodyUnit, pal = pal, rim = rimOverride)
+            drawJointCaps(canvas, style, pal, rimOverride, bodyUnit, LEFT_JOINT_CAP_INDICES)
 
             // 3. Sculpted Unisex Athletic Torso + Short Collar Stub
-            drawSculptedTorso(canvas, pal, u, torsoH)
+            drawSculptedTorso(canvas, pal, rimOverride, u, torsoH)
 
             // 4. Front-side limbs + front-side foot + front-side joint caps
             drawTaperedBodySide(canvas, isLeft = false, color = pal.frontLimb, rim = rimOverride, u = u, bodyUnit = bodyUnit, scale = pal.limbScale, isNeon = pal.isNeon)
-            drawFootSide(canvas, isLeft = false, u = u, bodyUnit = bodyUnit, pal = pal)
-            drawJointCaps(canvas, style, pal, bodyUnit, RIGHT_JOINT_CAP_INDICES)
+            drawFootSide(canvas, isLeft = false, u = u, bodyUnit = bodyUnit, pal = pal, rim = rimOverride)
+            drawJointCaps(canvas, style, pal, rimOverride, bodyUnit, RIGHT_JOINT_CAP_INDICES)
 
             // 7. Character Head (Kenney CC0 HD head if pre-warmed, else high-craft vector head)
             val kenneyBmp = KenneyHeadAtlas.getIfLoaded(style, isAirborne)
@@ -431,7 +442,9 @@ class SkeletonStyleRenderer {
                 drawVectorHead(canvas, style, isAirborne, pal, u, torsoH)
             }
         } finally {
-            canvas.restoreToCount(layerSaveCount)
+            if (layerSaveCount >= 0) {
+                canvas.restoreToCount(layerSaveCount)
+            }
         }
     }
 
@@ -694,7 +707,7 @@ class SkeletonStyleRenderer {
         canvas.drawCircle(x2, y2, r2, fillPaint)
     }
 
-    private fun drawSculptedTorso(canvas: Canvas, pal: StylePalette, u: Float, torsoH: Float) {
+    private fun drawSculptedTorso(canvas: Canvas, pal: StylePalette, rim: Int, u: Float, torsoH: Float) {
         val ls = BodyLandmark.LEFT_SHOULDER.ordinal
         val rs = BodyLandmark.RIGHT_SHOULDER.ordinal
         val lh = BodyLandmark.LEFT_HIP.ordinal
@@ -740,7 +753,7 @@ class SkeletonStyleRenderer {
         fillPaint.color = pal.torsoFill
         canvas.drawPath(scratchPath, fillPaint)
 
-        accentStrokePaint.color = pal.outlineColor
+        accentStrokePaint.color = rim
         accentStrokePaint.strokeWidth = 2.4f * u
         canvas.drawPath(scratchPath, accentStrokePaint)
 
@@ -755,12 +768,13 @@ class SkeletonStyleRenderer {
         canvas: Canvas,
         style: SkeletonStyle,
         pal: StylePalette,
+        rim: Int,
         bodyUnit: Float,
         jointIndices: IntArray
     ) {
         val r = (4.2f * bodyUnit).coerceAtLeast(2.2f)
         fillPaint.color = pal.jointCore
-        accentStrokePaint.color = pal.outlineColor
+        accentStrokePaint.color = rim
         accentStrokePaint.strokeWidth = (1.5f * bodyUnit).coerceAtLeast(1.0f)
         for (i in jointIndices) {
             if (!valid[i]) continue
@@ -868,7 +882,7 @@ class SkeletonStyleRenderer {
         }
     }
 
-    private fun drawFootSide(canvas: Canvas, isLeft: Boolean, u: Float, bodyUnit: Float, pal: StylePalette) {
+    private fun drawFootSide(canvas: Canvas, isLeft: Boolean, u: Float, bodyUnit: Float, pal: StylePalette, rim: Int) {
         val ankle = if (isLeft) BodyLandmark.LEFT_ANKLE.ordinal else BodyLandmark.RIGHT_ANKLE.ordinal
         val heel = if (isLeft) BodyLandmark.LEFT_HEEL.ordinal else BodyLandmark.RIGHT_HEEL.ordinal
         val toe = if (isLeft) BodyLandmark.LEFT_FOOT_INDEX.ordinal else BodyLandmark.RIGHT_FOOT_INDEX.ordinal
@@ -877,7 +891,7 @@ class SkeletonStyleRenderer {
             val rToe = 6.6f * bodyUnit * pal.limbScale
             drawTaperedCapsule(
                 canvas, ankle, toe,
-                r1 = rAnkle, r2 = rToe, fill = pal.footAccent, rim = pal.outlineColor, u = u, isNeon = false
+                r1 = rAnkle, r2 = rToe, fill = pal.footAccent, rim = rim, u = u, isNeon = false
             )
         } else {
             accentStrokePaint.color = pal.footAccent
@@ -958,25 +972,50 @@ class SkeletonStyleRenderer {
         frame: PoseFrame,
         thetaRad: Float,
         projection: RopeArcProjection = RopeArcProjection.FRONT,
-        mirrorX: Boolean = false
+        mirrorX: Boolean = false,
+        fitCenter: Boolean = true
     ) {
+        if (frame.imageWidth <= 0 || frame.imageHeight <= 0 || width <= 1f || height <= 1f) return
         val lw = frame.landmarks[BodyLandmark.LEFT_WRIST] ?: return
         val rw = frame.landmarks[BodyLandmark.RIGHT_WRIST] ?: return
         if (lw.confidence < 0.2f || rw.confidence < 0.2f) return
+        if (!lw.x.isFinite() || !lw.y.isFinite() || !rw.x.isFinite() || !rw.y.isFinite()) return
 
-        val lwX = if (mirrorX) 1f - lw.x else lw.x
-        val rwX = if (mirrorX) 1f - rw.x else rw.x
-        val ankleY = frame.landmarks[BodyLandmark.LEFT_ANKLE]?.y
-            ?: frame.landmarks[BodyLandmark.RIGHT_ANKLE]?.y
-            ?: (max(lw.y, rw.y) + 0.35f)
-        val wristMidY = (lw.y + rw.y) * 0.5f
+        if (!SkeletonCoordinateMapper.computeTransform(
+                imageWidth = frame.imageWidth,
+                imageHeight = frame.imageHeight,
+                destLeft = 0f,
+                destTop = 0f,
+                destWidth = width,
+                destHeight = height,
+                fitCenter = fitCenter,
+                outTransform = fitTransform
+            )
+        ) return
+
+        val invW = 1f / frame.imageWidth.toFloat()
+        val invH = 1f / frame.imageHeight.toFloat()
+        val rawLwNx = lw.x * invW
+        val rawRwNx = rw.x * invW
+        val lwX = if (mirrorX) 1f - rawLwNx else rawLwNx
+        val rwX = if (mirrorX) 1f - rawRwNx else rawRwNx
+        val lwY = lw.y * invH
+        val rwY = rw.y * invH
+        val leftAnkle = frame.landmarks[BodyLandmark.LEFT_ANKLE]
+        val rightAnkle = frame.landmarks[BodyLandmark.RIGHT_ANKLE]
+        val ankleY = when {
+            leftAnkle != null && leftAnkle.y.isFinite() -> leftAnkle.y * invH
+            rightAnkle != null && rightAnkle.y.isFinite() -> rightAnkle.y * invH
+            else -> max(lwY, rwY) + 0.35f
+        }
+        val wristMidY = (lwY + rwY) * 0.5f
         val ropeLen = (ankleY - wristMidY + 0.04f).coerceIn(0.18f, 0.75f)
 
         computeRopeCatenary3D(
             leftWristX = lwX,
-            leftWristY = lw.y,
+            leftWristY = lwY,
             rightWristX = rwX,
-            rightWristY = rw.y,
+            rightWristY = rwY,
             thetaRad = thetaRad,
             ropeLengthNorm = ropeLen,
             projection = projection,
@@ -985,10 +1024,15 @@ class SkeletonStyleRenderer {
             outZ = ropeArcZ
         )
 
+        val scaledW = fitTransform[SkeletonCoordinateMapper.IDX_SCALED_WIDTH]
+        val scaledH = fitTransform[SkeletonCoordinateMapper.IDX_SCALED_HEIGHT]
+        val offsetX = fitTransform[SkeletonCoordinateMapper.IDX_OFFSET_X]
+        val offsetY = fitTransform[SkeletonCoordinateMapper.IDX_OFFSET_Y]
+
         ropeArcPath.reset()
-        ropeArcPath.moveTo(ropeArcX[0] * width, ropeArcY[0] * height)
+        ropeArcPath.moveTo(ropeArcX[0] * scaledW + offsetX, ropeArcY[0] * scaledH + offsetY)
         for (i in 1..ROPE_ARC_SEGMENTS) {
-            ropeArcPath.lineTo(ropeArcX[i] * width, ropeArcY[i] * height)
+            ropeArcPath.lineTo(ropeArcX[i] * scaledW + offsetX, ropeArcY[i] * scaledH + offsetY)
         }
 
         val midZ = ropeArcZ[ROPE_ARC_SEGMENTS / 2]

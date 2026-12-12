@@ -139,6 +139,7 @@ class KinematicContinuityGuard(
             BodyLandmark.LEFT_HIP.ordinal,
             BodyLandmark.LEFT_KNEE.ordinal,
             BodyLandmark.LEFT_ANKLE.ordinal,
+            BodyLandmark.LEFT_HEEL.ordinal,
             BodyLandmark.LEFT_FOOT_INDEX.ordinal
         )
 
@@ -149,6 +150,7 @@ class KinematicContinuityGuard(
             BodyLandmark.RIGHT_HIP.ordinal,
             BodyLandmark.RIGHT_KNEE.ordinal,
             BodyLandmark.RIGHT_ANKLE.ordinal,
+            BodyLandmark.RIGHT_HEEL.ordinal,
             BodyLandmark.RIGHT_FOOT_INDEX.ordinal
         )
     }
@@ -179,6 +181,11 @@ class KinematicContinuityGuard(
         rawY: FloatArray,
         valid: BooleanArray
     ): Int {
+        for (i in 0 until LANDMARK_COUNT) {
+            if (valid[i] && (!rawX[i].isFinite() || !rawY[i].isFinite())) {
+                valid[i] = false
+            }
+        }
         var correctedThisFrame = 0
         val pairCount = LEFT_PAIR_INDICES.size
 
@@ -191,7 +198,7 @@ class KinematicContinuityGuard(
                 val dSwapped = hypot((rawX[r] - prevX[l]).toDouble(), (rawY[r] - prevY[l]).toDouble()).toFloat() +
                     hypot((rawX[l] - prevX[r]).toDouble(), (rawY[l] - prevY[r]).toDouble()).toFloat()
 
-                if (dDirect > minJumpThreshold && dSwapped < dDirect * swapRatioThreshold) {
+                if (dDirect.isFinite() && dSwapped.isFinite() && dDirect > minJumpThreshold && dSwapped < dDirect * swapRatioThreshold) {
                     val tmpX = rawX[l]
                     val tmpY = rawY[l]
                     rawX[l] = rawX[r]

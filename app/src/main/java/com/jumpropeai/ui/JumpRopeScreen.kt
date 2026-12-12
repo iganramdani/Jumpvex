@@ -8,6 +8,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.net.Uri
+import androidx.camera.core.CameraSelector
 import android.provider.OpenableColumns
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
@@ -712,6 +713,8 @@ private fun DynamicRingLiveHud(
                 latestPoseFlow = latestPoseFlow,
                 isAirborne = metrics.isAirborne,
                 skeletonStyle = uiState.selectedSkeletonStyle,
+                isLiveFrontCamera = uiState.lensFacing == CameraSelector.LENS_FACING_FRONT,
+                tripsCount = uiState.tripsCount,
                 modifier = Modifier.fillMaxSize()
             )
         }
@@ -1611,13 +1614,28 @@ private fun IsolatedPoseOverlay(
     latestPoseFlow: StateFlow<PoseFrame?>,
     isAirborne: Boolean,
     skeletonStyle: SkeletonStyle = SkeletonStyle.PRO_WIREFRAME,
+    isLiveFrontCamera: Boolean = true,
+    tripsCount: Int = 0,
     modifier: Modifier = Modifier
 ) {
     val latestPose by latestPoseFlow.collectAsStateWithLifecycle()
+    var isTripAlertActive by remember { mutableStateOf(false) }
+    LaunchedEffect(tripsCount) {
+        if (tripsCount > 0) {
+            isTripAlertActive = true
+            delay(1_200L)
+            isTripAlertActive = false
+        } else {
+            isTripAlertActive = false
+        }
+    }
     PoseOverlay(
         poseFrame = latestPose,
         isAirborne = isAirborne,
+        fitCenter = false, // Must match CameraPreview ScaleType.FILL_CENTER
         skeletonStyle = skeletonStyle,
+        isLiveFrontCamera = isLiveFrontCamera,
+        isAsymmetryOrTripAlert = isTripAlertActive,
         modifier = modifier
     )
 }

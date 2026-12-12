@@ -2,6 +2,7 @@ package com.jumpropeai.ui.shared
 
 import com.jumpropeai.ai.BodyLandmark
 import com.jumpropeai.ai.PoseFrame
+import kotlin.math.pow
 
 /**
  * Pure-Kotlin, zero-GC render-space pose smoother and airborne kinetic motion trail buffer.
@@ -15,6 +16,7 @@ class PoseRenderSmoother(
     private val maxGapMs: Long = 250L
 ) {
     companion object {
+        private const val REF_DT_MS = 33.333332
         const val TRAIL_CAPACITY = 6
         const val TRAIL_JOINT_COUNT = 4 // L_ANKLE, R_ANKLE, L_WRIST, R_WRIST
         private val LANDMARK_COUNT = BodyLandmark.entries.size
@@ -140,28 +142,38 @@ class PoseRenderSmoother(
         for (i in 0 until entries.size) {
             val lm = entries[i]
             val pt = landmarks[lm] ?: continue
-            if (pt.confidence < minConfidence) continue
-            val idx = lm.ordinal
+            if (pt.confidence < minConfidence || !pt.x.isFinite() || !pt.y.isFinite()) continue
             val rawNx = pt.x * invW
+            val rawNy = pt.y * invH
+            if (!rawNx.isFinite() || !rawNy.isFinite()) continue
+            val idx = lm.ordinal
             rawNormX[idx] = SkeletonCoordinateMapper.mapNormalizedX(rawNx, isLiveFrontCamera, frame.isMirrored)
-            rawNormY[idx] = pt.y * invH
+            rawNormY[idx] = rawNy
             rawValid[idx] = true
         }
 
         // Anti limb-swap pass in normalized 0..1 space (zero-GC)
         continuityGuard.filterInPlace(rawNormX, rawNormY, rawValid)
 
+        // Frame-rate independent EMA decay anchored to 30 FPS (33.33 ms)
+        val effectiveAlpha = when {
+            alpha >= 0.999f || alpha <= 0f || hardReset || deltaMs <= 0L -> alpha
+            else -> (1.0 - (1.0 - alpha.toDouble()).pow(deltaMs.toDouble() / REF_DT_MS))
+                .toFloat()
+                .coerceIn(0.05f, 1.0f)
+        }
+
         for (idx in 0 until LANDMARK_COUNT) {
             if (!rawValid[idx]) continue
             val nx = rawNormX[idx]
             val ny = rawNormY[idx]
             // Invariant 3: Snap immediately on first frame or recovery from confidence dropout
-            if (hardReset || !prevValid[idx]) {
+            if (hardReset || !prevValid[idx] || !normX[idx].isFinite() || !normY[idx].isFinite()) {
                 normX[idx] = nx
                 normY[idx] = ny
             } else {
-                normX[idx] = normX[idx] + alpha * (nx - normX[idx])
-                normY[idx] = normY[idx] + alpha * (ny - normY[idx])
+                normX[idx] = normX[idx] + effectiveAlpha * (nx - normX[idx])
+                normY[idx] = normY[idx] + effectiveAlpha * (ny - normY[idx])
             }
             valid[idx] = true
         }
