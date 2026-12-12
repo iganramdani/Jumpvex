@@ -410,29 +410,44 @@ class TrainV20Tests(unittest.TestCase):
         self.assertIn('feature_noise_std', cfg['training'])
         self.assertIn('time_mask_prob', cfg['training'])
 
-    def test_exp030_22ch_wrist_y_2d_coupling_and_mask(self):
-        self.assertEqual(v20.NUM_CHANNELS, 22)
+    def test_exp032_24ch_phase_coupling_hipx_elbow_and_mask(self):
+        self.assertEqual(v20.NUM_CHANNELS, 24)
         studio = v20.StudioMultiScaleGru(hidden=16).eval()
         x_low = torch.zeros((1, 40, v20.NUM_CHANNELS))
         x_high = torch.zeros((1, 40, v20.NUM_CHANNELS))
-        x_high[0, :, 20] = torch.tensor([(-1.0) ** i * 1.5 for i in range(40)])
+        wave = torch.tensor([(-1.0) ** i * 1.5 for i in range(40)])
+        x_high[0, :, 0] = wave
+        x_high[0, :, 20] = wave
+        x_high[0, :, 22] = 2.0
+        x_high[0, :, 23] = wave
         c_low = studio._kinematic_coupling(x_low)
         c_high = studio._kinematic_coupling(x_high)
-        self.assertEqual(c_low.shape[-1], 12)
+        self.assertEqual(c_low.shape[-1], 15)
         self.assertLess(float(c_low[0, 20, 11]), 0.05)
         self.assertGreater(float(c_high[0, 20, 11]), 1.0)
         self.assertGreater(float(c_high[0, 20, 10]), 2.0)
+        self.assertGreater(float(c_high[0, 20, 12]), 0.90)   # wrist-to-hip phase lock
+        self.assertGreater(float(c_high[0, 20, 13]), 1.50)   # ch22 hipLateralSpeed rolling mean
+        self.assertGreater(float(c_high[0, 20, 14]), 1.00)   # ch23 elbowHipDist rolling volatility
         # Sterile control arm: mask_wrist_y=True zeroes ch20 & ch21 identically in eval()
-        ctrl = v20.StudioMultiScaleGru(hidden=16, mask_wrist_y=True).eval()
+        ctrl_wy = v20.StudioMultiScaleGru(hidden=16, mask_wrist_y=True).eval()
         x_a = torch.randn(1, 32, v20.NUM_CHANNELS)
         x_b = x_a.clone()
         x_b[..., 20] = 2.5
         x_b[..., 21] = -2.0
         with torch.no_grad():
-            self.assertTrue(torch.allclose(ctrl(x_a), ctrl(x_b), atol=1e-6))
+            self.assertTrue(torch.allclose(ctrl_wy(x_a), ctrl_wy(x_b), atol=1e-6))
+        # Sterile control arm: mask_extra24=True zeroes ch22 & ch23 identically in eval()
+        ctrl_ex = v20.StudioMultiScaleGru(hidden=16, mask_extra24=True).eval()
+        x_c = x_a.clone()
+        x_c[..., 22] = 3.0
+        x_c[..., 23] = -2.5
+        with torch.no_grad():
+            self.assertTrue(torch.allclose(ctrl_ex(x_a), ctrl_ex(x_c), atol=1e-6))
         import json
         cfg = json.loads(Path('training/configs/active_config.json').read_text(encoding='utf-8'))
         self.assertIn('p_wrist_y_drop', cfg['training'])
+        self.assertIn('p_extra24_drop', cfg['training'])
         self.assertIn('ckpt_min_agg80', cfg['training'])
 
 if __name__ == '__main__':
