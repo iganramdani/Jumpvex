@@ -1,0 +1,42 @@
+{
+  "experiment_id": "exp-039b-v21-24ch-h48-ch19drop20-agg30-groupdro",
+  "parent_run_id": "kaggle-gpu-20261212-163735",
+  "author": "agent",
+  "hypothesis": "Building on the exp-038B winner (261 FP, 89.83% VolAcc, p_ch19_drop=0.20) with the verified Fold-3 premature-stop fix (ckpt_min_agg80=0.30) and online Group DRO dynamic worst-group reweighting (group_dro_eta=0.05) will prevent dominant positive groups (53.8% of jumps) from starving minority athletes and rare negative categories, pushing OOF Strict Acc past 76.0% with lower tail Neg FP.",
+  "code_diff_summary": "Slot B lab companion to exp-039A: identical exp-038B + ckpt_min_agg80=0.30 base testing isolated online Group DRO (group_dro_eta=0.05, supcon_weight=0.0).",
+  "model": {
+    "studio_arch": "v20",
+    "studio_hidden": 48,
+    "shuffle_veto_scale": 5.5,
+    "shuffle_veto_thresh": 0.35,
+    "margin_weight": 3.5,
+    "shuffle_loss_weight": 0.75,
+    "head_dropout": 0.45
+  },
+  "training": {
+    "epochs": 100,
+    "oof_epochs": 55,
+    "batch_size": 64,
+    "lr": 0.0008,
+    "weight_decay": 0.03,
+    "warmup_epochs": 5,
+    "pos_weight": 3.5,
+    "focal_gamma": 0.25,
+    "count_loss_weight": 0.35,
+    "hard_neg_mult": 3.5,
+    "p_audio_dropout": 0.35,
+    "p_ch19_drop": 0.2,
+    "p_wrist_y_drop": 0.0,
+    "p_extra24_drop": 0.25,
+    "p_low_lift_aug": 0.35,
+    "p_time_stretch": 0.0,
+    "valley_weight": 0.0,
+    "ohem_top_frac": 0.0,
+    "ckpt_min_agg80": 0.3,
+    "supcon_weight": 0.0,
+    "supcon_temp": 0.1,
+    "group_dro_eta": 0.05,
+    "feature_noise_std": 0.06,
+    "time_mask_prob": 0.1
+  }
+}

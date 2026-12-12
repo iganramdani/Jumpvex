@@ -29,3 +29,18 @@ Distilled from 39 controlled training runs (`exp-013` through `exp-035B`, pushin
 ## 7. Cloud-to-Mobile Parity & Edge Efficiency
 - Keep all temporal pooling local and ONNX-safe (`avg_pool1d` 31f/91f) so 6-second training windows (`T=192`) match 2-minute inference sessions (`T=600..3500`) identically.
 - Maintain 1:1 24-channel `JVF8` parity (`extract_poses.py` <-> Kotlin `KinematicSignalExtractor`), `Zero-GC` in 30/60 FPS mobile loops, `dynamo=False` ONNX opset 17 export compatibility, and adaptive CPU/GPU execution for mid-range devices (Helio G85, 4 GB RAM).
+## 8. 3-Tier Real-Advance AI Roadmap & Zero-Leakage Group Audit (2026-12-12)
+- **Zero-Leakage Group Imbalance Proof (26 hold-out videos excluded):**
+  - Top 5 positive groups hold `53.8%` of GT jumps (`Top 10 = 73.0%`), while `56.7%` of positive groups (`17/30`) and `90.4%` of negative groups (`47/52`) are single-video groups—explaining why standard ERM sacrifices minority groups (`source-sebastiaogiebt1962`, `source-house-step-dark-wall`, `source-rhythm-training`, `source-boxernaghiyev`).
+  - Top offending negative `VID_20261123_041415_375.mp4` (`75-80 FP`) belongs to `source-alwaysghadi` (`13` positive videos / `853` jumps vs `1` negative video from the same studio).
+  - Hard-negative category blind spots for Active Learning: `running_askip_walk` has only `1` video (`112031_395` -> `31-39 FP` whenever held out in CV), and `standing_gesture_idle` has only `3` videos (`110618_416` -> `35-39 FP`).
+- **Tier 1 (Immediate Wave 5/6, Zero Android Schema Cost):**
+  1. **Supervised Contrastive Loss (`SupCon`)** on `h_fused`/`shuf_ctx` to pull all positive skipping styles together and push ropeless hard negatives apart in embedding space.
+  2. **Group DRO (Worst-Group Loss Weighting)** to prevent dominant groups from starving singleton/minority positive and negative groups.
+  3. **SWA + OOF Temperature Scaling (`sigmoid(z / T)`)** to cure negative overconfidence (`0.94+`) at zero mobile cost.
+  4. **Active + Confident Learning Data Flywheel** targeting `running_askip_walk` and `standing_gesture_idle` hard-negative gaps.
+- **Tier 2 (Post-Studio `>= 80%` Gate):**
+  5. **Knowledge Distillation (Studio BiGRU Teacher -> Live Causal `JVX9` Student)** once Studio is clean (`>= 80%` OOF, `<= 5` FP).
+  6. **Studio Offline Ensemble (3-5 seeds/folds)** if needed as a final push to clear the 26-video Hold-Out Release Gate.
+- **Tier 3 (Deferred):**
+  7. Masked Time-Series SSL Pretraining; 8. QAT `INT8` (deferred while `JVX9` `h48` stays ultra-light and Zero-GC); 9. Production Shadow Mode / Drift Monitoring post-launch.

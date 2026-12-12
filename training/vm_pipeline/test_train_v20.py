@@ -601,5 +601,77 @@ class TrainV20Tests(unittest.TestCase):
             self.assertGreaterEqual(float(cfg_a['training'][key]), 0.0)
 
 
+    def test_exp039_supcon_and_group_dro_and_config_wiring(self):
+        # 1. forward_with_shuffle preserves 2-tuple default and returns h_fused on return_embed=True
+        studio = v20.StudioMultiScaleGru(hidden=16)
+        studio.eval()
+        x = torch.randn(4, 32, v20.NUM_CHANNELS)
+        out2 = studio.forward_with_shuffle(x)
+        self.assertEqual(len(out2), 2)
+        logits, shuf, emb = studio.forward_with_shuffle(x, return_embed=True)
+        self.assertEqual(tuple(emb.shape), (4, 32, 16))
+        self.assertTrue(torch.allclose(logits, out2[0]))
+
+        # 2. SupCon handles empty/single-class/NaN safely and rewards class separation
+        hn_pos_neg = torch.zeros((4, 16, 1), dtype=torch.bool)
+        hn_pos_neg[2:, :, :] = True
+        mask = torch.ones((4, 16, 1))
+        # Well-separated vs colliding embeddings
+        e_sep_data = torch.zeros((4, 16, 8))
+        e_sep_data[:2, :, 0] = 1.0
+        e_sep_data[2:, :, 1] = 1.0
+        e_sep = e_sep_data.clone().requires_grad_(True)
+        e_col = torch.ones((4, 16, 8), requires_grad=True)
+        l_sep = v20.supervised_contrastive_loss(e_sep, hn_pos_neg, mask=mask, temperature=0.10)
+        l_col = v20.supervised_contrastive_loss(e_col, hn_pos_neg, mask=mask, temperature=0.10)
+        self.assertLess(float(l_sep.item()), float(l_col.item()))
+        l_sep.backward()
+        self.assertTrue(torch.isfinite(e_sep.grad).all())
+        # Single-class & NaN safety
+        hn_all_pos = torch.zeros((4, 16, 1), dtype=torch.bool)
+        self.assertEqual(float(v20.supervised_contrastive_loss(e_sep.detach(), hn_all_pos, mask=mask).item()), 0.0)
+        e_nan = e_sep.detach().clone()
+        e_nan[0, 0, 0] = float('nan')
+        self.assertTrue(torch.isfinite(v20.supervised_contrastive_loss(e_nan, hn_pos_neg, mask=mask)))
+
+        # 3. Group DRO weight update upweights high-loss group and bounds batch multipliers
+        dro_q = torch.tensor([0.25, 0.25, 0.25, 0.25], dtype=torch.float32)
+        gids = torch.tensor([0, 0, 1, 2], dtype=torch.long)
+        sloss = torch.tensor([0.1, 0.1, 2.5, 0.2], dtype=torch.float32)
+        v20.update_group_dro_weights(dro_q, gids, sloss, eta=0.20)
+        self.assertAlmostEqual(float(dro_q.sum().item()), 1.0, places=5)
+        self.assertGreater(float(dro_q[1].item()), float(dro_q[0].item()))
+        wb = v20.group_dro_batch_weights(dro_q, gids, min_mult=0.25, max_mult=4.0)
+        self.assertAlmostEqual(float(wb.mean().item()), 1.0, places=5)
+        self.assertGreater(float(wb[2].item()), float(wb[0].item()))
+
+        # 4. event_peak_focal_loss sample_weights and return_per_sample parity
+        lg = torch.randn(2, 16, 19)
+        tg = torch.zeros(2, 16, 19)
+        tg[0, 8, 0] = 1.0
+        base_l = v20.event_peak_focal_loss(lg, tg, gamma=0.25)
+        w_ones, per_s = v20.event_peak_focal_loss(
+            lg, tg, gamma=0.25, sample_weights=torch.ones(2), return_per_sample=True
+        )
+        self.assertAlmostEqual(float(base_l.item()), float(w_ones.item()), places=5)
+        self.assertEqual(tuple(per_s.shape), (2,))
+
+        # 5. make_windows return_group_ids maps records sharing a group to the same ID
+        r1 = {'name': 'a.mp4', 'feats': np.zeros((32, v20.NUM_CHANNELS), np.float32), 'gt_jumps': 0}
+        r2 = {'name': 'b.mp4', 'feats': np.zeros((32, v20.NUM_CHANNELS), np.float32), 'gt_jumps': 0}
+        r3 = {'name': 'c.mp4', 'feats': np.zeros((32, v20.NUM_CHANNELS), np.float32), 'gt_jumps': 0}
+        gmap = {'a.mp4': 'grp_x', 'b.mp4': 'grp_x', 'c.mp4': 'grp_y'}
+        _, _, _, _, out_gids = v20.make_windows([r1, r2, r3], length=32, stride=32, return_group_ids=True, groups_map=gmap)
+        self.assertEqual(int(out_gids[0]), int(out_gids[1]))
+        self.assertNotEqual(int(out_gids[0]), int(out_gids[2]))
+
+        # 6. Config wiring check for Wave 5 Tier-1 controls
+        import json
+        cfg_a = json.loads(Path('training/configs/active_config.json').read_text(encoding='utf-8'))
+        for key in ('ckpt_min_agg80', 'supcon_weight', 'supcon_temp', 'group_dro_eta'):
+            self.assertIn(key, cfg_a['training'])
+            self.assertGreaterEqual(float(cfg_a['training'][key]), 0.0)
+
+
 if __name__ == '__main__':
     unittest.main()
