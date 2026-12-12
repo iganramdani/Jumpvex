@@ -19,7 +19,6 @@ import android.provider.MediaStore
 import androidx.core.content.FileProvider
 import com.jumpropeai.ai.PoseFrame
 import com.jumpropeai.data.WorkoutSession
-import com.jumpropeai.ui.shared.KenneyHeadAtlas
 import com.jumpropeai.ui.shared.SkeletonCoordinateMapper
 import com.jumpropeai.ui.shared.SkeletonStyleRenderer
 import com.jumpropeai.video.VideoTelemetryEvent
@@ -380,7 +379,6 @@ object WorkoutCardRenderer {
 
         val isPoseActive = exportConfig.visualMode != ExportVisualMode.VIDEO_CLEAN && poseFrames.isNotEmpty()
         if (isPoseActive) {
-            KenneyHeadAtlas.prewarmBlocking(context.applicationContext)
             val repPose = poseFrames[poseFrames.size / 2]
             val isAirborne = telemetryEvents.any { abs(it.timestampMs - repPose.timestampMs) <= 110L }
             val renderer = SkeletonStyleRenderer()
@@ -400,39 +398,48 @@ object WorkoutCardRenderer {
                         isAirborne = isAirborne,
                         fitCenter = useFitCenter,
                         isLiveFrontCamera = false,
-                        hologramOpacity = if (isSkeletonOnly) 1.0f else SkeletonCoordinateMapper.HOLOGRAM_AVATAR_OPACITY
+                        hologramOpacity = if (isSkeletonOnly) 1.0f else SkeletonCoordinateMapper.HOLOGRAM_AVATAR_OPACITY,
+                        signatureGender = exportConfig.signatureGender
                     )
                 }
                 ExportVisualMode.VIDEO_CORNER_SKELETON -> {
-                    val pipW = w * 0.25f
-                    val pipH = (pipW * 1.42f).coerceAtMost(h * 0.36f)
-                    val marginRight = w * 0.035f
-                    val watermarkSafeBottom = max(h * 0.14f, 150f * (w / 1080f))
-                    val right = w - marginRight
-                    val left = right - pipW
-                    val bottom = (h - watermarkSafeBottom).coerceAtLeast(pipH + 16f)
-                    val top = (bottom - pipH).coerceAtLeast(16f)
-                    scratchRect.set(left, top, right, bottom)
-                    val cornerR = (w * 0.018f).coerceIn(8f, 24f)
-                    canvas.drawRoundRect(scratchRect, cornerR, cornerR, configureFill(204, 13, 19, 33))
-                    canvas.drawRoundRect(
-                        scratchRect,
-                        cornerR,
-                        cornerR,
-                        configureStroke((w * 0.0025f).coerceIn(1.5f, 4f), SkeletonStyleRenderer.CHROMA_SAFE_MINT)
-                    )
-                    val pad = pipW * 0.06f
-                    scratchRect2.set(left + pad, top + pad, right - pad, bottom - pad)
-                    renderer.draw(
-                        canvas = canvas,
-                        frame = repPose,
-                        destRect = scratchRect2,
-                        style = exportConfig.skeletonStyle,
-                        isAirborne = isAirborne,
-                        fitCenter = true,
-                        isLiveFrontCamera = false,
-                        hologramOpacity = 1.0f
-                    )
+                    // [UI-14] Top-Right Transparent-Box Corner Skeleton PiP (100% solid skeleton, transparent box)
+                    val hudLayout = computeEdgeAnchoredHudLayout(outW, outH, overlayScale)
+                    val pipCoords = FloatArray(SkeletonCoordinateMapper.PIP_RECT_ARRAY_SIZE)
+                    if (SkeletonCoordinateMapper.computeTopRightCornerPipRect(
+                            canvasWidth = w,
+                            canvasHeight = h,
+                            marginRight = hudLayout.marginX,
+                            marginTop = hudLayout.marginTop,
+                            outRect = pipCoords
+                        )
+                    ) {
+                        val left = pipCoords[SkeletonCoordinateMapper.PIP_LEFT]
+                        val top = pipCoords[SkeletonCoordinateMapper.PIP_TOP]
+                        val right = pipCoords[SkeletonCoordinateMapper.PIP_RIGHT]
+                        val bottom = pipCoords[SkeletonCoordinateMapper.PIP_BOTTOM]
+                        scratchRect.set(left, top, right, bottom)
+                        val cornerR = (w * 0.018f).coerceIn(8f, 24f)
+                        canvas.drawRoundRect(
+                            scratchRect,
+                            cornerR,
+                            cornerR,
+                            configureStroke((w * 0.0022f).coerceIn(1.2f, 3.2f), Color.argb(140, 32, 224, 200))
+                        )
+                        val pad = (right - left) * 0.05f
+                        scratchRect2.set(left + pad, top + pad, right - pad, bottom - pad)
+                        renderer.draw(
+                            canvas = canvas,
+                            frame = repPose,
+                            destRect = scratchRect2,
+                            style = exportConfig.skeletonStyle,
+                            isAirborne = isAirborne,
+                            fitCenter = true,
+                            isLiveFrontCamera = false,
+                            hologramOpacity = 1.0f,
+                            signatureGender = exportConfig.signatureGender
+                        )
+                    }
                 }
                 ExportVisualMode.VIDEO_CLEAN -> Unit
             }
@@ -550,9 +557,6 @@ object WorkoutCardRenderer {
         val layout = computeEdgeAnchoredHudLayout(canvasW, canvasH, overlayScale)
         val s = layout.unitScale
 
-        val rightTag = badgeSubtitle.ifBlank {
-            synchronized(dateFormatter) { dateFormatter.format(Date(session.timestampMillis)).uppercase(Locale.US) }
-        }
 
         val liveHudAlpha = (watermarkAlpha * (1f - snapshot.finalScoreAlpha)).coerceIn(0f, 1f)
         if (liveHudAlpha > 0.01f) {
@@ -564,7 +568,7 @@ object WorkoutCardRenderer {
             try {
                 when (hudPreset) {
                     HudPositionPreset.TOP_STACK -> {
-                        drawTopLeftBrandHeader(canvas, w, layout, rightTag, liveHudAlpha)
+                        drawTopLeftBrandHeader(canvas, w, layout, rightTag = null, watermarkAlpha = liveHudAlpha)
                         val p = VideoExportPolicy.computeHudPresetRect(canvasW, canvasH, HudPositionPreset.TOP_STACK, overlayScale)
                         drawSignatureCompactCard(
                             canvas = canvas,
@@ -601,7 +605,7 @@ object WorkoutCardRenderer {
                     }
 
                     HudPositionPreset.BOTTOM_CARD -> {
-                        drawTopLeftBrandHeader(canvas, w, layout, rightTag, liveHudAlpha)
+                        drawTopLeftBrandHeader(canvas, w, layout, rightTag = null, watermarkAlpha = liveHudAlpha)
                         val p = VideoExportPolicy.computeHudPresetRect(canvasW, canvasH, HudPositionPreset.BOTTOM_CARD, overlayScale)
                         drawSignatureBottomDeck(
                             canvas = canvas,

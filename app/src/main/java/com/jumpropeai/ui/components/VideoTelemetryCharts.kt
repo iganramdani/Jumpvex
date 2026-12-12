@@ -23,6 +23,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.jumpropeai.ai.IjrcSprintSummary
 import com.jumpropeai.ai.PoseFrame
+import com.jumpropeai.ui.shared.SignatureGender
 import com.jumpropeai.ui.shared.SkeletonStyle
 import com.jumpropeai.ui.shared.StudioPoseRenderMode
 import com.jumpropeai.ui.studio.StudioSpeedAndSplitsGraphs
@@ -54,6 +55,8 @@ fun SyncedSlowMoVideoPlayer(
     result: VideoAnalysisResult? = null,
     selectedSkeletonStyle: SkeletonStyle = SkeletonStyle.PRO_WIREFRAME,
     onSelectSkeletonStyle: (SkeletonStyle) -> Unit = {},
+    selectedSignatureGender: SignatureGender = SignatureGender.AUTO,
+    onSelectSignatureGender: (SignatureGender) -> Unit = {},
     poseRenderMode: StudioPoseRenderMode = StudioPoseRenderMode.VIDEO_AND_POSE,
     onSelectPoseRenderMode: (StudioPoseRenderMode) -> Unit = {},
     onPlaybackStateChanged: (Boolean) -> Unit = {},
@@ -70,6 +73,8 @@ fun SyncedSlowMoVideoPlayer(
         result = result,
         selectedSkeletonStyle = selectedSkeletonStyle,
         onSelectSkeletonStyle = onSelectSkeletonStyle,
+        selectedSignatureGender = selectedSignatureGender,
+        onSelectSignatureGender = onSelectSignatureGender,
         poseRenderMode = poseRenderMode,
         onSelectPoseRenderMode = onSelectPoseRenderMode,
         onPlaybackStateChanged = onPlaybackStateChanged,

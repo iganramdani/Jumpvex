@@ -39,11 +39,11 @@ import com.google.common.collect.ImmutableList
 import com.jumpropeai.ai.PoseFrame
 import com.jumpropeai.data.WorkoutSession
 import com.jumpropeai.debug.SessionDiagnosticLogger
-import com.jumpropeai.ui.shared.KenneyHeadAtlas
+import com.jumpropeai.ui.shared.SignatureGender
 import com.jumpropeai.ui.shared.SkeletonStyle
 import com.jumpropeai.ui.shared.SkeletonCoordinateMapper
 import com.jumpropeai.ui.shared.SkeletonStyleRenderer
-import com.jumpropeai.ui.shared.findNearestPoseFrame
+import com.jumpropeai.ui.shared.resolveBracketingPoseFrames
 import com.jumpropeai.video.VideoTelemetryEvent
 import java.io.File
 import java.io.FileInputStream
@@ -73,6 +73,7 @@ enum class SkeletonBackdrop(val label: String, val colorInt: Int) {
 data class VideoExportConfig(
     val visualMode: ExportVisualMode = ExportVisualMode.VIDEO_CLEAN,
     val skeletonStyle: SkeletonStyle = SkeletonStyle.PRO_WIREFRAME,
+    val signatureGender: SignatureGender = SignatureGender.AUTO,
     val skeletonBackdrop: SkeletonBackdrop = SkeletonBackdrop.BLACK_000000,
     val showHud: Boolean = true,
     val muteAudio: Boolean = false,
@@ -378,16 +379,13 @@ object VideoWatermarkExporter {
         private var reusableBitmap: Bitmap? = null
         private var reusableCanvas: Canvas? = null
         private val skeletonRenderer = SkeletonStyleRenderer()
-        private var atlasPrewarmed = false
         private val fullDestRect = RectF()
         private val cornerPipRect = RectF()
         private val cornerInnerRect = RectF()
-        private val cornerBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = 0xCC0D1321.toInt()
-            style = Paint.Style.FILL
-        }
+        private val bracketIndices = IntArray(2)
+        private val pipRectCoords = FloatArray(SkeletonCoordinateMapper.PIP_RECT_ARRAY_SIZE)
         private val cornerBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = SkeletonStyleRenderer.CHROMA_SAFE_MINT
+            color = Color.argb(140, 32, 224, 200)
             style = Paint.Style.STROKE
         }
         private var overlaySettings: OverlaySettings = OverlaySettings.Builder()
@@ -400,20 +398,12 @@ object VideoWatermarkExporter {
 
         override fun configure(videoSize: Size) {
             super.configure(videoSize)
-            if (isPoseActive && !atlasPrewarmed) {
-                KenneyHeadAtlas.prewarmBlocking(appContext)
-                atlasPrewarmed = true
-            }
             if (configuredVideoSize == videoSize && reusableBitmap != null) return
             configuredVideoSize = videoSize
             allocateCanvasForSize(videoSize.width, videoSize.height)
         }
 
         override fun getBitmap(presentationTimeUs: Long): Bitmap {
-            if (isPoseActive && !atlasPrewarmed) {
-                KenneyHeadAtlas.prewarmBlocking(appContext)
-                atlasPrewarmed = true
-            }
             val bmp = reusableBitmap?.takeIf { !it.isRecycled } ?: run {
                 val w = configuredVideoSize?.width ?: fallbackVideoWidth
                 val h = configuredVideoSize?.height ?: fallbackVideoHeight
@@ -433,10 +423,16 @@ object VideoWatermarkExporter {
                     canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
                 }
 
-                // 2. Skeleton layer (Full Pose, Skeleton Only, or Corner Skeleton PiP above watermark)
+                // 2. Skeleton layer ([UI-14] 60 FPS sub-frame interpolation, graceful fade, Top-Right Transparent-Box PiP)
                 if (isPoseActive) {
-                    val pose = findNearestPoseFrame(poseFrames, timeMs, maxDeltaMs = 150L)
-                    if (pose != null) {
+                    val poseFadeAlpha = resolveBracketingPoseFrames(
+                        poseFrames = poseFrames,
+                        timestampMs = timeMs,
+                        outIndices = bracketIndices
+                    )
+                    if (poseFadeAlpha > 0.01f && bracketIndices[0] >= 0 && bracketIndices[1] >= 0) {
+                        val frameA = poseFrames[bracketIndices[0]]
+                        val frameB = poseFrames[bracketIndices[1]]
                         val isAirborne = events.any { abs(it.timestampMs - timeMs) <= 110L }
                         val w = bmp.width.toFloat()
                         val h = bmp.height.toFloat()
@@ -449,44 +445,58 @@ object VideoWatermarkExporter {
                                 } else {
                                     SkeletonCoordinateMapper.HOLOGRAM_AVATAR_OPACITY
                                 }
-                                skeletonRenderer.draw(
+                                skeletonRenderer.drawInterpolated(
                                     canvas = canvas,
-                                    frame = pose,
+                                    frameA = frameA,
+                                    frameB = frameB,
+                                    timestampMs = timeMs,
                                     destRect = fullDestRect,
                                     style = exportConfig.skeletonStyle,
                                     isAirborne = isAirborne,
                                     fitCenter = true,
                                     isLiveFrontCamera = false,
-                                    hologramOpacity = avatarOpacity
+                                    hologramOpacity = avatarOpacity,
+                                    signatureGender = exportConfig.signatureGender,
+                                    fadeAlpha = poseFadeAlpha
                                 )
                             }
                             ExportVisualMode.VIDEO_CORNER_SKELETON -> {
-                                // Place Corner Skeleton PiP cleanly above the bottom-right Jumpvex watermark safe-zone
-                                val pipW = w * 0.25f
-                                val pipH = (pipW * 1.42f).coerceAtMost(h * 0.36f)
-                                val marginRight = w * 0.035f
-                                val watermarkSafeBottom = max(h * 0.14f, 150f * (w / 1080f))
-                                val right = w - marginRight
-                                val left = right - pipW
-                                val bottom = (h - watermarkSafeBottom).coerceAtLeast(pipH + 16f)
-                                val top = (bottom - pipH).coerceAtLeast(16f)
-                                cornerPipRect.set(left, top, right, bottom)
-                                val cornerR = (w * 0.018f).coerceIn(8f, 24f)
-                                cornerBorderPaint.strokeWidth = (w * 0.0025f).coerceIn(1.5f, 4f)
-                                canvas.drawRoundRect(cornerPipRect, cornerR, cornerR, cornerBgPaint)
-                                canvas.drawRoundRect(cornerPipRect, cornerR, cornerR, cornerBorderPaint)
-                                val pad = pipW * 0.06f
-                                cornerInnerRect.set(left + pad, top + pad, right - pad, bottom - pad)
-                                skeletonRenderer.draw(
-                                    canvas = canvas,
-                                    frame = pose,
-                                    destRect = cornerInnerRect,
-                                    style = exportConfig.skeletonStyle,
-                                    isAirborne = isAirborne,
-                                    fitCenter = true,
-                                    isLiveFrontCamera = false,
-                                    hologramOpacity = 1.0f
-                                )
+                                // [UI-14] Top-Right Transparent-Box Corner Skeleton PiP (100% solid skeleton, transparent box)
+                                val hudLayout = computeEdgeAnchoredHudLayout(bmp.width, bmp.height, userOverlayScale)
+                                if (SkeletonCoordinateMapper.computeTopRightCornerPipRect(
+                                        canvasWidth = w,
+                                        canvasHeight = h,
+                                        marginRight = hudLayout.marginX,
+                                        marginTop = hudLayout.marginTop,
+                                        outRect = pipRectCoords
+                                    )
+                                ) {
+                                    val left = pipRectCoords[SkeletonCoordinateMapper.PIP_LEFT]
+                                    val top = pipRectCoords[SkeletonCoordinateMapper.PIP_TOP]
+                                    val right = pipRectCoords[SkeletonCoordinateMapper.PIP_RIGHT]
+                                    val bottom = pipRectCoords[SkeletonCoordinateMapper.PIP_BOTTOM]
+                                    cornerPipRect.set(left, top, right, bottom)
+                                    val cornerR = (w * 0.018f).coerceIn(8f, 24f)
+                                    cornerBorderPaint.strokeWidth = (w * 0.0022f).coerceIn(1.2f, 3.2f)
+                                    cornerBorderPaint.alpha = (140f * poseFadeAlpha).toInt().coerceIn(0, 140)
+                                    canvas.drawRoundRect(cornerPipRect, cornerR, cornerR, cornerBorderPaint)
+                                    val pad = (right - left) * 0.05f
+                                    cornerInnerRect.set(left + pad, top + pad, right - pad, bottom - pad)
+                                    skeletonRenderer.drawInterpolated(
+                                        canvas = canvas,
+                                        frameA = frameA,
+                                        frameB = frameB,
+                                        timestampMs = timeMs,
+                                        destRect = cornerInnerRect,
+                                        style = exportConfig.skeletonStyle,
+                                        isAirborne = isAirborne,
+                                        fitCenter = true,
+                                        isLiveFrontCamera = false,
+                                        hologramOpacity = 1.0f,
+                                        signatureGender = exportConfig.signatureGender,
+                                        fadeAlpha = poseFadeAlpha
+                                    )
+                                }
                             }
                             ExportVisualMode.VIDEO_CLEAN -> Unit
                         }

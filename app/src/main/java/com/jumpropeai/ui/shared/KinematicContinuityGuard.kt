@@ -1,13 +1,14 @@
 package com.jumpropeai.ui.shared
 
 import com.jumpropeai.ai.BodyLandmark
+import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 
 /**
- * Jumpvex Engine v19 ([UI-07]) — Pure-Kotlin, zero-GC coordinate mapping, mirroring lock,
- * and 14-point Core Kinetic Chain specification.
+ * Jumpvex Engine v20 ([UI-07] / [UI-14]) — Pure-Kotlin, zero-GC coordinate mapping, mirroring lock,
+ * Top-Right Corner PiP layout, and 14-point Core Kinetic Chain specification.
  *
  * - Core kinetic chain: 14 landmarks (shoulders, elbows, wrists, hips, knees, ankles, foot indices).
  *   Excludes face (`NOSE`) and finger landmarks.
@@ -52,13 +53,20 @@ object SkeletonCoordinateMapper {
     const val HOLOGRAM_AVATAR_OPACITY: Float = 0.50f
     const val HOLOGRAM_AVATAR_ALPHA: Int = 128
 
-    // Output indices for computeContentScaleFitTransform(outTransform: FloatArray)
+    // Output indices for computeTransform(outTransform: FloatArray)
     const val IDX_SCALE = 0
     const val IDX_SCALED_WIDTH = 1
     const val IDX_SCALED_HEIGHT = 2
     const val IDX_OFFSET_X = 3
     const val IDX_OFFSET_Y = 4
     const val TRANSFORM_ARRAY_SIZE = 5
+
+    // Output indices for computeTopRightCornerPipRect(outRect: FloatArray)
+    const val PIP_LEFT = 0
+    const val PIP_TOP = 1
+    const val PIP_RIGHT = 2
+    const val PIP_BOTTOM = 3
+    const val PIP_RECT_ARRAY_SIZE = 4
 
     /**
      * Mirroring lock: `1f - x` is enabled ONLY when BOTH [isLiveFrontCamera] and [frameIsMirrored]
@@ -115,23 +123,63 @@ object SkeletonCoordinateMapper {
         outTransform[IDX_OFFSET_Y] = destTop + (destHeight - scaledH) * 0.5f
         return true
     }
+
+    /**
+     * [UI-14] Shared Zero-GC Top-Right Corner Skeleton PiP layout for 1:1 parity between
+     * `ShareCardDialog` preview (`WorkoutCardRenderer`) and Media3 MP4 export (`VideoWatermarkExporter`).
+     *
+     * Anchors the transparent skeleton box cleanly in the top-right corner, aligned with
+     * [marginTop] and [marginRight], leaving the top-left `JV JUMPVEX` pill and bottom HUD deck
+     * completely unobstructed.
+     *
+     * Writes `[left, top, right, bottom]` into [outRect] (size >= 4).
+     */
+    fun computeTopRightCornerPipRect(
+        canvasWidth: Float,
+        canvasHeight: Float,
+        marginRight: Float,
+        marginTop: Float,
+        outRect: FloatArray
+    ): Boolean {
+        if (outRect.size < PIP_RECT_ARRAY_SIZE || canvasWidth <= 1f || canvasHeight <= 1f) return false
+        val safeRightMargin = marginRight.coerceIn(8f, canvasWidth * 0.20f)
+        val safeTopMargin = marginTop.coerceIn(8f, canvasHeight * 0.25f)
+        val pipW = (canvasWidth * 0.24f).coerceIn(min(canvasWidth * 0.35f, 96f), canvasWidth * 0.30f)
+        val maxPipH = (canvasHeight * 0.34f).coerceAtLeast(32f)
+        val pipH = (pipW * 1.40f).coerceAtMost(maxPipH)
+        val right = (canvasWidth - safeRightMargin).coerceAtLeast(pipW + 8f)
+        val left = (right - pipW).coerceAtLeast(8f)
+        val top = safeTopMargin
+        val bottom = (top + pipH).coerceAtMost(canvasHeight - 8f)
+        outRect[PIP_LEFT] = left
+        outRect[PIP_TOP] = top
+        outRect[PIP_RIGHT] = right
+        outRect[PIP_BOTTOM] = bottom
+        return bottom > top && right > left
+    }
 }
 
 /**
- * Jumpvex Engine v19 ([UI-07]) — Zero-GC Kinematic Continuity Guard (Anti Limb-Swap).
+ * Jumpvex Engine v20 ([UI-07] / [UI-14]) — Zero-GC Chain-Consistent Kinematic Continuity Guard
+ * (Anti Limb-Swap).
  *
- * Detects and corrects sudden left/right landmark swaps caused by pose-detector crossing or
- * occlusion (e.g. criss-cross, side-profile, high-cadence double-unders) by comparing direct
- * vs. swapped displacement against the previous valid frame in normalized `0f..1f` space.
+ * Evaluates Left/Right pairs in parent-to-child anatomical chain order:
+ * - Arm chain: Shoulder -> Elbow -> Wrist
+ * - Leg/Foot chain: Hip -> Knee -> Ankle -> Heel -> Foot Index
+ *
+ * Combines frame-to-frame kinematic displacement with parent-bone length energy so crossed
+ * forearms during criss-cross or crossed "X" feet are resolved cleanly as whole chains rather
+ * than independent per-joint flips.
  */
 class KinematicContinuityGuard(
     private val minJumpThreshold: Float = 0.06f,
-    private val swapRatioThreshold: Float = 0.65f
+    private val swapRatioThreshold: Float = 0.65f,
+    private val boneEnergyWeight: Float = 0.55f
 ) {
     companion object {
         private val LANDMARK_COUNT = BodyLandmark.entries.size
 
-        // Symmetric Left/Right pairs in the 14-point core kinetic chain
+        // Parent-to-child anatomical chain order (index 0..7)
         private val LEFT_PAIR_INDICES = intArrayOf(
             BodyLandmark.LEFT_SHOULDER.ordinal,
             BodyLandmark.LEFT_ELBOW.ordinal,
@@ -153,11 +201,25 @@ class KinematicContinuityGuard(
             BodyLandmark.RIGHT_HEEL.ordinal,
             BodyLandmark.RIGHT_FOOT_INDEX.ordinal
         )
+
+        // Parent pair index in LEFT/RIGHT_PAIR_INDICES (-1 for chain roots: Shoulder, Hip)
+        private val PARENT_PAIR_INDEX = intArrayOf(
+            -1, // 0: Shoulder (root)
+            0,  // 1: Elbow -> Shoulder
+            1,  // 2: Wrist -> Elbow
+            -1, // 3: Hip (root)
+            3,  // 4: Knee -> Hip
+            4,  // 5: Ankle -> Knee
+            5,  // 6: Heel -> Ankle
+            5   // 7: Foot Index -> Ankle
+        )
     }
 
     private val prevX = FloatArray(LANDMARK_COUNT)
     private val prevY = FloatArray(LANDMARK_COUNT)
     private val prevValid = BooleanArray(LANDMARK_COUNT)
+    private val emaBoneLen = FloatArray(LEFT_PAIR_INDICES.size)
+    private val hasBoneLen = BooleanArray(LEFT_PAIR_INDICES.size)
 
     var swapCorrectionCount: Int = 0
         private set
@@ -166,13 +228,17 @@ class KinematicContinuityGuard(
         for (i in 0 until LANDMARK_COUNT) {
             prevValid[i] = false
         }
+        for (p in 0 until LEFT_PAIR_INDICES.size) {
+            emaBoneLen[p] = 0f
+            hasBoneLen[p] = false
+        }
         swapCorrectionCount = 0
     }
 
     /**
      * Inspects in-place normalized coordinates [rawX], [rawY], and [valid] for the current frame.
-     * If a symmetric Left/Right limb pair exhibits a sudden swap relative to the previous frame,
-     * swaps their coordinates back in-place to preserve kinematic continuity, then updates history.
+     * Evaluates each pair in parent-to-child chain order, combining displacement continuity with
+     * parent-bone length consistency to prevent diagonal arm stretch and crossed "X" shoes.
      *
      * @return number of Left/Right pairs corrected in this frame.
      */
@@ -198,7 +264,33 @@ class KinematicContinuityGuard(
                 val dSwapped = hypot((rawX[r] - prevX[l]).toDouble(), (rawY[r] - prevY[l]).toDouble()).toFloat() +
                     hypot((rawX[l] - prevX[r]).toDouble(), (rawY[l] - prevY[r]).toDouble()).toFloat()
 
-                if (dDirect.isFinite() && dSwapped.isFinite() && dDirect > minJumpThreshold && dSwapped < dDirect * swapRatioThreshold) {
+                // Chain-consistent parent-bone length energy (zero when parent is unavailable or root)
+                var boneDirect = 0f
+                var boneSwapped = 0f
+                val parentPair = PARENT_PAIR_INDEX[p]
+                if (parentPair >= 0 && hasBoneLen[p]) {
+                    val pl = LEFT_PAIR_INDICES[parentPair]
+                    val pr = RIGHT_PAIR_INDICES[parentPair]
+                    if (valid[pl] && valid[pr]) {
+                        val refLen = emaBoneLen[p]
+                        val lenDirectL = hypot((rawX[l] - rawX[pl]).toDouble(), (rawY[l] - rawY[pl]).toDouble()).toFloat()
+                        val lenDirectR = hypot((rawX[r] - rawX[pr]).toDouble(), (rawY[r] - rawY[pr]).toDouble()).toFloat()
+                        val lenSwapL = hypot((rawX[r] - rawX[pl]).toDouble(), (rawY[r] - rawY[pl]).toDouble()).toFloat()
+                        val lenSwapR = hypot((rawX[l] - rawX[pr]).toDouble(), (rawY[l] - rawY[pr]).toDouble()).toFloat()
+                        boneDirect = abs(lenDirectL - refLen) + abs(lenDirectR - refLen)
+                        boneSwapped = abs(lenSwapL - refLen) + abs(lenSwapR - refLen)
+                    }
+                }
+
+                val costDirect = dDirect + boneEnergyWeight * boneDirect
+                val costSwapped = dSwapped + boneEnergyWeight * boneSwapped
+
+                if (
+                    costDirect.isFinite() &&
+                    costSwapped.isFinite() &&
+                    costDirect > minJumpThreshold &&
+                    costSwapped < costDirect * swapRatioThreshold
+                ) {
                     val tmpX = rawX[l]
                     val tmpY = rawY[l]
                     rawX[l] = rawX[r]
@@ -207,6 +299,22 @@ class KinematicContinuityGuard(
                     rawY[r] = tmpY
                     correctedThisFrame++
                     swapCorrectionCount++
+                }
+            }
+
+            // Update online calibrated parent-bone length (EMA) after chain-consistent resolution
+            val parentPair = PARENT_PAIR_INDEX[p]
+            if (parentPair >= 0) {
+                val pl = LEFT_PAIR_INDICES[parentPair]
+                val pr = RIGHT_PAIR_INDICES[parentPair]
+                if (valid[l] && valid[r] && valid[pl] && valid[pr]) {
+                    val lenL = hypot((rawX[l] - rawX[pl]).toDouble(), (rawY[l] - rawY[pl]).toDouble()).toFloat()
+                    val lenR = hypot((rawX[r] - rawX[pr]).toDouble(), (rawY[r] - rawY[pr]).toDouble()).toFloat()
+                    val meanLen = (lenL + lenR) * 0.5f
+                    if (meanLen.isFinite() && meanLen > 0.005f && meanLen < 0.65f) {
+                        emaBoneLen[p] = if (!hasBoneLen[p]) meanLen else emaBoneLen[p] * 0.85f + meanLen * 0.15f
+                        hasBoneLen[p] = true
+                    }
                 }
             }
         }
