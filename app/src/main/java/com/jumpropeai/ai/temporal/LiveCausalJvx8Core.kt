@@ -98,15 +98,16 @@ class LiveCausalJvx8Core(
                 if (schemaVersion != EXPECTED_SCHEMA_VERSION) {
                     error("Unsupported JVX8 schemaVersion=$schemaVersion (expected $EXPECTED_SCHEMA_VERSION)")
                 }
-                if (inChannels != FeatureFrame.NUM_CHANNELS) {
-                    error("JVX8 inChannels=$inChannels != FeatureFrame.NUM_CHANNELS=${FeatureFrame.NUM_CHANNELS}")
+                val isCurrentSchema = inChannels == FeatureFrame.NUM_CHANNELS &&
+                    hashPrefix.contentEquals(FeatureFrame.CHANNEL_SCHEMA_SHA256_PREFIX)
+                val isLegacyV18Schema = inChannels == FeatureFrame.LEGACY_V18_NUM_CHANNELS &&
+                    hashPrefix.contentEquals(FeatureFrame.LEGACY_V18_CHANNEL_SCHEMA_SHA256_PREFIX)
+                if (!isCurrentSchema && !isLegacyV18Schema) {
+                    val expHex = FeatureFrame.CHANNEL_SCHEMA_SHA256_PREFIX.joinToString("") { "%02x".format(it) }
+                    error("JVX8 schema mismatch: inChannels=$inChannels hash=$hashHex expectedCh=${FeatureFrame.NUM_CHANNELS} expectedHash=$expHex")
                 }
                 if (outHeads != TemporalOutput.NUM_OUTPUTS) {
                     error("JVX8 outHeads=$outHeads != TemporalOutput.NUM_OUTPUTS=${TemporalOutput.NUM_OUTPUTS}")
-                }
-                if (!hashPrefix.contentEquals(FeatureFrame.CHANNEL_SCHEMA_SHA256_PREFIX)) {
-                    val expHex = FeatureFrame.CHANNEL_SCHEMA_SHA256_PREFIX.joinToString("") { "%02x".format(it) }
-                    error("JVX8 featureChannelSha256 mismatch: file=$hashHex expected=$expHex")
                 }
 
                 fun readFloats(n: Int): FloatArray {

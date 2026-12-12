@@ -66,7 +66,9 @@ CHANNEL_NAMES = [
     "audioHpssWhipFlux",      # 16
     "audioLocalMadZ",         # 17
     "opticalKneeAnkleEnergy", # 18
-    "opticalSubFootRopeEnergy"# 19
+    "opticalSubFootRopeEnergy",# 19
+    "wristMidYRelHip",        # 20 (pure 2D vertical wrist height above hip, normalized by torso scale)
+    "wristDiffYNorm",         # 21 (pure 2D vertical left-minus-right wrist asymmetry, normalized by torso scale)
 ]
 NUM_CHANNELS = len(CHANNEL_NAMES)
 CHANNEL_SCHEMA_SHA256_PREFIX = hashlib.sha256(",".join(CHANNEL_NAMES).encode("utf-8")).digest()[:8]
@@ -503,6 +505,16 @@ def extract_20ch_from_pose_tsv(
             ch[18] = float(np.clip(abs(ank_y - prev_ank_y) / (leg_scale * 0.12), 0.0, 6.0))
         prev_ank_y = ank_y
         ch[19] = float(np.clip(opt_subfoot / 10.0, 0.0, 6.0))
+        if l_wr and r_wr:
+            ch[20] = float(np.clip((hip_y - 0.5 * (l_wr[1] + r_wr[1])) / scale, -2.5, 3.0))
+            ch[21] = float(np.clip((l_wr[1] - r_wr[1]) / scale, -3.0, 3.0))
+        elif l_wr or r_wr:
+            w_single = l_wr if l_wr else r_wr
+            ch[20] = float(np.clip((hip_y - w_single[1]) / scale, -2.5, 3.0))
+            ch[21] = 0.0
+        else:
+            ch[20] = 0.0
+            ch[21] = 0.0
 
     return ts_arr, feats
 
@@ -530,6 +542,8 @@ def synthesize_mlkit_domain_features(ts: np.ndarray, mp_feats: np.ndarray, seed:
     rng = np.random.default_rng(seed)
     out[:, 2:10] += rng.normal(0.0, 0.015, size=(out.shape[0], 8)).astype(np.float32)
     out[:, 0:2] += rng.normal(0.0, 0.008, size=(out.shape[0], 2)).astype(np.float32)
+    if out.shape[1] >= 22:
+        out[:, 20:22] += rng.normal(0.0, 0.015, size=(out.shape[0], 2)).astype(np.float32)
 
     # 4. Remap meanDistalConf toward ML Kit inFrameLikelihood distribution
     out[:, 15] = np.clip(0.15 + 0.85 * np.sqrt(np.clip(out[:, 15], 0.0, 1.0)), 0.0, 1.0)
@@ -657,7 +671,7 @@ def main() -> int:
     Path(args.out_manifest).write_text("\n".join(manifest_lines) + "\n", encoding="utf-8")
     size_mb = Path(args.out_bin).stat().st_size / (1024 * 1024)
     total_frames = sum(len(r["ts"]) for r in records)
-    print(f"Wrote {args.out_bin} ({size_mb:.2f} MB): {len(records)} videos, {total_frames} frames, 20 channels.")
+    print(f"Wrote {args.out_bin} ({size_mb:.2f} MB): {len(records)} videos, {total_frames} frames, {NUM_CHANNELS} channels.")
     return 0
 
 

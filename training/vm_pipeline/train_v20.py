@@ -120,17 +120,20 @@ class StudioMultiScaleGru(nn.Module):
     """ONNX-exportable BiGRU + Multi-Scale TCN + SE + Active ONNX-Connected Shuffle-Suppression Veto Head."""
     def __init__(self, in_ch=NUM_CHANNELS, out_ch=NUM_OUTPUTS, hidden=48,
                  shuffle_veto_scale=3.0, shuffle_veto_thresh=0.50, head_dropout=0.25,
-                 mask_ch19=False):
+                 mask_ch19=False, mask_wrist_y=False):
         super().__init__()
         self.register_buffer('norm_mean', torch.zeros(in_ch))
         self.register_buffer('norm_std', torch.ones(in_ch))
         ch_mask = torch.ones(in_ch)
         if mask_ch19 and in_ch >= 20:
             ch_mask[19] = 0.0
+        if mask_wrist_y and in_ch >= 22:
+            ch_mask[20] = 0.0
+            ch_mask[21] = 0.0
         self.register_buffer('channel_mask', ch_mask)
         self.shuffle_veto_scale = float(shuffle_veto_scale)
         self.shuffle_veto_thresh = float(shuffle_veto_thresh)
-        self.stem = nn.Linear(in_ch + 10, hidden)
+        self.stem = nn.Linear(in_ch + 12, hidden)
         self.gru = nn.GRU(hidden, hidden // 2, num_layers=2, batch_first=True, bidirectional=True, dropout=0.25)
         self.convs = nn.ModuleList(nn.Conv1d(hidden, hidden, 3, padding=d, dilation=d) for d in (1, 2, 4))
         se_mid = max(8, hidden // 4)
@@ -152,7 +155,7 @@ class StudioMultiScaleGru(nn.Module):
 
     @staticmethod
     def _kinematic_coupling(normed: torch.Tensor) -> torch.Tensor:
-        """Compute 10 ONNX-safe physical & 2nd-order kinematic invariants from normalized 20-ch pose."""
+        """Compute 12 ONNX-safe physical & 2nd-order kinematic invariants from normalized 22-ch pose."""
         diff = F.pad(normed[:, 1:, :] - normed[:, :-1, :], (0, 0, 1, 0))
         acc = F.pad(diff[:, 1:, :] - diff[:, :-1, :], (0, 0, 1, 0))
         d_ank_l, d_ank_r = diff[..., 2], diff[..., 3]
@@ -167,6 +170,16 @@ class StudioMultiScaleGru(nn.Module):
         wz_mu = F.avg_pool1d(wz, kernel_size=31, stride=1, padding=15)
         wz_var = F.avg_pool1d((wz - wz_mu).pow(2), kernel_size=31, stride=1, padding=15)
         wz_vol = torch.sqrt(wz_var.clamp(min=1e-6)).squeeze(1).clamp(0.0, 8.0)
+        # Pure 2D vertical wrist (ch20 wristMidYRelHip) velocity + 31-frame rolling volatility (AUC=0.809-0.854 vs Top-6 hard neg)
+        if normed.shape[-1] >= 22:
+            d_wy_mid = diff[..., 20].abs().clamp(0.0, 8.0)
+            wy = normed[..., 20:21].transpose(1, 2)
+            wy_mu = F.avg_pool1d(wy, kernel_size=31, stride=1, padding=15)
+            wy_var = F.avg_pool1d((wy - wy_mu).pow(2), kernel_size=31, stride=1, padding=15)
+            wy_vol = torch.sqrt(wy_var.clamp(min=1e-6)).squeeze(1).clamp(0.0, 8.0)
+        else:
+            d_wy_mid = torch.zeros_like(d_w_z)
+            wy_vol = torch.zeros_like(wz_vol)
         return torch.stack([
             (d_knee_l * d_knee_r).clamp(-8.0, 8.0),                     # 0: knee anti-coupling (Running Man)
             (d_knee_l - d_knee_r).abs().clamp(0.0, 8.0),                # 1: alternating knee drive
@@ -178,6 +191,8 @@ class StudioMultiScaleGru(nn.Module):
             (d_w_span.abs() + d_w_cross.abs()).clamp(0.0, 8.0),         # 7: wrist kinematics velocity
             d_w_z.abs().clamp(0.0, 8.0),                                # 8: wristDiffZNorm front-back swing velocity
             wz_vol,                                                     # 9: local 31-frame wristDiffZNorm volatility
+            d_wy_mid,                                                   # 10: 2D wristMidYRelHip vertical velocity
+            wy_vol,                                                     # 11: local 31-frame 2D wristMidYRelHip volatility
         ], dim=-1)
 
     def forward_with_shuffle(self, features: torch.Tensor):
@@ -419,7 +434,8 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
           warmup_epochs=5, margin_weight=0.4, shuffle_loss_weight=0.5,
           shuffle_veto_scale=3.0, shuffle_veto_thresh=0.50,
           weight_decay=2e-3, p_audio_dropout=0.35, p_ch19_drop=0.70, head_dropout=0.25,
-          studio_hidden=48, feature_noise_std=0.0, time_mask_prob=0.0):
+          studio_hidden=48, feature_noise_std=0.0, time_mask_prob=0.0,
+          p_wrist_y_drop=0.0, ckpt_min_agg80=0.20):
     if studio_only and live_only:
         raise ValueError('Cannot set both studio_only and live_only')
     torch.manual_seed(seed)
@@ -449,6 +465,7 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
             shuffle_veto_thresh=shuffle_veto_thresh,
             head_dropout=head_dropout,
             mask_ch19=(float(p_ch19_drop) >= 1.0),
+            mask_wrist_y=(float(p_wrist_y_drop) >= 1.0),
         ).to(device)
         studio.norm_mean.copy_(mean_d)
         studio.norm_std.copy_(std_d)
@@ -477,9 +494,12 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
     best_score = -float('inf')
     best_epoch, best_agg80, best_neg_max, best_neg_fp50 = 0, 0.0, 0.0, 0.0
     best_live = best_studio = None
+    has_eligible_ckpt = False
+    best_fb_key = (-1.0, -float('inf'))
     ema_studio = None
     ema_start = max(1, epochs // 4)
     ckpt_min_epoch = min_checkpoint_epoch(epochs, warmup_epochs)
+    eff_min_agg80 = float(ckpt_min_agg80) if epochs >= 25 else 0.0
 
     for epoch in range(epochs):
         if studio is not None:
@@ -511,6 +531,10 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                 if 0.0 < float(p_ch19_drop) < 1.0:
                     ch19_drop = torch.rand(xb_aug.shape[0], 1, device=device) < float(p_ch19_drop)
                     xb_aug[..., 19] = xb_aug[..., 19].masked_fill(ch19_drop, 0.0)
+                if xb_aug.shape[-1] >= 22 and 0.0 < float(p_wrist_y_drop) < 1.0:
+                    wy_drop = torch.rand(xb_aug.shape[0], 1, device=device) < float(p_wrist_y_drop)
+                    xb_aug[..., 20] = xb_aug[..., 20].masked_fill(wy_drop, 0.0)
+                    xb_aug[..., 21] = xb_aug[..., 21].masked_fill(wy_drop, 0.0)
             frame_hn = nf_aug > 0.5
             loss = torch.tensor(0.0, device=device)
             ep_focal = ep_count = ep_margin = ep_shuf = 0.0
@@ -641,17 +665,29 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                 agg80 = val_agg80_hit / max(1.0, val_agg80_tot)
                 neg_fp50 = val_neg_over50_hit / max(1.0, val_neg_over50_tot)
                 ckpt_score = checkpoint_selection_score(val_mean, agg80, val_neg_max, neg_fp50)
-                if (epoch + 1) >= ckpt_min_epoch and ckpt_score > best_score:
-                    best_score = ckpt_score
-                    best_val = val_mean
-                    best_epoch = epoch + 1
-                    best_agg80 = agg80
-                    best_neg_max = val_neg_max
-                    best_neg_fp50 = neg_fp50
-                    if live is not None:
-                        best_live = copy.deepcopy(live.state_dict())
-                    if studio is not None:
-                        best_studio = copy.deepcopy(studio.state_dict())
+                if (epoch + 1) >= ckpt_min_epoch:
+                    is_eligible = agg80 >= eff_min_agg80
+                    take_ckpt = False
+                    if is_eligible:
+                        if (not has_eligible_ckpt) or (ckpt_score > best_score):
+                            has_eligible_ckpt = True
+                            take_ckpt = True
+                    elif not has_eligible_ckpt:
+                        fb_key = (agg80, ckpt_score)
+                        if fb_key > best_fb_key:
+                            best_fb_key = fb_key
+                            take_ckpt = True
+                    if take_ckpt:
+                        best_score = ckpt_score
+                        best_val = val_mean
+                        best_epoch = epoch + 1
+                        best_agg80 = agg80
+                        best_neg_max = val_neg_max
+                        best_neg_fp50 = neg_fp50
+                        if live is not None:
+                            best_live = copy.deepcopy(live.state_dict())
+                        if studio is not None:
+                            best_studio = copy.deepcopy(studio.state_dict())
                 if epoch == 0 or (epoch + 1) % 10 == 0 or epoch + 1 == epochs:
                     print(f"[v20] epoch={epoch+1}/{epochs} lr={cur_lr:.2e} train={train_mean:.4f} "
                           f"(focal={f_mean:.4f} count={c_mean:.4f} margin={m_mean:.4f} shuf={s_mean:.4f}) "
@@ -729,6 +765,8 @@ def main():
     p.add_argument('--studio-hidden', type=int, default=None)
     p.add_argument('--feature-noise-std', type=float, default=None)
     p.add_argument('--time-mask-prob', type=float, default=None)
+    p.add_argument('--p-wrist-y-drop', type=float, default=None)
+    p.add_argument('--ckpt-min-agg80', type=float, default=None)
     args = p.parse_args()
     cfg_model, cfg_train = {}, {}
     if args.config is not None:
@@ -760,6 +798,8 @@ def main():
     args.studio_hidden = int(_pick(args.studio_hidden, cfg_model, 'studio_hidden', 48))
     args.feature_noise_std = float(_pick(args.feature_noise_std, cfg_train, 'feature_noise_std', 0.0))
     args.time_mask_prob = float(_pick(args.time_mask_prob, cfg_train, 'time_mask_prob', 0.0))
+    args.p_wrist_y_drop = float(_pick(args.p_wrist_y_drop, cfg_train, 'p_wrist_y_drop', 0.0))
+    args.ckpt_min_agg80 = float(_pick(args.ckpt_min_agg80, cfg_train, 'ckpt_min_agg80', 0.20))
     if args.batch_size < 1 or (args.num_threads is not None and args.num_threads < 1):
         p.error('batch size and thread count must be positive')
     if (args.mode == 'oof-fold') != (args.fold_index is not None):
@@ -787,7 +827,8 @@ def main():
               weight_decay=args.weight_decay, p_audio_dropout=args.p_audio_dropout,
               p_ch19_drop=args.p_ch19_drop, head_dropout=args.head_dropout,
               studio_hidden=args.studio_hidden, feature_noise_std=args.feature_noise_std,
-              time_mask_prob=args.time_mask_prob)
+              time_mask_prob=args.time_mask_prob, p_wrist_y_drop=args.p_wrist_y_drop,
+              ckpt_min_agg80=args.ckpt_min_agg80)
 
     if args.oof_epochs > 0 and args.mode != 'refit-final':
         oof_scores = {}

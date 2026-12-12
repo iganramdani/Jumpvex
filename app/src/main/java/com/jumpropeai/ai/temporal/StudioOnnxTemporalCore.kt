@@ -3,6 +3,7 @@ package com.jumpropeai.ai.temporal
 import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
+import ai.onnxruntime.TensorInfo
 import com.jumpropeai.ai.signal.FeatureFrame
 import java.io.InputStream
 import java.nio.FloatBuffer
@@ -100,7 +101,9 @@ class StudioOnnxTemporalCore private constructor(
             return LiveCausalJvx8Core(null, loadStatus).analyzeSequence(features)
         }
 
-        val cIn = FeatureFrame.NUM_CHANNELS
+        val modelInCh = ((ortSession.inputInfo["features"]?.info as? TensorInfo)?.shape?.getOrNull(2)?.toInt())
+            ?.takeIf { it > 0 } ?: FeatureFrame.NUM_CHANNELS
+        val cIn = modelInCh
         val cOut = TemporalOutput.NUM_OUTPUTS
         val accum = Array(n) { FloatArray(cOut) }
         val weights = FloatArray(n)
@@ -113,7 +116,12 @@ class StudioOnnxTemporalCore private constructor(
             val end = min(n, start + DEFAULT_CHUNK_FRAMES)
             val len = end - start
             for (i in 0 until len) {
-                System.arraycopy(features[start + i].channels, 0, flat, i * cIn, cIn)
+                val src = features[start + i].channels
+                val copyLen = min(src.size, cIn)
+                System.arraycopy(src, 0, flat, i * cIn, copyLen)
+                if (copyLen < cIn) {
+                    java.util.Arrays.fill(flat, i * cIn + copyLen, (i + 1) * cIn, 0f)
+                }
             }
 
             val shape = longArrayOf(1L, len.toLong(), cIn.toLong())
