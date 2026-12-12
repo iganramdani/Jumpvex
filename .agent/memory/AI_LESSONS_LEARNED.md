@@ -44,3 +44,13 @@ Distilled from 39 controlled training runs (`exp-013` through `exp-035B`, pushin
   6. **Studio Offline Ensemble (3-5 seeds/folds)** if needed as a final push to clear the 26-video Hold-Out Release Gate.
 - **Tier 3 (Deferred):**
   7. Masked Time-Series SSL Pretraining; 8. QAT `INT8` (deferred while `JVX9` `h48` stays ultra-light and Zero-GC); 9. Production Shadow Mode / Drift Monitoring post-launch.
+
+## 9. Pure Freestyle Pivot, Wave 9 Real Advance & CI Lessons (2026-12-13, `exp-036..043B`)
+- **MLP-Head SupCon (`exp-040B`, `75.13%` mixed OOF):** Adding a training-only 32-dim MLP projection head for Supervised Contrastive Loss (`0.025`) delivered the all-time mixed OOF record and field-verified **0 FP** on real shuffle boxing videos on Android.
+- **Validation-Gated Top-3 Checkpoint Soup (`exp-041B`):** Averaging the top-3 validation checkpoints only when the soup improves validation score beat late SWA (`3/5` folds adopted vs `0/5`).
+- **100% Pure Freestyle Pivot (`exp-042A`, `exclude_ijrc=true`):** Dropping the 8 IJRC ultra-speed sprint videos (`1,114` GT jumps) immediately cut `negative_fp` by `-55` (`292 -> 237`), proving IJRC flat-hip sprints directly conflicted with ropeless negative rejection. However, forensic zero-leakage X-Ray proved `5/8` worst freestyle positives had `ch19=0.00` (`-376` jumps = `-7.54%` Strict) and calm low-lift positives dropped — requiring Wave 9 rebalancing (`pos_weight=4.2`, `p_ch19_drop=0.35`, `low_lift_scale_min=0.40`).
+- **Wave 9 AI & Decoder Upgrades (`[SIG-10]`, `[AI-19]`):** Expanded `StudioMultiScaleGru._kinematic_coupling` from `23 -> 27` ONNX-safe channels (`footPitch_LR_corr`, `ankle_LR_vcorr`, `amdf_60_360`, `plv_wy_ank`), added shift-invariant `expected_count_loss` gated to active positive windows, added `.jvxfix` zero-PII active-learning ingestion (`ingest_jvxfix.py`), and upgraded `ModeDecoder.kt` to a Zero-GC 2-state Viterbi HMM session gate + Cadence-Aware Semi-Markov DP (`>= 100 ms` floor).
+- **Android/Rust/CI Engineering Traps:**
+  - `cargo-ndk v4` exits with code 1 if invoked as `cargo-ndk --version`; always use `cargo ndk --version` and run `cargo ndk` inside `app/src/main/rust` with 16 KB ELF page alignment (`-Wl,-z,max-page-size=16384`).
+  - Always include `<prefix>` (e.g., `exp044`) in git bundle filenames so `termux_exp_go.py <prefix>` auto-matches `*<prefix>*bundle*` without `--skip-git`.
+  - Keep **Watermark Zero-Touch** (`WorkoutCardRenderer.kt` untouched) and never place Kotlin `data class` inside a function body.
