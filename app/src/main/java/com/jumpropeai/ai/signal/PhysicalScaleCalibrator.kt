@@ -42,6 +42,8 @@ class PhysicalScaleCalibrator {
 
     private var windowStartNs: Long = Long.MIN_VALUE
     private var sumHeadToAnklePx: Double = 0.0
+    private var minHeadToAnklePx: Float = Float.POSITIVE_INFINITY
+    private var maxHeadToAnklePx: Float = 0f
     private var sampleCount: Int = 0
 
     fun reset() {
@@ -52,6 +54,8 @@ class PhysicalScaleCalibrator {
         framingWarning = null
         windowStartNs = Long.MIN_VALUE
         sumHeadToAnklePx = 0.0
+        minHeadToAnklePx = Float.POSITIVE_INFINITY
+        maxHeadToAnklePx = 0f
         sampleCount = 0
     }
 
@@ -95,14 +99,25 @@ class PhysicalScaleCalibrator {
             windowStartNs = timestampNs
         }
         sumHeadToAnklePx += headToAnklePx.toDouble()
+        if (headToAnklePx < minHeadToAnklePx) minHeadToAnklePx = headToAnklePx
+        if (headToAnklePx > maxHeadToAnklePx) maxHeadToAnklePx = headToAnklePx
         sampleCount++
 
         val elapsedNs = timestampNs - windowStartNs
         if (elapsedNs >= CALIBRATION_WINDOW_NS && sampleCount >= MIN_CALIBRATION_SAMPLES) {
             val meanPx = (sumHeadToAnklePx / sampleCount.toDouble()).toFloat()
-            val physicalHeadToAnkleMm = max(athleteHeightMm, 500f) * HEAD_TO_ANKLE_HEIGHT_RATIO
-            mmPerPixel = (physicalHeadToAnkleMm / max(meanPx, MIN_HEAD_TO_ANKLE_PX)) * pitchCompensationFactor
-            isLocked = true
+            // Require stable standing posture (<= 15% span) before permanently locking scale
+            if (maxHeadToAnklePx - minHeadToAnklePx <= meanPx * 0.15f) {
+                val physicalHeadToAnkleMm = max(athleteHeightMm, 500f) * HEAD_TO_ANKLE_HEIGHT_RATIO
+                mmPerPixel = (physicalHeadToAnkleMm / max(meanPx, MIN_HEAD_TO_ANKLE_PX)) * pitchCompensationFactor
+                isLocked = true
+            } else {
+                windowStartNs = timestampNs
+                sumHeadToAnklePx = headToAnklePx.toDouble()
+                minHeadToAnklePx = headToAnklePx
+                maxHeadToAnklePx = headToAnklePx
+                sampleCount = 1
+            }
         }
     }
 

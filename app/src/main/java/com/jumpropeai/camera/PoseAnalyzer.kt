@@ -25,7 +25,8 @@ class PoseAnalyzer(
     context: Context,
     private val isFrontCameraProvider: () -> Boolean,
     private val onPoseFrame: (PoseFrame) -> Unit,
-    private val onOpticalRopeEnergy: ((kneeAnkleEnergy: Float, subFootRopeEnergy: Float) -> Unit)? = null
+    private val onOpticalRopeEnergy: ((kneeAnkleEnergy: Float, subFootRopeEnergy: Float) -> Unit)? = null,
+    private val isAirborneProvider: () -> Boolean = { false }
 ) : ImageAnalysis.Analyzer {
 
     private val provider: PoseProvider = PoseProviderFactory.create(context.applicationContext, PoseProfile.LIVE_FAST)
@@ -90,7 +91,7 @@ class PoseAnalyzer(
                     effW = effW,
                     effH = effH,
                     poseFrame = enrichedFrame,
-                    isAirborne = true,
+                    isAirborne = isAirborneProvider(),
                     isMirrored = isMirrored
                 )
                 optCb(0f, OpticalRopeTracker.normalizedCh19Energy(optSig))

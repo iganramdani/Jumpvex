@@ -47,7 +47,7 @@ object ActiveLearningFixExporter {
     const val SCHEMA_VERSION = 1
     const val WINDOW_HALF_MS = 1_500L
     const val HEADER_BYTES = 32
-    const val RECORD_BYTES = 88
+    const val RECORD_BYTES = 8 + FeatureFrame.NUM_CHANNELS * 4
 
     private const val MAGIC_0 = 'J'.code.toByte()
     private const val MAGIC_1 = 'V'.code.toByte()
@@ -226,7 +226,7 @@ object ActiveLearningFixExporter {
                 putExtra(Intent.EXTRA_SUBJECT, "Jumpvex Active Learning Fix (${label.displayName})")
                 putExtra(
                     Intent.EXTRA_TEXT,
-                    "Anonymous 20-channel +-1.5s keypoint tensor (${outFile.length()} bytes, zero video/face). Label: ${label.displayName}."
+                    "Anonymous ${FeatureFrame.NUM_CHANNELS}-channel +-1.5s keypoint tensor (${outFile.length()} bytes, zero video/face). Label: ${label.displayName}."
                 )
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

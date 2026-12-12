@@ -286,6 +286,7 @@ class FusionEngine {
                         }
                         if (ok && (isExtremeLowFps || bridgedHere == 0)) {
                             acceptedCount++
+                            totalAcceptedCount++
                             pllBridged++
                             bridgedHere++
                             totalPllBridged++
@@ -396,34 +397,37 @@ class FusionEngine {
     }
 
     private fun adaptAcousticFingerprint(audioHistory: List<FluxSample>) {
-        val recentPeaks = acceptedPeakTimes.takeLast(5)
-        if (recentPeaks.size < 3) return
+        val totalPeaks = acceptedPeakTimes.size
+        if (totalPeaks < 3) return
+        val peakStart = maxOf(0, totalPeaks - 5)
 
         var bestBand = activeBand
         var bestLag = learnedLagMs
         var bestScore = -1f
 
-        // Reuse pre-allocated candidateBands array (Zero-GC)
-        val firstPeak = recentPeaks.first()
-        val lastPeak = recentPeaks.last()
+        // Zero-GC binary-search windowing over sorted audioHistory
+        val firstPeak = acceptedPeakTimes[peakStart]
+        val lastPeak = acceptedPeakTimes[totalPeaks - 1]
 
-        val bgWindow = audioHistory.filter { it.timestampMs in (firstPeak - 1000L)..(lastPeak + 200L) }
-        if (bgWindow.size < 15) return
+        val bgStart = findIndexAtOrAfter(audioHistory, firstPeak - 1000L)
+        val bgEnd = findIndexAfter(audioHistory, lastPeak + 200L)
+        if (bgEnd - bgStart < 15) return
 
         for (band in candidateBands) {
-            val bgMed = StftAudioEngine.median(bgWindow.map { it.valueFor(band) }) + 1e-5f
+            val (bgMedRaw, _) = computeMedianAndMad(audioHistory, bgStart, bgEnd, band)
+            val bgMed = bgMedRaw + 1e-5f
             var lag = 20L
             while (lag <= 150L) {
                 var hitSum = 0f
                 var hitCount = 0
-                for (pt in recentPeaks) {
-                    val target = pt + lag
+                for (pIdx in peakStart until totalPeaks) {
+                    val target = acceptedPeakTimes[pIdx] + lag
+                    val wStart = maxOf(bgStart, findIndexAtOrAfter(audioHistory, target - 15L))
+                    val wEnd = minOf(bgEnd, findIndexAfter(audioHistory, target + 15L))
                     var peakVal = 0f
-                    for (s in bgWindow) {
-                        if (s.timestampMs in (target - 15L)..(target + 15L)) {
-                            val v = s.valueFor(band)
-                            if (v > peakVal) peakVal = v
-                        }
+                    for (k in wStart until wEnd) {
+                        val v = audioHistory[k].valueFor(band)
+                        if (v > peakVal) peakVal = v
                     }
                     hitSum += peakVal
                     hitCount++

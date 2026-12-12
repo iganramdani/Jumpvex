@@ -80,14 +80,10 @@ class IjrcSprintDecoder(
         scaleCalibrator = calibrator
     }
 
-    override fun reset() {
+    private fun resetStreamState() {
         rightFootCount = 0
         totalSteps = 0
         tripCount = 0
-        audioDegradedNyquistRisk = false
-        ambientSnrDb = 12f
-        buzzerStartMs = null
-        buzzerEndMs = null
         lastStepMs = -10_000L
         lastRawAudioPulseMs = -10_000L
         lastWasRightFoot = false
@@ -102,6 +98,14 @@ class IjrcSprintDecoder(
         prevPrevLiftMm = 0f
         lastTripMs = -10_000L
         prevBlockedByWalk = false
+    }
+
+    override fun reset() {
+        resetStreamState()
+        audioDegradedNyquistRisk = false
+        ambientSnrDb = 12f
+        buzzerStartMs = null
+        buzzerEndMs = null
     }
 
     private fun computeVerticalLiftMm(feature: FeatureFrame): Float {
@@ -230,7 +234,6 @@ class IjrcSprintDecoder(
                     else -> !lastWasRightFoot
                 }
                 lastStepMs = roundedMs
-                if (prevAudioZ > 1.2f) lastRawAudioPulseMs = prevTs
                 lastWasRightFoot = isRight
                 totalSteps++
                 if (isRight) rightFootCount++
@@ -250,6 +253,10 @@ class IjrcSprintDecoder(
             }
         }
 
+        if (prevAudioZ > 1.2f && prevTs > 0L) {
+            lastRawAudioPulseMs = prevTs
+        }
+
         prevPrevStepScore = prevStepScore
         prevStepScore = fusedScore
         prevPrevTs = prevTs
@@ -264,7 +271,8 @@ class IjrcSprintDecoder(
     }
 
     override fun finalizeBatch(features: List<FeatureFrame>, temporals: List<TemporalOutput>): List<DecodedEvent> {
-        reset()
+        // Preserve locked buzzer window & ambient SNR configured prior to batch decoding
+        resetStreamState()
         val n = minOf(features.size, temporals.size)
         if (n < 3) return emptyList()
         val events = ArrayList<DecodedEvent>()

@@ -702,6 +702,7 @@ private fun DynamicRingLiveHud(
             isCameraActive = uiState.isCameraActive && isCameraAllowedOnTab && !uiState.showHeartRateDialog,
             isPreviewEnabled = !isRunningEco,
             isIjruSprint = config.mode == WorkoutModeType.IJRU_SPEED_30S,
+            isAirborne = metrics.isAirborne,
             onPoseFrame = onPoseFrame,
             onOpticalRopeEnergy = onOpticalRopeEnergy,
             modifier = Modifier.fillMaxSize()

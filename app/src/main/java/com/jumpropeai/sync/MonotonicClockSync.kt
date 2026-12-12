@@ -14,6 +14,7 @@ class MonotonicClockSync {
 
     private var cameraDomainOffsetNs: Long = 0L
     private var hasCameraDomainOffset: Boolean = false
+    private var domainOffsetConfidence: Int = 0
     private var lastCameraTimestampNs: Long = 0L
 
     private var lastAudioTimestampMs: Long = 0L
@@ -21,6 +22,7 @@ class MonotonicClockSync {
     fun reset() {
         cameraDomainOffsetNs = 0L
         hasCameraDomainOffset = false
+        domainOffsetConfidence = 0
         lastCameraTimestampNs = 0L
         lastAudioTimestampMs = 0L
     }
@@ -40,8 +42,25 @@ class MonotonicClockSync {
         } else {
             val rawDiffNs = elapsedRealtimeNs - imageTimestampNs
             if (!hasCameraDomainOffset) {
-                cameraDomainOffsetNs = if (abs(rawDiffNs) > DOMAIN_MISMATCH_THRESHOLD_NS) rawDiffNs else 0L
+                if (abs(rawDiffNs) > DOMAIN_MISMATCH_THRESHOLD_NS) {
+                    cameraDomainOffsetNs = rawDiffNs
+                    domainOffsetConfidence = 1
+                } else {
+                    cameraDomainOffsetNs = 0L
+                    domainOffsetConfidence = DOMAIN_LOCK_CONFIRM_FRAMES
+                }
                 hasCameraDomainOffset = true
+            } else if (domainOffsetConfidence < DOMAIN_LOCK_CONFIRM_FRAMES) {
+                // Guard against cold-start frame #0 stalls (> 500 ms) masquerading as clock-domain mismatch.
+                if (abs(rawDiffNs) <= DOMAIN_MISMATCH_THRESHOLD_NS) {
+                    cameraDomainOffsetNs = 0L
+                    domainOffsetConfidence = DOMAIN_LOCK_CONFIRM_FRAMES
+                } else if (abs(rawDiffNs - cameraDomainOffsetNs) <= DOMAIN_CONSISTENCY_TOLERANCE_NS) {
+                    domainOffsetConfidence++
+                } else {
+                    cameraDomainOffsetNs = rawDiffNs
+                    domainOffsetConfidence = 1
+                }
             }
             imageTimestampNs + cameraDomainOffsetNs
         }
@@ -99,6 +118,8 @@ class MonotonicClockSync {
 
     companion object {
         private const val DOMAIN_MISMATCH_THRESHOLD_NS = 500_000_000L // 500 ms
+        private const val DOMAIN_CONSISTENCY_TOLERANCE_NS = 150_000_000L // 150 ms
+        private const val DOMAIN_LOCK_CONFIRM_FRAMES = 3
         private const val MAX_HW_SANITY_DRIFT_NS = 2_000_000_000L // 2 s
     }
 }

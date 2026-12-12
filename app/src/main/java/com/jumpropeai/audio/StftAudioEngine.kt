@@ -549,6 +549,7 @@ class StftAudioEngine(
             }
             val count = min(150, totalSize)
             val startIdx = totalSize - count
+            var rawMadZ = 0f
             var madZ = 0f
             if (count >= 10) {
                 for (i in 0 until count) {
@@ -572,9 +573,18 @@ class StftAudioEngine(
                     audioFluxScratch[midIdx]
                 }
                 val mad = rawMad + 1e-4f
-                madZ = ((maxWhip - med) / mad).coerceIn(-2f, 6f)
+                rawMadZ = (maxWhip - med) / mad
+                madZ = rawMadZ.coerceIn(-2f, 6f)
             }
-            outWhipAndMadZ[0] = maxWhip.coerceIn(0f, 4f)
+            // Match Studio/Python ch16 MAD-normalized [0..2] scale (`((v - med) / mad).coerceIn(0, 12) / 6`)
+            val normWhip = if (maxWhip <= 0f) {
+                0f
+            } else if (count >= 10 && rawMadZ.isFinite()) {
+                (rawMadZ.coerceIn(0f, 12f) / 6f)
+            } else {
+                maxWhip.coerceIn(0f, 2f)
+            }
+            outWhipAndMadZ[0] = normWhip
             outWhipAndMadZ[1] = if (madZ.isFinite()) madZ else 0f
             return true
         }

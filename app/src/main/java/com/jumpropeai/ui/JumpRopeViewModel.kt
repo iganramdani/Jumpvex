@@ -32,6 +32,7 @@ import com.jumpropeai.ai.signal.FeatureFrame
 import com.jumpropeai.ai.signal.KinematicSignalExtractor
 import com.jumpropeai.ai.signal.PhysicalScaleCalibrator
 import com.jumpropeai.ai.temporal.LiveTemporalLoader
+import com.jumpropeai.ai.temporal.ModelCalibrationMeta
 import com.jumpropeai.ai.temporal.TemporalCore
 import com.jumpropeai.ai.temporal.TemporalOutput
 import com.jumpropeai.ai.trick.TrickClassifier
@@ -214,6 +215,11 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
     private val jumpDetector = JumpDetector()
     private val fusionEngine = FusionEngine()
     private val liveSignalExtractorV18 = KinematicSignalExtractor()
+    private val liveCalibMeta: ModelCalibrationMeta = runCatching {
+        application.applicationContext.assets.open("models/model_meta.json").use {
+            ModelCalibrationMeta.fromStream(it)
+        }
+    }.getOrDefault(ModelCalibrationMeta())
     private val liveTemporalCore: TemporalCore = LiveTemporalLoader.loadBestLiveCore(
         openAsset = { path -> runCatching { application.applicationContext.assets.open(path) }.getOrNull() },
         failLoudOnError = false
@@ -765,16 +771,23 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
                 liveGridFeature.meanDistalConf = gridChannels[15]
                 liveGridFeature.hasWorld3D = liveSignalExtractorV18.lastHasWorld3D
                 liveGridFeature.isFrontFacing = liveSignalExtractorV18.lastIsFrontFacing
+                liveGridFeature.ankleJerkNormPerSec3 = liveSignalExtractorV18.ankleJerkNormPerSec3
+                liveGridFeature.landingAsymmetryNorm = liveSignalExtractorV18.landingAsymmetryNorm
+                liveGridFeature.isTripJerkFlag = liveSignalExtractorV18.isTripDetectedByJerk
+                liveGridFeature.isWalkingStepFlag = liveSignalExtractorV18.isWalkingStepSuspected
+                liveGridFeature.wristZOffsetNorm = liveSignalExtractorV18.wristZOffsetNorm
                 liveTrickClassifierV18.observeFrame(frame, liveGridFeature)
                 val stepOut = liveTemporalCore.step(liveGridFeature)
                 if (stepOut != null) temporalV18 = stepOut
             }
             latestLiveTemporalV18 = temporalV18
+            val activeW = liveCalibMeta.activeWeight
+            val baseW = 1f - activeW
             val pred = if (temporalV18 != null && !temporalV18.isDegradedFallback) {
                 NeuralFramePrediction(
                     jumpPeakProb = temporalV18.pJump,
                     activeSkippingProb = temporalV18.pActive,
-                    combinedVarProb = (temporalV18.pJump * (0.45f + 0.55f * temporalV18.pActive)).coerceIn(0f, 1f),
+                    combinedVarProb = (temporalV18.pJump * (baseW + activeW * temporalV18.pActive)).coerceIn(0f, 1f),
                     cleanWhipEnergy = latestAudioWhip
                 )
             } else {
@@ -1297,6 +1310,7 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
         stftAudioEngine.stopLiveCapture()
         pocketImuHost.stop()
         pacemakerSynthesizer.stop()
+        unregisterGravityCalibrator()
         autoSaveIfNeeded(nowMs)
         _uiState.update { state ->
             state.copy(
@@ -1362,6 +1376,8 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
         recentVisualPassHead = 0
         recentVisualPassCount = 0
         prevVisualSubFootHigh = false
+        latestOpticalKneeAnkleEnergy = 0f
+        latestOpticalSubFootRopeEnergy = 0f
         latestLiveNeuralPred = NeuralFramePrediction()
         latestLiveTemporalV18 = null
         kineticTrickCoach.reset()
@@ -1447,6 +1463,8 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
         recentVisualPassHead = 0
         recentVisualPassCount = 0
         prevVisualSubFootHigh = false
+        latestOpticalKneeAnkleEnergy = 0f
+        latestOpticalSubFootRopeEnergy = 0f
         latestLiveNeuralPred = NeuralFramePrediction()
         latestLiveTemporalV18 = null
         kineticTrickCoach.reset()
@@ -1735,6 +1753,10 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
         liveTemporalCore.reset()
         liveTrickClassifierV18.reset()
         liveScaleCalibrator.reset()
+        latestOpticalKneeAnkleEnergy = 0f
+        latestOpticalSubFootRopeEnergy = 0f
+        latestLiveNeuralPred = NeuralFramePrediction()
+        latestLiveTemporalV18 = null
         kineticTrickCoach.reset()
         plyometricAnalyzer.reset()
         touchlessController.reset()

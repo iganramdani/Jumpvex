@@ -41,7 +41,8 @@ object SidecarTelemetryCache {
 
     const val SCHEMA_VERSION = 2
     const val HEADER_BYTES = 32
-    const val RECORD_BYTES = 104
+    const val RECORD_HEADER_BYTES = 24
+    const val RECORD_BYTES = RECORD_HEADER_BYTES + FeatureFrame.NUM_CHANNELS * 4
     const val FLAG_HAS_WORLD_3D = 1 shl 0
     const val FLAG_IS_FRONT_FACING = 1 shl 1
 

@@ -50,6 +50,7 @@ fun CameraPreview(
     isIjruSprint: Boolean,
     onPoseFrame: (PoseFrame) -> Unit,
     onOpticalRopeEnergy: (kneeAnkleEnergy: Float, subFootRopeEnergy: Float) -> Unit = { _, _ -> },
+    isAirborne: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -57,6 +58,7 @@ fun CameraPreview(
     val currentLensFacing by rememberUpdatedState(lensFacing)
     val currentOnPoseFrame by rememberUpdatedState(onPoseFrame)
     val currentOnOpticalRopeEnergy by rememberUpdatedState(onOpticalRopeEnergy)
+    val currentIsAirborne by rememberUpdatedState(isAirborne)
 
     val previewView = remember {
         PreviewView(context).apply {
@@ -75,7 +77,8 @@ fun CameraPreview(
             context = context,
             isFrontCameraProvider = { currentLensFacing == CameraSelector.LENS_FACING_FRONT },
             onPoseFrame = { frame -> currentOnPoseFrame(frame) },
-            onOpticalRopeEnergy = { kneeAnkle, subFoot -> currentOnOpticalRopeEnergy(kneeAnkle, subFoot) }
+            onOpticalRopeEnergy = { kneeAnkle, subFoot -> currentOnOpticalRopeEnergy(kneeAnkle, subFoot) },
+            isAirborneProvider = { currentIsAirborne }
         )
     }
     val cameraHolder = remember {

@@ -91,6 +91,12 @@ class StudioOnnxTemporalCore private constructor(
     var isClosed: Boolean = false
         private set
 
+    /** Verifies optional 8-byte hex schema prefix from `model_meta.json` against active 24-ch contract. */
+    fun matchesSchemaHash(expectedSchemaHex: String?): Boolean {
+        if (expectedSchemaHex.isNullOrBlank()) return true
+        return loadStatus.schemaHashHex.equals(expectedSchemaHex, ignoreCase = true)
+    }
+
     override fun analyzeSequence(features: List<FeatureFrame>): List<TemporalOutput> {
         val n = features.size
         if (n == 0) return emptyList()
