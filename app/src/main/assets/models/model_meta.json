@@ -1,0 +1,7 @@
+{
+  "threshold": 0.45,
+  "active_weight": 0.65,
+  "min_refractory_ms": 100,
+  "model_version": "v21-exp040b-champion",
+  "channel_schema_sha256": "7e1d7ae103b71088"
+}
