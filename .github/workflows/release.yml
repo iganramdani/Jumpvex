@@ -50,7 +50,7 @@ jobs:
           if ! command -v cargo-ndk >/dev/null 2>&1; then
             cargo install cargo-ndk --locked
           fi
-          cargo-ndk --version
+          cargo ndk --version
 
       - name: Test Rust Core & Build arm64-v8a libjumpvex_core.so (16 KB Page Aligned)
         run: |
@@ -66,13 +66,11 @@ jobs:
           export ANDROID_NDK_HOME="$NDK_PATH"
           echo "ANDROID_NDK_HOME=$NDK_PATH" >> "$GITHUB_ENV"
           mkdir -p app/src/main/jniLibs/arm64-v8a
-          RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384 -C target-feature=+neon,+fp-armv8" \
-            cargo ndk \
-            --manifest-path app/src/main/rust/Cargo.toml \
-            -t arm64-v8a \
-            -p 26 \
-            -o app/src/main/jniLibs \
-            build --release --features android
+          (
+            cd app/src/main/rust && \
+            RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384 -C target-feature=+neon,+fp-armv8" \
+              cargo ndk -t arm64-v8a -p 26 -o ../jniLibs build --release --features android
+          )
           SO_PATH="app/src/main/jniLibs/arm64-v8a/libjumpvex_core.so"
           test -f "$SO_PATH"
           ls -lh "$SO_PATH"
