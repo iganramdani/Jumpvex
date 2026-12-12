@@ -173,102 +173,128 @@ fun VideoAnalyzerScreen(
         label = "videoBadgeBounce"
     )
 
+    val hasCompletedPlayer = !isAnalyzing && result != null && result.sourceUri != null
+
     Column(
         modifier = modifier
             .fillMaxSize()
             .background(DeepMidnight)
             .statusBarsPadding()
-            .padding(horizontal = 18.dp, vertical = 14.dp)
+            .padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 4.dp)
     ) {
-        // 1. Pinned Top Bar: Two-row layout so title is strictly single-line and never squished
-        Column(
+        // 1. Compact Pinned Top Bar: Title (single-line locked) + Pick / Cancel Action
+        Row(
             modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Video Studio",
-                    color = TextPrimary,
-                    fontSize = 24.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = (-0.5).sp,
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-                Spacer(Modifier.width(8.dp))
-                if (isAnalyzing) {
-                    OutlinedButton(
-                        onClick = {
-                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                            onCancelAnalysis()
-                        },
-                        shape = CircleShape,
-                        border = BorderStroke(1.dp, DangerSoft),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = DangerSoft),
-                        modifier = Modifier.defaultMinSize(minHeight = 44.dp)
-                    ) {
-                        Icon(Icons.Rounded.Close, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text(
-                            text = "Cancel",
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                    }
-                } else {
-                    OutlinedButton(
-                        onClick = onPickVideo,
-                        shape = CircleShape,
-                        border = BorderStroke(1.dp, IceMint),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = IceMint),
-                        modifier = Modifier.defaultMinSize(minHeight = 44.dp)
-                    ) {
-                        Text(
-                            text = "Pick Video(s)",
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                    }
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                // 1-Tap Precision Pill: Heavy VAR vs Fast 30fps
-                Surface(
+            Text(
+                text = "Video Studio",
+                color = TextPrimary,
+                fontSize = 21.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = (-0.4).sp,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Spacer(Modifier.width(8.dp))
+            if (isAnalyzing) {
+                OutlinedButton(
                     onClick = {
-                        if (!isAnalyzing) {
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onTogglePrecisionTier()
-                        }
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onCancelAnalysis()
                     },
                     shape = CircleShape,
-                    color = if (precisionTier == StudioPrecisionTier.HEAVY_VAR) IceMintSoft else MidnightSurface,
-                    border = BorderStroke(
-                        1.dp,
-                        if (precisionTier == StudioPrecisionTier.HEAVY_VAR) IceMint else MidnightBorder
-                    ),
+                    border = BorderStroke(1.dp, DangerSoft),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = DangerSoft),
                     modifier = Modifier.defaultMinSize(minHeight = 40.dp)
                 ) {
-                    Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
+                    Icon(Icons.Rounded.Close, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = "Cancel",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            } else {
+                OutlinedButton(
+                    onClick = onPickVideo,
+                    shape = CircleShape,
+                    border = BorderStroke(1.dp, IceMint),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = IceMint),
+                    modifier = Modifier.defaultMinSize(minHeight = 40.dp)
+                ) {
+                    Text(
+                        text = "Pick Video(s)",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            }
+        }
+
+        Spacer(Modifier.height(6.dp))
+
+        // 2. Unified Smooth Scroll Region: Mode/Precision Controls + Video Player + Sub-Tabs + Full-Space Graphs & Telemetry
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            if (result == null || isAnalyzing) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Surface(
+                        onClick = {
+                            if (!isAnalyzing) {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onTogglePrecisionTier()
+                            }
+                        },
+                        shape = CircleShape,
+                        color = if (precisionTier == StudioPrecisionTier.HEAVY_VAR) IceMintSoft else MidnightSurface,
+                        border = BorderStroke(
+                            1.dp,
+                            if (precisionTier == StudioPrecisionTier.HEAVY_VAR) IceMint else MidnightBorder
+                        ),
+                        modifier = Modifier.defaultMinSize(minHeight = 38.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)) {
+                            Text(
+                                text = precisionTier.badge,
+                                color = if (precisionTier == StudioPrecisionTier.HEAVY_VAR) IceMint else TextPrimary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    if (queueTotal > 1) {
+                        Spacer(Modifier.width(8.dp))
                         Text(
-                            text = precisionTier.badge,
-                            color = if (precisionTier == StudioPrecisionTier.HEAVY_VAR) IceMint else TextPrimary,
+                            text = if (isAnalyzing) {
+                                "Queue $queueIndex/$queueTotal"
+                            } else {
+                                "${batchResults.size}/$queueTotal Done"
+                            },
+                            color = IceMint,
                             fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
+                            fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
                             softWrap = false,
                             overflow = TextOverflow.Ellipsis
@@ -276,135 +302,138 @@ fun VideoAnalyzerScreen(
                     }
                 }
 
-                if (queueTotal > 1) {
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = if (isAnalyzing) {
-                            "Queue $queueIndex/$queueTotal"
-                        } else {
-                            "${batchResults.size}/$queueTotal Done"
-                        },
-                        color = IceMint,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-        }
-
-        Spacer(Modifier.height(8.dp))
-
-        // 2. Streamlined 2-Mode AI Engine Selector Strip: JumpRope vs IJRC Speed
-        if (result == null || isAnalyzing) {
-            val isIjrcSelected = studioMode == VideoStudioMode.IJRC_COMPETITION
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                listOf(
-                    VideoStudioMode.AUTO_HYBRID to "JumpRope",
-                    VideoStudioMode.IJRC_COMPETITION to "IJRC Speed"
-                ).forEach { (modeItem, shortTitle) ->
-                    val selected = if (modeItem == VideoStudioMode.IJRC_COMPETITION) isIjrcSelected else !isIjrcSelected
-                    Surface(
-                        onClick = {
-                            if (!isAnalyzing) {
-                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onSelectStudioMode(modeItem)
+                val isIjrcSelected = studioMode == VideoStudioMode.IJRC_COMPETITION
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf(
+                        VideoStudioMode.AUTO_HYBRID to "JumpRope",
+                        VideoStudioMode.IJRC_COMPETITION to "IJRC Speed"
+                    ).forEach { (modeItem, shortTitle) ->
+                        val selected = if (modeItem == VideoStudioMode.IJRC_COMPETITION) isIjrcSelected else !isIjrcSelected
+                        Surface(
+                            onClick = {
+                                if (!isAnalyzing) {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onSelectStudioMode(modeItem)
+                                }
+                            },
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (selected) IceMint else MidnightSurface,
+                            border = BorderStroke(1.dp, if (selected) IceMint else MidnightBorder),
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = 44.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 8.dp)) {
+                                Text(
+                                    text = shortTitle,
+                                    color = if (selected) DeepMidnight else TextSecondary,
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    textAlign = TextAlign.Center,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
-                        },
-                        shape = RoundedCornerShape(14.dp),
-                        color = if (selected) IceMint else MidnightSurface,
-                        border = BorderStroke(1.dp, if (selected) IceMint else MidnightBorder),
-                        modifier = Modifier
-                            .weight(1f)
-                            .defaultMinSize(minHeight = 48.dp)
-                    ) {
-                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 8.dp)) {
-                            Text(
-                                text = shortTitle,
-                                color = if (selected) DeepMidnight else TextSecondary,
-                                fontSize = 13.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                textAlign = TextAlign.Center,
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis
-                            )
                         }
                     }
                 }
-            }
-            Spacer(Modifier.height(8.dp))
-        } else {
-            val isIjrcSelected = studioMode == VideoStudioMode.IJRC_COMPETITION
-            val modeLabel = if (isIjrcSelected) "IJRC Speed" else "JumpRope"
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Surface(
-                    onClick = {
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        val nextMode = if (isIjrcSelected) VideoStudioMode.AUTO_HYBRID else VideoStudioMode.IJRC_COMPETITION
-                        onSelectStudioMode(nextMode)
-                    },
-                    shape = CircleShape,
-                    color = MidnightSurface,
-                    border = BorderStroke(1.dp, MidnightBorder)
+            } else {
+                // Compact single-row metadata strip when a result is loaded (merges Mode + Precision + Jumps/RPM)
+                val isIjrcSelected = studioMode == VideoStudioMode.IJRC_COMPETITION
+                val modeLabel = if (isIjrcSelected) "IJRC Speed" else "JumpRope"
+                val shortTierLabel = if (precisionTier == StudioPrecisionTier.HEAVY_VAR) "Pro VAR" else "Quick"
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Surface(
+                            onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                val nextMode = if (isIjrcSelected) VideoStudioMode.AUTO_HYBRID else VideoStudioMode.IJRC_COMPETITION
+                                onSelectStudioMode(nextMode)
+                            },
+                            shape = CircleShape,
+                            color = MidnightSurface,
+                            border = BorderStroke(1.dp, MidnightBorder)
+                        ) {
+                            Text(
+                                text = "$modeLabel ▾",
+                                color = TextPrimary,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
+                        Surface(
+                            onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onTogglePrecisionTier()
+                            },
+                            shape = CircleShape,
+                            color = if (precisionTier == StudioPrecisionTier.HEAVY_VAR) IceMintSoft else MidnightSurface,
+                            border = BorderStroke(
+                                1.dp,
+                                if (precisionTier == StudioPrecisionTier.HEAVY_VAR) IceMint else MidnightBorder
+                            )
+                        ) {
+                            Text(
+                                text = shortTierLabel,
+                                color = if (precisionTier == StudioPrecisionTier.HEAVY_VAR) IceMint else TextSecondary,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                    Spacer(Modifier.width(6.dp))
                     Text(
-                        text = "Mode: $modeLabel ▾",
-                        color = TextPrimary,
-                        fontSize = 11.5.sp,
+                        text = "${result.jumpCount} jumps • ${result.averageRpm} RPM",
+                        color = IceMint,
+                        fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
-                        softWrap = false,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        softWrap = false
                     )
                 }
-                Text(
-                    text = "${result.jumpCount} jumps • ${result.averageRpm} RPM",
-                    color = IceMint,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    softWrap = false
-                )
             }
-            Spacer(Modifier.height(6.dp))
-        }
 
-        // 3. PINNED VIEWPORT: Always stays fixed above the scrollable telemetry sub-tabs!
-        if (!isAnalyzing && result != null && result.sourceUri != null) {
-            SyncedSlowMoVideoPlayer(
-                sourceUri = result.sourceUri,
-                durationMs = result.durationMs,
-                poseFrames = result.poseFrames,
-                scrubTimeMs = scrubTimeMs,
-                onScrubTimeChanged = { scrubTimeMs = it },
-                isPortrait = isPortraitVideo,
-                result = result,
-                selectedSkeletonStyle = selectedSkeletonStyle,
-                onSelectSkeletonStyle = onSelectSkeletonStyle,
-                poseRenderMode = poseRenderMode,
-                onSelectPoseRenderMode = onSelectPoseRenderMode,
-                onPlaybackStateChanged = { isVideoPlaying = it },
-                forcePause = pausePlayback
-            )
-            Spacer(Modifier.height(8.dp))
+            if (hasCompletedPlayer && result != null && result.sourceUri != null) {
+                SyncedSlowMoVideoPlayer(
+                    sourceUri = result.sourceUri,
+                    durationMs = result.durationMs,
+                    poseFrames = result.poseFrames,
+                    scrubTimeMs = scrubTimeMs,
+                    onScrubTimeChanged = { scrubTimeMs = it },
+                    isPortrait = isPortraitVideo,
+                    result = result,
+                    selectedSkeletonStyle = selectedSkeletonStyle,
+                    onSelectSkeletonStyle = onSelectSkeletonStyle,
+                    poseRenderMode = poseRenderMode,
+                    onSelectPoseRenderMode = onSelectPoseRenderMode,
+                    onPlaybackStateChanged = { isVideoPlaying = it },
+                    forcePause = pausePlayback
+                )
 
-            // 4 Segmented Telemetry Sub-Tabs in Athlete Priority order (auto-hidden during playback)
-            AnimatedVisibility(
-                visible = StudioErgonomics.shouldShowSubTabs(isVideoPlaying),
-                enter = expandVertically() + fadeIn(),
-                exit = shrinkVertically() + fadeOut()
-            ) {
-                Column {
+                // 4 Segmented Telemetry Sub-Tabs in Athlete Priority order
+                AnimatedVisibility(
+                    visible = StudioErgonomics.shouldShowSubTabs(isVideoPlaying),
+                    enter = expandVertically() + fadeIn(),
+                    exit = shrinkVertically() + fadeOut()
+                ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -421,7 +450,7 @@ fun VideoAnalyzerScreen(
                                 border = BorderStroke(1.dp, if (selected) IceMint else MidnightBorder),
                                 modifier = Modifier
                                     .weight(1f)
-                                    .defaultMinSize(minHeight = 48.dp)
+                                    .defaultMinSize(minHeight = 40.dp)
                             ) {
                                 Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 4.dp)) {
                                     Text(
@@ -438,19 +467,8 @@ fun VideoAnalyzerScreen(
                             }
                         }
                     }
-                    Spacer(Modifier.height(8.dp))
                 }
             }
-        }
-
-        // 4. Independent Scrollable Detail Region Below the Pinned Video Player!
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
             // Live decoding preview or Empty State when no completed result player is pinned
             if (isAnalyzing || result?.sourceUri == null) {
                 val isFixedPreviewCard = isAnalyzing || imageBitmap != null
