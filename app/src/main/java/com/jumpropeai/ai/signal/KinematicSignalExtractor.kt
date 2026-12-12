@@ -58,7 +58,7 @@ data class FeatureFrame(
             "opticalSubFootRopeEnergy",// 19
             "wristMidYRelHip",        // 20 (pure 2D vertical wrist height above hip, normalized by torso scale)
             "wristDiffYNorm",         // 21 (pure 2D vertical left-minus-right wrist asymmetry, normalized by torso scale)
-            "hipLateralSpeed",        // 22 (pure 2D horizontal hip travel speed per frame, normalized by torso scale)
+            "comVertKeRatio",         // 22 (pure 2D dimensionless vertical-to-total hip kinetic energy ratio 0..1, 15-frame EMA)
             "elbowHipDist"            // 23 (pure 2D mean elbow-to-hip Euclidean distance, normalized by torso scale)
         )
 
@@ -192,6 +192,9 @@ class KinematicSignalExtractor {
     private var smAnkleY = 0f
     private var prevAnkMidY = Float.NaN
     private var prevHipMidX = Float.NaN
+    private var prevHipMidY = Float.NaN
+    private var emaHipVy2 = 0f
+    private var emaHipVx2 = 0f
     private var hasBaseline = false
     var lastTorsoScalePx: Float = 120f
         private set
@@ -263,6 +266,9 @@ class KinematicSignalExtractor {
         smAnkleY = 0f
         prevAnkMidY = Float.NaN
         prevHipMidX = Float.NaN
+        prevHipMidY = Float.NaN
+        emaHipVy2 = 0f
+        emaHipVx2 = 0f
         hasBaseline = false
         lastTorsoScalePx = 120f
         lastLegScalePx = 140f
@@ -453,14 +459,23 @@ class KinematicSignalExtractor {
             rHip != null -> rHip.x
             else -> Float.NaN
         }
-        if (hipMidX.isFinite() && prevHipMidX.isFinite()) {
-            val latSpeed = abs(hipMidX - prevHipMidX) / scale
-            ch[22] = if (latSpeed.isFinite()) latSpeed.coerceIn(0f, 2.0f) else 0f
+        if (hipMidX.isFinite() && hipMidY.isFinite() && prevHipMidX.isFinite() && prevHipMidY.isFinite()) {
+            val dxHip = (hipMidX - prevHipMidX) / scale
+            val dyHip = (hipMidY - prevHipMidY) / scale
+            if (dxHip.isFinite() && dyHip.isFinite()) {
+                emaHipVx2 = emaHipVx2 * 0.875f + (dxHip * dxHip) * 0.125f
+                emaHipVy2 = emaHipVy2 * 0.875f + (dyHip * dyHip) * 0.125f
+                val keRatio = emaHipVy2 / (emaHipVy2 + emaHipVx2 + 1e-6f)
+                ch[22] = if (keRatio.isFinite()) keRatio.coerceIn(0f, 1.0f) else 0f
+            } else {
+                ch[22] = 0f
+            }
         } else {
             ch[22] = 0f
         }
-        if (hipMidX.isFinite()) {
+        if (hipMidX.isFinite() && hipMidY.isFinite()) {
             prevHipMidX = hipMidX
+            prevHipMidY = hipMidY
         }
         val dElbL = if (lElbow != null && lHip != null) {
             kotlin.math.hypot(lElbow.x - lHip.x, lElbow.y - lHip.y) / scale
