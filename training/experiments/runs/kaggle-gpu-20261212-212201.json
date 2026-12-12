@@ -1,0 +1,112 @@
+{
+  "code_diff_summary": "Add exclude_ijrc CLI flag (--exclude-ijrc/--no-exclude-ijrc) and --config wiring across train_v20.py, merge_oof.py, calibrate_ai08.py ([ALLOW-EVAL-EDIT]), Kaggle/Colab notebooks, and train-model.yml with unit tests in test_train_v20.py; align Wave 8 Slot A exp-042A and Slot B exp-042B to exact exp-040B champion hyperparameters (p_ch19_drop=0.2, p_low_lift_aug=0.35).",
+  "config": {
+    "model": {
+      "head_dropout": 0.45,
+      "margin_weight": 3.5,
+      "shuffle_loss_weight": 0.75,
+      "shuffle_veto_scale": 5.5,
+      "shuffle_veto_thresh": 0.35,
+      "studio_arch": "v20",
+      "studio_hidden": 48
+    },
+    "training": {
+      "batch_size": 64,
+      "ckpt_min_agg80": 0.3,
+      "count_loss_weight": 0.35,
+      "epochs": 100,
+      "exclude_ijrc": true,
+      "feature_noise_std": 0.06,
+      "focal_gamma": 0.25,
+      "group_dro_eta": 0.0,
+      "hard_neg_mult": 3.5,
+      "low_lift_scale_min": 0.55,
+      "lr": 0.0008,
+      "ohem_top_frac": 0.0,
+      "oof_epochs": 55,
+      "p_audio_dropout": 0.35,
+      "p_ch19_drop": 0.2,
+      "p_extra24_drop": 0.25,
+      "p_low_lift_aug": 0.35,
+      "p_time_stretch": 0.0,
+      "p_wrist_y_drop": 0.0,
+      "pos_weight": 3.5,
+      "soup_top_k": 1,
+      "supcon_proj_dim": 32,
+      "supcon_temp": 0.1,
+      "supcon_weight": 0.025,
+      "swa_start_frac": 0.7,
+      "time_mask_prob": 0.1,
+      "valley_weight": 0.0,
+      "warmup_epochs": 5,
+      "weight_decay": 0.03
+    }
+  },
+  "config_sha256": "333b9d047713652e",
+  "data_fingerprint": {
+    "features": "missing",
+    "groups": "244a7a87cb08b333",
+    "intervals": "a195a0c95e6812d9"
+  },
+  "experiment_id": "exp-042a-v21-24ch-h48-pure-freestyle-supcon025",
+  "git_commit": "daf50b7",
+  "holdout_metrics": {},
+  "hypothesis": "Excluding the 8 IJRC sprint videos (is_ijrc==1, exclude_ijrc=true) on top of the all-time champion exp-040B recipe (MLP-head SupCon 0.025, hidden=48, p_low_lift_aug=0.35, low_lift_scale_min=0.55, p_ch19_drop=0.20, soup_top_k=1) will eliminate ultra-sprint alternating-step label and kinematic conflict, pushing Pure Freestyle OOF Strict Accuracy past 76.0% with fewer hard-negative false positives.",
+  "metric_diff": {
+    "improved_offenders": [],
+    "parent_run_id": "kaggle-gpu-20261212-190758",
+    "regressed_offenders": [
+      {
+        "current_fp": 71,
+        "delta_fp": 71,
+        "filename": "VID_20261123_041415_375.mp4",
+        "parent_fp": 0
+      },
+      {
+        "current_fp": 32,
+        "delta_fp": 32,
+        "filename": "VID_20261128_110618_416.mp4",
+        "parent_fp": 0
+      },
+      {
+        "current_fp": 31,
+        "delta_fp": 31,
+        "filename": "VID_20261123_040943_357.mp4",
+        "parent_fp": 0
+      },
+      {
+        "current_fp": 24,
+        "delta_fp": 24,
+        "filename": "VID_20261128_112031_395.mp4",
+        "parent_fp": 0
+      },
+      {
+        "current_fp": 18,
+        "delta_fp": 18,
+        "filename": "VID_20261128_082045_942.mp4",
+        "parent_fp": 0
+      }
+    ]
+  },
+  "metrics": {
+    "negative_fp": 237,
+    "promotion_status": "no_eligible_candidate",
+    "strict_acc": 69.8798,
+    "total_gt": 4990,
+    "total_pred": 4155,
+    "vol_acc": 83.2665
+  },
+  "model_sha256": "missing",
+  "notes": "Wave 8 Slot A Pure Freestyle baseline (exclude_ijrc=true, 152 videos, 4990 GT). Strict 69.88%, Vol 83.27%, Neg FP 237 (down -55 FP vs exp-035B). 5/8 top positive errors have ch19=0.00 (-376 jumps = -7.54% Strict).",
+  "parent_run_id": "kaggle-gpu-20261212-190758",
+  "run_id": "kaggle-gpu-20261212-212201",
+  "status": "COMPLETED",
+  "timestamp_utc": "2026-12-12T21:27:34.626142+00:00",
+  "top_offenders": [
+    "VID_20261123_041415_375.mp4:71FP",
+    "VID_20261128_110618_416.mp4:32FP",
+    "VID_20261123_040943_357.mp4:31FP",
+    "VID_20261128_112031_395.mp4:24FP",
+    "VID_20261128_082045_942.mp4:18FP"
+  ]
+}
