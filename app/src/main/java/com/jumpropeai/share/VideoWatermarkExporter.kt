@@ -41,6 +41,7 @@ import com.jumpropeai.data.WorkoutSession
 import com.jumpropeai.debug.SessionDiagnosticLogger
 import com.jumpropeai.ui.shared.KenneyHeadAtlas
 import com.jumpropeai.ui.shared.SkeletonStyle
+import com.jumpropeai.ui.shared.SkeletonCoordinateMapper
 import com.jumpropeai.ui.shared.SkeletonStyleRenderer
 import com.jumpropeai.ui.shared.findNearestPoseFrame
 import com.jumpropeai.video.VideoTelemetryEvent
@@ -441,13 +442,20 @@ object VideoWatermarkExporter {
                             ExportVisualMode.VIDEO_FULL_POSE,
                             ExportVisualMode.SKELETON_ONLY -> {
                                 fullDestRect.set(0f, 0f, w, h)
+                                val avatarOpacity = if (exportConfig.visualMode == ExportVisualMode.SKELETON_ONLY) {
+                                    1.0f
+                                } else {
+                                    SkeletonCoordinateMapper.HOLOGRAM_AVATAR_OPACITY
+                                }
                                 skeletonRenderer.draw(
                                     canvas = canvas,
                                     frame = pose,
                                     destRect = fullDestRect,
                                     style = exportConfig.skeletonStyle,
                                     isAirborne = isAirborne,
-                                    fitCenter = true
+                                    fitCenter = true,
+                                    isLiveFrontCamera = false,
+                                    hologramOpacity = avatarOpacity
                                 )
                             }
                             ExportVisualMode.VIDEO_CORNER_SKELETON -> {
@@ -473,11 +481,15 @@ object VideoWatermarkExporter {
                                     destRect = cornerInnerRect,
                                     style = exportConfig.skeletonStyle,
                                     isAirborne = isAirborne,
-                                    fitCenter = true
+                                    fitCenter = true,
+                                    isLiveFrontCamera = false,
+                                    hologramOpacity = 1.0f
                                 )
                             }
                             ExportVisualMode.VIDEO_CLEAN -> Unit
                         }
+                    } else {
+                        skeletonRenderer.reset()
                     }
                 }
 
@@ -505,6 +517,7 @@ object VideoWatermarkExporter {
 
         override fun release() {
             super.release()
+            skeletonRenderer.reset()
             reusableBitmap?.let { if (!it.isRecycled) it.recycle() }
             reusableBitmap = null
             reusableCanvas = null

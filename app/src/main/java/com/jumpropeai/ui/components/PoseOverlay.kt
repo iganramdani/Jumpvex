@@ -15,6 +15,7 @@ import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.platform.LocalContext
 import com.jumpropeai.ai.PoseFrame
 import com.jumpropeai.ui.shared.KenneyHeadAtlas
+import com.jumpropeai.ui.shared.SkeletonCoordinateMapper
 import com.jumpropeai.ui.shared.SkeletonStyle
 import com.jumpropeai.ui.shared.SkeletonStyleRenderer
 
@@ -32,7 +33,8 @@ fun PoseOverlay(
     fitCenter: Boolean = true,
     skeletonStyle: SkeletonStyle = SkeletonStyle.PRO_WIREFRAME,
     isLiveFrontCamera: Boolean = true,
-    isAsymmetryOrTripAlert: Boolean = false
+    isAsymmetryOrTripAlert: Boolean = false,
+    hologramOpacity: Float = SkeletonCoordinateMapper.HOLOGRAM_AVATAR_OPACITY
 ) {
     val appContext = LocalContext.current.applicationContext
     val renderer = remember { SkeletonStyleRenderer() }
@@ -50,8 +52,9 @@ fun PoseOverlay(
         // Subscribe draw pass to async pre-warm completion so paused frames redraw immediately
         @Suppress("UNUSED_VARIABLE")
         val atlasReadySnapshot = atlasReady
-        val frame = poseFrame ?: return@Canvas
-        if (frame.imageWidth <= 0 || frame.imageHeight <= 0 || frame.landmarks.isEmpty()) {
+        val frame = poseFrame
+        if (frame == null || frame.imageWidth <= 0 || frame.imageHeight <= 0 || frame.landmarks.isEmpty()) {
+            renderer.reset()
             return@Canvas
         }
         destRect.set(0f, 0f, size.width, size.height)
@@ -65,7 +68,8 @@ fun PoseOverlay(
                 minConfidence = minConfidence,
                 fitCenter = fitCenter,
                 isLiveFrontCamera = isLiveFrontCamera,
-                isAsymmetryOrTripAlert = isAsymmetryOrTripAlert
+                isAsymmetryOrTripAlert = isAsymmetryOrTripAlert,
+                hologramOpacity = hologramOpacity
             )
         }
     }

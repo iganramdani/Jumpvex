@@ -169,4 +169,67 @@ class Ui07SkeletonCoreChainAndAntiSwapTest {
         assertEquals(0.295f, smoother.normX[BodyLandmark.LEFT_WRIST.ordinal], 1e-5f)
         assertEquals(0.705f, smoother.normX[BodyLandmark.RIGHT_WRIST.ordinal], 1e-5f)
     }
+
+    @Test
+    fun `continuity guard protects heel pair swaps and rejects non finite coordinates`() {
+        val guard = KinematicContinuityGuard()
+        val count = BodyLandmark.entries.size
+        val rawX = FloatArray(count)
+        val rawY = FloatArray(count)
+        val valid = BooleanArray(count)
+
+        val lh = BodyLandmark.LEFT_HEEL.ordinal
+        val rh = BodyLandmark.RIGHT_HEEL.ordinal
+        val lw = BodyLandmark.LEFT_WRIST.ordinal
+
+        rawX[lh] = 0.32f; rawY[lh] = 0.90f; valid[lh] = true
+        rawX[rh] = 0.68f; rawY[rh] = 0.90f; valid[rh] = true
+        rawX[lw] = Float.NaN; rawY[lw] = 0.50f; valid[lw] = true
+        assertEquals(0, guard.filterInPlace(rawX, rawY, valid))
+        assertFalse("NaN landmark must be invalidated by continuity guard", valid[lw])
+
+        // Frame 2: Swapped heels
+        rawX[lh] = 0.67f; rawY[lh] = 0.90f; valid[lh] = true
+        rawX[rh] = 0.33f; rawY[rh] = 0.90f; valid[rh] = true
+        assertEquals(1, guard.filterInPlace(rawX, rawY, valid))
+        assertEquals(0.33f, rawX[lh], 1e-5f)
+        assertEquals(0.67f, rawX[rh], 1e-5f)
+    }
+
+    @Test
+    fun `pose render smoother ignores NaN landmarks and adapts EMA to frame delta`() {
+        val smoother15Fps = PoseRenderSmoother(alpha = 0.58f)
+        val smoother60Fps = PoseRenderSmoother(alpha = 0.58f)
+        val idx = BodyLandmark.LEFT_ANKLE.ordinal
+
+        val fStart = PoseFrame(
+            landmarks = mapOf(
+                BodyLandmark.LEFT_ANKLE to LandmarkPoint(x = 200f, y = 800f, confidence = 0.95f),
+                BodyLandmark.RIGHT_ANKLE to LandmarkPoint(x = Float.NaN, y = 800f, confidence = 0.95f)
+            ),
+            timestampMs = 100L,
+            imageWidth = 1000,
+            imageHeight = 1000,
+            isMirrored = false
+        )
+        smoother15Fps.update(fStart, minConfidence = 0.5f, isAirborne = false, isLiveFrontCamera = false)
+        smoother60Fps.update(fStart, minConfidence = 0.5f, isAirborne = false, isLiveFrontCamera = false)
+        assertFalse("NaN coordinate must be rejected", smoother15Fps.valid[BodyLandmark.RIGHT_ANKLE.ordinal])
+
+        val fStep15 = fStart.copy(
+            landmarks = mapOf(BodyLandmark.LEFT_ANKLE to LandmarkPoint(x = 400f, y = 800f, confidence = 0.95f)),
+            timestampMs = 166L // ~15 FPS
+        )
+        val fStep60 = fStart.copy(
+            landmarks = mapOf(BodyLandmark.LEFT_ANKLE to LandmarkPoint(x = 400f, y = 800f, confidence = 0.95f)),
+            timestampMs = 117L // ~60 FPS
+        )
+        smoother15Fps.update(fStep15, minConfidence = 0.5f, isAirborne = false, isLiveFrontCamera = false)
+        smoother60Fps.update(fStep60, minConfidence = 0.5f, isAirborne = false, isLiveFrontCamera = false)
+
+        assertTrue(
+            "15 FPS step must converge faster per frame than 60 FPS step",
+            smoother15Fps.normX[idx] > smoother60Fps.normX[idx] + 0.05f
+        )
+    }
 }

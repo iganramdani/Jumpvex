@@ -20,6 +20,7 @@ import androidx.core.content.FileProvider
 import com.jumpropeai.ai.PoseFrame
 import com.jumpropeai.data.WorkoutSession
 import com.jumpropeai.ui.shared.KenneyHeadAtlas
+import com.jumpropeai.ui.shared.SkeletonCoordinateMapper
 import com.jumpropeai.ui.shared.SkeletonStyleRenderer
 import com.jumpropeai.video.VideoTelemetryEvent
 import java.io.File
@@ -389,14 +390,17 @@ object WorkoutCardRenderer {
                 ExportVisualMode.VIDEO_FULL_POSE,
                 ExportVisualMode.SKELETON_ONLY -> {
                     scratchRect.set(0f, 0f, w, h)
+                    val isSkeletonOnly = exportConfig.visualMode == ExportVisualMode.SKELETON_ONLY
+                    val useFitCenter = isSkeletonOnly || backdropBitmap == null || backdropBitmap.isRecycled
                     renderer.draw(
                         canvas = canvas,
                         frame = repPose,
                         destRect = scratchRect,
                         style = exportConfig.skeletonStyle,
                         isAirborne = isAirborne,
-                        fitCenter = true,
-                        isLiveFrontCamera = false
+                        fitCenter = useFitCenter,
+                        isLiveFrontCamera = false,
+                        hologramOpacity = if (isSkeletonOnly) 1.0f else SkeletonCoordinateMapper.HOLOGRAM_AVATAR_OPACITY
                     )
                 }
                 ExportVisualMode.VIDEO_CORNER_SKELETON -> {
@@ -426,7 +430,8 @@ object WorkoutCardRenderer {
                         style = exportConfig.skeletonStyle,
                         isAirborne = isAirborne,
                         fitCenter = true,
-                        isLiveFrontCamera = false
+                        isLiveFrontCamera = false,
+                        hologramOpacity = 1.0f
                     )
                 }
                 ExportVisualMode.VIDEO_CLEAN -> Unit
