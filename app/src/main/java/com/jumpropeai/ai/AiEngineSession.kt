@@ -137,6 +137,7 @@ class AiEngineSession(
                 if (end - start < 3) continue
                 decoder.reset()
                 temporalCore.reset()
+                trickClassifier.reset()
                 events.addAll(analyzeStudioRange(poses.subList(start, end), features.subList(start, end)))
             }
             totalEvents = events.count { !it.decoded.isTrip }

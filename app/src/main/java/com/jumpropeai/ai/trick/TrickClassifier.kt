@@ -67,6 +67,7 @@ class TrickClassifier {
     private var rollingJumpAmp = 0.14f
     private var consecutiveMultiUnderStreak = 0
     private var prevHipCenterX = Float.NaN
+    private var prevHipTsMs = -1L
 
     var lastEbCrossDisambiguated: Boolean = false
         private set
@@ -87,6 +88,7 @@ class TrickClassifier {
         rollingJumpAmp = 0.14f
         consecutiveMultiUnderStreak = 0
         prevHipCenterX = Float.NaN
+        prevHipTsMs = -1L
         lastEbCrossDisambiguated = false
     }
 
@@ -129,11 +131,17 @@ class TrickClassifier {
         // Boxer Step: alternating ankle height shift with low vertical bounce
         val boxer = abs(ch[4]) > 0.11f && !highKnee && !heelToe
 
-        // Skiers: lateral hip oscillation relative to torso scale
-        val skiers = if (prevHipCenterX.isFinite()) {
-            abs(hipMidX - prevHipCenterX) / max(feature.torsoScalePx, 24f) > 0.16f
-        } else false
-        prevHipCenterX = hipMidX
+        // Skiers: FPS-normalized lateral hip speed relative to torso scale (resets across tracking gaps)
+        val dtMs = if (prevHipTsMs >= 0L) feature.timestampMs - prevHipTsMs else -1L
+        val skiers = if (prevHipCenterX.isFinite() && dtMs in 1L..250L) {
+            val dtSec = (dtMs / 1000f).coerceAtLeast(0.010f)
+            val lateralSpeed = (abs(hipMidX - prevHipCenterX) / max(feature.torsoScalePx, 24f)) / dtSec
+            lateralSpeed > 4.8f
+        } else {
+            false
+        }
+        prevHipCenterX = if (lHip != null && rHip != null) hipMidX else Float.NaN
+        prevHipTsMs = if (lHip != null && rHip != null) feature.timestampMs else -1L
 
         val idx = ringCursor
         ringTs[idx] = feature.timestampMs
@@ -208,43 +216,55 @@ class TrickClassifier {
             }
         }
 
-        // Priority resolution across Tier-A 10 tricks (arm logit index 2 folded into CRISS_CROSS)
-        val scores = LinkedHashMap<KineticMove, Float>()
-        scores[KineticMove.REGULAR] = 0.40f
-        if (isTripleUnder) scores[KineticMove.TRIPLE_UNDER] = 0.94f
-        if (isDoubleUnder) scores[KineticMove.DOUBLE_UNDER] = 0.90f
-        if (hadToad) scores[KineticMove.TOAD] = 0.88f
+        // Zero-GC priority resolution across Tier-A 10 tricks (arm logit index 2 folded into CRISS_CROSS)
+        var top1Move = KineticMove.REGULAR
+        var top1Conf = 0.40f
+        var top2Move = KineticMove.REGULAR
+        var top2Conf = 0.40f
+
+        fun consider(move: KineticMove, score: Float) {
+            if (score > top1Conf) {
+                top2Move = top1Move
+                top2Conf = top1Conf
+                top1Move = move
+                top1Conf = score
+            } else if (score > top2Conf || top2Move == top1Move) {
+                top2Move = move
+                top2Conf = score
+            }
+        }
+
+        if (isTripleUnder) consider(KineticMove.TRIPLE_UNDER, 0.94f)
+        if (isDoubleUnder) consider(KineticMove.DOUBLE_UNDER, 0.90f)
+        if (hadToad) consider(KineticMove.TOAD, 0.88f)
         val neuralCrossConfirm = neuralReady && (armIdx == 1 || armIdx == 2) &&
             max(temporal.armLogits[1], temporal.armLogits[2]) > 1.1f
         if (hadEbBehindBack) {
-            scores[KineticMove.CRISS_CROSS] = 0.88f
+            consider(KineticMove.CRISS_CROSS, 0.88f)
         } else if (hadCross || neuralCrossConfirm) {
-            scores[KineticMove.CRISS_CROSS] = 0.86f
+            consider(KineticMove.CRISS_CROSS, 0.86f)
         }
         if (hadSideSwing || (neuralReady && armIdx == 3 && temporal.armLogits[3] > 1.1f)) {
-            scores[KineticMove.SIDE_SWING] = 0.82f
+            consider(KineticMove.SIDE_SWING, 0.82f)
         }
         if (hadHeelToe || (neuralReady && legIdx == 3 && temporal.legLogits[3] > 1.1f)) {
-            scores[KineticMove.HEEL_TOE] = 0.80f
+            consider(KineticMove.HEEL_TOE, 0.80f)
         }
         if (hadHighKnee || (neuralReady && legIdx == 2 && temporal.legLogits[2] > 1.1f)) {
-            scores[KineticMove.HIGH_KNEES] = 0.78f
+            consider(KineticMove.HIGH_KNEES, 0.78f)
         }
         if (hadSkiers || (neuralReady && legIdx == 4 && temporal.legLogits[4] > 1.1f)) {
-            scores[KineticMove.SKIERS] = 0.76f
+            consider(KineticMove.SKIERS, 0.76f)
         }
         if (hadBoxer || (neuralReady && legIdx == 1 && temporal.legLogits[1] > 1.0f)) {
-            scores[KineticMove.BOXER_STEP] = 0.74f
+            consider(KineticMove.BOXER_STEP, 0.74f)
         }
 
-        val sorted = scores.entries.sortedByDescending { it.value }
-        val top1 = sorted[0]
-        val top2 = sorted.getOrElse(1) { top1 }
         return TrickPrediction(
-            top1 = top1.key,
-            top1Confidence = top1.value,
-            top2 = top2.key,
-            top2Confidence = top2.value,
+            top1 = top1Move,
+            top1Confidence = top1Conf,
+            top2 = top2Move,
+            top2Confidence = top2Conf,
             usedWorld3D = hasWorld3D
         )
     }

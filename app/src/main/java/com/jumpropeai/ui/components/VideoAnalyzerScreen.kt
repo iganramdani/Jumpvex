@@ -223,7 +223,7 @@ fun VideoAnalyzerScreen(
                         1.dp,
                         if (precisionTier == StudioPrecisionTier.HEAVY_VAR) IceMint else MidnightBorder
                     ),
-                    modifier = Modifier.defaultMinSize(minHeight = 42.dp)
+                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
                 ) {
                     Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 12.dp)) {
                         Text(
@@ -244,7 +244,7 @@ fun VideoAnalyzerScreen(
                         shape = CircleShape,
                         border = BorderStroke(1.dp, DangerSoft),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = DangerSoft),
-                        modifier = Modifier.defaultMinSize(minHeight = 42.dp)
+                        modifier = Modifier.defaultMinSize(minHeight = 48.dp)
                     ) {
                         Icon(Icons.Rounded.Close, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
@@ -256,7 +256,7 @@ fun VideoAnalyzerScreen(
                         shape = CircleShape,
                         border = BorderStroke(1.dp, IceMint),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = IceMint),
-                        modifier = Modifier.defaultMinSize(minHeight = 42.dp)
+                        modifier = Modifier.defaultMinSize(minHeight = 48.dp)
                     ) {
                         Text("Pick Video(s)", fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
                     }

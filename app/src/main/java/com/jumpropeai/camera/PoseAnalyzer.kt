@@ -31,6 +31,7 @@ class PoseAnalyzer(
     private val provider: PoseProvider = PoseProviderFactory.create(context.applicationContext, PoseProfile.LIVE_FAST)
     private val clockSync = MonotonicClockSync()
     private val opticalRopeTracker = OpticalRopeTracker()
+    private var lastMirrored: Boolean? = null
 
     @Volatile
     var lastPoseInferenceMs: Float = 0f
@@ -48,6 +49,10 @@ class PoseAnalyzer(
             val effH = if (normRot == 90 || normRot == 270) rawW else rawH
 
             val isMirrored = isFrontCameraProvider()
+            if (lastMirrored != null && lastMirrored != isMirrored) {
+                opticalRopeTracker.reset()
+            }
+            lastMirrored = isMirrored
             val timestampNs = clockSync.resolveCameraTimestampNs(
                 imageTimestampNs = imageProxy.imageInfo.timestamp,
                 elapsedRealtimeNs = SystemClock.elapsedRealtimeNanos()

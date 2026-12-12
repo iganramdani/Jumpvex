@@ -70,18 +70,18 @@ class JumpDetector(
             BodyLandmark.RIGHT_HIP
         )
     }
-    private data class FrameSample(
-        val timestampMs: Long,
-        val rawY: Float,
-        var smoothedY: Float,
-        val torsoX: Float,
-        val scale: Float,
-        val signedAnkleDiff: Float,
-        val absAnkleDiff: Float,
-        val ankleSpanNorm: Float,
-        val forwardLeanRatio: Float,
-        val meanConfidence: Float,
-        val lmYs: FloatArray, // [NOSE, L_SH, R_SH, L_HIP, R_HIP], Float.NaN if missing
+    private class FrameSample(
+        var timestampMs: Long = 0L,
+        var rawY: Float = 0f,
+        var smoothedY: Float = 0f,
+        var torsoX: Float = 0f,
+        var scale: Float = 1f,
+        var signedAnkleDiff: Float = 0f,
+        var absAnkleDiff: Float = 0f,
+        var ankleSpanNorm: Float = 0f,
+        var forwardLeanRatio: Float = 0f,
+        var meanConfidence: Float = 0f,
+        val lmYs: FloatArray = FloatArray(5), // [NOSE, L_SH, R_SH, L_HIP, R_HIP], Float.NaN if missing
         var evaluated: Boolean = false
     )
 
@@ -104,7 +104,10 @@ class JumpDetector(
     var hadSpeedSprint: Boolean = false
         private set
 
-    private val ring = ArrayDeque<FrameSample>()
+    private val ringCapacity = 84 // >= 1.4s at 60 FPS
+    private val samplePool = Array(ringCapacity + 2) { FrameSample() }
+    private var poolCursor = 0
+    private val ring = ArrayDeque<FrameSample>(ringCapacity)
 
     fun reset() {
         warmupFrames = 0
@@ -121,6 +124,7 @@ class JumpDetector(
         sprintStartMs = -1L
         lastFwSign = 0
         hadSpeedSprint = false
+        poolCursor = 0
         ring.clear()
     }
 
@@ -181,14 +185,15 @@ class JumpDetector(
         } ?: rawScale
         smoothedScale = currentScale
 
-        // Equal-variance 5-landmark upper-body vertical anchor
-        val lmYs = floatArrayOf(
-            nose?.y ?: Float.NaN,
-            leftShoulder?.y ?: Float.NaN,
-            rightShoulder?.y ?: Float.NaN,
-            leftHip?.y ?: Float.NaN,
-            rightHip?.y ?: Float.NaN
-        )
+        // Equal-variance 5-landmark upper-body vertical anchor (Zero-GC via pooled sample)
+        val sample = samplePool[poolCursor]
+        poolCursor = (poolCursor + 1) % samplePool.size
+        val lmYs = sample.lmYs
+        lmYs[0] = nose?.y ?: Float.NaN
+        lmYs[1] = leftShoulder?.y ?: Float.NaN
+        lmYs[2] = rightShoulder?.y ?: Float.NaN
+        lmYs[3] = leftHip?.y ?: Float.NaN
+        lmYs[4] = rightHip?.y ?: Float.NaN
         var sumY = 0f
         var cntY = 0
         for (v in lmYs) {
@@ -245,19 +250,17 @@ class JumpDetector(
         val absAnkleDiff = abs(signedAnkleDiff)
 
         // Smooth only at >= 24 FPS (binomial 0.22 / 0.56 / 0.22 via previous sample); zero blur at <= 18 FPS!
-        val sample = FrameSample(
-            timestampMs = frame.timestampMs,
-            rawY = rawY,
-            smoothedY = rawY,
-            torsoX = torsoX,
-            scale = currentScale,
-            signedAnkleDiff = signedAnkleDiff,
-            absAnkleDiff = absAnkleDiff,
-            ankleSpanNorm = ankleSpanNorm,
-            forwardLeanRatio = forwardLeanRatio,
-            meanConfidence = meanConf,
-            lmYs = lmYs
-        )
+        sample.timestampMs = frame.timestampMs
+        sample.rawY = rawY
+        sample.smoothedY = rawY
+        sample.torsoX = torsoX
+        sample.scale = currentScale
+        sample.signedAnkleDiff = signedAnkleDiff
+        sample.absAnkleDiff = absAnkleDiff
+        sample.ankleSpanNorm = ankleSpanNorm
+        sample.forwardLeanRatio = forwardLeanRatio
+        sample.meanConfidence = meanConf
+        sample.evaluated = false
 
         if (warmupFrames < warmupFramesRequired) {
             warmupFrames++
@@ -586,7 +589,7 @@ class JumpDetector(
     private fun appendSample(sample: FrameSample) {
         ring.addLast(sample)
         // Retain ~1.1 seconds of history (plenty for +-420ms valley search & 400ms drift check)
-        while (ring.size > 40 || (ring.size > 8 && sample.timestampMs - ring.first().timestampMs > 1150L)) {
+        while (ring.size > ringCapacity || (ring.size > 8 && sample.timestampMs - ring.first().timestampMs > 1250L)) {
             ring.removeFirst()
         }
     }

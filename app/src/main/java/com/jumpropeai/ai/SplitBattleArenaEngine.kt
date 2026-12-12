@@ -36,6 +36,8 @@ class SplitBattleArenaEngine {
     private var p2LastJumpMs = -10_000L
     private var p1Alive = true
     private var p2Alive = true
+    private var syncMatchCount = 0
+    private var lastSyncPairMs = -10_000L
     private var mode = BattleMode.SPEED_DUEL_30S
     private var active = false
 
@@ -49,6 +51,8 @@ class SplitBattleArenaEngine {
         p2LastJumpMs = -10_000L
         p1Alive = true
         p2Alive = true
+        syncMatchCount = 0
+        lastSyncPairMs = -10_000L
         p1Detector.reset()
         p2Detector.reset()
     }
@@ -74,6 +78,13 @@ class SplitBattleArenaEngine {
             if (res.jumpDetected) {
                 p1Jumps++
                 p1LastJumpMs = poseFrame.timestampMs
+                if (mode == BattleMode.SYNC_BATTLE &&
+                    kotlin.math.abs(p1LastJumpMs - p2LastJumpMs) <= 220L &&
+                    (poseFrame.timestampMs - lastSyncPairMs) >= 180L
+                ) {
+                    syncMatchCount++
+                    lastSyncPairMs = poseFrame.timestampMs
+                }
             }
             if (mode == BattleMode.LAST_JUMPER_STANDING && p1Jumps >= 3 &&
                 (poseFrame.timestampMs - p1LastJumpMs) > 2_400L
@@ -85,6 +96,13 @@ class SplitBattleArenaEngine {
             if (res.jumpDetected) {
                 p2Jumps++
                 p2LastJumpMs = poseFrame.timestampMs
+                if (mode == BattleMode.SYNC_BATTLE &&
+                    kotlin.math.abs(p2LastJumpMs - p1LastJumpMs) <= 220L &&
+                    (poseFrame.timestampMs - lastSyncPairMs) >= 180L
+                ) {
+                    syncMatchCount++
+                    lastSyncPairMs = poseFrame.timestampMs
+                }
             }
             if (mode == BattleMode.LAST_JUMPER_STANDING && p2Jumps >= 3 &&
                 (poseFrame.timestampMs - p2LastJumpMs) > 2_400L
@@ -95,8 +113,18 @@ class SplitBattleArenaEngine {
 
         val timeUp = elapsedMs >= mode.durationSec * 1000L
         val winner = when {
+            mode == BattleMode.LAST_JUMPER_STANDING && !p1Alive && !p2Alive -> when {
+                p1Jumps > p2Jumps -> "Double KO — Player 1 Wins ($p1Jumps vs $p2Jumps)"
+                p2Jumps > p1Jumps -> "Double KO — Player 2 Wins ($p2Jumps vs $p1Jumps)"
+                else -> "Double KO — Draw! ($p1Jumps jumps each)"
+            }
             mode == BattleMode.LAST_JUMPER_STANDING && !p1Alive && p2Alive -> "Player 2 Wins! (Last Standing)"
             mode == BattleMode.LAST_JUMPER_STANDING && !p2Alive && p1Alive -> "Player 1 Wins! (Last Standing)"
+            timeUp && mode == BattleMode.SYNC_BATTLE -> {
+                val maxPairable = kotlin.math.max(1, kotlin.math.max(p1Jumps, p2Jumps))
+                val syncPct = ((syncMatchCount * 100f) / maxPairable).toInt().coerceIn(0, 100)
+                "Team Sync Score: $syncPct% ($syncMatchCount synced beats)"
+            }
             timeUp -> when {
                 p1Jumps > p2Jumps -> "Player 1 Wins ($p1Jumps vs $p2Jumps)"
                 p2Jumps > p1Jumps -> "Player 2 Wins ($p2Jumps vs $p1Jumps)"

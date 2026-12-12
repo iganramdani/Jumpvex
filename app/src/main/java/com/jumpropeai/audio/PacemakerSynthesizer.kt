@@ -123,7 +123,7 @@ class PacemakerSynthesizer(
                         else -> (beatIndex % 8 == 0)
                     }
                     val pcm = if (isAccent) accentClickPcm else normalClickPcm
-                    onTickPlayed(30L)
+                    onTickPlayed(140L)
                     val visualDelayMs = computeVisualBeatDelayMs(bluetoothOffsetMs)
                     val currentBeat = beatIndex
                     if (visualDelayMs > 0L) {

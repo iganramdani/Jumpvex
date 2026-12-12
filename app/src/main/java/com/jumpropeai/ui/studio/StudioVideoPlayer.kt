@@ -50,6 +50,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -226,9 +227,13 @@ fun StudioVideoPlayer(
 
     LaunchedEffect(isPlaying, isPrepared, mediaPlayer) {
         while (isPlaying && isPrepared && mediaPlayer != null) {
-            val pos = runCatching { mediaPlayer?.currentPosition?.toLong() ?: scrubTimeMs }.getOrDefault(scrubTimeMs)
-            onScrubTimeChanged(pos.coerceIn(0L, max(1L, durationMs)))
-            delay(33L)
+            val pos = runCatching { mediaPlayer?.currentPosition?.toLong() ?: currentScrubTimeState }
+                .getOrDefault(currentScrubTimeState)
+                .coerceIn(0L, max(1L, durationMs))
+            if (pos != currentScrubTimeState) {
+                currentOnScrubChanged(pos)
+            }
+            delay(66L)
         }
     }
 
@@ -286,6 +291,7 @@ fun StudioVideoPlayer(
                         .height(fitH)
                         .background(Color.Black)
                 ) {
+                    key(sourceUri) {
                     AndroidView(
                         factory = { ctx ->
                             TextureView(ctx).apply {
@@ -298,9 +304,15 @@ fun StudioVideoPlayer(
                                             mp.setDataSource(context, sourceUri)
                                             mp.setSurface(surf)
                                             mp.isLooping = true
+                                            mp.setOnErrorListener { _, _, _ ->
+                                                isPrepared = false
+                                                isPlaying = false
+                                                onPlaybackStateChanged(false)
+                                                true
+                                            }
                                             mp.setOnPreparedListener { preparedMp ->
                                                 isPrepared = true
-                                                preparedMp.seekToSafe(scrubTimeMs)
+                                                preparedMp.seekToSafe(currentScrubTimeState)
                                             }
                                             mp.prepareAsync()
                                             mediaPlayer = mp
@@ -335,6 +347,7 @@ fun StudioVideoPlayer(
                             .fillMaxSize()
                             .alpha(if (showVideoLayer) 1f else 0f)
                     )
+                    }
 
                     if (showPoseLayer && activePose != null) {
                         PoseOverlay(
@@ -400,17 +413,19 @@ fun StudioVideoPlayer(
                     border = BorderStroke(1.dp, MidnightBorder),
                     modifier = Modifier
                         .align(Alignment.TopEnd)
-                        .padding(6.dp)
+                        .padding(4.dp)
+                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                 ) {
-                    Text(
-                        text = if (isExpandedPlayer) "Compact" else "Expand",
-                        color = TextPrimary,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        softWrap = false,
-                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
-                    )
+                    Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
+                        Text(
+                            text = if (isExpandedPlayer) "Compact" else "Expand",
+                            color = TextPrimary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
                 }
             }
 

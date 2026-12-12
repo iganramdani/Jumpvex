@@ -1,5 +1,6 @@
 package com.jumpropeai.ai
 
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.max
@@ -90,6 +91,7 @@ class PlyometricAnalyzer {
 
     private var lastHeightCm = 0f
     private var lastGctMs = 0
+    private var cachedSnapshot = PlyometricSnapshot()
 
     fun reset() {
         wasAirborne = false
@@ -119,6 +121,7 @@ class PlyometricAnalyzer {
         symCount = 0
         lastHeightCm = 0f
         lastGctMs = 0
+        cachedSnapshot = PlyometricSnapshot()
     }
 
     /**
@@ -136,10 +139,10 @@ class PlyometricAnalyzer {
         }
         val invH = 1f / h.toFloat()
         val invW = 1f / w.toFloat()
-        val lAnk = poseFrame.landmarks[BodyLandmark.LEFT_ANKLE]
-        val rAnk = poseFrame.landmarks[BodyLandmark.RIGHT_ANKLE]
-        val lWri = poseFrame.landmarks[BodyLandmark.LEFT_WRIST]
-        val rWri = poseFrame.landmarks[BodyLandmark.RIGHT_WRIST]
+        val lAnk = poseFrame.landmarks[BodyLandmark.LEFT_ANKLE]?.takeIf { it.confidence >= 0.4f }
+        val rAnk = poseFrame.landmarks[BodyLandmark.RIGHT_ANKLE]?.takeIf { it.confidence >= 0.4f }
+        val lWri = poseFrame.landmarks[BodyLandmark.LEFT_WRIST]?.takeIf { it.confidence >= 0.4f }
+        val rWri = poseFrame.landmarks[BodyLandmark.RIGHT_WRIST]?.takeIf { it.confidence >= 0.4f }
 
         val lAnkY = if (lAnk != null && lAnk.y.isFinite()) lAnk.y * invH else Float.NaN
         val rAnkY = if (rAnk != null && rAnk.y.isFinite()) rAnk.y * invH else Float.NaN
@@ -257,6 +260,7 @@ class PlyometricAnalyzer {
             }
         }
 
+        var snapshotDirty = false
         if (isAirborne && !wasAirborne) {
             // Takeoff edge
             takeoffMs = timestampMs
@@ -269,6 +273,7 @@ class PlyometricAnalyzer {
                     gctRing[gctHead] = gct
                     gctHead = (gctHead + 1) % RING_SIZE
                     if (gctCount < RING_SIZE) gctCount++
+                    snapshotDirty = true
                 }
             }
         } else if (!isAirborne && wasAirborne && takeoffMs > 0L) {
@@ -285,18 +290,19 @@ class PlyometricAnalyzer {
                 if (heightCount < RING_SIZE) heightCount++
             }
 
+            var hasAnkleBias = false
+            var ankleBias = 0f
             if (flightMaxLeftLift > 1e-4f || flightMaxRightLift > 1e-4f) {
                 val denom = max(flightMaxLeftLift, flightMaxRightLift).coerceAtLeast(1e-4f)
                 val asym = (100f * abs(flightMaxLeftLift - flightMaxRightLift) / denom).coerceIn(0f, 100f)
-                val bias = ((flightMaxLeftLift - flightMaxRightLift) / denom).coerceIn(-1f, 1f)
+                ankleBias = ((flightMaxLeftLift - flightMaxRightLift) / denom).coerceIn(-1f, 1f)
+                hasAnkleBias = true
                 ankleAsymRing[ankleAsymHead] = asym
                 ankleAsymHead = (ankleAsymHead + 1) % RING_SIZE
                 if (ankleAsymCount < RING_SIZE) ankleAsymCount++
-
-                sideBiasRing[sideBiasHead] = bias
-                sideBiasHead = (sideBiasHead + 1) % RING_SIZE
-                if (sideBiasCount < RING_SIZE) sideBiasCount++
             }
+            var hasWristBias = false
+            var wristBias = 0f
             if (hasLeftWristCycle && hasRightWristCycle) {
                 val spanLY = lWristMaxY - lWristMinY
                 val spanLX = if (hasLeftWristX) lWristMaxX - lWristMinX else 0f
@@ -307,15 +313,22 @@ class PlyometricAnalyzer {
                 if (ampL > 1e-4f || ampR > 1e-4f) {
                     val wDenom = max(ampL, ampR).coerceAtLeast(1e-4f)
                     val wAsym = (100f * abs(ampL - ampR) / wDenom).coerceIn(0f, 100f)
-                    val wBias = ((ampL - ampR) / wDenom).coerceIn(-1f, 1f)
+                    wristBias = ((ampL - ampR) / wDenom).coerceIn(-1f, 1f)
+                    hasWristBias = true
                     wristAsymRing[wristAsymHead] = wAsym
                     wristAsymHead = (wristAsymHead + 1) % RING_SIZE
                     if (wristAsymCount < RING_SIZE) wristAsymCount++
-
-                    sideBiasRing[sideBiasHead] = wBias
-                    sideBiasHead = (sideBiasHead + 1) % RING_SIZE
-                    if (sideBiasCount < RING_SIZE) sideBiasCount++
                 }
+            }
+            if (hasAnkleBias || hasWristBias) {
+                val compositeBias = when {
+                    hasAnkleBias && hasWristBias -> (0.60f * ankleBias + 0.40f * wristBias).coerceIn(-1f, 1f)
+                    hasAnkleBias -> ankleBias
+                    else -> wristBias
+                }
+                sideBiasRing[sideBiasHead] = compositeBias
+                sideBiasHead = (sideBiasHead + 1) % RING_SIZE
+                if (sideBiasCount < RING_SIZE) sideBiasCount++
             }
             flightMaxLeftLift = 0f
             flightMaxRightLift = 0f
@@ -323,6 +336,7 @@ class PlyometricAnalyzer {
             hasRightWristCycle = false
             hasLeftWristX = false
             hasRightWristX = false
+            snapshotDirty = true
         }
         wasAirborne = isAirborne
 
@@ -333,10 +347,15 @@ class PlyometricAnalyzer {
             symCount++
         }
 
-        return snapshot()
+        if (snapshotDirty) {
+            cachedSnapshot = buildSnapshot()
+        }
+        return cachedSnapshot
     }
 
-    fun snapshot(): PlyometricSnapshot {
+    fun snapshot(): PlyometricSnapshot = cachedSnapshot
+
+    private fun buildSnapshot(): PlyometricSnapshot {
         val avgH = if (heightCount > 0) {
             var s = 0f
             for (i in 0 until heightCount) s += heightRing[i]
@@ -390,9 +409,9 @@ class PlyometricAnalyzer {
         val label = when {
             heightCount < 3 -> "Calibrating Force-Plate..."
             avgGct in 1..155 && avgH <= 6.5f -> "Elite Elastic Spring (GCT ${avgGct}ms)"
-            avgH > 11.5f -> "High Clearance (${String.format("%.1f", avgH)}cm) — Relax jump height"
+            avgH > 11.5f -> "High Clearance (${String.format(Locale.US, "%.1f", avgH)}cm) — Relax jump height"
             avgGct > 225 -> "Heavy Landing (${avgGct}ms) — Stay on balls of feet"
-            else -> "Balanced Plyometrics (RSI ${String.format("%.2f", rsi)})"
+            else -> "Balanced Plyometrics (RSI ${String.format(Locale.US, "%.2f", rsi)})"
         }
 
         return PlyometricSnapshot(

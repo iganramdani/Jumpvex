@@ -6,6 +6,7 @@ import android.media.AudioRecord
 import android.media.AudioTimestamp
 import android.media.MediaRecorder
 import android.os.Build
+import android.os.Process
 import android.os.SystemClock
 import com.jumpropeai.nativebridge.JumpvexNativeBridge
 import com.jumpropeai.sync.MonotonicClockSync
@@ -103,6 +104,10 @@ class StftAudioEngine(
     private val isRecording = AtomicBoolean(false)
     private var recordThread: Thread? = null
     private var activeRecorder: AudioRecord? = null
+    @Volatile
+    private var liveOnAudioOnlyJump: ((Long) -> Unit)? = null
+    @Volatile
+    private var liveOnDoubleClap: (() -> Unit)? = null
     private val captureGeneration = CaptureGeneration()
     private val captureWorkerLock = Any()
 
@@ -182,12 +187,23 @@ class StftAudioEngine(
         echoMuteUntilMs = SystemClock.elapsedRealtime() + durationMs
     }
 
+    fun updateLiveCallbacks(
+        onAudioOnlyJump: ((Long) -> Unit)? = null,
+        onDoubleClap: (() -> Unit)? = null
+    ) {
+        liveOnAudioOnlyJump = onAudioOnlyJump
+        liveOnDoubleClap = onDoubleClap
+    }
+
     @Synchronized
     @SuppressLint("MissingPermission")
     fun startLiveCapture(
         onAudioOnlyJump: ((Long) -> Unit)? = null,
         onDoubleClap: (() -> Unit)? = null
     ) {
+        liveOnAudioOnlyJump = onAudioOnlyJump
+        liveOnDoubleClap = onDoubleClap
+        // [SIG-09] No-teardown callback swap if AudioRecord is already capturing
         if (!isRecording.compareAndSet(false, true)) return
 
         val minBuf = AudioRecord.getMinBufferSize(
@@ -196,15 +212,36 @@ class StftAudioEngine(
             AudioFormat.ENCODING_PCM_16BIT
         ).coerceAtLeast(fftSize * 4)
 
-        val recorder = runCatching {
-            AudioRecord(
-                MediaRecorder.AudioSource.VOICE_RECOGNITION,
-                sampleRate,
-                AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT,
-                minBuf
+        // [SIG-09] Prefer UNPROCESSED (API 24+) to bypass MIUI NS/AGC rope-whip suppression
+        val sources = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            intArrayOf(
+                MediaRecorder.AudioSource.UNPROCESSED,
+                MediaRecorder.AudioSource.CAMCORDER,
+                MediaRecorder.AudioSource.VOICE_RECOGNITION
             )
-        }.getOrNull()
+        } else {
+            intArrayOf(
+                MediaRecorder.AudioSource.CAMCORDER,
+                MediaRecorder.AudioSource.VOICE_RECOGNITION
+            )
+        }
+        var recorder: AudioRecord? = null
+        for (src in sources) {
+            val cand = runCatching {
+                AudioRecord(
+                    src,
+                    sampleRate,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    minBuf
+                )
+            }.getOrNull()
+            if (cand != null && cand.state == AudioRecord.STATE_INITIALIZED) {
+                recorder = cand
+                break
+            }
+            runCatching { cand?.release() }
+        }
 
         if (recorder == null || recorder.state != AudioRecord.STATE_INITIALIZED) {
             isRecording.set(false)
@@ -215,6 +252,7 @@ class StftAudioEngine(
         val generation = captureGeneration.start()
         activeRecorder = recorder
         recordThread = Thread({
+            runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO) }
             synchronized(captureWorkerLock) {
                 if (!captureGeneration.isCurrent(generation)) {
                     recorder.release()
@@ -226,6 +264,7 @@ class StftAudioEngine(
                 val clockSync = MonotonicClockSync()
                 var totalFramesRead = 0L
                 var filled = 0
+                var wasMuted = false
                 try {
                     recorder.startRecording()
                     while (captureGeneration.isCurrent(generation)) {
@@ -251,43 +290,52 @@ class StftAudioEngine(
                         }
                         val startDst = max(0, fftSize - read)
                         val copyLen = min(read, fftSize)
-                        for (i in 0 until copyLen) {
-                            val sVal = if (muted) 0f else readBuf[i] * (1f / 32768f)
-                            windPcmDirectBuf.putFloat(i * 4, sVal)
-                        }
-                        JumpvexNativeBridge.highPassWindFilterDirect(
-                            pcmDirect = windPcmDirectBuf,
-                            stateDirect = windHpfStateBuf,
-                            count = copyLen,
-                            sampleRate = sampleRate.toFloat(),
-                            cutoffHz = JumpvexNativeBridge.WIND_HPF_DEFAULT_CUTOFF_HZ
-                        )
-                        for (i in 0 until copyLen) {
-                            frameRing[startDst + i] = windPcmDirectBuf.getFloat(i * 4)
-                        }
-                        filled = min(fftSize, filled + read)
-                        if (filled >= fftSize) {
-                            val sample = processFftFrame(frameRing, nowMs)
-                            var jumpTime: Long? = null
-                            var clapTriggered = false
-                            synchronized(lock) {
+
+                        var jumpTime: Long? = null
+                        var clapTriggered = false
+                        val cbAudioJump = liveOnAudioOnlyJump
+                        val cbDoubleClap = liveOnDoubleClap
+
+                        // [SIG-09] Guard JNI windHpfStateBuf + subBandStateBuf + FFT state under lock
+                        synchronized(lock) {
+                            if (wasMuted && !muted) {
+                                hasPrevSpectrum = false
+                            }
+                            wasMuted = muted
+                            for (i in 0 until copyLen) {
+                                val sVal = if (muted) 0f else readBuf[i] * (1f / 32768f)
+                                windPcmDirectBuf.putFloat(i * 4, sVal)
+                            }
+                            JumpvexNativeBridge.highPassWindFilterDirect(
+                                pcmDirect = windPcmDirectBuf,
+                                stateDirect = windHpfStateBuf,
+                                count = copyLen,
+                                sampleRate = sampleRate.toFloat(),
+                                cutoffHz = JumpvexNativeBridge.WIND_HPF_DEFAULT_CUTOFF_HZ
+                            )
+                            for (i in 0 until copyLen) {
+                                frameRing[startDst + i] = windPcmDirectBuf.getFloat(i * 4)
+                            }
+                            filled = min(fftSize, filled + read)
+                            if (filled >= fftSize) {
+                                val sample = processFftFrame(frameRing, nowMs, skipNoiseFloorUpdate = muted)
                                 ringBuffer.addLast(sample)
                                 while (ringBuffer.size > maxHistoryFrames) {
                                     ringBuffer.removeFirst()
                                 }
-                                if (onAudioOnlyJump != null) {
+                                if (!muted && cbAudioJump != null) {
                                     jumpTime = evaluateAudioOnlyStepLocked(sample)
                                 }
-                                if (!muted && onDoubleClap != null && doubleClapDetector.processFlux(sample)) {
+                                if (!muted && cbDoubleClap != null && doubleClapDetector.processFlux(sample)) {
                                     clapTriggered = true
                                 }
                             }
-                            if (jumpTime != null && onAudioOnlyJump != null) {
-                                onAudioOnlyJump(jumpTime!!)
-                            }
-                            if (clapTriggered && onDoubleClap != null) {
-                                onDoubleClap()
-                            }
+                        }
+                        if (jumpTime != null && cbAudioJump != null) {
+                            cbAudioJump(jumpTime!!)
+                        }
+                        if (clapTriggered && cbDoubleClap != null) {
+                            cbDoubleClap()
                         }
                     }
                 } catch (_: Exception) {
@@ -361,7 +409,8 @@ class StftAudioEngine(
      */
     inner class StreamingOfflineSession(
         inputSampleRate: Int,
-        highRes200Hz: Boolean = false
+        highRes200Hz: Boolean = false,
+        private val startOffsetMs: Long = 0L
     ) {
         private val inSr = inputSampleRate.coerceAtLeast(8_000)
         private val step = inSr.toDouble() / sampleRate.toDouble()
@@ -432,7 +481,7 @@ class StftAudioEngine(
                 ring16k[ringCount++] = s
                 if (ringCount == fftSize) {
                     ringHead = 0
-                    outFlux.add(processFftFrame(ring16k, frameIdx * dtMs))
+                    outFlux.add(processFftFrame(ring16k, startOffsetMs + frameIdx * dtMs))
                     frameIdx++
                     hopAccum = 0
                 }
@@ -447,7 +496,7 @@ class StftAudioEngine(
                     if (ringHead > 0) {
                         System.arraycopy(ring16k, 0, linearFrame, tailLen, ringHead)
                     }
-                    outFlux.add(processFftFrame(linearFrame, frameIdx * dtMs))
+                    outFlux.add(processFftFrame(linearFrame, startOffsetMs + frameIdx * dtMs))
                     frameIdx++
                 }
             }
@@ -535,7 +584,7 @@ class StftAudioEngine(
      * Pure Kotlin 256-point Radix-2 FFT computing positive log-magnitude spectral flux across 5 bands
      * plus narrowband IJRU competition buzzer tone prominence (`800–1450 Hz`).
      */
-    internal fun processFftFrame(samples: FloatArray, timestampMs: Long): FluxSample {
+    internal fun processFftFrame(samples: FloatArray, timestampMs: Long, skipNoiseFloorUpdate: Boolean = false): FluxSample {
         for (i in 0 until fftSize) {
             fftRe[i] = samples[i] * hannWindow[i]
             fftIm[i] = 0f
@@ -596,7 +645,7 @@ class StftAudioEngine(
         val floorSignal = if (hadPrev) max(rawCoincident, 0.35f * (impPerc + whoPerc)) else 0f
         val curThresh = if (noiseFloorSamplesSeen == 0) 0f else (noiseFloorMean + 3.0f * noiseFloorDevEma).coerceAtLeast(0f)
         val isTransientSpike = noiseFloorSamplesSeen >= 25 && floorSignal > (curThresh * 2.5f + 0.05f)
-        if (hadPrev && !isTransientSpike) {
+        if (hadPrev && !isTransientSpike && !skipNoiseFloorUpdate) {
             if (noiseFloorSamplesSeen < noiseFloorCalibFrames) {
                 val nSeen = (noiseFloorSamplesSeen + 1).toFloat()
                 val delta = floorSignal - noiseFloorMean

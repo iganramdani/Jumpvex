@@ -415,8 +415,11 @@ private fun extractYuvCenterRedGreen(image: ImageProxy): Pair<Float, Float> {
     val uBuf = planes[1].buffer
     val vBuf = planes[2].buffer
     val yRowStride = planes[0].rowStride
-    val uvRowStride = planes[1].rowStride
-    val uvPixStride = planes[1].pixelStride
+    val yPixStride = planes[0].pixelStride
+    val uRowStride = planes[1].rowStride
+    val uPixStride = planes[1].pixelStride
+    val vRowStride = planes[2].rowStride
+    val vPixStride = planes[2].pixelStride
 
     val w = image.width
     val h = image.height
@@ -433,12 +436,13 @@ private fun extractYuvCenterRedGreen(image: ImageProxy): Pair<Float, Float> {
     while (py <= y1) {
         var px = x0
         while (px <= x1) {
-            val yIdx = py * yRowStride + px
-            val uvIdx = (py / 2) * uvRowStride + (px / 2) * uvPixStride
-            if (yIdx < yBuf.limit() && uvIdx < uBuf.limit() && uvIdx < vBuf.limit()) {
+            val yIdx = py * yRowStride + px * yPixStride
+            val uIdx = (py / 2) * uRowStride + (px / 2) * uPixStride
+            val vIdx = (py / 2) * vRowStride + (px / 2) * vPixStride
+            if (yIdx < yBuf.limit() && uIdx < uBuf.limit() && vIdx < vBuf.limit()) {
                 val yVal = (yBuf.get(yIdx).toInt() and 0xFF).toFloat()
-                val uVal = (uBuf.get(uvIdx).toInt() and 0xFF) - 128f
-                val vVal = (vBuf.get(uvIdx).toInt() and 0xFF) - 128f
+                val uVal = (uBuf.get(uIdx).toInt() and 0xFF) - 128f
+                val vVal = (vBuf.get(vIdx).toInt() and 0xFF) - 128f
                 val r = (yVal + 1.402f * vVal).coerceIn(0f, 255f)
                 val g = (yVal - 0.344f * uVal - 0.714f * vVal).coerceIn(0f, 255f)
                 sumR += r
@@ -489,10 +493,10 @@ fun SplitBattleArenaBanner(
                     )
                 }
                 Row {
-                    IconButton(onClick = onResetBattle, modifier = Modifier.size(28.dp)) {
+                    IconButton(onClick = onResetBattle, modifier = Modifier.size(48.dp)) {
                         Icon(Icons.Rounded.Refresh, contentDescription = "Restart Duel", tint = IceMint, modifier = Modifier.size(16.dp))
                     }
-                    IconButton(onClick = onCloseBattle, modifier = Modifier.size(28.dp)) {
+                    IconButton(onClick = onCloseBattle, modifier = Modifier.size(48.dp)) {
                         Icon(Icons.Rounded.Close, contentDescription = "Close Duel", tint = TextSecondary, modifier = Modifier.size(16.dp))
                     }
                 }

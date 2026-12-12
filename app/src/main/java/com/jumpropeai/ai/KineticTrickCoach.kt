@@ -70,7 +70,7 @@ data class KineticFrameResult(
 class KineticTrickCoach {
 
     private companion object {
-        const val BUF_SIZE = 32
+        const val BUF_SIZE = 64
         const val MIN_CONF = 0.45f
         const val FOOT_MIN_CONF = 0.40f
         const val FRONT_VIEW_MIN_SH_RATIO = 0.40f
@@ -192,6 +192,11 @@ class KineticTrickCoach {
         lastCharlestonTwistMs = -10_000L
         prevNonRegularMove = null
         comboCount = 0
+        lastWristDyNorm = 0f
+        lastWristSpanRatio = 1.0f
+        lastJumpClearanceRatio = 1.0f
+        lastCrossFrameMs = -10_000L
+        lastTripAutopsy = null
         postureAccum = 0f
         handAccum = 0f
         softnessAccum = 0f
@@ -611,6 +616,7 @@ class KineticTrickCoach {
                 rWrist = rWrist,
                 jumpAmplitude = jumpAmplitude,
                 isCrissCross = isCrissCross,
+                hasWorld3D = frame.capabilities.hasWorld3D,
                 audioHistory = audioHistory,
                 nowMs = jumpPeakTimeMs
             )
@@ -636,6 +642,7 @@ class KineticTrickCoach {
                 rWrist = rWrist,
                 jumpAmplitude = 0f,
                 isCrissCross = false,
+                hasWorld3D = frame.capabilities.hasWorld3D,
                 audioHistory = audioHistory,
                 nowMs = nowMs
             )
@@ -663,11 +670,17 @@ class KineticTrickCoach {
     private fun hadCrissCrossNearPeak(peakMs: Long): Boolean {
         val minTs = peakMs - 110L
         val maxTs = peakMs + 110L
+        var consecutive = 0
         for (i in 0 until bufCount) {
             val idx = (bufHead - 1 - i + BUF_SIZE) % BUF_SIZE
             val ts = timesMs[idx]
             if (ts < minTs) break
-            if (ts <= maxTs && crossMetricBuf[idx] < -0.35f) return true
+            if (ts <= maxTs && crossMetricBuf[idx] < -0.35f) {
+                consecutive++
+                if (consecutive >= 2) return true
+            } else {
+                consecutive = 0
+            }
         }
         return false
     }
@@ -772,13 +785,14 @@ class KineticTrickCoach {
         rWrist: LandmarkPoint?,
         jumpAmplitude: Float,
         isCrissCross: Boolean,
+        hasWorld3D: Boolean,
         audioHistory: List<FluxSample>,
         nowMs: Long
     ) {
         val torsoTilt = abs(shoulderMidX - hipMidX) / torsoH
         val headForward = if (nose != null && isFrontFacing) abs(nose.x - shoulderMidX) / torsoH else 0f
-        // Incorporate 3D forward lean (Z depth normalized by torsoH) when ML Kit 3D coordinates are present
-        val forwardLean3d = if (shoulderMidZ != 0f || hipMidZ != 0f) {
+        // Incorporate 3D forward lean (Z depth normalized by torsoH) strictly when verified World-3D is present
+        val forwardLean3d = if (hasWorld3D && (shoulderMidZ != 0f || hipMidZ != 0f)) {
             max(0f, (abs(shoulderMidZ - hipMidZ) / torsoH) - 0.18f) * 55f
         } else {
             0f
@@ -859,7 +873,7 @@ class KineticTrickCoach {
             val v = audioHistory[idx].wideHigh
             if (v > thresh && v >= audioHistory[idx - 1].wideHigh && v >= audioHistory[idx + 1].wideHigh) {
                 val ts = audioHistory[idx].timestampMs
-                if (ts - lastPeakMs in 65L..165L || lastPeakMs < 0L) {
+                if (lastPeakMs < 0L || (ts - lastPeakMs) >= 65L) {
                     peaks++
                     lastPeakMs = ts
                 }

@@ -69,8 +69,12 @@ class FusionEngine {
     private var lastAcceptedTimeMs: Long? = null
     private var pendingJump: PendingJump? = null
     private var currentStreakInEngine = 0
+    private var totalAcceptedCount = 0
     private var totalAcceptedSinceLastAdapt = 0
     private var lastSprintAudioTimeMs: Long = -1L
+    private val ampScratch = FloatArray(16)
+    private val intervalScratch = LongArray(16)
+    private val candidateBands = arrayOf(AcousticBand.MID, AcousticBand.HIGH_1, AcousticBand.HIGH_2)
 
     var totalTrips: Int = 0
         private set
@@ -91,6 +95,7 @@ class FusionEngine {
         lastAcceptedTimeMs = null
         pendingJump = null
         currentStreakInEngine = 0
+        totalAcceptedCount = 0
         totalAcceptedSinceLastAdapt = 0
         lastSprintAudioTimeMs = -1L
         totalTrips = 0
@@ -146,8 +151,17 @@ class FusionEngine {
                         v0 > audioHistory[k + 1].valueFor(AcousticBand.MID)
                     ) {
                         if ((v0 - med) / mad >= 1.10f && (tk - lastSprintAudioTimeMs) >= 144L) {
+                            val prevAcc = lastAcceptedTimeMs
                             sprintAccepted++
+                            totalAcceptedCount++
                             currentStreakInEngine++
+                            if (prevAcc != null) {
+                                val dtSprint = tk - prevAcc
+                                if (dtSprint in 144L..950L) {
+                                    intervals.addLast(dtSprint)
+                                    while (intervals.size > 6) intervals.removeFirst()
+                                }
+                            }
                             lastSprintAudioTimeMs = tk
                             lastAcceptedTimeMs = tk
                         }
@@ -176,7 +190,7 @@ class FusionEngine {
         }
 
         // Neural VAR Walk-Away / IG-Outro Hard-Negative Rejection after an established set pause:
-        if (hasNeural && acceptedAmplitudes.size >= 12 && lastAcceptedTimeMs != null && (pt - lastAcceptedTimeMs!!) > 1350L) {
+        if (hasNeural && totalAcceptedCount >= 12 && lastAcceptedTimeMs != null && (pt - lastAcceptedTimeMs!!) > 1350L) {
             if (neuralActiveProb < 0.16f && neuralVarProb < 0.22f && prom < 0.14f) {
                 pendingJump = null
                 return buildDecision(0, 0, false, hasAudio)
@@ -209,12 +223,12 @@ class FusionEngine {
             if (!candidate.isSoft && amp <= 0.72f) {
                 // Post-streak outro guard: ignore weak post-gap ripples / dimmed IG-Reel outro sway after a long set
                 val medAmp = if (acceptedAmplitudes.size >= 8) {
-                    StftAudioEngine.median(acceptedAmplitudes.toList())
+                    medianOfFloatDeque(acceptedAmplitudes)
                 } else 0f
                 val isOutroRipple = (acceptedAmplitudes.size >= 8 && medAmp >= 0.22f && prom < 0.16f) ||
-                    (acceptedAmplitudes.size >= 40 && prevT != null && (pt - prevT) > 1650L &&
+                    (totalAcceptedCount >= 40 && prevT != null && (pt - prevT) > 1650L &&
                         prom < maxOf(0.068f, medAmp * 0.48f) && candidate.ankleAlternation < 0.14f) ||
-                    (hasNeural && acceptedAmplitudes.size >= 20 && prevT != null && (pt - prevT) > 1400L &&
+                    (hasNeural && totalAcceptedCount >= 20 && prevT != null && (pt - prevT) > 1400L &&
                         neuralActiveProb < 0.24f && neuralVarProb < 0.30f)
                 if (!isOutroRipple) {
                     pendingJump = PendingJump(pt, amp, candidate.ankleAlternation)
@@ -233,7 +247,7 @@ class FusionEngine {
                 if (currentStreakInEngine < 3 || intervals.size < 3) {
                     return buildDecision(acceptedCount, pllBridged, tripDetected, hasAudio)
                 }
-                val medTempo = StftAudioEngine.medianLong(intervals.toList())
+                val medTempo = medianOfLongDeque(intervals)
                 if (dtSoft !in (medTempo * 0.70).toLong()..(medTempo * 1.32).toLong()) {
                     return buildDecision(acceptedCount, pllBridged, tripDetected, hasAudio)
                 }
@@ -244,9 +258,9 @@ class FusionEngine {
         val isExtremeLowFps = candidate.avgFrameDtMs >= 82f
         val hadDrop = candidate.droppedFramesSinceLast >= 1
         if (intervals.size >= 3 && currentStreakInEngine >= 4) {
-            val medTempo = StftAudioEngine.medianLong(intervals.toList())
+            val medTempo = medianOfLongDeque(intervals)
             val gap = pt - prevTime
-            val cv = computeIntervalCv(intervals.toList(), medTempo)
+            val cv = computeIntervalCvDeque(intervals, medTempo)
             val isTightDoubleBeat = medTempo in 220L..540L && cv <= 0.22f &&
                 gap in (medTempo * 1.76).toLong()..(medTempo * 2.26).toLong()
             if (isExtremeLowFps || hadDrop || (hasAudio && isTightDoubleBeat)) {
@@ -288,7 +302,7 @@ class FusionEngine {
         // 6. Accept confirmed jump & update rhythm/style state
         val dt = pt - prevTime
         if (intervals.size >= 3 && currentStreakInEngine >= 4) {
-            val tempo = StftAudioEngine.medianLong(intervals.toList())
+            val tempo = medianOfLongDeque(intervals)
             if (dt > (tempo * 1.85).toLong()) {
                 tripDetected = true
                 totalTrips++
@@ -321,6 +335,7 @@ class FusionEngine {
         }
 
         lastAcceptedTimeMs = peakTimeMs
+        totalAcceptedCount++
         totalAcceptedSinceLastAdapt++
 
         latestStyle = when {
@@ -347,15 +362,36 @@ class FusionEngine {
         )
     }
 
-    private fun computeIntervalCv(list: List<Long>, median: Long): Float {
-        if (list.size < 2 || median <= 0L) return 1f
-        val mean = list.average()
+    private fun medianOfFloatDeque(deque: ArrayDeque<Float>): Float {
+        val n = minOf(deque.size, ampScratch.size)
+        if (n == 0) return 0f
+        for (i in 0 until n) ampScratch[i] = deque[i]
+        java.util.Arrays.sort(ampScratch, 0, n)
+        val mid = n ushr 1
+        return if ((n and 1) == 1) ampScratch[mid] else 0.5f * (ampScratch[mid - 1] + ampScratch[mid])
+    }
+
+    private fun medianOfLongDeque(deque: ArrayDeque<Long>): Long {
+        val n = minOf(deque.size, intervalScratch.size)
+        if (n == 0) return 0L
+        for (i in 0 until n) intervalScratch[i] = deque[i]
+        java.util.Arrays.sort(intervalScratch, 0, n)
+        val mid = n ushr 1
+        return if ((n and 1) == 1) intervalScratch[mid] else (intervalScratch[mid - 1] + intervalScratch[mid]) ushr 1
+    }
+
+    private fun computeIntervalCvDeque(deque: ArrayDeque<Long>, median: Long): Float {
+        val n = deque.size
+        if (n < 2 || median <= 0L) return 1f
+        var sum = 0.0
+        for (i in 0 until n) sum += deque[i].toDouble()
+        val mean = sum / n
         var sumSq = 0.0
-        for (v in list) {
-            val d = v - mean
+        for (i in 0 until n) {
+            val d = deque[i].toDouble() - mean
             sumSq += d * d
         }
-        val std = sqrt(sumSq / list.size)
+        val std = sqrt(sumSq / n)
         return (std / median.toDouble()).toFloat()
     }
 
@@ -367,7 +403,7 @@ class FusionEngine {
         var bestLag = learnedLagMs
         var bestScore = -1f
 
-        val candidateBands = listOf(AcousticBand.MID, AcousticBand.HIGH_1, AcousticBand.HIGH_2)
+        // Reuse pre-allocated candidateBands array (Zero-GC)
         val firstPeak = recentPeaks.first()
         val lastPeak = recentPeaks.last()
 

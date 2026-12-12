@@ -49,6 +49,8 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
@@ -83,11 +85,13 @@ data class VideoExportConfig(
  */
 object VideoWatermarkExporter {
     class ExportHandle internal constructor() {
+        internal val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
         @Volatile internal var cancelled = false
-        internal var cancelAction: (() -> Unit)? = null
+        @Volatile internal var cancelAction: (() -> Unit)? = null
         fun cancel() {
             cancelled = true
             cancelAction?.invoke()
+            scope.cancel()
         }
     }
 
@@ -110,7 +114,7 @@ object VideoWatermarkExporter {
         onError: (String) -> Unit
     ): ExportHandle {
         val handle = ExportHandle()
-        CoroutineScope(Dispatchers.Main).launch {
+        handle.scope.launch {
         try {
         withContext(Dispatchers.IO) { SessionDiagnosticLogger.pruneStaleSharedCache(context) }
         val mainHandler = Handler(Looper.getMainLooper())
@@ -218,7 +222,7 @@ object VideoWatermarkExporter {
         onError: (String) -> Unit
     ): ExportHandle {
         val handle = ExportHandle()
-        CoroutineScope(Dispatchers.Main).launch {
+        handle.scope.launch {
         try {
         withContext(Dispatchers.IO) { SessionDiagnosticLogger.pruneStaleSharedCache(context) }
         val mainHandler = Handler(Looper.getMainLooper())
@@ -282,16 +286,18 @@ object VideoWatermarkExporter {
     ) {
         val progressHolder = ProgressHolder()
         var isFinished = false
+        var pollRunnableRef: Runnable? = null
 
         val transformer = Transformer.Builder(context)
             .addListener(object : Transformer.Listener {
                 override fun onCompleted(composition: Composition, exportResult: ExportResult) {
                     isFinished = true
+                    pollRunnableRef?.let { mainHandler.removeCallbacks(it) }
                     if (handle.cancelled) {
                         outFile.delete()
                         return
                     }
-                    CoroutineScope(Dispatchers.IO).launch {
+                    handle.scope.launch(Dispatchers.IO) {
                         if (handle.cancelled) return@launch
                         val savedToGallery = runCatching { saveVideoToGallery(context, outFile) }.getOrDefault(false)
                         withContext(Dispatchers.Main) {
@@ -308,6 +314,7 @@ object VideoWatermarkExporter {
                     exportException: ExportException
                 ) {
                     isFinished = true
+                    pollRunnableRef?.let { mainHandler.removeCallbacks(it) }
                     if (handle.cancelled) {
                         outFile.delete()
                         return
@@ -317,19 +324,9 @@ object VideoWatermarkExporter {
             })
             .build()
 
-        handle.cancelAction = {
-            mainHandler.post {
-                transformer.cancel()
-                outFile.delete()
-                isFinished = true
-            }
-        }
-        if (handle.cancelled) return
-        transformer.start(editedMediaItem, outFile.absolutePath)
-
         val pollRunnable = object : Runnable {
             override fun run() {
-                if (isFinished) return
+                if (isFinished || handle.cancelled) return
                 val state = transformer.getProgress(progressHolder)
                 if (state == Transformer.PROGRESS_STATE_AVAILABLE) {
                     onProgress(progressHolder.progress.coerceIn(0, 99))
@@ -337,6 +334,19 @@ object VideoWatermarkExporter {
                 mainHandler.postDelayed(this, 200L)
             }
         }
+        pollRunnableRef = pollRunnable
+
+        handle.cancelAction = {
+            mainHandler.removeCallbacks(pollRunnable)
+            mainHandler.post {
+                mainHandler.removeCallbacks(pollRunnable)
+                transformer.cancel()
+                outFile.delete()
+                isFinished = true
+            }
+        }
+        if (handle.cancelled) return
+        transformer.start(editedMediaItem, outFile.absolutePath)
         mainHandler.postDelayed(pollRunnable, 200L)
     }
 

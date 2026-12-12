@@ -12,8 +12,8 @@ internal object Camera2Policy {
     ): Selection {
         if (hardwareLevel == null || hardwareLevel == 2) return Selection(null, null, null)
         var fps: Fps? = null
-        // Lock 60 FPS for sprint or bright-light standard sessions to halve rope motion blur
-        if (sprint || !lowLight) {
+        // [SIG-09] Lock 60 FPS strictly for IJRU Sprint; keep normal sessions at 30 FPS on Helio G85
+        if (sprint) {
             var fallback = -1
             var i = 0
             while (i + 1 < fpsPairs.size) {

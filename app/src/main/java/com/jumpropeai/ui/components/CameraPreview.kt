@@ -65,7 +65,7 @@ fun CameraPreview(
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
             scaleType = PreviewView.ScaleType.FILL_CENTER
-            implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+            implementationMode = PreviewView.ImplementationMode.PERFORMANCE
         }
     }
 
@@ -90,10 +90,13 @@ fun CameraPreview(
     DisposableEffect(Unit) {
         onDispose {
             cameraHolder.guard.dispose()
+            cameraHolder.analysis?.clearAnalyzer()
             cameraHolder.provider?.let { provider ->
                 cameraHolder.preview?.let { provider.unbind(it) }
                 cameraHolder.analysis?.let { provider.unbind(it) }
             }
+            cameraHolder.preview = null
+            cameraHolder.analysis = null
             cameraHolder.provider = null
             runCatching { analysisExecutor.execute { poseAnalyzer.close() } }
             analysisExecutor.shutdown()
@@ -152,7 +155,7 @@ fun CameraPreview(
                     val exposureRange = characteristics?.getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)
                     val selection = Camera2Policy.choose(
                         characteristics?.getCameraCharacteristic(CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL),
-                        isIjruSprint, isIjruSprint, pairs,
+                        isIjruSprint, false, pairs,
                         evRange?.lower, evRange?.upper, evStep?.numerator, evStep?.denominator,
                         exposureRange?.lower, exposureRange?.upper
                     )
