@@ -84,7 +84,7 @@ def _zero_loss(logits: torch.Tensor) -> torch.Tensor:
     return (torch.nan_to_num(logits, nan=0.0, posinf=0.0, neginf=0.0) * 0.0).sum()
 
 
-def hard_negative_margin_loss(logits, hard_neg_mask, mask=None, margin=0.08, channels=3):
+def hard_negative_margin_loss(logits, hard_neg_mask, mask=None, margin=0.08, channels=3, ohem_top_frac=0.0):
     """Suppress jump-peak (and optional active_session) probabilities on hard-negative frames."""
     if logits.numel() == 0 or hard_neg_mask is None:
         return _zero_loss(logits)
@@ -112,7 +112,14 @@ def hard_negative_margin_loss(logits, hard_neg_mask, mask=None, margin=0.08, cha
     masked_excess = torch.where(frame_hn, excess, torch.zeros_like(excess))
     has_hn = frame_hn.any(dim=1)
     win_max_sq = masked_excess.max(dim=1).values[has_hn].pow(2).mean()
-    mean_sq = excess[frame_hn].pow(2).mean()
+    hn_excess_sq = excess[frame_hn].pow(2)
+    top_frac = float(ohem_top_frac)
+    if 0.0 < top_frac < 1.0:
+        n_hn = int(hn_excess_sq.numel())
+        k = max(1, min(n_hn, int(round(n_hn * top_frac))))
+        mean_sq = torch.topk(hn_excess_sq, k=k, largest=True, sorted=False).values.mean()
+    else:
+        mean_sq = hn_excess_sq.mean()
     return 0.7 * win_max_sq + 0.3 * mean_sq
 
 
@@ -138,7 +145,7 @@ class StudioMultiScaleGru(nn.Module):
         self.shuffle_veto_thresh = float(shuffle_veto_thresh)
         self.stem = nn.Linear(in_ch + 23, hidden)
         self.gru = nn.GRU(hidden, hidden // 2, num_layers=2, batch_first=True, bidirectional=True, dropout=0.25)
-        self.convs = nn.ModuleList(nn.Conv1d(hidden, hidden, 3, padding=d, dilation=d) for d in (1, 2, 4))
+        self.convs = nn.ModuleList(nn.Conv1d(hidden, hidden, 3, padding=d, dilation=d) for d in (1, 2, 4, 8))
         se_mid = max(8, hidden // 4)
         self.se = nn.Sequential(
             nn.Conv1d(hidden, se_mid, 1),
@@ -148,12 +155,13 @@ class StudioMultiScaleGru(nn.Module):
         )
         self.head_drop = nn.Dropout(float(head_dropout))
         self.head = nn.Linear(hidden, out_ch)
-        # Connected to shared latent backbone so ONNX DCE never prunes it
+        # Connected to shared latent backbone so ONNX DCE never prunes it (1s + 3s multi-scale context)
+        shuf_mid = max(16, hidden // 2)
         self.shuffle_head = nn.Sequential(
-            nn.Linear(hidden, max(8, hidden // 2)),
+            nn.Linear(hidden * 2, shuf_mid),
             nn.SiLU(),
             nn.Dropout(0.35),
-            nn.Linear(max(8, hidden // 2), 1),
+            nn.Linear(shuf_mid, 1),
         )
 
     @staticmethod
@@ -296,8 +304,11 @@ class StudioMultiScaleGru(nn.Module):
         se_scale = self.se(se_ctx)
         h_fused = h + (c_ms * se_scale).transpose(1, 2)
         raw_logits = self.head(self.head_drop(h_fused))
-        # Pool ~1s local temporal context (31 frames @ 30 FPS) before shuffle_head so non-rope detection is rhythm-aware and ONNX-safe
-        shuf_ctx = F.avg_pool1d(h_fused.transpose(1, 2), kernel_size=31, stride=1, padding=15).transpose(1, 2)
+        # Pool multi-scale ~1s (31f) + ~3s (91f) local temporal context before shuffle_head (ONNX-safe)
+        h_t = h_fused.transpose(1, 2)
+        shuf_ctx_1s = F.avg_pool1d(h_t, kernel_size=31, stride=1, padding=15)
+        shuf_ctx_3s = F.avg_pool1d(h_t, kernel_size=91, stride=1, padding=45)
+        shuf_ctx = torch.cat([shuf_ctx_1s, shuf_ctx_3s], dim=1).transpose(1, 2)
         shuffle_logits = self.shuffle_head(shuf_ctx)
         if self.shuffle_veto_scale > 0.0:
             shuffle_prob = torch.sigmoid(shuffle_logits)
@@ -316,7 +327,7 @@ class StudioMultiScaleGru(nn.Module):
         return logits
 
 
-def event_peak_focal_loss(logits, targets, gamma=1.5, mask=None, pos_weight=3.0):
+def event_peak_focal_loss(logits, targets, gamma=1.5, mask=None, pos_weight=3.0, valley_weight=0.0):
     """Stable soft-target focal BCE matching v18: pos_w on jump-peak channels 0..2, unit weight elsewhere."""
     if logits.shape != targets.shape:
         raise ValueError('logits and targets must have equal shapes')
@@ -349,6 +360,18 @@ def event_peak_focal_loss(logits, targets, gamma=1.5, mask=None, pos_weight=3.0)
         if ch > 4:
             ch_w[4:] = 0.25
     elem_w = valid.to(loss.dtype) * ch_w
+    vw = float(valley_weight)
+    if vw > 0.0 and ch >= 3 and logits.ndim == 3 and logits.shape[1] >= 3:
+        is_peak = (safe_targets[..., :3] >= 0.8).to(loss.dtype)
+        near_peak = F.max_pool1d(is_peak.transpose(1, 2), kernel_size=9, stride=1, padding=4).transpose(1, 2) > 0.5
+        is_valley = near_peak & (safe_targets[..., :3] <= 0.15)
+        valley_boost = torch.ones_like(elem_w)
+        valley_boost[..., :3] = torch.where(
+            is_valley,
+            torch.full_like(valley_boost[..., :3], 1.0 + vw),
+            valley_boost[..., :3],
+        )
+        elem_w = elem_w * valley_boost
     return (loss * elem_w).sum() / elem_w.sum().clamp(min=1e-6)
 
 
@@ -538,6 +561,75 @@ def apply_low_lift_positive_augment(
     return out
 
 
+def apply_time_stretch_positive_augment(
+    xb: torch.Tensor,
+    yb: torch.Tensor,
+    mb: torch.Tensor,
+    nf_mask: torch.Tensor,
+    p_time_stretch: float = 0.0,
+    rate_min: float = 0.80,
+    rate_max: float = 1.25,
+):
+    """Speed-warp positive-only windows by rate in [rate_min, rate_max] while preserving exact >=0.8 peak targets."""
+    if float(p_time_stretch) <= 0.0 or xb.shape[0] == 0 or xb.shape[1] < 16:
+        return xb, yb, mb, nf_mask
+    nf_2d = nf_mask.squeeze(-1) if nf_mask.ndim == 3 else nf_mask
+    is_pos_win = nf_2d.max(dim=1).values < 0.5
+    apply_mask = is_pos_win & (torch.rand(xb.shape[0], device=xb.device) < float(p_time_stretch))
+    if not bool(apply_mask.any()):
+        return xb, yb, mb, nf_mask
+    bsz, t_len, _ = xb.shape
+    x_out = xb.clone()
+    y_out = yb.clone()
+    m_out = mb.clone()
+    nf_out = nf_mask.clone()
+    m_2d = mb.squeeze(-1) if mb.ndim == 3 else mb
+    lo_r = max(0.50, float(rate_min))
+    hi_r = max(lo_r, float(rate_max))
+    for b in range(bsz):
+        if not bool(apply_mask[b].item()):
+            continue
+        valid_len = int((m_2d[b] > 0.5).sum().item())
+        if valid_len < 16:
+            continue
+        rate = float(torch.empty(1).uniform_(lo_r, hi_r).item())
+        if abs(rate - 1.0) < 0.02:
+            continue
+        if rate < 1.0:
+            src_span = min(valid_len, max(8, int(round(t_len * rate))))
+            max_start = max(0, valid_len - src_span)
+            start = int(torch.randint(0, max_start + 1, (1,)).item()) if max_start > 0 else 0
+            dst_len = min(t_len, max(8, int(round(src_span / rate))))
+        else:
+            start = 0
+            src_span = valid_len
+            dst_len = max(8, min(t_len, int(round(valid_len / rate))))
+        if src_span < 8 or dst_len < 8:
+            continue
+        x_seg = xb[b:b + 1, start:start + src_span, :].transpose(1, 2)
+        y_seg = yb[b:b + 1, start:start + src_span, :].transpose(1, 2)
+        x_warp = F.interpolate(x_seg, size=dst_len, mode='linear', align_corners=False).transpose(1, 2)[0]
+        y_warp = F.interpolate(y_seg, size=dst_len, mode='linear', align_corners=False).transpose(1, 2)[0]
+        # Preserve sharp >=0.8 jump-event peaks on ch0..2 so speed compression never flattens peak targets
+        y_src_ev = yb[b, start:start + src_span, :3]
+        pk_coords = torch.nonzero(y_src_ev >= 0.90, as_tuple=False)
+        if pk_coords.numel() > 0:
+            src_t = pk_coords[:, 0].to(torch.float32)
+            ch_idx = pk_coords[:, 1]
+            dst_t = torch.round(src_t * float(dst_len - 1) / float(max(1, src_span - 1))).to(torch.long)
+            dst_t = dst_t.clamp(0, dst_len - 1)
+            src_vals = y_src_ev[pk_coords[:, 0], ch_idx]
+            y_warp[dst_t, ch_idx] = torch.maximum(y_warp[dst_t, ch_idx], src_vals)
+        x_out[b].zero_()
+        y_out[b].zero_()
+        m_out[b].zero_()
+        nf_out[b].zero_()
+        x_out[b, :dst_len] = x_warp
+        y_out[b, :dst_len] = y_warp
+        m_out[b, :dst_len] = 1.0
+    return x_out, y_out, m_out, nf_out
+
+
 def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=None,
           count_loss_weight=0.15, neg_intervals=None, studio_only=False, live_only=False,
           lr=8e-4, pos_weight=3.0, focal_gamma=1.5,
@@ -546,7 +638,8 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
           shuffle_veto_scale=3.0, shuffle_veto_thresh=0.50,
           weight_decay=2e-3, p_audio_dropout=0.35, p_ch19_drop=0.70, head_dropout=0.25,
           studio_hidden=48, feature_noise_std=0.0, time_mask_prob=0.0,
-          p_wrist_y_drop=0.0, p_extra24_drop=0.0, p_low_lift_aug=0.0, ckpt_min_agg80=0.20):
+          p_wrist_y_drop=0.0, p_extra24_drop=0.0, p_low_lift_aug=0.0, ckpt_min_agg80=0.20,
+          p_time_stretch=0.0, valley_weight=0.0, ohem_top_frac=0.0):
     if studio_only and live_only:
         raise ValueError('Cannot set both studio_only and live_only')
     torch.manual_seed(seed)
@@ -629,6 +722,10 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                 xb_raw, yb, is_live=False, norm_std=std_d,
                 p_mlkit_mask=0.50, p_audio_dropout=float(p_audio_dropout), fw=mb, hn_mask=nf_b,
             )
+            if float(p_time_stretch) > 0.0:
+                xb_aug, yb_aug, mb_aug, nf_aug = apply_time_stretch_positive_augment(
+                    xb_aug, yb_aug, mb_aug, nf_aug, p_time_stretch=float(p_time_stretch),
+                )
             if float(p_low_lift_aug) > 0.0:
                 xb_aug = apply_low_lift_positive_augment(xb_aug, nf_aug, p_low_lift_aug=float(p_low_lift_aug))
             if float(feature_noise_std) > 0.0 or float(time_mask_prob) > 0.0:
@@ -668,18 +765,28 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                 else:
                     studio_out = studio(xb_aug)
                     shuf_loss = torch.tensor(0.0, device=device)
-                f_loss = event_peak_focal_loss(studio_out, yb_aug, gamma=focal_gamma, mask=mb_aug, pos_weight=pos_weight)
+                f_loss = event_peak_focal_loss(
+                    studio_out, yb_aug, gamma=focal_gamma, mask=mb_aug,
+                    pos_weight=pos_weight, valley_weight=float(valley_weight),
+                )
                 c_loss = float(count_loss_weight) * count_calibration_loss(studio_out, yb_aug, mask=mb_aug)
-                m_loss = float(margin_weight) * hard_negative_margin_loss(studio_out, frame_hn, mask=mb_aug, channels=3)
+                m_loss = float(margin_weight) * hard_negative_margin_loss(
+                    studio_out, frame_hn, mask=mb_aug, channels=3, ohem_top_frac=float(ohem_top_frac),
+                )
                 loss = loss + f_loss + c_loss + m_loss + shuf_loss
                 ep_focal, ep_count, ep_margin, ep_shuf = (
                     float(f_loss.item()), float(c_loss.item()), float(m_loss.item()), float(shuf_loss.item())
                 )
             if live is not None:
                 live_out = live(((xb_aug - mean_d) / std_d).clamp(-8.0, 8.0))
-                lf_loss = event_peak_focal_loss(live_out, yb_aug, gamma=focal_gamma, mask=mb_aug, pos_weight=pos_weight)
+                lf_loss = event_peak_focal_loss(
+                    live_out, yb_aug, gamma=focal_gamma, mask=mb_aug,
+                    pos_weight=pos_weight, valley_weight=float(valley_weight),
+                )
                 lc_loss = float(count_loss_weight) * count_calibration_loss(live_out, yb_aug, mask=mb_aug)
-                lm_loss = float(margin_weight) * hard_negative_margin_loss(live_out, frame_hn, mask=mb_aug, channels=3)
+                lm_loss = float(margin_weight) * hard_negative_margin_loss(
+                    live_out, frame_hn, mask=mb_aug, channels=3, ohem_top_frac=float(ohem_top_frac),
+                )
                 loss = loss + lf_loss + lc_loss + lm_loss
                 if studio is None:
                     ep_focal, ep_count, ep_margin = float(lf_loss.item()), float(lc_loss.item()), float(lm_loss.item())
@@ -887,6 +994,9 @@ def main():
     p.add_argument('--p-extra24-drop', type=float, default=None)
     p.add_argument('--p-low-lift-aug', type=float, default=None)
     p.add_argument('--ckpt-min-agg80', type=float, default=None)
+    p.add_argument('--p-time-stretch', type=float, default=None)
+    p.add_argument('--valley-weight', type=float, default=None)
+    p.add_argument('--ohem-top-frac', type=float, default=None)
     args = p.parse_args()
     cfg_model, cfg_train = {}, {}
     if args.config is not None:
@@ -922,6 +1032,9 @@ def main():
     args.p_extra24_drop = float(_pick(args.p_extra24_drop, cfg_train, 'p_extra24_drop', 0.0))
     args.p_low_lift_aug = float(_pick(args.p_low_lift_aug, cfg_train, 'p_low_lift_aug', 0.0))
     args.ckpt_min_agg80 = float(_pick(args.ckpt_min_agg80, cfg_train, 'ckpt_min_agg80', 0.20))
+    args.p_time_stretch = float(_pick(args.p_time_stretch, cfg_train, 'p_time_stretch', 0.0))
+    args.valley_weight = float(_pick(args.valley_weight, cfg_train, 'valley_weight', 0.0))
+    args.ohem_top_frac = float(_pick(args.ohem_top_frac, cfg_train, 'ohem_top_frac', 0.0))
     if args.batch_size < 1 or (args.num_threads is not None and args.num_threads < 1):
         p.error('batch size and thread count must be positive')
     if (args.mode == 'oof-fold') != (args.fold_index is not None):
@@ -952,7 +1065,10 @@ def main():
               time_mask_prob=args.time_mask_prob, p_wrist_y_drop=args.p_wrist_y_drop,
               p_extra24_drop=args.p_extra24_drop,
               p_low_lift_aug=args.p_low_lift_aug,
-              ckpt_min_agg80=args.ckpt_min_agg80)
+              ckpt_min_agg80=args.ckpt_min_agg80,
+              p_time_stretch=args.p_time_stretch,
+              valley_weight=args.valley_weight,
+              ohem_top_frac=args.ohem_top_frac)
 
     if args.oof_epochs > 0 and args.mode != 'refit-final':
         oof_scores = {}
