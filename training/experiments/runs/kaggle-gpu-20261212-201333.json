@@ -1,0 +1,74 @@
+{
+  "code_diff_summary": "Slot B lab companion to exp-041A: exp-040B + soup_top_k=3 + supcon_weight=0.04 + low_lift_scale_min=0.38 (with ch04) + p_ch19_drop=0.25.",
+  "config": {
+    "model": {
+      "head_dropout": 0.45,
+      "margin_weight": 3.5,
+      "shuffle_loss_weight": 0.75,
+      "shuffle_veto_scale": 5.5,
+      "shuffle_veto_thresh": 0.35,
+      "studio_arch": "v20",
+      "studio_hidden": 48
+    },
+    "training": {
+      "batch_size": 64,
+      "ckpt_min_agg80": 0.3,
+      "count_loss_weight": 0.35,
+      "epochs": 100,
+      "feature_noise_std": 0.06,
+      "focal_gamma": 0.25,
+      "group_dro_eta": 0.0,
+      "hard_neg_mult": 3.5,
+      "low_lift_scale_min": 0.38,
+      "lr": 0.0008,
+      "ohem_top_frac": 0.0,
+      "oof_epochs": 55,
+      "p_audio_dropout": 0.35,
+      "p_ch19_drop": 0.25,
+      "p_extra24_drop": 0.25,
+      "p_low_lift_aug": 0.35,
+      "p_time_stretch": 0.0,
+      "p_wrist_y_drop": 0.0,
+      "pos_weight": 3.5,
+      "soup_top_k": 3,
+      "supcon_proj_dim": 32,
+      "supcon_temp": 0.1,
+      "supcon_weight": 0.04,
+      "swa_start_frac": 0.7,
+      "time_mask_prob": 0.1,
+      "valley_weight": 0.0,
+      "warmup_epochs": 5,
+      "weight_decay": 0.03
+    }
+  },
+  "config_sha256": "6dd5c1b1f92948ce",
+  "data_fingerprint": {
+    "features": "missing",
+    "groups": "244a7a87cb08b333",
+    "intervals": "a195a0c95e6812d9"
+  },
+  "experiment_id": "exp-041b-v21-24ch-h48-soup3-supcon04-lowlift38-ch19drop25",
+  "git_commit": "bfaa106",
+  "holdout_metrics": {},
+  "hypothesis": "Pairing Top-3 Checkpoint Soup (soup_top_k=3) with stronger MLP-head SupCon (supcon_weight=0.04 to further separate grounded dance hard-negatives like 041415_375), deeper low-lift positive augmentation (low_lift_scale_min=0.38 including ch04 ankleDiffY to rescue ultra-calm positive 052607_947), and p_ch19_drop=0.25 (to rescue zero-ch19 positive 045635_193) will push OOF Strict Accuracy past 76.0% while cutting Neg FP below 275.",
+  "metric_diff": {
+    "improved_offenders": [],
+    "parent_run_id": "kaggle-gpu-20261212-190758",
+    "regressed_offenders": []
+  },
+  "metrics": {
+    "negative_fp": null,
+    "promotion_status": "no_eligible_candidate",
+    "strict_acc": null,
+    "total_gt": null,
+    "total_pred": null,
+    "vol_acc": null
+  },
+  "model_sha256": "missing",
+  "notes": "Wave 7 Slot B: Strict=74.5085% (abs_err=1556, Vol=87.7457%, NegFP=285). Top-3 Soup adopted 3/5 folds & 041415_375 dropped 74->69 FP, but low_lift_scale_min=0.38+supcon=0.04+ch19_drop=0.25 softened total_pred (-52) without rescuing 045635_193/052607_947. Confirms ~75% Path-1 tuning ceiling; exp-040B (75.13%) stays champion.",
+  "parent_run_id": "kaggle-gpu-20261212-190758",
+  "run_id": "kaggle-gpu-20261212-201333",
+  "status": "COMPLETED",
+  "timestamp_utc": "2026-12-12T20:17:54.253915+00:00",
+  "top_offenders": []
+}
