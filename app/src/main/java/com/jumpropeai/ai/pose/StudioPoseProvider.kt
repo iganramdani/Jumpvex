@@ -28,7 +28,8 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 class StudioPoseProvider(
     context: Context,
-    private val modelAssetPath: String = FULL_MODEL_ASSET
+    private val modelAssetPath: String = FULL_MODEL_ASSET,
+    private val forceCpuOnly: Boolean = false
 ) : PoseProvider {
 
     companion object {
@@ -108,6 +109,10 @@ class StudioPoseProvider(
     }
 
     private fun initLandmarkerOnPoseThread() {
+        if (forceCpuOnly) {
+            rebuildCpuOnPoseThread("parallel_cpu_worker")
+            return
+        }
         val gpuDecision = SocGpuBlacklist.evaluateCurrentDevice()
         if (gpuDecision.forceCpuXnnpack) {
             val reason = "soc_gpu_blacklist:${gpuDecision.reason ?: "blacklisted"}"

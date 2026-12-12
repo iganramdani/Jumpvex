@@ -19,6 +19,18 @@ import subprocess
 import sys
 import time
 import urllib.request
+
+def parse_kaggle_push_response(raw_text: str) -> tuple[bool, int, str]:
+    try:
+        obj = json.loads(raw_text)
+    except Exception:
+        return True, 0, ""
+    err = str(obj.get("error") or obj.get("errorNullable") or "").strip()
+    has_err = bool(obj.get("hasError")) or bool(err)
+    ver = int(obj.get("versionNumber") or obj.get("versionNumberNullable") or 0)
+    if has_err or ver <= 0:
+        return False, ver, err or f"versionNumber={ver}"
+    return True, ver, ""
 from typing import Optional
 
 NOTEBOOK_REL = "training/Jumpvex_v20_Kaggle_GPU_Retrain.ipynb"
@@ -170,8 +182,13 @@ def main(argv: Optional[list[str]] = None) -> int:
             notebook_text=nb_text,
         )
         print("[GO] Pushing Kaggle Slot A...")
-        print(push_kaggle_kernel(username, api_key, payload_a))
-        pushed_a = True
+        resp_a = push_kaggle_kernel(username, api_key, payload_a)
+        print(resp_a)
+        ok_a, _, err_a = parse_kaggle_push_response(resp_a)
+        if ok_a:
+            pushed_a = True
+        else:
+            print(f"[GO] ERROR: Kaggle rejected Slot A push: {err_a}", file=sys.stderr)
 
     if not args.slot_a_only:
         if (repo / slot_b_rel).exists():
@@ -185,10 +202,19 @@ def main(argv: Optional[list[str]] = None) -> int:
                 notebook_text=nb_text_b,
             )
             print(f"[GO] Pushing Kaggle Slot B ({slot_b_rel})...")
-            print(push_kaggle_kernel(username, api_key, payload_b))
-            pushed_b = True
+            resp_b = push_kaggle_kernel(username, api_key, payload_b)
+            print(resp_b)
+            ok_b, _, err_b = parse_kaggle_push_response(resp_b)
+            if ok_b:
+                pushed_b = True
+            else:
+                print(f"[GO] ERROR: Kaggle rejected Slot B push: {err_b}", file=sys.stderr)
         else:
             print(f"[GO] Skipping Slot B (no config at {slot_b_rel})")
+
+    if not pushed_a and not pushed_b:
+        print("[GO] ERROR: No Kaggle slot was accepted. Clear stuck sessions in Kaggle Active Events and retry.", file=sys.stderr)
+        return 1
 
     if not args.skip_watch:
         only_slot = "both"

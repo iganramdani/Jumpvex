@@ -74,6 +74,45 @@ def _notify_android(title: str, content: str) -> None:
         pass
 
 
+def parse_kaggle_push_response(raw_text: str) -> tuple[bool, int, str]:
+    """Return (ok, version_number, error_msg) for Kaggle /kernels/push HTTP 200 JSON responses."""
+    try:
+        obj = json.loads(raw_text)
+    except Exception:
+        return True, 0, ""
+    err = str(obj.get("error") or obj.get("errorNullable") or "").strip()
+    has_err = bool(obj.get("hasError")) or bool(err)
+    ver = int(obj.get("versionNumber") or obj.get("versionNumberNullable") or 0)
+    if has_err or ver <= 0:
+        return False, ver, err or f"versionNumber={ver}"
+    return True, ver, ""
+
+
+def _read_expected_experiment_id(repo: Path, config_rel: str | None) -> str:
+    cfg_path = repo / (config_rel or DEFAULT_CONFIG_REL)
+    if not cfg_path.is_file():
+        return ""
+    try:
+        return str(json.loads(cfg_path.read_text(encoding="utf-8")).get("experiment_id") or "").strip()
+    except Exception:
+        return ""
+
+
+def is_stale_kaggle_log(raw_log_json: str, expected_experiment_id: str) -> bool:
+    """Detect stale logs from a previous run when Kaggle briefly returns 'complete' before flipping to 'queued'."""
+    if not expected_experiment_id:
+        return False
+    try:
+        chunks = json.loads(raw_log_json)
+        text = "".join(c.get("data", "") for c in chunks)
+    except Exception:
+        text = raw_log_json
+    if expected_experiment_id in text:
+        return False
+    found_ids = re.findall(r"exp-\d+[a-z]?-[a-z0-9-]+", text)
+    return bool(found_ids)
+
+
 def _quick_xray_summary(raw_log_json: str) -> str:
     try:
         chunks = json.loads(raw_log_json)
@@ -222,11 +261,26 @@ def main() -> int:
                             repo=args.repo,
                             config_rel=cfg_rel,
                         )
-                        print(f"[{ts}] AUTO-REPUSH {tag} OK: {resp_txt[:140]}", flush=True)
-                        _notify_android(
-                            f"Jumpvex {tag} Auto-Repush #{attempt}",
-                            f"Queued >= {args.ghost_timeout}s; auto-repushed {slug}",
-                        )
+                        ok_push, ver_num, push_err = parse_kaggle_push_response(resp_txt)
+                        if ok_push:
+                            print(f"[{ts}] AUTO-REPUSH {tag} OK (v{ver_num}): {resp_txt[:120]}", flush=True)
+                            _notify_android(
+                                f"Jumpvex {tag} Auto-Repush #{attempt}",
+                                f"Queued >= {args.ghost_timeout}s; auto-repushed {slug} (v{ver_num})",
+                            )
+                        else:
+                            print(f"[{ts}] AUTO-REPUSH {tag} REJECTED: {push_err}", flush=True)
+                            if "maximum batch gpu" in push_err.lower():
+                                guard.repush_count[slug] = guard.max_repush
+                                guard.manual_alerted[slug] = True
+                                print(
+                                    f"[{ts}] ACTION NEEDED: Kaggle 2-GPU batch limit reached -> Clear stuck sessions in Kaggle Active Events!",
+                                    flush=True,
+                                )
+                            _notify_android(
+                                f"Jumpvex {tag} Push Rejected!",
+                                f"{push_err[:120]}",
+                            )
                     except Exception as repush_exc:
                         print(f"[{ts}] AUTO-REPUSH {tag} FAILED: {repush_exc}", flush=True)
                         _notify_android(
@@ -246,7 +300,10 @@ def main() -> int:
                 if status == "complete":
                     try:
                         log_txt = _fetch_kaggle_log(cred["username"], slug, hdr)
-                        if log_txt:
+                        expected_exp_id = _read_expected_experiment_id(args.repo, cfg_rel)
+                        if log_txt and is_stale_kaggle_log(log_txt, expected_exp_id):
+                            row[-1] = f"{tag}=complete(stale-prev-run, waiting...)"
+                        elif log_txt:
                             dst = args.out_dir / out_name
                             dst.write_text(log_txt, encoding="utf-8")
                             summary = _quick_xray_summary(log_txt)
