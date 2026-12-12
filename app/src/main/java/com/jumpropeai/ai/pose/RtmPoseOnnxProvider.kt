@@ -432,8 +432,9 @@ class RtmPoseOnnxProvider(
     }
 
     private fun discoverModelBytes(context: Context?): ByteArray? {
-        if (modelFileOverride != null && modelFileOverride.exists() && modelFileOverride.length() > 0L) {
-            return runCatching { modelFileOverride.readBytes() }.getOrNull()
+        val overrideFile = modelFileOverride
+        if (overrideFile != null && overrideFile.exists() && overrideFile.length() > 0L) {
+            return runCatching { overrideFile.readBytes() }.getOrNull()
         }
         if (context == null) return null
         val appCtx = context.applicationContext ?: context
