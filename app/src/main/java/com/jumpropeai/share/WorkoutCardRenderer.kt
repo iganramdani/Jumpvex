@@ -144,11 +144,13 @@ object WorkoutCardRenderer {
     private val COLOR_FROST_WHITE = Color.parseColor("#F8FAFC")
     private val COLOR_MUTED_SLATE = Color.parseColor("#94A3B8")
     private val COLOR_CORAL_WARN = Color.parseColor("#FB7185")
+    private val COLOR_AMBER_SPRINT = Color.parseColor("#FBBF24")
 
     // Pre-allocated Zero-GC drawing primitives reused across Media3 video frames
     private val scratchRect = RectF()
     private val scratchRect2 = RectF()
     private val scratchBarRect = RectF()
+    private val scratchArcRect = RectF()
     private val scratchPath = Path()
     private val scratchSplits = IntArray(VideoExportPolicy.SIGNATURE_SPLIT_COUNT)
     private val scratchSparkline = FloatArray(VideoExportPolicy.SIGNATURE_SPARKLINE_POINTS)
@@ -552,62 +554,76 @@ object WorkoutCardRenderer {
             synchronized(dateFormatter) { dateFormatter.format(Date(session.timestampMillis)).uppercase(Locale.US) }
         }
 
-        when (hudPreset) {
-            HudPositionPreset.TOP_STACK -> {
-                drawTopLeftBrandHeader(canvas, w, layout, rightTag, watermarkAlpha)
-                val p = VideoExportPolicy.computeHudPresetRect(canvasW, canvasH, HudPositionPreset.TOP_STACK, overlayScale)
-                drawSignatureCompactCard(
-                    canvas = canvas,
-                    left = p.left,
-                    top = p.top,
-                    right = p.right,
-                    bottom = p.bottom,
-                    s = s,
-                    jumpCount = jumpCount,
-                    rpm = rpm,
-                    rhythmPct = snapshot.rhythmConsistencyPct,
-                    durationMs = durationMs,
-                    streak = streak,
-                    jumpPopBoost = jumpPopBoost
-                )
+        val liveHudAlpha = (watermarkAlpha * (1f - snapshot.finalScoreAlpha)).coerceIn(0f, 1f)
+        if (liveHudAlpha > 0.01f) {
+            val hudSave = if (liveHudAlpha < 0.999f) {
+                canvas.saveLayerAlpha(0f, 0f, w, h, (liveHudAlpha * 255f).roundToInt().coerceIn(0, 255))
+            } else {
+                -1
             }
+            try {
+                when (hudPreset) {
+                    HudPositionPreset.TOP_STACK -> {
+                        drawTopLeftBrandHeader(canvas, w, layout, rightTag, liveHudAlpha)
+                        val p = VideoExportPolicy.computeHudPresetRect(canvasW, canvasH, HudPositionPreset.TOP_STACK, overlayScale)
+                        drawSignatureCompactCard(
+                            canvas = canvas,
+                            left = p.left,
+                            top = p.top,
+                            right = p.right,
+                            bottom = p.bottom,
+                            s = s,
+                            jumpCount = jumpCount,
+                            rpm = rpm,
+                            rhythmPct = snapshot.rhythmConsistencyPct,
+                            durationMs = durationMs,
+                            streak = streak,
+                            jumpPopBoost = jumpPopBoost
+                        )
+                    }
 
-            HudPositionPreset.MINIMAL_CORNER -> {
-                drawTopLeftBrandHeader(canvas, w, layout, rightTag = null, watermarkAlpha = watermarkAlpha)
-                val p = VideoExportPolicy.computeHudPresetRect(canvasW, canvasH, HudPositionPreset.MINIMAL_CORNER, overlayScale)
-                drawSignatureMinimalPill(
-                    canvas = canvas,
-                    left = p.left,
-                    top = p.top,
-                    right = p.right,
-                    bottom = p.bottom,
-                    s = s,
-                    jumpCount = jumpCount,
-                    rpm = rpm,
-                    durationMs = durationMs,
-                    badgeSubtitle = badgeSubtitle,
-                    jumpPopBoost = jumpPopBoost
-                )
-            }
+                    HudPositionPreset.MINIMAL_CORNER -> {
+                        drawTopLeftBrandHeader(canvas, w, layout, rightTag = null, watermarkAlpha = liveHudAlpha)
+                        val p = VideoExportPolicy.computeHudPresetRect(canvasW, canvasH, HudPositionPreset.MINIMAL_CORNER, overlayScale)
+                        drawSignatureMinimalPill(
+                            canvas = canvas,
+                            left = p.left,
+                            top = p.top,
+                            right = p.right,
+                            bottom = p.bottom,
+                            s = s,
+                            jumpCount = jumpCount,
+                            rpm = rpm,
+                            durationMs = durationMs,
+                            badgeSubtitle = badgeSubtitle,
+                            jumpPopBoost = jumpPopBoost
+                        )
+                    }
 
-            HudPositionPreset.BOTTOM_CARD -> {
-                drawTopLeftBrandHeader(canvas, w, layout, rightTag, watermarkAlpha)
-                val p = VideoExportPolicy.computeHudPresetRect(canvasW, canvasH, HudPositionPreset.BOTTOM_CARD, overlayScale)
-                drawSignatureBottomDeck(
-                    canvas = canvas,
-                    left = p.left,
-                    top = p.top,
-                    right = p.right,
-                    bottom = p.bottom,
-                    s = s,
-                    snapshot = snapshot,
-                    jumpCount = jumpCount,
-                    rpm = rpm,
-                    durationMs = durationMs,
-                    calories = calories,
-                    streak = streak,
-                    jumpPopBoost = jumpPopBoost
-                )
+                    HudPositionPreset.BOTTOM_CARD -> {
+                        drawTopLeftBrandHeader(canvas, w, layout, rightTag, liveHudAlpha)
+                        val p = VideoExportPolicy.computeHudPresetRect(canvasW, canvasH, HudPositionPreset.BOTTOM_CARD, overlayScale)
+                        drawSignatureBottomDeck(
+                            canvas = canvas,
+                            left = p.left,
+                            top = p.top,
+                            right = p.right,
+                            bottom = p.bottom,
+                            s = s,
+                            snapshot = snapshot,
+                            jumpCount = jumpCount,
+                            rpm = rpm,
+                            durationMs = durationMs,
+                            calories = calories,
+                            streak = streak,
+                            jumpPopBoost = jumpPopBoost
+                        )
+                    }
+                }
+            } finally {
+                if (hudSave >= 0) {
+                    canvas.restoreToCount(hudSave)
+                }
             }
         }
 
@@ -618,17 +634,17 @@ object WorkoutCardRenderer {
                 canvasH = h,
                 s = s,
                 session = session,
-                rhythmPct = snapshot.rhythmConsistencyPct,
+                snapshot = snapshot,
                 alpha = snapshot.finalScoreAlpha
             )
         }
     }
 
     /**
-     * Flagship Jumpvex Signature Bottom Telemetry Deck (Deep Midnight + Ice Mint, Zero F1 Clutter):
-     * - Left: Hero jump count + ON PACE projection & delta badge
-     * - Center: Live Ice Mint speed sparkline + 6x5s split bars
-     * - Right: RPM, Rhythm %, Time, Streak
+     * G5: Phi Apex Flagship Bottom Telemetry Deck (Deep Midnight + Ice Mint + Golden Ratio):
+     * - Left: Fixed-width centered Jump Box (100+/1000+ safe, zero layout shift) + On-Pace & Hz physics
+     * - Center: Enlarged Area-Sparkline + 6x5s split bars + Rhythm % & Airtime ms
+     * - Right: Enlarged Dual Concentric Arc (RPM outer + Rhythm % inner) with centered RPM readout
      */
     private fun drawSignatureBottomDeck(
         canvas: Canvas,
@@ -647,103 +663,111 @@ object WorkoutCardRenderer {
     ) {
         val deckW = (right - left).coerceAtLeast(1f)
         val deckH = (bottom - top).coerceAtLeast(1f)
-        val cornerR = (26f * s).coerceIn(14f, 34f)
+        val cornerR = (22f * s).coerceIn(12f, 28f)
 
         scratchRect.set(left, top, right, bottom)
-        canvas.drawRoundRect(scratchRect, cornerR, cornerR, configureFill(216, 13, 19, 33))
-        canvas.drawRoundRect(scratchRect, cornerR, cornerR, configureStroke((1.8f * s).coerceAtLeast(1.2f), Color.argb(135, 46, 229, 157)))
+        canvas.drawRoundRect(scratchRect, cornerR, cornerR, configureFill(192, 13, 19, 33))
+        canvas.drawRoundRect(scratchRect, cornerR, cornerR, configureStroke((1.5f * s).coerceAtLeast(1f), Color.argb(115, 46, 229, 157)))
 
-        // Signature Ice Mint top accent bar
-        val accentW = (deckW * 0.24f).coerceAtMost(210f * s)
-        scratchRect2.set(left + cornerR, top, left + cornerR + accentW, top + (4f * s).coerceAtLeast(2.5f))
-        canvas.drawRoundRect(scratchRect2, 3f * s, 3f * s, configureFillColor(COLOR_ICE_MINT))
+        // Signature 3dp Ice Mint vertical left accent bar
+        val accentBarW = (4f * s).coerceAtLeast(2.5f)
+        val accentInsetY = (14f * s).coerceAtMost(deckH * 0.25f)
+        scratchRect2.set(left + 2f * s, top + accentInsetY, left + 2f * s + accentBarW, bottom - accentInsetY)
+        canvas.drawRoundRect(scratchRect2, accentBarW * 0.5f, accentBarW * 0.5f, configureFillColor(COLOR_ICE_MINT))
 
-        val padX = 24f * s
-        val padY = 20f * s
-        val innerLeft = left + padX
+        val padX = 18f * s
+        val padY = 14f * s
+        val innerLeft = left + padX + 4f * s
         val innerRight = right - padX
         val innerTop = top + padY
         val innerBottom = bottom - padY
+        val innerW = (innerRight - innerLeft).coerceAtLeast(60f * s)
+        val innerH = (innerBottom - innerTop).coerceAtLeast(40f * s)
 
-        // 1. Left Hero Block (Total Jumps + On-Pace + Delta)
-        val heroColW = deckW * 0.34f
+        val isSprint = rpm >= 170
+        val primaryAccent = if (isSprint) COLOR_AMBER_SPRINT else COLOR_ICE_MINT
+
+        // 1. Left Fixed-Width Centered Jump Box (strictly fixed width -> zero shift on 100+ / 1000+)
+        val heroBoxW = (innerW * 0.27f).coerceAtLeast(64f * s)
+        val heroBoxH = (innerH * 0.64f).coerceAtLeast(28f * s)
+        scratchRect2.set(innerLeft, innerTop, innerLeft + heroBoxW, innerTop + heroBoxH)
+        val boxCorner = (12f * s).coerceIn(8f, 18f)
+        canvas.drawRoundRect(scratchRect2, boxCorner, boxCorner, configureFill(155, 15, 23, 42))
+        canvas.drawRoundRect(scratchRect2, boxCorner, boxCorner, configureStroke((1.2f * s).coerceAtLeast(1f), Color.argb(72, 46, 229, 157)))
+
+        val jumpStr = jumpCount.toString()
+        val baseHeroSize = minOf((62f + jumpPopBoost * 5f) * s, heroBoxH * 0.78f)
+        val heroSize = fitTextSize(jumpStr, heroBoxW * 0.84f, baseHeroSize, 18f * s)
+        val heroColor = if (jumpPopBoost > 0.25f) primaryAccent else COLOR_FROST_WHITE
         canvas.drawText(
-            "JUMPS",
-            innerLeft,
-            innerTop + 18f * s,
-            configureText(17f * s, COLOR_MUTED_SLATE, bold = true, letterSpace = 0.14f, shadow = false)
-        )
-        val heroSize = minOf((96f + jumpPopBoost * 8f) * s, deckH * 0.44f)
-        val heroColor = if (jumpPopBoost > 0.25f) COLOR_ICE_MINT else COLOR_FROST_WHITE
-        canvas.drawText(
-            jumpCount.toString(),
-            innerLeft,
-            innerTop + 26f * s + heroSize * 0.88f,
-            configureText(heroSize, heroColor, bold = true, mono = true, shadow = false)
+            jumpStr,
+            scratchRect2.centerX(),
+            scratchRect2.centerY() + heroSize * 0.35f,
+            configureText(heroSize, heroColor, bold = true, align = Paint.Align.CENTER, mono = true, shadow = false)
         )
 
+        // Subtle live pulse dot in top-right corner of the Jump Box
+        val dotR = (if (jumpPopBoost > 0.2f) 4.2f else 2.8f) * s
+        val dotColor = if (jumpPopBoost > 0.2f) primaryAccent else Color.argb(140, 148, 163, 184)
+        canvas.drawCircle(scratchRect2.right - 9f * s, scratchRect2.top + 9f * s, dotR, configureFillColor(dotColor))
+
+        // Physics & On-Pace subtitle centered below the Jump Box
+        val freqHz = rpm / 60f
         val paceText = if (snapshot.onPaceTargetJumps > 0) {
             val deltaSign = if (snapshot.paceDeltaRpm >= 0) "+" else ""
-            "ON PACE ${snapshot.onPaceTargetJumps}  $deltaSign${snapshot.paceDeltaRpm}"
+            "$deltaSign${snapshot.paceDeltaRpm} PACE · ${String.format(Locale.US, "%.1f", freqHz)}Hz"
         } else {
-            "${String.format(Locale.US, "%.1f", calories)} KCAL"
+            "${String.format(Locale.US, "%.0f", calories)} KCAL · ${String.format(Locale.US, "%.1f", freqHz)}Hz"
         }
-        val paceColor = if (snapshot.paceDeltaRpm < -8) COLOR_CORAL_WARN else COLOR_ICE_MINT
+        val paceColor = if (snapshot.paceDeltaRpm < -8) COLOR_CORAL_WARN else primaryAccent
+        val paceSize = fitTextSize(paceText, heroBoxW * 0.96f, 14.5f * s, 9.5f * s)
         canvas.drawText(
             paceText,
-            innerLeft,
-            innerBottom - 2f * s,
-            configureText(18f * s, paceColor, bold = true, mono = true, shadow = false)
+            scratchRect2.centerX(),
+            innerBottom - 3f * s,
+            configureText(paceSize, paceColor, bold = true, align = Paint.Align.CENTER, mono = true, shadow = false)
         )
 
-        // 2. Center Block: Live Speed Sparkline (top half) + 5-Second Split Bars (bottom half)
-        val centerLeft = innerLeft + heroColW + 8f * s
-        val centerRight = innerLeft + deckW * 0.69f - padX * 0.4f
+        // 3. Right Fixed-Width Enlarged Dual Concentric Arc (reserve bounds before Center)
+        val rightBoxW = (innerW * 0.23f).coerceAtLeast(56f * s)
+        val rightBoxLeft = innerRight - rightBoxW
+
+        // 2. Center Enlarged Telemetry: Area-Sparkline + 6x5s Split Bars (strictly bounded)
+        val colGap = 14f * s
+        val centerLeft = innerLeft + heroBoxW + colGap
+        val centerRight = (rightBoxLeft - colGap).coerceAtLeast(centerLeft + 48f * s)
         val centerW = (centerRight - centerLeft).coerceAtLeast(40f * s)
 
+        val rhythmPct = snapshot.rhythmConsistencyPct
+        val rhythmStr = if (rhythmPct > 0) "RHY $rhythmPct%" else "RHY --"
+        val airtimeMs = if (rpm > 0) ((60_000f / rpm.toFloat()) * 0.42f).roundToInt().coerceIn(80, 320) else 0
+        val airtimeStr = if (airtimeMs > 0) "${airtimeMs}ms" else formatDuration(durationMs)
+        val microLabelSize = 13f * s
         canvas.drawText(
-            "PACE & 5S SPLITS",
+            rhythmStr,
             centerLeft,
-            innerTop + 18f * s,
-            configureText(15f * s, COLOR_MUTED_SLATE, bold = true, letterSpace = 0.10f, shadow = false)
+            innerTop + microLabelSize,
+            configureText(microLabelSize, COLOR_SKY_MINT, bold = true, mono = true, shadow = false)
+        )
+        canvas.drawText(
+            airtimeStr,
+            centerRight,
+            innerTop + microLabelSize,
+            configureText(microLabelSize, COLOR_MUTED_SLATE, bold = true, align = Paint.Align.RIGHT, mono = true, shadow = false)
         )
 
-        // Live Speed Sparkline
-        val sparkTop = innerTop + 30f * s
-        val sparkH = (deckH * 0.24f).coerceAtLeast(24f * s)
+        val sparkTop = innerTop + microLabelSize + 6f * s
+        val sparkH = (innerH * 0.42f).coerceAtLeast(22f * s)
         val sparkBottom = sparkTop + sparkH
-        if (snapshot.sparklineCount >= 2) {
-            scratchPath.reset()
-            val denom = (snapshot.sparklineCount - 1).coerceAtLeast(1).toFloat()
-            var lastX = centerLeft
-            var lastY = sparkBottom
-            for (i in 0 until snapshot.sparklineCount) {
-                val x = centerLeft + (i.toFloat() / denom) * centerW
-                val y = sparkBottom - snapshot.sparklineSamples[i].coerceIn(0f, 1f) * sparkH
-                if (i == 0) scratchPath.moveTo(x, y) else scratchPath.lineTo(x, y)
-                lastX = x
-                lastY = y
-            }
-            canvas.drawPath(scratchPath, configureStroke((3.0f * s).coerceAtLeast(1.8f), COLOR_ICE_MINT))
-            canvas.drawCircle(lastX, lastY, (5.5f * s).coerceAtLeast(3.5f), configureFillColor(COLOR_FROST_WHITE))
-            canvas.drawCircle(lastX, lastY, (3.2f * s).coerceAtLeast(2.0f), configureFillColor(COLOR_ICE_MINT))
-        } else {
-            canvas.drawLine(
-                centerLeft,
-                sparkBottom - sparkH * 0.35f,
-                centerRight,
-                sparkBottom - sparkH * 0.35f,
-                configureStroke((2f * s).coerceAtLeast(1.2f), Color.argb(90, 46, 229, 157))
-            )
-        }
+        drawAreaSparkline(canvas, centerLeft, sparkTop, centerW, sparkH, snapshot, primaryAccent, s)
 
-        // 6 x 5-Second Split Blocks
-        val splitTop = sparkBottom + 14f * s
-        val splitBottom = innerBottom - 20f * s
-        val splitMaxH = (splitBottom - splitTop).coerceAtLeast(18f * s)
-        val gap = 6f * s
+        // 6 x 5-Second Split Bars
+        val splitTop = sparkBottom + 8f * s
+        val splitBottom = innerBottom - 14f * s
+        val splitMaxH = (splitBottom - splitTop).coerceAtLeast(14f * s)
+        val gap = 5f * s
         val count = snapshot.splitJumps.size.coerceAtLeast(1)
-        val barW = ((centerW - gap * (count - 1)) / count.toFloat()).coerceAtLeast(6f * s)
+        val barW = ((centerW - gap * (count - 1)) / count.toFloat()).coerceAtLeast(5f * s)
         val maxVal = snapshot.maxSplitJumps.coerceAtLeast(1).toFloat()
         for (i in 0 until count) {
             val v = snapshot.splitJumps[i]
@@ -753,58 +777,129 @@ object WorkoutCardRenderer {
             scratchBarRect.set(bx, splitBottom - bh, bx + barW, splitBottom)
             val barColor = when {
                 v == 0 -> Color.argb(65, 148, 163, 184)
-                i == snapshot.activeSplitIndex -> COLOR_ICE_MINT
+                i == snapshot.activeSplitIndex -> primaryAccent
                 frac >= 0.85f -> COLOR_SKY_MINT
                 else -> Color.argb(185, 46, 229, 157)
             }
-            canvas.drawRoundRect(scratchBarRect, 4f * s, 4f * s, configureFillColor(barColor))
+            canvas.drawRoundRect(scratchBarRect, 3.5f * s, 3.5f * s, configureFillColor(barColor))
             canvas.drawText(
                 "${(i + 1) * 5}s",
                 bx + barW * 0.5f,
                 innerBottom,
-                configureText(13f * s, COLOR_MUTED_SLATE, bold = true, align = Paint.Align.CENTER, shadow = false)
+                configureText(10.5f * s, COLOR_MUTED_SLATE, bold = true, align = Paint.Align.CENTER, shadow = false)
             )
         }
 
-        // 3. Right Telemetry Column (RPM, RHYTHM %, TIME, STREAK)
-        val rightColLeft = centerRight + 16f * s
-        canvas.drawLine(
-            rightColLeft - 8f * s,
-            innerTop + 6f * s,
-            rightColLeft - 8f * s,
-            innerBottom - 6f * s,
-            configureStroke((1.4f * s).coerceAtLeast(1f), Color.argb(70, 148, 163, 184))
+        // Draw Right Enlarged Dual Concentric Arc (RPM outer + Rhythm % inner + centered RPM)
+        val arcCx = rightBoxLeft + rightBoxW * 0.5f
+        val arcCy = (innerTop + innerBottom) * 0.5f
+        val outerR = minOf(rightBoxW * 0.45f, innerH * 0.46f).coerceAtLeast(18f * s)
+        drawDualConcentricArc(
+            canvas = canvas,
+            cx = arcCx,
+            cy = arcCy,
+            outerR = outerR,
+            rpm = rpm,
+            rhythmPct = rhythmPct,
+            isSprint = isSprint || jumpPopBoost > 0.25f,
+            s = s
         )
-
-        val rowStep = (innerBottom - innerTop - 16f * s) / 4f
-        drawRightMetricRow(canvas, rightColLeft, innerRight, innerTop + 24f * s, "RPM", "$rpm", COLOR_ICE_MINT, s)
-        val rhythmStr = if (snapshot.rhythmConsistencyPct > 0) "${snapshot.rhythmConsistencyPct}%" else "--"
-        drawRightMetricRow(canvas, rightColLeft, innerRight, innerTop + 24f * s + rowStep, "RHYTHM", rhythmStr, COLOR_SKY_MINT, s)
-        drawRightMetricRow(canvas, rightColLeft, innerRight, innerTop + 24f * s + rowStep * 2f, "TIME", formatDuration(durationMs), COLOR_FROST_WHITE, s)
-        drawRightMetricRow(canvas, rightColLeft, innerRight, innerTop + 24f * s + rowStep * 3f, "STREAK", "$streak", COLOR_FROST_WHITE, s)
     }
 
-    private fun drawRightMetricRow(
+    private fun drawAreaSparkline(
         canvas: Canvas,
         left: Float,
-        right: Float,
-        baselineY: Float,
-        label: String,
-        value: String,
-        valueColor: Int,
+        top: Float,
+        width: Float,
+        height: Float,
+        snapshot: SignatureTelemetrySnapshot,
+        accentColor: Int,
         s: Float
     ) {
+        val bottom = top + height
+        if (snapshot.sparklineCount >= 2) {
+            scratchPath.reset()
+            val denom = (snapshot.sparklineCount - 1).coerceAtLeast(1).toFloat()
+            var lastX = left
+            var lastY = bottom
+            for (i in 0 until snapshot.sparklineCount) {
+                val x = left + (i.toFloat() / denom) * width
+                val y = bottom - snapshot.sparklineSamples[i].coerceIn(0f, 1f) * height
+                if (i == 0) scratchPath.moveTo(x, y) else scratchPath.lineTo(x, y)
+                lastX = x
+                lastY = y
+            }
+            // Stroke crisp line
+            canvas.drawPath(scratchPath, configureStroke((2.8f * s).coerceAtLeast(1.6f), accentColor))
+
+            // Close path to baseline for soft area fill (Zero-GC)
+            scratchPath.lineTo(lastX, bottom)
+            scratchPath.lineTo(left, bottom)
+            scratchPath.close()
+            val fillAlpha = 46
+            canvas.drawPath(
+                scratchPath,
+                configureFill(fillAlpha, Color.red(accentColor), Color.green(accentColor), Color.blue(accentColor))
+            )
+
+            canvas.drawCircle(lastX, lastY, (5.0f * s).coerceAtLeast(3.0f), configureFillColor(COLOR_FROST_WHITE))
+            canvas.drawCircle(lastX, lastY, (2.8f * s).coerceAtLeast(1.8f), configureFillColor(accentColor))
+        } else {
+            canvas.drawLine(
+                left,
+                bottom - height * 0.35f,
+                left + width,
+                bottom - height * 0.35f,
+                configureStroke((2f * s).coerceAtLeast(1.2f), Color.argb(90, 46, 229, 157))
+            )
+        }
+    }
+
+    private fun drawDualConcentricArc(
+        canvas: Canvas,
+        cx: Float,
+        cy: Float,
+        outerR: Float,
+        rpm: Int,
+        rhythmPct: Int,
+        isSprint: Boolean,
+        s: Float
+    ) {
+        val innerR = outerR * 0.73f
+        val outerStroke = (outerR * 0.15f).coerceAtLeast(3.0f * s)
+        val innerStroke = (outerR * 0.11f).coerceAtLeast(2.2f * s)
+        val outerColor = if (isSprint) COLOR_AMBER_SPRINT else COLOR_ICE_MINT
+
+        // Outer RPM Track & Active Arc (0..240 RPM over 270 degrees)
+        scratchArcRect.set(cx - outerR, cy - outerR, cx + outerR, cy + outerR)
+        canvas.drawArc(scratchArcRect, -225f, 270f, false, configureStroke(outerStroke, Color.argb(46, 148, 163, 184)))
+        val rpmSweep = ((rpm.coerceIn(0, 240) / 240f) * 270f).coerceAtLeast(if (rpm > 0) 8f else 0f)
+        if (rpmSweep > 0f) {
+            canvas.drawArc(scratchArcRect, -225f, rpmSweep, false, configureStroke(outerStroke, outerColor))
+        }
+
+        // Inner Rhythm % Track & Active Arc (0..100% over 270 degrees)
+        scratchArcRect.set(cx - innerR, cy - innerR, cx + innerR, cy + innerR)
+        canvas.drawArc(scratchArcRect, -225f, 270f, false, configureStroke(innerStroke, Color.argb(38, 56, 189, 248)))
+        val rhySweep = ((rhythmPct.coerceIn(0, 100) / 100f) * 270f).coerceAtLeast(if (rhythmPct > 0) 8f else 0f)
+        if (rhySweep > 0f) {
+            canvas.drawArc(scratchArcRect, -225f, rhySweep, false, configureStroke(innerStroke, COLOR_SKY_MINT))
+        }
+
+        // Centered RPM number inside Dual Arc (auto-fit so 3 digits never touch inner ring)
+        val rpmStr = "$rpm"
+        val rpmSize = fitTextSize(rpmStr, innerR * 1.38f, outerR * 0.56f, 11f * s)
         canvas.drawText(
-            label,
-            left,
-            baselineY,
-            configureText(15f * s, COLOR_MUTED_SLATE, bold = true, letterSpace = 0.08f, shadow = false)
+            rpmStr,
+            cx,
+            cy + rpmSize * 0.22f,
+            configureText(rpmSize, COLOR_FROST_WHITE, bold = true, align = Paint.Align.CENTER, mono = true, shadow = false)
         )
         canvas.drawText(
-            value,
-            right,
-            baselineY,
-            configureText(22f * s, valueColor, bold = true, align = Paint.Align.RIGHT, mono = true, shadow = false)
+            "RPM",
+            cx,
+            cy + outerR * 0.72f,
+            configureText((outerR * 0.23f).coerceAtLeast(9f * s), outerColor, bold = true, align = Paint.Align.CENTER, letterSpace = 0.08f, shadow = false)
         )
     }
 
@@ -827,20 +922,24 @@ object WorkoutCardRenderer {
         canvas.drawRoundRect(scratchRect, cornerR, cornerR, configureFill(208, 13, 19, 33))
         canvas.drawRoundRect(scratchRect, cornerR, cornerR, configureStroke((1.8f * s).coerceAtLeast(1.2f), Color.argb(165, 46, 229, 157)))
 
-        val heroSize = minOf(96f * s, scratchRect.height() * 0.54f)
-        val heroColor = if (jumpPopBoost > 0.25f) COLOR_ICE_MINT else COLOR_FROST_WHITE
         val padX = 24f * s
+        val cardW = (right - left).coerceAtLeast(1f)
+        val heroBoxW = (cardW * 0.36f).coerceAtLeast(72f * s)
+        val jumpStr = jumpCount.toString()
+        val baseHeroSize = minOf((92f + jumpPopBoost * 4f) * s, scratchRect.height() * 0.54f)
+        val heroSize = fitTextSize(jumpStr, heroBoxW * 0.90f, baseHeroSize, 22f * s)
+        val heroColor = if (jumpPopBoost > 0.25f) COLOR_ICE_MINT else COLOR_FROST_WHITE
         canvas.drawText(
-            jumpCount.toString(),
-            left + padX,
+            jumpStr,
+            left + padX + heroBoxW * 0.5f,
             top + heroSize * 0.96f + 10f * s,
-            configureText(heroSize, heroColor, bold = true, mono = true, shadow = false)
+            configureText(heroSize, heroColor, bold = true, align = Paint.Align.CENTER, mono = true, shadow = false)
         )
         canvas.drawText(
-            "JUMPS • $rpm RPM",
-            left + padX,
+            "JUMPS · $rpm RPM",
+            left + padX + heroBoxW * 0.5f,
             bottom - 18f * s,
-            configureText(20f * s, COLOR_ICE_MINT, bold = true, letterSpace = 0.08f, shadow = false)
+            configureText(18f * s, COLOR_ICE_MINT, bold = true, align = Paint.Align.CENTER, letterSpace = 0.06f, shadow = false)
         )
 
         val rightEdge = right - padX
@@ -873,11 +972,13 @@ object WorkoutCardRenderer {
         val badgeW = minOf(126f * s, scratchRect.width() * 0.36f)
         scratchRect2.set(left + pad, top + pad, left + pad + badgeW, bottom - pad)
         canvas.drawRoundRect(scratchRect2, cornerR * 0.65f, cornerR * 0.65f, configureFillColor(COLOR_ICE_MINT))
+        val jumpStr = jumpCount.toString()
+        val numSize = fitTextSize(jumpStr, badgeW * 0.84f, (44f + jumpPopBoost * 4f) * s, 16f * s)
         canvas.drawText(
-            jumpCount.toString(),
+            jumpStr,
             scratchRect2.centerX(),
-            scratchRect2.centerY() + 9f * s,
-            configureText((44f + jumpPopBoost * 4f) * s, COLOR_DEEP_MIDNIGHT, bold = true, align = Paint.Align.CENTER, mono = true, shadow = false)
+            scratchRect2.centerY() + numSize * 0.22f,
+            configureText(numSize, COLOR_DEEP_MIDNIGHT, bold = true, align = Paint.Align.CENTER, mono = true, shadow = false)
         )
         canvas.drawText(
             "JUMPS",
@@ -894,7 +995,7 @@ object WorkoutCardRenderer {
             configureText(15f * s, COLOR_ICE_MINT, bold = true, letterSpace = 0.06f, shadow = false)
         )
         canvas.drawText(
-            "$rpm RPM • ${formatDuration(durationMs)}",
+            "$rpm RPM · ${formatDuration(durationMs)}",
             tx,
             top + scratchRect.height() * 0.72f,
             configureText(21f * s, COLOR_FROST_WHITE, bold = true, mono = true, shadow = false)
@@ -902,7 +1003,7 @@ object WorkoutCardRenderer {
     }
 
     /**
-     * Closing Final Score Summary Card shown during the last 2.5 seconds of exported videos ([UI-10]).
+     * Apex Outro Summary Card shown during the last 2.5 seconds of exported videos ([UI-10]).
      */
     private fun drawFinalScoreSummaryCard(
         canvas: Canvas,
@@ -910,11 +1011,11 @@ object WorkoutCardRenderer {
         canvasH: Float,
         s: Float,
         session: WorkoutSession,
-        rhythmPct: Int,
+        snapshot: SignatureTelemetrySnapshot,
         alpha: Float
     ) {
-        val cardW = minOf(canvasW * 0.80f, 680f * s)
-        val cardH = minOf(canvasH * 0.34f, 410f * s)
+        val cardW = minOf(canvasW * 0.84f, 700f * s)
+        val cardH = minOf(canvasH * 0.42f, 510f * s)
         val left = (canvasW - cardW) * 0.5f
         val top = (canvasH - cardH) * 0.42f
         val right = left + cardW
@@ -928,47 +1029,108 @@ object WorkoutCardRenderer {
             (alpha * 255f).roundToInt().coerceIn(0, 255)
         )
         try {
-            val cornerR = (30f * s).coerceIn(16f, 38f)
+            val cornerR = (28f * s).coerceIn(16f, 36f)
             scratchRect.set(left, top, right, bottom)
-            canvas.drawRoundRect(scratchRect, cornerR, cornerR, configureFill(235, 13, 19, 33))
-            canvas.drawRoundRect(scratchRect, cornerR, cornerR, configureStroke((2.4f * s).coerceAtLeast(1.5f), COLOR_ICE_MINT))
+            canvas.drawRoundRect(scratchRect, cornerR, cornerR, configureFill(238, 13, 19, 33))
+            canvas.drawRoundRect(scratchRect, cornerR, cornerR, configureStroke((2.2f * s).coerceAtLeast(1.4f), COLOR_ICE_MINT))
 
-            val logoSize = 54f * s
-            drawJumpvexLogoBadge(canvas, left + 26f * s, top + 24f * s, logoSize)
+            val padX = 24f * s
+            val innerL = left + padX
+            val innerR = right - padX
+            val innerW = (innerR - innerL).coerceAtLeast(80f * s)
+
+            // Header: JV + JUMPVEX APEX on left, SESSION COMPLETE on right
+            val logoSize = 46f * s
+            drawJumpvexLogoBadge(canvas, innerL, top + 20f * s, logoSize)
+            canvas.drawText(
+                "JUMPVEX APEX",
+                innerL + logoSize + 12f * s,
+                top + 20f * s + logoSize * 0.65f,
+                configureText(18f * s, COLOR_FROST_WHITE, bold = true, letterSpace = 0.12f, shadow = false)
+            )
             canvas.drawText(
                 "SESSION COMPLETE",
-                left + 26f * s + logoSize + 16f * s,
-                top + 24f * s + logoSize * 0.66f,
-                configureText(22f * s, COLOR_ICE_MINT, bold = true, letterSpace = 0.12f, shadow = false)
+                innerR,
+                top + 20f * s + logoSize * 0.65f,
+                configureText(16f * s, COLOR_ICE_MINT, bold = true, align = Paint.Align.RIGHT, letterSpace = 0.10f, shadow = false)
             )
 
+            // Hero Row: Fixed centered Jump Box on left + Dual Concentric Arc on right
+            val heroRowTop = top + 20f * s + logoSize + 18f * s
+            val heroRowH = cardH * 0.30f
+            val heroBoxW = innerW * 0.54f
+            val jumpStr = session.jumpCount.toString()
+            val jumpSize = fitTextSize(jumpStr, heroBoxW * 0.88f, minOf(102f * s, heroRowH * 0.72f), 26f * s)
             canvas.drawText(
-                session.jumpCount.toString(),
-                (left + right) * 0.5f,
-                top + cardH * 0.54f,
-                configureText(minOf(116f * s, cardH * 0.34f), COLOR_FROST_WHITE, bold = true, align = Paint.Align.CENTER, mono = true, shadow = false)
+                jumpStr,
+                innerL + heroBoxW * 0.5f,
+                heroRowTop + heroRowH * 0.56f,
+                configureText(jumpSize, COLOR_FROST_WHITE, bold = true, align = Paint.Align.CENTER, mono = true, shadow = false)
             )
             canvas.drawText(
                 "VERIFIED JUMPS",
-                (left + right) * 0.5f,
-                top + cardH * 0.64f,
-                configureText(18f * s, COLOR_MUTED_SLATE, bold = true, align = Paint.Align.CENTER, letterSpace = 0.14f, shadow = false)
+                innerL + heroBoxW * 0.5f,
+                heroRowTop + heroRowH * 0.84f,
+                configureText(15f * s, COLOR_MUTED_SLATE, bold = true, align = Paint.Align.CENTER, letterSpace = 0.14f, shadow = false)
             )
 
-            val divY = top + cardH * 0.72f
-            canvas.drawLine(left + 26f * s, divY, right - 26f * s, divY, configureStroke((1.5f * s).coerceAtLeast(1f), Color.argb(80, 46, 229, 157)))
+            val rhythmPct = if (snapshot.rhythmConsistencyPct > 0) snapshot.rhythmConsistencyPct else session.formScore
+            val arcR = minOf(heroRowH * 0.46f, innerW * 0.16f).coerceAtLeast(24f * s)
+            drawDualConcentricArc(
+                canvas = canvas,
+                cx = innerR - arcR - 14f * s,
+                cy = heroRowTop + heroRowH * 0.48f,
+                outerR = arcR,
+                rpm = session.averageRpm,
+                rhythmPct = rhythmPct,
+                isSprint = session.averageRpm >= 170,
+                s = s
+            )
 
-            val colStep = (cardW - 52f * s) / 4f
-            val valY = bottom - 46f * s
-            val lblY = bottom - 20f * s
-            val rhythmStr = if (rhythmPct > 0) "$rhythmPct%" else if (session.formScore > 0) "${session.formScore}%" else "--"
-            drawSummaryCol(canvas, left + 26f * s + colStep * 0.5f, valY, lblY, "${session.averageRpm}", "AVG RPM", COLOR_ICE_MINT, s)
-            drawSummaryCol(canvas, left + 26f * s + colStep * 1.5f, valY, lblY, "${session.peakRpm}", "PEAK", COLOR_FROST_WHITE, s)
-            drawSummaryCol(canvas, left + 26f * s + colStep * 2.5f, valY, lblY, rhythmStr, "RHYTHM", COLOR_SKY_MINT, s)
-            drawSummaryCol(canvas, left + 26f * s + colStep * 3.5f, valY, lblY, formatDuration(session.durationMs), "TIME", COLOR_FROST_WHITE, s)
+            // Telemetry Sparkline + 5s Splits panel
+            val sparkBoxTop = heroRowTop + heroRowH + 10f * s
+            val sparkBoxH = cardH * 0.22f
+            scratchRect2.set(innerL, sparkBoxTop, innerR, sparkBoxTop + sparkBoxH)
+            canvas.drawRoundRect(scratchRect2, 14f * s, 14f * s, configureFill(150, 15, 23, 42))
+            canvas.drawRoundRect(scratchRect2, 14f * s, 14f * s, configureStroke(1f * s, Color.argb(60, 148, 163, 184)))
+            drawAreaSparkline(
+                canvas = canvas,
+                left = innerL + 14f * s,
+                top = sparkBoxTop + 12f * s,
+                width = innerW - 28f * s,
+                height = (sparkBoxH - 24f * s).coerceAtLeast(16f * s),
+                snapshot = snapshot,
+                accentColor = COLOR_ICE_MINT,
+                s = s
+            )
+
+            // Bottom 4-column summary stats
+            val colStep = innerW / 4f
+            val valY = bottom - 42f * s
+            val lblY = bottom - 18f * s
+            val rhythmStr = if (rhythmPct > 0) "$rhythmPct%" else "--"
+            drawSummaryCol(canvas, innerL + colStep * 0.5f, valY, lblY, "${session.averageRpm}", "AVG RPM", COLOR_ICE_MINT, s)
+            drawSummaryCol(canvas, innerL + colStep * 1.5f, valY, lblY, "${session.peakRpm}", "PEAK", COLOR_FROST_WHITE, s)
+            drawSummaryCol(canvas, innerL + colStep * 2.5f, valY, lblY, rhythmStr, "RHYTHM", COLOR_SKY_MINT, s)
+            drawSummaryCol(canvas, innerL + colStep * 3.5f, valY, lblY, formatDuration(session.durationMs), "TIME", COLOR_FROST_WHITE, s)
         } finally {
             canvas.restoreToCount(saveCount)
         }
+    }
+
+    private fun fitTextSize(
+        text: String,
+        maxWidth: Float,
+        baseSize: Float,
+        minSize: Float,
+        bold: Boolean = true,
+        mono: Boolean = true
+    ): Float {
+        val safeMaxW = maxWidth.coerceAtLeast(1f)
+        val paint = configureText(baseSize, COLOR_FROST_WHITE, bold = bold, align = Paint.Align.CENTER, mono = mono, shadow = false)
+        val measured = paint.measureText(text)
+        if (measured <= safeMaxW || measured <= 1f) return baseSize
+        return (baseSize * (safeMaxW / measured)).coerceIn(minSize.coerceAtMost(baseSize), baseSize)
     }
 
     private fun drawSummaryCol(
@@ -981,8 +1143,8 @@ object WorkoutCardRenderer {
         valueColor: Int,
         s: Float
     ) {
-        canvas.drawText(value, cx, valY, configureText(26f * s, valueColor, bold = true, align = Paint.Align.CENTER, mono = true, shadow = false))
-        canvas.drawText(label, cx, lblY, configureText(14f * s, COLOR_MUTED_SLATE, bold = true, align = Paint.Align.CENTER, letterSpace = 0.08f, shadow = false))
+        canvas.drawText(value, cx, valY, configureText(24f * s, valueColor, bold = true, align = Paint.Align.CENTER, mono = true, shadow = false))
+        canvas.drawText(label, cx, lblY, configureText(13f * s, COLOR_MUTED_SLATE, bold = true, align = Paint.Align.CENTER, letterSpace = 0.08f, shadow = false))
     }
 
     /**
@@ -1053,11 +1215,13 @@ object WorkoutCardRenderer {
             cardTop + 72f,
             configureText(26f, COLOR_MUTED_SLATE, bold = true, letterSpace = 0.16f, shadow = false)
         )
+        val posterJumpStr = jumpCount.toString()
+        val posterJumpSize = fitTextSize(posterJumpStr, (innerR - innerL) * 0.92f, 200f, 72f)
         canvas.drawText(
-            jumpCount.toString(),
+            posterJumpStr,
             innerL,
             cardTop + 262f,
-            configureText(200f, COLOR_FROST_WHITE, bold = true, mono = true, shadow = false)
+            configureText(posterJumpSize, COLOR_FROST_WHITE, bold = true, mono = true, shadow = false)
         )
 
         val divY = cardTop + 318f

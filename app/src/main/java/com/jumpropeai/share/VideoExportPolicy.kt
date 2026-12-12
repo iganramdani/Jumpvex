@@ -155,7 +155,7 @@ object VideoExportPolicy {
                 )
             }
             HudPositionPreset.BOTTOM_CARD -> {
-                val height = (284f * s).coerceAtMost(h * 0.34f)
+                val height = (176f * s).coerceAtMost(h * 0.165f)
                 val top = (bottomY - height).coerceAtLeast(maxOf(mTop, h * 0.52f))
                 HudPresetRect(
                     left = mX,
