@@ -45,13 +45,6 @@ jobs:
           restore-keys: |
             cargo-android-${{ runner.os }}-${{ runner.arch }}-
 
-      - name: Install cargo-ndk
-        run: |
-          if ! command -v cargo-ndk >/dev/null 2>&1; then
-            cargo install cargo-ndk --locked
-          fi
-          cargo ndk --version
-
       - name: Test Rust Core & Build arm64-v8a libjumpvex_core.so (16 KB Page Aligned)
         run: |
           cargo test --manifest-path app/src/main/rust/Cargo.toml
@@ -63,15 +56,23 @@ jobs:
             echo "ERROR: Android NDK not found in ANDROID_NDK_HOME / ANDROID_NDK_LATEST_HOME / ANDROID_HOME/ndk"
             exit 1
           fi
-          export ANDROID_NDK_HOME="$NDK_PATH"
-          echo "ANDROID_NDK_HOME=$NDK_PATH" >> "$GITHUB_ENV"
+          NDK_BIN="$NDK_PATH/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          CC_AARCH64="$NDK_BIN/aarch64-linux-android26-clang"
+          AR_AARCH64="$NDK_BIN/llvm-ar"
+          test -x "$CC_AARCH64"
           mkdir -p app/src/main/jniLibs/arm64-v8a
-          (
-            cd app/src/main/rust && \
-            RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384 -C target-feature=+neon,+fp-armv8" \
-              cargo ndk -t arm64-v8a -p 26 -o ../jniLibs build --release --features android
-          )
+          CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CC_AARCH64" \
+          CARGO_TARGET_AARCH64_LINUX_ANDROID_AR="$AR_AARCH64" \
+          CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384" \
+          CC_aarch64_linux_android="$CC_AARCH64" \
+          AR_aarch64_linux_android="$AR_AARCH64" \
+            cargo build \
+              --manifest-path app/src/main/rust/Cargo.toml \
+              --target aarch64-linux-android \
+              --release \
+              --features android
           SO_PATH="app/src/main/jniLibs/arm64-v8a/libjumpvex_core.so"
+          cp app/src/main/rust/target/aarch64-linux-android/release/libjumpvex_core.so "$SO_PATH"
           test -f "$SO_PATH"
           ls -lh "$SO_PATH"
           if command -v readelf >/dev/null 2>&1; then
