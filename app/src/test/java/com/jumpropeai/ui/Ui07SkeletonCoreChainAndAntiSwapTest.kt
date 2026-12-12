@@ -6,6 +6,8 @@ import com.jumpropeai.ai.PoseFrame
 import com.jumpropeai.ui.shared.KinematicContinuityGuard
 import com.jumpropeai.ui.shared.PoseRenderSmoother
 import com.jumpropeai.ui.shared.SkeletonCoordinateMapper
+import com.jumpropeai.ui.shared.SkeletonStyleRenderer
+import com.jumpropeai.ui.shared.resolveBracketingPoseFrames
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -231,5 +233,152 @@ class Ui07SkeletonCoreChainAndAntiSwapTest {
             "15 FPS step must converge faster per frame than 60 FPS step",
             smoother15Fps.normX[idx] > smoother60Fps.normX[idx] + 0.05f
         )
+    }
+
+    @Test
+    fun `ui14 chain consistent anti swap resolves crossed forearms and feet with valid parents`() {
+        val guard = KinematicContinuityGuard()
+        val count = BodyLandmark.entries.size
+        val rawX = FloatArray(count)
+        val rawY = FloatArray(count)
+        val valid = BooleanArray(count)
+
+        val le = BodyLandmark.LEFT_ELBOW.ordinal
+        val re = BodyLandmark.RIGHT_ELBOW.ordinal
+        val lw = BodyLandmark.LEFT_WRIST.ordinal
+        val rw = BodyLandmark.RIGHT_WRIST.ordinal
+        val la = BodyLandmark.LEFT_ANKLE.ordinal
+        val ra = BodyLandmark.RIGHT_ANKLE.ordinal
+        val lf = BodyLandmark.LEFT_FOOT_INDEX.ordinal
+        val rf = BodyLandmark.RIGHT_FOOT_INDEX.ordinal
+
+        // Frame 1: Calibrate normal anatomical chain
+        rawX[le] = 0.30f; rawY[le] = 0.45f; valid[le] = true
+        rawX[re] = 0.70f; rawY[re] = 0.45f; valid[re] = true
+        rawX[lw] = 0.28f; rawY[lw] = 0.56f; valid[lw] = true
+        rawX[rw] = 0.72f; rawY[rw] = 0.56f; valid[rw] = true
+        rawX[la] = 0.38f; rawY[la] = 0.85f; valid[la] = true
+        rawX[ra] = 0.62f; rawY[ra] = 0.85f; valid[ra] = true
+        rawX[lf] = 0.36f; rawY[lf] = 0.90f; valid[lf] = true
+        rawX[rf] = 0.64f; rawY[rf] = 0.90f; valid[rf] = true
+        assertEquals(0, guard.filterInPlace(rawX, rawY, valid))
+
+        // Frame 2: Wrists and toes swap diagonally while elbows/ankles remain stable
+        rawX[lw] = 0.72f; rawY[lw] = 0.56f
+        rawX[rw] = 0.28f; rawY[rw] = 0.56f
+        rawX[lf] = 0.64f; rawY[lf] = 0.90f
+        rawX[rf] = 0.36f; rawY[rf] = 0.90f
+        val corrected = guard.filterInPlace(rawX, rawY, valid)
+        assertEquals(2, corrected)
+        assertEquals(0.28f, rawX[lw], 1e-5f)
+        assertEquals(0.72f, rawX[rw], 1e-5f)
+        assertEquals(0.36f, rawX[lf], 1e-5f)
+        assertEquals(0.64f, rawX[rf], 1e-5f)
+    }
+
+    @Test
+    fun `ui14 adaptive one euro filter damps jitter while tracking fast jumps responsively`() {
+        val smoother = PoseRenderSmoother(useOneEuro = true)
+        val idx = BodyLandmark.LEFT_ANKLE.ordinal
+
+        fun mk(ts: Long, yPx: Float) = PoseFrame(
+            landmarks = mapOf(BodyLandmark.LEFT_ANKLE to LandmarkPoint(500f, yPx, 0.95f, torsoNormalizedZ = -0.25f)),
+            timestampMs = ts,
+            imageWidth = 1000,
+            imageHeight = 1000,
+            isMirrored = false
+        )
+
+        smoother.update(mk(100L, 800f), 0.5f, isAirborne = false, isLiveFrontCamera = false)
+        assertEquals(0.80f, smoother.normY[idx], 1e-5f)
+        assertEquals(-0.25f, smoother.normZ[idx], 1e-5f)
+
+        // Small jitter (+2px = 0.002 norm): One-Euro low cutoff damps strongly (< 45% of step)
+        smoother.update(mk(133L, 802f), 0.5f, isAirborne = false, isLiveFrontCamera = false)
+        val jitterDelta = smoother.normY[idx] - 0.80f
+        assertTrue("Tiny jitter should be damped strongly, got $jitterDelta", jitterDelta in 0.0001f..0.0012f)
+
+        // Fast vertical jump (-150px = -0.15 norm in 33ms): One-Euro raises cutoff for fast tracking
+        val beforeJump = smoother.normY[idx]
+        smoother.update(mk(166L, 650f), 0.5f, isAirborne = true, isLiveFrontCamera = false)
+        val jumpFraction = (beforeJump - smoother.normY[idx]) / (beforeJump - 0.65f)
+        assertTrue("Fast jump must track responsively (> 0.55), got $jumpFraction", jumpFraction > 0.55f)
+    }
+
+    @Test
+    fun `ui14 sub frame 60fps pose interpolation and graceful hold fade out work cleanly`() {
+        val f1 = PoseFrame(
+            landmarks = mapOf(BodyLandmark.LEFT_ANKLE to LandmarkPoint(200f, 800f, 0.95f, torsoNormalizedZ = -0.1f)),
+            timestampMs = 100L,
+            imageWidth = 1000,
+            imageHeight = 1000,
+            isMirrored = false
+        )
+        val f2 = PoseFrame(
+            landmarks = mapOf(BodyLandmark.LEFT_ANKLE to LandmarkPoint(400f, 600f, 0.95f, torsoNormalizedZ = -0.3f)),
+            timestampMs = 160L,
+            imageWidth = 1000,
+            imageHeight = 1000,
+            isMirrored = false
+        )
+        val frames = listOf(f1, f2)
+        val out = IntArray(2)
+
+        // Exact midpoint bracket -> alpha = 1.0f, indices [0, 1]
+        assertEquals(1.0f, resolveBracketingPoseFrames(frames, 130L, out), 1e-5f)
+        assertEquals(0, out[0])
+        assertEquals(1, out[1])
+
+        // Midpoint interpolation via smoother (alpha=1.0) hits exact 0.30, 0.70, -0.20
+        val smoother = PoseRenderSmoother(alpha = 1.0f)
+        smoother.updateInterpolated(f1, f2, timestampMs = 130L, minConfidence = 0.5f, isAirborne = true, isLiveFrontCamera = false)
+        val idx = BodyLandmark.LEFT_ANKLE.ordinal
+        assertEquals(0.30f, smoother.normX[idx], 1e-4f)
+        assertEquals(0.70f, smoother.normY[idx], 1e-4f)
+        assertEquals(-0.20f, smoother.normZ[idx], 1e-4f)
+
+        // Hold zone (<= 150ms after f2): alpha = 1.0f
+        assertEquals(1.0f, resolveBracketingPoseFrames(frames, 280L, out), 1e-5f)
+        assertEquals(1, out[0])
+        assertEquals(1, out[1])
+
+        // Graceful ease-out fade zone (150ms..700ms after f2): 0 < alpha < 1
+        val fadeAlpha = resolveBracketingPoseFrames(frames, 500L, out)
+        assertTrue("Expected partial fade alpha in (0, 1), got $fadeAlpha", fadeAlpha > 0.05f && fadeAlpha < 0.95f)
+        assertEquals(1, out[0])
+
+        // Beyond 700ms -> 0f and [-1, -1]
+        assertEquals(0f, resolveBracketingPoseFrames(frames, 950L, out), 1e-5f)
+        assertEquals(-1, out[0])
+        assertEquals(-1, out[1])
+    }
+
+    @Test
+    fun `ui14 top right corner pip rect and 11 segment 3d z sorting invariants hold`() {
+        val rect = FloatArray(SkeletonCoordinateMapper.PIP_RECT_ARRAY_SIZE)
+        assertTrue(
+            SkeletonCoordinateMapper.computeTopRightCornerPipRect(
+                canvasWidth = 1080f,
+                canvasHeight = 1920f,
+                marginRight = 48f,
+                marginTop = 144f,
+                outRect = rect
+            )
+        )
+        // Strictly anchored in top-right quadrant (never overlaps bottom deck or top-left logo)
+        assertTrue("PiP left must be in right half of canvas", rect[SkeletonCoordinateMapper.PIP_LEFT] > 540f)
+        assertEquals(1080f - 48f, rect[SkeletonCoordinateMapper.PIP_RIGHT], 1e-3f)
+        assertEquals(144f, rect[SkeletonCoordinateMapper.PIP_TOP], 1e-3f)
+        assertTrue("PiP bottom must stay in upper half of canvas", rect[SkeletonCoordinateMapper.PIP_BOTTOM] < 960f)
+
+        // 11-segment Z-sort places farthest (largest Z) first and closest (most negative Z) last
+        val depths = FloatArray(SkeletonStyleRenderer.SEGMENT_COUNT) { 0f }
+        depths[SkeletonStyleRenderer.SEG_TORSO] = 0.0f
+        depths[SkeletonStyleRenderer.SEG_L_FOREARM] = -0.45f // closest (criss-cross arm in front of torso)
+        depths[SkeletonStyleRenderer.SEG_R_UPPER_ARM] = 0.30f // farthest (behind torso)
+        val order = IntArray(SkeletonStyleRenderer.SEGMENT_COUNT)
+        SkeletonStyleRenderer.sortSegmentsByDepthDescending(depths, order)
+        assertEquals(SkeletonStyleRenderer.SEG_R_UPPER_ARM, order[0])
+        assertEquals(SkeletonStyleRenderer.SEG_L_FOREARM, order[SkeletonStyleRenderer.SEGMENT_COUNT - 1])
     }
 }

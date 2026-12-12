@@ -81,6 +81,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import com.jumpropeai.ai.PoseFrame
 import com.jumpropeai.ui.components.PoseOverlay
 import com.jumpropeai.ui.shared.SkeletonCoordinateMapper
+import com.jumpropeai.ui.shared.SignatureGender
 import com.jumpropeai.ui.shared.SkeletonStyle
 import com.jumpropeai.ui.shared.StudioPoseRenderMode
 import com.jumpropeai.ui.shared.findNearestPoseFrame
@@ -116,6 +117,8 @@ fun StudioVideoPlayer(
     result: VideoAnalysisResult? = null,
     selectedSkeletonStyle: SkeletonStyle = SkeletonStyle.PRO_WIREFRAME,
     onSelectSkeletonStyle: (SkeletonStyle) -> Unit = {},
+    selectedSignatureGender: SignatureGender = SignatureGender.AUTO,
+    onSelectSignatureGender: (SignatureGender) -> Unit = {},
     poseRenderMode: StudioPoseRenderMode = StudioPoseRenderMode.VIDEO_AND_POSE,
     onSelectPoseRenderMode: (StudioPoseRenderMode) -> Unit = {},
     onPlaybackStateChanged: (Boolean) -> Unit = {},
@@ -151,7 +154,7 @@ fun StudioVideoPlayer(
             if (StudioErgonomics.isBotAvatarStyle(selectedSkeletonStyle)) {
                 selectedSkeletonStyle
             } else {
-                SkeletonStyle.CYBER_ROBOT
+                SkeletonStyle.SIGNATURE_JUMPVEX
             }
         )
     }
@@ -381,6 +384,7 @@ fun StudioVideoPlayer(
                                 isAirborne = nearEvent != null || nearRopePass,
                                 fitCenter = true,
                                 skeletonStyle = selectedSkeletonStyle,
+                                signatureGender = selectedSignatureGender,
                                 isLiveFrontCamera = false,
                                 isAsymmetryOrTripAlert = nearMarker?.type == TimelineMarkerType.TRIP,
                                 hologramOpacity = if (poseRenderMode == StudioPoseRenderMode.SKELETON_ONLY) {
@@ -885,27 +889,26 @@ fun StudioVideoPlayer(
                 Column {
                     Spacer(Modifier.height(6.dp))
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        StudioErgonomics.AVATAR_SKIN_STYLES.forEach { style ->
-                            val selected = selectedSkeletonStyle == style
+                        SignatureGender.entries.forEach { gender ->
+                            val selected = selectedSignatureGender == gender
                             Surface(
                                 onClick = {
                                     triggerTickHaptic()
-                                    lastAvatarStyle = style
-                                    onSelectSkeletonStyle(style)
+                                    onSelectSignatureGender(gender)
                                 },
                                 shape = RoundedCornerShape(10.dp),
                                 color = if (selected) IceMintSoft else DeepMidnight,
                                 border = BorderStroke(1.dp, if (selected) IceMint else MidnightBorder),
-                                modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .defaultMinSize(minHeight = 48.dp)
                             ) {
-                                Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
+                                Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
                                     Text(
-                                        text = style.label,
+                                        text = gender.label,
                                         color = if (selected) IceMint else TextSecondary,
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.Bold,

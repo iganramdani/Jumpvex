@@ -91,6 +91,7 @@ import com.jumpropeai.share.VideoWatermarkExporter
 import com.jumpropeai.share.WatermarkTemplate
 import com.jumpropeai.share.WatermarkVisibilityMode
 import com.jumpropeai.share.WorkoutCardRenderer
+import com.jumpropeai.ui.shared.SignatureGender
 import com.jumpropeai.ui.shared.SkeletonStyle
 import com.jumpropeai.ui.theme.DangerSoft
 import com.jumpropeai.ui.theme.DeepMidnight
@@ -118,6 +119,7 @@ fun ShareCardDialog(
     telemetryEvents: List<VideoTelemetryEvent> = emptyList(),
     poseFrames: List<PoseFrame> = emptyList(),
     initialSkeletonStyle: SkeletonStyle = SkeletonStyle.PRO_WIREFRAME,
+    initialSignatureGender: SignatureGender = SignatureGender.AUTO,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -150,6 +152,7 @@ fun ShareCardDialog(
         mutableStateOf(if (poseFrames.isNotEmpty()) ExportVisualMode.VIDEO_FULL_POSE else ExportVisualMode.VIDEO_CLEAN)
     }
     var exportSkeletonStyle by remember(initialSkeletonStyle) { mutableStateOf(initialSkeletonStyle) }
+    var exportSignatureGender by remember(initialSignatureGender) { mutableStateOf(initialSignatureGender) }
     var exportBackdrop by remember { mutableStateOf(SkeletonBackdrop.BLACK_000000) }
     var exportShowHud by remember { mutableStateOf(true) }
     var exportMuteAudio by remember { mutableStateOf(false) }
@@ -226,6 +229,7 @@ fun ShareCardDialog(
     val videoPreviewConfig = VideoExportConfig(
         visualMode = exportVisualMode,
         skeletonStyle = exportSkeletonStyle,
+        signatureGender = exportSignatureGender,
         skeletonBackdrop = exportBackdrop,
         showHud = exportShowHud,
         muteAudio = exportMuteAudio,
@@ -779,28 +783,60 @@ fun ShareCardDialog(
 
                                 if (exportVisualMode != ExportVisualMode.VIDEO_CLEAN) {
                                     Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .horizontalScroll(rememberScrollState()),
-                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
                                         SkeletonStyle.entries.forEach { style ->
                                             val selected = exportSkeletonStyle == style
                                             Surface(
                                                 onClick = { if (!isExportingVideo) exportSkeletonStyle = style },
-                                                shape = RoundedCornerShape(9.dp),
+                                                shape = RoundedCornerShape(10.dp),
                                                 color = if (selected) IceMintSoft else DeepMidnight,
-                                                border = BorderStroke(1.dp, if (selected) IceMint else MidnightBorder)
+                                                border = BorderStroke(1.dp, if (selected) IceMint else MidnightBorder),
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .defaultMinSize(minHeight = 48.dp)
                                             ) {
                                                 Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(vertical = 6.dp, horizontal = 10.dp)) {
                                                     Text(
                                                         text = style.label,
                                                         color = if (selected) IceMint else TextSecondary,
-                                                        fontSize = 10.5.sp,
+                                                        fontSize = 11.sp,
                                                         fontWeight = FontWeight.Bold,
                                                         maxLines = 1,
                                                         softWrap = false
                                                     )
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    if (exportSkeletonStyle == SkeletonStyle.SIGNATURE_JUMPVEX) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            SignatureGender.entries.forEach { gender ->
+                                                val selected = exportSignatureGender == gender
+                                                Surface(
+                                                    onClick = { if (!isExportingVideo) exportSignatureGender = gender },
+                                                    shape = RoundedCornerShape(10.dp),
+                                                    color = if (selected) IceMintSoft else DeepMidnight,
+                                                    border = BorderStroke(1.dp, if (selected) IceMint else MidnightBorder),
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .defaultMinSize(minHeight = 48.dp)
+                                                ) {
+                                                    Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(vertical = 6.dp, horizontal = 8.dp)) {
+                                                        Text(
+                                                            text = gender.label,
+                                                            color = if (selected) IceMint else TextSecondary,
+                                                            fontSize = 10.5.sp,
+                                                            fontWeight = FontWeight.Bold,
+                                                            maxLines = 1,
+                                                            softWrap = false
+                                                        )
+                                                    }
                                                 }
                                             }
                                         }

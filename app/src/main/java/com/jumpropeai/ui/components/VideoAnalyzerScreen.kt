@@ -93,6 +93,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.jumpropeai.ai.signal.FeatureFrame
 import com.jumpropeai.debug.CorrectionLabel
+import com.jumpropeai.ui.shared.SignatureGender
 import com.jumpropeai.ui.shared.SkeletonStyle
 import com.jumpropeai.ui.shared.StudioPoseRenderMode
 import com.jumpropeai.ui.studio.StudioErgonomics
@@ -132,6 +133,8 @@ fun VideoAnalyzerScreen(
     onExportActiveLearningFix: (centerTimestampMs: Long, label: CorrectionLabel, userConsentConfirmed: Boolean) -> Unit = { _, _, _ -> },
     selectedSkeletonStyle: SkeletonStyle = SkeletonStyle.PRO_WIREFRAME,
     onSelectSkeletonStyle: (SkeletonStyle) -> Unit = {},
+    selectedSignatureGender: SignatureGender = SignatureGender.AUTO,
+    onSelectSignatureGender: (SignatureGender) -> Unit = {},
     poseRenderMode: StudioPoseRenderMode = StudioPoseRenderMode.VIDEO_AND_POSE,
     onSelectPoseRenderMode: (StudioPoseRenderMode) -> Unit = {},
     progress: VideoAnalysisProgress?,
@@ -423,6 +426,8 @@ fun VideoAnalyzerScreen(
                     result = result,
                     selectedSkeletonStyle = selectedSkeletonStyle,
                     onSelectSkeletonStyle = onSelectSkeletonStyle,
+                    selectedSignatureGender = selectedSignatureGender,
+                    onSelectSignatureGender = onSelectSignatureGender,
                     poseRenderMode = poseRenderMode,
                     onSelectPoseRenderMode = onSelectPoseRenderMode,
                     onPlaybackStateChanged = { isVideoPlaying = it },

@@ -114,7 +114,7 @@ class UiV82ContractsTest {
 
     @Test
     fun skeletonStylesAndPoseLookupContractsHold() {
-        assertEquals(8, SkeletonStyle.entries.size)
+        assertEquals(2, SkeletonStyle.entries.size)
         assertEquals(3, StudioPoseRenderMode.entries.size)
 
         val frames = listOf(100L, 200L, 300L, 450L).map { ts ->
@@ -127,43 +127,20 @@ class UiV82ContractsTest {
     }
 
     @Test
-    fun kenneyHeadSpecMapsExactlyFourStylesOneToOne() {
-        val spec = com.jumpropeai.ui.shared.KenneyHeadSpec
-        val allPaths = spec.allRequiredAssetPaths()
-        assertEquals("Exactly 4 styles x 2 expressions = 8 PNGs", 8, allPaths.size)
-        assertEquals(8, allPaths.toSet().size)
-
-        // All 4 Kenney styles map 1:1 to head & headFocus PNGs
-        assertEquals("characters/kenney/robot_head.png", spec.assetPathFor(SkeletonStyle.CYBER_ROBOT, false))
-        assertEquals("characters/kenney/robot_headFocus.png", spec.assetPathFor(SkeletonStyle.CYBER_ROBOT, true))
-        assertEquals("characters/kenney/male_adv_head.png", spec.assetPathFor(SkeletonStyle.KENNEY_ADVENTURER, false))
-        assertEquals("characters/kenney/male_adv_headFocus.png", spec.assetPathFor(SkeletonStyle.KENNEY_ADVENTURER, true))
-        assertEquals("characters/kenney/female_per_head.png", spec.assetPathFor(SkeletonStyle.KENNEY_ATHLETE, false))
-        assertEquals("characters/kenney/female_per_headFocus.png", spec.assetPathFor(SkeletonStyle.KENNEY_ATHLETE, true))
-        assertEquals("characters/kenney/zombie_head.png", spec.assetPathFor(SkeletonStyle.KENNEY_ZOMBIE, false))
-        assertEquals("characters/kenney/zombie_headFocus.png", spec.assetPathFor(SkeletonStyle.KENNEY_ZOMBIE, true))
-
-        // All 4 vector-only styles return null
-        for (vectorStyle in listOf(
-            SkeletonStyle.PRO_WIREFRAME,
-            SkeletonStyle.BUNNY,
-            SkeletonStyle.NINJA,
-            SkeletonStyle.NEON_AURA
-        )) {
-            assertNull(spec.assetPathFor(vectorStyle, false))
-            assertNull(spec.assetPathFor(vectorStyle, true))
-        }
-
-        // Verify all 8 PNG assets physically exist under src/main/assets/
-        val assetsRoot = listOf(
-            java.io.File("src/main/assets"),
-            java.io.File("app/src/main/assets")
-        ).firstOrNull { it.isDirectory }
-        assertTrue("src/main/assets directory must exist", assetsRoot != null)
-        for (relPath in allPaths) {
-            val f = java.io.File(assetsRoot!!, relPath)
-            assertTrue("Missing bundled Kenney asset: ${f.path}", f.isFile && f.length() > 0L)
-        }
+    fun signatureSkeletonAndChromaSafetyContractsHold() {
+        // [UI-14] Consolidated to 2 flagship styles (Signature + Standard) and 3 SignatureGender modes
+        assertEquals(
+            listOf(SkeletonStyle.SIGNATURE_JUMPVEX, SkeletonStyle.PRO_WIREFRAME),
+            SkeletonStyle.entries.toList()
+        )
+        assertEquals(
+            listOf(
+                com.jumpropeai.ui.shared.SignatureGender.AUTO,
+                com.jumpropeai.ui.shared.SignatureGender.MALE,
+                com.jumpropeai.ui.shared.SignatureGender.FEMALE
+            ),
+            com.jumpropeai.ui.shared.SignatureGender.entries.toList()
+        )
 
         // Verify CHROMA_SAFE_MINT stays cleanly outside #00FF00 Chroma Key tolerance
         val mint = com.jumpropeai.ui.shared.SkeletonStyleRenderer.CHROMA_SAFE_MINT
@@ -171,6 +148,10 @@ class UiV82ContractsTest {
         val g = (mint shr 8) and 0xFF
         val b = mint and 0xFF
         assertTrue("CHROMA_SAFE_MINT must have high cyan-blue channel to resist #00FF00 keying", b >= 180 && (g - maxOf(r, b)) < 40)
+
+        // Verify smooth ARGB lerp endpoints and midpoint
+        val blended = com.jumpropeai.ui.shared.SkeletonStyleRenderer.lerpArgb(0xFF000000.toInt(), 0xFFFFFFFF.toInt(), 0.5f)
+        assertEquals(0x7F, (blended shr 16) and 0xFF)
     }
 
     @Test

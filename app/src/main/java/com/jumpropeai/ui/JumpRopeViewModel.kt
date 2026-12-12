@@ -66,6 +66,7 @@ import com.jumpropeai.system.WorkoutForegroundService
 import com.jumpropeai.update.AppReleaseInfo
 import com.jumpropeai.update.AppUpdateChecker
 import com.jumpropeai.data.SessionSource
+import com.jumpropeai.ui.shared.SignatureGender
 import com.jumpropeai.ui.shared.SkeletonStyle
 import com.jumpropeai.ui.shared.StudioPoseRenderMode
 import com.jumpropeai.update.UpdateCheckResult
@@ -147,6 +148,7 @@ data class JumpRopeUiState(
     val pacemakerRpm: Int = 0,
     val pacemakerBluetoothOffsetMs: Int = 0,
     val selectedSkeletonStyle: SkeletonStyle = SkeletonStyle.PRO_WIREFRAME,
+    val selectedSignatureGender: SignatureGender = SignatureGender.AUTO,
     val studioPoseRenderMode: StudioPoseRenderMode = StudioPoseRenderMode.VIDEO_AND_POSE,
     val plyometrics: PlyometricSnapshot = PlyometricSnapshot(),
     val tripAutopsy: TripAutopsyResult? = null,
@@ -512,6 +514,10 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
 
     fun setSkeletonStyle(style: SkeletonStyle) {
         _uiState.update { it.copy(selectedSkeletonStyle = style) }
+    }
+
+    fun setSignatureGender(gender: SignatureGender) {
+        _uiState.update { it.copy(selectedSignatureGender = gender) }
     }
 
     fun setStudioPoseRenderMode(mode: StudioPoseRenderMode) {

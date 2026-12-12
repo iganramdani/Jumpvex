@@ -32,7 +32,7 @@ class Ui08StudioErgonomicsAndFrameStepTest {
             "Video-only mode must hide avatar skin bar even if bot toggle was enabled",
             StudioErgonomics.shouldShowAvatarSkinBar(
                 poseRenderMode = StudioPoseRenderMode.VIDEO_ONLY,
-                selectedStyle = SkeletonStyle.CYBER_ROBOT,
+                selectedStyle = SkeletonStyle.SIGNATURE_JUMPVEX,
                 botToggleEnabled = true
             )
         )
@@ -40,7 +40,7 @@ class Ui08StudioErgonomicsAndFrameStepTest {
             "Bot active with pose layer must show avatar skin bar",
             StudioErgonomics.shouldShowAvatarSkinBar(
                 poseRenderMode = StudioPoseRenderMode.VIDEO_AND_POSE,
-                selectedStyle = SkeletonStyle.CYBER_ROBOT,
+                selectedStyle = SkeletonStyle.SIGNATURE_JUMPVEX,
                 botToggleEnabled = true
             )
         )
@@ -57,19 +57,19 @@ class Ui08StudioErgonomicsAndFrameStepTest {
             "AVATAR_SKIN_STYLES must exclude PRO_WIREFRAME",
             StudioErgonomics.AVATAR_SKIN_STYLES.contains(SkeletonStyle.PRO_WIREFRAME)
         )
-        assertEquals(7, StudioErgonomics.AVATAR_SKIN_STYLES.size)
+        assertEquals(1, StudioErgonomics.AVATAR_SKIN_STYLES.size)
         assertFalse(StudioErgonomics.isBotAvatarStyle(SkeletonStyle.PRO_WIREFRAME))
-        assertTrue(StudioErgonomics.isBotAvatarStyle(SkeletonStyle.NINJA))
+        assertTrue(StudioErgonomics.isBotAvatarStyle(SkeletonStyle.SIGNATURE_JUMPVEX))
 
         val enabledBot = StudioErgonomics.toggleBotMode(
             currentStyle = SkeletonStyle.PRO_WIREFRAME,
-            lastAvatarStyle = SkeletonStyle.BUNNY
+            lastAvatarStyle = SkeletonStyle.SIGNATURE_JUMPVEX
         )
-        assertEquals(SkeletonStyle.BUNNY, enabledBot)
+        assertEquals(SkeletonStyle.SIGNATURE_JUMPVEX, enabledBot)
 
         val disabledBot = StudioErgonomics.toggleBotMode(
-            currentStyle = SkeletonStyle.BUNNY,
-            lastAvatarStyle = SkeletonStyle.BUNNY
+            currentStyle = SkeletonStyle.SIGNATURE_JUMPVEX,
+            lastAvatarStyle = SkeletonStyle.SIGNATURE_JUMPVEX
         )
         assertEquals(SkeletonStyle.PRO_WIREFRAME, disabledBot)
     }

@@ -75,12 +75,12 @@ object StudioErgonomics {
 
     fun toggleBotMode(
         currentStyle: SkeletonStyle,
-        lastAvatarStyle: SkeletonStyle = SkeletonStyle.CYBER_ROBOT
+        lastAvatarStyle: SkeletonStyle = SkeletonStyle.SIGNATURE_JUMPVEX
     ): SkeletonStyle {
         return if (isBotAvatarStyle(currentStyle)) {
             SkeletonStyle.PRO_WIREFRAME
         } else {
-            if (isBotAvatarStyle(lastAvatarStyle)) lastAvatarStyle else SkeletonStyle.CYBER_ROBOT
+            if (isBotAvatarStyle(lastAvatarStyle)) lastAvatarStyle else SkeletonStyle.SIGNATURE_JUMPVEX
         }
     }
 

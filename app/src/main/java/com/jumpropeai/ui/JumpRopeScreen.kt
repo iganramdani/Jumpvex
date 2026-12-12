@@ -145,6 +145,7 @@ import com.jumpropeai.ui.theme.IceMint
 import com.jumpropeai.data.SessionSource
 import com.jumpropeai.system.ThermalTier
 import com.jumpropeai.ui.components.LiveLogDialog
+import com.jumpropeai.ui.shared.SignatureGender
 import com.jumpropeai.ui.shared.SkeletonStyle
 import com.jumpropeai.ui.theme.IceMintGlow
 import com.jumpropeai.ui.theme.IceMintSoft
@@ -179,7 +180,8 @@ private data class ShareCardRequest(
     val sourceVideoUri: Uri? = null,
     val telemetryEvents: List<VideoTelemetryEvent> = emptyList(),
     val poseFrames: List<PoseFrame> = emptyList(),
-    val skeletonStyle: SkeletonStyle = SkeletonStyle.PRO_WIREFRAME
+    val skeletonStyle: SkeletonStyle = SkeletonStyle.PRO_WIREFRAME,
+    val signatureGender: SignatureGender = SignatureGender.AUTO
 )
 
 @Composable
@@ -389,6 +391,8 @@ fun JumpRopeScreen(viewModel: JumpRopeViewModel) {
                         },
                         selectedSkeletonStyle = uiState.selectedSkeletonStyle,
                         onSelectSkeletonStyle = viewModel::setSkeletonStyle,
+                        selectedSignatureGender = uiState.selectedSignatureGender,
+                        onSelectSignatureGender = viewModel::setSignatureGender,
                         poseRenderMode = uiState.studioPoseRenderMode,
                         onSelectPoseRenderMode = viewModel::setStudioPoseRenderMode,
                         progress = uiState.videoProgress,
@@ -440,7 +444,8 @@ fun JumpRopeScreen(viewModel: JumpRopeViewModel) {
                                 sourceVideoUri = res.sourceUri,
                                 telemetryEvents = res.telemetryEvents,
                                 poseFrames = res.poseFrames,
-                                skeletonStyle = uiState.selectedSkeletonStyle
+                                skeletonStyle = uiState.selectedSkeletonStyle,
+                                signatureGender = uiState.selectedSignatureGender
                             )
                         },
                         onSaveResultToHistory = { res ->
@@ -595,6 +600,7 @@ fun JumpRopeScreen(viewModel: JumpRopeViewModel) {
             telemetryEvents = req.telemetryEvents,
             poseFrames = req.poseFrames,
             initialSkeletonStyle = req.skeletonStyle,
+            initialSignatureGender = req.signatureGender,
             onDismiss = { shareCardTarget = null }
         )
     }
@@ -714,6 +720,7 @@ private fun DynamicRingLiveHud(
                 latestPoseFlow = latestPoseFlow,
                 isAirborne = metrics.isAirborne,
                 skeletonStyle = uiState.selectedSkeletonStyle,
+                signatureGender = uiState.selectedSignatureGender,
                 isLiveFrontCamera = uiState.lensFacing == CameraSelector.LENS_FACING_FRONT,
                 tripsCount = uiState.tripsCount,
                 modifier = Modifier.fillMaxSize()
@@ -1615,6 +1622,7 @@ private fun IsolatedPoseOverlay(
     latestPoseFlow: StateFlow<PoseFrame?>,
     isAirborne: Boolean,
     skeletonStyle: SkeletonStyle = SkeletonStyle.PRO_WIREFRAME,
+    signatureGender: SignatureGender = SignatureGender.AUTO,
     isLiveFrontCamera: Boolean = true,
     tripsCount: Int = 0,
     modifier: Modifier = Modifier
@@ -1635,6 +1643,7 @@ private fun IsolatedPoseOverlay(
         isAirborne = isAirborne,
         fitCenter = false, // Must match CameraPreview ScaleType.FILL_CENTER
         skeletonStyle = skeletonStyle,
+        signatureGender = signatureGender,
         isLiveFrontCamera = isLiveFrontCamera,
         isAsymmetryOrTripAlert = isTripAlertActive,
         modifier = modifier
