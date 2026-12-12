@@ -136,7 +136,7 @@ class StudioMultiScaleGru(nn.Module):
         self.register_buffer('channel_mask', ch_mask)
         self.shuffle_veto_scale = float(shuffle_veto_scale)
         self.shuffle_veto_thresh = float(shuffle_veto_thresh)
-        self.stem = nn.Linear(in_ch + 19, hidden)
+        self.stem = nn.Linear(in_ch + 23, hidden)
         self.gru = nn.GRU(hidden, hidden // 2, num_layers=2, batch_first=True, bidirectional=True, dropout=0.25)
         self.convs = nn.ModuleList(nn.Conv1d(hidden, hidden, 3, padding=d, dilation=d) for d in (1, 2, 4))
         se_mid = max(8, hidden // 4)
@@ -158,7 +158,7 @@ class StudioMultiScaleGru(nn.Module):
 
     @staticmethod
     def _kinematic_coupling(normed: torch.Tensor) -> torch.Tensor:
-        """Compute 17 ONNX-safe physical & 2nd-order kinematic invariants from normalized 24-ch pose."""
+        """Compute 23 ONNX-safe physical & 2nd-order kinematic invariants from normalized 24-ch pose."""
         diff = F.pad(normed[:, 1:, :] - normed[:, :-1, :], (0, 0, 1, 0))
         acc = F.pad(diff[:, 1:, :] - diff[:, :-1, :], (0, 0, 1, 0))
         d_ank_l, d_ank_r = diff[..., 2], diff[..., 3]
@@ -238,6 +238,23 @@ class StudioMultiScaleGru(nn.Module):
         else:
             hl_mu = torch.zeros_like(wz_vol)
             el_vol = torch.zeros_like(wz_vol)
+        # Forensic high-AUROC 31-frame rolling discriminators (exp-035):
+        # ch12 wristDiffZNorm mean (AUROC 0.736), ch18 leg-chaos volatility (inv AUROC 0.826),
+        # ch19-vs-ch18 rope-to-leg-chaos contrast, and bilateral foot-pitch mean (ch08/ch09 AUROC 0.622)
+        wz_mu_out = wz_mu.squeeze(1).clamp(-8.0, 8.0)
+        fp_mid = (0.5 * (normed[..., 8:9] + normed[..., 9:10])).transpose(1, 2)
+        foot_pitch_mu = F.avg_pool1d(fp_mid, kernel_size=31, stride=1, padding=15).squeeze(1).clamp(-8.0, 8.0)
+        if normed.shape[-1] >= 20:
+            opt_leg = normed[..., 18:19].transpose(1, 2)
+            opt_leg_mu = F.avg_pool1d(opt_leg, kernel_size=31, stride=1, padding=15)
+            opt_leg_var = F.avg_pool1d((opt_leg - opt_leg_mu).pow(2), kernel_size=31, stride=1, padding=15)
+            opt_leg_vol = torch.sqrt(opt_leg_var.clamp(min=1e-6)).squeeze(1).clamp(0.0, 8.0)
+            opt_rope = normed[..., 19:20].transpose(1, 2)
+            opt_rope_mu = F.avg_pool1d(opt_rope, kernel_size=31, stride=1, padding=15)
+            opt_rope_leg_diff = (opt_rope_mu - opt_leg_mu).squeeze(1).clamp(-8.0, 8.0)
+        else:
+            opt_leg_vol = torch.zeros_like(wz_vol)
+            opt_rope_leg_diff = torch.zeros_like(wz_vol)
         return torch.stack([
             (d_knee_l * d_knee_r).clamp(-8.0, 8.0),                     # 0: knee anti-coupling (Running Man)
             (d_knee_l - d_knee_r).abs().clamp(0.0, 8.0),                # 1: alternating knee drive
@@ -258,6 +275,10 @@ class StudioMultiScaleGru(nn.Module):
             wh_plv,                                                     # 16: ONNX-safe analytic wrist-to-hip Phase-Locking Value (PLV)
             hip_per,                                                    # 17: 31-frame rolling hip vertical cadence periodicity
             wri_per,                                                    # 18: 31-frame rolling wrist vertical cadence periodicity (AUC 0.797)
+            wz_mu_out,                                                  # 19: 31-frame rolling mean of wristDiffZNorm (ch12, AUC 0.736)
+            opt_leg_vol,                                                # 20: 31-frame rolling volatility of opticalKneeAnkleEnergy (ch18, inv AUC 0.826)
+            opt_rope_leg_diff,                                          # 21: 31-frame rolling contrast of sub-foot rope (ch19) vs knee-ankle chaos (ch18)
+            foot_pitch_mu,                                              # 22: 31-frame rolling mean of bilateral foot pitch (ch08/ch09, AUC 0.622)
         ], dim=-1)
 
     def forward_with_shuffle(self, features: torch.Tensor):
@@ -492,6 +513,31 @@ def checkpoint_selection_score(
     return ready - 0.60 * neg_spike - 6.0 * float(val_neg_over50) - 0.55 * float(val_mean)
 
 
+def apply_low_lift_positive_augment(
+    xb: torch.Tensor,
+    nf_mask: torch.Tensor,
+    p_low_lift_aug: float = 0.0,
+    scale_min: float = 0.55,
+    scale_max: float = 0.90,
+) -> torch.Tensor:
+    """Attenuate vertical bounce deviation (ch0..3) on positive-only windows to break amplitude shortcut bias."""
+    if float(p_low_lift_aug) <= 0.0 or xb.shape[0] == 0 or xb.shape[-1] < 4:
+        return xb
+    nf_2d = nf_mask.squeeze(-1) if nf_mask.ndim == 3 else nf_mask
+    is_pos_win = nf_2d.max(dim=1).values < 0.5
+    apply_mask = is_pos_win & (torch.rand(xb.shape[0], device=xb.device) < float(p_low_lift_aug))
+    if not bool(apply_mask.any()):
+        return xb
+    out = xb.clone()
+    scale = torch.empty((int(apply_mask.sum().item()), 1, 1), device=xb.device, dtype=xb.dtype).uniform_(
+        float(scale_min), float(scale_max)
+    )
+    seg = out[apply_mask, :, :4]
+    seg_mu = seg.mean(dim=1, keepdim=True)
+    out[apply_mask, :, :4] = seg_mu + (seg - seg_mu) * scale
+    return out
+
+
 def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=None,
           count_loss_weight=0.15, neg_intervals=None, studio_only=False, live_only=False,
           lr=8e-4, pos_weight=3.0, focal_gamma=1.5,
@@ -500,7 +546,7 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
           shuffle_veto_scale=3.0, shuffle_veto_thresh=0.50,
           weight_decay=2e-3, p_audio_dropout=0.35, p_ch19_drop=0.70, head_dropout=0.25,
           studio_hidden=48, feature_noise_std=0.0, time_mask_prob=0.0,
-          p_wrist_y_drop=0.0, p_extra24_drop=0.0, ckpt_min_agg80=0.20):
+          p_wrist_y_drop=0.0, p_extra24_drop=0.0, p_low_lift_aug=0.0, ckpt_min_agg80=0.20):
     if studio_only and live_only:
         raise ValueError('Cannot set both studio_only and live_only')
     torch.manual_seed(seed)
@@ -583,6 +629,8 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                 xb_raw, yb, is_live=False, norm_std=std_d,
                 p_mlkit_mask=0.50, p_audio_dropout=float(p_audio_dropout), fw=mb, hn_mask=nf_b,
             )
+            if float(p_low_lift_aug) > 0.0:
+                xb_aug = apply_low_lift_positive_augment(xb_aug, nf_aug, p_low_lift_aug=float(p_low_lift_aug))
             if float(feature_noise_std) > 0.0 or float(time_mask_prob) > 0.0:
                 xb_aug = apply_antifit_augment(
                     xb_aug, mean_d, std_d,
@@ -837,6 +885,7 @@ def main():
     p.add_argument('--time-mask-prob', type=float, default=None)
     p.add_argument('--p-wrist-y-drop', type=float, default=None)
     p.add_argument('--p-extra24-drop', type=float, default=None)
+    p.add_argument('--p-low-lift-aug', type=float, default=None)
     p.add_argument('--ckpt-min-agg80', type=float, default=None)
     args = p.parse_args()
     cfg_model, cfg_train = {}, {}
@@ -871,6 +920,7 @@ def main():
     args.time_mask_prob = float(_pick(args.time_mask_prob, cfg_train, 'time_mask_prob', 0.0))
     args.p_wrist_y_drop = float(_pick(args.p_wrist_y_drop, cfg_train, 'p_wrist_y_drop', 0.0))
     args.p_extra24_drop = float(_pick(args.p_extra24_drop, cfg_train, 'p_extra24_drop', 0.0))
+    args.p_low_lift_aug = float(_pick(args.p_low_lift_aug, cfg_train, 'p_low_lift_aug', 0.0))
     args.ckpt_min_agg80 = float(_pick(args.ckpt_min_agg80, cfg_train, 'ckpt_min_agg80', 0.20))
     if args.batch_size < 1 or (args.num_threads is not None and args.num_threads < 1):
         p.error('batch size and thread count must be positive')
@@ -901,6 +951,7 @@ def main():
               studio_hidden=args.studio_hidden, feature_noise_std=args.feature_noise_std,
               time_mask_prob=args.time_mask_prob, p_wrist_y_drop=args.p_wrist_y_drop,
               p_extra24_drop=args.p_extra24_drop,
+              p_low_lift_aug=args.p_low_lift_aug,
               ckpt_min_agg80=args.ckpt_min_agg80)
 
     if args.oof_epochs > 0 and args.mode != 'refit-final':

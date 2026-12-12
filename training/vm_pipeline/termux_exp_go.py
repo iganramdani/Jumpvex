@@ -5,8 +5,8 @@ Automates:
   1. Finding the newest matching git bundle in ~/storage/downloads (handles Android .txt/(1) renames),
      pulling refs/heads/main, and pushing to GitHub origin main.
   2. Pushing Kaggle GPU T4 Slot A (active_config.json) and Slot B (<prefix>b_config.json) via
-     pure-Python stdlib REST API (~/.kaggle/kaggle.json).
-  3. Launching termux_kaggle_watch.py --prefix <prefix> to poll, download, auto-zip, and notify.
+     pure-Python stdlib REST API (~/.kaggle/kaggle.json) with staggered GPU launch to prevent ghost queues.
+  3. Launching termux_kaggle_watch.py --prefix <prefix> with 3-minute per-slot ghost-queue auto-heal.
 """
 
 from __future__ import annotations
@@ -17,6 +17,7 @@ import json
 import pathlib
 import subprocess
 import sys
+import time
 import urllib.request
 from typing import Optional
 
@@ -80,6 +81,38 @@ def push_kaggle_kernel(username: str, api_key: str, payload: bytes) -> str:
         return resp.read().decode("utf-8", errors="replace")
 
 
+def fetch_kaggle_status(username: str, api_key: str, slug_suffix: str) -> str:
+    """Fetch lowercase status string for a Kaggle kernel slug."""
+    auth = base64.b64encode(f"{username}:{api_key}".encode("utf-8")).decode("ascii")
+    url = f"https://www.kaggle.com/api/v1/kernels/status?userName={username}&kernelSlug={slug_suffix}"
+    req = urllib.request.Request(url, headers={"Authorization": f"Basic {auth}"})
+    with urllib.request.urlopen(req, timeout=20) as resp:
+        obj = json.loads(resp.read().decode("utf-8", errors="replace"))
+    return str(obj.get("status", "?")).lower()
+
+
+def wait_stagger_before_slot_b(
+    username: str,
+    api_key: str,
+    slot_a_slug: str,
+    stagger_sec: int,
+) -> None:
+    """Wait briefly until Slot A leaves 'queued' (or stagger_sec elapses) to prevent simultaneous ghost queues."""
+    if stagger_sec <= 0:
+        return
+    deadline = time.monotonic() + stagger_sec
+    print(f"[GO] Staggering Slot B up to {stagger_sec}s so Slot A acquires T4 first...", flush=True)
+    while time.monotonic() < deadline:
+        time.sleep(min(5.0, max(1.0, deadline - time.monotonic())))
+        try:
+            st = fetch_kaggle_status(username, api_key, slot_a_slug)
+            if st != "queued":
+                print(f"[GO] Slot A status is '{st}' -> proceeding to push Slot B.", flush=True)
+                return
+        except Exception:
+            pass
+
+
 def run_step(cmd: list[str], cwd: pathlib.Path) -> None:
     print(f"[GO] Running: {' '.join(cmd)}")
     subprocess.run(cmd, cwd=str(cwd), check=True)
@@ -87,14 +120,22 @@ def run_step(cmd: list[str], cwd: pathlib.Path) -> None:
 
 def main(argv: Optional[list[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="One-command Jumpvex Termux pull/push + Kaggle dual-slot launcher.")
-    parser.add_argument("prefix", help="Experiment prefix, e.g. exp026")
+    parser.add_argument("prefix", help="Experiment prefix, e.g. exp034")
     parser.add_argument("--repo", default=str(pathlib.Path.home() / "Jumpvex"), help="Path to Jumpvex git repository")
     parser.add_argument("--downloads", default=str(pathlib.Path.home() / "storage" / "downloads"), help="Termux Downloads directory")
     parser.add_argument("--kaggle-json", default=str(pathlib.Path.home() / ".kaggle" / "kaggle.json"), help="Path to kaggle.json")
     parser.add_argument("--slot-b-config", default="", help="Optional explicit Slot B config path relative to repo")
+    parser.add_argument("--slot-a-only", action="store_true", help="Push and watch only Slot A")
+    parser.add_argument("--slot-b-only", action="store_true", help="Push and watch only Slot B")
+    parser.add_argument("--stagger-sec", type=int, default=30, help="Seconds to wait between Slot A and Slot B push (default 30s)")
+    parser.add_argument("--ghost-timeout", type=int, default=180, help="Ghost-queue auto-repush timeout in seconds (default 180s = 3m)")
     parser.add_argument("--skip-git", action="store_true", help="Skip git bundle pull and git push")
     parser.add_argument("--skip-watch", action="store_true", help="Skip launching termux_kaggle_watch.py")
     args = parser.parse_args(argv)
+
+    if args.slot_a_only and args.slot_b_only:
+        print("[GO] ERROR: --slot-a-only and --slot-b-only cannot both be set.", file=sys.stderr)
+        return 2
 
     repo = pathlib.Path(args.repo).expanduser().resolve()
     downloads = pathlib.Path(args.downloads).expanduser().resolve()
@@ -114,37 +155,58 @@ def main(argv: Optional[list[str]] = None) -> int:
     api_key = kaggle_creds["key"]
 
     nb_text = (repo / NOTEBOOK_REL).read_text(encoding="utf-8")
-
-    # Push Slot A
-    payload_a = build_kaggle_push_payload(
-        username=username,
-        slug_suffix="jumpvex-v20-kaggle-gpu-retrain",
-        title="Jumpvex v20 Kaggle GPU Retrain",
-        notebook_text=nb_text,
-    )
-    print("[GO] Pushing Kaggle Slot A...")
-    print(push_kaggle_kernel(username, api_key, payload_a))
-
-    # Push Slot B if matching <prefix>b_config.json exists
+    slot_a_slug = "jumpvex-v20-kaggle-gpu-retrain"
+    slot_b_slug = "jumpvex-v20-kaggle-gpu-retrain-b"
     slot_b_rel = args.slot_b_config.strip() or f"training/configs/{prefix}b_config.json"
-    if (repo / slot_b_rel).exists():
-        nb_text_b = nb_text.replace(DEFAULT_CONFIG_REL, slot_b_rel)
-        payload_b = build_kaggle_push_payload(
+
+    pushed_a = False
+    pushed_b = False
+
+    if not args.slot_b_only:
+        payload_a = build_kaggle_push_payload(
             username=username,
-            slug_suffix="jumpvex-v20-kaggle-gpu-retrain-b",
-            title="Jumpvex v20 Kaggle GPU Retrain B",
-            notebook_text=nb_text_b,
+            slug_suffix=slot_a_slug,
+            title="Jumpvex v20 Kaggle GPU Retrain",
+            notebook_text=nb_text,
         )
-        print(f"[GO] Pushing Kaggle Slot B ({slot_b_rel})...")
-        print(push_kaggle_kernel(username, api_key, payload_b))
-    else:
-        print(f"[GO] Skipping Slot B (no config at {slot_b_rel})")
+        print("[GO] Pushing Kaggle Slot A...")
+        print(push_kaggle_kernel(username, api_key, payload_a))
+        pushed_a = True
+
+    if not args.slot_a_only:
+        if (repo / slot_b_rel).exists():
+            if pushed_a:
+                wait_stagger_before_slot_b(username, api_key, slot_a_slug, args.stagger_sec)
+            nb_text_b = nb_text.replace(DEFAULT_CONFIG_REL, slot_b_rel)
+            payload_b = build_kaggle_push_payload(
+                username=username,
+                slug_suffix=slot_b_slug,
+                title="Jumpvex v20 Kaggle GPU Retrain B",
+                notebook_text=nb_text_b,
+            )
+            print(f"[GO] Pushing Kaggle Slot B ({slot_b_rel})...")
+            print(push_kaggle_kernel(username, api_key, payload_b))
+            pushed_b = True
+        else:
+            print(f"[GO] Skipping Slot B (no config at {slot_b_rel})")
 
     if not args.skip_watch:
-        run_step(
-            [sys.executable, "training/vm_pipeline/termux_kaggle_watch.py", "--prefix", prefix],
-            cwd=repo,
-        )
+        only_slot = "both"
+        if pushed_a and not pushed_b:
+            only_slot = "a"
+        elif pushed_b and not pushed_a:
+            only_slot = "b"
+        watch_cmd = [
+            sys.executable,
+            "training/vm_pipeline/termux_kaggle_watch.py",
+            "--prefix", prefix,
+            "--only-slot", only_slot,
+            "--ghost-timeout", str(args.ghost_timeout),
+            "--repo", str(repo),
+        ]
+        if args.slot_b_config.strip():
+            watch_cmd.extend(["--slot-b-config", args.slot_b_config.strip()])
+        run_step(watch_cmd, cwd=repo)
     return 0
 
 

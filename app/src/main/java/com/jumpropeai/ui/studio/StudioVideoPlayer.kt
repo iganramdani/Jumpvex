@@ -270,9 +270,9 @@ fun StudioVideoPlayer(
     ) {
         Column(modifier = Modifier.padding(8.dp)) {
             val containerHeight = if (isPortrait) {
-                if (isExpandedPlayer) 326.dp else 248.dp
+                if (isExpandedPlayer) 320.dp else 196.dp
             } else {
-                if (isExpandedPlayer) 260.dp else 196.dp
+                if (isExpandedPlayer) 256.dp else 168.dp
             }
 
             // Fit-Inside Pillarbox Container
@@ -623,7 +623,7 @@ fun StudioVideoPlayer(
                         shape = RoundedCornerShape(10.dp),
                         color = MidnightElevated,
                         border = BorderStroke(1.dp, MidnightBorder),
-                        modifier = Modifier.defaultMinSize(minHeight = 44.dp)
+                        modifier = Modifier.defaultMinSize(minHeight = 40.dp)
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
@@ -663,7 +663,7 @@ fun StudioVideoPlayer(
                         },
                         shape = CircleShape,
                         color = IceMint,
-                        modifier = Modifier.size(48.dp)
+                        modifier = Modifier.size(42.dp)
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
@@ -680,7 +680,7 @@ fun StudioVideoPlayer(
                         shape = RoundedCornerShape(10.dp),
                         color = MidnightElevated,
                         border = BorderStroke(1.dp, MidnightBorder),
-                        modifier = Modifier.defaultMinSize(minHeight = 44.dp)
+                        modifier = Modifier.defaultMinSize(minHeight = 40.dp)
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
@@ -712,7 +712,7 @@ fun StudioVideoPlayer(
                         shape = RoundedCornerShape(10.dp),
                         color = MidnightElevated,
                         border = BorderStroke(1.dp, IceMint.copy(alpha = 0.5f)),
-                        modifier = Modifier.defaultMinSize(minHeight = 44.dp)
+                        modifier = Modifier.defaultMinSize(minHeight = 40.dp)
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
@@ -780,9 +780,9 @@ fun StudioVideoPlayer(
                         border = BorderStroke(1.dp, if (selected) IceMint else MidnightBorder),
                         modifier = Modifier
                             .weight(1f)
-                            .defaultMinSize(minHeight = 48.dp)
+                            .defaultMinSize(minHeight = 38.dp)
                     ) {
-                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp)) {
+                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp)) {
                             Text(
                                 text = mode.label,
                                 color = if (selected) DeepMidnight else TextSecondary,
@@ -822,9 +822,9 @@ fun StudioVideoPlayer(
                             else -> MidnightBorder
                         }
                     ),
-                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                    modifier = Modifier.defaultMinSize(minHeight = 38.dp)
                 ) {
-                    Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
+                    Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)) {
                         Text(
                             text = "Bot",
                             color = when {

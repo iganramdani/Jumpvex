@@ -1,0 +1,36 @@
+{
+  "experiment_id": "exp-035b-v21-24ch-legchaos-lowlift35",
+  "parent_run_id": "kaggle-gpu-20261212-113517",
+  "author": "agent",
+  "hypothesis": "Pairing the exp-035A 23-ch _kinematic_coupling physics upgrade (wz_mu, opt_leg_vol, opt_rope_leg_diff, foot_pitch_mu) with positive-only low-lift bounce amplitude attenuation (p_low_lift_aug=0.35, scaling ch00..ch03 deviation by 0.55x-0.90x) will break the vertical-amplitude shortcut bias, recover the 4 dead-zero calm positive videos (209 lost jumps), and push OOF Strict Acc past 75.5% while suppressing high-amplitude ropeless monster negatives.",
+  "code_diff_summary": "Paired Kaggle Slot 2 arm for exp-035A: identical 23-ch _kinematic_coupling (wz_mu, opt_leg_vol, opt_rope_leg_diff, foot_pitch_mu) and exp-034A hyperparameters, isolating positive-only low-lift bounce amplitude augmentation (p_low_lift_aug=0.35).",
+  "model": {
+    "studio_arch": "v20",
+    "studio_hidden": 48,
+    "shuffle_veto_scale": 5.5,
+    "shuffle_veto_thresh": 0.35,
+    "margin_weight": 3.5,
+    "shuffle_loss_weight": 0.75,
+    "head_dropout": 0.45
+  },
+  "training": {
+    "epochs": 100,
+    "oof_epochs": 55,
+    "batch_size": 64,
+    "lr": 0.0008,
+    "weight_decay": 0.03,
+    "warmup_epochs": 5,
+    "pos_weight": 3.5,
+    "focal_gamma": 0.25,
+    "count_loss_weight": 0.35,
+    "hard_neg_mult": 3.5,
+    "p_audio_dropout": 0.35,
+    "p_ch19_drop": 0.05,
+    "p_wrist_y_drop": 0.0,
+    "p_extra24_drop": 0.25,
+    "p_low_lift_aug": 0.35,
+    "ckpt_min_agg80": 0.2,
+    "feature_noise_std": 0.06,
+    "time_mask_prob": 0.1
+  }
+}

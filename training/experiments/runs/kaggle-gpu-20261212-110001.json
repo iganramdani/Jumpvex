@@ -1,0 +1,66 @@
+{
+  "code_diff_summary": "Paired Kaggle Slot 2 arm for exp-034A: identical 24-ch elbowRelShoulderY + 19-ch _kinematic_coupling (hip_per, wri_per), increasing 24-ch retention (p_extra24_drop=0.15) and hard-negative pressure (hard_neg_mult=4.5, margin_weight=4.5).",
+  "config": {
+    "model": {
+      "head_dropout": 0.45,
+      "margin_weight": 4.5,
+      "shuffle_loss_weight": 0.75,
+      "shuffle_veto_scale": 5.5,
+      "shuffle_veto_thresh": 0.35,
+      "studio_arch": "v20",
+      "studio_hidden": 48
+    },
+    "training": {
+      "batch_size": 64,
+      "ckpt_min_agg80": 0.2,
+      "count_loss_weight": 0.35,
+      "epochs": 100,
+      "feature_noise_std": 0.06,
+      "focal_gamma": 0.25,
+      "hard_neg_mult": 4.5,
+      "lr": 0.0008,
+      "oof_epochs": 55,
+      "p_audio_dropout": 0.35,
+      "p_ch19_drop": 0.05,
+      "p_extra24_drop": 0.15,
+      "p_wrist_y_drop": 0.0,
+      "pos_weight": 3.5,
+      "time_mask_prob": 0.1,
+      "warmup_epochs": 5,
+      "weight_decay": 0.03
+    }
+  },
+  "config_sha256": "c4766c3131d04fb9",
+  "data_fingerprint": {
+    "features": "missing",
+    "groups": "244a7a87cb08b333",
+    "intervals": "a195a0c95e6812d9"
+  },
+  "experiment_id": "exp-034b-v21-24ch-elbrel-per-hardneg45",
+  "git_commit": "11ef58b",
+  "holdout_metrics": {},
+  "hypothesis": "Pairing the exp-034A 24-ch elbowRelShoulderY + rolling hip/wrist cadence periodicity upgrade with higher 24-ch trust (p_extra24_drop 0.25->0.15) and stronger hard-negative supervision (hard_neg_mult 3.5->4.5, margin_weight 3.5->4.5) will suppress the stubborn Top-5 boxing/track negatives below 160 total NegFP while maintaining or exceeding 74.0% OOF Strict Acc without positive collapse.",
+  "metric_diff": {
+    "improved_offenders": [],
+    "negative_fp_delta": 6,
+    "parent_run_id": "kaggle-gpu-20261212-033224",
+    "regressed_offenders": [],
+    "strict_acc_delta": 0.1146,
+    "vol_acc_delta": 0.6389
+  },
+  "metrics": {
+    "negative_fp": 277,
+    "promotion_status": null,
+    "strict_acc": 72.8702,
+    "total_gt": 6104,
+    "total_pred": 5386,
+    "vol_acc": 88.2372
+  },
+  "model_sha256": "missing",
+  "notes": "Slot B hard_neg_mult=4.5, margin_weight=4.5, p_extra24_drop=0.15: 72.87% Strict (+0.11%), 88.24% Vol, 277 NegFP (-25 FP vs A), AbsErr 1656.",
+  "parent_run_id": "kaggle-gpu-20261212-033224",
+  "run_id": "kaggle-gpu-20261212-110001",
+  "status": "COMPLETED",
+  "timestamp_utc": "2026-12-12T11:55:17.224580+00:00",
+  "top_offenders": []
+}

@@ -361,7 +361,7 @@ class TrainV20Tests(unittest.TestCase):
         x_swing[0, :, 12] = torch.tensor([(-1.0) ** i * 2.0 for i in range(40)])
         c_rope = studio._kinematic_coupling(x_rope)
         c_swing = studio._kinematic_coupling(x_swing)
-        self.assertEqual(c_rope.shape[-1], 19)
+        self.assertEqual(c_rope.shape[-1], 23)
         self.assertTrue(torch.isfinite(c_rope).all() and torch.isfinite(c_swing).all())
         self.assertLess(float(c_rope[0, 20, 9]), 0.05)
         self.assertGreater(float(c_swing[0, 20, 9]), 1.5)
@@ -423,7 +423,7 @@ class TrainV20Tests(unittest.TestCase):
         x_high[0, :, 23] = wave
         c_low = studio._kinematic_coupling(x_low)
         c_high = studio._kinematic_coupling(x_high)
-        self.assertEqual(c_low.shape[-1], 19)
+        self.assertEqual(c_low.shape[-1], 23)
         self.assertLess(float(c_low[0, 20, 11]), 0.05)
         self.assertGreater(float(c_high[0, 20, 11]), 1.0)
         self.assertGreater(float(c_high[0, 20, 10]), 2.0)
@@ -460,7 +460,7 @@ class TrainV20Tests(unittest.TestCase):
         x_locked[0, :, 0] = sine
         x_locked[0, :, 20] = sine + 1.5
         c_locked = studio._kinematic_coupling(x_locked)
-        self.assertEqual(c_locked.shape[-1], 19)
+        self.assertEqual(c_locked.shape[-1], 23)
         self.assertTrue(torch.isfinite(c_locked).all())
         self.assertGreater(float(c_locked[0, 32, 15]), 1.2)    # wy_guard_mu tracks elevated ch20 baseline
         self.assertGreater(float(c_locked[0, 32, 16]), 0.70)   # wh_plv locks strongly to coherent oscillation
@@ -479,7 +479,7 @@ class TrainV20Tests(unittest.TestCase):
         x_per[0, :, 0] = wave
         x_per[0, :, 20] = wave
         c_per = v20.StudioMultiScaleGru._kinematic_coupling(x_per)
-        self.assertEqual(c_per.shape[-1], 19)
+        self.assertEqual(c_per.shape[-1], 23)
         self.assertGreater(float(c_per[0, 40, 17]), 0.65)  # hip_per
         self.assertGreater(float(c_per[0, 40, 18]), 0.65)  # wri_per
         # Non-periodic linear drift should score low periodicity
@@ -492,8 +492,48 @@ class TrainV20Tests(unittest.TestCase):
         # Short sequence (T=5 < max lag 19) must remain finite with exact shape
         x_short = torch.randn(1, 5, v20.NUM_CHANNELS)
         c_short = v20.StudioMultiScaleGru._kinematic_coupling(x_short)
-        self.assertEqual(tuple(c_short.shape), (1, 5, 19))
+        self.assertEqual(tuple(c_short.shape), (1, 5, 23))
         self.assertTrue(torch.isfinite(c_short).all())
+
+
+
+    def test_exp035_leg_chaos_rope_contrast_foot_pitch_and_low_lift_aug(self):
+        # 1. Clean rope skipping: high ch12 (+1.5), low ch18 chaos (0.0), strong ch19 (+3.0), high foot pitch (+1.2)
+        x_pos = torch.zeros((1, 64, v20.NUM_CHANNELS))
+        x_pos[0, :, 12] = 1.5
+        x_pos[0, :, 18] = 0.0
+        x_pos[0, :, 19] = 3.0
+        x_pos[0, :, 8] = 1.2
+        x_pos[0, :, 9] = 1.2
+        c_pos = v20.StudioMultiScaleGru._kinematic_coupling(x_pos)
+        self.assertEqual(c_pos.shape[-1], 23)
+        self.assertTrue(torch.isfinite(c_pos).all())
+
+        # 2. Chaotic ropeless negative: low ch12 (-1.0), oscillating ch18 chaos, zero ch19, low foot pitch (-0.5)
+        t = torch.arange(64, dtype=torch.float32)
+        x_neg = torch.zeros((1, 64, v20.NUM_CHANNELS))
+        x_neg[0, :, 12] = -1.0
+        x_neg[0, :, 18] = 1.5 + 1.5 * torch.sin(t * 1.1)
+        x_neg[0, :, 19] = 0.0
+        x_neg[0, :, 8] = -0.5
+        x_neg[0, :, 9] = -0.5
+        c_neg = v20.StudioMultiScaleGru._kinematic_coupling(x_neg)
+
+        self.assertGreater(float(c_pos[0, 32, 19]), float(c_neg[0, 32, 19]) + 2.0)  # wz_mu (ch12)
+        self.assertGreater(float(c_neg[0, 32, 20]), float(c_pos[0, 32, 20]) + 0.8)  # opt_leg_vol (ch18 chaos)
+        self.assertGreater(float(c_pos[0, 32, 21]), float(c_neg[0, 32, 21]) + 3.0)  # opt_rope_leg_diff (ch19 - ch18)
+        self.assertGreater(float(c_pos[0, 32, 22]), float(c_neg[0, 32, 22]) + 1.5)  # foot_pitch_mu (ch08/ch09)
+
+        # 3. Positive-only low-lift augmentation attenuates ch0..3 on positive windows and leaves hard-neg untouched
+        xb = torch.zeros((2, 64, v20.NUM_CHANNELS))
+        xb[:, :, :4] = 1.0 + torch.sin(t).view(1, 64, 1)
+        xb[:, :, 19] = 2.5
+        nf = torch.zeros((2, 64, 1))
+        nf[1, 10:20, 0] = 1.0  # window 1 is hard negative
+        out = v20.apply_low_lift_positive_augment(xb, nf, p_low_lift_aug=1.0, scale_min=0.55, scale_max=0.60)
+        self.assertLess(float(out[0, :, 0].std()), float(xb[0, :, 0].std()) * 0.65)
+        self.assertTrue(torch.allclose(out[0, :, 19], xb[0, :, 19]))
+        self.assertTrue(torch.allclose(out[1], xb[1]))
 
 
 if __name__ == '__main__':

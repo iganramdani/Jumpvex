@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Termux one-command Kaggle GPU dual-slot watcher with Android notifications and local X-Ray summary."""
+"""Termux one-command Kaggle GPU dual-slot watcher with 3-minute per-slot ghost-queue auto-heal,
+Android notifications, and local X-Ray summary.
+"""
 
 from __future__ import annotations
 
@@ -9,10 +11,54 @@ import json
 import re
 import shutil
 import subprocess
+import sys
 import time
 import urllib.request
 import zipfile
 from pathlib import Path
+
+DEFAULT_NOTEBOOK_REL = "training/Jumpvex_v20_Kaggle_GPU_Retrain.ipynb"
+DEFAULT_CONFIG_REL = "training/configs/active_config.json"
+
+
+class GhostQueueGuard:
+    """Independent per-slot ghost-queue detector with bounded auto-repush and manual fallback alert."""
+
+    def __init__(self, timeout_sec: float = 180.0, max_repush: int = 2) -> None:
+        self.timeout_sec = max(0.0, float(timeout_sec))
+        self.max_repush = max(0, int(max_repush))
+        self.queued_since: dict[str, float] = {}
+        self.repush_count: dict[str, int] = {}
+        self.manual_alerted: dict[str, bool] = {}
+
+    def queued_seconds(self, slug: str, now: float) -> float:
+        start = self.queued_since.get(slug)
+        return max(0.0, now - start) if start is not None else 0.0
+
+    def evaluate(self, slug: str, status: str, now: float) -> str:
+        """Return 'ok', 'repush', or 'alert_manual' for this specific slug without affecting other slots."""
+        if self.timeout_sec <= 0.0:
+            return "ok"
+        norm = status.strip().lower()
+        if norm != "queued":
+            self.queued_since.pop(slug, None)
+            self.manual_alerted.pop(slug, None)
+            return "ok"
+
+        start = self.queued_since.setdefault(slug, now)
+        if (now - start) < self.timeout_sec:
+            return "ok"
+
+        attempts = self.repush_count.get(slug, 0)
+        if attempts < self.max_repush:
+            self.repush_count[slug] = attempts + 1
+            self.queued_since[slug] = now
+            return "repush"
+
+        if not self.manual_alerted.get(slug, False):
+            self.manual_alerted[slug] = True
+            return "alert_manual"
+        return "ok"
 
 
 def _notify_android(title: str, content: str) -> None:
@@ -63,30 +109,87 @@ def _fetch_kaggle_log(username: str, slug: str, hdr: dict[str, str]) -> str:
     return str(out_obj.get("log", "") or "")
 
 
+def _repush_single_slot(
+    username: str,
+    api_key: str,
+    slug: str,
+    title: str,
+    repo: Path,
+    config_rel: str | None,
+) -> str:
+    nb_path = repo / DEFAULT_NOTEBOOK_REL
+    if not nb_path.is_file():
+        raise FileNotFoundError(f"Notebook not found: {nb_path}")
+    nb_text = nb_path.read_text(encoding="utf-8")
+    if config_rel:
+        nb_text = nb_text.replace(DEFAULT_CONFIG_REL, config_rel)
+
+    payload = json.dumps({
+        "slug": f"{username}/{slug}",
+        "newTitle": title,
+        "text": nb_text,
+        "language": "python",
+        "kernelType": "notebook",
+        "isPrivate": True,
+        "enableGpu": True,
+        "enableTpu": False,
+        "enableInternet": True,
+        "machineShape": "NvidiaTeslaT4",
+        "datasetDataSources": [],
+        "competitionDataSources": [],
+        "kernelDataSources": [],
+        "modelDataSources": [],
+    }).encode("utf-8")
+    auth = base64.b64encode(f"{username}:{api_key}".encode("utf-8")).decode("ascii")
+    req = urllib.request.Request(
+        "https://www.kaggle.com/api/v1/kernels/push",
+        data=payload,
+        headers={
+            "Authorization": f"Basic {auth}",
+            "Content-Type": "application/json",
+        },
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        return resp.read().decode("utf-8", errors="replace")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--prefix", default="exp024", help="Output filename prefix (e.g. exp021 -> exp021a_kaggle_full_logs.txt)")
+    parser.add_argument("--prefix", default="exp024", help="Output filename prefix (e.g. exp034 -> exp034a_kaggle_full_logs.txt)")
     parser.add_argument("--interval", type=int, default=10, help="Polling interval in seconds")
     parser.add_argument("--out-dir", type=Path, default=Path.home() / "storage/downloads")
     parser.add_argument("--slot-a", default="jumpvex-v20-kaggle-gpu-retrain")
     parser.add_argument("--slot-b", default="jumpvex-v20-kaggle-gpu-retrain-b")
+    parser.add_argument("--only-slot", choices=["both", "a", "b"], default="both", help="Watch both slots or a single slot")
+    parser.add_argument("--ghost-timeout", type=int, default=180, help="Seconds in queued before auto-repush (default 180s = 3m; 0 disables)")
+    parser.add_argument("--max-repush", type=int, default=2, help="Max automatic single-slot repush retries per slot")
+    parser.add_argument("--repo", type=Path, default=Path.cwd(), help="Jumpvex repository root for single-slot auto-repush")
+    parser.add_argument("--slot-b-config", default="", help="Optional explicit Slot B config path relative to repo")
     args = parser.parse_args()
 
     cred = json.loads((Path.home() / ".kaggle/kaggle.json").read_text(encoding="utf-8"))
     auth = base64.b64encode(f"{cred['username']}:{cred['key']}".encode()).decode()
     hdr = {"Authorization": f"Basic {auth}"}
-    slots = {
-        args.slot_a: f"{args.prefix}a_kaggle_full_logs.txt",
-        args.slot_b: f"{args.prefix}b_kaggle_full_logs.txt",
+
+    slot_b_cfg = args.slot_b_config.strip() or f"training/configs/{args.prefix}b_config.json"
+    all_slots = {
+        "a": (args.slot_a, f"{args.prefix}a_kaggle_full_logs.txt", "Jumpvex v20 Kaggle GPU Retrain", None),
+        "b": (args.slot_b, f"{args.prefix}b_kaggle_full_logs.txt", "Jumpvex v20 Kaggle GPU Retrain B", slot_b_cfg),
     }
+    selected_keys = ["a", "b"] if args.only_slot == "both" else [args.only_slot]
+    slots = {all_slots[k][0]: (all_slots[k][1], all_slots[k][2], all_slots[k][3]) for k in selected_keys}
+
     args.out_dir.mkdir(parents=True, exist_ok=True)
+    guard = GhostQueueGuard(timeout_sec=float(args.ghost_timeout), max_repush=args.max_repush)
     done_status: dict[str, str] = {}
     saved_files: list[Path] = []
 
     while len(done_status) < len(slots):
         ts = time.strftime("%H:%M:%S")
+        now = time.monotonic()
         row: list[str] = []
-        for slug, out_name in slots.items():
+        for slug, (out_name, title, cfg_rel) in slots.items():
             tag = out_name.split("_")[0]
             if slug in done_status:
                 row.append(f"{tag}={done_status[slug]}")
@@ -96,7 +199,50 @@ def main() -> int:
                 st = json.loads(urllib.request.urlopen(urllib.request.Request(st_url, headers=hdr), timeout=30).read().decode("utf-8"))
                 status = str(st.get("status", "?")).lower()
                 err = st.get("failureMessage") or ""
-                row.append(f"{tag}={status}" + (f"({err[:40]})" if err else ""))
+
+                action = guard.evaluate(slug, status, now)
+                if status == "queued":
+                    q_sec = int(guard.queued_seconds(slug, now))
+                    row.append(f"{tag}=queued({q_sec}s)")
+                else:
+                    row.append(f"{tag}={status}" + (f"({err[:40]})" if err else ""))
+
+                if action == "repush":
+                    attempt = guard.repush_count.get(slug, 1)
+                    print(
+                        f"[{ts}] GHOST QUEUE (>={args.ghost_timeout}s) on {tag} -> AUTO-REPUSH #{attempt}/{args.max_repush} (other slot untouched)",
+                        flush=True,
+                    )
+                    try:
+                        resp_txt = _repush_single_slot(
+                            username=cred["username"],
+                            api_key=cred["key"],
+                            slug=slug,
+                            title=title,
+                            repo=args.repo,
+                            config_rel=cfg_rel,
+                        )
+                        print(f"[{ts}] AUTO-REPUSH {tag} OK: {resp_txt[:140]}", flush=True)
+                        _notify_android(
+                            f"Jumpvex {tag} Auto-Repush #{attempt}",
+                            f"Queued >= {args.ghost_timeout}s; auto-repushed {slug}",
+                        )
+                    except Exception as repush_exc:
+                        print(f"[{ts}] AUTO-REPUSH {tag} FAILED: {repush_exc}", flush=True)
+                        _notify_android(
+                            f"Jumpvex {tag} Ghost Queue!",
+                            f"Auto-repush failed ({repush_exc}); cancel {slug} in Active Events",
+                        )
+                elif action == "alert_manual":
+                    print(
+                        f"[{ts}] GHOST QUEUE PERSISTING on {tag} after {args.max_repush} auto-repushes -> Cancel ONLY {slug} in Kaggle Active Events!",
+                        flush=True,
+                    )
+                    _notify_android(
+                        f"Jumpvex {tag} GHOST QUEUE!",
+                        f"Still queued after {args.max_repush} retries. Cancel {slug} in Active Events.",
+                    )
+
                 if status == "complete":
                     try:
                         log_txt = _fetch_kaggle_log(cred["username"], slug, hdr)
