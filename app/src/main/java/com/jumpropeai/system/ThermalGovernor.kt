@@ -44,6 +44,7 @@ class ThermalGovernor(context: Context?) {
         private set
 
     fun start(onTierChanged: (ThermalTier) -> Unit) {
+        stop()
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
         val pm = powerManager ?: return
         currentTier = mapAndroidThermalStatus(pm.currentThermalStatus)

@@ -1,5 +1,6 @@
 package com.jumpropeai.update
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -83,6 +84,7 @@ object AppUpdateChecker {
                     UpdateCheckResult.UpToDate(currentVersion)
                 }
             } catch (e: Exception) {
+                if (e is CancellationException) throw e
                 UpdateCheckResult.Error(e.localizedMessage ?: "No internet connection")
             } finally {
                 connection?.disconnect()

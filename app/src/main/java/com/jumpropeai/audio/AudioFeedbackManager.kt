@@ -5,6 +5,7 @@ import android.media.AudioManager
 import android.media.ToneGenerator
 import android.speech.tts.TextToSpeech
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 
 sealed interface AudioCue {
     data object JumpTick : AudioCue
@@ -24,82 +25,103 @@ sealed interface AudioCue {
  */
 class AudioFeedbackManager(context: Context) {
 
+    private val released = AtomicBoolean(false)
+
+    @Volatile
     private var tts: TextToSpeech? = null
+
+    @Volatile
     private var isTtsReady = false
+
     private val toneGenerator: ToneGenerator? = runCatching {
         ToneGenerator(AudioManager.STREAM_MUSIC, 65)
     }.getOrNull()
 
     init {
         tts = TextToSpeech(context.applicationContext) { status ->
+            if (released.get()) return@TextToSpeech
             if (status == TextToSpeech.SUCCESS) {
-                val result = tts?.setLanguage(Locale.US)
+                val engine = tts ?: return@TextToSpeech
+                val result = engine.setLanguage(Locale.US)
                 if (result == TextToSpeech.LANG_MISSING_DATA || result == TextToSpeech.LANG_NOT_SUPPORTED) {
-                    tts?.setLanguage(Locale.getDefault())
+                    engine.setLanguage(Locale.getDefault())
                 }
-                tts?.setSpeechRate(1.08f)
-                isTtsReady = true
+                engine.setSpeechRate(1.08f)
+                if (!released.get()) {
+                    isTtsReady = true
+                }
             }
         }
     }
 
     fun play(cue: AudioCue, enabled: Boolean) {
-        if (!enabled) return
+        if (!enabled || released.get()) return
         when (cue) {
             AudioCue.JumpTick -> {
-                toneGenerator?.startTone(ToneGenerator.TONE_PROP_BEEP, 35)
+                playTone(ToneGenerator.TONE_PROP_BEEP, 35)
             }
 
             AudioCue.SessionStart -> {
-                toneGenerator?.startTone(ToneGenerator.TONE_PROP_ACK, 120)
+                playTone(ToneGenerator.TONE_PROP_ACK, 120)
                 speak("Go!")
             }
 
             is AudioCue.GestureTriggered -> {
-                toneGenerator?.startTone(ToneGenerator.TONE_PROP_ACK, 150)
+                playTone(ToneGenerator.TONE_PROP_ACK, 150)
                 speak(if (cue.starting) "Ready!" else "Paused")
             }
 
             is AudioCue.Milestone -> {
-                toneGenerator?.startTone(ToneGenerator.TONE_PROP_BEEP2, 120)
+                playTone(ToneGenerator.TONE_PROP_BEEP2, 120)
                 speak("${cue.count} jumps!")
             }
 
             is AudioCue.HiitWorkStart -> {
-                toneGenerator?.startTone(ToneGenerator.TONE_PROP_ACK, 180)
+                playTone(ToneGenerator.TONE_PROP_ACK, 180)
                 speak("Round ${cue.round}, jump!")
             }
 
             AudioCue.HiitRestStart -> {
-                toneGenerator?.startTone(ToneGenerator.TONE_PROP_NACK, 200)
+                playTone(ToneGenerator.TONE_PROP_NACK, 200)
                 speak("Rest")
             }
 
             AudioCue.CountdownTick -> {
-                toneGenerator?.startTone(ToneGenerator.TONE_CDMA_PIP, 75)
+                playTone(ToneGenerator.TONE_CDMA_PIP, 75)
             }
 
             is AudioCue.WorkoutCompleted -> {
-                toneGenerator?.startTone(ToneGenerator.TONE_PROP_BEEP2, 260)
+                playTone(ToneGenerator.TONE_PROP_BEEP2, 260)
                 speak("Workout complete! ${cue.totalJumps} jumps. Great job!")
             }
 
             is AudioCue.TrackingLost -> {
-                toneGenerator?.startTone(ToneGenerator.TONE_PROP_NACK, 120)
+                playTone(ToneGenerator.TONE_PROP_NACK, 120)
                 speak(cue.message)
             }
         }
     }
 
+    private fun playTone(toneType: Int, durationMs: Int) {
+        if (released.get()) return
+        runCatching { toneGenerator?.startTone(toneType, durationMs) }
+    }
+
     private fun speak(text: String) {
-        if (!isTtsReady) return
-        tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "jumpvex_${System.currentTimeMillis()}")
+        if (!isTtsReady || released.get()) return
+        val engine = tts ?: return
+        runCatching {
+            engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, "jumpvex_${System.currentTimeMillis()}")
+        }
     }
 
     fun release() {
-        runCatching { tts?.stop() }
-        runCatching { tts?.shutdown() }
-        runCatching { toneGenerator?.release() }
+        if (!released.compareAndSet(false, true)) return
+        isTtsReady = false
+        val engine = tts
         tts = null
+        runCatching { engine?.stop() }
+        runCatching { engine?.shutdown() }
+        runCatching { toneGenerator?.release() }
     }
 }

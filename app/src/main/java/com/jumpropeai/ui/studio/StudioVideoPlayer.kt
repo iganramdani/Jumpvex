@@ -152,8 +152,10 @@ fun StudioVideoPlayer(
             }
         )
     }
-    if (StudioErgonomics.isBotAvatarStyle(selectedSkeletonStyle) && lastAvatarStyle != selectedSkeletonStyle) {
-        lastAvatarStyle = selectedSkeletonStyle
+    LaunchedEffect(selectedSkeletonStyle) {
+        if (StudioErgonomics.isBotAvatarStyle(selectedSkeletonStyle) && lastAvatarStyle != selectedSkeletonStyle) {
+            lastAvatarStyle = selectedSkeletonStyle
+        }
     }
     val isBotActive = StudioErgonomics.isBotAvatarStyle(selectedSkeletonStyle)
 
@@ -298,10 +300,18 @@ fun StudioVideoPlayer(
                             TextureView(ctx).apply {
                                 surfaceTextureListener = object : TextureView.SurfaceTextureListener {
                                     override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) {
-                                        runCatching {
-                                            val surf = Surface(st)
-                                            activeSurface = surf
-                                            val mp = MediaPlayer()
+                                        isPrepared = false
+                                        runCatching { mediaPlayer?.stop() }
+                                        runCatching { mediaPlayer?.release() }
+                                        mediaPlayer = null
+                                        runCatching { activeSurface?.release() }
+                                        activeSurface = null
+
+                                        var surf: Surface? = null
+                                        var mp: MediaPlayer? = null
+                                        try {
+                                            surf = Surface(st)
+                                            mp = MediaPlayer()
                                             mp.setDataSource(context, sourceUri)
                                             mp.setSurface(surf)
                                             mp.isLooping = true
@@ -312,11 +322,19 @@ fun StudioVideoPlayer(
                                                 true
                                             }
                                             mp.setOnPreparedListener { preparedMp ->
+                                                if (mediaPlayer !== preparedMp) return@setOnPreparedListener
                                                 isPrepared = true
                                                 preparedMp.seekToSafe(currentScrubTimeState)
                                             }
-                                            mp.prepareAsync()
+                                            activeSurface = surf
                                             mediaPlayer = mp
+                                            mp.prepareAsync()
+                                        } catch (_: Exception) {
+                                            isPrepared = false
+                                            if (mediaPlayer === mp) mediaPlayer = null
+                                            if (activeSurface === surf) activeSurface = null
+                                            runCatching { mp?.release() }
+                                            runCatching { surf?.release() }
                                         }
                                     }
 
@@ -324,6 +342,8 @@ fun StudioVideoPlayer(
 
                                     override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
                                         isPrepared = false
+                                        isPlaying = false
+                                        onPlaybackStateChanged(false)
                                         runCatching { mediaPlayer?.release() }
                                         mediaPlayer = null
                                         runCatching { activeSurface?.release() }
@@ -338,7 +358,8 @@ fun StudioVideoPlayer(
                         update = {
                             val mp = mediaPlayer
                             if (mp != null && isPrepared && !isPlaying) {
-                                val diff = abs(mp.currentPosition.toLong() - scrubTimeMs)
+                                val currentPos = runCatching { mp.currentPosition.toLong() }.getOrNull() ?: return@AndroidView
+                                val diff = abs(currentPos - scrubTimeMs)
                                 if (diff >= 25L) {
                                     mp.seekToSafe(scrubTimeMs)
                                 }
@@ -455,7 +476,7 @@ fun StudioVideoPlayer(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(28.dp)
-                            .pointerInput(durationMs) {
+                            .pointerInput(sourceUri, durationMs) {
                                 detectTapGestures { offset ->
                                     if (durationMs <= 0L) return@detectTapGestures
                                     pauseIfPlaying()
@@ -473,7 +494,7 @@ fun StudioVideoPlayer(
                                     if (isPrepared) mediaPlayer?.seekToSafe(targetMs)
                                 }
                             }
-                            .pointerInput(durationMs) {
+                            .pointerInput(sourceUri, durationMs) {
                                 detectHorizontalDragGestures(
                                     onDragStart = {
                                         pauseIfPlaying()
@@ -495,6 +516,7 @@ fun StudioVideoPlayer(
                     ) {
                         val w = size.width
                         val h = size.height
+                        if (w <= 12f || h <= 0f) return@Canvas
                         val trackH = 6f
                         val trackTop = (h - trackH) * 0.5f
                         val progressFrac = if (durationMs > 0L) {

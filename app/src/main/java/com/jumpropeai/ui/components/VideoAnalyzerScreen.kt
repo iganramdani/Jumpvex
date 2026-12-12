@@ -209,7 +209,7 @@ fun VideoAnalyzerScreen(
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                // 1-Tap Precision Pill: 🔬 Heavy VAR vs ⚡ Fast 30fps
+                // 1-Tap Precision Pill: Heavy VAR vs Fast 30fps
                 Surface(
                     onClick = {
                         if (!isAnalyzing) {
@@ -1246,6 +1246,7 @@ private fun StudioNeuralAnalysisVisualizer(
 
     val skyMint = Color(0xFF38BDF8)
     val deepPanel = Color(0xFF0A101D)
+    val progressBrush = remember { Brush.sweepGradient(listOf(IceMint, skyMint, IceMint)) }
 
     Box(
         modifier = modifier
@@ -1297,7 +1298,7 @@ private fun StudioNeuralAnalysisVisualizer(
             val arcTopLeft = Offset(cx - baseRadius, cy - baseRadius)
             val arcSize = Size(baseRadius * 2f, baseRadius * 2f)
             drawArc(
-                brush = Brush.sweepGradient(listOf(IceMint, skyMint, IceMint)),
+                brush = progressBrush,
                 startAngle = -90f,
                 sweepAngle = (fraction * 360f).coerceAtLeast(18f),
                 useCenter = false,

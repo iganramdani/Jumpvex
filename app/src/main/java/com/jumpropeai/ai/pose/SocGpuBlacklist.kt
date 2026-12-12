@@ -19,11 +19,11 @@ data class GpuPolicyDecision(
 object SocGpuBlacklist {
 
     private val SOC_HARDWARE_REGEX = Regex(
-        """\b(?:mt6761|mt6762|mt6765|mt6768|mt6769|helio\s+g80|helio\s+g85|helio\s+p35)\b"""
+        """\b(?:mt676[12589][a-z0-9/]*|helio\s+g80|helio\s+g85|helio\s+p35)\b"""
     )
 
     private val RENDERER_BLACKLIST_REGEX = Regex(
-        """\b(?:mali-(?:t7|t8|400|450|g51|g52|g71|g72)(?!\d)|adreno\s+(?:3\d\d|4\d\d|5\d\d|610|612)(?!\d)|powervr\s+(?:ge8|gm9))"""
+        """\b(?:mali-(?:t7\d\d|t8\d\d|400|450|g51|g52|g71|g72)(?!\d)|adreno\s+(?:3\d\d|4\d\d|5\d\d|610|612)(?!\d)|powervr\s+(?:ge8|gm9))"""
     )
 
     private val TM_PAREN_REGEX = Regex("""\((?:tm|r|c)\)""")

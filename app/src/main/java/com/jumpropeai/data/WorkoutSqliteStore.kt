@@ -128,6 +128,10 @@ class WorkoutSqliteStore(context: Context) : SQLiteOpenHelper(
         writableDatabase.delete(TABLE_SESSIONS, "id = ?", arrayOf(sessionId))
     }
 
+    fun clearAll() {
+        writableDatabase.delete(TABLE_SESSIONS, null, null)
+    }
+
     fun loadAllSessions(limit: Int = 5_000): List<WorkoutSession> {
         val out = ArrayList<WorkoutSession>()
         val db = readableDatabase

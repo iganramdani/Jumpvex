@@ -25,6 +25,7 @@ import com.jumpropeai.ui.shared.SkeletonStyleRenderer
 import com.jumpropeai.video.VideoTelemetryEvent
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -186,7 +187,6 @@ object WorkoutCardRenderer {
     private val dateFormatter = SimpleDateFormat("dd MMM yyyy", Locale.US)
 
     @Synchronized
-    @Synchronized
     fun renderCard(
         session: WorkoutSession,
         theme: CardTheme,
@@ -239,7 +239,6 @@ object WorkoutCardRenderer {
      * Renders a frame-accurate live animated Jumpvex Signature telemetry overlay into a reusable
      * [targetBitmap] (`canvasW` x `canvasH`) at [presentationTimeMs] with zero Bitmap allocations.
      */
-    @Synchronized
     @Synchronized
     fun renderDynamicTelemetryFrame(
         targetBitmap: Bitmap,
@@ -332,7 +331,6 @@ object WorkoutCardRenderer {
      * Renders a fast 1-frame Video Export preview showing the selected [HudPositionPreset],
      * Safe-Zone top-left Jumpvex Signature watermark, visual mode, and skeleton overlay before Media3.
      */
-    @Synchronized
     @Synchronized
     fun renderVideoHudPreviewFrame(
         context: Context,
@@ -1150,13 +1148,25 @@ object WorkoutCardRenderer {
                 }
                 val resolver = context.contentResolver
                 val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return false
-                resolver.openOutputStream(uri)?.use { out ->
-                    bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
-                } ?: return false
-                values.clear()
-                values.put(MediaStore.Images.Media.IS_PENDING, 0)
-                resolver.update(uri, values, null, null)
-                true
+                try {
+                    val stream = resolver.openOutputStream(uri)
+                        ?: throw IOException("Unable to open MediaStore output")
+                    val compressed = stream.use { out ->
+                        bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+                    }
+                    if (!compressed) {
+                        throw IOException("Unable to compress workout card bitmap")
+                    }
+                    values.clear()
+                    values.put(MediaStore.Images.Media.IS_PENDING, 0)
+                    if (resolver.update(uri, values, null, null) <= 0) {
+                        throw IOException("Unable to publish MediaStore image")
+                    }
+                    true
+                } catch (_: Exception) {
+                    resolver.delete(uri, null, null)
+                    false
+                }
             } else {
                 @Suppress("DEPRECATION")
                 val dir = File(

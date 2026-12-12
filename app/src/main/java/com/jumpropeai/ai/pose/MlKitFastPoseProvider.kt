@@ -7,15 +7,14 @@ import com.google.mlkit.vision.pose.PoseDetection
 import com.google.mlkit.vision.pose.PoseDetector
 import com.google.mlkit.vision.pose.defaults.PoseDetectorOptions
 import com.jumpropeai.ai.PoseFrame
-import java.nio.ByteBuffer
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * AI Engine v18.1 — Live Camera & Video Studio Fast Pose Provider (`ML Kit Pose Fast`, `STREAM_MODE`).
+ * AI Engine v18.1 - Live Camera & Video Studio Fast Pose Provider (ML Kit Pose Fast, STREAM_MODE).
  *
- * Accepts native CameraX `MediaImage` or Video Studio `NV21` zero-copy without `Bitmap` allocation,
- * recovering 24–30 FPS Live Camera and <= 0.6x Studio Fast on Helio G85.
+ * Accepts native CameraX MediaImage or Video Studio NV21 zero-copy without Bitmap allocation,
+ * recovering 24-30 FPS Live Camera and <= 0.6x Studio Fast on Helio G85.
  */
 class MlKitFastPoseProvider : PoseProvider {
 
@@ -38,49 +37,59 @@ class MlKitFastPoseProvider : PoseProvider {
     )
 
     private val closed = AtomicBoolean(false)
+    private val detectorLock = Any()
 
     override fun detect(frame: FrameInput): PoseFrame {
         val tsMs = frame.timestampNs / 1_000_000L
-        if (closed.get()) {
-            return PoseFrame(emptyMap(), tsMs, frame.width, frame.height, frame.isMirrored, capabilities)
-        }
+        synchronized(detectorLock) {
+            if (closed.get()) {
+                return PoseFrame(emptyMap(), tsMs, frame.width, frame.height, frame.isMirrored, capabilities)
+            }
 
-        val inputImage = when {
-            frame.mediaImage != null -> InputImage.fromMediaImage(frame.mediaImage, frame.rotationDegrees)
-            frame.nv21 != null -> InputImage.fromByteBuffer(
-                ByteBuffer.wrap(frame.nv21),
-                frame.rawWidth,
-                frame.rawHeight,
-                frame.rotationDegrees,
-                InputImage.IMAGE_FORMAT_NV21
-            )
-            frame.bitmap != null -> InputImage.fromBitmap(frame.bitmap, 0)
-            else -> return PoseFrame(emptyMap(), tsMs, frame.width, frame.height, frame.isMirrored, capabilities)
-        }
+            val t0 = System.nanoTime()
+            return try {
+                val inputImage = when {
+                    frame.mediaImage != null -> InputImage.fromMediaImage(frame.mediaImage, frame.rotationDegrees)
+                    frame.nv21 != null -> InputImage.fromByteArray(
+                        frame.nv21,
+                        frame.rawWidth,
+                        frame.rawHeight,
+                        frame.rotationDegrees,
+                        InputImage.IMAGE_FORMAT_NV21
+                    )
+                    frame.bitmap != null -> InputImage.fromBitmap(frame.bitmap, frame.rotationDegrees)
+                    else -> return PoseFrame(emptyMap(), tsMs, frame.width, frame.height, frame.isMirrored, capabilities)
+                }
 
-        val t0 = System.nanoTime()
-        return try {
-            val pose = Tasks.await(detector.process(inputImage), AWAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-            val dtMs = (System.nanoTime() - t0) / 1_000_000f
-            MlKitLandmarkMapper.mapPoseToPoseFrame(
-                pose = pose,
-                timestampMs = tsMs,
-                imageWidth = frame.width,
-                imageHeight = frame.height,
-                isMirrored = frame.isMirrored,
-                capabilities = capabilities,
-                inferenceMs = dtMs
-            )
-        } catch (t: Throwable) {
-            val dtMs = (System.nanoTime() - t0) / 1_000_000f
-            Log.w(TAG, "ML Kit Fast pose detect failed/timed out (${dtMs}ms): ${t.javaClass.simpleName}: ${t.message}")
-            PoseFrame(emptyMap(), tsMs, frame.width, frame.height, frame.isMirrored, capabilities, false, dtMs)
+                val pose = Tasks.await(detector.process(inputImage), AWAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                val dtMs = (System.nanoTime() - t0) / 1_000_000f
+                MlKitLandmarkMapper.mapPoseToPoseFrame(
+                    pose = pose,
+                    timestampMs = tsMs,
+                    imageWidth = frame.width,
+                    imageHeight = frame.height,
+                    isMirrored = frame.isMirrored,
+                    capabilities = capabilities,
+                    inferenceMs = dtMs
+                )
+            } catch (e: InterruptedException) {
+                Thread.currentThread().interrupt()
+                val dtMs = (System.nanoTime() - t0) / 1_000_000f
+                Log.w(TAG, "ML Kit Fast pose detect interrupted (${dtMs}ms): ${e.message}")
+                PoseFrame(emptyMap(), tsMs, frame.width, frame.height, frame.isMirrored, capabilities, false, dtMs)
+            } catch (e: Exception) {
+                val dtMs = (System.nanoTime() - t0) / 1_000_000f
+                Log.w(TAG, "ML Kit Fast pose detect failed/timed out (${dtMs}ms): ${e.javaClass.simpleName}: ${e.message}")
+                PoseFrame(emptyMap(), tsMs, frame.width, frame.height, frame.isMirrored, capabilities, false, dtMs)
+            }
         }
     }
 
     override fun close() {
-        if (closed.compareAndSet(false, true)) {
-            runCatching { detector.close() }
+        synchronized(detectorLock) {
+            if (closed.compareAndSet(false, true)) {
+                runCatching { detector.close() }
+            }
         }
     }
 }

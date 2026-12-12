@@ -26,10 +26,10 @@ data class HeartRateScanSnapshot(
 )
 
 /**
- * Jumpvex v4.2 — Zero-Watch Contact Optical Photoplethysmography (rPPG) Heart Rate & HRR-60 Engine.
+ * Jumpvex v4.2 - Zero-Watch Contact Optical Photoplethysmography (rPPG) Heart Rate & HRR-60 Engine.
  *
  * Extracts capillary blood-volume pulse directly from rear-camera + LED flash red/green channel
- * ratio using a Zero-GC band-pass filter (0.75 Hz – 3.67 Hz ≡ 45 – 220 BPM), adaptive IBI peak
+ * ratio using a Zero-GC band-pass filter (0.75 Hz - 3.67 Hz, 45 - 220 BPM), adaptive IBI peak
  * detection, 60-second Heart Rate Recovery drop (HRR-60), and RMSSD Autonomic Readiness Score.
  */
 class OpticalHeartRateScanner {
@@ -41,6 +41,7 @@ class OpticalHeartRateScanner {
         private const val MAX_IBI_MS = 1333L   // 45 BPM floor
         private const val IBI_BUF_SIZE = 16
         private const val MIN_RED_THRESHOLD = 110f
+        private const val DENORMAL_EPS = 1e-12f
     }
 
     // DC-removal high-pass + smoothing low-pass (Zero-GC)
@@ -49,9 +50,11 @@ class OpticalHeartRateScanner {
     private var prevSignal = 0f
     private var prevPrevSignal = 0f
     private var signalVarEma = 0.0001f
+    private var needsFilterReset = true
 
     private var torchStartMs = -1L
     private var scanStartMs = -1L
+    private var prevTimestampMs = -1L
     private var lastPeakMs = -1L
     private var initialStableBpm = 0
     private var peakBpm = 0
@@ -62,14 +65,18 @@ class OpticalHeartRateScanner {
     private var ibiHead = 0
     private var ibiCount = 0
 
+    private fun flushDenormal(v: Float): Float = if (abs(v) < DENORMAL_EPS) 0f else v
+
     fun reset() {
         dcBaseline = 0f
         smoothSignal = 0f
         prevSignal = 0f
         prevPrevSignal = 0f
         signalVarEma = 0.0001f
+        needsFilterReset = true
         torchStartMs = -1L
         scanStartMs = -1L
+        prevTimestampMs = -1L
         lastPeakMs = -1L
         initialStableBpm = 0
         peakBpm = 0
@@ -79,7 +86,7 @@ class OpticalHeartRateScanner {
     }
 
     /**
-     * Feeds mean red & green channel intensities (`0..255`) from a 176x144 rear-camera frame.
+     * Feeds mean red & green channel intensities (0..255) from a 176x144 rear-camera frame.
      */
     fun processOpticalSample(
         meanRed: Float,
@@ -98,8 +105,11 @@ class OpticalHeartRateScanner {
         }
 
         val inputsFinite = meanRed.isFinite() && meanGreen.isFinite()
-        val fingerPresent = inputsFinite && meanRed >= MIN_RED_THRESHOLD && meanRed > meanGreen * 1.15f
+        val fingerPresent = inputsFinite && meanGreen >= 0f && meanRed >= MIN_RED_THRESHOLD && meanRed > meanGreen * 1.15f
         if (!fingerPresent) {
+            needsFilterReset = true
+            lastPeakMs = -1L
+            prevTimestampMs = -1L
             val noFingerMsg = if (isTorchAutoOff) {
                 "Torch auto-off after 15s for LED safety"
             } else {
@@ -121,27 +131,32 @@ class OpticalHeartRateScanner {
             )
         }
 
+        val ratio = meanRed / (meanGreen + 1f)
         if (scanStartMs < 0L) {
             scanStartMs = timestampMs
-            dcBaseline = meanRed / (meanGreen + 1f)
+        }
+        if (needsFilterReset) {
+            dcBaseline = flushDenormal(ratio)
             smoothSignal = 0f
             prevSignal = 0f
             prevPrevSignal = 0f
+            prevTimestampMs = timestampMs
+            needsFilterReset = false
         }
 
-        val ratio = meanRed / (meanGreen + 1f)
         // High-pass DC removal (~0.75 Hz cutoff at 30 FPS)
-        dcBaseline += 0.14f * (ratio - dcBaseline)
+        dcBaseline = flushDenormal(dcBaseline + 0.14f * (ratio - dcBaseline))
         val ac = ratio - dcBaseline
         // Low-pass smoothing (~3.7 Hz cutoff at 30 FPS)
-        smoothSignal += 0.42f * (ac - smoothSignal)
+        smoothSignal = flushDenormal(smoothSignal + 0.42f * (ac - smoothSignal))
         signalVarEma += 0.08f * (smoothSignal * smoothSignal - signalVarEma)
         val std = sqrt(signalVarEma.coerceAtLeast(1e-8f))
 
-        // Local peak detection on 3-point stencil (prevPrev < prev && prev >= curr)
+        // Local peak detection on 3-point stencil (prevPrev < prev && prev >= curr); peak occurred at prevTimestampMs
         if (prevSignal > prevPrevSignal && prevSignal >= smoothSignal && prevSignal > std * 0.45f) {
-            if (lastPeakMs > 0L) {
-                val ibi = timestampMs - lastPeakMs
+            val peakMs = if (prevTimestampMs >= 0L) prevTimestampMs else timestampMs
+            if (lastPeakMs >= 0L) {
+                val ibi = peakMs - lastPeakMs
                 if (ibi in MIN_IBI_MS..MAX_IBI_MS) {
                     val medianIbi = computeMedianIbi()
                     // Reject motion-artifact outliers (>35% sudden jump from rolling median)
@@ -162,11 +177,12 @@ class OpticalHeartRateScanner {
                     }
                 }
             }
-            lastPeakMs = timestampMs
+            lastPeakMs = peakMs
         }
 
         prevPrevSignal = prevSignal
         prevSignal = smoothSignal
+        prevTimestampMs = timestampMs
 
         val elapsedSec = ((timestampMs - scanStartMs).coerceAtLeast(0L) / 1000L).toInt()
         val quality = ((ibiCount.toFloat() / 6f).coerceIn(0f, 1f) * 100f).roundToInt()
@@ -177,11 +193,11 @@ class OpticalHeartRateScanner {
             else -> RppgSignalStability.ADJUST_PRESSURE
         }
         val msg = when {
-            isTorchAutoOff && latestBpm > 0 -> "Scan complete: $latestBpm BPM • Torch auto-off (15s safety)"
+            isTorchAutoOff && latestBpm > 0 -> "Scan complete: $latestBpm BPM - Torch auto-off (15s safety)"
             isTorchAutoOff -> "Torch auto-off after 15s for LED safety"
-            isOverSaturated -> "Pressing too hard • Lighten fingertip pressure"
+            isOverSaturated -> "Pressing too hard - Lighten fingertip pressure"
             ibiCount < 4 -> "Hold still... locking optical pulse ($elapsedSec s)"
-            else -> "Signal optimal: $latestBpm BPM • Steady pulse"
+            else -> "Signal optimal: $latestBpm BPM - Steady pulse"
         }
 
         val normWave = (smoothSignal / (std * 2.4f)).coerceIn(-1f, 1f)

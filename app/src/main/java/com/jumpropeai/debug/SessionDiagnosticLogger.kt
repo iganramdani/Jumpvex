@@ -11,6 +11,7 @@ import com.jumpropeai.BuildConfig
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.launch
 import java.io.File
 import java.io.FileInputStream
@@ -18,6 +19,7 @@ import java.io.FileOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.Executors
 import kotlin.math.abs
 import kotlin.math.roundToLong
 
@@ -165,8 +167,12 @@ class SessionDiagnosticLogger {
         }
     }
 
-    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val ioDispatcher = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "JumpvexDiagLog").apply { isDaemon = true }
+    }.asCoroutineDispatcher()
+    private val ioScope = CoroutineScope(SupervisorJob() + ioDispatcher)
     private val fileLock = Any()
+    private val bufferLock = Any()
     private val chunkBuffer = StringBuilder(8192)
     private var activeCacheFile: File? = null
     private var activeFileName: String = ""
@@ -181,21 +187,24 @@ class SessionDiagnosticLogger {
         sensorLabel: String,
         filePrefix: String = "Live"
     ) {
-        chunkBuffer.setLength(0)
-        rowCount = 0
-        bufferedRows = 0
-        alreadyAutoSaved = false
-
         val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
         val safePrefix = filePrefix
             .replace(Regex("[^A-Za-z0-9_-]"), "_")
             .take(36)
             .ifBlank { "Session" }
-        activeFileName = "Jumpvex_${safePrefix}_${stamp}.csv"
+        val fileName = "Jumpvex_${safePrefix}_${stamp}.csv"
 
         val outDir = File(context.cacheDir, "shared_cards").apply { mkdirs() }
-        val file = File(outDir, activeFileName)
-        activeCacheFile = file
+        val file = File(outDir, fileName)
+
+        synchronized(bufferLock) {
+            chunkBuffer.setLength(0)
+            rowCount = 0
+            bufferedRows = 0
+            alreadyAutoSaved = false
+            activeFileName = fileName
+            activeCacheFile = file
+        }
 
         val ts = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
         val headerBlock = buildString {
@@ -207,10 +216,10 @@ class SessionDiagnosticLogger {
         }
         val appCtx = context.applicationContext
         ioScope.launch {
-            pruneStaleSharedCache(appCtx)
             synchronized(fileLock) {
                 runCatching { file.writeText(headerBlock) }
             }
+            pruneStaleSharedCache(appCtx)
         }
     }
 
@@ -241,48 +250,57 @@ class SessionDiagnosticLogger {
         cleanWhipEnergy: Float = 0f,
         poseMs: Float = 0f
     ) {
-        chunkBuffer.append(tsMs).append(',')
-            .append(fps).append(',')
-            .append(aiUs).append(',')
-            .append(heapMb).append(',')
-            .append(jumps).append(',')
-            .append(if (isAirborne) 1 else 0).append(',')
-            .append(moveName).append(',')
-            .append(formScore).append(',')
-            .append(bpm).append(',')
-            .append(syncPct).append(',')
-        appendFixed2(chunkBuffer, shRatio).append(',')
-        appendFixed2(chunkBuffer, ankSep).append(',')
-        appendFixed2(chunkBuffer, ankDy).append(',')
-        appendFixed2(chunkBuffer, knAsym).append(',')
-        appendFixed2(chunkBuffer, vLxTimesVRx).append(',')
-        appendFixed2(chunkBuffer, hipVx).append(',')
-        appendFixed3(chunkBuffer, hipStd).append(',')
-        appendFixed2(chunkBuffer, lPitch).append(',')
-        appendFixed2(chunkBuffer, rPitch).append(',')
-        appendFixed2(chunkBuffer, vYawL).append(',')
-        appendFixed2(chunkBuffer, vYawR).append(',')
-        appendFixed2(chunkBuffer, neuralProb).append(',')
-        appendFixed2(chunkBuffer, ropeVisEnergy).append(',')
-        appendFixed2(chunkBuffer, cleanWhipEnergy).append(',')
-        appendFixed2(chunkBuffer, poseMs).append('\n')
+        var fileToFlush: File? = null
+        var payloadToFlush: String? = null
+        synchronized(bufferLock) {
+            chunkBuffer.append(tsMs).append(',')
+                .append(fps).append(',')
+                .append(aiUs).append(',')
+                .append(heapMb).append(',')
+                .append(jumps).append(',')
+                .append(if (isAirborne) 1 else 0).append(',')
+                .append(moveName).append(',')
+                .append(formScore).append(',')
+                .append(bpm).append(',')
+                .append(syncPct).append(',')
+            appendFixed2(chunkBuffer, shRatio).append(',')
+            appendFixed2(chunkBuffer, ankSep).append(',')
+            appendFixed2(chunkBuffer, ankDy).append(',')
+            appendFixed2(chunkBuffer, knAsym).append(',')
+            appendFixed2(chunkBuffer, vLxTimesVRx).append(',')
+            appendFixed2(chunkBuffer, hipVx).append(',')
+            appendFixed3(chunkBuffer, hipStd).append(',')
+            appendFixed2(chunkBuffer, lPitch).append(',')
+            appendFixed2(chunkBuffer, rPitch).append(',')
+            appendFixed2(chunkBuffer, vYawL).append(',')
+            appendFixed2(chunkBuffer, vYawR).append(',')
+            appendFixed2(chunkBuffer, neuralProb).append(',')
+            appendFixed2(chunkBuffer, ropeVisEnergy).append(',')
+            appendFixed2(chunkBuffer, cleanWhipEnergy).append(',')
+            appendFixed2(chunkBuffer, poseMs).append('\n')
 
-        rowCount++
-        bufferedRows++
-        alreadyAutoSaved = false
+            rowCount++
+            bufferedRows++
+            alreadyAutoSaved = false
 
-        if (bufferedRows >= FLUSH_EVERY_ROWS) {
-            val file = activeCacheFile
-            if (file != null && chunkBuffer.isNotEmpty()) {
-                val payload = chunkBuffer.toString()
-                chunkBuffer.setLength(0)
-                bufferedRows = 0
-                ioScope.launch {
-                    synchronized(fileLock) {
-                        runCatching {
-                            FileOutputStream(file, true).use { fos ->
-                                fos.write(payload.toByteArray(Charsets.UTF_8))
-                            }
+            if (bufferedRows >= FLUSH_EVERY_ROWS) {
+                val file = activeCacheFile
+                if (file != null && chunkBuffer.isNotEmpty()) {
+                    fileToFlush = file
+                    payloadToFlush = chunkBuffer.toString()
+                    chunkBuffer.setLength(0)
+                    bufferedRows = 0
+                }
+            }
+        }
+        val flushFile = fileToFlush
+        val flushPayload = payloadToFlush
+        if (flushFile != null && flushPayload != null) {
+            ioScope.launch {
+                synchronized(fileLock) {
+                    runCatching {
+                        FileOutputStream(flushFile, true).use { fos ->
+                            fos.write(flushPayload.toByteArray(Charsets.UTF_8))
                         }
                     }
                 }
@@ -318,55 +336,58 @@ class SessionDiagnosticLogger {
         wallTimeMs: Long = 0L,
         realtimeFactor: Float = 0f
     ) {
-        chunkBuffer.append("# Final Summary: Engine=").append(activeEngine)
-            .append(" | FinalJumps=").append(finalJumps)
-            .append(" | AvgRPM=").append(avgRpm)
-            .append(" | PeakRPM=").append(peakRpm)
-            .append(" | RightFootJudge=").append(rightFootJudgeScore)
-            .append(" | Buzzer=").append(buzzerWindowLabel)
-            .append(" | Trips=").append(trips)
-            .append(" | VisRopePasses=").append(visualRopePasses)
-            .append(" | NeuralConf=").append(neuralConfPct).append("%")
-        if (poseBackend.isNotBlank()) {
-            chunkBuffer.append(" | PoseBackend=").append(poseBackend)
+        synchronized(bufferLock) {
+            chunkBuffer.append("# Final Summary: Engine=").append(activeEngine)
+                .append(" | FinalJumps=").append(finalJumps)
+                .append(" | AvgRPM=").append(avgRpm)
+                .append(" | PeakRPM=").append(peakRpm)
+                .append(" | RightFootJudge=").append(rightFootJudgeScore)
+                .append(" | Buzzer=").append(buzzerWindowLabel)
+                .append(" | Trips=").append(trips)
+                .append(" | VisRopePasses=").append(visualRopePasses)
+                .append(" | NeuralConf=").append(neuralConfPct).append("%")
+            if (poseBackend.isNotBlank()) {
+                chunkBuffer.append(" | PoseBackend=").append(poseBackend)
+            }
+            if (!gpuFallbackReason.isNullOrBlank()) {
+                chunkBuffer.append(" | GpuFallback=").append(gpuFallbackReason)
+            }
+            if (totalDecodedFrames > 0 || wallTimeMs > 0L) {
+                chunkBuffer.append(" | SrcFPS=")
+                appendFixed2(chunkBuffer, sourceFps)
+                chunkBuffer.append(" | Strided=").append(poseStrided)
+                    .append(" | Decoded=").append(totalDecodedFrames)
+                    .append(" | IdleSkipped=").append(pass0SkippedFrames)
+                    .append(" | PoseInferred=").append(poseInferredFrames)
+                    .append(" | MeanPoseMs=")
+                appendFixed2(chunkBuffer, meanPoseMs)
+                chunkBuffer.append(" | WallMs=").append(wallTimeMs)
+                    .append(" | RealtimeFactor=")
+                appendFixed2(chunkBuffer, realtimeFactor)
+            }
+            chunkBuffer.append('\n')
+            bufferedRows++
+            alreadyAutoSaved = false
         }
-        if (!gpuFallbackReason.isNullOrBlank()) {
-            chunkBuffer.append(" | GpuFallback=").append(gpuFallbackReason)
-        }
-        if (totalDecodedFrames > 0 || wallTimeMs > 0L) {
-            chunkBuffer.append(" | SrcFPS=")
-            appendFixed2(chunkBuffer, sourceFps)
-            chunkBuffer.append(" | Strided=").append(poseStrided)
-                .append(" | Decoded=").append(totalDecodedFrames)
-                .append(" | IdleSkipped=").append(pass0SkippedFrames)
-                .append(" | PoseInferred=").append(poseInferredFrames)
-                .append(" | MeanPoseMs=")
-            appendFixed2(chunkBuffer, meanPoseMs)
-            chunkBuffer.append(" | WallMs=").append(wallTimeMs)
-                .append(" | RealtimeFactor=")
-            appendFixed2(chunkBuffer, realtimeFactor)
-        }
-        chunkBuffer.append('\n')
-        bufferedRows++
-        alreadyAutoSaved = false
     }
 
     private fun flushChunkSync() {
-        val file = activeCacheFile ?: return
-        val pending = if (chunkBuffer.isNotEmpty()) {
-            val s = chunkBuffer.toString()
-            chunkBuffer.setLength(0)
-            bufferedRows = 0
-            s
-        } else {
-            null
+        var file: File? = null
+        var pending: String? = null
+        synchronized(bufferLock) {
+            file = activeCacheFile
+            if (file != null && chunkBuffer.isNotEmpty()) {
+                pending = chunkBuffer.toString()
+                chunkBuffer.setLength(0)
+                bufferedRows = 0
+            }
         }
-        if (pending != null) {
-            synchronized(fileLock) {
-                runCatching {
-                    FileOutputStream(file, true).use { fos ->
-                        fos.write(pending.toByteArray(Charsets.UTF_8))
-                    }
+        val targetFile = file ?: return
+        val payload = pending ?: return
+        synchronized(fileLock) {
+            runCatching {
+                FileOutputStream(targetFile, true).use { fos ->
+                    fos.write(payload.toByteArray(Charsets.UTF_8))
                 }
             }
         }
@@ -375,20 +396,28 @@ class SessionDiagnosticLogger {
     fun autoSaveToDebugFolder(context: Context): String? {
         if (rowCount == 0) return null
         flushChunkSync()
-        val file = activeCacheFile ?: return null
-        synchronized(fileLock) {
-            if (!file.exists()) return null
-            if (alreadyAutoSaved) return "$RELATIVE_LOG_DIR/$activeFileName"
-
-            val savedPath = saveFileToDebugFolder(context, file, activeFileName)
-            if (savedPath != null) {
-                alreadyAutoSaved = true
-            }
-            return savedPath
+        val file: File
+        val fileName: String
+        synchronized(bufferLock) {
+            file = activeCacheFile ?: return null
+            fileName = activeFileName
+            if (alreadyAutoSaved) return "$RELATIVE_LOG_DIR/$fileName"
         }
+        val savedPath = synchronized(fileLock) {
+            if (!file.exists()) return null
+            saveFileToDebugFolder(context, file, fileName)
+        }
+        if (savedPath != null) {
+            synchronized(bufferLock) {
+                if (activeCacheFile == file && activeFileName == fileName) {
+                    alreadyAutoSaved = true
+                }
+            }
+        }
+        return savedPath
     }
 
-    fun activeLogFile(): File? = activeCacheFile?.takeIf { it.exists() }
+    fun activeLogFile(): File? = synchronized(bufferLock) { activeCacheFile }?.takeIf { it.exists() }
 
     /**
      * Flushes any pending in-memory rows and reads at most the last [maxLines] / [maxBytes]
@@ -399,7 +428,7 @@ class SessionDiagnosticLogger {
         maxBytes: Int = 1_048_576
     ): List<String> = kotlinx.coroutines.withContext(Dispatchers.IO) {
         flushChunkSync()
-        val file = activeCacheFile ?: return@withContext emptyList()
+        val file = synchronized(bufferLock) { activeCacheFile } ?: return@withContext emptyList()
         synchronized(fileLock) {
             if (!file.exists()) return@withContext emptyList()
             runCatching {
@@ -425,7 +454,7 @@ class SessionDiagnosticLogger {
         if (rowCount == 0) return null
         flushChunkSync()
         autoSaveToDebugFolder(context)
-        return activeCacheFile?.takeIf { it.exists() }
+        return synchronized(bufferLock) { activeCacheFile }?.takeIf { it.exists() }
     }
 
     fun shareLogFile(context: Context, file: File) {
@@ -444,10 +473,20 @@ class SessionDiagnosticLogger {
                 val resolver = context.contentResolver
                 val collection = MediaStore.Files.getContentUri("external")
                 val uri = resolver.insert(collection, values) ?: return null
-                resolver.openOutputStream(uri)?.use { out ->
-                    FileInputStream(sourceFile).use { input ->
-                        input.copyTo(out)
+                val outStream = resolver.openOutputStream(uri)
+                if (outStream == null) {
+                    runCatching { resolver.delete(uri, null, null) }
+                    return null
+                }
+                try {
+                    outStream.use { out ->
+                        FileInputStream(sourceFile).use { input ->
+                            input.copyTo(out)
+                        }
                     }
+                } catch (_: Exception) {
+                    runCatching { resolver.delete(uri, null, null) }
+                    return null
                 }
                 values.clear()
                 values.put(MediaStore.MediaColumns.IS_PENDING, 0)
@@ -466,8 +505,9 @@ class SessionDiagnosticLogger {
     }
 
     private fun appendFixed2(sb: StringBuilder, v: Float): StringBuilder {
-        if (v.isNaN() || v.isInfinite()) return sb.append("0.00")
-        val scaled = (v * 100f).roundToLong()
+        val scaledF = v * 100f
+        if (!scaledF.isFinite()) return sb.append("0.00")
+        val scaled = scaledF.roundToLong().coerceIn(Long.MIN_VALUE + 1L, Long.MAX_VALUE)
         if (scaled < 0L) sb.append('-')
         val a = abs(scaled)
         val whole = a / 100L
@@ -478,8 +518,9 @@ class SessionDiagnosticLogger {
     }
 
     private fun appendFixed3(sb: StringBuilder, v: Float): StringBuilder {
-        if (v.isNaN() || v.isInfinite()) return sb.append("0.000")
-        val scaled = (v * 1000f).roundToLong()
+        val scaledF = v * 1000f
+        if (!scaledF.isFinite()) return sb.append("0.000")
+        val scaled = scaledF.roundToLong().coerceIn(Long.MIN_VALUE + 1L, Long.MAX_VALUE)
         if (scaled < 0L) sb.append('-')
         val a = abs(scaled)
         val whole = a / 1000L

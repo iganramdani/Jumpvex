@@ -126,7 +126,7 @@ fun ShareCardDialog(
     }
     var activeVideoUri by remember(sourceVideoUri) { mutableStateOf(sourceVideoUri) }
 
-    // Photo tab state (track user-picked bitmaps separately so we only recycle bitmaps we own)
+    // Photo tab state (rely on Android 8+ NativeAllocationRegistry instead of synchronous recycle)
     var customPhoto by remember(backdropBitmap) { mutableStateOf(backdropBitmap) }
     var ownedPickedPhoto by remember { mutableStateOf<Bitmap?>(null) }
     var selectedTheme by remember(backdropBitmap) {
@@ -160,7 +160,6 @@ fun ShareCardDialog(
     DisposableEffect(Unit) {
         onDispose {
             exportHandle?.cancel()
-            ownedPickedPhoto?.let { if (!it.isRecycled) it.recycle() }
             ownedPickedPhoto = null
         }
     }
@@ -176,12 +175,8 @@ fun ShareCardDialog(
             dialogScope.launch {
                 val loaded = withContext(Dispatchers.IO) { context.decodeSampledBitmap(uri, maxDim = 1440) }
                 if (loaded != null) {
-                    val oldOwned = ownedPickedPhoto
                     ownedPickedPhoto = loaded
                     customPhoto = loaded
-                    if (oldOwned != null && oldOwned !== loaded && !oldOwned.isRecycled) {
-                        oldOwned.recycle()
-                    }
                     selectedTheme = CardTheme.PHOTO_BACKDROP
                 } else {
                     Toast.makeText(context, "Failed to load photo", Toast.LENGTH_SHORT).show()
@@ -211,9 +206,12 @@ fun ShareCardDialog(
         styleLabel,
         watermarkScale
     ) {
-        if (activeTab != ExportModalTab.PHOTO) return@produceState
+        if (activeTab != ExportModalTab.PHOTO) {
+            value = null
+            return@produceState
+        }
         delay(120L)
-        val next = withContext(Dispatchers.Default) {
+        value = withContext(Dispatchers.Default) {
             WorkoutCardRenderer.renderCard(
                 session = session,
                 theme = selectedTheme,
@@ -222,11 +220,6 @@ fun ShareCardDialog(
                 styleLabel = styleLabel,
                 overlayScale = watermarkScale
             )
-        }
-        val prev = value
-        value = next
-        if (prev != null && prev !== next && !prev.isRecycled) {
-            prev.recycle()
         }
     }
 
@@ -253,9 +246,12 @@ fun ShareCardDialog(
         watermarkScale,
         styleLabel
     ) {
-        if (activeTab != ExportModalTab.VIDEO) return@produceState
+        if (activeTab != ExportModalTab.VIDEO) {
+            value = null
+            return@produceState
+        }
         delay(120L)
-        val next = withContext(Dispatchers.Default) {
+        value = withContext(Dispatchers.Default) {
             WorkoutCardRenderer.renderVideoHudPreviewFrame(
                 context = context,
                 session = session,
@@ -267,11 +263,6 @@ fun ShareCardDialog(
                 overlayScale = watermarkScale,
                 styleLabel = styleLabel
             )
-        }
-        val prev = value
-        value = next
-        if (prev != null && prev !== next && !prev.isRecycled) {
-            prev.recycle()
         }
     }
 
@@ -438,12 +429,17 @@ fun ShareCardDialog(
                         if (selectedTheme == CardTheme.TRANSPARENT_STICKER) {
                             CheckerboardBackground(modifier = Modifier.fillMaxSize())
                         }
-                        renderedBitmap?.let { bitmap -> Image(
-                            bitmap = bitmap.asImageBitmap(),
-                            contentDescription = "Preview Photo Stats Card",
-                            contentScale = ContentScale.Fit,
-                            modifier = Modifier.fillMaxSize()
-                        ) }
+                        val renderedImageBitmap = remember(renderedBitmap) {
+                            renderedBitmap?.takeIf { !it.isRecycled }?.asImageBitmap()
+                        }
+                        renderedImageBitmap?.let { imageBitmap ->
+                            Image(
+                                bitmap = imageBitmap,
+                                contentDescription = "Preview Photo Stats Card",
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
                     }
 
                     Column(
@@ -467,8 +463,7 @@ fun ShareCardDialog(
                                 thumbColor = IceMint,
                                 activeTrackColor = IceMint,
                                 inactiveTrackColor = MidnightElevated
-                            ),
-                            modifier = Modifier.height(24.dp)
+                            )
                         )
                     }
 
@@ -546,8 +541,8 @@ fun ShareCardDialog(
                 } else {
                     // ==================== [VIDEO] TAB ====================
                     // 1-Frame Live Preview reflecting HUD preset, Safe-Zone watermark & visual mode
-                    val previewAspect = (videoPreviewBitmap?.width?.toFloat() ?: 720f) /
-                        (videoPreviewBitmap?.height?.coerceAtLeast(1)?.toFloat() ?: 1280f)
+                    val previewAspect = ((videoPreviewBitmap?.width?.toFloat() ?: 720f) /
+                        (videoPreviewBitmap?.height?.coerceAtLeast(1)?.toFloat() ?: 1280f))
                         .coerceIn(0.45f, 2.2f)
                     Box(
                         modifier = Modifier
@@ -555,12 +550,17 @@ fun ShareCardDialog(
                             .aspectRatio(previewAspect)
                             .clip(RoundedCornerShape(16.dp))
                     ) {
-                        videoPreviewBitmap?.let { bitmap -> Image(
-                            bitmap = bitmap.asImageBitmap(),
-                            contentDescription = "1-Frame Video HUD Preview",
-                            contentScale = ContentScale.Fit,
-                            modifier = Modifier.fillMaxSize()
-                        ) }
+                        val videoPreviewImageBitmap = remember(videoPreviewBitmap) {
+                            videoPreviewBitmap?.takeIf { !it.isRecycled }?.asImageBitmap()
+                        }
+                        videoPreviewImageBitmap?.let { imageBitmap ->
+                            Image(
+                                bitmap = imageBitmap,
+                                contentDescription = "1-Frame Video HUD Preview",
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
                         if (isExportingVideo) {
                             val overlayEta = VideoExportPolicy.formatExportEta(
                                 VideoExportPolicy.estimateExportEtaSeconds(
@@ -909,8 +909,7 @@ fun ShareCardDialog(
                                     thumbColor = IceMint,
                                     activeTrackColor = IceMint,
                                     inactiveTrackColor = MidnightElevated
-                                ),
-                                modifier = Modifier.height(24.dp)
+                                )
                             )
                         }
                     }
