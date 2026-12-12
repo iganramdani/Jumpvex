@@ -483,6 +483,16 @@ def update_swa_state(swa_state, src_state, swa_n: int):
         return swa_state
 
 
+def average_state_dicts(states):
+    """Return equal-weight average across a non-empty list of PyTorch state_dicts."""
+    if not states:
+        raise ValueError('states must be non-empty')
+    avg = None
+    for idx, st in enumerate(states, start=1):
+        avg = update_swa_state(avg, st, idx)
+    return avg
+
+
 def export_jvx9(model, norm_mean, norm_std, out_path):
     """Write little-endian JVX9 header, schema, normalization and ordered weights."""
     mean = np.asarray(norm_mean, dtype='<f4')
@@ -674,9 +684,10 @@ def apply_low_lift_positive_augment(
     scale = torch.empty((int(apply_mask.sum().item()), 1, 1), device=xb.device, dtype=xb.dtype).uniform_(
         float(scale_min), float(scale_max)
     )
-    seg = out[apply_mask, :, :4]
+    n_vert = 5 if out.shape[-1] >= 5 else 4
+    seg = out[apply_mask, :, :n_vert]
     seg_mu = seg.mean(dim=1, keepdim=True)
-    out[apply_mask, :, :4] = seg_mu + (seg - seg_mu) * scale
+    out[apply_mask, :, :n_vert] = seg_mu + (seg - seg_mu) * scale
     if out.shape[-1] >= 7:
         knee = out[apply_mask, :, 5:7]
         knee_mu = knee.mean(dim=1, keepdim=True)
@@ -764,7 +775,7 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
           p_wrist_y_drop=0.0, p_extra24_drop=0.0, p_low_lift_aug=0.0, ckpt_min_agg80=0.20,
           p_time_stretch=0.0, valley_weight=0.0, ohem_top_frac=0.0,
           groups_map=None, supcon_weight=0.0, supcon_temp=0.10, supcon_proj_dim=32,
-          group_dro_eta=0.0, swa_start_frac=0.0):
+          group_dro_eta=0.0, swa_start_frac=0.0, soup_top_k=0, low_lift_scale_min=0.55):
     if studio_only and live_only:
         raise ValueError('Cannot set both studio_only and live_only')
     torch.manual_seed(seed)
@@ -843,6 +854,8 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
     swa_n = 0
     use_swa = (studio is not None) and (0.0 < float(swa_start_frac) < 1.0)
     swa_start_epoch = max(1, int(round(epochs * float(swa_start_frac)))) if use_swa else (epochs + 1)
+    soup_k = max(0, int(soup_top_k))
+    top_k_studio = []  # list of (ckpt_score, epoch_1based, state_dict)
     ckpt_min_epoch = min_checkpoint_epoch(epochs, warmup_epochs)
     eff_min_agg80 = float(ckpt_min_agg80) if epochs >= 25 else 0.0
 
@@ -939,7 +952,10 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                     xb_aug, yb_aug, mb_aug, nf_aug, p_time_stretch=float(p_time_stretch),
                 )
             if float(p_low_lift_aug) > 0.0:
-                xb_aug = apply_low_lift_positive_augment(xb_aug, nf_aug, p_low_lift_aug=float(p_low_lift_aug))
+                xb_aug = apply_low_lift_positive_augment(
+                    xb_aug, nf_aug, p_low_lift_aug=float(p_low_lift_aug),
+                    scale_min=float(low_lift_scale_min),
+                )
             if float(feature_noise_std) > 0.0 or float(time_mask_prob) > 0.0:
                 xb_aug = apply_antifit_augment(
                     xb_aug, mean_d, std_d,
@@ -1100,6 +1116,13 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                             best_live = copy.deepcopy(live.state_dict())
                         if studio is not None:
                             best_studio = copy.deepcopy(studio.state_dict())
+                    if is_eligible and soup_k >= 2 and studio is not None:
+                        if len(top_k_studio) < soup_k or ckpt_score > top_k_studio[-1][0]:
+                            snap = {k: v.detach().clone() for k, v in studio.state_dict().items()}
+                            top_k_studio.append((float(ckpt_score), epoch + 1, snap))
+                            top_k_studio.sort(key=lambda item: item[0], reverse=True)
+                            if len(top_k_studio) > soup_k:
+                                top_k_studio.pop()
                 if epoch == 0 or (epoch + 1) % 10 == 0 or epoch + 1 == epochs:
                     print(f"[v20] epoch={epoch+1}/{epochs} lr={cur_lr:.2e} train={train_mean:.4f} "
                           f"(focal={f_mean:.4f} count={c_mean:.4f} margin={m_mean:.4f} shuf={s_mean:.4f}{sc_tag}) "
@@ -1117,6 +1140,36 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
         elif epoch == 0 or (epoch + 1) % 10 == 0 or epoch + 1 == epochs:
             print(f"[v20] refit epoch={epoch+1}/{epochs} lr={cur_lr:.2e} train={train_mean:.4f} "
                   f"(focal={f_mean:.4f} count={c_mean:.4f} margin={m_mean:.4f} shuf={s_mean:.4f}{sc_tag})", flush=True)
+
+    # Validation-gated Top-K Checkpoint Soup (averages top-K best-val epochs from the generalization sweet spot)
+    if soup_k >= 2 and len(top_k_studio) >= 2 and studio is not None and vx_raw is not None:
+        if live is not None:
+            if best_live is not None:
+                live.load_state_dict(best_live)
+            live.eval()
+        soup_state = average_state_dicts([st for _, _, st in top_k_studio])
+        studio.load_state_dict(soup_state)
+        studio.eval()
+        soup_res = _run_validation()
+        if soup_res is not None:
+            soup_val, _, _, _, soup_agg80, soup_neg_max, soup_neg_fp50, soup_score, _ = soup_res
+            soup_eps = [ep for _, ep, _ in top_k_studio]
+            print(
+                f"[v20] Soup eval (k={len(top_k_studio)}, epochs={soup_eps}): val={soup_val:.4f} "
+                f"agg80={soup_agg80:.2f} neg_max={soup_neg_max:.3f} neg_fp50={soup_neg_fp50:.4f} "
+                f"ckpt_score={soup_score:.4f} vs best_single={best_score:.4f}",
+                flush=True,
+            )
+            soup_eligible = soup_agg80 >= eff_min_agg80
+            if soup_eligible and ((not has_eligible_ckpt) or (soup_score > best_score)):
+                best_score = soup_score
+                best_val = soup_val
+                best_agg80 = soup_agg80
+                best_neg_max = soup_neg_max
+                best_neg_fp50 = soup_neg_fp50
+                best_studio = copy.deepcopy(soup_state)
+                has_eligible_ckpt = True
+                print(f"[v20] Soup adopted (ckpt_score={soup_score:.4f}, epochs={soup_eps})", flush=True)
 
     # Validation-gated SWA adoption (zero-risk: only beats single-epoch checkpoint on OOF val if strictly better)
     if use_swa and swa_studio is not None and swa_n >= 2 and studio is not None and vx_raw is not None:
@@ -1224,6 +1277,8 @@ def main():
     p.add_argument('--supcon-proj-dim', type=int, default=None)
     p.add_argument('--group-dro-eta', type=float, default=None)
     p.add_argument('--swa-start-frac', type=float, default=None)
+    p.add_argument('--soup-top-k', type=int, default=None)
+    p.add_argument('--low-lift-scale-min', type=float, default=None)
     args = p.parse_args()
     cfg_model, cfg_train = {}, {}
     if args.config is not None:
@@ -1267,6 +1322,8 @@ def main():
     args.supcon_proj_dim = int(_pick(args.supcon_proj_dim, cfg_train, 'supcon_proj_dim', 32))
     args.group_dro_eta = float(_pick(args.group_dro_eta, cfg_train, 'group_dro_eta', 0.0))
     args.swa_start_frac = float(_pick(args.swa_start_frac, cfg_train, 'swa_start_frac', 0.0))
+    args.soup_top_k = int(_pick(args.soup_top_k, cfg_train, 'soup_top_k', 0))
+    args.low_lift_scale_min = float(_pick(args.low_lift_scale_min, cfg_train, 'low_lift_scale_min', 0.55))
     if args.batch_size < 1 or (args.num_threads is not None and args.num_threads < 1):
         p.error('batch size and thread count must be positive')
     if (args.mode == 'oof-fold') != (args.fold_index is not None):
@@ -1306,7 +1363,9 @@ def main():
               supcon_temp=args.supcon_temp,
               supcon_proj_dim=args.supcon_proj_dim,
               group_dro_eta=args.group_dro_eta,
-              swa_start_frac=args.swa_start_frac)
+              swa_start_frac=args.swa_start_frac,
+              soup_top_k=args.soup_top_k,
+              low_lift_scale_min=args.low_lift_scale_min)
 
     if args.oof_epochs > 0 and args.mode != 'refit-final':
         oof_scores = {}

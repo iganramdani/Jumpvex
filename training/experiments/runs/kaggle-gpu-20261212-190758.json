@@ -1,0 +1,72 @@
+{
+  "code_diff_summary": "Slot B lab companion to exp-040A: identical clean 038B + ckpt_min_agg80=0.30 + swa_start_frac=0.70 base testing isolated MLP-head SupCon (supcon_weight=0.025, supcon_proj_dim=32).",
+  "config": {
+    "model": {
+      "head_dropout": 0.45,
+      "margin_weight": 3.5,
+      "shuffle_loss_weight": 0.75,
+      "shuffle_veto_scale": 5.5,
+      "shuffle_veto_thresh": 0.35,
+      "studio_arch": "v20",
+      "studio_hidden": 48
+    },
+    "training": {
+      "batch_size": 64,
+      "ckpt_min_agg80": 0.3,
+      "count_loss_weight": 0.35,
+      "epochs": 100,
+      "feature_noise_std": 0.06,
+      "focal_gamma": 0.25,
+      "group_dro_eta": 0.0,
+      "hard_neg_mult": 3.5,
+      "lr": 0.0008,
+      "ohem_top_frac": 0.0,
+      "oof_epochs": 55,
+      "p_audio_dropout": 0.35,
+      "p_ch19_drop": 0.2,
+      "p_extra24_drop": 0.25,
+      "p_low_lift_aug": 0.35,
+      "p_time_stretch": 0.0,
+      "p_wrist_y_drop": 0.0,
+      "pos_weight": 3.5,
+      "supcon_proj_dim": 32,
+      "supcon_temp": 0.1,
+      "supcon_weight": 0.025,
+      "swa_start_frac": 0.7,
+      "time_mask_prob": 0.1,
+      "valley_weight": 0.0,
+      "warmup_epochs": 5,
+      "weight_decay": 0.03
+    }
+  },
+  "config_sha256": "ad5a82568b2e9147",
+  "data_fingerprint": {
+    "features": "missing",
+    "groups": "244a7a87cb08b333",
+    "intervals": "a195a0c95e6812d9"
+  },
+  "experiment_id": "exp-040b-v21-24ch-h48-ch19drop20-agg30-supcon-mlp",
+  "git_commit": "b55bc8d",
+  "holdout_metrics": {},
+  "hypothesis": "Adding a dedicated training-only MLP projection head (H->H->32, discarded before ONNX export) with a gentle SupCon weight (supcon_weight=0.025, ~10-15% of total loss instead of 54% in exp-039A) on top of the clean exp-040A base (038B + ckpt_min_agg80=0.30 + swa_start_frac=0.70) will separate ropeless hard-negative embeddings without flattening temporal jump peaks, pushing OOF Strict Acc past 76.0% with lower Neg FP.",
+  "metric_diff": {
+    "improved_offenders": [],
+    "parent_run_id": "kaggle-gpu-20261212-163735",
+    "regressed_offenders": []
+  },
+  "metrics": {
+    "negative_fp": null,
+    "promotion_status": "no_eligible_candidate",
+    "strict_acc": null,
+    "total_gt": null,
+    "total_pred": null,
+    "vol_acc": null
+  },
+  "model_sha256": "missing",
+  "notes": "Wave 6 Slot B NEW ALL-TIME CHAMPION: Strict=75.1311% (abs_err=1518, Vol=88.5976%, NegFP=283) via MLP-head SupCon (0.025, temp=0.1, proj=32) on 038B+agg30 base; Val-Gated SWA(0.70) rejected all 5 folds (best epochs 25-31).",
+  "parent_run_id": "kaggle-gpu-20261212-163735",
+  "run_id": "kaggle-gpu-20261212-190758",
+  "status": "COMPLETED",
+  "timestamp_utc": "2026-12-12T19:15:40.493584+00:00",
+  "top_offenders": []
+}

@@ -710,5 +710,37 @@ class TrainV20Tests(unittest.TestCase):
         self.assertGreaterEqual(len(str(cfg_a.get('hypothesis', ''))), 25)
 
 
+    def test_exp041_checkpoint_soup_low_lift_ch04_and_config_wiring(self):
+        # 1. average_state_dicts computes exact equal-weight average without aliasing and guards empty list
+        with self.assertRaises(ValueError):
+            v20.average_state_dicts([])
+        s1 = {'w': torch.tensor([1.0, 4.0]), 'n': torch.tensor(10, dtype=torch.long)}
+        s2 = {'w': torch.tensor([3.0, 8.0]), 'n': torch.tensor(20, dtype=torch.long)}
+        s3 = {'w': torch.tensor([5.0, 12.0]), 'n': torch.tensor(30, dtype=torch.long)}
+        soup = v20.average_state_dicts([s1, s2, s3])
+        s1['w'].fill_(-99.0)
+        self.assertTrue(torch.allclose(soup['w'], torch.tensor([3.0, 8.0])))
+        self.assertEqual(int(soup['n'].item()), 30)
+
+        # 2. apply_low_lift_positive_augment attenuates ch04 (ankleDiffY) and honors low scale_min=0.38
+        t = torch.linspace(0.0, 12.0, 64)
+        xb = torch.zeros((2, 64, v20.NUM_CHANNELS))
+        xb[:, :, :5] = 0.5 + torch.sin(t).view(1, 64, 1)
+        xb[:, :, 5:7] = 0.8 + 0.4 * torch.sin(t).view(1, 64, 1)
+        nf = torch.zeros((2, 64, 1))
+        nf[1, 5:15, 0] = 1.0  # hard-negative window untouched
+        out = v20.apply_low_lift_positive_augment(xb, nf, p_low_lift_aug=1.0, scale_min=0.38, scale_max=0.40)
+        self.assertLess(float(out[0, :, 4].std()), float(xb[0, :, 4].std()) * 0.45)
+        self.assertTrue(torch.allclose(out[1], xb[1]))
+
+        # 3. Wave 7 config wiring check
+        import json
+        cfg_a = json.loads(Path('training/configs/active_config.json').read_text(encoding='utf-8'))
+        for key in ('soup_top_k', 'low_lift_scale_min', 'supcon_weight', 'supcon_proj_dim'):
+            self.assertIn(key, cfg_a['training'])
+        self.assertGreaterEqual(int(cfg_a['training']['soup_top_k']), 0)
+        self.assertGreater(float(cfg_a['training']['low_lift_scale_min']), 0.0)
+
+
 if __name__ == '__main__':
     unittest.main()
