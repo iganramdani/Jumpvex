@@ -1,7 +1,10 @@
 package com.jumpropeai.ai
 
+import com.jumpropeai.ai.trick.MultFactor
+import com.jumpropeai.ai.trick.TrickClassifier
 import com.jumpropeai.audio.FluxSample
 import kotlin.math.abs
+import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -56,16 +59,12 @@ data class KineticFrameResult(
 )
 
 /**
- * Jumpvex AI Engine v14.0 — Peak-Aligned Heel-to-Toe Foot-Triangle Trick Classifier,
- * Triple Under & Combo Chain Detector, Authentic Melbourne Shuffle Engine & 3D Form Coach (Zero-GC).
+ * Jumpvex AI Engine v20 ([AI-20]) - Unified Factorized Kinetic Trick Coach,
+ * Peak-Aligned Foot-Triangle Classifier, 2D-Live EB & Mic Release Detector,
+ * Authentic Melbourne Shuffle Engine & 3D Form Coach (Zero-GC).
  *
- * Key v14 Enhancements over v13.5:
- * - Peak-Aligned Trick Window (`[jumpPeakTimeMs - 110ms .. jumpPeakTimeMs + 110ms]`): eliminates the
- *   ~250ms causal lookahead phase mismatch so fast Criss-Crosses, High Knees & Heel-Toe taps executed
- *   at mid-air apex are captured even after arms uncross / knees descend by landing confirmation!
- * - Triple Under (`TRIPLE_UNDER`) kinematic + triple-acoustic burst classifier.
- * - Combo Chain tracker (`comboCount`) counting distinct freestyle skill transitions.
- * - 3D World Z-Depth forward-lean posture scoring when ML Kit 3D coordinates are present.
+ * Shares Double-Under / Triple-Under flight-time & amplitude thresholds and peak windowing
+ * directly with [TrickClassifier] so Live and Studio trick detection never conflict.
  */
 class KineticTrickCoach {
 
@@ -95,6 +94,8 @@ class KineticTrickCoach {
     private val hipYBuf = FloatArray(BUF_SIZE)
     private val wristMidXBuf = FloatArray(BUF_SIZE)
     private val wristMidYBuf = FloatArray(BUF_SIZE)
+    private val eb2dBuf = BooleanArray(BUF_SIZE)
+    private val micReleaseBuf = BooleanArray(BUF_SIZE)
     private var bufHead = 0
     private var bufCount = 0
 
@@ -112,9 +113,25 @@ class KineticTrickCoach {
 
     // Real-data temporal confirmation states (eliminate 1-frame noise)
     private var crissCrossStreakFrames = 0
+    private var eb2dStreakFrames = 0
     private var lastBoxerAnkleSign = 0
     private var boxerFlipConfirmCount = 0
     private var sideSwingCooldownUntilMs = 0L
+
+    // Mic Release tracking primitives (Zero-GC)
+    private var prevLWristX = Float.NaN
+    private var prevLWristY = Float.NaN
+    private var prevRWristX = Float.NaN
+    private var prevRWristY = Float.NaN
+    private var prevWristTsMs = -1L
+
+    @Volatile
+    var lastEbCross2dLive: Boolean = false
+        private set
+
+    @Volatile
+    var lastMicReleaseDetected: Boolean = false
+        private set
 
     // Shuffle 2-beat confirmation state (rejects walking false positives)
     private var lastShuffleCandidateMs = -10_000L
@@ -128,6 +145,7 @@ class KineticTrickCoach {
 
     // Combo chain tracker
     private var prevNonRegularMove: KineticMove? = null
+    @Volatile
     var comboCount: Int = 0
         private set
 
@@ -136,6 +154,7 @@ class KineticTrickCoach {
     private var lastWristSpanRatio: Float = 1.0f
     private var lastJumpClearanceRatio: Float = 1.0f
     private var lastCrossFrameMs: Long = -10_000L
+    @Volatile
     var lastTripAutopsy: TripAutopsyResult? = null
         private set
 
@@ -146,7 +165,7 @@ class KineticTrickCoach {
     private var formSamples = 0
     private var lastFormTip = "Start moving for live AI Form Coach"
 
-    // Zero-GC cached immutable snapshots (rebuilt ONLY when a move or form sample changes!)
+    // Zero-GC cached immutable snapshots (rebuilt ONLY when a move or form sample changes)
     private var cachedFormSnapshot = FormCoachSnapshot()
     private var cachedMoveCounts: Map<KineticMove, Int> = emptyMap()
 
@@ -167,9 +186,12 @@ class KineticTrickCoach {
     private var currentMove: KineticMove = KineticMove.REGULAR
     private val moveCounter = IntArray(KineticMove.entries.size)
 
+    @Synchronized
     fun reset() {
         bufHead = 0
         bufCount = 0
+        eb2dBuf.fill(false)
+        micReleaseBuf.fill(false)
         intervalHead = 0
         intervalCount = 0
         lastEventTimeMs = -1L
@@ -179,9 +201,17 @@ class KineticTrickCoach {
         airborneStartMs = -1L
         lastAirborneDurationMs = 0L
         crissCrossStreakFrames = 0
+        eb2dStreakFrames = 0
         lastBoxerAnkleSign = 0
         boxerFlipConfirmCount = 0
         sideSwingCooldownUntilMs = 0L
+        prevLWristX = Float.NaN
+        prevLWristY = Float.NaN
+        prevRWristX = Float.NaN
+        prevRWristY = Float.NaN
+        prevWristTsMs = -1L
+        lastEbCross2dLive = false
+        lastMicReleaseDetected = false
         lastShuffleCandidateMs = -10_000L
         pendingShuffleMove = null
         lastShuffleStepMs = -10_000L
@@ -211,6 +241,7 @@ class KineticTrickCoach {
         moveCounter.fill(0)
     }
 
+    @Synchronized
     fun snapshotMoveCounts(): Map<KineticMove, Int> = cachedMoveCounts
 
     private fun rebuildMoveCountsCache() {
@@ -222,6 +253,7 @@ class KineticTrickCoach {
         cachedMoveCounts = map
     }
 
+    @Synchronized
     fun currentFormSnapshot(): FormCoachSnapshot = cachedFormSnapshot
 
     private fun rebuildFormSnapshotCache() {
@@ -248,6 +280,7 @@ class KineticTrickCoach {
         )
     }
 
+    @Synchronized
     fun processFrame(
         frame: PoseFrame,
         isAirborne: Boolean,
@@ -268,7 +301,11 @@ class KineticTrickCoach {
 
         if (lShoulder == null || rShoulder == null || lHip == null || rHip == null ||
             lShoulder.confidence < MIN_CONF || rShoulder.confidence < MIN_CONF ||
-            lHip.confidence < MIN_CONF || rHip.confidence < MIN_CONF
+            lHip.confidence < MIN_CONF || rHip.confidence < MIN_CONF ||
+            !lShoulder.x.isFinite() || !lShoulder.y.isFinite() ||
+            !rShoulder.x.isFinite() || !rShoulder.y.isFinite() ||
+            !lHip.x.isFinite() || !lHip.y.isFinite() ||
+            !rHip.x.isFinite() || !rHip.y.isFinite()
         ) {
             return KineticFrameResult(
                 currentMove = currentMove,
@@ -291,17 +328,19 @@ class KineticTrickCoach {
         val shoulderSpan = abs(shoulderDir)
         val isFrontFacing = (shoulderSpan / torsoH) >= FRONT_VIEW_MIN_SH_RATIO
 
-        val lWrist = lm[BodyLandmark.LEFT_WRIST]?.takeIf { it.confidence >= MIN_CONF }
-        val rWrist = lm[BodyLandmark.RIGHT_WRIST]?.takeIf { it.confidence >= MIN_CONF }
-        val lKnee = lm[BodyLandmark.LEFT_KNEE]?.takeIf { it.confidence >= MIN_CONF }
-        val rKnee = lm[BodyLandmark.RIGHT_KNEE]?.takeIf { it.confidence >= MIN_CONF }
-        val lAnkle = lm[BodyLandmark.LEFT_ANKLE]?.takeIf { it.confidence >= MIN_CONF }
-        val rAnkle = lm[BodyLandmark.RIGHT_ANKLE]?.takeIf { it.confidence >= MIN_CONF }
-        val lHeel = lm[BodyLandmark.LEFT_HEEL]?.takeIf { it.confidence >= FOOT_MIN_CONF }
-        val rHeel = lm[BodyLandmark.RIGHT_HEEL]?.takeIf { it.confidence >= FOOT_MIN_CONF }
-        val lToe = lm[BodyLandmark.LEFT_FOOT_INDEX]?.takeIf { it.confidence >= FOOT_MIN_CONF }
-        val rToe = lm[BodyLandmark.RIGHT_FOOT_INDEX]?.takeIf { it.confidence >= FOOT_MIN_CONF }
-        val nose = lm[BodyLandmark.NOSE]?.takeIf { it.confidence >= MIN_CONF }
+        val lElbow = lm[BodyLandmark.LEFT_ELBOW]?.takeIf { it.confidence >= MIN_CONF && it.x.isFinite() && it.y.isFinite() }
+        val rElbow = lm[BodyLandmark.RIGHT_ELBOW]?.takeIf { it.confidence >= MIN_CONF && it.x.isFinite() && it.y.isFinite() }
+        val lWrist = lm[BodyLandmark.LEFT_WRIST]?.takeIf { it.confidence >= MIN_CONF && it.x.isFinite() && it.y.isFinite() }
+        val rWrist = lm[BodyLandmark.RIGHT_WRIST]?.takeIf { it.confidence >= MIN_CONF && it.x.isFinite() && it.y.isFinite() }
+        val lKnee = lm[BodyLandmark.LEFT_KNEE]?.takeIf { it.confidence >= MIN_CONF && it.x.isFinite() && it.y.isFinite() }
+        val rKnee = lm[BodyLandmark.RIGHT_KNEE]?.takeIf { it.confidence >= MIN_CONF && it.x.isFinite() && it.y.isFinite() }
+        val lAnkle = lm[BodyLandmark.LEFT_ANKLE]?.takeIf { it.confidence >= MIN_CONF && it.x.isFinite() && it.y.isFinite() }
+        val rAnkle = lm[BodyLandmark.RIGHT_ANKLE]?.takeIf { it.confidence >= MIN_CONF && it.x.isFinite() && it.y.isFinite() }
+        val lHeel = lm[BodyLandmark.LEFT_HEEL]?.takeIf { it.confidence >= FOOT_MIN_CONF && it.x.isFinite() && it.y.isFinite() }
+        val rHeel = lm[BodyLandmark.RIGHT_HEEL]?.takeIf { it.confidence >= FOOT_MIN_CONF && it.x.isFinite() && it.y.isFinite() }
+        val lToe = lm[BodyLandmark.LEFT_FOOT_INDEX]?.takeIf { it.confidence >= FOOT_MIN_CONF && it.x.isFinite() && it.y.isFinite() }
+        val rToe = lm[BodyLandmark.RIGHT_FOOT_INDEX]?.takeIf { it.confidence >= FOOT_MIN_CONF && it.x.isFinite() && it.y.isFinite() }
+        val nose = lm[BodyLandmark.NOSE]?.takeIf { it.confidence >= MIN_CONF && it.x.isFinite() && it.y.isFinite() }
 
         // Track airborne duration for Double & Triple Under detection
         if (isAirborne) {
@@ -363,6 +402,59 @@ class KineticTrickCoach {
             0f
         }
 
+        // [AI-20] 2D-Live EB (Behind-the-Back Cross) geometry proxy
+        val eb2dCandidate = if (isFrontFacing && lWrist != null && rWrist != null && shoulderSpan > 1e-3f) {
+            val wristSpanNorm = abs(lWrist.x - rWrist.x) / shoulderSpan
+            val bothSameSide = (lWrist.x > hipMidX && rWrist.x > hipMidX) ||
+                (lWrist.x < hipMidX && rWrist.x < hipMidX)
+            val nearHipHeight = abs(lWrist.y - hipMidY) <= torsoH * TrickClassifier.EB_2D_MAX_WRIST_HIP_DY_NORM &&
+                abs(rWrist.y - hipMidY) <= torsoH * TrickClassifier.EB_2D_MAX_WRIST_HIP_DY_NORM
+            val leftBehind = isArmTuckedBehindHip2D(lShoulder, lElbow, lWrist, hipMidX, torsoH)
+            val rightBehind = isArmTuckedBehindHip2D(rShoulder, rElbow, rWrist, hipMidX, torsoH)
+            bothSameSide && wristSpanNorm < TrickClassifier.EB_2D_MAX_WRIST_SPAN_NORM &&
+                nearHipHeight && (leftBehind || rightBehind)
+        } else {
+            false
+        }
+        if (eb2dCandidate) eb2dStreakFrames++ else eb2dStreakFrames = 0
+        val isEb2dNow = eb2dCandidate && eb2dStreakFrames >= TrickClassifier.UNIFIED_EB_2D_DEBOUNCE_FRAMES
+
+        // [AI-20] Mic Release frame kinematics
+        val wristDtMs = if (prevWristTsMs >= 0L) nowMs - prevWristTsMs else -1L
+        val isMicReleaseNow = if (lWrist != null && rWrist != null &&
+            prevLWristX.isFinite() && prevLWristY.isFinite() &&
+            prevRWristX.isFinite() && prevRWristY.isFinite() &&
+            wristDtMs in 1L..250L && shoulderSpan > 1e-3f
+        ) {
+            val wDtSec = (wristDtMs / 1000f).coerceAtLeast(0.010f)
+            val lDrop = ((lWrist.y - prevLWristY) / torsoH) / wDtSec
+            val rDrop = ((rWrist.y - prevRWristY) / torsoH) / wDtSec
+            val lLat = (abs(lWrist.x - prevLWristX) / torsoH) / wDtSec
+            val rLat = (abs(rWrist.x - prevRWristX) / torsoH) / wDtSec
+            val lAnchor = abs(lWrist.y - hipMidY) / torsoH <= TrickClassifier.MIC_RELEASE_ANCHOR_MAX_DY_NORM &&
+                abs(lDrop) < 1.2f
+            val rAnchor = abs(rWrist.y - hipMidY) / torsoH <= TrickClassifier.MIC_RELEASE_ANCHOR_MAX_DY_NORM &&
+                abs(rDrop) < 1.2f
+            val asymY = abs(lWrist.y - rWrist.y) / torsoH
+            val spanNorm = abs(lWrist.x - rWrist.x) / shoulderSpan
+            val rRel = lAnchor &&
+                (rDrop >= TrickClassifier.MIC_RELEASE_MIN_DROP_SPEED || rLat >= TrickClassifier.MIC_RELEASE_MIN_LAT_SPEED) &&
+                (asymY >= TrickClassifier.MIC_RELEASE_MIN_WRIST_ASYM_Y || spanNorm >= TrickClassifier.MIC_RELEASE_MIN_WRIST_SPAN)
+            val lRel = rAnchor &&
+                (lDrop >= TrickClassifier.MIC_RELEASE_MIN_DROP_SPEED || lLat >= TrickClassifier.MIC_RELEASE_MIN_LAT_SPEED) &&
+                (asymY >= TrickClassifier.MIC_RELEASE_MIN_WRIST_ASYM_Y || spanNorm >= TrickClassifier.MIC_RELEASE_MIN_WRIST_SPAN)
+            rRel || lRel
+        } else {
+            false
+        }
+        if (lWrist != null && rWrist != null) {
+            prevLWristX = lWrist.x
+            prevLWristY = lWrist.y
+            prevRWristX = rWrist.x
+            prevRWristY = rWrist.y
+            prevWristTsMs = nowMs
+        }
+
         // Store frame into Zero-GC circular buffers BEFORE peak-window evaluation
         timesMs[bufHead] = nowMs
         leftAnkleX[bufHead] = lAx
@@ -381,15 +473,17 @@ class KineticTrickCoach {
         hipYBuf[bufHead] = hipMidY
         wristMidXBuf[bufHead] = wMidX
         wristMidYBuf[bufHead] = wMidY
+        eb2dBuf[bufHead] = isEb2dNow
+        micReleaseBuf[bufHead] = isMicReleaseNow
         bufHead = (bufHead + 1) % BUF_SIZE
         if (bufCount < BUF_SIZE) bufCount++
 
-        // 1. Criss-Cross (v18 Fix: strict 2-frame debounce `&&` + peak-windowed lookback across +-110ms)
+        // 1. Criss-Cross (strict 2-frame debounce `&&` + peak-windowed lookback across +-PEAK_WINDOW_MS)
         val wristsCrossedNow = instCrossMetric < -0.35f
         if (wristsCrossedNow) crissCrossStreakFrames++ else crissCrossStreakFrames = 0
-        val isCrissCrossNow = wristsCrossedNow && crissCrossStreakFrames >= 2
+        val isCrissCrossNow = (wristsCrossedNow && crissCrossStreakFrames >= TrickClassifier.UNIFIED_CRISS_CROSS_DEBOUNCE_FRAMES) || isEb2dNow
 
-        // 2. Side Swing (active skipping window, front-facing, both wrists clearly past hip + swinging)
+        // 2. Side Swing (active skipping window, front-facing, both wrists clearly past hip + swinging, excluding EB)
         val hipMinX = min(lHip.x, rHip.x)
         val hipMaxX = max(lHip.x, rHip.x)
         val recentlySkipping = (nowMs - lastJumpAcceptedMs) in 250L..1600L
@@ -399,6 +493,7 @@ class KineticTrickCoach {
             isFrontFacing &&
             !isAirborne &&
             !isCrissCrossNow &&
+            !isEb2dNow &&
             nowMs >= sideSwingCooldownUntilMs &&
             lWrist != null &&
             rWrist != null &&
@@ -411,11 +506,11 @@ class KineticTrickCoach {
             false
         }
 
-        // 3. Instantaneous High Knees & Heel-Toe (also evaluated across peak window below when jumpAccepted!)
+        // 3. Instantaneous High Knees & Heel-Toe (also evaluated across peak window below when jumpAccepted)
         val isHighKneesNow = instMinKneeLift < 0.30f && knAsymVal > 0.32f
         val isHeelToeNow = evaluateHeelToeFrame(hasBothFeet, lFootPitch, rFootPitch)
 
-        // 4. Authentic Melbourne Shuffle Dance Footwork (camera-angle aware!)
+        // 4. Authentic Melbourne Shuffle Dance Footwork (camera-angle aware)
         val ankleSep = abs(lAx - rAx) / torsoH
         val ankleSepVel = (ankleSep - prevAnkleSep) / dtSec
         val hasAnkles = lAnkle != null && rAnkle != null
@@ -512,7 +607,7 @@ class KineticTrickCoach {
         prevAnkleSep = ankleSep
         prevAnkleSepVel = ankleSepVel
 
-        // 5. Classify Jump Move when a real Jump is accepted (Peak-Aligned v18!)
+        // 5. Classify Jump Move when a real Jump is accepted (Unified [AI-20] Factorized Thresholds)
         if (jumpAccepted) {
             lastJumpAcceptedMs = nowMs
             baselineJumpCount++
@@ -520,18 +615,22 @@ class KineticTrickCoach {
             val audioBursts = countHighAudioBursts(audioHistory, jumpPeakTimeMs)
             val verifiedPasses = max(audioBursts, visualRopePassesInFlight)
             val cycleDtMs = if (lastEventTimeMs > 0L) (nowMs - lastEventTimeMs) else 700L
-            val isTripleUnder = baselineJumpCount >= 3 && activeFlightMs >= 320L && cycleDtMs >= 620L && (
-                (jumpAmplitude >= max(0.16f, rollingJumpAmp * 1.85f) && activeFlightMs >= 390L) ||
-                    (jumpAmplitude >= max(0.14f, rollingJumpAmp * 1.65f) && verifiedPasses >= 3)
-                )
 
-            val isDoubleUnder = !isTripleUnder && baselineJumpCount >= 3 && activeFlightMs >= 205L && (
-                (jumpAmplitude >= max(0.11f, rollingJumpAmp * 1.48f) && activeFlightMs >= 250L) ||
-                    (jumpAmplitude >= max(0.10f, rollingJumpAmp * 1.38f) && verifiedPasses >= 2)
+            val multFactor = if (baselineJumpCount >= 3) {
+                TrickClassifier.classifyMultiplicity(
+                    flightMs = activeFlightMs,
+                    jumpAmplitude = jumpAmplitude,
+                    rollingJumpAmp = rollingJumpAmp,
+                    multiPassEvidence = verifiedPasses
                 )
+            } else {
+                MultFactor.SINGLE_UNDER
+            }
+            val isTripleUnder = multFactor == MultFactor.TRIPLE_UNDER && cycleDtMs >= 580L
+            val isDoubleUnder = !isTripleUnder && multFactor == MultFactor.DOUBLE_UNDER
 
-            // v18 Fix: Freeze rollingJumpAmp baseline during DU/TU streaks so consecutive reps do not degrade!
-            if (!isDoubleUnder && !isTripleUnder && jumpAmplitude > 0.01f) {
+            // Freeze rollingJumpAmp baseline during DU/TU streaks so consecutive reps do not degrade
+            if (!isDoubleUnder && !isTripleUnder && jumpAmplitude.isFinite() && jumpAmplitude > 0.01f) {
                 rollingJumpAmp = if (baselineJumpCount <= 2) {
                     jumpAmplitude
                 } else {
@@ -539,8 +638,13 @@ class KineticTrickCoach {
                 }
             }
 
-            // Peak-Aligned Window `[jumpPeakTimeMs - 110ms .. jumpPeakTimeMs + 110ms]`
-            val isCrissCross = isCrissCrossNow || hadCrissCrossNearPeak(jumpPeakTimeMs)
+            // Peak-Aligned Window `[jumpPeakTimeMs - PEAK_WINDOW_MS .. jumpPeakTimeMs + PEAK_WINDOW_MS]`
+            val hadEb2d = isEb2dNow || hadEb2dNearPeak(jumpPeakTimeMs)
+            val hadMicRelease = isMicReleaseNow || hadMicReleaseNearPeak(jumpPeakTimeMs)
+            lastEbCross2dLive = hadEb2d
+            lastMicReleaseDetected = hadMicRelease
+
+            val isCrissCross = isCrissCrossNow || hadCrissCrossNearPeak(jumpPeakTimeMs) || hadEb2d
             val isHighKnees = isHighKneesNow || hadHighKneesNearPeak(jumpPeakTimeMs)
             val isHeelToe = isHeelToeNow || hadHeelToeNearPeak(jumpPeakTimeMs)
 
@@ -569,7 +673,7 @@ class KineticTrickCoach {
 
             val recentShuffleHold = isShuffleMode && (nowMs - lastShuffleStepMs) <= 650L && pendingShuffleMove != null
             val isDoubleUnderCross = isDoubleUnder && isCrissCross
-            // v18 Fix: True arm-under-leg TOAD geometry (wrist Y below raised knee Y)
+            // True arm-under-leg TOAD geometry (wrist Y below raised knee Y)
             val lKneeLm = frame.landmarks[BodyLandmark.LEFT_KNEE]
             val rKneeLm = frame.landmarks[BodyLandmark.RIGHT_KNEE]
             val hasArmUnderLeg = lWrist != null && rWrist != null && (
@@ -660,6 +764,25 @@ class KineticTrickCoach {
         )
     }
 
+    private fun isArmTuckedBehindHip2D(
+        shoulder: LandmarkPoint,
+        elbow: LandmarkPoint?,
+        wrist: LandmarkPoint,
+        hipMidX: Float,
+        torsoH: Float
+    ): Boolean {
+        if (elbow == null) return false
+        val upperArmLen = hypot((elbow.x - shoulder.x).toDouble(), (elbow.y - shoulder.y).toDouble()).toFloat()
+        val forearmLen = hypot((wrist.x - elbow.x).toDouble(), (wrist.y - elbow.y).toDouble()).toFloat()
+        if (upperArmLen < torsoH * 0.15f) return false
+        val foreshortened = (forearmLen / max(upperArmLen, 1e-3f)) <= TrickClassifier.EB_2D_FORESHORTEN_RATIO_MAX
+        val shoulderSide = shoulder.x - hipMidX
+        val wristSide = wrist.x - hipMidX
+        val crossedBehindMidline = (shoulderSide * wristSide) < 0f && abs(wristSide) <= torsoH * 0.65f
+        val elbowNearTorso = abs(elbow.x - hipMidX) <= torsoH * 0.55f
+        return (foreshortened && crossedBehindMidline) || (crossedBehindMidline && elbowNearTorso)
+    }
+
     private fun evaluateHeelToeFrame(hasBothFeet: Boolean, lFootPitch: Float, rFootPitch: Float): Boolean {
         if (!hasBothFeet) return false
         val pitchContrast = abs(lFootPitch - rFootPitch)
@@ -670,8 +793,8 @@ class KineticTrickCoach {
     }
 
     private fun hadCrissCrossNearPeak(peakMs: Long): Boolean {
-        val minTs = peakMs - 110L
-        val maxTs = peakMs + 110L
+        val minTs = peakMs - TrickClassifier.PEAK_WINDOW_MS
+        val maxTs = peakMs + TrickClassifier.PEAK_WINDOW_MS
         var consecutive = 0
         for (i in 0 until bufCount) {
             val idx = (bufHead - 1 - i + BUF_SIZE) % BUF_SIZE
@@ -679,7 +802,7 @@ class KineticTrickCoach {
             if (ts < minTs) break
             if (ts <= maxTs && crossMetricBuf[idx] < -0.35f) {
                 consecutive++
-                if (consecutive >= 2) return true
+                if (consecutive >= TrickClassifier.UNIFIED_CRISS_CROSS_DEBOUNCE_FRAMES) return true
             } else {
                 consecutive = 0
             }
@@ -687,9 +810,33 @@ class KineticTrickCoach {
         return false
     }
 
+    private fun hadEb2dNearPeak(peakMs: Long): Boolean {
+        val minTs = peakMs - TrickClassifier.PEAK_WINDOW_MS
+        val maxTs = peakMs + TrickClassifier.PEAK_WINDOW_MS
+        for (i in 0 until bufCount) {
+            val idx = (bufHead - 1 - i + BUF_SIZE) % BUF_SIZE
+            val ts = timesMs[idx]
+            if (ts < minTs) break
+            if (ts <= maxTs && eb2dBuf[idx]) return true
+        }
+        return false
+    }
+
+    private fun hadMicReleaseNearPeak(peakMs: Long): Boolean {
+        val minTs = peakMs - 420L
+        val maxTs = peakMs + TrickClassifier.PEAK_WINDOW_MS
+        for (i in 0 until bufCount) {
+            val idx = (bufHead - 1 - i + BUF_SIZE) % BUF_SIZE
+            val ts = timesMs[idx]
+            if (ts < minTs) break
+            if (ts <= maxTs && micReleaseBuf[idx]) return true
+        }
+        return false
+    }
+
     private fun hadHighKneesNearPeak(peakMs: Long): Boolean {
-        val minTs = peakMs - 110L
-        val maxTs = peakMs + 110L
+        val minTs = peakMs - TrickClassifier.PEAK_WINDOW_MS
+        val maxTs = peakMs + TrickClassifier.PEAK_WINDOW_MS
         for (i in 0 until bufCount) {
             val idx = (bufHead - 1 - i + BUF_SIZE) % BUF_SIZE
             val ts = timesMs[idx]
@@ -700,8 +847,8 @@ class KineticTrickCoach {
     }
 
     private fun hadHeelToeNearPeak(peakMs: Long): Boolean {
-        val minTs = peakMs - 110L
-        val maxTs = peakMs + 110L
+        val minTs = peakMs - TrickClassifier.PEAK_WINDOW_MS
+        val maxTs = peakMs + TrickClassifier.PEAK_WINDOW_MS
         for (i in 0 until bufCount) {
             val idx = (bufHead - 1 - i + BUF_SIZE) % BUF_SIZE
             val ts = timesMs[idx]
@@ -924,10 +1071,11 @@ class KineticTrickCoach {
     }
 
     /**
-     * AI Engine v15 — Trip Root-Cause Autopsy.
+     * AI Engine v15 - Trip Root-Cause Autopsy.
      * Inspects the last 1,500 ms of wrist symmetry, wrist width, jump clearance, and cross timing
-     * to explain *why* the rope caught on the athlete's shoes.
+     * to explain why the rope caught on the athlete's shoes.
      */
+    @Synchronized
     fun diagnoseTrip(nowMs: Long): TripAutopsyResult {
         val result = when {
             (nowMs - lastCrossFrameMs) in 0L..900L -> TripAutopsyResult(
@@ -951,7 +1099,7 @@ class KineticTrickCoach {
             lastJumpClearanceRatio < 0.72f -> TripAutopsyResult(
                 causeCode = "LOW_CLEARANCE",
                 headline = "Jump Clearance Dropped",
-                coachingFix = "Calf fatigue detected — bounce crisply 2–4 cm on the balls of your feet"
+                coachingFix = "Calf fatigue detected - bounce crisply 2-4 cm on the balls of your feet"
             )
             else -> TripAutopsyResult(
                 causeCode = "TIMING_DRIFT",

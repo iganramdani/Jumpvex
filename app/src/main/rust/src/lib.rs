@@ -1306,6 +1306,233 @@ pub fn compute_dual_path_superflux_sfm(
 }
 
 // ============================================================================
+// [UI-15] Zero-GC Sparse Lucas-Kanade 2D Optical Flow Point Tracker
+// ============================================================================
+pub const SPARSE_LK_DEFAULT_WIN_RADIUS: usize = 4;
+pub const SPARSE_LK_DEFAULT_MAX_ITERS: usize = 5;
+pub const SPARSE_LK_MAX_WIN_RADIUS: usize = 12;
+pub const SPARSE_LK_MAX_ITERS: usize = 5;
+pub const SPARSE_LK_CHUNK_POINTS: usize = 64;
+
+#[inline]
+fn sample_bilinear_u8(img: &[u8], width: usize, height: usize, x: f32, y: f32) -> f32 {
+    let max_x = (width - 1) as f32;
+    let max_y = (height - 1) as f32;
+    let cx = x.clamp(0.0, max_x);
+    let cy = y.clamp(0.0, max_y);
+    let x0 = (cx.floor() as usize).min(width - 1);
+    let y0 = (cy.floor() as usize).min(height - 1);
+    let x1 = (x0 + 1).min(width - 1);
+    let y1 = (y0 + 1).min(height - 1);
+    let fx = (cx - x0 as f32).clamp(0.0, 1.0);
+    let fy = (cy - y0 as f32).clamp(0.0, 1.0);
+
+    let r0 = y0 * width;
+    let r1 = y1 * width;
+    let i00 = img[r0 + x0] as f32;
+    let i10 = img[r0 + x1] as f32;
+    let i01 = img[r1 + x0] as f32;
+    let i11 = img[r1 + x1] as f32;
+
+    let top = i00 + fx * (i10 - i00);
+    let bot = i01 + fx * (i11 - i01);
+    top + fy * (bot - top)
+}
+
+/// Zero-GC sparse Lucas-Kanade optical flow point tracker using a 2x2 structure tensor
+/// (central spatial gradients + temporal intensity difference, determinant and minimum
+/// eigenvalue flat-patch rejection, and bounded Gauss-Newton iterations).
+#[allow(clippy::too_many_arguments)]
+pub fn sparse_lk_track_points(
+    prev_y: &[u8],
+    curr_y: &[u8],
+    width: usize,
+    height: usize,
+    pts_xy: &[f32],
+    out_xy: &mut [f32],
+    out_status: &mut [f32],
+    win_radius: usize,
+    max_iters: usize,
+) -> usize {
+    if width < 3 || height < 3 {
+        return 0;
+    }
+    let frame_len = match width.checked_mul(height) {
+        Some(v) => v,
+        None => return 0,
+    };
+    if prev_y.len() < frame_len || curr_y.len() < frame_len {
+        return 0;
+    }
+    let num_pts = (pts_xy.len() / 2)
+        .min(out_xy.len() / 2)
+        .min(out_status.len());
+    if num_pts == 0 {
+        return 0;
+    }
+
+    let r = if win_radius == 0 {
+        SPARSE_LK_DEFAULT_WIN_RADIUS
+    } else {
+        win_radius.min(SPARSE_LK_MAX_WIN_RADIUS)
+    };
+    let iters = if max_iters == 0 {
+        SPARSE_LK_DEFAULT_MAX_ITERS
+    } else {
+        max_iters.min(SPARSE_LK_MAX_ITERS)
+    };
+    let margin = (r + 1) as f32;
+    let max_x = (width - 1) as f32;
+    let max_y = (height - 1) as f32;
+    if max_x <= 2.0 * margin || max_y <= 2.0 * margin {
+        for p in 0..num_pts {
+            let px = pts_xy[2 * p];
+            let py = pts_xy[2 * p + 1];
+            out_xy[2 * p] = if px.is_finite() { px } else { 0.0 };
+            out_xy[2 * p + 1] = if py.is_finite() { py } else { 0.0 };
+            out_status[p] = 0.0;
+        }
+        return 0;
+    }
+
+    let win_side = 2 * r + 1;
+    let win_area = (win_side * win_side) as f32;
+    let max_disp = (r as f32) * 3.0 + 4.0;
+    let r_i = r as isize;
+    let r_f = r as f32;
+    let mut tracked = 0usize;
+
+    for p in 0..num_pts {
+        let px = pts_xy[2 * p];
+        let py = pts_xy[2 * p + 1];
+        out_xy[2 * p] = if px.is_finite() { px } else { 0.0 };
+        out_xy[2 * p + 1] = if py.is_finite() { py } else { 0.0 };
+        out_status[p] = 0.0;
+
+        if !px.is_finite()
+            || !py.is_finite()
+            || px < margin
+            || py < margin
+            || px > max_x - margin
+            || py > max_y - margin
+        {
+            continue;
+        }
+
+        let mut gxx = 0.0f32;
+        let mut gxy = 0.0f32;
+        let mut gyy = 0.0f32;
+        for dy in -r_i..=r_i {
+            let sy = py + dy as f32;
+            for dx in -r_i..=r_i {
+                let sx = px + dx as f32;
+                let ix = 0.5
+                    * (sample_bilinear_u8(prev_y, width, height, sx + 1.0, sy)
+                        - sample_bilinear_u8(prev_y, width, height, sx - 1.0, sy));
+                let iy = 0.5
+                    * (sample_bilinear_u8(prev_y, width, height, sx, sy + 1.0)
+                        - sample_bilinear_u8(prev_y, width, height, sx, sy - 1.0));
+                gxx += ix * ix;
+                gxy += ix * iy;
+                gyy += iy * iy;
+            }
+        }
+
+        let trace = gxx + gyy;
+        let det = gxx * gyy - gxy * gxy;
+        let diff_diag = gxx - gyy;
+        let disc = (diff_diag * diff_diag + 4.0 * gxy * gxy).max(0.0).sqrt();
+        let min_eig = 0.5 * (trace - disc);
+        if !det.is_finite()
+            || det < 1e-3
+            || !min_eig.is_finite()
+            || (min_eig / win_area) < 1.0
+        {
+            continue;
+        }
+
+        let mut vx = 0.0f32;
+        let mut vy = 0.0f32;
+        let mut valid = true;
+
+        for _ in 0..iters {
+            let cx = px + vx;
+            let cy = py + vy;
+            if cx < r_f || cy < r_f || cx > max_x - r_f || cy > max_y - r_f {
+                valid = false;
+                break;
+            }
+            let mut bx = 0.0f32;
+            let mut by = 0.0f32;
+            for dy in -r_i..=r_i {
+                let sy = py + dy as f32;
+                let cy_s = sy + vy;
+                for dx in -r_i..=r_i {
+                    let sx = px + dx as f32;
+                    let i_prev = sample_bilinear_u8(prev_y, width, height, sx, sy);
+                    let ix = 0.5
+                        * (sample_bilinear_u8(prev_y, width, height, sx + 1.0, sy)
+                            - sample_bilinear_u8(prev_y, width, height, sx - 1.0, sy));
+                    let iy = 0.5
+                        * (sample_bilinear_u8(prev_y, width, height, sx, sy + 1.0)
+                            - sample_bilinear_u8(prev_y, width, height, sx, sy - 1.0));
+                    let i_curr = sample_bilinear_u8(curr_y, width, height, sx + vx, cy_s);
+                    let it = i_curr - i_prev;
+                    bx += ix * it;
+                    by += iy * it;
+                }
+            }
+            let dvx = -(gyy * bx - gxy * by) / det;
+            let dvy = -(-gxy * bx + gxx * by) / det;
+            if !dvx.is_finite() || !dvy.is_finite() {
+                valid = false;
+                break;
+            }
+            vx += dvx;
+            vy += dvy;
+            if vx.abs() > max_disp || vy.abs() > max_disp {
+                valid = false;
+                break;
+            }
+            if dvx * dvx + dvy * dvy < 1e-4 {
+                break;
+            }
+        }
+
+        let nx = px + vx;
+        let ny = py + vy;
+        if valid
+            && nx.is_finite()
+            && ny.is_finite()
+            && nx >= r_f
+            && nx <= max_x - r_f
+            && ny >= r_f
+            && ny <= max_y - r_f
+        {
+            let mut sad = 0.0f32;
+            for dy in -r_i..=r_i {
+                let sy = py + dy as f32;
+                let cy_s = ny + dy as f32;
+                for dx in -r_i..=r_i {
+                    let sx = px + dx as f32;
+                    let cx_s = nx + dx as f32;
+                    let i_prev = sample_bilinear_u8(prev_y, width, height, sx, sy);
+                    let i_curr = sample_bilinear_u8(curr_y, width, height, cx_s, cy_s);
+                    sad += (i_curr - i_prev).abs();
+                }
+            }
+            if (sad / win_area) <= 45.0 {
+                out_xy[2 * p] = flush_denormal(nx);
+                out_xy[2 * p + 1] = flush_denormal(ny);
+                out_status[p] = 1.0;
+                tracked += 1;
+            }
+        }
+    }
+    tracked
+}
+
+// ============================================================================
 // Android JNI Bindings (Package: com.jumpropeai.nativebridge) — Zero-Panic
 // ============================================================================
 #[cfg(feature = "android")]
@@ -2324,6 +2551,149 @@ mod android_jni {
         });
         res.unwrap_or(-4)
     }
+
+    /// Zero-GC Sparse Lucas-Kanade Optical Flow over DirectByteBuffers ([UI-15]).
+    #[no_mangle]
+    #[allow(clippy::too_many_arguments)]
+    pub extern "system" fn Java_com_jumpropeai_nativebridge_JumpvexNativeBridge_nativeSparseLkTrack(
+        env: JNIEnv,
+        _class: JClass,
+        prev_y_buf: JByteBuffer,
+        curr_y_buf: JByteBuffer,
+        width: jint,
+        height: jint,
+        pts_xy_buf: JByteBuffer,
+        out_xy_buf: JByteBuffer,
+        out_status_buf: JByteBuffer,
+        num_points: jint,
+        win_radius: jint,
+        max_iters: jint,
+    ) -> jint {
+        if width < 3 || height < 3 || num_points <= 0 {
+            return -3;
+        }
+        let w = width as usize;
+        let h = height as usize;
+        let n_pts = num_points as usize;
+        let frame_len = match w.checked_mul(h) {
+            Some(v) => v,
+            None => return -3,
+        };
+        let xy_bytes = match n_pts.checked_mul(2 * std::mem::size_of::<f32>()) {
+            Some(v) => v,
+            None => return -3,
+        };
+        let status_bytes = match n_pts.checked_mul(std::mem::size_of::<f32>()) {
+            Some(v) => v,
+            None => return -3,
+        };
+
+        let prev_ptr = match env.get_direct_buffer_address(&prev_y_buf) {
+            Ok(ptr) if !ptr.is_null() => ptr as *const u8,
+            _ => return -1,
+        };
+        let curr_ptr = match env.get_direct_buffer_address(&curr_y_buf) {
+            Ok(ptr) if !ptr.is_null() => ptr as *const u8,
+            _ => return -1,
+        };
+        let pts_ptr = match env.get_direct_buffer_address(&pts_xy_buf) {
+            Ok(ptr) if !ptr.is_null() => ptr as *const u8,
+            _ => return -1,
+        };
+        let out_xy_ptr = match env.get_direct_buffer_address(&out_xy_buf) {
+            Ok(ptr) if !ptr.is_null() => ptr,
+            _ => return -2,
+        };
+        let out_status_ptr = match env.get_direct_buffer_address(&out_status_buf) {
+            Ok(ptr) if !ptr.is_null() => ptr,
+            _ => return -2,
+        };
+
+        let prev_cap = env.get_direct_buffer_capacity(&prev_y_buf).unwrap_or(0);
+        let curr_cap = env.get_direct_buffer_capacity(&curr_y_buf).unwrap_or(0);
+        let pts_cap = env.get_direct_buffer_capacity(&pts_xy_buf).unwrap_or(0);
+        let out_xy_cap = env.get_direct_buffer_capacity(&out_xy_buf).unwrap_or(0);
+        let out_status_cap = env.get_direct_buffer_capacity(&out_status_buf).unwrap_or(0);
+        if prev_cap < frame_len
+            || curr_cap < frame_len
+            || pts_cap < xy_bytes
+            || out_xy_cap < xy_bytes
+            || out_status_cap < status_bytes
+        {
+            return -3;
+        }
+
+        let prev_addr = prev_ptr as usize;
+        let curr_addr = curr_ptr as usize;
+        let pts_addr = pts_ptr as usize;
+        let out_xy_addr = out_xy_ptr as usize;
+        let out_status_addr = out_status_ptr as usize;
+        if ranges_overlap_sizes(out_xy_addr, xy_bytes, prev_addr, frame_len)
+            || ranges_overlap_sizes(out_xy_addr, xy_bytes, curr_addr, frame_len)
+            || ranges_overlap_sizes(out_xy_addr, xy_bytes, out_status_addr, status_bytes)
+            || ranges_overlap_sizes(out_status_addr, status_bytes, prev_addr, frame_len)
+            || ranges_overlap_sizes(out_status_addr, status_bytes, curr_addr, frame_len)
+            || ranges_overlap_sizes(out_status_addr, status_bytes, pts_addr, xy_bytes)
+        {
+            return -5;
+        }
+
+        let eff_r = if win_radius <= 0 {
+            SPARSE_LK_DEFAULT_WIN_RADIUS
+        } else {
+            (win_radius as usize).min(SPARSE_LK_MAX_WIN_RADIUS)
+        };
+        let eff_iters = if max_iters <= 0 {
+            SPARSE_LK_DEFAULT_MAX_ITERS
+        } else {
+            (max_iters as usize).min(SPARSE_LK_MAX_ITERS)
+        };
+
+        let res = catch_unwind(|| {
+            let prev_slice = unsafe { std::slice::from_raw_parts(prev_addr as *const u8, frame_len) };
+            let curr_slice = unsafe { std::slice::from_raw_parts(curr_addr as *const u8, frame_len) };
+            let pts_ro = pts_addr as *const u8;
+            let out_xy_rw = out_xy_addr as *mut u8;
+            let out_status_rw = out_status_addr as *mut u8;
+
+            let mut in_chunk = [0.0f32; SPARSE_LK_CHUNK_POINTS * 2];
+            let mut out_chunk = [0.0f32; SPARSE_LK_CHUNK_POINTS * 2];
+            let mut status_chunk = [0.0f32; SPARSE_LK_CHUNK_POINTS];
+            let mut total_tracked = 0usize;
+
+            let mut offset = 0usize;
+            while offset < n_pts {
+                let count = (n_pts - offset).min(SPARSE_LK_CHUNK_POINTS);
+                for i in 0..count {
+                    let g = offset + i;
+                    in_chunk[2 * i] = unsafe { read_le_f32(pts_ro, 2 * g) };
+                    in_chunk[2 * i + 1] = unsafe { read_le_f32(pts_ro, 2 * g + 1) };
+                }
+                total_tracked += sparse_lk_track_points(
+                    prev_slice,
+                    curr_slice,
+                    w,
+                    h,
+                    &in_chunk[..count * 2],
+                    &mut out_chunk[..count * 2],
+                    &mut status_chunk[..count],
+                    eff_r,
+                    eff_iters,
+                );
+                for i in 0..count {
+                    let g = offset + i;
+                    unsafe {
+                        write_le_f32(out_xy_rw, 2 * g, out_chunk[2 * i]);
+                        write_le_f32(out_xy_rw, 2 * g + 1, out_chunk[2 * i + 1]);
+                        write_le_f32(out_status_rw, g, status_chunk[i]);
+                    }
+                }
+                offset += count;
+            }
+            total_tracked as jint
+        });
+        res.unwrap_or(-4)
+    }
 }
 
 // ============================================================================
@@ -2940,5 +3310,64 @@ mod tests {
         assert!(bb_out.impact_superflux > 4.0);
         assert!(bb_out.whoosh_sfm > 0.95, "Broadband flat spectrum SFM should be ~1.0, got {}", bb_out.whoosh_sfm);
         assert!(bb_out.sfm_gated_whoosh > 10.0);
+    }
+
+    #[test]
+    fn test_sparse_lk_tracks_synthetic_2d_translation_and_rejects_flat_patch() {
+        let w = 48usize;
+        let h = 48usize;
+        let mut prev_y = vec![128u8; w * h];
+        let mut curr_y = vec![128u8; w * h];
+
+        let pattern = |x: f32, y: f32| -> u8 {
+            // Smooth 2D multi-frequency texture with strong gradients in both X and Y
+            let v = 128.0
+                + 55.0 * (x * 0.35).sin() * (y * 0.35).cos()
+                + 40.0 * ((x + y) * 0.28).cos();
+            v.clamp(0.0, 255.0).round() as u8
+        };
+
+        // Right half (x >= 20) has rich 2D texture shifted by (+2px, -1px) in curr_y.
+        // Left-top quadrant (x < 16, y < 16) remains completely flat at luma 128.
+        for r in 0..h {
+            for c in 0..w {
+                if c >= 18 {
+                    prev_y[r * w + c] = pattern(c as f32, r as f32);
+                    curr_y[r * w + c] = pattern(c as f32 - 2.0, r as f32 + 1.0);
+                }
+            }
+        }
+
+        let pts_xy = [32.0f32, 24.0f32, 8.0f32, 8.0f32, f32::NAN, 10.0f32];
+        let mut out_xy = [0.0f32; 6];
+        let mut out_status = [0.0f32; 3];
+
+        let tracked = sparse_lk_track_points(
+            &prev_y,
+            &curr_y,
+            w,
+            h,
+            &pts_xy,
+            &mut out_xy,
+            &mut out_status,
+            4,
+            5,
+        );
+        assert_eq!(tracked, 1);
+        assert_eq!(out_status[0], 1.0);
+        assert!(
+            (out_xy[0] - 34.0).abs() < 0.25,
+            "Expected tracked X near 34.0 (+2px), got {}",
+            out_xy[0]
+        );
+        assert!(
+            (out_xy[1] - 23.0).abs() < 0.25,
+            "Expected tracked Y near 23.0 (-1px), got {}",
+            out_xy[1]
+        );
+        // Flat patch and NaN input must be rejected cleanly
+        assert_eq!(out_status[1], 0.0);
+        assert_eq!(out_status[2], 0.0);
+        assert!(out_xy[4].is_finite() && out_xy[5].is_finite());
     }
 }

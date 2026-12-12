@@ -26,6 +26,7 @@ import com.jumpropeai.ai.pose.PoseProfile
 import com.jumpropeai.ai.pose.PoseProvider
 import com.jumpropeai.ai.pose.PoseProviderFactory
 import com.jumpropeai.ai.pose.PoseStrideInterpolator
+import com.jumpropeai.ai.pose.ProBiomechanicalPoseLock
 import com.jumpropeai.ai.pose.StudioPoseProvider
 import com.jumpropeai.ai.AcousticFingerprint
 import com.jumpropeai.ai.FusionEngine
@@ -463,6 +464,8 @@ class VideoJumpAnalyzer(private val context: Context) {
         precisionTier: StudioPrecisionTier = StudioPrecisionTier.HEAVY_VAR,
         userWeightKg: Double = 65.0,
         ropeType: RopeType = RopeType.SPEED_CABLE,
+        proPrecisionEnabled: Boolean = false,
+        flipTtaEnabled: Boolean = false,
         onProgress: (VideoAnalysisProgress) -> Unit
     ): VideoAnalysisResult = withContext(Dispatchers.Default) {
         val effectiveShuffle = isShuffleMode || studioMode == VideoStudioMode.SHUFFLE_FOOTWORK
@@ -646,7 +649,15 @@ class VideoJumpAnalyzer(private val context: Context) {
                 }.getOrNull()
                 ensureAudioReady()
             } else {
-            val activePoseProvider: PoseProvider = PoseProviderFactory.create(context, poseProfile).also {
+            val activePoseProvider: PoseProvider = if (useHeavyVar && (proPrecisionEnabled || flipTtaEnabled)) {
+                StudioPoseProvider(
+                    context = context,
+                    proPrecisionEnabled = proPrecisionEnabled,
+                    flipTtaEnabled = flipTtaEnabled
+                )
+            } else {
+                PoseProviderFactory.create(context, poseProfile)
+            }.also {
                 poseProvider = it
             }
             resolvedCaps = activePoseProvider.capabilities
@@ -1017,7 +1028,14 @@ class VideoJumpAnalyzer(private val context: Context) {
                                 start()
                             }
                             extraCodecs.add(dec)
-                            extraProviders.add(StudioPoseProvider(context, forceCpuOnly = true))
+                            extraProviders.add(
+                                StudioPoseProvider(
+                                    context = context,
+                                    forceCpuOnly = true,
+                                    proPrecisionEnabled = proPrecisionEnabled,
+                                    flipTtaEnabled = flipTtaEnabled
+                                )
+                            )
                         }
                     } catch (_: Throwable) {
                         extraInitOk = false
@@ -1955,6 +1973,40 @@ class VideoJumpAnalyzer(private val context: Context) {
 
             val finalDur = maxOf(durationMs, lastFrameMs, 1000L)
             metricsTracker.pause(finalDur)
+
+            // [UI-15] Paket 1: Pro Biomechanical Pose Lock (RTS zero-phase smooth + median bone-length lock + floor clamp)
+            if (!usedSidecarFastPath && useHeavyVar && collectedPoses.size >= 2) {
+                val lockedPoses = ProBiomechanicalPoseLock.processVideoSequence(collectedPoses)
+                if (lockedPoses.size == collectedPoses.size) {
+                    var timestampsPreserved = true
+                    for (idx in lockedPoses.indices) {
+                        if (lockedPoses[idx].timestampMs != collectedPoses[idx].timestampMs) {
+                            timestampsPreserved = false
+                            break
+                        }
+                    }
+                    if (timestampsPreserved) {
+                        for (idx in lockedPoses.indices) {
+                            collectedPoses[idx] = lockedPoses[idx]
+                        }
+                        if (collectedFeatures.size == lockedPoses.size) {
+                            val lockedExtractor = KinematicSignalExtractor()
+                            for (idx in lockedPoses.indices) {
+                                val prevFeat = collectedFeatures[idx]
+                                val audioWhip = collectedAudioWhip.getOrElse(idx) { prevFeat.channels[16] }
+                                val ropeEnergy = prevFeat.channels[19]
+                                collectedFeatures[idx] = lockedExtractor.extract(
+                                    frame = lockedPoses[idx],
+                                    audioHpssWhipFlux = audioWhip,
+                                    audioLocalMadZ = (audioWhip * 2.5f).coerceIn(0f, 6f),
+                                    opticalKneeAnkleEnergy = 0f,
+                                    opticalSubFootRopeEnergy = ropeEnergy
+                                )
+                            }
+                        }
+                    }
+                }
+            }
 
             val calibMeta = runCatching {
                 context.assets.open("models/model_meta.json").use { ModelCalibrationMeta.fromStream(it) }

@@ -53,6 +53,11 @@ object JumpvexNativeBridge {
     const val SUPERFLUX_OUT_SFM_OFFSET = 8
     const val SUPERFLUX_OUT_GATED_WHOOSH_OFFSET = 12
 
+    const val SPARSE_LK_DEFAULT_WIN_RADIUS = 4
+    const val SPARSE_LK_DEFAULT_MAX_ITERS = 5
+    const val SPARSE_LK_MAX_WIN_RADIUS = 12
+    const val SPARSE_LK_MAX_ITERS = 5
+
     private val isNativeLoaded = AtomicBoolean(false)
     private val hpssMedianScratch: ThreadLocal<FloatArray> = ThreadLocal.withInitial {
         FloatArray(HPSS_MAX_WINDOW)
@@ -70,6 +75,11 @@ object JumpvexNativeBridge {
         FloatArray(OPTICAL_ROI_MAX_BYTES)
     }
     private val radonSlopes = intArrayOf(-2, -1, 0, 1, 2)
+    private val lkPrevYDirect: ThreadLocal<ByteBuffer?> = ThreadLocal()
+    private val lkCurrYDirect: ThreadLocal<ByteBuffer?> = ThreadLocal()
+    private val lkPtsDirect: ThreadLocal<ByteBuffer?> = ThreadLocal()
+    private val lkOutXYDirect: ThreadLocal<ByteBuffer?> = ThreadLocal()
+    private val lkOutStatusDirect: ThreadLocal<ByteBuffer?> = ThreadLocal()
 
     init {
         try {
@@ -1237,6 +1247,241 @@ object JumpvexNativeBridge {
         return true
     }
 
+    private fun acquireDirectScratch(holder: ThreadLocal<ByteBuffer?>, minBytes: Int): ByteBuffer {
+        var buf = holder.get()
+        if (buf == null || buf.capacity() < minBytes) {
+            buf = ByteBuffer.allocateDirect(minBytes).order(ByteOrder.LITTLE_ENDIAN)
+            holder.set(buf)
+        }
+        return buf
+    }
+
+    private fun sampleBilinearU8(img: ByteArray, width: Int, height: Int, x: Float, y: Float): Float {
+        val maxX = (width - 1).toFloat()
+        val maxY = (height - 1).toFloat()
+        val cx = x.coerceIn(0.0f, maxX)
+        val cy = y.coerceIn(0.0f, maxY)
+        val x0 = kotlin.math.floor(cx.toDouble()).toInt().coerceIn(0, width - 1)
+        val y0 = kotlin.math.floor(cy.toDouble()).toInt().coerceIn(0, height - 1)
+        val x1 = (x0 + 1).coerceAtMost(width - 1)
+        val y1 = (y0 + 1).coerceAtMost(height - 1)
+        val fx = (cx - x0.toFloat()).coerceIn(0.0f, 1.0f)
+        val fy = (cy - y0.toFloat()).coerceIn(0.0f, 1.0f)
+
+        val r0 = y0 * width
+        val r1 = y1 * width
+        val i00 = (img[r0 + x0].toInt() and 0xFF).toFloat()
+        val i10 = (img[r0 + x1].toInt() and 0xFF).toFloat()
+        val i01 = (img[r1 + x0].toInt() and 0xFF).toFloat()
+        val i11 = (img[r1 + x1].toInt() and 0xFF).toFloat()
+
+        val top = i00 + fx * (i10 - i00)
+        val bot = i01 + fx * (i11 - i01)
+        return top + fy * (bot - top)
+    }
+
+    /**
+     * Zero-GC Sparse Lucas-Kanade 2D optical flow point tracker ([UI-15]).
+     * Uses Rust JNI when `libjumpvex_core.so` is loaded, with an identical pure-JVM fallback.
+     *
+     * @return Number of successfully tracked points (`outStatus[i] == 1.0f`).
+     */
+    fun sparseLkTrack(
+        prevY: ByteArray,
+        currY: ByteArray,
+        width: Int,
+        height: Int,
+        ptsXY: FloatArray,
+        outXY: FloatArray,
+        outStatus: FloatArray,
+        winRadius: Int = SPARSE_LK_DEFAULT_WIN_RADIUS,
+        maxIters: Int = SPARSE_LK_DEFAULT_MAX_ITERS
+    ): Int {
+        if (width < 3 || height < 3) return 0
+        val frameLenLong = width.toLong() * height.toLong()
+        if (frameLenLong <= 0L || frameLenLong > Int.MAX_VALUE.toLong()) return 0
+        val frameLen = frameLenLong.toInt()
+        if (prevY.size < frameLen || currY.size < frameLen) return 0
+        val numPts = minOf(ptsXY.size / 2, outXY.size / 2, outStatus.size)
+        if (numPts <= 0) return 0
+
+        val effR = if (winRadius <= 0) SPARSE_LK_DEFAULT_WIN_RADIUS else winRadius.coerceAtMost(SPARSE_LK_MAX_WIN_RADIUS)
+        val effIters = if (maxIters <= 0) SPARSE_LK_DEFAULT_MAX_ITERS else maxIters.coerceAtMost(SPARSE_LK_MAX_ITERS)
+
+        if (isNativeLoaded.get()) {
+            val prevBuf = acquireDirectScratch(lkPrevYDirect, frameLen)
+            val currBuf = acquireDirectScratch(lkCurrYDirect, frameLen)
+            val xyBytes = numPts * 8
+            val statusBytes = numPts * 4
+            val ptsBuf = acquireDirectScratch(lkPtsDirect, xyBytes)
+            val outXYBuf = acquireDirectScratch(lkOutXYDirect, xyBytes)
+            val outStatusBuf = acquireDirectScratch(lkOutStatusDirect, statusBytes)
+
+            prevBuf.clear()
+            prevBuf.put(prevY, 0, frameLen)
+            currBuf.clear()
+            currBuf.put(currY, 0, frameLen)
+            for (i in 0 until numPts) {
+                ptsBuf.putFloat(i * 8, ptsXY[2 * i])
+                ptsBuf.putFloat(i * 8 + 4, ptsXY[2 * i + 1])
+            }
+            val nativeRes = nativeSparseLkTrack(
+                prevBuf, currBuf, width, height,
+                ptsBuf, outXYBuf, outStatusBuf,
+                numPts, effR, effIters
+            )
+            if (nativeRes >= 0) {
+                for (i in 0 until numPts) {
+                    outXY[2 * i] = outXYBuf.getFloat(i * 8)
+                    outXY[2 * i + 1] = outXYBuf.getFloat(i * 8 + 4)
+                    outStatus[i] = outStatusBuf.getFloat(i * 4)
+                }
+                return nativeRes
+            }
+        }
+
+        // Pure-JVM reference implementation matching Rust `sparse_lk_track_points`
+        val margin = (effR + 1).toFloat()
+        val maxX = (width - 1).toFloat()
+        val maxY = (height - 1).toFloat()
+        if (maxX <= 2.0f * margin || maxY <= 2.0f * margin) {
+            for (p in 0 until numPts) {
+                val px = ptsXY[2 * p]
+                val py = ptsXY[2 * p + 1]
+                outXY[2 * p] = if (px.isFinite()) px else 0.0f
+                outXY[2 * p + 1] = if (py.isFinite()) py else 0.0f
+                outStatus[p] = 0.0f
+            }
+            return 0
+        }
+
+        val winSide = 2 * effR + 1
+        val winArea = (winSide * winSide).toFloat()
+        val maxDisp = effR.toFloat() * 3.0f + 4.0f
+        val rF = effR.toFloat()
+        var tracked = 0
+
+        for (p in 0 until numPts) {
+            val px = ptsXY[2 * p]
+            val py = ptsXY[2 * p + 1]
+            outXY[2 * p] = if (px.isFinite()) px else 0.0f
+            outXY[2 * p + 1] = if (py.isFinite()) py else 0.0f
+            outStatus[p] = 0.0f
+
+            if (!px.isFinite() || !py.isFinite() ||
+                px < margin || py < margin || px > maxX - margin || py > maxY - margin
+            ) {
+                continue
+            }
+
+            var gxx = 0.0f
+            var gxy = 0.0f
+            var gyy = 0.0f
+            for (dy in -effR..effR) {
+                val sy = py + dy.toFloat()
+                for (dx in -effR..effR) {
+                    val sx = px + dx.toFloat()
+                    val ix = 0.5f * (
+                        sampleBilinearU8(prevY, width, height, sx + 1.0f, sy) -
+                            sampleBilinearU8(prevY, width, height, sx - 1.0f, sy)
+                        )
+                    val iy = 0.5f * (
+                        sampleBilinearU8(prevY, width, height, sx, sy + 1.0f) -
+                            sampleBilinearU8(prevY, width, height, sx, sy - 1.0f)
+                        )
+                    gxx += ix * ix
+                    gxy += ix * iy
+                    gyy += iy * iy
+                }
+            }
+
+            val trace = gxx + gyy
+            val det = gxx * gyy - gxy * gxy
+            val diffDiag = gxx - gyy
+            val disc = sqrt((diffDiag * diffDiag + 4.0f * gxy * gxy).coerceAtLeast(0.0f).toDouble()).toFloat()
+            val minEig = 0.5f * (trace - disc)
+            if (!det.isFinite() || det < 1e-3f || !minEig.isFinite() || (minEig / winArea) < 1.0f) {
+                continue
+            }
+
+            var vx = 0.0f
+            var vy = 0.0f
+            var valid = true
+
+            for (iter in 0 until effIters) {
+                val cx = px + vx
+                val cy = py + vy
+                if (cx < rF || cy < rF || cx > maxX - rF || cy > maxY - rF) {
+                    valid = false
+                    break
+                }
+                var bx = 0.0f
+                var by = 0.0f
+                for (dy in -effR..effR) {
+                    val sy = py + dy.toFloat()
+                    val cyS = sy + vy
+                    for (dx in -effR..effR) {
+                        val sx = px + dx.toFloat()
+                        val iPrev = sampleBilinearU8(prevY, width, height, sx, sy)
+                        val ix = 0.5f * (
+                            sampleBilinearU8(prevY, width, height, sx + 1.0f, sy) -
+                                sampleBilinearU8(prevY, width, height, sx - 1.0f, sy)
+                            )
+                        val iy = 0.5f * (
+                            sampleBilinearU8(prevY, width, height, sx, sy + 1.0f) -
+                                sampleBilinearU8(prevY, width, height, sx, sy - 1.0f)
+                            )
+                        val iCurr = sampleBilinearU8(currY, width, height, sx + vx, cyS)
+                        val it = iCurr - iPrev
+                        bx += ix * it
+                        by += iy * it
+                    }
+                }
+                val dvx = -(gyy * bx - gxy * by) / det
+                val dvy = -(-gxy * bx + gxx * by) / det
+                if (!dvx.isFinite() || !dvy.isFinite()) {
+                    valid = false
+                    break
+                }
+                vx += dvx
+                vy += dvy
+                if (abs(vx) > maxDisp || abs(vy) > maxDisp) {
+                    valid = false
+                    break
+                }
+                if (dvx * dvx + dvy * dvy < 1e-4f) {
+                    break
+                }
+            }
+
+            val nx = px + vx
+            val ny = py + vy
+            if (valid && nx.isFinite() && ny.isFinite() &&
+                nx >= rF && nx <= maxX - rF && ny >= rF && ny <= maxY - rF
+            ) {
+                var sad = 0.0f
+                for (dy in -effR..effR) {
+                    val sy = py + dy.toFloat()
+                    val cyS = ny + dy.toFloat()
+                    for (dx in -effR..effR) {
+                        val sx = px + dx.toFloat()
+                        val cxS = nx + dx.toFloat()
+                        val iPrev = sampleBilinearU8(prevY, width, height, sx, sy)
+                        val iCurr = sampleBilinearU8(currY, width, height, cxS, cyS)
+                        sad += abs(iCurr - iPrev)
+                    }
+                }
+                if ((sad / winArea) <= 45.0f) {
+                    outXY[2 * p] = flushDenormal(nx)
+                    outXY[2 * p + 1] = flushDenormal(ny)
+                    outStatus[p] = 1.0f
+                    tracked++
+                }
+            }
+        }
+        return tracked
+    }
+
     @JvmStatic
     private external fun nativeInterpolatePeakMs(
         yPrev: Float,
@@ -1351,5 +1596,19 @@ object JumpvexNativeBridge {
         whooshEnd: Int,
         maxFilterRadius: Int,
         outBuf: ByteBuffer
+    ): Int
+
+    @JvmStatic
+    private external fun nativeSparseLkTrack(
+        prevYBuf: ByteBuffer,
+        currYBuf: ByteBuffer,
+        width: Int,
+        height: Int,
+        ptsXYBuf: ByteBuffer,
+        outXYBuf: ByteBuffer,
+        outStatusBuf: ByteBuffer,
+        numPoints: Int,
+        winRadius: Int,
+        maxIters: Int
     ): Int
 }

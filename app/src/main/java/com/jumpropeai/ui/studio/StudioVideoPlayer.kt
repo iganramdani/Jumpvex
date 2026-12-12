@@ -1,15 +1,11 @@
 package com.jumpropeai.ui.studio
 
 import android.graphics.RectF
-import android.graphics.SurfaceTexture
-import android.media.MediaPlayer
-import android.media.PlaybackParams
 import android.net.Uri
-import android.os.Build
 import android.os.SystemClock
 import android.view.HapticFeedbackConstants
-import android.view.Surface
 import android.view.TextureView
+import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -84,6 +80,16 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.min
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.PlaybackParameters
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.SeekParameters
 import com.jumpropeai.ai.PoseFrame
 import com.jumpropeai.ui.shared.RopeArcProjection
 import com.jumpropeai.ui.shared.RopePhaseKalmanSolver
@@ -141,10 +147,19 @@ fun StudioVideoPlayer(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val view = LocalView.current
     val haptics = LocalHapticFeedback.current
-    var mediaPlayer by remember(sourceUri) { mutableStateOf<MediaPlayer?>(null) }
-    var activeSurface by remember(sourceUri) { mutableStateOf<Surface?>(null) }
+    val exoPlayer = remember(sourceUri) {
+        ExoPlayer.Builder(context.applicationContext).build().apply {
+            repeatMode = Player.REPEAT_MODE_ONE
+            playWhenReady = false
+            setMediaItem(MediaItem.fromUri(sourceUri))
+            prepare()
+        }
+    }
+    var boundTextureView by remember(sourceUri) { mutableStateOf<TextureView?>(null) }
+    var hasAppliedInitialSeek by remember(sourceUri) { mutableStateOf(false) }
     var isPrepared by remember(sourceUri) { mutableStateOf(false) }
     var isPlaying by remember(sourceUri) { mutableStateOf(false) }
     var isDraggingTimeline by remember(sourceUri) { mutableStateOf(false) }
@@ -167,12 +182,9 @@ fun StudioVideoPlayer(
         }
     }
 
-    LaunchedEffect(forcePause, mediaPlayer) {
+    LaunchedEffect(forcePause, exoPlayer) {
         if (forcePause) {
-            val mp = mediaPlayer
-            if (mp != null) {
-                runCatching { if (mp.isPlaying) mp.pause() }
-            }
+            runCatching { if (exoPlayer.isPlaying) exoPlayer.pause() }
             if (isPlaying) {
                 isPlaying = false
                 onPlaybackStateChanged(false)
@@ -224,26 +236,9 @@ fun StudioVideoPlayer(
         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
     }
 
-    fun releasePlayerSafely() {
-        isPrepared = false
-        isPlaying = false
-        val mp = mediaPlayer
-        mediaPlayer = null
-        if (mp != null) {
-            runCatching { mp.setOnPreparedListener(null) }
-            runCatching { mp.setOnErrorListener(null) }
-            runCatching { mp.setSurface(null) }
-            runCatching { if (mp.isPlaying) mp.stop() }
-            runCatching { mp.release() }
-        }
-        val surf = activeSurface
-        activeSurface = null
-        runCatching { surf?.release() }
-    }
-
     fun pauseIfPlaying() {
         if (isPlaying) {
-            runCatching { mediaPlayer?.pause() }
+            runCatching { exoPlayer.pause() }
             isPlaying = false
         }
     }
@@ -259,7 +254,7 @@ fun StudioVideoPlayer(
         triggerTickHaptic()
         displayTimeMs = next
         onScrubTimeChanged(next)
-        if (isPrepared) mediaPlayer?.seekToSafe(next, exact = true)
+        if (isPrepared) exoPlayer.seekToSafe(next, exact = true)
     }
 
     fun configureAbLoopAround(anchorMs: Long) {
@@ -291,12 +286,12 @@ fun StudioVideoPlayer(
             val seekTarget = abLoopStartMs
             displayTimeMs = seekTarget
             currentOnScrubChanged(seekTarget)
-            if (isPrepared) mediaPlayer?.seekToSafe(seekTarget, exact = true)
+            if (isPrepared) exoPlayer.seekToSafe(seekTarget, exact = true)
         } else {
             pauseIfPlaying()
             displayTimeMs = target.timestampMs
             currentOnScrubChanged(target.timestampMs)
-            if (isPrepared) mediaPlayer?.seekToSafe(target.timestampMs, exact = true)
+            if (isPrepared) exoPlayer.seekToSafe(target.timestampMs, exact = true)
         }
     }
 
@@ -313,12 +308,11 @@ fun StudioVideoPlayer(
         val startMs = abLoopStartMs
         displayTimeMs = startMs
         currentOnScrubChanged(startMs)
-        val mp = mediaPlayer
-        if (mp != null && isPrepared) {
-            mp.seekToSafe(startMs, exact = true)
+        if (isPrepared) {
+            exoPlayer.seekToSafe(startMs, exact = true)
             if (!isPlaying && !forcePause) {
-                applySpeedSafe(mp, playbackSpeed)
-                runCatching { mp.start() }
+                applySpeedSafe(exoPlayer, playbackSpeed)
+                runCatching { exoPlayer.play() }
                 isPlaying = true
             }
         }
@@ -341,18 +335,74 @@ fun StudioVideoPlayer(
         onPlaybackStateChanged(isPlaying)
     }
 
-    DisposableEffect(sourceUri) {
+    DisposableEffect(sourceUri, exoPlayer) {
+        val playerListener = object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                when (playbackState) {
+                    Player.STATE_READY -> {
+                        isPrepared = true
+                        if (!hasAppliedInitialSeek) {
+                            hasAppliedInitialSeek = true
+                            exoPlayer.seekToSafe(currentScrubTimeState, exact = true)
+                        }
+                    }
+                    Player.STATE_IDLE -> {
+                        isPrepared = false
+                        isPlaying = false
+                        onPlaybackStateChanged(false)
+                    }
+                    else -> Unit
+                }
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                isPrepared = false
+                isPlaying = false
+                onPlaybackStateChanged(false)
+            }
+        }
+        exoPlayer.addListener(playerListener)
+        if (exoPlayer.playbackState == Player.STATE_READY) {
+            isPrepared = true
+            if (!hasAppliedInitialSeek) {
+                hasAppliedInitialSeek = true
+                exoPlayer.seekToSafe(currentScrubTimeState, exact = true)
+            }
+        }
         onDispose {
+            isPrepared = false
+            isPlaying = false
             onPlaybackStateChanged(false)
             skeletonRenderer.reset()
             ropePhaseSolver.reset()
-            releasePlayerSafely()
+            runCatching { exoPlayer.pause() }
+            runCatching { boundTextureView?.let { exoPlayer.clearVideoTextureView(it) } }
+            boundTextureView = null
+            runCatching { exoPlayer.clearVideoSurface() }
+            runCatching { exoPlayer.removeListener(playerListener) }
+            runCatching { exoPlayer.release() }
+        }
+    }
+
+    DisposableEffect(lifecycleOwner, exoPlayer) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
+                runCatching { exoPlayer.pause() }
+                if (isPlaying) {
+                    isPlaying = false
+                    onPlaybackStateChanged(false)
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
         }
     }
 
     // 60 FPS withFrameNanos sub-frame clock + 3D RopePhaseKalmanSolver + A-B Looper
-    LaunchedEffect(isPlaying, isPrepared, mediaPlayer) {
-        if (!isPlaying || !isPrepared || mediaPlayer == null) return@LaunchedEffect
+    LaunchedEffect(isPlaying, isPrepared, exoPlayer) {
+        if (!isPlaying || !isPrepared) return@LaunchedEffect
         val safeDur = max(1L, durationMs)
         var lastFrameNanos = 0L
         var smoothMs = displayTimeMs.toDouble().coerceIn(0.0, safeDur.toDouble())
@@ -360,9 +410,8 @@ fun StudioVideoPlayer(
         var prevTickMs = displayTimeMs
 
         while (isPlaying && isPrepared) {
-            val mp = mediaPlayer ?: break
             withFrameNanos { frameNanos ->
-                val rawPos = runCatching { mp.currentPosition.toLong() }
+                val rawPos = runCatching { exoPlayer.currentPosition }
                     .getOrDefault(smoothMs.toLong())
                     .coerceIn(0L, safeDur)
 
@@ -376,7 +425,7 @@ fun StudioVideoPlayer(
                 val spd = currentPlaybackSpeed.coerceIn(0.25f, 2.0f)
                 smoothMs += dtSec.toDouble() * 1000.0 * spd.toDouble()
 
-                // Anchor to MediaPlayer hardware clock if drift exceeds 80 ms or looped
+                // Anchor to ExoPlayer hardware clock if drift exceeds 80 ms or looped
                 if (abs(smoothMs - rawPos.toDouble()) > 80.0) {
                     smoothMs = rawPos.toDouble()
                 }
@@ -384,7 +433,7 @@ fun StudioVideoPlayer(
                 // Enforce 1-Tap A-B Loop window
                 if (currentAbLoopEnabled && currentAbLoopEndMs > currentAbLoopStartMs) {
                     if (smoothMs >= currentAbLoopEndMs.toDouble() || rawPos >= currentAbLoopEndMs) {
-                        mp.seekToSafe(currentAbLoopStartMs, exact = true)
+                        exoPlayer.seekToSafe(currentAbLoopStartMs, exact = true)
                         smoothMs = currentAbLoopStartMs.toDouble()
                         prevTickMs = currentAbLoopStartMs
                     }
@@ -475,63 +524,28 @@ fun StudioVideoPlayer(
                     key(sourceUri) {
                         AndroidView(
                             factory = { ctx ->
-                                TextureView(ctx).apply {
-                                    surfaceTextureListener = object : TextureView.SurfaceTextureListener {
-                                        override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) {
-                                            releasePlayerSafely()
-
-                                            var surf: Surface? = null
-                                            var mp: MediaPlayer? = null
-                                            try {
-                                                surf = Surface(st)
-                                                mp = MediaPlayer()
-                                                mp.setDataSource(context, sourceUri)
-                                                mp.setSurface(surf)
-                                                mp.isLooping = true
-                                                mp.setOnErrorListener { _, _, _ ->
-                                                    isPrepared = false
-                                                    isPlaying = false
-                                                    onPlaybackStateChanged(false)
-                                                    true
-                                                }
-                                                mp.setOnPreparedListener { preparedMp ->
-                                                    if (mediaPlayer !== preparedMp) return@setOnPreparedListener
-                                                    isPrepared = true
-                                                    preparedMp.seekToSafe(currentScrubTimeState, exact = true)
-                                                }
-                                                activeSurface = surf
-                                                mediaPlayer = mp
-                                                mp.prepareAsync()
-                                            } catch (_: Exception) {
-                                                isPrepared = false
-                                                if (mediaPlayer === mp) mediaPlayer = null
-                                                if (activeSurface === surf) activeSurface = null
-                                                runCatching { mp?.setSurface(null) }
-                                                runCatching { mp?.release() }
-                                                runCatching { surf?.release() }
-                                            }
-                                        }
-
-                                        override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, w: Int, h: Int) = Unit
-
-                                        override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
-                                            onPlaybackStateChanged(false)
-                                            releasePlayerSafely()
-                                            return true
-                                        }
-
-                                        override fun onSurfaceTextureUpdated(st: SurfaceTexture) = Unit
+                                TextureView(ctx).also { tv ->
+                                    boundTextureView = tv
+                                    runCatching { exoPlayer.setVideoTextureView(tv) }
+                                }
+                            },
+                            update = { tv ->
+                                if (boundTextureView !== tv) {
+                                    boundTextureView = tv
+                                    runCatching { exoPlayer.setVideoTextureView(tv) }
+                                }
+                                if (isPrepared && !isPlaying && !isDraggingTimeline) {
+                                    val currentPos = runCatching { exoPlayer.currentPosition }.getOrNull() ?: return@AndroidView
+                                    val diff = abs(currentPos - scrubTimeMs)
+                                    if (diff >= 25L) {
+                                        exoPlayer.seekToSafe(scrubTimeMs, exact = true)
                                     }
                                 }
                             },
-                            update = {
-                                val mp = mediaPlayer
-                                if (mp != null && isPrepared && !isPlaying && !isDraggingTimeline) {
-                                    val currentPos = runCatching { mp.currentPosition.toLong() }.getOrNull() ?: return@AndroidView
-                                    val diff = abs(currentPos - scrubTimeMs)
-                                    if (diff >= 25L) {
-                                        mp.seekToSafe(scrubTimeMs, exact = true)
-                                    }
+                            onRelease = { tv ->
+                                runCatching { exoPlayer.clearVideoTextureView(tv) }
+                                if (boundTextureView === tv) {
+                                    boundTextureView = null
                                 }
                             },
                             modifier = Modifier
@@ -747,7 +761,7 @@ fun StudioVideoPlayer(
                                     }
                                     displayTimeMs = targetMs
                                     currentOnScrubChanged(targetMs)
-                                    if (isPrepared) mediaPlayer?.seekToSafe(targetMs, exact = true)
+                                    if (isPrepared) exoPlayer.seekToSafe(targetMs, exact = true)
                                 }
                             }
                             .pointerInput(sourceUri, durationMs) {
@@ -760,14 +774,15 @@ fun StudioVideoPlayer(
                                     },
                                     onDragEnd = {
                                         isDraggingTimeline = false
+                                        // Seek release (onValueChangeFinished equivalent): switch to SeekParameters.EXACT
                                         if (isPrepared) {
-                                            mediaPlayer?.seekToSafe(dragPrevMs, exact = true)
+                                            exoPlayer.seekToSafe(dragPrevMs, exact = true)
                                         }
                                     },
                                     onDragCancel = {
                                         isDraggingTimeline = false
                                         if (isPrepared) {
-                                            mediaPlayer?.seekToSafe(dragPrevMs, exact = true)
+                                            exoPlayer.seekToSafe(dragPrevMs, exact = true)
                                         }
                                     },
                                     onHorizontalDrag = { change, _ ->
@@ -782,9 +797,10 @@ fun StudioVideoPlayer(
                                         displayTimeMs = nextMs
                                         currentOnScrubChanged(nextMs)
                                         val nowWallMs = SystemClock.uptimeMillis()
+                                        // Active scrubbing: SeekParameters.CLOSEST_SYNC avoids keyframe stalls
                                         if (isPrepared && (nowWallMs - lastDragSeekWallMs >= DRAG_SEEK_THROTTLE_MS)) {
                                             lastDragSeekWallMs = nowWallMs
-                                            mediaPlayer?.seekToSafe(nextMs, exact = false)
+                                            exoPlayer.seekToSafe(nextMs, exact = false)
                                         }
                                     }
                                 )
@@ -973,22 +989,21 @@ fun StudioVideoPlayer(
 
                     Surface(
                         onClick = {
-                            val mp = mediaPlayer ?: return@Surface
                             if (!isPrepared) return@Surface
                             triggerTickHaptic()
                             if (isPlaying) {
-                                runCatching { mp.pause() }
+                                runCatching { exoPlayer.pause() }
                                 isPlaying = false
                             } else {
                                 if (abLoopEnabled && abLoopEndMs > abLoopStartMs &&
                                     (displayTimeMs < abLoopStartMs || displayTimeMs >= abLoopEndMs)
                                 ) {
-                                    mp.seekToSafe(abLoopStartMs, exact = true)
+                                    exoPlayer.seekToSafe(abLoopStartMs, exact = true)
                                     displayTimeMs = abLoopStartMs
                                     onScrubTimeChanged(abLoopStartMs)
                                 }
-                                applySpeedSafe(mp, playbackSpeed)
-                                runCatching { mp.start() }
+                                applySpeedSafe(exoPlayer, playbackSpeed)
+                                runCatching { exoPlayer.play() }
                                 isPlaying = true
                             }
                         },
@@ -1090,8 +1105,8 @@ fun StudioVideoPlayer(
                                 onClick = {
                                     speedMenuExpanded = false
                                     playbackSpeed = spd
-                                    if (isPlaying && isPrepared) {
-                                        mediaPlayer?.let { applySpeedSafe(it, spd) }
+                                    if (isPrepared) {
+                                        applySpeedSafe(exoPlayer, spd)
                                     }
                                 }
                             )
@@ -1343,23 +1358,20 @@ private fun formatSpeedLabel(spd: Float): String = when (spd) {
     else -> "1.0x"
 }
 
-private fun MediaPlayer.seekToSafe(timeMs: Long, exact: Boolean = true) {
+@OptIn(UnstableApi::class)
+private fun ExoPlayer.seekToSafe(timeMs: Long, exact: Boolean = true) {
     val safeMs = timeMs.coerceAtLeast(0L)
     runCatching {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val mode = if (exact) MediaPlayer.SEEK_CLOSEST else MediaPlayer.SEEK_PREVIOUS_SYNC
-            seekTo(safeMs, mode)
-        } else {
-            seekTo(safeMs.toInt())
-        }
+        setSeekParameters(
+            if (exact) SeekParameters.EXACT else SeekParameters.CLOSEST_SYNC
+        )
+        seekTo(safeMs)
     }
 }
 
-private fun applySpeedSafe(mp: MediaPlayer, speed: Float) {
+private fun applySpeedSafe(player: ExoPlayer, speed: Float) {
     runCatching {
-        val params: PlaybackParams = mp.playbackParams ?: PlaybackParams()
-        params.speed = speed.coerceIn(0.25f, 2.0f)
-        mp.playbackParams = params
+        player.playbackParameters = PlaybackParameters(speed.coerceIn(0.25f, 2.0f))
     }
 }
 

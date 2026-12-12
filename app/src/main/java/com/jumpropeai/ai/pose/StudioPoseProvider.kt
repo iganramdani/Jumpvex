@@ -35,7 +35,10 @@ import java.util.concurrent.atomic.AtomicBoolean
 class StudioPoseProvider(
     context: Context,
     private val modelAssetPath: String = FULL_MODEL_ASSET,
-    private val forceCpuOnly: Boolean = false
+    private val forceCpuOnly: Boolean = false,
+    private val proPrecisionEnabled: Boolean = false,
+    private val flipTtaEnabled: Boolean = false,
+    private val dynamicCropEnabled: Boolean = false
 ) : PoseProvider {
 
     companion object {
@@ -141,6 +144,11 @@ class StudioPoseProvider(
     private var landmarker: PoseLandmarker? = null
 
     @Volatile
+    private var rtmPoseProvider: RtmPoseOnnxProvider? = null
+
+    private val personCropper = ProBiomechanicalPoseLock.DynamicPersonCropper()
+
+    @Volatile
     private var activeCapabilities: PoseCapabilities
 
     @Volatile
@@ -195,6 +203,23 @@ class StudioPoseProvider(
     }
 
     private fun initLandmarkerOnPoseThread() {
+        if (proPrecisionEnabled) {
+            val candidate = RtmPoseOnnxProvider(
+                context = appContext,
+                flipTtaEnabled = flipTtaEnabled
+            )
+            if (candidate.isAvailable()) {
+                rtmPoseProvider = candidate
+                usingGpuDelegate = false
+                gpuFirstNonEmptyVerified = true
+                activeCapabilities = candidate.capabilities
+                Log.i(TAG, "RTMPose-m ONNX active (${activeCapabilities.backendName})")
+                return
+            } else {
+                Log.i(TAG, "RTMPose-m ONNX unavailable (${candidate.unavailabilityReason()}); falling back to MediaPipe Full")
+                runCatching { candidate.close() }
+            }
+        }
         if (forceCpuOnly) {
             rebuildCpuOnPoseThread("parallel_cpu_worker")
             return
@@ -274,8 +299,88 @@ class StudioPoseProvider(
         if (tsMs <= lastTimestampMs) tsMs = lastTimestampMs + 1L
         lastTimestampMs = tsMs
 
-        val mpImage = BitmapImageBuilder(bmp).build()
         val normRot = ((frame.rotationDegrees % 360) + 360) % 360
+        val activeCrop = if (dynamicCropEnabled && normRot == 0 && bmp.width == frame.width && bmp.height == frame.height) {
+            personCropper.currentCrop()
+        } else {
+            null
+        }
+
+        val activeRtm = rtmPoseProvider
+        if (activeRtm != null && activeRtm.isAvailable()) {
+            val rtmPose = if (activeCrop != null &&
+                activeCrop.left >= 0 && activeCrop.top >= 0 &&
+                activeCrop.right <= bmp.width && activeCrop.bottom <= bmp.height
+            ) {
+                val croppedBmp = android.graphics.Bitmap.createBitmap(
+                    bmp, activeCrop.left, activeCrop.top, activeCrop.width, activeCrop.height
+                )
+                try {
+                    val subFrame = frame.copy(
+                        width = activeCrop.width,
+                        height = activeCrop.height,
+                        bitmap = croppedBmp
+                    )
+                    val detected = activeRtm.detect(subFrame)
+                    if (detected.landmarks.isNotEmpty()) {
+                        ProBiomechanicalPoseLock.DynamicPersonCropper.remapPoseFrameToFullImage(
+                            detected, activeCrop, frame.width, frame.height
+                        )
+                    } else {
+                        personCropper.reset()
+                        activeRtm.detect(frame)
+                    }
+                } finally {
+                    croppedBmp.recycle()
+                }
+            } else {
+                activeRtm.detect(frame)
+            }
+            if (dynamicCropEnabled && normRot == 0 && rtmPose.landmarks.isNotEmpty()) {
+                personCropper.update(rtmPose, frame.width, frame.height)
+            }
+            return rtmPose
+        }
+
+        if (activeCrop != null &&
+            activeCrop.left >= 0 && activeCrop.top >= 0 &&
+            activeCrop.right <= bmp.width && activeCrop.bottom <= bmp.height
+        ) {
+            val croppedBmp = android.graphics.Bitmap.createBitmap(
+                bmp, activeCrop.left, activeCrop.top, activeCrop.width, activeCrop.height
+            )
+            val croppedPose = try {
+                detectMediaPipeOnBitmap(frame.copy(width = activeCrop.width, height = activeCrop.height), croppedBmp, tsMs, 0, t0)
+            } finally {
+                croppedBmp.recycle()
+            }
+            if (croppedPose.landmarks.isNotEmpty()) {
+                val remapped = ProBiomechanicalPoseLock.DynamicPersonCropper.remapPoseFrameToFullImage(
+                    croppedPose, activeCrop, frame.width, frame.height
+                )
+                personCropper.update(remapped, frame.width, frame.height)
+                return remapped
+            }
+            personCropper.reset()
+            tsMs = lastTimestampMs + 1L
+            lastTimestampMs = tsMs
+        }
+
+        val fullPose = detectMediaPipeOnBitmap(frame, bmp, tsMs, normRot, t0)
+        if (dynamicCropEnabled && normRot == 0 && fullPose.landmarks.isNotEmpty()) {
+            personCropper.update(fullPose, frame.width, frame.height)
+        }
+        return fullPose
+    }
+
+    private fun detectMediaPipeOnBitmap(
+        frame: FrameInput,
+        bmp: android.graphics.Bitmap,
+        tsMs: Long,
+        normRot: Int,
+        t0: Long
+    ): PoseFrame {
+        val mpImage = BitmapImageBuilder(bmp).build()
         val imgOpts = if (normRot != 0) {
             ImageProcessingOptions.builder().setRotationDegrees(normRot).build()
         } else {
@@ -340,6 +445,9 @@ class StudioPoseProvider(
                 executor.submit {
                     runCatching { landmarker?.close() }
                     landmarker = null
+                    runCatching { rtmPoseProvider?.close() }
+                    rtmPoseProvider = null
+                    personCropper.reset()
                 }.get(3L, TimeUnit.SECONDS)
             }
             runCatching { executor.shutdown() }

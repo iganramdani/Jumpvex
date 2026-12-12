@@ -22,6 +22,8 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -53,6 +55,7 @@ import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.AccessibilityNew
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.Cameraswitch
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.FitnessCenter
@@ -71,6 +74,7 @@ import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -182,6 +186,13 @@ private data class ShareCardRequest(
     val poseFrames: List<PoseFrame> = emptyList(),
     val skeletonStyle: SkeletonStyle = SkeletonStyle.PRO_WIREFRAME,
     val signatureGender: SignatureGender = SignatureGender.AUTO
+)
+
+private val CoachingAmber = Color(0xFFF59E0B)
+
+private data class LiveCoachingCue(
+    val message: String,
+    val isWarning: Boolean
 )
 
 @Composable
@@ -1116,29 +1127,15 @@ private fun DynamicRingLiveHud(
                     )
                 }
 
-                // Live Trip Root-Cause Autopsy Callout
-                uiState.tripAutopsy?.let { trip ->
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = "Trip Autopsy: ${trip.headline}",
-                        color = Color(0xFFFB7185),
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-
-                if (formScore in 1..79) {
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        text = uiState.formCoach.coachingTip,
-                        color = TextPrimary.copy(alpha = 0.85f),
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium
-                    )
-                }
             }
+
+            // [UI-16] 2.5m Glanceable Live Coaching Banner (16.sp bold AMOLED pill, zero overlap with counter or controls)
+            val liveCoachingCue = resolveLiveCoachingCue(uiState)
+            LiveCoachingBanner(
+                visible = uiState.isSessionRunning && !uiState.isCountingDown && liveCoachingCue != null,
+                cue = liveCoachingCue,
+                modifier = Modifier.padding(top = 12.dp)
+            )
 
             Spacer(Modifier.weight(1f))
 
@@ -1474,6 +1471,97 @@ private fun DynamicProgressRingCounter(
                 fontWeight = FontWeight.SemiBold,
                 letterSpacing = 1.6.sp
             )
+        }
+    }
+}
+
+private fun resolveLiveCoachingCue(uiState: JumpRopeUiState): LiveCoachingCue? {
+    val trip = uiState.tripAutopsy
+    if (trip != null) {
+        val msg = when {
+            trip.headline.isNotBlank() && trip.coachingFix.isNotBlank() ->
+                "${trip.headline} - ${trip.coachingFix}"
+            trip.headline.isNotBlank() -> trip.headline
+            trip.coachingFix.isNotBlank() -> trip.coachingFix
+            else -> "Trip detected - reset rhythm"
+        }
+        return LiveCoachingCue(message = msg, isWarning = true)
+    }
+
+    val plyo = uiState.plyometrics
+    if (plyo.avgGctMs > 0 && plyo.bilateralAsymmetryIndexPct >= 15f) {
+        val sideHint = if (plyo.dominantSide.isNotBlank() && plyo.dominantSide != "Balanced") {
+            "Balance ${plyo.dominantSide} load (${plyo.lrSymmetryPct}% symmetry)"
+        } else {
+            "Balance L/R landing (${plyo.lrSymmetryPct}% symmetry)"
+        }
+        return LiveCoachingCue(message = sideHint, isWarning = true)
+    }
+
+    val coach = uiState.formCoach
+    val tip = coach.coachingTip.trim()
+    val hasActionableTip = tip.isNotEmpty() && tip != "Start moving for live AI Form Coach"
+    if (coach.overallScore in 1..79 && hasActionableTip) {
+        return LiveCoachingCue(message = tip, isWarning = true)
+    }
+    if (coach.overallScore >= 80 && coach.sampleCount > 0 && hasActionableTip) {
+        return LiveCoachingCue(message = tip, isWarning = false)
+    }
+    return null
+}
+
+@Composable
+private fun LiveCoachingBanner(
+    visible: Boolean,
+    cue: LiveCoachingCue?,
+    modifier: Modifier = Modifier
+) {
+    val lastCue = remember { mutableStateOf<LiveCoachingCue?>(null) }
+    if (cue != null) {
+        lastCue.value = cue
+    }
+    val displayCue = cue ?: lastCue.value
+
+    AnimatedVisibility(
+        visible = visible && displayCue != null,
+        enter = fadeIn(animationSpec = tween(durationMillis = 220)) +
+            slideInVertically(animationSpec = tween(durationMillis = 220)) { it / 3 },
+        exit = fadeOut(animationSpec = tween(durationMillis = 180)) +
+            slideOutVertically(animationSpec = tween(durationMillis = 180)) { it / 3 },
+        modifier = modifier
+    ) {
+        if (displayCue != null) {
+            val accent = if (displayCue.isWarning) CoachingAmber else IceMint
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                color = DeepMidnight.copy(alpha = 0.92f),
+                border = BorderStroke(1.5.dp, accent.copy(alpha = 0.85f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = if (displayCue.isWarning) Icons.Rounded.Warning else Icons.Rounded.CheckCircle,
+                        contentDescription = if (displayCue.isWarning) "Form warning" else "Coaching cue",
+                        tint = accent,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Text(
+                        text = displayCue.message,
+                        color = accent,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                        lineHeight = 20.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
         }
     }
 }

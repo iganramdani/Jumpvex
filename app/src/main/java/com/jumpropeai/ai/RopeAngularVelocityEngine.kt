@@ -1,7 +1,9 @@
 package com.jumpropeai.ai
 
 import com.jumpropeai.audio.FluxSample
+import com.jumpropeai.ui.shared.RopePhaseKalmanSolver
 import com.jumpropeai.video.VideoTelemetryEvent
+import kotlin.math.atan2
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -43,7 +45,8 @@ data class RichTelemetrySeries(
 )
 
 /**
- * Jumpvex AI Engine v17 — Step-Speed, Rope-Rotation Velocity, Neural VAR Probability & Visual Rope Telemetry.
+ * Jumpvex AI Engine v20 ([AI-20]) - Step-Speed, Rope-Rotation Velocity,
+ * 2-State Wrapped-Phase EKF Fusion, Neural VAR Probability & Visual Rope Telemetry.
  */
 object RopeAngularVelocityEngine {
 
@@ -58,9 +61,10 @@ object RopeAngularVelocityEngine {
         if (durationMs <= 500L) return RichTelemetrySeries()
 
         val stepSampleMs = 200L
+        val stepDtSec = stepSampleMs / 1000f
         val totalBuckets = ((durationMs / stepSampleMs).toInt() + 1).coerceIn(2, 2400)
 
-        // Normalize acoustic whip envelope (2.5–6.5 kHz wideHigh)
+        // Normalize acoustic whip envelope (2.5-6.5 kHz wideHigh)
         var rawMaxWhip = 0f
         for (s in audioFlux) {
             val w = s.wideHigh
@@ -83,6 +87,12 @@ object RopeAngularVelocityEngine {
             }
             totalRopeTurns += mult
         }
+
+        // 2-state wrapped-phase EKF fused across SPM, wrist orbit, optical rope, and audio whip
+        val ekf = RopePhaseKalmanSolver()
+        val r2lSamplesBuf = FloatArray(telemetryEvents.size)
+        var r2lSampleCount = 0
+        var r2lEventIdx = 0
 
         var poseIdx = 0
         var fluxIdx = 0
@@ -132,7 +142,8 @@ object RopeAngularVelocityEngine {
             while (poseIdx + 1 < poseFrames.size && poseFrames[poseIdx + 1].timestampMs <= tCenter - 100L) {
                 poseIdx++
             }
-            val legWave = if (poseFrames.isNotEmpty()) computeLegPhaseAt(poseFrames[poseIdx.coerceAtMost(poseFrames.size - 1)]) else 0f
+            val activePose = if (poseFrames.isNotEmpty()) poseFrames[poseIdx.coerceAtMost(poseFrames.size - 1)] else null
+            val legWave = if (activePose != null) computeLegPhaseAt(activePose) else 0f
 
             var localNeuralProb = 0f
             var localCleanWhip = whipPeak
@@ -169,6 +180,38 @@ object RopeAngularVelocityEngine {
                 rawRopeRps * 0.45f
             } else {
                 rawRopeRps
+            }
+
+            // Advance 2-state wrapped-phase EKF and fuse multi-modal observations
+            ekf.predict(stepDtSec)
+            if (ropeRps > 0.25f) {
+                ekf.updateFromSpm(ropeRps * 60f, gain = 0.30f)
+            }
+            if (activePose != null) {
+                val wristPhase = computeWristOrbitPhaseAt(activePose)
+                if (wristPhase.isFinite()) {
+                    ekf.updateFromWristOrbit(wristPhase, confidence = 0.65f)
+                }
+            }
+            if (hasVisPass) {
+                ekf.updateFromOpticalRope(confidence = 0.92f)
+            }
+            if (whipPeak >= 0.45f) {
+                ekf.updateFromAudioWhip(confidence = whipPeak.coerceIn(0.45f, 1.0f))
+            }
+
+            // Sample EKF Rope-to-Landing latency at each jump event inside this bucket
+            val bucketLo = tCenter - (stepSampleMs / 2L)
+            val bucketHi = tCenter + (stepSampleMs / 2L)
+            while (r2lEventIdx < telemetryEvents.size && telemetryEvents[r2lEventIdx].timestampMs < bucketLo) {
+                r2lEventIdx++
+            }
+            while (r2lEventIdx < telemetryEvents.size && telemetryEvents[r2lEventIdx].timestampMs <= bucketHi) {
+                val r2l = ekf.recordLandingObservation()
+                if (r2l.isFinite() && r2lSampleCount < r2lSamplesBuf.size) {
+                    r2lSamplesBuf[r2lSampleCount++] = r2l
+                }
+                r2lEventIdx++
             }
 
             if (stepSps > peakStepSps) peakStepSps = stepSps
@@ -221,7 +264,7 @@ object RopeAngularVelocityEngine {
             val endSecLabel = startSecLabel + 5
             splits.add(
                 SplitIntervalBar(
-                    label = "${startSecLabel}–${endSecLabel}s",
+                    label = "${startSecLabel}-${endSecLabel}s",
                     startSec = startSecLabel,
                     endSec = endSecLabel,
                     rightFootSteps = rFoot,
@@ -245,6 +288,17 @@ object RopeAngularVelocityEngine {
             ((neuralPeakSum / neuralPeakCnt) * 100f).roundToInt().coerceIn(0, 100)
         } else 0
 
+        val finalR2lSamples = if (r2lSampleCount > 0) r2lSamplesBuf.copyOf(r2lSampleCount) else FloatArray(0)
+        val meanR2l = ekf.meanRopeToLandingMs
+        val medianR2l = if (finalR2lSamples.isNotEmpty()) {
+            val sorted = finalR2lSamples.copyOf()
+            sorted.sort()
+            val mid = sorted.size / 2
+            if (sorted.size % 2 == 1) sorted[mid] else 0.5f * (sorted[mid - 1] + sorted[mid])
+        } else {
+            Float.NaN
+        }
+
         return RichTelemetrySeries(
             points = points,
             splits5s = splits,
@@ -253,8 +307,47 @@ object RopeAngularVelocityEngine {
             peakRopeRps = peakRopeRps,
             totalRopeTurns = totalRopeTurns,
             verifiedVisualRopePasses = visualPassTimestampsMs?.size ?: 0,
-            meanNeuralConfidencePct = meanConfPct
+            meanNeuralConfidencePct = meanConfPct,
+            meanRopeToLandingMs = meanR2l,
+            medianRopeToLandingMs = medianR2l,
+            ropeToLandingSamplesMs = finalR2lSamples
         )
+    }
+
+    private fun computeWristOrbitPhaseAt(fr: PoseFrame): Float {
+        val lm = fr.landmarks
+        val lElbow = lm[BodyLandmark.LEFT_ELBOW]
+        val lWrist = lm[BodyLandmark.LEFT_WRIST]
+        val rElbow = lm[BodyLandmark.RIGHT_ELBOW]
+        val rWrist = lm[BodyLandmark.RIGHT_WRIST]
+
+        val hasLeft = lElbow != null && lWrist != null &&
+            lElbow.x.isFinite() && lElbow.y.isFinite() &&
+            lWrist.x.isFinite() && lWrist.y.isFinite()
+        val hasRight = rElbow != null && rWrist != null &&
+            rElbow.x.isFinite() && rElbow.y.isFinite() &&
+            rWrist.x.isFinite() && rWrist.y.isFinite()
+
+        val dx: Float
+        val dy: Float
+        when {
+            hasLeft && hasRight -> {
+                dx = 0.5f * ((lWrist!!.x - lElbow!!.x) + (rWrist!!.x - rElbow!!.x))
+                dy = 0.5f * ((lWrist.y - lElbow.y) + (rWrist.y - rElbow.y))
+            }
+            hasLeft -> {
+                dx = lWrist!!.x - lElbow!!.x
+                dy = lWrist.y - lElbow.y
+            }
+            hasRight -> {
+                dx = rWrist!!.x - rElbow!!.x
+                dy = rWrist.y - rElbow.y
+            }
+            else -> return Float.NaN
+        }
+        if (dx * dx + dy * dy < 1e-4f) return Float.NaN
+        val raw = atan2(dy.toDouble(), dx.toDouble()).toFloat()
+        return if (raw.isFinite()) RopePhaseKalmanSolver.wrapToTwoPi(raw) else Float.NaN
     }
 
     private fun computeLegPhaseAt(fr: PoseFrame): Float {
