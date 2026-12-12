@@ -203,9 +203,9 @@ class UiV82ContractsTest {
         assertEquals(0.20f, smoother.normX[idx], 1e-4f)
         assertEquals(0, smoother.trailCount)
 
-        // Next frame (deltaMs = 33ms): smooths halfway (0.20 -> 0.40 = 0.30) and adds trail
+        // Next frame (deltaMs = 33ms): frame-rate-independent EMA anchored to 33.33ms (~0.2993) and adds trail
         smoother.update(mkFrame(133L, 400f), 0.5f, isAirborne = true)
-        assertEquals(0.30f, smoother.normX[idx], 1e-4f)
+        assertEquals(0.30f, smoother.normX[idx], 2e-3f)
         assertEquals(1, smoother.trailCount)
 
         // Ring-buffer wraparound (> TRAIL_CAPACITY airborne frames): count caps at TRAIL_CAPACITY

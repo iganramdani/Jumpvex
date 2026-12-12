@@ -77,6 +77,9 @@ class IdleFrameGateTest {
         gate.evaluate(450L, base, 160, 120, audio)
         gate.evaluate(1000L, base, 160, 120, audio)
         assertEquals(GateDecision.SKIP_IDLE, gate.evaluate(1600L, base, 160, 120, audio))
-        assertEquals(GateDecision.ACTIVE, gate.evaluate(1680L, base, 160, 120, audio))
+        // Pure music on a completely static frame stays skipped; subtle >=2 luma motion + audio wakes
+        assertEquals(GateDecision.SKIP_IDLE, gate.evaluate(1640L, base, 160, 120, audio))
+        val subtleMotion = solidLuma(160, 120, 83)
+        assertEquals(GateDecision.ACTIVE, gate.evaluate(1680L, subtleMotion, 160, 120, audio))
     }
 }

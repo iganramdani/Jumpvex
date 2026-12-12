@@ -24,7 +24,7 @@ class KinematicSignalExtractorReusableTest {
     @Test fun reusableLiveFrameMatchesOwnedSnapshots() {
         val owned = KinematicSignalExtractor()
         val live = KinematicSignalExtractor()
-        val reusable = FeatureFrame(0, FloatArray(20), 0f, 0f, 0f, false, false)
+        val reusable = FeatureFrame(0, FloatArray(FeatureFrame.NUM_CHANNELS), 0f, 0f, 0f, false, false)
         for (i in 0..20) {
             val input = pose(i * 33L, 300f + (i % 5) * 4f)
             val snapshot = owned.extract(input)

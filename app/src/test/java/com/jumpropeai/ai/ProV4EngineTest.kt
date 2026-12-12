@@ -54,9 +54,17 @@ class ProV4EngineTest {
         // Warmup regular jump
         coach.processFrame(makeFullBodyPose(400L), true, true, 0.08f, emptyList(), false, 400L)
 
-        // At t = 1000ms (jump apex), wrists are deeply crossed (L > R for front-facing where L.x=300 < R.x=420)
+        // At t = 1000..1033ms (jump apex), wrists are deeply crossed across 2 consecutive frames
         coach.processFrame(
             frame = makeFullBodyPose(1000L, lWristX = 460f, rWristX = 260f),
+            isAirborne = true,
+            jumpAccepted = false,
+            jumpAmplitude = 0f,
+            audioHistory = emptyList(),
+            isShuffleMode = false
+        )
+        coach.processFrame(
+            frame = makeFullBodyPose(1033L, lWristX = 460f, rWristX = 260f),
             isAirborne = true,
             jumpAccepted = false,
             jumpAmplitude = 0f,

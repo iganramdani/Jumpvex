@@ -52,7 +52,15 @@ class KineticEngineV13Test {
         assertEquals(KineticMove.REGULAR, r1.currentMove)
         assertEquals(KineticMove.REGULAR, r2.currentMove)
 
-        // 1. Criss-Cross (front-facing, deep wrist cross > 0.35 * shoulderSpan)
+        // 1. Criss-Cross (front-facing, deep wrist cross > 0.35 * shoulderSpan across 2 consecutive frames)
+        coach.processFrame(
+            frame = makePose(tsMs = 1167L, lWristX = 0.64f, rWristX = 0.36f),
+            isAirborne = true,
+            jumpAccepted = false,
+            jumpAmplitude = 0f,
+            audioHistory = emptyList(),
+            isShuffleMode = false
+        )
         val cc = coach.processFrame(
             frame = makePose(tsMs = 1200L, lWristX = 0.64f, rWristX = 0.36f),
             isAirborne = true,
