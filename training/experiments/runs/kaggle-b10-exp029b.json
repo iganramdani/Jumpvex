@@ -1,0 +1,91 @@
+{
+  "code_diff_summary": "Configure exp029b_config.json (Slot B control arm of exp-029 A/B duel: identical to exp-029A except p_ch19_drop=1.0 to isolate ch19 impact).",
+  "config": {
+    "model": {
+      "head_dropout": 0.45,
+      "margin_weight": 2.0,
+      "shuffle_loss_weight": 0.6,
+      "shuffle_veto_scale": 3.5,
+      "shuffle_veto_thresh": 0.4,
+      "studio_arch": "v20",
+      "studio_hidden": 48
+    },
+    "training": {
+      "batch_size": 64,
+      "count_loss_weight": 0.35,
+      "epochs": 100,
+      "feature_noise_std": 0.06,
+      "focal_gamma": 0.25,
+      "hard_neg_mult": 2.5,
+      "lr": 0.0008,
+      "oof_epochs": 55,
+      "p_audio_dropout": 0.35,
+      "p_ch19_drop": 1.0,
+      "pos_weight": 3.5,
+      "time_mask_prob": 0.1,
+      "warmup_epochs": 5,
+      "weight_decay": 0.03
+    }
+  },
+  "config_sha256": "9120123246a4bba4",
+  "data_fingerprint": {
+    "features": "missing",
+    "groups": "244a7a87cb08b333",
+    "intervals": "a195a0c95e6812d9"
+  },
+  "experiment_id": "exp-029b-v21-10ch-antigoodhart-ch19mask-antifit",
+  "git_commit": "7d6839d",
+  "holdout_metrics": {},
+  "hypothesis": "Running an identical control arm to exp-029A (10-ch _kinematic_coupling without inverted wrist_orbit_2d, anti-Goodhart checkpoint_selection_score, decoupled ch18/ch19 dropout, balanced negative weights, feature_noise_std=0.06, time_mask_prob=0.10) with ch19 fully masked via ONNX channel_mask (p_ch19_drop=1.0) cleanly isolates whether backfilled ch19 opticalSubFootRopeEnergy helps or hurts OOF Strict Acc and negative FP.",
+  "metric_diff": {
+    "improved_offenders": [
+      {
+        "current_fp": 0,
+        "delta_fp": -75,
+        "filename": "VID_20261123_041108_722.mp4",
+        "parent_fp": 75
+      },
+      {
+        "current_fp": 0,
+        "delta_fp": -70,
+        "filename": "VID_20261123_041415_375.mp4",
+        "parent_fp": 70
+      },
+      {
+        "current_fp": 0,
+        "delta_fp": -69,
+        "filename": "VID_20261128_112922_562.mp4",
+        "parent_fp": 69
+      },
+      {
+        "current_fp": 0,
+        "delta_fp": -40,
+        "filename": "VID_20261128_112031_395.mp4",
+        "parent_fp": 40
+      },
+      {
+        "current_fp": 0,
+        "delta_fp": -36,
+        "filename": "VID_20261128_110618_416.mp4",
+        "parent_fp": 36
+      }
+    ],
+    "parent_run_id": "kaggle-b9-exp028b",
+    "regressed_offenders": []
+  },
+  "metrics": {
+    "negative_fp": null,
+    "promotion_status": "no_eligible_candidate",
+    "strict_acc": null,
+    "total_gt": null,
+    "total_pred": null,
+    "vol_acc": null
+  },
+  "model_sha256": "missing",
+  "notes": "exp-029B (ch19 OFF control, p_ch19_drop=1.00): Strict=64.43%, Vol=83.14%, NegFP=380 (-74 vs exp-028B); Fold 1 hijacked by premature Ep-15 (agg80=0.02); +57 more NegFP than exp-029A confirming ch19 opticalSubFootRopeEnergy helps suppress hard negatives.",
+  "parent_run_id": "kaggle-b9-exp028b",
+  "run_id": "kaggle-b10-exp029b",
+  "status": "COMPLETED",
+  "timestamp_utc": "2026-12-12T00:37:15.413975+00:00",
+  "top_offenders": []
+}

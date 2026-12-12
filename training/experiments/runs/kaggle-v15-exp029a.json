@@ -1,0 +1,91 @@
+{
+  "code_diff_summary": "Sync exp-028A/B Kaggle logs to Flight Recorder (25 runs); remove inverted wrist_orbit_2d from StudioMultiScaleGru._kinematic_coupling (11->10 ch); fix Goodhart's Law in checkpoint_selection_score; decouple opt_drop (ch18 only) from p_ch19_drop (ch19 only) in train_v20.py + paired unit tests in test_train_v20.py; configure exp-029A (p_ch19_drop=0.05) vs exp-029B (p_ch19_drop=1.0) A/B duel.",
+  "config": {
+    "model": {
+      "head_dropout": 0.45,
+      "margin_weight": 2.0,
+      "shuffle_loss_weight": 0.6,
+      "shuffle_veto_scale": 3.5,
+      "shuffle_veto_thresh": 0.4,
+      "studio_arch": "v20",
+      "studio_hidden": 48
+    },
+    "training": {
+      "batch_size": 64,
+      "count_loss_weight": 0.35,
+      "epochs": 100,
+      "feature_noise_std": 0.06,
+      "focal_gamma": 0.25,
+      "hard_neg_mult": 2.5,
+      "lr": 0.0008,
+      "oof_epochs": 55,
+      "p_audio_dropout": 0.35,
+      "p_ch19_drop": 0.05,
+      "pos_weight": 3.5,
+      "time_mask_prob": 0.1,
+      "warmup_epochs": 5,
+      "weight_decay": 0.03
+    }
+  },
+  "config_sha256": "8efa24224d0e68dd",
+  "data_fingerprint": {
+    "features": "missing",
+    "groups": "244a7a87cb08b333",
+    "intervals": "a195a0c95e6812d9"
+  },
+  "experiment_id": "exp-029a-v21-10ch-antigoodhart-ch19clean-antifit",
+  "git_commit": "7d6839d",
+  "holdout_metrics": {},
+  "hypothesis": "Removing the empirically inverted wrist_orbit_2d channel (AUC 0.426 on boxing negatives, returning _kinematic_coupling to 10 channels), fixing Goodhart's Law in checkpoint_selection_score (capping agg80 at 0.60 and weighting val_loss -0.80 so folds pick the generalization sweet spot instead of overfit Ep 62-70), decoupling ch18/ch19 optical dropout (eliminating 40% ch19 double-dropout), and pairing balanced negative weights with mild anti-overfit augmentation (feature_noise_std=0.06, time_mask_prob=0.10, p_ch19_drop=0.05) will push OOF Strict Acc past 73% and slash negative FP below 350.",
+  "metric_diff": {
+    "improved_offenders": [
+      {
+        "current_fp": 0,
+        "delta_fp": -75,
+        "filename": "VID_20261123_041108_722.mp4",
+        "parent_fp": 75
+      },
+      {
+        "current_fp": 0,
+        "delta_fp": -70,
+        "filename": "VID_20261123_041415_375.mp4",
+        "parent_fp": 70
+      },
+      {
+        "current_fp": 0,
+        "delta_fp": -69,
+        "filename": "VID_20261128_112922_562.mp4",
+        "parent_fp": 69
+      },
+      {
+        "current_fp": 0,
+        "delta_fp": -40,
+        "filename": "VID_20261128_112031_395.mp4",
+        "parent_fp": 40
+      },
+      {
+        "current_fp": 0,
+        "delta_fp": -36,
+        "filename": "VID_20261128_110618_416.mp4",
+        "parent_fp": 36
+      }
+    ],
+    "parent_run_id": "kaggle-b9-exp028b",
+    "regressed_offenders": []
+  },
+  "metrics": {
+    "negative_fp": null,
+    "promotion_status": "no_eligible_candidate",
+    "strict_acc": null,
+    "total_gt": null,
+    "total_pred": null,
+    "vol_acc": null
+  },
+  "model_sha256": "missing",
+  "notes": "exp-029A (ch19 ON, p_ch19_drop=0.05): Strict=62.47%, Vol=77.90%, NegFP=323 (-131 vs exp-028B); Fold 1 & Fold 3 hijacked by premature Ep-15 (agg80=0.00-0.02) due to missing agg80 floor in checkpoint_selection_score; ch19 proven positive on mature folds.",
+  "parent_run_id": "kaggle-b9-exp028b",
+  "run_id": "kaggle-v15-exp029a",
+  "status": "COMPLETED",
+  "timestamp_utc": "2026-12-12T00:37:15.383893+00:00",
+  "top_offenders": []
+}

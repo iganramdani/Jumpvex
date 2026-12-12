@@ -50,7 +50,7 @@ class TrainV20Tests(unittest.TestCase):
     def test_models_shape_causality_and_export(self):
         live = v20.LiveCausalJvx9(hidden=8, num_blocks=2).eval()
         studio = v20.StudioMultiScaleGru(hidden=12).eval()
-        x = torch.randn(2, 12, 20)
+        x = torch.randn(2, 12, v20.NUM_CHANNELS)
         with torch.no_grad():
             a = live(x)
             future = x.clone(); future[:, 7:] += 100
@@ -60,7 +60,7 @@ class TrainV20Tests(unittest.TestCase):
             self.assertEqual(tuple(studio(x).shape), (2, 12, 19))
         with tempfile.TemporaryDirectory() as d:
             path = Path(d) / 'live.jvxmodel'
-            v20.export_jvx9(live, np.zeros(20, np.float32), np.ones(20, np.float32), path)
+            v20.export_jvx9(live, np.zeros(v20.NUM_CHANNELS, np.float32), np.ones(v20.NUM_CHANNELS, np.float32), path)
             self.assertEqual(path.read_bytes()[:4], b'JVX9')
             import inspect
             _onnx_kw = {'dynamo': False} if 'dynamo' in inspect.signature(torch.onnx.export).parameters else {}
@@ -72,7 +72,7 @@ class TrainV20Tests(unittest.TestCase):
         studio = v20.StudioMultiScaleGru(hidden=12).eval()
         self.assertTrue(hasattr(studio, 'norm_mean'))
         self.assertTrue(hasattr(studio, 'norm_std'))
-        raw = torch.full((1, 8, 20), 50.0)
+        raw = torch.full((1, 8, v20.NUM_CHANNELS), 50.0)
         with torch.no_grad():
             studio.norm_mean.fill_(50.0)
             studio.norm_std.fill_(2.0)
@@ -83,7 +83,7 @@ class TrainV20Tests(unittest.TestCase):
         self.assertTrue(torch.allclose(out_shifted, out_zero, atol=1e-5))
 
     def test_make_windows_mask_and_count_loss_ignore_padding(self):
-        rec = {'name': 'short.mp4', 'feats': np.zeros((10, 20), dtype=np.float32),
+        rec = {'name': 'short.mp4', 'feats': np.zeros((10, v20.NUM_CHANNELS), dtype=np.float32),
                'ts': np.arange(10, dtype=np.int64) * 33, 'gt_jumps': 0, 'is_ijrc': 0}
         x, y, m, pos = v20.make_windows([rec], length=32, stride=16)
         self.assertEqual(tuple(m.shape), (1, 32, 1))
@@ -97,7 +97,7 @@ class TrainV20Tests(unittest.TestCase):
     def test_overfit_one_batch_separates_positive_and_negative(self):
         torch.manual_seed(0)
         studio = v20.StudioMultiScaleGru(hidden=16)
-        x = torch.zeros((2, 32, 20))
+        x = torch.zeros((2, 32, v20.NUM_CHANNELS))
         x[0, 10:15, :] = 1.5
         y = torch.zeros((2, 32, 19))
         y[0, 12, 0] = 1.0
@@ -119,7 +119,7 @@ class TrainV20Tests(unittest.TestCase):
         scores[6] = 0.70   # peak 1 at t=240ms (fails consensus)
         scores[8] = 0.90   # peak 2 at t=320ms (80ms later, passes consensus)
         ts = np.arange(20, dtype=np.int64) * 40
-        feats = np.zeros((20, 20), dtype=np.float32)
+        feats = np.zeros((20, v20.NUM_CHANNELS), dtype=np.float32)
         accepted, _ = decode_session_peaks(
             scores, feats, ts, 0, 20, is_ijrc=False, threshold=0.60,
             session_consensus=True, candidate_peaks=np.array([6, 8]),
@@ -128,7 +128,7 @@ class TrainV20Tests(unittest.TestCase):
         self.assertEqual(accepted, [8])
 
     def test_make_windows_masks_millisecond_negative_interval(self):
-        feats = np.zeros((20, 20), dtype=np.float32)
+        feats = np.zeros((20, v20.NUM_CHANNELS), dtype=np.float32)
         feats[10, 0] = 0.08; feats[10, 2] = 0.08; feats[10, 3] = 0.08
         ts = np.array([16499, 16500, 16600, 16999, 17000] + [18000 + i * 33 for i in range(15)], dtype=np.int64)
         rec = {'name': 'neg_test.mp4', 'feats': feats, 'ts': ts, 'gt_jumps': 0, 'is_ijrc': 0}
@@ -148,7 +148,7 @@ class TrainV20Tests(unittest.TestCase):
 
     def test_ijrc_alternating_step_bypasses_bilateral_hip_gate(self):
         from eval_holdout import passes_peak_consensus_gate
-        win = np.zeros((11, 20), dtype=np.float32)
+        win = np.zeros((11, v20.NUM_CHANNELS), dtype=np.float32)
         win[:, 15] = 0.85   # high distal confidence
         win[5, 2] = 0.04    # left ankle lifts unilaterally; hip (ch 0) & right ankle (ch 3) stay flat
         self.assertFalse(passes_peak_consensus_gate(win, 0.80, is_ijrc=False))
@@ -157,13 +157,13 @@ class TrainV20Tests(unittest.TestCase):
     def test_studio_kinematic_coupling_and_se_edge_cases(self):
         studio = v20.StudioMultiScaleGru(hidden=16).eval()
         # T=1 edge case + NaN/Inf guard
-        x1 = torch.full((1, 1, 20), float('nan'))
+        x1 = torch.full((1, 1, v20.NUM_CHANNELS), float('nan'))
         with torch.no_grad():
             out1 = studio(x1)
         self.assertEqual(tuple(out1.shape), (1, 1, 19))
         self.assertTrue(torch.isfinite(out1).all())
         # Anti-coupled knees (shuffle) must produce negative knee_anti_coupling (channel 0 of coupling)
-        x_shuf = torch.zeros((1, 4, 20))
+        x_shuf = torch.zeros((1, 4, v20.NUM_CHANNELS))
         x_shuf[0, :, 5] = torch.tensor([0.0, 1.0, 2.0, 3.0])
         x_shuf[0, :, 6] = torch.tensor([3.0, 2.0, 1.0, 0.0])
         coup = studio._kinematic_coupling(x_shuf)
@@ -171,7 +171,7 @@ class TrainV20Tests(unittest.TestCase):
 
     def test_shuffle_veto_head_and_hard_negative_margin_loss(self):
         studio = v20.StudioMultiScaleGru(hidden=16, shuffle_veto_scale=6.0, shuffle_veto_thresh=0.35)
-        x = torch.randn(2, 16, 20)
+        x = torch.randn(2, 16, v20.NUM_CHANNELS)
         logits, shuffle_logits = studio.forward_with_shuffle(x)
         self.assertEqual(tuple(logits.shape), (2, 16, 19))
         self.assertEqual(tuple(shuffle_logits.shape), (2, 16, 1))
@@ -194,17 +194,17 @@ class TrainV20Tests(unittest.TestCase):
     def test_bilateral_ankle_accel_phase_and_veto_grad_isolation(self):
         studio = v20.StudioMultiScaleGru(hidden=16, shuffle_veto_scale=3.0, shuffle_veto_thresh=0.50)
         # In-phase ankle accel -> positive channel 6; anti-phase -> negative channel 6
-        x_jump = torch.zeros((1, 5, 20))
+        x_jump = torch.zeros((1, 5, v20.NUM_CHANNELS))
         x_jump[0, :, 2] = torch.tensor([0.0, 0.0, 1.0, 0.0, 0.0])
         x_jump[0, :, 3] = torch.tensor([0.0, 0.0, 1.0, 0.0, 0.0])
         self.assertGreater(float(studio._kinematic_coupling(x_jump)[0, 2, 6]), 0.5)
-        x_anti = torch.zeros((1, 5, 20))
+        x_anti = torch.zeros((1, 5, v20.NUM_CHANNELS))
         x_anti[0, :, 2] = torch.tensor([0.0, 0.0, 1.0, 0.0, 0.0])
         x_anti[0, :, 3] = torch.tensor([0.0, 0.0, -1.0, 0.0, 0.0])
         self.assertLess(float(studio._kinematic_coupling(x_anti)[0, 2, 6]), -0.5)
         # Training mode detaches veto prob from jump logits; eval mode keeps ONNX graph connected
         studio.train()
-        x = torch.randn(2, 8, 20)
+        x = torch.randn(2, 8, v20.NUM_CHANNELS)
         logits_tr, shuf_tr = studio.forward_with_shuffle(x)
         self.assertTrue(logits_tr.requires_grad and shuf_tr.requires_grad)
         studio.eval()
@@ -235,11 +235,11 @@ class TrainV20Tests(unittest.TestCase):
         logits_clean_neg[0, 8:, :3] = -6.0
         self.assertEqual(float(v20.hard_negative_margin_loss(logits_clean_neg, frame_hn).item()), 0.0)
         # Synthetic hard-negative augmentation must flip hn_aug to 1.0
-        xb = torch.full((4, 64, 20), 0.5)
+        xb = torch.full((4, 64, v20.NUM_CHANNELS), 0.5)
         yb = torch.ones((4, 64, 19))
         fw = torch.ones((4, 64, 1))
         hn = torch.zeros((4, 64, 1))
-        std = torch.full((20,), 0.1)
+        std = torch.full((v20.NUM_CHANNELS,), 0.1)
         _, y_aug, _, _, hn_aug = v20.apply_biomechanical_augment(
             xb, yb, is_live=False, norm_std=std, p_hard_negative=1.0, p_foot_dropout=0.0, fw=fw, hn_mask=hn
         )
@@ -247,7 +247,7 @@ class TrainV20Tests(unittest.TestCase):
         self.assertTrue(torch.all(y_aug == 0.0).item())
 
     def test_bilateral_target_generator_and_aux_masking(self):
-        feats = np.zeros((40, 20), np.float32)
+        feats = np.zeros((40, v20.NUM_CHANNELS), np.float32)
         # Frame 10: unilateral single-leg spike only; Frame 25: true bilateral hip + both ankles
         feats[10, 2] = 0.8
         feats[25, 0] = 0.4
@@ -305,15 +305,15 @@ class TrainV20Tests(unittest.TestCase):
     def test_structural_fixes_ch19_mask_local_se_focal_weights_and_ckpt_score(self):
         # 1. ONNX-embedded channel_mask zeroes ch19 identically in eval()
         studio = v20.StudioMultiScaleGru(hidden=16, mask_ch19=True).eval()
-        x_a = torch.randn(1, 32, 20)
+        x_a = torch.randn(1, 32, v20.NUM_CHANNELS)
         x_b = x_a.clone()
         x_b[..., 19] = 7.5
         with torch.no_grad():
             self.assertTrue(torch.allclose(studio(x_a), studio(x_b), atol=1e-6))
         # 2. Local 31-frame SE pooling works cleanly at T=1 and T=64
         with torch.no_grad():
-            self.assertEqual(tuple(studio(torch.zeros(1, 1, 20)).shape), (1, 1, 19))
-            self.assertEqual(tuple(studio(torch.zeros(1, 64, 20)).shape), (1, 64, 19))
+            self.assertEqual(tuple(studio(torch.zeros(1, 1, v20.NUM_CHANNELS)).shape), (1, 1, 19))
+            self.assertEqual(tuple(studio(torch.zeros(1, 64, v20.NUM_CHANNELS)).shape), (1, 64, 19))
         # 3. Channel-weighted focal loss prioritizes channel 0..2 error over aux channel 10 error
         base_logits = torch.full((1, 8, 19), -4.0)
         base_targets = torch.zeros((1, 8, 19))
@@ -334,7 +334,7 @@ class TrainV20Tests(unittest.TestCase):
         with torch.no_grad():
             studio.shuffle_head[-1].bias.fill_(5.0)
         studio.eval()
-        x = torch.randn(1, 16, 20)
+        x = torch.randn(1, 16, v20.NUM_CHANNELS)
         logits_veto = studio(x)
         studio.shuffle_veto_scale = 0.0
         logits_raw = studio(x)
@@ -353,12 +353,12 @@ class TrainV20Tests(unittest.TestCase):
     def test_exp023_ch12_wrist_z_volatility_coupling(self):
         # Locked rope wrists (constant ch12) must have ~0 local volatility vs alternating free-swinging arms
         studio = v20.StudioMultiScaleGru(hidden=16).eval()
-        x_rope = torch.zeros((1, 40, 20))
-        x_swing = torch.zeros((1, 40, 20))
+        x_rope = torch.zeros((1, 40, v20.NUM_CHANNELS))
+        x_swing = torch.zeros((1, 40, v20.NUM_CHANNELS))
         x_swing[0, :, 12] = torch.tensor([(-1.0) ** i * 2.0 for i in range(40)])
         c_rope = studio._kinematic_coupling(x_rope)
         c_swing = studio._kinematic_coupling(x_swing)
-        self.assertEqual(c_rope.shape[-1], 10)
+        self.assertEqual(c_rope.shape[-1], 12)
         self.assertTrue(torch.isfinite(c_rope).all() and torch.isfinite(c_swing).all())
         self.assertLess(float(c_rope[0, 20, 9]), 0.05)
         self.assertGreater(float(c_swing[0, 20, 9]), 1.5)
@@ -382,13 +382,13 @@ class TrainV20Tests(unittest.TestCase):
         p32 = sum(p.numel() for p in m32.parameters())
         p48 = sum(p.numel() for p in m48.parameters())
         self.assertLess(p32, p48 * 0.60)
-        x = torch.randn(2, 16, 20)
+        x = torch.randn(2, 16, v20.NUM_CHANNELS)
         with torch.no_grad():
             self.assertEqual(tuple(m32(x).shape), (2, 16, 19))
         # 2. apply_antifit_augment is an exact no-op when disabled and masks to mean when enabled
-        mean = torch.linspace(-1.0, 1.0, 20)
-        std = torch.full((20,), 0.5)
-        xb = torch.full((2, 32, 20), 3.0)
+        mean = torch.linspace(-1.0, 1.0, v20.NUM_CHANNELS)
+        std = torch.full((v20.NUM_CHANNELS,), 0.5)
+        xb = torch.full((2, 32, v20.NUM_CHANNELS), 3.0)
         self.assertTrue(torch.equal(v20.apply_antifit_augment(xb, mean, std, 0.0, 0.0), xb))
         torch.manual_seed(0)
         masked = v20.apply_antifit_augment(xb, mean, std, feature_noise_std=0.0, time_mask_prob=1.0, time_mask_max_len=8)
@@ -398,8 +398,8 @@ class TrainV20Tests(unittest.TestCase):
         row_is_mean = (masked[0] - mean.unsqueeze(0)).abs().max(dim=-1).values < 1e-6
         self.assertGreaterEqual(int(row_is_mean.sum().item()), 3)
         # 3. Edge case T=2 and Gaussian jitter stay finite
-        short_out = v20.apply_antifit_augment(torch.ones(1, 2, 20), mean, std, feature_noise_std=0.10, time_mask_prob=1.0)
-        self.assertEqual(tuple(short_out.shape), (1, 2, 20))
+        short_out = v20.apply_antifit_augment(torch.ones(1, 2, v20.NUM_CHANNELS), mean, std, feature_noise_std=0.10, time_mask_prob=1.0)
+        self.assertEqual(tuple(short_out.shape), (1, 2, v20.NUM_CHANNELS))
         self.assertTrue(torch.isfinite(short_out).all())
         # 4. active_config.json exposes studio_hidden, feature_noise_std, and time_mask_prob
         import json
@@ -407,6 +407,31 @@ class TrainV20Tests(unittest.TestCase):
         self.assertIn('studio_hidden', cfg['model'])
         self.assertIn('feature_noise_std', cfg['training'])
         self.assertIn('time_mask_prob', cfg['training'])
+
+    def test_exp030_22ch_wrist_y_2d_coupling_and_mask(self):
+        self.assertEqual(v20.NUM_CHANNELS, 22)
+        studio = v20.StudioMultiScaleGru(hidden=16).eval()
+        x_low = torch.zeros((1, 40, v20.NUM_CHANNELS))
+        x_high = torch.zeros((1, 40, v20.NUM_CHANNELS))
+        x_high[0, :, 20] = torch.tensor([(-1.0) ** i * 1.5 for i in range(40)])
+        c_low = studio._kinematic_coupling(x_low)
+        c_high = studio._kinematic_coupling(x_high)
+        self.assertEqual(c_low.shape[-1], 12)
+        self.assertLess(float(c_low[0, 20, 11]), 0.05)
+        self.assertGreater(float(c_high[0, 20, 11]), 1.0)
+        self.assertGreater(float(c_high[0, 20, 10]), 2.0)
+        # Sterile control arm: mask_wrist_y=True zeroes ch20 & ch21 identically in eval()
+        ctrl = v20.StudioMultiScaleGru(hidden=16, mask_wrist_y=True).eval()
+        x_a = torch.randn(1, 32, v20.NUM_CHANNELS)
+        x_b = x_a.clone()
+        x_b[..., 20] = 2.5
+        x_b[..., 21] = -2.0
+        with torch.no_grad():
+            self.assertTrue(torch.allclose(ctrl(x_a), ctrl(x_b), atol=1e-6))
+        import json
+        cfg = json.loads(Path('training/configs/active_config.json').read_text(encoding='utf-8'))
+        self.assertIn('p_wrist_y_drop', cfg['training'])
+        self.assertIn('ckpt_min_agg80', cfg['training'])
 
 if __name__ == '__main__':
     unittest.main()

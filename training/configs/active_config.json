@@ -1,9 +1,9 @@
 {
-  "experiment_id": "exp-029a-v21-10ch-antigoodhart-ch19clean-antifit",
-  "parent_run_id": "kaggle-b9-exp028b",
+  "experiment_id": "exp-030a-v21-22ch-wristy2d-aggfloor",
+  "parent_run_id": "kaggle-v15-exp029a",
   "author": "agent",
-  "hypothesis": "Removing the empirically inverted wrist_orbit_2d channel (AUC 0.426 on boxing negatives, returning _kinematic_coupling to 10 channels), fixing Goodhart's Law in checkpoint_selection_score (capping agg80 at 0.60 and weighting val_loss -0.80 so folds pick the generalization sweet spot instead of overfit Ep 62-70), decoupling ch18/ch19 optical dropout (eliminating 40% ch19 double-dropout), and pairing balanced negative weights with mild anti-overfit augmentation (feature_noise_std=0.06, time_mask_prob=0.10, p_ch19_drop=0.05) will push OOF Strict Acc past 73% and slash negative FP below 350.",
-  "code_diff_summary": "Sync exp-028A/B Kaggle logs to Flight Recorder (25 runs); remove inverted wrist_orbit_2d from StudioMultiScaleGru._kinematic_coupling (11->10 ch); fix Goodhart's Law in checkpoint_selection_score; decouple opt_drop (ch18 only) from p_ch19_drop (ch19 only) in train_v20.py + paired unit tests in test_train_v20.py; configure exp-029A (p_ch19_drop=0.05) vs exp-029B (p_ch19_drop=1.0) A/B duel.",
+  "hypothesis": "Upgrading the JVF8 feature schema from 20 to 22 channels with two pure-2D vertical wrist features (ch20 wristMidYRelHip, zero-leakage AUROC 0.852 vs Top-6 hard negatives; ch21 wristDiffYNorm, AUROC 0.813 vs all negatives) plus their ONNX-safe velocity and 31-frame volatility coupling (10->12 ch), paired with ch19 ON (p_ch19_drop=0.05) and an agg80>=0.20 checkpoint selection floor that eliminates Fold 1 and Fold 3 premature Ep-15 collapse, will push OOF Strict Acc past 72% and slash negative FP below 200 compared to the identical no-wristY control arm exp-030B.",
+  "code_diff_summary": "Sync exp-029A/B Kaggle logs to Flight Recorder (27 runs); upgrade JVF8/Kotlin feature schema 20->22 channels (ch20 wristMidYRelHip, ch21 wristDiffYNorm) across extract_poses.py, KinematicSignalExtractor.kt, and backward-compatible v18 Android loaders; extend StudioMultiScaleGru._kinematic_coupling (10->12 ch) with ONNX-safe 2D wristY velocity/volatility, add mask_wrist_y/p_wrist_y_drop control-arm masking, and enforce ckpt_min_agg80=0.20 floor in train_v20.py + paired unit tests; append [AI-11] and [UI-11] findings to docs/Quick_Wins.md; configure exp-030A (wristY ON) vs exp-030B (wristY OFF control) A/B duel.",
   "model": {
     "studio_arch": "v20",
     "studio_hidden": 48,
@@ -26,6 +26,8 @@
     "hard_neg_mult": 2.5,
     "p_audio_dropout": 0.35,
     "p_ch19_drop": 0.05,
+    "p_wrist_y_drop": 0.0,
+    "ckpt_min_agg80": 0.20,
     "feature_noise_std": 0.06,
     "time_mask_prob": 0.10
   }

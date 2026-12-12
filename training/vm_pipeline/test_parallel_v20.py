@@ -5,12 +5,13 @@ from pathlib import Path
 import numpy as np
 
 from merge_oof import merge
+from extract_poses import NUM_CHANNELS
 from train_v18 import build_count_calibrated_targets
 
 
 class ParallelTrainingTests(unittest.TestCase):
     def test_forbidden_peak_cannot_suppress_neighbor(self):
-        feats = np.zeros((24, 20), np.float32)
+        feats = np.zeros((24, NUM_CHANNELS), np.float32)
         feats[[6, 9], 0] = [1, 2]
         forbidden = np.arange(24) == 9
         targets = build_count_calibrated_targets(dict(feats=feats, gt_jumps=1, is_ijrc=0,

@@ -19,7 +19,7 @@ import kotlin.math.min
  */
 data class FeatureFrame(
     var timestampMs: Long,
-    var channels: FloatArray, // length == NUM_CHANNELS (20)
+    var channels: FloatArray, // length == NUM_CHANNELS (22)
     var torsoScalePx: Float,
     var legScalePx: Float,
     var meanDistalConf: Float,
@@ -32,7 +32,8 @@ data class FeatureFrame(
     var wristZOffsetNorm: Float = 0f
 ) {
     companion object {
-        const val NUM_CHANNELS = 20
+        const val LEGACY_V18_NUM_CHANNELS = 20
+        const val NUM_CHANNELS = 22
 
         val CHANNEL_NAMES: Array<String> = arrayOf(
             "hipMidYNorm",            // 0
@@ -54,13 +55,22 @@ data class FeatureFrame(
             "audioHpssWhipFlux",      // 16
             "audioLocalMadZ",         // 17
             "opticalKneeAnkleEnergy", // 18
-            "opticalSubFootRopeEnergy"// 19
+            "opticalSubFootRopeEnergy",// 19
+            "wristMidYRelHip",        // 20 (pure 2D vertical wrist height above hip, normalized by torso scale)
+            "wristDiffYNorm"          // 21 (pure 2D vertical left-minus-right wrist asymmetry, normalized by torso scale)
         )
 
-        /** 8-byte SHA-256 prefix of the ordered channel names — verified in JVX8 header. */
+        /** 8-byte SHA-256 prefix of the ordered 22-channel names — verified in JVX9/JVF8 headers. */
         val CHANNEL_SCHEMA_SHA256_PREFIX: ByteArray by lazy {
             val md = MessageDigest.getInstance("SHA-256")
             md.update(CHANNEL_NAMES.joinToString(",").toByteArray(Charsets.UTF_8))
+            md.digest().copyOf(8)
+        }
+
+        /** 8-byte SHA-256 prefix of the legacy 20-channel v18 contract for bundled v18 model compatibility. */
+        val LEGACY_V18_CHANNEL_SCHEMA_SHA256_PREFIX: ByteArray by lazy {
+            val md = MessageDigest.getInstance("SHA-256")
+            md.update(CHANNEL_NAMES.sliceArray(0 until LEGACY_V18_NUM_CHANNELS).joinToString(",").toByteArray(Charsets.UTF_8))
             md.digest().copyOf(8)
         }
     }
@@ -415,6 +425,21 @@ class KinematicSignalExtractor {
             proxyCh18
         }
         ch[19] = if (opticalSubFootRopeEnergy.isFinite()) opticalSubFootRopeEnergy.coerceIn(0f, 6f) else 0f
+        // Pure 2D vertical wrist geometry (100% ML Kit Live & MediaPipe Studio parity, zero 3D Z dependency)
+        if (lWrist != null && rWrist != null) {
+            val midRel = (hipMidY - 0.5f * (lWrist.y + rWrist.y)) / scale
+            val diffY = (lWrist.y - rWrist.y) / scale
+            ch[20] = if (midRel.isFinite()) midRel.coerceIn(-2.5f, 3.0f) else 0f
+            ch[21] = if (diffY.isFinite()) diffY.coerceIn(-3.0f, 3.0f) else 0f
+        } else if (lWrist != null || rWrist != null) {
+            val wSingle = lWrist ?: rWrist!!
+            val midRel = (hipMidY - wSingle.y) / scale
+            ch[20] = if (midRel.isFinite()) midRel.coerceIn(-2.5f, 3.0f) else 0f
+            ch[21] = 0f
+        } else {
+            ch[20] = 0f
+            ch[21] = 0f
+        }
         lastTorsoScalePx = scale
         lastLegScalePx = legScale
         lastHasWorld3D = has3D
