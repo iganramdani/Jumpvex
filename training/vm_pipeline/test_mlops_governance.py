@@ -323,5 +323,32 @@ class MLOpsGovernanceTests(unittest.TestCase):
         self.assertEqual(guard.queued_seconds(slot_a, 620.0), 0.0)
 
 
+    def test_termux_kaggle_watch_rejects_push_errors_and_stale_logs(self):
+        import termux_kaggle_watch as kw
+        import termux_exp_go as ego
+
+        err_json = json.dumps({
+            "errorNullable": "Maximum batch GPU session count of 2 reached.",
+            "versionNumber": 0,
+            "hasVersionNumber": False,
+            "error": "Maximum batch GPU session count of 2 reached.",
+            "hasError": True,
+        })
+        ok, ver, msg = kw.parse_kaggle_push_response(err_json)
+        self.assertFalse(ok)
+        self.assertEqual(ver, 0)
+        self.assertIn("Maximum batch GPU", msg)
+        self.assertEqual(ego.parse_kaggle_push_response(err_json), (ok, ver, msg))
+
+        ok_json = json.dumps({"versionNumber": 27, "hasError": False, "error": ""})
+        self.assertEqual(kw.parse_kaggle_push_response(ok_json), (True, 27, ""))
+
+        stale_log = json.dumps([{"data": "Config: exp-034b-v21-24ch-elbrel-per-hardneg45\nStrict=72.87%"}])
+        fresh_log = json.dumps([{"data": "Config: exp-035b-v21-24ch-legchaos-lowlift35\nStrict=75.10%"}])
+        self.assertTrue(kw.is_stale_kaggle_log(stale_log, "exp-035b-v21-24ch-legchaos-lowlift35"))
+        self.assertFalse(kw.is_stale_kaggle_log(fresh_log, "exp-035b-v21-24ch-legchaos-lowlift35"))
+        self.assertFalse(kw.is_stale_kaggle_log(stale_log, ""))
+
+
 if __name__ == "__main__":
     unittest.main()

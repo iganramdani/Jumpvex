@@ -1,5 +1,6 @@
 package com.jumpropeai.video
 
+import android.app.ActivityManager
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -19,6 +20,7 @@ import com.jumpropeai.ai.pose.PoseProfile
 import com.jumpropeai.ai.pose.PoseProvider
 import com.jumpropeai.ai.pose.PoseProviderFactory
 import com.jumpropeai.ai.pose.PoseStrideInterpolator
+import com.jumpropeai.ai.pose.StudioPoseProvider
 import com.jumpropeai.ai.AcousticFingerprint
 import com.jumpropeai.ai.BodyLandmark
 import com.jumpropeai.ai.FusionEngine
@@ -31,6 +33,7 @@ import com.jumpropeai.ai.KineticTrickCoach
 import com.jumpropeai.ai.LandmarkPoint
 import com.jumpropeai.ai.NeuralFramePrediction
 import com.jumpropeai.ai.NeuralVarEngine
+import com.jumpropeai.ai.OpticalRopeSignal
 import com.jumpropeai.ai.OpticalRopeTracker
 import com.jumpropeai.ai.PlyometricAnalyzer
 import com.jumpropeai.ai.PlyometricSnapshot
@@ -66,8 +69,34 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.EnumMap
 import java.util.Locale
+import java.util.concurrent.Callable
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.max
 import kotlin.math.roundToInt
+
+private data class ChunkFrameRecord(
+    val poseFrame: PoseFrame,
+    val ropeSignal: OpticalRopeSignal?,
+    val dsW: Int,
+    val dsH: Int,
+    val currentMs: Long,
+    val prevProcMs: Long,
+    val isHeartbeat: Boolean
+)
+
+private data class ChunkWorkResult(
+    val frames: ArrayList<ChunkFrameRecord>,
+    val decodedFrames: Int,
+    val skippedIdle: Int,
+    val inferredFrames: Int,
+    val sumPoseMs: Float,
+    val lastFrameMs: Long,
+    val previewBitmap: Bitmap?
+)
 
 enum class StudioPrecisionTier(val label: String, val badge: String) {
     HEAVY_VAR("Pro Precision (Ref Mode)", "🔬 Pro Precision (Ref Mode)"),
@@ -370,13 +399,37 @@ class VideoJumpAnalyzer(private val context: Context) {
 
             metricsTracker.start(0L)
 
-            val minFrameStepMs = when (studioMode) {
-                VideoStudioMode.IJRC_COMPETITION -> 14L // Up to 60 FPS native
-                VideoStudioMode.AUTO_HYBRID -> 24L      // Full 30–40 FPS native
-                else -> 28L                             // Full 30 FPS native
-            }
+            val minFrameStepMs = StudioTurboPolicy.computeTargetMinFrameStepMs(studioMode)
             val effectiveInputFps = minOf(sourceFps, 1000f / minFrameStepMs.toFloat())
             val isRotated90or270 = rotationDegrees == 90 || rotationDegrees == 270
+            val studioProvider = poseProvider as? StudioPoseProvider
+            val totalRamMb = runCatching {
+                val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+                val mi = ActivityManager.MemoryInfo()
+                am?.getMemoryInfo(mi)
+                mi.totalMem / (1024L * 1024L)
+            }.getOrDefault(4_096L)
+            val plannedTurboWorkers = if (useHeavyVar) {
+                StudioTurboPolicy.computeAdaptiveCpuWorkers(
+                    availableProcessors = Runtime.getRuntime().availableProcessors(),
+                    totalRamMb = totalRamMb,
+                    durationMs = durationMs,
+                    isCpuFallback = studioProvider?.isGpuFallback == true
+                )
+            } else {
+                1
+            }
+            var activeTurboWorkers = 1
+
+            fun currentAnalyzingStage(): String {
+                if (!useHeavyVar) return "Analyzing Video..."
+                val avgMs = if (poseInferredFrames > 0) sumPoseMs / poseInferredFrames.toFloat() else 0f
+                return StudioTurboPolicy.formatAnalyzingStage(
+                    isCpuFallback = studioProvider?.isGpuFallback == true,
+                    workerCount = activeTurboWorkers,
+                    avgPoseMs = avgMs
+                )
+            }
 
             var lastUiEmitWallMs = 0L
             var lastPreviewBitmapWallMs = 0L
@@ -398,7 +451,8 @@ class VideoJumpAnalyzer(private val context: Context) {
                 previewBmp: Bitmap?,
                 wantUiEmit: Boolean,
                 isHeartbeat: Boolean = false,
-                resetOpticalPrev: Boolean = false
+                resetOpticalPrev: Boolean = false,
+                precomputedRopeSignal: OpticalRopeSignal? = null
             ) {
                 if (previewBmp != null) {
                     lastDisplayedBitmap = previewBmp
@@ -410,7 +464,7 @@ class VideoJumpAnalyzer(private val context: Context) {
                         val frac = 0.10f + 0.85f * (currentMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
                         onProgress(
                             VideoAnalysisProgress(
-                                stage = "Analyzing Video...",
+                                stage = currentAnalyzingStage(),
                                 fraction = frac,
                                 currentJumps = metricsTracker.jumpCount,
                                 currentTimeMs = currentMs,
@@ -450,7 +504,12 @@ class VideoJumpAnalyzer(private val context: Context) {
                     poseFrame = poseFrame
                 )
 
-                val ropeSignal = if (useHeavyVar) {
+                val ropeSignal = if (precomputedRopeSignal != null) {
+                    if (precomputedRopeSignal.ropePassConfirmed) {
+                        visualPassTimestamps.add(currentMs)
+                    }
+                    precomputedRopeSignal
+                } else if (useHeavyVar) {
                     val sig = opticalRopeTracker.processNv21Frame(
                         nv21 = nv21,
                         imgW = dsW,
@@ -466,7 +525,7 @@ class VideoJumpAnalyzer(private val context: Context) {
                     }
                     sig
                 } else {
-                    com.jumpropeai.ai.OpticalRopeSignal()
+                    OpticalRopeSignal()
                 }
 
                 val audioWhipNow = if (hadAudio && audioFlux100Hz.isNotEmpty()) {
@@ -623,7 +682,7 @@ class VideoJumpAnalyzer(private val context: Context) {
                     val frac = 0.10f + 0.85f * (currentMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
                     onProgress(
                         VideoAnalysisProgress(
-                            stage = "Analyzing Video...",
+                            stage = currentAnalyzingStage(),
                             fraction = frac,
                             currentJumps = metricsTracker.jumpCount,
                             currentTimeMs = currentMs,
@@ -646,11 +705,422 @@ class VideoJumpAnalyzer(private val context: Context) {
 
             if (useHeavyVar) {
                 // =========================================================================
-                // HEAVY VAR v18.1: 5-Slot Channel Producer-Consumer + Direct <=320px ARGB
-                // + Inline IdleFrameGate + Budget-Aware PoseStrideInterpolator
+                // HEAVY VAR TURBO: Adaptive Multi-Worker CPU Chunking (2..4 workers on CPU fallback)
+                // + 30 FPS Pre-Pose Gate + Music-Resilient Inline IdleFrameGate
                 // =========================================================================
                 ensureAudioReady()
-                val idleGate = IdleFrameGate(hadAudio = hadAudio, enabled = false)
+                var ranParallelTurbo = false
+
+                if (plannedTurboWorkers >= 2) {
+                    val chunks = StudioTurboPolicy.buildTimeChunks(durationMs, plannedTurboWorkers)
+                    val extraProviders = ArrayList<StudioPoseProvider>(plannedTurboWorkers - 1)
+                    val extraExtractors = ArrayList<MediaExtractor>(plannedTurboWorkers - 1)
+                    val extraCodecs = ArrayList<MediaCodec>(plannedTurboWorkers - 1)
+                    var extraInitOk = true
+                    try {
+                        for (w in 1 until plannedTurboWorkers) {
+                            val ext = MediaExtractor()
+                            ext.setDataSource(context, uri, null)
+                            var trackIdx = -1
+                            var fmt: MediaFormat? = null
+                            for (t in 0 until ext.trackCount) {
+                                val f = ext.getTrackFormat(t)
+                                val m = f.getString(MediaFormat.KEY_MIME) ?: continue
+                                if (m.startsWith("video/")) {
+                                    trackIdx = t
+                                    fmt = f
+                                    break
+                                }
+                            }
+                            if (trackIdx < 0 || fmt == null) {
+                                runCatching { ext.release() }
+                                throw IllegalStateException("Video track missing in parallel worker $w")
+                            }
+                            ext.selectTrack(trackIdx)
+                            fmt.setInteger(
+                                MediaFormat.KEY_COLOR_FORMAT,
+                                MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible
+                            )
+                            ext.seekTo(chunks[w].first * 1000L, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+                            extraExtractors.add(ext)
+                            val localMime = fmt.getString(MediaFormat.KEY_MIME) ?: mime
+                            val dec = MediaCodec.createDecoderByType(localMime).apply {
+                                configure(fmt, null, null, 0)
+                                start()
+                            }
+                            extraCodecs.add(dec)
+                            extraProviders.add(StudioPoseProvider(context, forceCpuOnly = true))
+                        }
+                    } catch (_: Throwable) {
+                        extraInitOk = false
+                    }
+
+                    if (!extraInitOk) {
+                        for (ep in extraProviders) runCatching { ep.close() }
+                        for (ec in extraCodecs) {
+                            runCatching { ec.stop() }
+                            runCatching { ec.release() }
+                        }
+                        for (ee in extraExtractors) runCatching { ee.release() }
+                        extraProviders.clear()
+                        extraCodecs.clear()
+                        extraExtractors.clear()
+                    } else {
+                        activeTurboWorkers = plannedTurboWorkers
+                        val estimatedTotalFrames = ((durationMs.toFloat() / minFrameStepMs.coerceAtLeast(1L).toFloat())
+                            .coerceAtLeast(1f)).roundToInt()
+                        val doneFramesAtomic = AtomicInteger(0)
+                        val inferredAtomic = AtomicInteger(0)
+                        val sumPoseUsAtomic = AtomicLong(0L)
+                        val lastEmitWallAtomic = AtomicLong(0L)
+                        val cancelledAtomic = AtomicBoolean(false)
+                        val workerPool = Executors.newFixedThreadPool(plannedTurboWorkers) { runnable ->
+                            Thread(runnable, "Jumpvex-Turbo-CPU").apply { isDaemon = true }
+                        }
+                        val emptyNv21 = ByteArray(0)
+                        var chunkResults: List<ChunkWorkResult>? = null
+
+                        try {
+                            NativeRuntimeGuard.withNativeLock("STUDIO_POSE_TURBO") {
+                                val futures = ArrayList<Future<ChunkWorkResult>>(plannedTurboWorkers)
+                                for (workerIdx in 0 until plannedTurboWorkers) {
+                                    val chunkRange = chunks[workerIdx]
+                                    val workerProvider: PoseProvider = if (workerIdx == 0) {
+                                        poseProvider
+                                    } else {
+                                        extraProviders[workerIdx - 1]
+                                    }
+                                    futures.add(workerPool.submit(Callable<ChunkWorkResult> {
+                                        val localExtractor = if (workerIdx == 0) extractor else extraExtractors[workerIdx - 1]
+                                        val localCodec: MediaCodec? = if (workerIdx == 0) codec else extraCodecs[workerIdx - 1]
+                                        val localIdleGate = IdleFrameGate(hadAudio = hadAudio, enabled = true)
+                                        val localJumpDetector = JumpDetector()
+                                        val localRopeTracker = OpticalRopeTracker()
+                                        val records = ArrayList<ChunkFrameRecord>((estimatedTotalFrames / plannedTurboWorkers) + 32)
+                                        var localDecoded = 0
+                                        var localInferred = 0
+                                        var localSumPoseMs = 0f
+                                        var localLastMs = chunkRange.first
+                                        var localPreviewBmp: Bitmap? = null
+                                        var nv21Buf = ByteArray(0)
+                                        var argbScratch: IntArray? = null
+                                        var poseBmp: Bitmap? = null
+                                        var yRowScratch: ByteArray? = null
+                                        var uRowScratch: ByteArray? = null
+                                        var vRowScratch: ByteArray? = null
+                                        var wasIdle = false
+
+                                        try {
+                                            val activeCodec = localCodec
+                                                ?: throw IllegalStateException("Decoder unavailable for worker $workerIdx")
+                                            val bufInfo = MediaCodec.BufferInfo()
+                                            var inDone = false
+                                            var outDone = false
+                                            var lastProcMs = chunkRange.first - minFrameStepMs - 1L
+
+                                            while (!outDone && !cancelledAtomic.get() && !Thread.currentThread().isInterrupted) {
+                                                if (!inDone) {
+                                                    val inIdx = activeCodec.dequeueInputBuffer(5_000L)
+                                                    if (inIdx >= 0) {
+                                                        val inBuf = activeCodec.getInputBuffer(inIdx)
+                                                        val sampleSize = if (inBuf != null) localExtractor.readSampleData(inBuf, 0) else -1
+                                                        if (sampleSize < 0) {
+                                                            activeCodec.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                                                            inDone = true
+                                                        } else {
+                                                            val sampleTimeUs = localExtractor.sampleTime
+                                                            activeCodec.queueInputBuffer(inIdx, 0, sampleSize, sampleTimeUs, 0)
+                                                            localExtractor.advance()
+                                                        }
+                                                    }
+                                                }
+                                                val outIdx = activeCodec.dequeueOutputBuffer(bufInfo, 5_000L)
+                                                if (outIdx >= 0) {
+                                                    val isEos = (bufInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
+                                                    val currentMs = (bufInfo.presentationTimeUs / 1000L).coerceAtLeast(0L)
+                                                    if (isEos) {
+                                                        activeCodec.releaseOutputBuffer(outIdx, false)
+                                                        outDone = true
+                                                        continue
+                                                    }
+                                                    if (currentMs > chunkRange.last) {
+                                                        activeCodec.releaseOutputBuffer(outIdx, false)
+                                                        outDone = true
+                                                        continue
+                                                    }
+                                                    val shouldProcess = bufInfo.size > 0 &&
+                                                        currentMs >= chunkRange.first &&
+                                                        (currentMs - lastProcMs >= minFrameStepMs)
+                                                    if (!shouldProcess) {
+                                                        activeCodec.releaseOutputBuffer(outIdx, false)
+                                                        continue
+                                                    }
+
+                                                    val prevProcMs = lastProcMs
+                                                    lastProcMs = currentMs
+                                                    localLastMs = currentMs
+                                                    localDecoded++
+
+                                                    val outputImage = runCatching { activeCodec.getOutputImage(outIdx) }.getOrNull()
+                                                    if (outputImage == null) {
+                                                        activeCodec.releaseOutputBuffer(outIdx, false)
+                                                        continue
+                                                    }
+                                                    val imgW = outputImage.width
+                                                    val imgH = outputImage.height
+                                                    val (dsStep, dsW, dsH) = computeHeavyEvenDims(imgW, imgH)
+                                                    val neededSize = dsW * dsH * 3 / 2
+                                                    if (nv21Buf.size != neededSize) {
+                                                        nv21Buf = ByteArray(neededSize)
+                                                    }
+                                                    if (dsStep == 1) {
+                                                        yuv420ToNv21(outputImage, nv21Buf)
+                                                    } else {
+                                                        val yBuf = yRowScratch?.takeIf { it.size >= imgW }
+                                                            ?: ByteArray(imgW).also { yRowScratch = it }
+                                                        val uvRowNeed = outputImage.planes[1].rowStride.coerceAtLeast(imgW)
+                                                        val uBuf = uRowScratch?.takeIf { it.size >= uvRowNeed }
+                                                            ?: ByteArray(uvRowNeed).also { uRowScratch = it }
+                                                        val vBuf = vRowScratch?.takeIf { it.size >= uvRowNeed }
+                                                            ?: ByteArray(uvRowNeed).also { vRowScratch = it }
+                                                        yuv420ToNv21Downsampled(
+                                                            image = outputImage,
+                                                            out = nv21Buf,
+                                                            step = dsStep,
+                                                            outW = dsW,
+                                                            outH = dsH,
+                                                            yRowBuf = yBuf,
+                                                            uRowBuf = uBuf,
+                                                            vRowBuf = vBuf
+                                                        )
+                                                    }
+                                                    outputImage.close()
+                                                    activeCodec.releaseOutputBuffer(outIdx, false)
+
+                                                    val effW = if (isRotated90or270) dsH else dsW
+                                                    val effH = if (isRotated90or270) dsW else dsH
+                                                    val decision = localIdleGate.evaluate(
+                                                        timestampMs = currentMs,
+                                                        yPlane = nv21Buf,
+                                                        width = dsW,
+                                                        height = dsH,
+                                                        audioFlux200Hz = audioFlux200Hz
+                                                    )
+                                                    when (decision) {
+                                                        GateDecision.SKIP_IDLE -> {
+                                                            wasIdle = true
+                                                            val idleFrame = PoseFrame(
+                                                                landmarks = emptyMap(),
+                                                                timestampMs = currentMs,
+                                                                imageWidth = effW,
+                                                                imageHeight = effH,
+                                                                isMirrored = false,
+                                                                capabilities = workerProvider.capabilities,
+                                                                isIdleSkipped = true,
+                                                                inferenceMs = 0f
+                                                            )
+                                                            records.add(
+                                                                ChunkFrameRecord(
+                                                                    poseFrame = idleFrame,
+                                                                    ropeSignal = null,
+                                                                    dsW = dsW,
+                                                                    dsH = dsH,
+                                                                    currentMs = currentMs,
+                                                                    prevProcMs = prevProcMs,
+                                                                    isHeartbeat = false
+                                                                )
+                                                            )
+                                                        }
+                                                        GateDecision.HEARTBEAT, GateDecision.ACTIVE -> {
+                                                            val (bmp, reusedArr) = nv21ToUnrotatedArgbBitmap(
+                                                                nv21 = nv21Buf,
+                                                                width = dsW,
+                                                                height = dsH,
+                                                                reuseArgb = argbScratch,
+                                                                reuseBitmap = poseBmp
+                                                            )
+                                                            argbScratch = reusedArr
+                                                            poseBmp = bmp
+                                                            if (workerIdx == 0 && localPreviewBmp == null) {
+                                                                localPreviewBmp = copyRotatedPreviewBitmap(
+                                                                    srcBmp = bmp,
+                                                                    rotationDegrees = rotationDegrees,
+                                                                    reusePreviewBmp = null
+                                                                )
+                                                            }
+                                                            val frameInput = FrameInput(
+                                                                timestampNs = currentMs * 1_000_000L,
+                                                                width = effW,
+                                                                height = effH,
+                                                                rotationDegrees = rotationDegrees,
+                                                                isMirrored = false,
+                                                                bitmap = bmp,
+                                                                nv21 = nv21Buf,
+                                                                rawWidth = dsW,
+                                                                rawHeight = dsH
+                                                            )
+                                                            val poseFrame = workerProvider.detect(frameInput)
+                                                            localInferred++
+                                                            localSumPoseMs += poseFrame.inferenceMs
+                                                            inferredAtomic.incrementAndGet()
+                                                            sumPoseUsAtomic.addAndGet((poseFrame.inferenceMs * 1000f).toLong().coerceAtLeast(0L))
+
+                                                            val isHb = decision == GateDecision.HEARTBEAT
+                                                            val ropeSig = if (isHb) {
+                                                                wasIdle = true
+                                                                null
+                                                            } else {
+                                                                if (wasIdle) {
+                                                                    localRopeTracker.resetPrevFrame()
+                                                                    wasIdle = false
+                                                                }
+                                                                val localDet = localJumpDetector.processFrame(poseFrame, isCountingActive = true)
+                                                                localRopeTracker.processNv21Frame(
+                                                                    nv21 = nv21Buf,
+                                                                    imgW = dsW,
+                                                                    imgH = dsH,
+                                                                    rotationDegrees = rotationDegrees,
+                                                                    effW = effW,
+                                                                    effH = effH,
+                                                                    poseFrame = poseFrame,
+                                                                    isAirborne = localDet.isAirborne
+                                                                )
+                                                            }
+                                                            records.add(
+                                                                ChunkFrameRecord(
+                                                                    poseFrame = poseFrame,
+                                                                    ropeSignal = ropeSig,
+                                                                    dsW = dsW,
+                                                                    dsH = dsH,
+                                                                    currentMs = currentMs,
+                                                                    prevProcMs = prevProcMs,
+                                                                    isHeartbeat = isHb
+                                                                )
+                                                            )
+                                                        }
+                                                    }
+
+                                                    val doneNow = doneFramesAtomic.incrementAndGet()
+                                                    val nowWall = System.nanoTime() / 1_000_000L
+                                                    val prevEmit = lastEmitWallAtomic.get()
+                                                    if (nowWall - prevEmit >= 150L && lastEmitWallAtomic.compareAndSet(prevEmit, nowWall)) {
+                                                        val inf = inferredAtomic.get().coerceAtLeast(1)
+                                                        val avgMs = (sumPoseUsAtomic.get().toFloat() / 1000f) / inf.toFloat()
+                                                        val frac = 0.10f + 0.80f * (doneNow.toFloat() / estimatedTotalFrames.toFloat()).coerceIn(0f, 1f)
+                                                        onProgress(
+                                                            VideoAnalysisProgress(
+                                                                stage = StudioTurboPolicy.formatAnalyzingStage(
+                                                                    isCpuFallback = true,
+                                                                    workerCount = plannedTurboWorkers,
+                                                                    avgPoseMs = avgMs
+                                                                ),
+                                                                fraction = frac,
+                                                                currentJumps = 0,
+                                                                currentTimeMs = ((frac - 0.10f) / 0.80f * durationMs).toLong().coerceIn(0L, durationMs),
+                                                                durationMs = durationMs
+                                                            )
+                                                        )
+                                                    }
+                                                }
+                                            }
+
+                                            ChunkWorkResult(
+                                                frames = records,
+                                                decodedFrames = localDecoded,
+                                                skippedIdle = localIdleGate.totalSkipped,
+                                                inferredFrames = localInferred,
+                                                sumPoseMs = localSumPoseMs,
+                                                lastFrameMs = localLastMs,
+                                                previewBitmap = localPreviewBmp
+                                            )
+                                        } finally {
+                                            runCatching { poseBmp?.recycle() }
+                                        }
+                                    }))
+                                }
+
+                                val collected = ArrayList<ChunkWorkResult>(plannedTurboWorkers)
+                                try {
+                                    for (f in futures) {
+                                        ensureActive()
+                                        collected.add(f.get())
+                                    }
+                                    chunkResults = collected
+                                } catch (t: Throwable) {
+                                    cancelledAtomic.set(true)
+                                    for (f in futures) runCatching { f.cancel(true) }
+                                    throw t
+                                }
+                            }
+                        } catch (t: Throwable) {
+                            if (t is kotlinx.coroutines.CancellationException) throw t
+                            // Graceful fallback only if worker 0 had not consumed the primary codec
+                            chunkResults = null
+                            throw t
+                        } finally {
+                            cancelledAtomic.set(true)
+                            runCatching { workerPool.shutdownNow() }
+                            for (ep in extraProviders) runCatching { ep.close() }
+                            for (ec in extraCodecs) {
+                                runCatching { ec.stop() }
+                                runCatching { ec.release() }
+                            }
+                            for (ee in extraExtractors) runCatching { ee.release() }
+                        }
+
+                        val results = chunkResults
+                        if (results != null) {
+                            ranParallelTurbo = true
+                            for (res in results) {
+                                totalDecodedFrames += res.decodedFrames
+                                pass0SkippedFrames += res.skippedIdle
+                                poseInferredFrames += res.inferredFrames
+                                sumPoseMs += res.sumPoseMs
+                                if (res.lastFrameMs > lastFrameMs) lastFrameMs = res.lastFrameMs
+                                if (res.previewBitmap != null && lastDisplayedBitmap == null) {
+                                    lastDisplayedBitmap = res.previewBitmap
+                                }
+                            }
+                            for (res in results) {
+                                for (rec in res.frames) {
+                                    processCompletedFrame(
+                                        poseFrame = rec.poseFrame,
+                                        nv21 = emptyNv21,
+                                        dsW = rec.dsW,
+                                        dsH = rec.dsH,
+                                        currentMs = rec.currentMs,
+                                        prevProcMs = rec.prevProcMs,
+                                        previewBmp = null,
+                                        wantUiEmit = false,
+                                        isHeartbeat = rec.isHeartbeat,
+                                        resetOpticalPrev = false,
+                                        precomputedRopeSignal = rec.ropeSignal
+                                    )
+                                }
+                            }
+                            onProgress(
+                                VideoAnalysisProgress(
+                                    stage = currentAnalyzingStage(),
+                                    fraction = 0.94f,
+                                    currentJumps = metricsTracker.jumpCount,
+                                    currentTimeMs = durationMs,
+                                    durationMs = durationMs,
+                                    currentRpm = metricsTracker.getCurrentRpm(lastFrameMs),
+                                    estimatedCalories = metricsTracker.estimatedCalories,
+                                    currentStreak = metricsTracker.getActiveStreak(lastFrameMs),
+                                    style = fusionEngine.latestStyle,
+                                    currentMove = lastKnownMove,
+                                    detectedBpm = beatSyncEngine.snapshot().detectedBpm,
+                                    beatSyncScore = beatSyncEngine.snapshot().beatSyncScore,
+                                    fingerprint = fusionEngine.currentFingerprint()
+                                )
+                            )
+                        }
+                    }
+                }
+
+                if (!ranParallelTurbo) {
+                val idleGate = IdleFrameGate(hadAudio = hadAudio, enabled = true)
                 val strideInterpolator = PoseStrideInterpolator(effectiveInputFps)
 
                 class HeavyFrameSlot {
@@ -1014,6 +1484,7 @@ class VideoJumpAnalyzer(private val context: Context) {
                 }
                 pass0SkippedFrames = idleGate.totalSkipped
                 poseStrided = strideInterpolator.isStrided
+                }
             } else {
                 // =========================================================================
                 // FAST HYBRID v18.1: Zero-Copy NV21 -> MlKitFastPoseProvider (No ARGB_8888!)
