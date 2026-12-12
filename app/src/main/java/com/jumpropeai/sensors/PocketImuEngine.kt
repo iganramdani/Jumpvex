@@ -206,7 +206,7 @@ class PocketImuEngine {
             if (!mainRegistered) {
                 isRunning = false
                 hasActiveGravitySensor = false
-                runCatching { sensorManager.unregisterListener(this) }
+                runCatching { sensorManager?.unregisterListener(this) }
                 sensorHandler = null
                 thread.quitSafely()
                 sensorThread = null
