@@ -192,11 +192,19 @@ class LiveCausalJvx8Core(
         val h = w.hiddenDim
         val cIn = w.inChannels
 
-        // 1. Standardize 20-channel input
+        // 1. NaN/Inf-safe standardization of input channels (matches LiveCausalJvx9Core)
         val x = feature.channels
         for (c in 0 until cIn) {
-            val std = max(w.normStd[c], 1e-4f)
-            normBuf[c] = ((x[c] - w.normMean[c]) / std).coerceIn(-8f, 8f)
+            val raw = x[c]
+            normBuf[c] = when {
+                raw.isNaN() -> 0f
+                raw == Float.POSITIVE_INFINITY -> 8f
+                raw == Float.NEGATIVE_INFINITY -> -8f
+                else -> {
+                    val std = max(w.normStd[c], 1e-4f)
+                    ((raw - w.normMean[c]) / std).coerceIn(-8f, 8f)
+                }
+            }
         }
 
         // 2. Stem 1x1 projection + SiLU/ReLU

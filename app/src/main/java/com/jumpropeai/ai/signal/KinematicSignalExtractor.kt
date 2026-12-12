@@ -243,6 +243,15 @@ class KinematicSignalExtractor {
     private var prevGridTimestampNs = Long.MIN_VALUE
     private val prevChannels = FloatArray(FeatureFrame.NUM_CHANNELS)
     private val resampleScratch = FloatArray(FeatureFrame.NUM_CHANNELS)
+    private val resampleTempFrame = FeatureFrame(
+        timestampMs = 0L,
+        channels = FloatArray(FeatureFrame.NUM_CHANNELS),
+        torsoScalePx = 120f,
+        legScalePx = 140f,
+        meanDistalConf = 0f,
+        hasWorld3D = false,
+        isFrontFacing = true
+    )
 
     // [SIG-01] Pre-allocated DirectByteBuffer pools for Zero-GC JNI One-Euro filtering (4 foot channels)
     private val footInBuffers = Array(4) {
@@ -345,8 +354,13 @@ class KinematicSignalExtractor {
         // [SIG-01] Adaptive One-Euro Filter on foot keypoints (Zero-GC DirectByteBuffer pool)
         val filterDtSec = if (lastTimestampNs != Long.MIN_VALUE) {
             val dtNs = timestampNs - lastTimestampNs
-            if (dtNs >= 500_000_000L) {
+            if (dtNs >= MAX_DERIVATIVE_DT_NS || dtNs <= 0L) {
                 footCounts.fill(0)
+                prevAnkMidY = Float.NaN
+                prevHipMidX = Float.NaN
+                prevHipMidY = Float.NaN
+                emaHipVx2 = 0f
+                emaHipVy2 = 0f
             }
             if (dtNs in 1L..MAX_DERIVATIVE_DT_NS) dtNs * 1e-9f else NOMINAL_DT_SEC
         } else {
@@ -414,14 +428,12 @@ class KinematicSignalExtractor {
         ch[13] = yawRatio
         ch[14] = (scale / effH).coerceIn(0.02f, 1.0f)
 
-        // Distal confidence summary
-        val distalConfs = floatArrayOf(
-            frame.landmarks[BodyLandmark.LEFT_ANKLE]?.confidence ?: 0f,
-            frame.landmarks[BodyLandmark.RIGHT_ANKLE]?.confidence ?: 0f,
-            frame.landmarks[BodyLandmark.LEFT_WRIST]?.confidence ?: 0f,
-            frame.landmarks[BodyLandmark.RIGHT_WRIST]?.confidence ?: 0f
-        )
-        val meanDistal = (distalConfs[0] + distalConfs[1] + distalConfs[2] + distalConfs[3]) * 0.25f
+        // Distal confidence summary (Zero-GC scalar accumulation)
+        val cLa = frame.landmarks[BodyLandmark.LEFT_ANKLE]?.confidence ?: 0f
+        val cRa = frame.landmarks[BodyLandmark.RIGHT_ANKLE]?.confidence ?: 0f
+        val cLw = frame.landmarks[BodyLandmark.LEFT_WRIST]?.confidence ?: 0f
+        val cRw = frame.landmarks[BodyLandmark.RIGHT_WRIST]?.confidence ?: 0f
+        val meanDistal = (cLa + cRa + cLw + cRw) * 0.25f
         ch[15] = meanDistal.coerceIn(0f, 1f)
 
         // Synchronized 200 Hz audio & optical-flow channels
@@ -452,7 +464,7 @@ class KinematicSignalExtractor {
             ch[20] = 0f
             ch[21] = 0f
         }
-        // Pure 2D horizontal hip travel speed (ch22) & elbow-to-hip tuck distance (ch23)
+        // Pure 2D vertical-to-total hip KE ratio (ch22: comVertKeRatio) & elbow drop below shoulder (ch23: elbowRelShoulderY)
         val hipMidX = when {
             lHip != null && rHip != null -> 0.5f * (lHip.x + rHip.x)
             lHip != null -> lHip.x
@@ -638,7 +650,8 @@ class KinematicSignalExtractor {
             audioLocalMadZ = audioLocalMadZ,
             opticalKneeAnkleEnergy = opticalKneeAnkleEnergy,
             opticalSubFootRopeEnergy = opticalSubFootRopeEnergy,
-            timestampNs = timestampNs
+            timestampNs = timestampNs,
+            outputFrame = resampleTempFrame
         )
         val ch = current.channels
 

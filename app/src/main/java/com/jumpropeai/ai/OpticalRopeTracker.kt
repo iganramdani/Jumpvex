@@ -106,6 +106,10 @@ class OpticalRopeTracker {
         for (i in 0 until JumpvexNativeBridge.OPTICAL_STATE_FLOATS) {
             subFootStateDirect.putFloat(i * 4, 0f)
         }
+        hasLegPrev = false
+        prevArcLuma.fill(0)
+        legRoiPrev.fill(0)
+        bgRoiPrev.fill(0)
     }
 
     /** Clears only the previous ROI luma snapshot on IDLE -> ACTIVE wake so stale luma is never diffed. */
@@ -197,7 +201,8 @@ class OpticalRopeTracker {
             boxY1 = subY1,
             outW = ROI_W,
             outH = ROI_H,
-            outBuf = subFootBuf
+            outBuf = subFootBuf,
+            isMirrored = isMirrored
         )
 
         // Overhead crown arc zone above nose/head (safe edge-clamped!)
@@ -222,7 +227,8 @@ class OpticalRopeTracker {
             boxY1 = arcY1,
             outW = ARC_W,
             outH = ARC_H,
-            outBuf = arcBuf
+            outBuf = arcBuf,
+            isMirrored = isMirrored
         )
 
         val arcStreak = computeDirectionalCableStreak(arcBuf, prevArcLuma, ARC_W, ARC_H, hasPrev)
@@ -554,7 +560,8 @@ class OpticalRopeTracker {
         effH: Int,
         poseFrame: PoseFrame,
         isAirborne: Boolean,
-        heelVerticalLiftNorm: Float = Float.NaN
+        heelVerticalLiftNorm: Float = Float.NaN,
+        isMirrored: Boolean = false
     ): OpticalRopeSignal {
         if (imgW <= 8 || imgH <= 8 || effW <= 8 || effH <= 8 || rowStride <= 0 || pixelStride <= 0) {
             return OpticalRopeSignal(verifiedPassCount = verifiedPassCount)
@@ -651,7 +658,8 @@ class OpticalRopeTracker {
         boxY1: Int,
         outW: Int,
         outH: Int,
-        outBuf: ByteArray
+        outBuf: ByteArray,
+        isMirrored: Boolean = false
     ) {
         val spanX = max(1, boxX1 - boxX0)
         val spanY = max(1, boxY1 - boxY0)
@@ -662,7 +670,8 @@ class OpticalRopeTracker {
             val ey = (boxY0 + (ry * spanY) / outH).coerceIn(0, effH - 1)
             val rowOff = ry * outW
             for (rx in 0 until outW) {
-                val ex = (boxX0 + (rx * spanX) / outW).coerceIn(0, effW - 1)
+                val rawEx = (boxX0 + (rx * spanX) / outW).coerceIn(0, effW - 1)
+                val ex = if (isMirrored) (effW - 1 - rawEx) else rawEx
                 val sx: Int
                 val sy: Int
                 when (rot) {

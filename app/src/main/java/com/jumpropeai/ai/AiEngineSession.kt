@@ -52,6 +52,7 @@ class AiEngineSession(
 
     var totalEvents: Int = 0
         private set
+    private var aggregatedIjrcSummary: IjrcSprintSummaryV18? = null
 
     fun reset() {
         signalExtractor.reset()
@@ -60,6 +61,7 @@ class AiEngineSession(
         temporalCore.reset()
         decoder.reset()
         totalEvents = 0
+        aggregatedIjrcSummary = null
     }
 
     fun updateAmbientSnr(snrDb: Float) {
@@ -70,7 +72,8 @@ class AiEngineSession(
         (decoder as? IjrcSprintDecoder)?.lockBuzzerStart(startMs)
     }
 
-    fun ijrcSummaryOrNull(): IjrcSprintSummaryV18? = (decoder as? IjrcSprintDecoder)?.snapshotSummary()
+    fun ijrcSummaryOrNull(): IjrcSprintSummaryV18? =
+        aggregatedIjrcSummary ?: (decoder as? IjrcSprintDecoder)?.snapshotSummary()
 
     /**
      * Live streaming entry point (`ExecutionTier.LIVE_REALTIME`).
@@ -131,14 +134,31 @@ class AiEngineSession(
             val gate = SessionConsensusGate(features.size)
             gate.splitSessions(features, maxGapMs = SessionConsensusGate.DEFAULT_SESSION_SPLIT_GAP_MS)
             val events = ArrayList<SessionEvent>()
+            var sumRight = 0
+            var sumSteps = 0
+            var sumTrips = 0
+            var lastIjrcSnap: IjrcSprintSummaryV18? = null
             for (range in 0 until gate.sessionCount) {
                 val start = gate.sessionStart(range)
                 val end = gate.sessionEnd(range)
                 if (end - start < 3) continue
-                decoder.reset()
+                if (decoder !is IjrcSprintDecoder) decoder.reset()
                 temporalCore.reset()
                 trickClassifier.reset()
                 events.addAll(analyzeStudioRange(poses.subList(start, end), features.subList(start, end)))
+                (decoder as? IjrcSprintDecoder)?.snapshotSummary()?.let { snap ->
+                    sumRight += snap.rightFootJudgeScore
+                    sumSteps += snap.totalAlternatingSteps
+                    sumTrips += snap.tripCount
+                    lastIjrcSnap = snap
+                }
+            }
+            lastIjrcSnap?.let { snap ->
+                aggregatedIjrcSummary = snap.copy(
+                    rightFootJudgeScore = sumRight,
+                    totalAlternatingSteps = sumSteps,
+                    tripCount = sumTrips
+                )
             }
             totalEvents = events.count { !it.decoded.isTrip }
             return events

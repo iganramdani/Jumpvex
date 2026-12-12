@@ -94,7 +94,8 @@ data class ModelCalibrationMeta(
     val threshold: Float = 0.54f,
     val activeWeight: Float = 0.65f,
     val minRefractoryMs: Long = 100L,
-    val modelVersion: String = "v18"
+    val modelVersion: String = "v18",
+    val channelSchemaSha256: String? = null
 ) {
     companion object {
         private val FLOAT_REGEX = Regex("\"([a-zA-Z0-9_]+)\"\\s*:\\s*(-?[0-9]+(?:\\.[0-9]+)?)")
@@ -121,11 +122,13 @@ data class ModelCalibrationMeta(
             val actW = (floats["active_weight"] ?: floats["p_active_weight"] ?: 0.65f).coerceIn(0.0f, 1.0f)
             val refrac = (floats["min_refractory_ms"] ?: 100f).toLong().coerceIn(100L, 400L)
             val ver = strings["model_version"] ?: strings["version"] ?: "v20"
+            val schemaHash = strings["channel_schema_sha256"]?.takeIf { it.isNotBlank() }
             return ModelCalibrationMeta(
                 threshold = thresh,
                 activeWeight = actW,
                 minRefractoryMs = refrac,
-                modelVersion = ver
+                modelVersion = ver,
+                channelSchemaSha256 = schemaHash
             )
         }
     }

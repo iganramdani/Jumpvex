@@ -556,15 +556,25 @@ class StandardSkipDecoder(
         features: List<FeatureFrame>, temporals: List<TemporalOutput>, n: Int
     ): List<DecodedEvent> {
         val gate = SessionConsensusGate(n)
-        gate.splitSessions(features, frameCount = n, maxGapMs = MAX_CAPTURE_GAP_MS)
+        gate.splitSessions(features, frameCount = n, maxGapMs = LIVE_MAX_CAPTURE_GAP_MS)
         val events = ArrayList<DecodedEvent>()
         var session = 0
         while (session < gate.sessionCount) {
             val start = gate.sessionStart(session)
             val end = gate.sessionEnd(session)
             var lastMs = Long.MIN_VALUE
+            var airborneStartMs = if (start < end && features[start].channels[0] > 0.08f) features[start].timestampMs else -1L
+            var lastFlightMs = 0L
             var i = start + 1
             while (i < end - 1) {
+                val curTs = features[i].timestampMs
+                val isAirNow = features[i].channels[0] > 0.08f
+                if (isAirNow && airborneStartMs < 0L) {
+                    airborneStartMs = curTs
+                } else if (!isAirNow && airborneStartMs >= 0L) {
+                    lastFlightMs = (curTs - airborneStartMs).coerceIn(40L, 900L)
+                    airborneStartMs = -1L
+                }
                 val previous = temporals[i - 1]
                 val current = temporals[i]
                 val next = temporals[i + 1]
@@ -597,9 +607,27 @@ class StandardSkipDecoder(
                         if (channels[16] >= 0.60f && channels[17] >= 1.50f) audioSupported = true
                         j++
                     }
-                    events.add(DecodedEvent(ts, true, score,
-                        if (audioSupported) StepSource.FUSED else StepSource.VISION,
-                        jumpAmplitude = kotlin.math.abs(features[i].channels[0])))
+                    val stepMs = ((features[i + 1].timestampMs - features[i - 1].timestampMs) * 0.5)
+                        .coerceIn(5.0, 100.0)
+                    val refinedMs = JumpvexNativeBridge.interpolatePeakMs(
+                        yPrev = pPrevious,
+                        yCurr = score,
+                        yNext = pNext,
+                        frameTimestampMs = ts.toDouble(),
+                        frameStepMs = stepMs
+                    )
+                    val evFlightMs = if (airborneStartMs >= 0L) (ts - airborneStartMs).coerceIn(40L, 900L) else lastFlightMs
+                    events.add(
+                        DecodedEvent(
+                            timestampMs = ts,
+                            isRightFoot = true,
+                            confidence = score,
+                            source = if (audioSupported) StepSource.FUSED else StepSource.VISION,
+                            jumpAmplitude = kotlin.math.abs(features[i].channels[0]),
+                            flightMs = evFlightMs,
+                            subFrameTimestampMs = refinedMs
+                        )
+                    )
                     lastMs = ts
                 }
                 i++

@@ -1274,19 +1274,13 @@ class VideoJumpAnalyzer(private val context: Context) {
                 kineticTrickCoach.snapshotMoveCounts()
             }
 
-            if (collectedFeatures.isNotEmpty()) {
-                SidecarTelemetryCache.writeSidecar(
-                    SidecarTelemetryCache.sidecarFileForVideo(File(context.cacheDir, "sidecars"), fileName),
-                    collectedFeatures
-                )
-            }
             val calibMeta = runCatching {
                 context.assets.open("models/model_meta.json").use { ModelCalibrationMeta.fromStream(it) }
             }.getOrDefault(ModelCalibrationMeta())
             val activeW = calibMeta.activeWeight
             val baseW = 1f - activeW
 
-            // [AI-10] Compute HPSS sub-band audio & MAD Z-score BEFORE ONNX so ch16/ch17 match extract_poses.py
+            // [AI-10] Compute HPSS sub-band audio & MAD Z-score BEFORE ONNX and sidecar write so ch16/ch17 match extract_poses.py
             val cleanWhipAll = if (hadAudio && audioFlux200Hz.isNotEmpty()) {
                 val coinc = NeuralAudioRopeIsolator.isolateSubBandCoincidentSeries(audioFlux200Hz)
                 var hasCoinc = false
@@ -1309,6 +1303,12 @@ class VideoJumpAnalyzer(private val context: Context) {
                     collectedFeatures[idx].channels[17] = zMax.coerceIn(-2f, 6f)
                 }
             }
+            if (collectedFeatures.isNotEmpty()) {
+                SidecarTelemetryCache.writeSidecar(
+                    SidecarTelemetryCache.sidecarFileForVideo(File(context.cacheDir, "sidecars"), fileName),
+                    collectedFeatures
+                )
+            }
 
             var studioOnnxPrimaryLoaded = false
             var onnxInputFeatures: List<FeatureFrame> = collectedFeatures
@@ -1317,7 +1317,9 @@ class VideoJumpAnalyzer(private val context: Context) {
                 NativeRuntimeGuard.withNativeLock("STUDIO_ONNX") {
                     runCatching {
                         val onnx = acquireReusableOnnxCore()
-                        if (onnx != null && !onnx.isClosed && onnx.loadStatus.loaded) {
+                        if (onnx != null && !onnx.isClosed && onnx.loadStatus.loaded &&
+                            onnx.matchesSchemaHash(calibMeta.channelSchemaSha256)
+                        ) {
                             studioOnnxPrimaryLoaded = true
                             // [AI-10] Resample 60 FPS / 24 FPS / VFR videos onto fixed 33.3 ms (30 FPS) grid
                             onnxInputFeatures = KinematicSignalExtractor.resampleSequenceTo30Fps(collectedFeatures)
@@ -1400,6 +1402,12 @@ class VideoJumpAnalyzer(private val context: Context) {
                             continue
                         }
                         if (fCur.isWalkingStepFlag || (fCur.timestampMs - lastTripMs) <= 220L) {
+                            continue
+                        }
+                        val liftPrevMm = if (i > 0) computeFeatureVerticalLiftMm(onnxInputFeatures[i - 1]) else 0f
+                        val liftCurMm = computeFeatureVerticalLiftMm(fCur)
+                        val liftNextMm = if (i + 1 < n) computeFeatureVerticalLiftMm(onnxInputFeatures[i + 1]) else 0f
+                        if (maxOf(liftPrevMm, liftCurMm, liftNextMm) < 15.0f) {
                             continue
                         }
                         val p = (tCur.pJump * (baseW + activeW * tCur.pActive)).coerceIn(0f, 1f)
@@ -2116,6 +2124,18 @@ class VideoJumpAnalyzer(private val context: Context) {
             runCatching { codec?.release() }
             runCatching { extractor.release() }
         }
+    }
+
+    private fun computeFeatureVerticalLiftMm(feature: FeatureFrame): Float {
+        val ch = feature.channels
+        val torso = if (feature.torsoScalePx.isFinite()) feature.torsoScalePx else 0f
+        val leg = if (feature.legScalePx.isFinite()) feature.legScalePx else 0f
+        val hipPx = if (ch[0].isFinite() && ch[0] > 0f) ch[0] * torso else 0f
+        val lAnkPx = if (ch[2].isFinite() && ch[2] > 0f) ch[2] * leg else 0f
+        val rAnkPx = if (ch[3].isFinite() && ch[3] > 0f) ch[3] * leg else 0f
+        val liftPx = maxOf(hipPx, lAnkPx, rAnkPx)
+        val mm = liftPx * (850.0f / max(leg, 24f))
+        return if (mm.isFinite()) mm else 0f
     }
 
     private fun findNearestFeatureIndex(features: List<FeatureFrame>, tsMs: Long): Int {
