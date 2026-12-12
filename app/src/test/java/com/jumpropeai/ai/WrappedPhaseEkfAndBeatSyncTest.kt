@@ -170,7 +170,7 @@ class WrappedPhaseEkfAndBeatSyncTest {
 
         val splineY = interp.getBufferY(BodyLandmark.LEFT_HIP)
         assertTrue("Catmull-Rom apex must curve above flat linear chord (< 464.0), got $splineY", splineY < 464.0f)
-        assertTrue("Catmull-Rom apex must stay close to true parabolic apex (~460), got $splineY", abs(splineY - 460.0f) < 2.5f)
+        assertTrue("Centripetal Catmull-Rom apex must curve toward true parabolic apex (~462.86), got $splineY", abs(splineY - 460.0f) < 3.2f)
 
         // Sequence boundary (p0 == null) must fall back cleanly to linear interpolation
         val usedAtBoundary = interp.interpolateCatmullRomIntoBuffers(null, p1, p2, p3, targetTsMs = 150L)

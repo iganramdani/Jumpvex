@@ -58,11 +58,11 @@ class ProBiomechanicalPoseLockTest {
         val frame1 = makePoseFrame(
             tsMs = 0L,
             points = mapOf(
-                BodyLandmark.NOSE to makePoint(200f, 120f, 0.95f),
-                BodyLandmark.LEFT_SHOULDER to makePoint(170f, 160f, 0.92f),
-                BodyLandmark.RIGHT_SHOULDER to makePoint(230f, 160f, 0.92f),
-                BodyLandmark.LEFT_ANKLE to makePoint(180f, 360f, 0.90f),
-                BodyLandmark.RIGHT_ANKLE to makePoint(220f, 360f, 0.90f)
+                BodyLandmark.NOSE to makePoint(280f, 120f, 0.95f),
+                BodyLandmark.LEFT_SHOULDER to makePoint(250f, 160f, 0.92f),
+                BodyLandmark.RIGHT_SHOULDER to makePoint(310f, 160f, 0.92f),
+                BodyLandmark.LEFT_ANKLE to makePoint(260f, 360f, 0.90f),
+                BodyLandmark.RIGHT_ANKLE to makePoint(300f, 360f, 0.90f)
             )
         )
         val crop1 = cropper.update(frame1, 640, 480)
@@ -71,18 +71,18 @@ class ProBiomechanicalPoseLockTest {
         assertTrue(crop1.left >= 0 && crop1.top >= 0)
         assertTrue(crop1.right <= 640 && crop1.bottom <= 480)
         // Must contain all high-confidence landmarks with margin
-        assertTrue(crop1.left < 170 && crop1.right > 230)
+        assertTrue(crop1.left < 250 && crop1.right > 310)
         assertTrue(crop1.top < 120 && crop1.bottom > 360)
 
         // Small shift -> EMA smooths gradually
         val frame2 = makePoseFrame(
             tsMs = 33L,
             points = mapOf(
-                BodyLandmark.NOSE to makePoint(220f, 120f, 0.95f),
-                BodyLandmark.LEFT_SHOULDER to makePoint(190f, 160f, 0.92f),
-                BodyLandmark.RIGHT_SHOULDER to makePoint(250f, 160f, 0.92f),
-                BodyLandmark.LEFT_ANKLE to makePoint(200f, 360f, 0.90f),
-                BodyLandmark.RIGHT_ANKLE to makePoint(240f, 360f, 0.90f)
+                BodyLandmark.NOSE to makePoint(300f, 120f, 0.95f),
+                BodyLandmark.LEFT_SHOULDER to makePoint(270f, 160f, 0.92f),
+                BodyLandmark.RIGHT_SHOULDER to makePoint(330f, 160f, 0.92f),
+                BodyLandmark.LEFT_ANKLE to makePoint(280f, 360f, 0.90f),
+                BodyLandmark.RIGHT_ANKLE to makePoint(320f, 360f, 0.90f)
             )
         )
         val crop2 = cropper.update(frame2, 640, 480)!!

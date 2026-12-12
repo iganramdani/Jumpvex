@@ -384,7 +384,8 @@ class OpticalHeartRateScanner {
             }
             val subFramePeakMs = basePeakMs + deltaFrames * dtSpanMs
 
-            if (sqiAcceptable && lastPeakMs.isFinite()) {
+            val filterSettled = waveCount >= 30
+            if (filterSettled && sqiAcceptable && lastPeakMs.isFinite()) {
                 val ibi = subFramePeakMs - lastPeakMs
                 if (ibi.isFinite() && ibi in MIN_IBI_MS..MAX_IBI_MS) {
                     val medianIbi = computeMedianIbi()

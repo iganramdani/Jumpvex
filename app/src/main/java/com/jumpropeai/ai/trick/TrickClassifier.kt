@@ -243,6 +243,7 @@ class TrickClassifier {
     private var eb2dStreakFrames = 0
     private var micReleaseStreakFrames = 0
     private var rollingJumpAmp = 0.14f
+    private var rollingJumpAmpSamples = 0
     private var consecutiveMultiUnderStreak = 0
 
     private var prevHipCenterX = Float.NaN
@@ -308,6 +309,7 @@ class TrickClassifier {
         eb2dStreakFrames = 0
         micReleaseStreakFrames = 0
         rollingJumpAmp = 0.14f
+        rollingJumpAmpSamples = 0
         consecutiveMultiUnderStreak = 0
         prevHipCenterX = Float.NaN
         prevHipTsMs = -1L
@@ -655,7 +657,12 @@ class TrickClassifier {
         } else {
             consecutiveMultiUnderStreak = 0
             if (jumpAmplitude.isFinite() && jumpAmplitude > 0.04f) {
-                rollingJumpAmp = rollingJumpAmp * 0.88f + jumpAmplitude * 0.12f
+                rollingJumpAmp = if (rollingJumpAmpSamples == 0) {
+                    jumpAmplitude
+                } else {
+                    rollingJumpAmp * 0.88f + jumpAmplitude * 0.12f
+                }
+                rollingJumpAmpSamples++
             }
         }
 
