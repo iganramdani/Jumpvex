@@ -673,5 +673,42 @@ class TrainV20Tests(unittest.TestCase):
             self.assertGreaterEqual(float(cfg_a['training'][key]), 0.0)
 
 
+    def test_exp040_swa_and_supcon_mlp_head_and_config_wiring(self):
+        # 1. SupConProjectionHead maps (B, T, H) -> (B, T, proj_dim) with finite gradients and zero Studio state bloat
+        proj = v20.SupConProjectionHead(in_dim=16, proj_dim=12)
+        h = torch.randn(4, 24, 16, requires_grad=True)
+        z = proj(h)
+        self.assertEqual(tuple(z.shape), (4, 24, 12))
+        hn = torch.zeros((4, 24, 1), dtype=torch.bool)
+        hn[2:, :, :] = True
+        sc = v20.supervised_contrastive_loss(z, hn, mask=torch.ones((4, 24, 1)), temperature=0.10)
+        sc.backward()
+        self.assertTrue(torch.isfinite(sc))
+        self.assertTrue(torch.isfinite(h.grad).all())
+        studio = v20.StudioMultiScaleGru(hidden=16)
+        self.assertFalse(any('supcon' in k for k in studio.state_dict().keys()))
+
+        # 2. update_swa_state computes exact running equal-weight average and handles int buffers safely
+        s1 = {'w': torch.tensor([1.0, 2.0]), 'step': torch.tensor(1, dtype=torch.long)}
+        s2 = {'w': torch.tensor([3.0, 6.0]), 'step': torch.tensor(2, dtype=torch.long)}
+        s3 = {'w': torch.tensor([5.0, 10.0]), 'step': torch.tensor(3, dtype=torch.long)}
+        swa = v20.update_swa_state(None, s1, 1)
+        s1['w'].fill_(999.0)  # must not alias swa
+        self.assertTrue(torch.allclose(swa['w'], torch.tensor([1.0, 2.0])))
+        swa = v20.update_swa_state(swa, s2, 2)
+        self.assertTrue(torch.allclose(swa['w'], torch.tensor([2.0, 4.0])))
+        swa = v20.update_swa_state(swa, s3, 3)
+        self.assertTrue(torch.allclose(swa['w'], torch.tensor([3.0, 6.0])))
+        self.assertEqual(int(swa['step'].item()), 3)
+
+        # 3. Config wiring check for Wave 6 controls
+        import json
+        cfg_a = json.loads(Path('training/configs/active_config.json').read_text(encoding='utf-8'))
+        for key in ('ckpt_min_agg80', 'swa_start_frac', 'supcon_weight', 'supcon_temp', 'supcon_proj_dim', 'group_dro_eta'):
+            self.assertIn(key, cfg_a['training'])
+            self.assertGreaterEqual(float(cfg_a['training'][key]), 0.0)
+        self.assertGreaterEqual(len(str(cfg_a.get('hypothesis', ''))), 25)
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -1,0 +1,70 @@
+{
+  "code_diff_summary": "Slot B lab companion to exp-039A: identical exp-038B + ckpt_min_agg80=0.30 base testing isolated online Group DRO (group_dro_eta=0.05, supcon_weight=0.0).",
+  "config": {
+    "model": {
+      "head_dropout": 0.45,
+      "margin_weight": 3.5,
+      "shuffle_loss_weight": 0.75,
+      "shuffle_veto_scale": 5.5,
+      "shuffle_veto_thresh": 0.35,
+      "studio_arch": "v20",
+      "studio_hidden": 48
+    },
+    "training": {
+      "batch_size": 64,
+      "ckpt_min_agg80": 0.3,
+      "count_loss_weight": 0.35,
+      "epochs": 100,
+      "feature_noise_std": 0.06,
+      "focal_gamma": 0.25,
+      "group_dro_eta": 0.05,
+      "hard_neg_mult": 3.5,
+      "lr": 0.0008,
+      "ohem_top_frac": 0.0,
+      "oof_epochs": 55,
+      "p_audio_dropout": 0.35,
+      "p_ch19_drop": 0.2,
+      "p_extra24_drop": 0.25,
+      "p_low_lift_aug": 0.35,
+      "p_time_stretch": 0.0,
+      "p_wrist_y_drop": 0.0,
+      "pos_weight": 3.5,
+      "supcon_temp": 0.1,
+      "supcon_weight": 0.0,
+      "time_mask_prob": 0.1,
+      "valley_weight": 0.0,
+      "warmup_epochs": 5,
+      "weight_decay": 0.03
+    }
+  },
+  "config_sha256": "2593ead11597694e",
+  "data_fingerprint": {
+    "features": "missing",
+    "groups": "244a7a87cb08b333",
+    "intervals": "a195a0c95e6812d9"
+  },
+  "experiment_id": "exp-039b-v21-24ch-h48-ch19drop20-agg30-groupdro",
+  "git_commit": "7afaefa",
+  "holdout_metrics": {},
+  "hypothesis": "Building on the exp-038B winner (261 FP, 89.83% VolAcc, p_ch19_drop=0.20) with the verified Fold-3 premature-stop fix (ckpt_min_agg80=0.30) and online Group DRO dynamic worst-group reweighting (group_dro_eta=0.05) will prevent dominant positive groups (53.8% of jumps) from starving minority athletes and rare negative categories, pushing OOF Strict Acc past 76.0% with lower tail Neg FP.",
+  "metric_diff": {
+    "improved_offenders": [],
+    "parent_run_id": "kaggle-gpu-20261212-163735",
+    "regressed_offenders": []
+  },
+  "metrics": {
+    "negative_fp": null,
+    "promotion_status": "no_eligible_candidate",
+    "strict_acc": null,
+    "total_gt": null,
+    "total_pred": null,
+    "vol_acc": null
+  },
+  "model_sha256": "missing",
+  "notes": "Kaggle GPU T4 Wave 5 Slot B (Online Group DRO eta=0.05 per-batch + ckpt_min_agg80=0.30): Strict 73.43%, Vol 86.99%, NegFP 271. Fold 3 fix worked (ep=38, agg80=0.34; 163053_520 recovered 92->108) and cut #1 negative 041415_375 (74->66 FP), but per-batch DRO over-weighted unsolvable singleton outliers (0.25x-4.0x) and doubled focal loss (0.15-0.20).",
+  "parent_run_id": "kaggle-gpu-20261212-163735",
+  "run_id": "kaggle-gpu-20261212-175335",
+  "status": "COMPLETED",
+  "timestamp_utc": "2026-12-12T17:55:27.000651+00:00",
+  "top_offenders": []
+}

@@ -452,6 +452,37 @@ def update_group_dro_weights(dro_q, group_ids, sample_losses, eta=0.05):
     return dro_q
 
 
+class SupConProjectionHead(nn.Module):
+    """Training-only MLP projection head (H -> H -> proj_dim) discarded before ONNX export."""
+    def __init__(self, in_dim: int, proj_dim: int = 32):
+        super().__init__()
+        in_d = max(1, int(in_dim))
+        out_d = max(4, int(proj_dim))
+        self.net = nn.Sequential(
+            nn.Linear(in_d, in_d),
+            nn.ReLU(),
+            nn.Linear(in_d, out_d),
+        )
+
+    def forward(self, h: torch.Tensor) -> torch.Tensor:
+        return self.net(h)
+
+
+def update_swa_state(swa_state, src_state, swa_n: int):
+    """Update running equal-weight SWA state_dict average (swa_n is 1-based snapshot count)."""
+    n = max(1, int(swa_n))
+    with torch.no_grad():
+        if swa_state is None or n == 1:
+            return {k: v.detach().clone() for k, v in src_state.items()}
+        inv_n = 1.0 / float(n)
+        for k, v in src_state.items():
+            if v.is_floating_point():
+                swa_state[k].add_(v.detach() - swa_state[k], alpha=inv_n)
+            else:
+                swa_state[k].copy_(v.detach())
+        return swa_state
+
+
 def export_jvx9(model, norm_mean, norm_std, out_path):
     """Write little-endian JVX9 header, schema, normalization and ordered weights."""
     mean = np.asarray(norm_mean, dtype='<f4')
@@ -732,7 +763,8 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
           studio_hidden=48, feature_noise_std=0.0, time_mask_prob=0.0,
           p_wrist_y_drop=0.0, p_extra24_drop=0.0, p_low_lift_aug=0.0, ckpt_min_agg80=0.20,
           p_time_stretch=0.0, valley_weight=0.0, ohem_top_frac=0.0,
-          groups_map=None, supcon_weight=0.0, supcon_temp=0.10, group_dro_eta=0.0):
+          groups_map=None, supcon_weight=0.0, supcon_temp=0.10, supcon_proj_dim=32,
+          group_dro_eta=0.0, swa_start_frac=0.0):
     if studio_only and live_only:
         raise ValueError('Cannot set both studio_only and live_only')
     torch.manual_seed(seed)
@@ -771,7 +803,14 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
         ).to(device)
         studio.norm_mean.copy_(mean_d)
         studio.norm_std.copy_(std_d)
-    params = (list(live.parameters()) if live is not None else []) + (list(studio.parameters()) if studio is not None else [])
+    supcon_proj = None
+    if studio is not None and float(supcon_weight) > 0.0 and hasattr(studio, 'forward_with_shuffle'):
+        supcon_proj = SupConProjectionHead(int(studio_hidden), proj_dim=int(supcon_proj_dim)).to(device)
+    params = (
+        (list(live.parameters()) if live is not None else [])
+        + (list(studio.parameters()) if studio is not None else [])
+        + (list(supcon_proj.parameters()) if supcon_proj is not None else [])
+    )
     optimizer = torch.optim.AdamW(params, lr=float(lr), weight_decay=float(weight_decay))
     warm = min(max(0, int(warmup_epochs)), max(1, epochs - 1))
 
@@ -800,15 +839,90 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
     best_fb_key = (-1.0, -float('inf'))
     ema_studio = None
     ema_start = max(1, epochs // 4)
+    swa_studio = None
+    swa_n = 0
+    use_swa = (studio is not None) and (0.0 < float(swa_start_frac) < 1.0)
+    swa_start_epoch = max(1, int(round(epochs * float(swa_start_frac)))) if use_swa else (epochs + 1)
     ckpt_min_epoch = min_checkpoint_epoch(epochs, warmup_epochs)
     eff_min_agg80 = float(ckpt_min_agg80) if epochs >= 25 else 0.0
+
+    def _run_validation():
+        val_losses, val_shuf_losses = [], []
+        val_max_p, val_pred_pos, val_gt_pos = 0.0, 0.0, 0.0
+        val_agg80_hit, val_agg80_tot, val_neg_max = 0.0, 0.0, 0.0
+        val_neg_over50_hit, val_neg_over50_tot = 0.0, 0.0
+        with torch.no_grad():
+            for start in range(0, len(vx_raw), batch_size):
+                vxb = vx_raw[start:start + batch_size].to(device)
+                vyb = vy[start:start + batch_size].to(device)
+                vmb = vm[start:start + batch_size].to(device)
+                vnf_b = vnf[start:start + batch_size].to(device) > 0.5
+                vl = torch.tensor(0.0, device=device)
+                eval_out = None
+                if studio is not None:
+                    if hasattr(studio, 'forward_with_shuffle'):
+                        studio_val, val_shuf_logits = studio.forward_with_shuffle(vxb)
+                        val_valid_m = (vmb > 0).float()
+                        val_shuf_bce = F.binary_cross_entropy_with_logits(
+                            val_shuf_logits.clamp(-30.0, 30.0), vnf_b.float(), reduction='none'
+                        )
+                        val_shuf_loss = float(shuffle_loss_weight) * (val_shuf_bce * val_valid_m).sum() / val_valid_m.sum().clamp(min=1.0)
+                        if torch.isfinite(val_shuf_loss):
+                            val_shuf_losses.append(float(val_shuf_loss.item()))
+                    else:
+                        studio_val = studio(vxb)
+                    eval_out = studio_val
+                    # studio_val in eval() already applies shuffle_veto; keep raw shuffle BCE diagnostic-only
+                    vl = (vl
+                          + event_peak_focal_loss(studio_val, vyb, gamma=focal_gamma, mask=vmb, pos_weight=pos_weight)
+                          + float(count_loss_weight) * count_calibration_loss(studio_val, vyb, mask=vmb)
+                          + float(margin_weight) * hard_negative_margin_loss(studio_val, vnf_b, mask=vmb, channels=3))
+                if live is not None:
+                    vxb_live = ((vxb - mean_d) / std_d).clamp(-8.0, 8.0)
+                    live_val = live(vxb_live)
+                    if eval_out is None:
+                        eval_out = live_val
+                    vl = (vl
+                          + event_peak_focal_loss(live_val, vyb, gamma=focal_gamma, mask=vmb, pos_weight=pos_weight)
+                          + float(count_loss_weight) * count_calibration_loss(live_val, vyb, mask=vmb)
+                          + float(margin_weight) * hard_negative_margin_loss(live_val, vnf_b, mask=vmb, channels=3))
+                if torch.isfinite(vl):
+                    val_losses.append(float(vl.item()))
+                valid_m = vmb.squeeze(-1) > 0
+                if valid_m.any() and eval_out is not None:
+                    p0 = torch.sigmoid(eval_out[..., 0])[valid_m]
+                    p3 = torch.sigmoid(eval_out[..., 3])[valid_m] if eval_out.shape[-1] >= 4 else torch.ones_like(p0)
+                    agg = p0 * (0.35 + 0.65 * p3)
+                    val_max_p = max(val_max_p, float(p0.max().item()))
+                    val_pred_pos += float((p0 >= 0.5).sum().item())
+                    val_gt_pos += float((vyb[..., 0][valid_m] >= 0.5).sum().item())
+                    gt_pk = vyb[..., 0][valid_m] >= 0.9
+                    if gt_pk.any():
+                        val_agg80_hit += float((agg[gt_pk] >= 0.80).sum().item())
+                        val_agg80_tot += float(gt_pk.sum().item())
+                    neg_v = vnf_b.squeeze(-1)[valid_m]
+                    if neg_v.any():
+                        val_neg_max = max(val_neg_max, float(agg[neg_v].max().item()))
+                        val_neg_over50_hit += float((agg[neg_v] >= 0.50).sum().item())
+                        val_neg_over50_tot += float(neg_v.sum().item())
+        if not val_losses:
+            return None
+        val_mean = sum(val_losses) / len(val_losses)
+        val_shuf_mean = sum(val_shuf_losses) / max(1, len(val_shuf_losses))
+        ratio = val_pred_pos / max(1.0, val_gt_pos)
+        agg80 = val_agg80_hit / max(1.0, val_agg80_tot)
+        neg_fp50 = val_neg_over50_hit / max(1.0, val_neg_over50_tot)
+        ckpt_score = checkpoint_selection_score(val_mean, agg80, val_neg_max, neg_fp50)
+        return (val_mean, val_shuf_mean, val_max_p, ratio, agg80, val_neg_max, neg_fp50, ckpt_score, val_gt_pos)
 
     for epoch in range(epochs):
         if studio is not None:
             studio.train()
+        if supcon_proj is not None:
+            supcon_proj.train()
         if live is not None:
             live.train()
-        train_losses, focal_losses, count_losses, margin_losses, shuffle_losses = [], [], [], [], []
+        train_losses, focal_losses, count_losses, margin_losses, shuffle_losses, sc_losses = [], [], [], [], [], []
         ep_idx = epoch_window_indices(positive, hard_neg, seed=seed + epoch, hard_neg_mult=hard_neg_mult)
         for ids in np.array_split(ep_idx, max(1, (len(ep_idx) + batch_size - 1) // batch_size)):
             if not len(ids):
@@ -850,7 +964,7 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                     xb_aug[..., 23] = xb_aug[..., 23].masked_fill(ex_drop, 0.0)
             frame_hn = nf_aug > 0.5
             loss = torch.tensor(0.0, device=device)
-            ep_focal = ep_count = ep_margin = ep_shuf = 0.0
+            ep_focal = ep_count = ep_margin = ep_shuf = ep_sc = 0.0
             if studio is not None:
                 use_supcon = float(supcon_weight) > 0.0 and hasattr(studio, 'forward_with_shuffle')
                 use_dro = float(group_dro_eta) > 0.0
@@ -860,8 +974,9 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                 if hasattr(studio, 'forward_with_shuffle'):
                     if use_supcon:
                         studio_out, shuffle_logits, h_embed = studio.forward_with_shuffle(xb_aug, return_embed=True)
+                        h_proj = supcon_proj(h_embed) if supcon_proj is not None else h_embed
                         sc_loss = float(supcon_weight) * supervised_contrastive_loss(
-                            h_embed, frame_hn, mask=mb_aug, temperature=float(supcon_temp),
+                            h_proj, frame_hn, mask=mb_aug, temperature=float(supcon_temp),
                         )
                     else:
                         studio_out, shuffle_logits = studio.forward_with_shuffle(xb_aug)
@@ -901,8 +1016,8 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                     studio_out, frame_hn, mask=mb_aug, channels=3, ohem_top_frac=float(ohem_top_frac),
                 )
                 loss = loss + f_loss + c_loss + m_loss + shuf_loss + sc_loss
-                ep_focal, ep_count, ep_margin, ep_shuf = (
-                    float(f_loss.item()), float(c_loss.item()), float(m_loss.item()), float(shuf_loss.item())
+                ep_focal, ep_count, ep_margin, ep_shuf, ep_sc = (
+                    float(f_loss.item()), float(c_loss.item()), float(m_loss.item()), float(shuf_loss.item()), float(sc_loss.item())
                 )
             if live is not None:
                 live_out = live(((xb_aug - mean_d) / std_d).clamp(-8.0, 8.0))
@@ -935,12 +1050,19 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
             train_losses.append(float(loss.item()))
             focal_losses.append(ep_focal); count_losses.append(ep_count)
             margin_losses.append(ep_margin); shuffle_losses.append(ep_shuf)
+            sc_losses.append(ep_sc)
         scheduler.step()
+        if use_swa and (epoch + 1) >= swa_start_epoch:
+            swa_n += 1
+            src_swa = ema_studio if (use_ema and ema_studio is not None) else studio.state_dict()
+            swa_studio = update_swa_state(swa_studio, src_swa, swa_n)
         train_mean = sum(train_losses) / max(1, len(train_losses))
         f_mean = sum(focal_losses) / max(1, len(focal_losses))
         c_mean = sum(count_losses) / max(1, len(count_losses))
         m_mean = sum(margin_losses) / max(1, len(margin_losses))
         s_mean = sum(shuffle_losses) / max(1, len(shuffle_losses))
+        sc_mean = sum(sc_losses) / max(1, len(sc_losses))
+        sc_tag = f" sc={sc_mean:.4f}" if float(supcon_weight) > 0.0 else ""
         cur_lr = float(optimizer.param_groups[0]['lr'])
 
         if vx_raw is not None:
@@ -952,71 +1074,9 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                     raw_studio_backup = copy.deepcopy(studio.state_dict())
                     studio.load_state_dict(ema_studio)
                 studio.eval()
-            val_losses, val_shuf_losses = [], []
-            val_max_p, val_pred_pos, val_gt_pos = 0.0, 0.0, 0.0
-            val_agg80_hit, val_agg80_tot, val_neg_max = 0.0, 0.0, 0.0
-            val_neg_over50_hit, val_neg_over50_tot = 0.0, 0.0
-            with torch.no_grad():
-                for start in range(0, len(vx_raw), batch_size):
-                    vxb = vx_raw[start:start + batch_size].to(device)
-                    vyb = vy[start:start + batch_size].to(device)
-                    vmb = vm[start:start + batch_size].to(device)
-                    vnf_b = vnf[start:start + batch_size].to(device) > 0.5
-                    vl = torch.tensor(0.0, device=device)
-                    eval_out = None
-                    if studio is not None:
-                        if hasattr(studio, 'forward_with_shuffle'):
-                            studio_val, val_shuf_logits = studio.forward_with_shuffle(vxb)
-                            val_valid_m = (vmb > 0).float()
-                            val_shuf_bce = F.binary_cross_entropy_with_logits(
-                                val_shuf_logits.clamp(-30.0, 30.0), vnf_b.float(), reduction='none'
-                            )
-                            val_shuf_loss = float(shuffle_loss_weight) * (val_shuf_bce * val_valid_m).sum() / val_valid_m.sum().clamp(min=1.0)
-                            if torch.isfinite(val_shuf_loss):
-                                val_shuf_losses.append(float(val_shuf_loss.item()))
-                        else:
-                            studio_val = studio(vxb)
-                        eval_out = studio_val
-                        # studio_val in eval() already applies shuffle_veto; keep raw shuffle BCE diagnostic-only
-                        vl = (vl
-                              + event_peak_focal_loss(studio_val, vyb, gamma=focal_gamma, mask=vmb, pos_weight=pos_weight)
-                              + float(count_loss_weight) * count_calibration_loss(studio_val, vyb, mask=vmb)
-                              + float(margin_weight) * hard_negative_margin_loss(studio_val, vnf_b, mask=vmb, channels=3))
-                    if live is not None:
-                        vxb_live = ((vxb - mean_d) / std_d).clamp(-8.0, 8.0)
-                        live_val = live(vxb_live)
-                        if eval_out is None:
-                            eval_out = live_val
-                        vl = (vl
-                              + event_peak_focal_loss(live_val, vyb, gamma=focal_gamma, mask=vmb, pos_weight=pos_weight)
-                              + float(count_loss_weight) * count_calibration_loss(live_val, vyb, mask=vmb)
-                              + float(margin_weight) * hard_negative_margin_loss(live_val, vnf_b, mask=vmb, channels=3))
-                    if torch.isfinite(vl):
-                        val_losses.append(float(vl.item()))
-                    valid_m = vmb.squeeze(-1) > 0
-                    if valid_m.any() and eval_out is not None:
-                        p0 = torch.sigmoid(eval_out[..., 0])[valid_m]
-                        p3 = torch.sigmoid(eval_out[..., 3])[valid_m] if eval_out.shape[-1] >= 4 else torch.ones_like(p0)
-                        agg = p0 * (0.35 + 0.65 * p3)
-                        val_max_p = max(val_max_p, float(p0.max().item()))
-                        val_pred_pos += float((p0 >= 0.5).sum().item())
-                        val_gt_pos += float((vyb[..., 0][valid_m] >= 0.5).sum().item())
-                        gt_pk = vyb[..., 0][valid_m] >= 0.9
-                        if gt_pk.any():
-                            val_agg80_hit += float((agg[gt_pk] >= 0.80).sum().item())
-                            val_agg80_tot += float(gt_pk.sum().item())
-                        neg_v = vnf_b.squeeze(-1)[valid_m]
-                        if neg_v.any():
-                            val_neg_max = max(val_neg_max, float(agg[neg_v].max().item()))
-                            val_neg_over50_hit += float((agg[neg_v] >= 0.50).sum().item())
-                            val_neg_over50_tot += float(neg_v.sum().item())
-            if val_losses:
-                val_mean = sum(val_losses) / len(val_losses)
-                val_shuf_mean = sum(val_shuf_losses) / max(1, len(val_shuf_losses))
-                ratio = val_pred_pos / max(1.0, val_gt_pos)
-                agg80 = val_agg80_hit / max(1.0, val_agg80_tot)
-                neg_fp50 = val_neg_over50_hit / max(1.0, val_neg_over50_tot)
-                ckpt_score = checkpoint_selection_score(val_mean, agg80, val_neg_max, neg_fp50)
+            val_res = _run_validation()
+            if val_res is not None:
+                val_mean, val_shuf_mean, val_max_p, ratio, agg80, val_neg_max, neg_fp50, ckpt_score, val_gt_pos = val_res
                 if (epoch + 1) >= ckpt_min_epoch:
                     is_eligible = agg80 >= eff_min_agg80
                     take_ckpt = False
@@ -1042,7 +1102,7 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                             best_studio = copy.deepcopy(studio.state_dict())
                 if epoch == 0 or (epoch + 1) % 10 == 0 or epoch + 1 == epochs:
                     print(f"[v20] epoch={epoch+1}/{epochs} lr={cur_lr:.2e} train={train_mean:.4f} "
-                          f"(focal={f_mean:.4f} count={c_mean:.4f} margin={m_mean:.4f} shuf={s_mean:.4f}) "
+                          f"(focal={f_mean:.4f} count={c_mean:.4f} margin={m_mean:.4f} shuf={s_mean:.4f}{sc_tag}) "
                           f"val={val_mean:.4f} val_shuf={val_shuf_mean:.4f} val_max_p={val_max_p:.3f} "
                           f"val_pos_ratio={ratio:.2f} val_agg80={agg80:.2f} val_neg_max={val_neg_max:.3f} "
                           f"val_neg_fp50={neg_fp50:.4f} ckpt_score={ckpt_score:.4f}", flush=True)
@@ -1056,7 +1116,39 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                 studio.load_state_dict(raw_studio_backup)
         elif epoch == 0 or (epoch + 1) % 10 == 0 or epoch + 1 == epochs:
             print(f"[v20] refit epoch={epoch+1}/{epochs} lr={cur_lr:.2e} train={train_mean:.4f} "
-                  f"(focal={f_mean:.4f} count={c_mean:.4f} margin={m_mean:.4f} shuf={s_mean:.4f})", flush=True)
+                  f"(focal={f_mean:.4f} count={c_mean:.4f} margin={m_mean:.4f} shuf={s_mean:.4f}{sc_tag})", flush=True)
+
+    # Validation-gated SWA adoption (zero-risk: only beats single-epoch checkpoint on OOF val if strictly better)
+    if use_swa and swa_studio is not None and swa_n >= 2 and studio is not None and vx_raw is not None:
+        if live is not None:
+            if best_live is not None:
+                live.load_state_dict(best_live)
+            live.eval()
+        studio.load_state_dict(swa_studio)
+        studio.eval()
+        swa_res = _run_validation()
+        if swa_res is not None:
+            swa_val, _, _, _, swa_agg80, swa_neg_max, swa_neg_fp50, swa_score, _ = swa_res
+            print(
+                f"[v20] SWA eval (n={swa_n}, start_ep={swa_start_epoch}): val={swa_val:.4f} "
+                f"agg80={swa_agg80:.2f} neg_max={swa_neg_max:.3f} neg_fp50={swa_neg_fp50:.4f} "
+                f"ckpt_score={swa_score:.4f} vs best_single={best_score:.4f}",
+                flush=True,
+            )
+            swa_eligible = swa_agg80 >= eff_min_agg80
+            adopt_swa = (
+                (swa_eligible and ((not has_eligible_ckpt) or (swa_score > best_score)))
+                or (not has_eligible_ckpt and best_studio is None)
+            )
+            if adopt_swa:
+                best_score = swa_score
+                best_val = swa_val
+                best_agg80 = swa_agg80
+                best_neg_max = swa_neg_max
+                best_neg_fp50 = swa_neg_fp50
+                best_studio = copy.deepcopy(swa_studio)
+                has_eligible_ckpt = has_eligible_ckpt or swa_eligible
+                print(f"[v20] SWA ADOPTED (n={swa_n}) over single-epoch checkpoint!", flush=True)
 
     if best_epoch > 0:
         print(
@@ -1070,6 +1162,9 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
     if studio is not None:
         if best_studio is not None:
             studio.load_state_dict(best_studio)
+        elif swa_studio is not None:
+            studio.load_state_dict(swa_studio)
+            print(f"[v20] refit-final loaded SWA studio weights (n={swa_n}, start_ep={swa_start_epoch})", flush=True)
         elif ema_studio is not None:
             studio.load_state_dict(ema_studio)
     return (
@@ -1126,7 +1221,9 @@ def main():
     p.add_argument('--ohem-top-frac', type=float, default=None)
     p.add_argument('--supcon-weight', type=float, default=None)
     p.add_argument('--supcon-temp', type=float, default=None)
+    p.add_argument('--supcon-proj-dim', type=int, default=None)
     p.add_argument('--group-dro-eta', type=float, default=None)
+    p.add_argument('--swa-start-frac', type=float, default=None)
     args = p.parse_args()
     cfg_model, cfg_train = {}, {}
     if args.config is not None:
@@ -1167,7 +1264,9 @@ def main():
     args.ohem_top_frac = float(_pick(args.ohem_top_frac, cfg_train, 'ohem_top_frac', 0.0))
     args.supcon_weight = float(_pick(args.supcon_weight, cfg_train, 'supcon_weight', 0.0))
     args.supcon_temp = float(_pick(args.supcon_temp, cfg_train, 'supcon_temp', 0.10))
+    args.supcon_proj_dim = int(_pick(args.supcon_proj_dim, cfg_train, 'supcon_proj_dim', 32))
     args.group_dro_eta = float(_pick(args.group_dro_eta, cfg_train, 'group_dro_eta', 0.0))
+    args.swa_start_frac = float(_pick(args.swa_start_frac, cfg_train, 'swa_start_frac', 0.0))
     if args.batch_size < 1 or (args.num_threads is not None and args.num_threads < 1):
         p.error('batch size and thread count must be positive')
     if (args.mode == 'oof-fold') != (args.fold_index is not None):
@@ -1205,7 +1304,9 @@ def main():
               ohem_top_frac=args.ohem_top_frac,
               supcon_weight=args.supcon_weight,
               supcon_temp=args.supcon_temp,
-              group_dro_eta=args.group_dro_eta)
+              supcon_proj_dim=args.supcon_proj_dim,
+              group_dro_eta=args.group_dro_eta,
+              swa_start_frac=args.swa_start_frac)
 
     if args.oof_epochs > 0 and args.mode != 'refit-final':
         oof_scores = {}
