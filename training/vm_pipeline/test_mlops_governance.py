@@ -289,5 +289,39 @@ class MLOpsGovernanceTests(unittest.TestCase):
             self.assertEqual(payload["machineShape"], "NvidiaTeslaT4")
             self.assertTrue(payload["enableGpu"])
 
+    def test_termux_kaggle_watch_ghost_queue_guard_isolates_slots(self):
+        import termux_kaggle_watch as w
+
+        guard = w.GhostQueueGuard(timeout_sec=180.0, max_repush=2)
+        slot_a = "jumpvex-v20-kaggle-gpu-retrain"
+        slot_b = "jumpvex-v20-kaggle-gpu-retrain-b"
+
+        # t=0: both queued -> ok
+        self.assertEqual(guard.evaluate(slot_a, "queued", 0.0), "ok")
+        self.assertEqual(guard.evaluate(slot_b, "queued", 0.0), "ok")
+
+        # t=60: Slot B transitions to running; Slot A still queued (<180s)
+        self.assertEqual(guard.evaluate(slot_b, "running", 60.0), "ok")
+        self.assertEqual(guard.evaluate(slot_a, "queued", 179.0), "ok")
+
+        # t=180: Slot A hits 3-minute ghost threshold -> repush #1 (Slot B untouched)
+        self.assertEqual(guard.evaluate(slot_a, "queued", 180.0), "repush")
+        self.assertEqual(guard.repush_count[slot_a], 1)
+        self.assertEqual(guard.evaluate(slot_b, "complete", 180.0), "ok")
+        self.assertNotIn(slot_b, guard.repush_count)
+
+        # t=360: Slot A still queued another 3 minutes -> repush #2
+        self.assertEqual(guard.evaluate(slot_a, "queued", 360.0), "repush")
+        self.assertEqual(guard.repush_count[slot_a], 2)
+
+        # t=540: Slot A persists after max_repush=2 -> single manual alert, no spam
+        self.assertEqual(guard.evaluate(slot_a, "queued", 540.0), "alert_manual")
+        self.assertEqual(guard.evaluate(slot_a, "queued", 600.0), "ok")
+
+        # Transition to running resets queued timer cleanly
+        self.assertEqual(guard.evaluate(slot_a, "running", 620.0), "ok")
+        self.assertEqual(guard.queued_seconds(slot_a, 620.0), 0.0)
+
+
 if __name__ == "__main__":
     unittest.main()
