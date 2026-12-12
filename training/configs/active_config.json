@@ -1,16 +1,16 @@
 {
-  "experiment_id": "exp-030a-v21-22ch-wristy2d-aggfloor",
-  "parent_run_id": "kaggle-v15-exp029a",
+  "experiment_id": "exp-031a-v21-22ch-fullp12-antifp-bal",
+  "parent_run_id": "kaggle-v18-exp030a",
   "author": "agent",
-  "hypothesis": "Upgrading the JVF8 feature schema from 20 to 22 channels with two pure-2D vertical wrist features (ch20 wristMidYRelHip, zero-leakage AUROC 0.852 vs Top-6 hard negatives; ch21 wristDiffYNorm, AUROC 0.813 vs all negatives) plus their ONNX-safe velocity and 31-frame volatility coupling (10->12 ch), paired with ch19 ON (p_ch19_drop=0.05) and an agg80>=0.20 checkpoint selection floor that eliminates Fold 1 and Fold 3 premature Ep-15 collapse, will push OOF Strict Acc past 72% and slash negative FP below 200 compared to the identical no-wristY control arm exp-030B.",
-  "code_diff_summary": "Sync exp-029A/B Kaggle logs to Flight Recorder (27 runs); upgrade JVF8/Kotlin feature schema 20->22 channels (ch20 wristMidYRelHip, ch21 wristDiffYNorm) across extract_poses.py, KinematicSignalExtractor.kt, and backward-compatible v18 Android loaders; extend StudioMultiScaleGru._kinematic_coupling (10->12 ch) with ONNX-safe 2D wristY velocity/volatility, add mask_wrist_y/p_wrist_y_drop control-arm masking, and enforce ckpt_min_agg80=0.20 floor in train_v20.py + paired unit tests; append [AI-11] and [UI-11] findings to docs/Quick_Wins.md; configure exp-030A (wristY ON) vs exp-030B (wristY OFF control) A/B duel.",
+  "hypothesis": "Fixing the ch1/ch2 0.50 target ceiling bug in build_count_calibrated_targets (setting bilateral standard-jump ch1/ch2 targets to full 1.0 so ch1/ch2 receive count_calibration_loss and stop starving IJRC p12 scores at 0.41-0.68, recovering 402 lost jumps across the top 5 IJRC videos) while raising anti-FP supervision on top of proven 22-ch 2D wristY features (margin_weight 2.0->2.5, shuffle_veto_scale 3.5->4.5, hard_neg_mult 2.5->3.0, shuffle_loss_weight 0.60->0.65) will lift OOF Strict Acc above 74% and cut negative FP below 180.",
+  "code_diff_summary": "Sync exp-030A/B Kaggle logs to Flight Recorder (29 runs); fix bilateral ch1/ch2 target ceiling (0.5->1.0) in train_v18.build_count_calibrated_targets with paired regression lock in test_train_v20.py; configure exp-031A (balanced anti-FP: margin=2.5, veto=4.5, hn_mult=3.0) vs exp-031B (sniper anti-FP: margin=3.5, veto=5.5@0.35, hn_mult=3.5) A/B duel on proven 22-ch 2D wristY.",
   "model": {
     "studio_arch": "v20",
     "studio_hidden": 48,
-    "shuffle_veto_scale": 3.5,
+    "shuffle_veto_scale": 4.5,
     "shuffle_veto_thresh": 0.40,
-    "margin_weight": 2.0,
-    "shuffle_loss_weight": 0.60,
+    "margin_weight": 2.5,
+    "shuffle_loss_weight": 0.65,
     "head_dropout": 0.45
   },
   "training": {
@@ -23,7 +23,7 @@
     "pos_weight": 3.5,
     "focal_gamma": 0.25,
     "count_loss_weight": 0.35,
-    "hard_neg_mult": 2.5,
+    "hard_neg_mult": 3.0,
     "p_audio_dropout": 0.35,
     "p_ch19_drop": 0.05,
     "p_wrist_y_drop": 0.0,

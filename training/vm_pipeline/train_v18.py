@@ -144,8 +144,9 @@ def build_count_calibrated_targets(rec: dict) -> np.ndarray:
                     ch_lr = 2 if is_right else 1
                     y[k, ch_lr] = max(y[k, ch_lr], val)
                 else:
-                    y[k, 1] = max(y[k, 1], val * 0.5)
-                    y[k, 2] = max(y[k, 2], val * 0.5)
+                    # Bilateral two-foot jumps engage both feet simultaneously (full 1.0 prevents p12 ceiling starvation on IJRC)
+                    y[k, 1] = max(y[k, 1], val)
+                    y[k, 2] = max(y[k, 2], val)
         # Active skipping window around each peak (+-15 frames ~ 0.5s)
         a0, a1 = max(0, p - 15), min(t_len, p + 16)
         y[a0:a1, 3] = 1.0

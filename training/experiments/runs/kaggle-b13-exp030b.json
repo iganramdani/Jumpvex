@@ -1,0 +1,62 @@
+{
+  "code_diff_summary": "Paired Kaggle Slot B control arm for exp-030A: identical 22-ch pipeline and ckpt_min_agg80=0.20 selector floor with p_wrist_y_drop=1.0 (ONNX-embedded channel_mask zeroes ch20 and ch21 identically in train and eval).",
+  "config": {
+    "model": {
+      "head_dropout": 0.45,
+      "margin_weight": 2.0,
+      "shuffle_loss_weight": 0.6,
+      "shuffle_veto_scale": 3.5,
+      "shuffle_veto_thresh": 0.4,
+      "studio_arch": "v20",
+      "studio_hidden": 48
+    },
+    "training": {
+      "batch_size": 64,
+      "ckpt_min_agg80": 0.2,
+      "count_loss_weight": 0.35,
+      "epochs": 100,
+      "feature_noise_std": 0.06,
+      "focal_gamma": 0.25,
+      "hard_neg_mult": 2.5,
+      "lr": 0.0008,
+      "oof_epochs": 55,
+      "p_audio_dropout": 0.35,
+      "p_ch19_drop": 0.05,
+      "p_wrist_y_drop": 1.0,
+      "pos_weight": 3.5,
+      "time_mask_prob": 0.1,
+      "warmup_epochs": 5,
+      "weight_decay": 0.03
+    }
+  },
+  "config_sha256": "6cbf5dd1a6f8949a",
+  "data_fingerprint": {
+    "features": "missing",
+    "groups": "244a7a87cb08b333",
+    "intervals": "a195a0c95e6812d9"
+  },
+  "experiment_id": "exp-030b-v21-22ch-nowristy-aggfloor",
+  "git_commit": "355ecd3",
+  "holdout_metrics": {},
+  "hypothesis": "Running an identical control arm to exp-030A (22-ch pipeline, ch19 ON with p_ch19_drop=0.05, ckpt_min_agg80=0.20 floor fixing Fold 1 and Fold 3 Ep-15 collapse, identical seed/folds/hyperparameters) with ch20 wristMidYRelHip and ch21 wristDiffYNorm fully masked via ONNX channel_mask (p_wrist_y_drop=1.0) cleanly isolates the causal gain of the new 2D wristY features from the Ep-15 checkpoint-selector fix.",
+  "metric_diff": {
+    "improved_offenders": [],
+    "parent_run_id": "kaggle-v15-exp029a",
+    "regressed_offenders": []
+  },
+  "metrics": {
+    "negative_fp": 359,
+    "promotion_status": "no_eligible_candidate",
+    "strict_acc": 62.926,
+    "total_gt": 6104,
+    "total_pred": 4861,
+    "vol_acc": 79.6363
+  },
+  "model_sha256": "missing",
+  "notes": "exp-030B (22-ch control arm, p_wrist_y_drop=1.0 masking ch20/ch21): mean val_loss 0.7052, Strict 62.93%, Vol 79.64%, NegFP 359. Proved 2D wristY is a clean causal win.",
+  "parent_run_id": "kaggle-v15-exp029a",
+  "run_id": "kaggle-b13-exp030b",
+  "status": "COMPLETED",
+  "timestamp_utc": "2026-12-12T01:38:25.992836+00:00",
+  "top_offenders": []
+}
