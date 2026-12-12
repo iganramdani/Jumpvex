@@ -1,0 +1,39 @@
+{
+  "experiment_id": "exp-036b-v21-24ch-h64-ms3s-tcn8-full5in1",
+  "parent_run_id": "kaggle-gpu-20261212-122724",
+  "author": "agent",
+  "hypothesis": "Pairing the exp-036A architecture upgrade (studio_hidden=64, 1s+3s shuffle_head, TCN dilation=8, p_ch19_drop=0.15, p_low_lift_aug=0.35) with all three data/loss advances — positive-only 0.80x-1.25x speed-warp augmentation (p_time_stretch=0.35), Peak-Valley Sharpening Loss (valley_weight=1.5), and Top-25% Online Hard-Example Mining on negatives (ohem_top_frac=0.25) — will simultaneously recover fast-cadence undercuts (-263 lost jumps) and crush the Top-8 monster negatives (263/292 FP), pushing OOF Strict Acc toward 79%+.",
+  "code_diff_summary": "Paired Kaggle Slot 2 full 5-in-1 advance arm for exp-036A: adds p_time_stretch=0.35, valley_weight=1.5, and ohem_top_frac=0.25 on top of exp-036A (h64, 1s+3s shuffle_head, TCN dilation=8, p_ch19_drop=0.15, p_low_lift_aug=0.35).",
+  "model": {
+    "studio_arch": "v20",
+    "studio_hidden": 64,
+    "shuffle_veto_scale": 5.5,
+    "shuffle_veto_thresh": 0.35,
+    "margin_weight": 3.5,
+    "shuffle_loss_weight": 0.75,
+    "head_dropout": 0.45
+  },
+  "training": {
+    "epochs": 100,
+    "oof_epochs": 55,
+    "batch_size": 64,
+    "lr": 0.0008,
+    "weight_decay": 0.03,
+    "warmup_epochs": 5,
+    "pos_weight": 3.5,
+    "focal_gamma": 0.25,
+    "count_loss_weight": 0.35,
+    "hard_neg_mult": 3.5,
+    "p_audio_dropout": 0.35,
+    "p_ch19_drop": 0.15,
+    "p_wrist_y_drop": 0.0,
+    "p_extra24_drop": 0.25,
+    "p_low_lift_aug": 0.35,
+    "p_time_stretch": 0.35,
+    "valley_weight": 1.5,
+    "ohem_top_frac": 0.25,
+    "ckpt_min_agg80": 0.2,
+    "feature_noise_std": 0.06,
+    "time_mask_prob": 0.1
+  }
+}

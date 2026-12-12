@@ -536,5 +536,71 @@ class TrainV20Tests(unittest.TestCase):
         self.assertTrue(torch.allclose(out[1], xb[1]))
 
 
+    def test_exp036_multiscale_shuffle_tcn8_timestretch_valley_ohem(self):
+        # 1. TCN has 4 dilations (1, 2, 4, 8) and multi-scale 1s+3s shuffle_head accepts 2*hidden across T=1, 12, 96
+        studio = v20.StudioMultiScaleGru(hidden=64).eval()
+        self.assertEqual([c.dilation[0] for c in studio.convs], [1, 2, 4, 8])
+        self.assertEqual(studio.shuffle_head[0].in_features, 128)
+        with torch.no_grad():
+            for t_len in (1, 12, 96):
+                out, shuf = studio.forward_with_shuffle(torch.randn(1, t_len, v20.NUM_CHANNELS))
+                self.assertEqual(tuple(out.shape), (1, t_len, 19))
+                self.assertEqual(tuple(shuf.shape), (1, t_len, 1))
+                self.assertTrue(torch.isfinite(out).all() and torch.isfinite(shuf).all())
+
+        # 2. Positive-only time-stretch preserves >=0.8 jump peaks and leaves hard-negative windows untouched
+        xb = torch.zeros((2, 64, v20.NUM_CHANNELS))
+        t = torch.arange(64, dtype=torch.float32)
+        xb[:, :, 0] = torch.sin(t * 0.4).unsqueeze(0)
+        yb = torch.zeros((2, 64, 19))
+        yb[0, 20, 0] = 1.0
+        yb[0, 40, 0] = 1.0
+        mb = torch.ones((2, 64, 1))
+        nf = torch.zeros((2, 64, 1))
+        nf[1, 10:30, 0] = 1.0
+        xw, yw, mw, nfw = v20.apply_time_stretch_positive_augment(
+            xb, yb, mb, nf, p_time_stretch=1.0, rate_min=1.20, rate_max=1.25
+        )
+        self.assertGreaterEqual(float(yw[0, :, 0].max().item()), 0.99)
+        self.assertLess(float(mw[0].sum().item()), 64.0)
+        self.assertTrue(torch.allclose(xw[1], xb[1]))
+        self.assertTrue(torch.allclose(yw[1], yb[1]))
+        self.assertTrue(torch.allclose(mw[1], mb[1]))
+        self.assertTrue(torch.allclose(nfw[1], nf[1]))
+
+        # 3. Peak-Valley Sharpening Loss boosts penalty on inter-peak valley false activations
+        logits_v = torch.full((1, 20, 19), -6.0)
+        targets_v = torch.zeros((1, 20, 19))
+        targets_v[0, 6, 0] = 1.0
+        targets_v[0, 12, 0] = 1.0
+        logits_v[0, 6, 0] = 6.0
+        logits_v[0, 12, 0] = 6.0
+        logits_v[0, 9, 0] = 3.0  # false high probability right in the inter-peak valley
+        loss_base = float(v20.event_peak_focal_loss(logits_v, targets_v, gamma=0.0, valley_weight=0.0).item())
+        loss_val = float(v20.event_peak_focal_loss(logits_v, targets_v, gamma=0.0, valley_weight=1.5).item())
+        self.assertGreater(loss_val, loss_base * 1.4)
+
+        # 4. OHEM hard-negative margin loss amplifies sparse monster spikes over diluted mean
+        logits_hn = torch.full((1, 64, 19), -6.0)
+        logits_hn[0, 10:14, 0] = 3.0  # 4 monster spike frames out of 64
+        hn_m = torch.ones((1, 64, 1))
+        hn_base = float(v20.hard_negative_margin_loss(logits_hn, hn_m, ohem_top_frac=0.0).item())
+        hn_ohem = float(v20.hard_negative_margin_loss(logits_hn, hn_m, ohem_top_frac=0.25).item())
+        self.assertGreater(hn_ohem, hn_base)
+        logits_zero = torch.full((1, 64, 19), -6.0)
+        self.assertEqual(float(v20.hard_negative_margin_loss(logits_zero, hn_m, ohem_top_frac=0.25).item()), 0.0)
+
+        # 5. Config wiring check for exp-036A (Slot A) and exp-036B (Slot B)
+        import json
+        cfg_a = json.loads(Path('training/configs/active_config.json').read_text(encoding='utf-8'))
+        cfg_b = json.loads(Path('training/configs/exp036b_config.json').read_text(encoding='utf-8'))
+        self.assertEqual(cfg_a['model']['studio_hidden'], 64)
+        self.assertEqual(cfg_b['model']['studio_hidden'], 64)
+        for key in ('p_time_stretch', 'valley_weight', 'ohem_top_frac'):
+            self.assertIn(key, cfg_a['training'])
+            self.assertIn(key, cfg_b['training'])
+            self.assertGreater(float(cfg_b['training'][key]), 0.0)
+
+
 if __name__ == '__main__':
     unittest.main()
