@@ -31,7 +31,7 @@ def _notify_android(title: str, content: str) -> None:
 def _quick_xray_summary(raw_log_json: str) -> str:
     try:
         chunks = json.loads(raw_log_json)
-        text = "".join(c.get("data", "") for c in chunks if c.get("stream_name") == "stdout")
+        text = "".join(c.get("data", "") for c in chunks)
     except Exception:
         text = raw_log_json
     m_unc = re.search(
@@ -47,13 +47,20 @@ def _quick_xray_summary(raw_log_json: str) -> str:
     return "completed (inspect log)"
 
 
-
 def _bundle_logs_zip(saved_paths: list[Path], out_zip: Path) -> Path:
     with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
         for path in saved_paths:
             if path.is_file():
                 zf.write(path, arcname=path.name)
     return out_zip
+
+
+def _fetch_kaggle_log(username: str, slug: str, hdr: dict[str, str]) -> str:
+    out_url = f"https://www.kaggle.com/api/v1/kernels/output?userName={username}&kernelSlug={slug}"
+    out_obj = json.loads(
+        urllib.request.urlopen(urllib.request.Request(out_url, headers=hdr), timeout=60).read().decode("utf-8")
+    )
+    return str(out_obj.get("log", "") or "")
 
 
 def main() -> int:
@@ -73,16 +80,16 @@ def main() -> int:
         args.slot_b: f"{args.prefix}b_kaggle_full_logs.txt",
     }
     args.out_dir.mkdir(parents=True, exist_ok=True)
-    done: set[str] = set()
+    done_status: dict[str, str] = {}
     saved_files: list[Path] = []
 
-    while len(done) < len(slots):
+    while len(done_status) < len(slots):
         ts = time.strftime("%H:%M:%S")
         row: list[str] = []
         for slug, out_name in slots.items():
             tag = out_name.split("_")[0]
-            if slug in done:
-                row.append(f"{tag}=SAVED")
+            if slug in done_status:
+                row.append(f"{tag}={done_status[slug]}")
                 continue
             try:
                 st_url = f"https://www.kaggle.com/api/v1/kernels/status?userName={cred['username']}&kernelSlug={slug}"
@@ -92,26 +99,36 @@ def main() -> int:
                 row.append(f"{tag}={status}" + (f"({err[:40]})" if err else ""))
                 if status == "complete":
                     try:
-                        out_url = f"https://www.kaggle.com/api/v1/kernels/output?userName={cred['username']}&kernelSlug={slug}"
-                        out_obj = json.loads(urllib.request.urlopen(urllib.request.Request(out_url, headers=hdr), timeout=60).read().decode("utf-8"))
-                        log_txt = out_obj.get("log", "")
+                        log_txt = _fetch_kaggle_log(cred["username"], slug, hdr)
                         if log_txt:
                             dst = args.out_dir / out_name
                             dst.write_text(log_txt, encoding="utf-8")
                             summary = _quick_xray_summary(log_txt)
-                            done.add(slug)
+                            done_status[slug] = "SAVED"
                             saved_files.append(dst)
                             print(f"[{ts}] SAVED {dst} ({len(log_txt)} bytes) -> {summary}", flush=True)
                             _notify_android(f"Jumpvex {tag} DONE", summary)
                     except Exception:
                         pass
                 elif status in ("error", "cancelacknowledged"):
-                    done.add(slug)
-                    _notify_android(f"Jumpvex {tag} {status.upper()}", err[:120] or "Check Kaggle log")
+                    saved_err_log = False
+                    try:
+                        log_txt = _fetch_kaggle_log(cred["username"], slug, hdr)
+                        if log_txt:
+                            dst = args.out_dir / out_name
+                            dst.write_text(log_txt, encoding="utf-8")
+                            summary = _quick_xray_summary(log_txt)
+                            saved_files.append(dst)
+                            saved_err_log = True
+                            print(f"[{ts}] SAVED ERROR LOG {dst} ({len(log_txt)} bytes) -> {summary}", flush=True)
+                    except Exception:
+                        pass
+                    done_status[slug] = "ERR_SAVED" if saved_err_log else "ERROR"
+                    _notify_android(f"Jumpvex {tag} {status.upper()}", err[:120] or "Check saved Kaggle log")
             except Exception:
                 row.append(f"{tag}=net_err")
         print(f"[{ts}] " + " | ".join(row), flush=True)
-        if len(done) < len(slots):
+        if len(done_status) < len(slots):
             time.sleep(max(3, args.interval))
 
     if saved_files:
