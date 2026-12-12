@@ -14,7 +14,7 @@ import kotlin.math.max
 import kotlin.math.min
 
 /**
- * Canonical 20-channel AI Engine v18 feature vector aligned in `CLOCK_MONOTONIC` milliseconds.
+ * Canonical 24-channel AI Engine v20/v21 (`JVF8`) feature vector aligned in `CLOCK_MONOTONIC` milliseconds.
  * Shared bit-for-bit between Python VM `extract_poses.py` and Android/JVM Kotlin.
  */
 data class FeatureFrame(
@@ -79,10 +79,10 @@ data class FeatureFrame(
 }
 
 /**
- * AI Engine v18 — Unified Pure-Kotlin Zero-GC Kinematic Signal Extractor.
+ * AI Engine v20/v21 — Unified Pure-Kotlin Zero-GC Kinematic Signal Extractor.
  *
- * Replaces the 4x duplicated feature extraction across v17 (`JumpDetector`, `IjrcSpeedSprintEngine`,
- * `KineticTrickCoach`, `NeuralVarEngine`). Applies distal landmark confidence gating (`>= 0.40f`)
+ * Replaces legacy duplicated feature extraction across `JumpDetector`, `KineticTrickCoach`,
+ * and `NeuralVarEngine`. Applies distal landmark confidence gating (`>= 0.40f`)
  * with single-frame dropout hold/interpolation, torso/leg scale normalization, foot-triangle pitch,
  * knee flexion (`Δθ_knee`), and explicit `hasWorld3D == false` Z-channel masking.
  */
@@ -362,7 +362,7 @@ class KinematicSignalExtractor {
                 emaHipVx2 = 0f
                 emaHipVy2 = 0f
             }
-            if (dtNs in 1L..MAX_DERIVATIVE_DT_NS) dtNs * 1e-9f else NOMINAL_DT_SEC
+            if (dtNs in 1L until MAX_DERIVATIVE_DT_NS) dtNs * 1e-9f else NOMINAL_DT_SEC
         } else {
             NOMINAL_DT_SEC
         }
@@ -464,7 +464,8 @@ class KinematicSignalExtractor {
             ch[20] = 0f
             ch[21] = 0f
         }
-        // Pure 2D vertical-to-total hip KE ratio (ch22: comVertKeRatio) & elbow drop below shoulder (ch23: elbowRelShoulderY)
+        // ch22 (`comVertKeRatio`): pure 2D vertical-to-total hip KE ratio [0..1] via 15-frame EMA (alpha=0.125)
+        // ch23 (`elbowRelShoulderY`): pure 2D mean elbow vertical drop below shoulder normalized by torso scale [-2.0..2.5]
         val hipMidX = when {
             lHip != null && rHip != null -> 0.5f * (lHip.x + rHip.x)
             lHip != null -> lHip.x
@@ -516,7 +517,7 @@ class KinematicSignalExtractor {
 
         if (lastTimestampNs != Long.MIN_VALUE) {
             val dtNs = timestampNs - lastTimestampNs
-            if (dtNs in 1L..MAX_DERIVATIVE_DT_NS) {
+            if (dtNs in 1L until MAX_DERIVATIVE_DT_NS) {
                 val dtSec = dtNs * 1e-9f
                 val rawHipVel = (ch[0] - prevHipNorm) / dtSec
                 val rawAnkVel = (ankMidNorm - prevAnkleNorm) / dtSec
@@ -632,8 +633,8 @@ class KinematicSignalExtractor {
     /**
      * [AI-03] Zero-GC streaming linear resampler onto the fixed 33.333 ms (30 FPS) temporal grid.
      * When actual camera dt deviates > 20% from 33.333 ms (e.g. 20 FPS thermal throttling),
-     * linearly interpolates the 20-channel feature vector onto uniform 33.333 ms ticks so
-     * JVX8/ONNX MS-TCN/BiGRU receptive fields stay time-invariant.
+     * linearly interpolates the 24-channel feature vector onto uniform 33.333 ms ticks so
+     * JVX9/JVX8/ONNX MS-TCN/BiGRU receptive fields stay time-invariant.
      */
     fun extractResampledTo30Fps(
         frame: PoseFrame,

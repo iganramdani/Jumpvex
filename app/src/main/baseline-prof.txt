@@ -1,15 +1,15 @@
-# Jumpvex v18 ART Baseline Profile Rules — Pre-compile Zero-GC Hot Paths AOT on Install
+# Jumpvex v21 ART Baseline Profile Rules — Pre-compile Zero-GC Hot Paths AOT on Install
 HSPLcom/jumpropeai/ai/AiEngineSession;->processLiveFrame(Lcom/jumpropeai/ai/PoseFrame;FFFFII)Lcom/jumpropeai/ai/SessionEvent;
-HSPLcom/jumpropeai/ai/signal/KinematicSignalExtractor;->extract(Lcom/jumpropeai/ai/PoseFrame;FFFF)Lcom/jumpropeai/ai/signal/FeatureFrame;
+HSPLcom/jumpropeai/ai/signal/KinematicSignalExtractor;->extract(Lcom/jumpropeai/ai/PoseFrame;FFFFJ[FLcom/jumpropeai/ai/signal/FeatureFrame;)Lcom/jumpropeai/ai/signal/FeatureFrame;
 HSPLcom/jumpropeai/ai/temporal/LiveCausalJvx8Core;->step(Lcom/jumpropeai/ai/signal/FeatureFrame;)Lcom/jumpropeai/ai/temporal/TemporalOutput;
 HSPLcom/jumpropeai/ai/temporal/LiveCausalJvx9Core;->step(Lcom/jumpropeai/ai/signal/FeatureFrame;)Lcom/jumpropeai/ai/temporal/TemporalOutput;
-HSPLcom/jumpropeai/ai/decoder/IjrcSprintDecoder;->processFrame(Lcom/jumpropeai/ai/signal/FeatureFrame;Lcom/jumpropeai/ai/temporal/TemporalOutput;)Lcom/jumpropeai/ai/decoder/DecodedEvent;
+HSPLcom/jumpropeai/ai/decoder/StandardSkipDecoder;->processFrame(Lcom/jumpropeai/ai/signal/FeatureFrame;Lcom/jumpropeai/ai/temporal/TemporalOutput;)Lcom/jumpropeai/ai/decoder/DecodedEvent;
 HSPLcom/jumpropeai/ai/trick/TrickClassifier;->observeFrame(Lcom/jumpropeai/ai/PoseFrame;Lcom/jumpropeai/ai/signal/FeatureFrame;)V
-HSPLcom/jumpropeai/ai/OpticalRopeTracker;->processNv21Frame([BIIIIILcom/jumpropeai/ai/PoseFrame;Z)Lcom/jumpropeai/ai/OpticalRopeSignal;
+HSPLcom/jumpropeai/ai/OpticalRopeTracker;->processNv21Frame([BIIIIILcom/jumpropeai/ai/PoseFrame;ZFZ)Lcom/jumpropeai/ai/OpticalRopeSignal;
 HSPLcom/jumpropeai/ai/OpticalRopeTracker;->computeKneeAnkleOpticalEnergy([BIIIIILcom/jumpropeai/ai/PoseFrame;)F
-HSPLcom/jumpropeai/ai/PlyometricAnalyzer;->processFrame(JZFFF)Lcom/jumpropeai/ai/PlyometricSnapshot;
-HSPLcom/jumpropeai/audio/StftAudioEngine;->computeFrameFlux([FIJ)Lcom/jumpropeai/audio/FluxSample;
-HSPLcom/jumpropeai/audio/BeatSyncEngine;->processAudioFlux(Lcom/jumpropeai/audio/FluxSample;)Lcom/jumpropeai/audio/BeatSyncSnapshot;
+HSPLcom/jumpropeai/ai/PlyometricAnalyzer;->processFrame(JZFFFFFFF)Lcom/jumpropeai/ai/PlyometricSnapshot;
+HSPLcom/jumpropeai/audio/StftAudioEngine;->processFftFrame([FJZ)Lcom/jumpropeai/audio/FluxSample;
+HSPLcom/jumpropeai/audio/BeatSyncEngine;->updateFromAudio(Ljava/util/List;J)Lcom/jumpropeai/audio/BeatSyncSnapshot;
 HSPLcom/jumpropeai/sensors/PocketImuEngine;->processLinearAcceleration(FFFJ)Lcom/jumpropeai/sensors/PocketJumpEvent;
 HSPLcom/jumpropeai/sensors/OpticalHeartRateScanner;->processOpticalSample(FFJ)Lcom/jumpropeai/sensors/HeartRateScanSnapshot;
 HSPLcom/jumpropeai/ui/JumpRopeScreenKt;->JumpRopeScreen(Lcom/jumpropeai/ui/JumpRopeViewModel;Landroidx/compose/runtime/Composer;I)V

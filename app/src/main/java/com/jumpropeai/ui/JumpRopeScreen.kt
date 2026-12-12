@@ -408,17 +408,14 @@ fun JumpRopeScreen(viewModel: JumpRopeViewModel) {
                             for ((m, c) in res.moveCounts) {
                                 if (c > 0) moveStrMap[m.label] = c
                             }
-                            val ijrc = res.ijrcSummary
                             val session = WorkoutSession(
                                 id = "video_share",
                                 timestampMillis = System.currentTimeMillis(),
                                 modeLabel = when {
-                                    ijrc?.isCompetitionSprintDetected == true -> "Video • IJRC (${ijrc.rightFootJudgeScore} R-Foot)"
                                     uiState.isVideoShuffleMode -> "Video • Shuffle"
                                     else -> "Video"
                                 },
                                 modeType = when {
-                                    ijrc?.isCompetitionSprintDetected == true -> WorkoutModeType.IJRU_SPEED_30S
                                     uiState.isVideoShuffleMode -> WorkoutModeType.FREESTYLE_SHUFFLE
                                     else -> WorkoutModeType.FREE
                                 },
@@ -492,7 +489,7 @@ fun JumpRopeScreen(viewModel: JumpRopeViewModel) {
         }
     }
 
-    // Mode Selector Sheet (with IJRU Competition & Custom Inputs)
+    // Mode Selector Sheet (with Freestyle & Custom Inputs)
     if (uiState.showModeSheet) {
         WorkoutModeSheet(
             currentConfig = uiState.workoutConfig,
@@ -707,7 +704,6 @@ private fun DynamicRingLiveHud(
             lensFacing = uiState.lensFacing,
             isCameraActive = uiState.isCameraActive && isCameraAllowedOnTab && !uiState.showHeartRateDialog,
             isPreviewEnabled = !isRunningEco,
-            isIjruSprint = config.mode == WorkoutModeType.IJRU_SPEED_30S,
             isAirborne = metrics.isAirborne,
             onPoseFrame = onPoseFrame,
             onOpticalRopeEnergy = onOpticalRopeEnergy,
@@ -1188,9 +1184,7 @@ private fun DynamicRingLiveHud(
             // LOWER SYMMETRICAL STAT STRIP (semi-transparent so athlete & feet remain visible)
             val timerMs = when (config.mode) {
                 WorkoutModeType.TARGET_TIME,
-                WorkoutModeType.HIIT,
-                WorkoutModeType.IJRU_SPEED_30S,
-                WorkoutModeType.IJRU_ENDURANCE_180S -> progress.remainingMs ?: metrics.elapsedMs
+                WorkoutModeType.HIIT -> progress.remainingMs ?: metrics.elapsedMs
                 else -> metrics.elapsedMs
             }
 

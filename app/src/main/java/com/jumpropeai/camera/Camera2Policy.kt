@@ -6,32 +6,12 @@ internal object Camera2Policy {
     data class Selection(val fps: Fps?, val evSteps: Int?, val shutterNs: Long?)
 
     fun choose(
-        hardwareLevel: Int?, sprint: Boolean, lowLight: Boolean,
+        hardwareLevel: Int?, lowLight: Boolean,
         fpsPairs: IntArray, evMin: Int?, evMax: Int?, stepNumerator: Int?, stepDenominator: Int?,
         exposureMinNs: Long?, exposureMaxNs: Long?
     ): Selection {
         if (hardwareLevel == null || hardwareLevel == 2) return Selection(null, null, null)
-        var fps: Fps? = null
-        // [SIG-09] Lock 60 FPS strictly for IJRU Sprint; keep normal sessions at 30 FPS on Helio G85
-        if (sprint) {
-            var fallback = -1
-            var i = 0
-            while (i + 1 < fpsPairs.size) {
-                val low = fpsPairs[i]
-                val high = fpsPairs[i + 1]
-                if (low > 0 && high >= low) {
-                    if (low == 60 && high == 60) {
-                        fps = Fps(60, 60)
-                        break
-                    }
-                    if (high <= 60 && (high > fallback || high == fallback && low > (fps?.first ?: -1))) {
-                        fallback = high
-                        fps = Fps(low, high)
-                    }
-                }
-                i += 2
-            }
-        }
+        // Normal JumpRope sessions run at default 30 FPS on CameraX; only apply low-light AE compensation.
         // AE compensation preserves automatic exposure. Manual sensor time would require
         // disabling AE and setting ISO, which is unsafe across Camera2 devices.
         val ev = if (lowLight && evMin != null && evMax != null && evMin <= evMax &&
@@ -41,6 +21,6 @@ internal object Camera2Policy {
             val target = (-2L * stepDenominator / stepNumerator).toInt()
             if (target < 0 && evMin <= target) target.coerceAtMost(evMax) else null
         } else null
-        return Selection(fps, ev, null)
+        return Selection(null, ev, null)
     }
 }

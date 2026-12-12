@@ -61,9 +61,21 @@ pub struct OneEuroFilter {
 
 impl OneEuroFilter {
     pub const fn new(min_cutoff: f32, beta: f32, d_cutoff: f32) -> Self {
-        let safe_min_cutoff = if min_cutoff > 1e-6 { min_cutoff } else { 1.0 };
-        let safe_beta = if beta >= 0.0 { beta } else { 0.0 };
-        let safe_d_cutoff = if d_cutoff > 1e-6 { d_cutoff } else { 1.0 };
+        let safe_min_cutoff = if min_cutoff.is_finite() && min_cutoff > 1e-6 {
+            min_cutoff
+        } else {
+            1.0
+        };
+        let safe_beta = if beta.is_finite() && beta >= 0.0 {
+            beta
+        } else {
+            0.0
+        };
+        let safe_d_cutoff = if d_cutoff.is_finite() && d_cutoff > 1e-6 {
+            d_cutoff
+        } else {
+            1.0
+        };
         Self {
             min_cutoff: safe_min_cutoff,
             beta: safe_beta,

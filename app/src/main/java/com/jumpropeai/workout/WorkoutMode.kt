@@ -5,9 +5,7 @@ enum class WorkoutModeType(val label: String) {
     TARGET_JUMPS("Target Jumps"),
     TARGET_TIME("Target Time"),
     HIIT("HIIT"),
-    FREESTYLE_SHUFFLE("Shuffle & Tricks"),
-    IJRU_SPEED_30S("30s Sprint"),
-    IJRU_ENDURANCE_180S("3m Endurance")
+    FREESTYLE_SHUFFLE("Shuffle & Tricks")
 }
 
 enum class HiitPhase {
@@ -42,8 +40,6 @@ data class WorkoutConfig(
         }
         WorkoutModeType.HIIT -> "HIIT ${hiitWorkSeconds}s/${hiitRestSeconds}s × $hiitRounds"
         WorkoutModeType.FREESTYLE_SHUFFLE -> "Shuffle & Tricks"
-        WorkoutModeType.IJRU_SPEED_30S -> "IJRU 30s Sprint"
-        WorkoutModeType.IJRU_ENDURANCE_180S -> "IJRU 3m Endurance"
     }
 }
 
@@ -58,7 +54,7 @@ data class WorkoutProgress(
 )
 
 /**
- * Pure Kotlin evaluator for workout modes including official IJRU 30s Sprint & 3m Endurance tests.
+ * Pure Kotlin evaluator for freestyle and structured workout modes.
  */
 object WorkoutModeEvaluator {
 
@@ -88,16 +84,6 @@ object WorkoutModeEvaluator {
 
             WorkoutModeType.TARGET_TIME -> evaluateFixedDuration(
                 targetSeconds = config.targetTimeSeconds.coerceAtLeast(1),
-                elapsedMs = elapsedMs
-            )
-
-            WorkoutModeType.IJRU_SPEED_30S -> evaluateFixedDuration(
-                targetSeconds = 30,
-                elapsedMs = elapsedMs
-            )
-
-            WorkoutModeType.IJRU_ENDURANCE_180S -> evaluateFixedDuration(
-                targetSeconds = 180,
                 elapsedMs = elapsedMs
             )
 

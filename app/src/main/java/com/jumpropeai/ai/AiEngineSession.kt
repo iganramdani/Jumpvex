@@ -1,8 +1,6 @@
 package com.jumpropeai.ai
 
 import com.jumpropeai.ai.decoder.DecodedEvent
-import com.jumpropeai.ai.decoder.IjrcSprintDecoder
-import com.jumpropeai.ai.decoder.IjrcSprintSummaryV18
 import com.jumpropeai.ai.decoder.ModeDecoder
 import com.jumpropeai.ai.decoder.SessionConsensusGate
 import com.jumpropeai.ai.decoder.SessionMode
@@ -44,15 +42,13 @@ class AiEngineSession(
     private val liveFeature = FeatureFrame(0L, FloatArray(FeatureFrame.NUM_CHANNELS),
         0f, 0f, 0f, false, false)
 
-    val decoder: ModeDecoder = when (mode) {
-        SessionMode.IJRU_SPEED_30S -> IjrcSprintDecoder(targetDurationMs = 30_000L, scaleCalibrator = scaleCalibrator)
-        SessionMode.IJRU_ENDURANCE_180S -> IjrcSprintDecoder(targetDurationMs = 180_000L, scaleCalibrator = scaleCalibrator)
-        else -> StandardSkipDecoder(scaleCalibrator = scaleCalibrator, batchSessionConsensusEnabled = studioSessionConsensusEnabled)
-    }
+    val decoder: ModeDecoder = StandardSkipDecoder(
+        scaleCalibrator = scaleCalibrator,
+        batchSessionConsensusEnabled = studioSessionConsensusEnabled
+    )
 
     var totalEvents: Int = 0
         private set
-    private var aggregatedIjrcSummary: IjrcSprintSummaryV18? = null
 
     fun reset() {
         signalExtractor.reset()
@@ -61,19 +57,7 @@ class AiEngineSession(
         temporalCore.reset()
         decoder.reset()
         totalEvents = 0
-        aggregatedIjrcSummary = null
     }
-
-    fun updateAmbientSnr(snrDb: Float) {
-        (decoder as? IjrcSprintDecoder)?.updateAmbientSnr(snrDb)
-    }
-
-    fun lockCompetitionBuzzer(startMs: Long) {
-        (decoder as? IjrcSprintDecoder)?.lockBuzzerStart(startMs)
-    }
-
-    fun ijrcSummaryOrNull(): IjrcSprintSummaryV18? =
-        aggregatedIjrcSummary ?: (decoder as? IjrcSprintDecoder)?.snapshotSummary()
 
     /**
      * Live streaming entry point (`ExecutionTier.LIVE_REALTIME`).
@@ -100,7 +84,7 @@ class AiEngineSession(
         val decoded = decoder.processFrame(feature, temporal) ?: return null
         if (!decoded.isTrip) totalEvents++
 
-        val trick = if (!decoded.isTrip && decoder !is IjrcSprintDecoder) {
+        val trick = if (!decoded.isTrip) {
             trickClassifier.classifyJump(
                 jumpTimestampMs = decoded.timestampMs,
                 jumpAmplitude = decoded.jumpAmplitude,
@@ -134,31 +118,14 @@ class AiEngineSession(
             val gate = SessionConsensusGate(features.size)
             gate.splitSessions(features, maxGapMs = SessionConsensusGate.DEFAULT_SESSION_SPLIT_GAP_MS)
             val events = ArrayList<SessionEvent>()
-            var sumRight = 0
-            var sumSteps = 0
-            var sumTrips = 0
-            var lastIjrcSnap: IjrcSprintSummaryV18? = null
             for (range in 0 until gate.sessionCount) {
                 val start = gate.sessionStart(range)
                 val end = gate.sessionEnd(range)
                 if (end - start < 3) continue
-                if (decoder !is IjrcSprintDecoder) decoder.reset()
+                decoder.reset()
                 temporalCore.reset()
                 trickClassifier.reset()
                 events.addAll(analyzeStudioRange(poses.subList(start, end), features.subList(start, end)))
-                (decoder as? IjrcSprintDecoder)?.snapshotSummary()?.let { snap ->
-                    sumRight += snap.rightFootJudgeScore
-                    sumSteps += snap.totalAlternatingSteps
-                    sumTrips += snap.tripCount
-                    lastIjrcSnap = snap
-                }
-            }
-            lastIjrcSnap?.let { snap ->
-                aggregatedIjrcSummary = snap.copy(
-                    rightFootJudgeScore = sumRight,
-                    totalAlternatingSteps = sumSteps,
-                    tripCount = sumTrips
-                )
             }
             totalEvents = events.count { !it.decoded.isTrip }
             return events
@@ -204,7 +171,7 @@ class AiEngineSession(
                 prevOptHigh = optHigh
                 idx++
             }
-            val trick = if (!ev.isTrip && decoder !is IjrcSprintDecoder) {
+            val trick = if (!ev.isTrip) {
                 trickClassifier.classifyJump(
                     jumpTimestampMs = ev.timestampMs,
                     jumpAmplitude = ev.jumpAmplitude,

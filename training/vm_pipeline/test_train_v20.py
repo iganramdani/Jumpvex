@@ -742,5 +742,179 @@ class TrainV20Tests(unittest.TestCase):
         self.assertGreater(float(cfg_a['training']['low_lift_scale_min']), 0.0)
 
 
+    def test_exp042_exclude_ijrc_filter_and_config_wiring(self):
+        records = [
+            {'name': 'freestyle_a.mp4', 'is_ijrc': 0},
+            {'name': 'ijrc_sprint_1.mp4', 'is_ijrc': 1},
+            {'name': 'ijrc_sprint_1.mp4#mlkit', 'is_ijrc': 1},
+            {'name': 'freestyle_b.mp4', 'is_ijrc': 0},
+            {'name': 'legacy_no_flag.mp4'},
+        ]
+        # Default (exclude_ijrc=False) keeps all records for backward compatibility
+        kept_default, excluded_default = v20.filter_ijrc_records(records)
+        self.assertEqual(excluded_default, 0)
+        self.assertEqual([r['name'] for r in kept_default], [r['name'] for r in records])
+
+        kept_false, excluded_false = v20.filter_ijrc_records(records, exclude_ijrc=False)
+        self.assertEqual(excluded_false, 0)
+        self.assertEqual(len(kept_false), 5)
+
+        # exclude_ijrc=True drops all is_ijrc==1 records and keeps all is_ijrc==0 records
+        kept_true, excluded_true = v20.filter_ijrc_records(records, exclude_ijrc=True)
+        self.assertEqual(excluded_true, 2)
+        self.assertEqual(
+            [r['name'] for r in kept_true],
+            ['freestyle_a.mp4', 'freestyle_b.mp4', 'legacy_no_flag.mp4'],
+        )
+        self.assertTrue(all(int(r.get('is_ijrc') or 0) == 0 for r in kept_true))
+
+        # Wave 8 Pure Freestyle config schema wiring check (experiment-agnostic so future waves tune freely)
+        import json
+        cfg_a = json.loads(Path('training/configs/active_config.json').read_text(encoding='utf-8'))
+        self.assertIn('exclude_ijrc', cfg_a['training'])
+        self.assertIsInstance(cfg_a['training']['exclude_ijrc'], bool)
+
+
+    def test_exp042_end_to_end_exclude_ijrc_merge_oof_and_calibrate_ai08(self):
+        import io
+        import json
+        from contextlib import redirect_stdout
+        from unittest.mock import patch
+
+        import calibrate_ai08 as cal
+        import merge_oof
+
+        # 5 Pure Freestyle groups + 1 IJRC group (including an #mlkit duplicate and a negative interval on the IJRC video)
+        def _rec(name, is_ijrc=0, gt_jumps=1):
+            feats = np.zeros((20, v20.NUM_CHANNELS), dtype=np.float32)
+            ts = np.arange(20, dtype=np.int64) * 33
+            return {'name': name, 'feats': feats, 'ts': ts, 'gt_jumps': gt_jumps, 'is_ijrc': is_ijrc}
+
+        all_records = [
+            _rec('fs_1.mp4', is_ijrc=0, gt_jumps=1),
+            _rec('fs_1.mp4#mlkit', is_ijrc=0, gt_jumps=1),
+            _rec('fs_2.mp4', is_ijrc=0, gt_jumps=2),
+            _rec('fs_3.mp4', is_ijrc=0, gt_jumps=1),
+            _rec('fs_4.mp4', is_ijrc=0, gt_jumps=0),
+            _rec('fs_5.mp4', is_ijrc=0, gt_jumps=1),
+            _rec('ijrc_sprint.mp4', is_ijrc=1, gt_jumps=50),
+            _rec('ijrc_sprint.mp4#mlkit', is_ijrc=1, gt_jumps=50),
+        ]
+        groups_rows = [
+            ('fs_1.mp4', 'g1'),
+            ('fs_2.mp4', 'g2'),
+            ('fs_3.mp4', 'g3'),
+            ('fs_4.mp4', 'g4'),
+            ('fs_5.mp4', 'g5'),
+            ('ijrc_sprint.mp4', 'g_ijrc'),
+        ]
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            dataset = root / 'dataset'
+            dataset.mkdir()
+            (dataset / 'manifest_holdout20.tsv').write_text('h1\tholdout_only.mp4\n', encoding='utf-8')
+            (dataset / 'verified_groups.csv').write_text(
+                'filename,athlete_group\n' + '\n'.join(f'{n},{g}' for n, g in groups_rows) + '\n',
+                encoding='utf-8',
+            )
+            (dataset / 'intervals.csv').write_text(
+                'filename,start_ms,end_ms,label,reviewer\n'
+                'fs_4.mp4,0,600,negative,unit-test\n'
+                'ijrc_sprint.mp4,0,600,negative,unit-test\n',
+                encoding='utf-8',
+            )
+            cfg_true = root / 'cfg_true.json'
+            cfg_true.write_text(json.dumps({'training': {'exclude_ijrc': True}}), encoding='utf-8')
+            cfg_false = root / 'cfg_false.json'
+            cfg_false.write_text(json.dumps({'training': {'exclude_ijrc': False}}), encoding='utf-8')
+
+            # 1. Verify CLI override precedence (--no-exclude-ijrc overrides config=True; --exclude-ijrc overrides config=False)
+            self.assertFalse(merge_oof.resolve_exclude_ijrc(None, None))
+            self.assertTrue(merge_oof.resolve_exclude_ijrc(None, cfg_true))
+            self.assertFalse(merge_oof.resolve_exclude_ijrc(False, cfg_true))
+            self.assertTrue(merge_oof.resolve_exclude_ijrc(True, cfg_false))
+            self.assertFalse(cal.resolve_exclude_ijrc(None, None))
+            self.assertTrue(cal.resolve_exclude_ijrc(None, cfg_true))
+            self.assertFalse(cal.resolve_exclude_ijrc(False, cfg_true))
+            self.assertTrue(cal.resolve_exclude_ijrc(True, cfg_false))
+
+            # 2. Simulate train_v20 5-fold Pure Freestyle shards after filter_ijrc_records
+            filtered_records, n_excl = v20.filter_ijrc_records(all_records, exclude_ijrc=True)
+            self.assertEqual(n_excl, 2)
+            groups_map = v20.load_verified_groups_map(dataset / 'verified_groups.csv')
+            folds = v20.validate_training_sources(filtered_records, groups_map, dataset)
+            shards_dir = root / 'shards'
+            shards_dir.mkdir()
+            for fold_idx, (_, val_idx) in enumerate(folds):
+                shard_payload = {}
+                for i in val_idx:
+                    name = filtered_records[i]['name']
+                    if name.endswith('#mlkit'):
+                        continue
+                    shard_payload[name] = np.full((len(filtered_records[i]['ts']), 19), -4.0, dtype=np.float32)
+                np.savez_compressed(shards_dir / f'oof_fold_{fold_idx}.npz', **shard_payload)
+
+            # 3. merge_oof with --config cfg_true merges Pure Freestyle shards cleanly; --no-exclude-ijrc rejects them
+            merged_npz = root / 'oof_merged.npz'
+            fake_features = root / 'features.jvxbin'
+            fake_features.write_bytes(b'JVF8')
+            with patch.object(merge_oof, 'load_features_v18', return_value=all_records):
+                merge_oof.main([
+                    str(fake_features), str(shards_dir), str(merged_npz),
+                    '--config', str(cfg_true),
+                    '--dataset-dir', str(dataset),
+                ])
+                with self.assertRaises(ValueError):
+                    merge_oof.main([
+                        str(fake_features), str(shards_dir), str(root / 'should_fail.npz'),
+                        '--config', str(cfg_true),
+                        '--no-exclude-ijrc',
+                        '--dataset-dir', str(dataset),
+                    ])
+
+            with np.load(merged_npz) as npz:
+                self.assertEqual(sorted(npz.files), ['fs_1.mp4', 'fs_2.mp4', 'fs_3.mp4', 'fs_4.mp4', 'fs_5.mp4'])
+
+            # 4. calibrate_ai08 with --config cfg_true filters IJRC from records, groups, and negatives and logs clearly
+            summary_out = root / 'ai08_summary.json'
+            fake_model = root / 'model.onnx'
+            fake_model.write_bytes(b'ONNX')
+            buf = io.StringIO()
+            with patch.object(cal, 'load_features_v18', return_value=all_records), \
+                 patch.object(cal, 'apply_reviewed_zero_jump_overrides', side_effect=lambda recs: recs), \
+                 patch.object(cal, 'candidate_grid', return_value=[cal.Candidate(0.5, 0.012, 0.008, 0.30, 0.0)]), \
+                 redirect_stdout(buf):
+                rc = cal.main([
+                    '--features', str(fake_features),
+                    '--model', str(fake_model),
+                    '--oof-scores', str(merged_npz),
+                    '--groups', str(dataset / 'verified_groups.csv'),
+                    '--intervals', str(dataset / 'intervals.csv'),
+                    '--config', str(cfg_true),
+                    '--output', str(summary_out),
+                ])
+            self.assertEqual(rc, 0)
+            self.assertIn('[ai08] Excluded 1 IJRC videos (is_ijrc==1); evaluating 5 Pure Freestyle videos', buf.getvalue())
+            summary = json.loads(summary_out.read_text(encoding='utf-8'))
+            self.assertEqual(summary['groups'], 5)
+            self.assertEqual(summary['best']['aggregate']['videos'], 5)
+
+            # 5. calibrate_ai08 with --config cfg_true --no-exclude-ijrc enforces full 6-video OOF coverage and fails
+            with patch.object(cal, 'load_features_v18', return_value=all_records), \
+                 patch.object(cal, 'apply_reviewed_zero_jump_overrides', side_effect=lambda recs: recs), \
+                 self.assertRaisesRegex(ValueError, 'Missing out-of-fold logits'):
+                cal.main([
+                    '--features', str(fake_features),
+                    '--model', str(fake_model),
+                    '--oof-scores', str(merged_npz),
+                    '--groups', str(dataset / 'verified_groups.csv'),
+                    '--intervals', str(dataset / 'intervals.csv'),
+                    '--config', str(cfg_true),
+                    '--no-exclude-ijrc',
+                    '--output', str(root / 'ai08_fail.json'),
+                ])
+
+
 if __name__ == '__main__':
     unittest.main()

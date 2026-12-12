@@ -46,22 +46,22 @@ class PacemakerBluetoothOffsetTest {
     }
 
     @Test
-    fun maintainsSampleAccuratePeriodAcross100To500SpmIjrcTempos() {
-        // 500 SPM = 0.120s = 2646 samples @ 22,050 Hz
-        val samples500 = PacemakerSynthesizer.computePeriodSamples(500)
-        assertEquals(2646, samples500)
+    fun maintainsSampleAccuratePeriodAcross100To300RpmTempos() {
+        // 300 RPM = 0.200s = 4410 samples @ 22,050 Hz
+        val samples300 = PacemakerSynthesizer.computePeriodSamples(300)
+        assertEquals(4410, samples300)
 
-        // 420 SPM = 60/420 * 22050 = 3150 samples @ 22,050 Hz
-        val samples420 = PacemakerSynthesizer.computePeriodSamples(420)
-        assertEquals(3150, samples420)
+        // 200 RPM = 0.300s = 6615 samples @ 22,050 Hz
+        val samples200 = PacemakerSynthesizer.computePeriodSamples(200)
+        assertEquals(6615, samples200)
 
-        // 100 SPM = 0.600s = 13230 samples @ 22,050 Hz
+        // 100 RPM = 0.600s = 13230 samples @ 22,050 Hz
         val samples100 = PacemakerSynthesizer.computePeriodSamples(100)
         assertEquals(13230, samples100)
 
         val synth = PacemakerSynthesizer()
-        synth.configure(PacemakerMode.IJRC_SPRINT, 420)
-        assertEquals(420, synth.targetRpm)
-        assertTrue(samples500 < samples420 && samples420 < samples100)
+        synth.configure(PacemakerMode.CADENCE_LOCK, 200)
+        assertEquals(200, synth.targetRpm)
+        assertTrue(samples300 < samples200 && samples200 < samples100)
     }
 }

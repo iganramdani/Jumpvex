@@ -19,9 +19,8 @@ object StudioTurboPolicy {
     const val MAX_PARALLEL_WORKERS = 4
 
     fun computeTargetMinFrameStepMs(studioMode: VideoStudioMode): Long = when (studioMode) {
-        VideoStudioMode.IJRC_COMPETITION -> 14L // Up to 60 FPS native for ultra-sprints
-        VideoStudioMode.AUTO_HYBRID -> 28L      // Clean 30 FPS cap before Pose AI on 60 FPS clips
-        else -> 28L                             // Clean 30 FPS native
+        VideoStudioMode.AUTO_HYBRID -> 28L // Clean 30 FPS cap before Pose AI on 60 FPS clips
+        else -> 28L                        // Clean 30 FPS native
     }
 
     fun computeAdaptiveCpuWorkers(

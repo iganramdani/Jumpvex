@@ -4,7 +4,7 @@ import com.jumpropeai.ai.signal.FeatureFrame
 import java.io.InputStream
 
 /**
- * Unified per-frame neural output emitted by both Live (`JVX8`) and Studio (`ONNX`) temporal cores.
+ * Unified per-frame neural output emitted by both Live (`JVX9`/`JVX8`) and Studio (`ONNX`) temporal cores.
  *
  * Total 19 outputs:
  * - 5 event probabilities: `pJump`, `pLeftStep`, `pRightStep`, `pActive`, `pTrip`
@@ -60,6 +60,13 @@ data class TemporalOutput(
         }
 
         private fun sigmoid(x: Float): Float {
+            if (!x.isFinite()) {
+                return when {
+                    x.isNaN() -> 0.5f
+                    x < 0f -> 0f
+                    else -> 1f
+                }
+            }
             val c = x.coerceIn(-16f, 16f)
             return (1.0 / (1.0 + kotlin.math.exp(-c.toDouble()))).toFloat()
         }
@@ -122,7 +129,7 @@ data class ModelCalibrationMeta(
             val actW = (floats["active_weight"] ?: floats["p_active_weight"] ?: 0.65f).coerceIn(0.0f, 1.0f)
             val refrac = (floats["min_refractory_ms"] ?: 100f).toLong().coerceIn(100L, 400L)
             val ver = strings["model_version"] ?: strings["version"] ?: "v20"
-            val schemaHash = strings["channel_schema_sha256"]?.takeIf { it.isNotBlank() }
+            val schemaHash = strings["channel_schema_sha256"]?.trim()?.takeIf { it.isNotBlank() }
             return ModelCalibrationMeta(
                 threshold = thresh,
                 activeWeight = actW,

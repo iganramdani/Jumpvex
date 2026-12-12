@@ -89,10 +89,10 @@ class StudioTurboPolicyTest {
     }
 
     @Test
-    fun minFrameStepCapsStandardAndAutoTo30FpsWhileKeepingIjrcAt60Fps() {
+    fun minFrameStepCapsAllStudioModesTo30Fps() {
         assertEquals(28L, StudioTurboPolicy.computeTargetMinFrameStepMs(VideoStudioMode.AUTO_HYBRID))
         assertEquals(28L, StudioTurboPolicy.computeTargetMinFrameStepMs(VideoStudioMode.FREESTYLE_TRICKS))
-        assertEquals(14L, StudioTurboPolicy.computeTargetMinFrameStepMs(VideoStudioMode.IJRC_COMPETITION))
+        assertEquals(28L, StudioTurboPolicy.computeTargetMinFrameStepMs(VideoStudioMode.SHUFFLE_FOOTWORK))
     }
 
     @Test

@@ -1,9 +1,9 @@
 {
-  "experiment_id": "exp-041a-v21-24ch-h48-supcon025-soup3",
+  "experiment_id": "exp-042a-v21-24ch-h48-pure-freestyle-supcon025",
   "parent_run_id": "kaggle-gpu-20261212-190758",
   "author": "agent",
-  "hypothesis": "Adding Validation-Gated Top-3 Checkpoint Soup (soup_top_k=3) on top of the all-time champion exp-040B (Strict=75.13%, 283 Neg FP) will average the top-3 best-validation epochs from the generalization sweet spot (epochs 25-35 where 9/10 Wave 6 folds peaked, whereas late SWA 0.70 missed it), improving OOF Strict Accuracy past 75.5% with lower variance and zero ONNX inference overhead.",
-  "code_diff_summary": "Add average_state_dicts and validation-gated Top-K Checkpoint Soup (soup_top_k) plus configurable low_lift_scale_min and ch04 ankleDiffY attenuation in apply_low_lift_positive_augment with unit tests; configure Wave 7 exp-041A (isolated exp-040B + soup_top_k=3) vs exp-041B (+ supcon_weight=0.04 + low_lift_scale_min=0.38 + p_ch19_drop=0.25).",
+  "hypothesis": "Excluding the 8 IJRC sprint videos (is_ijrc==1, exclude_ijrc=true) on top of the all-time champion exp-040B recipe (MLP-head SupCon 0.025, hidden=48, p_low_lift_aug=0.35, low_lift_scale_min=0.55, p_ch19_drop=0.20, soup_top_k=1) will eliminate ultra-sprint alternating-step label and kinematic conflict, pushing Pure Freestyle OOF Strict Accuracy past 76.0% with fewer hard-negative false positives.",
+  "code_diff_summary": "Add exclude_ijrc CLI flag (--exclude-ijrc/--no-exclude-ijrc) and --config wiring across train_v20.py, merge_oof.py, calibrate_ai08.py ([ALLOW-EVAL-EDIT]), Kaggle/Colab notebooks, and train-model.yml with unit tests in test_train_v20.py; align Wave 8 Slot A exp-042A and Slot B exp-042B to exact exp-040B champion hyperparameters (p_ch19_drop=0.2, p_low_lift_aug=0.35).",
   "model": {
     "studio_arch": "v20",
     "studio_hidden": 48,
@@ -35,12 +35,13 @@
     "ohem_top_frac": 0.0,
     "ckpt_min_agg80": 0.3,
     "swa_start_frac": 0.7,
-    "soup_top_k": 3,
+    "soup_top_k": 1,
     "supcon_weight": 0.025,
     "supcon_temp": 0.1,
     "supcon_proj_dim": 32,
     "group_dro_eta": 0.0,
     "feature_noise_std": 0.06,
-    "time_mask_prob": 0.1
+    "time_mask_prob": 0.1,
+    "exclude_ijrc": true
   }
 }

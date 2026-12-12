@@ -22,15 +22,11 @@ import com.jumpropeai.ai.pose.PoseProviderFactory
 import com.jumpropeai.ai.pose.PoseStrideInterpolator
 import com.jumpropeai.ai.pose.StudioPoseProvider
 import com.jumpropeai.ai.AcousticFingerprint
-import com.jumpropeai.ai.BodyLandmark
 import com.jumpropeai.ai.FusionEngine
-import com.jumpropeai.ai.IjrcSpeedSprintEngine
-import com.jumpropeai.ai.IjrcSprintSummary
 import com.jumpropeai.ai.JumpDetector
 import com.jumpropeai.ai.JumpStyle
 import com.jumpropeai.ai.KineticMove
 import com.jumpropeai.ai.KineticTrickCoach
-import com.jumpropeai.ai.LandmarkPoint
 import com.jumpropeai.ai.NeuralFramePrediction
 import com.jumpropeai.ai.NeuralVarEngine
 import com.jumpropeai.ai.OpticalRopeSignal
@@ -43,7 +39,6 @@ import com.jumpropeai.ai.RopeAngularVelocityEngine
 import com.jumpropeai.ai.decoder.RopeToLandingEstimator
 import com.jumpropeai.ai.signal.FeatureFrame
 import com.jumpropeai.ai.signal.KinematicSignalExtractor
-import com.jumpropeai.ai.decoder.IjrcSprintDecoder
 import com.jumpropeai.ai.temporal.LiveTemporalLoader
 import com.jumpropeai.ai.temporal.ModelCalibrationMeta
 import com.jumpropeai.ai.temporal.StudioOnnxTemporalCore
@@ -67,7 +62,6 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import java.util.EnumMap
 import java.util.Locale
 import java.util.concurrent.Callable
 import java.util.concurrent.Executors
@@ -99,13 +93,12 @@ private data class ChunkWorkResult(
 )
 
 enum class StudioPrecisionTier(val label: String, val badge: String) {
-    HEAVY_VAR("Pro Precision (Ref Mode)", "🔬 Pro Precision (Ref Mode)"),
-    FAST_HYBRID("Quick Scan (Battery Saver)", "⚡ Quick Scan (Battery Saver)")
+    HEAVY_VAR("Pro Precision (Ref Mode)", "Pro Precision (Ref Mode)"),
+    FAST_HYBRID("Quick Scan (Battery Saver)", "Quick Scan (Battery Saver)")
 }
 
 enum class VideoStudioMode(val label: String) {
     AUTO_HYBRID("Auto Hybrid"),
-    IJRC_COMPETITION("IJRC Speed"),
     FREESTYLE_TRICKS("Freestyle"),
     SHUFFLE_FOOTWORK("Shuffle")
 }
@@ -160,7 +153,6 @@ data class VideoAnalysisResult(
     val comboCount: Int = 0,
     val moveCounts: Map<KineticMove, Int> = emptyMap(),
     val telemetryEvents: List<VideoTelemetryEvent> = emptyList(),
-    val ijrcSummary: IjrcSprintSummary? = null,
     val telemetrySeries: RichTelemetrySeries = RichTelemetrySeries(),
     val plyometrics: PlyometricSnapshot = PlyometricSnapshot(),
     val poseFrames: List<PoseFrame> = emptyList(),
@@ -209,19 +201,34 @@ class VideoJumpAnalyzer(private val context: Context) {
     @Volatile
     private var reusableOnnxCore: StudioOnnxTemporalCore? = null
 
-    private fun acquireReusableOnnxCore(): StudioOnnxTemporalCore? {
+    private fun acquireReusableOnnxCore(calibMeta: ModelCalibrationMeta): StudioOnnxTemporalCore? {
         synchronized(onnxLock) {
             val existing = reusableOnnxCore
-            if (existing != null && !existing.isClosed && existing.loadStatus.loaded) {
+            if (existing != null && !existing.isClosed && existing.loadStatus.loaded &&
+                existing.matchesSchemaHash(calibMeta.channelSchemaSha256)
+            ) {
                 return existing
             }
             existing?.let { runCatching { it.close() } }
+            reusableOnnxCore = null
             val created = listOf("studio_temporal_v20.onnx", "studio_temporal_v18.onnx").firstNotNullOfOrNull { modelName ->
                 runCatching {
                     context.assets.open("models/$modelName").use { stream ->
-                        StudioOnnxTemporalCore.fromStream(stream, modelId = modelName, failLoudOnError = false)
+                        StudioOnnxTemporalCore.fromStreamWithMeta(
+                            stream = stream,
+                            calibrationMeta = calibMeta,
+                            modelId = modelName,
+                            failLoudOnError = false
+                        )
                     }
-                }.getOrNull()?.takeIf { it.loadStatus.loaded }
+                }.getOrNull()?.let { candidate ->
+                    if (candidate.loadStatus.loaded && candidate.matchesSchemaHash(calibMeta.channelSchemaSha256)) {
+                        candidate
+                    } else {
+                        runCatching { candidate.close() }
+                        null
+                    }
+                }
             }
             return if (created != null && created.loadStatus.loaded) {
                 reusableOnnxCore = created
@@ -237,9 +244,11 @@ class VideoJumpAnalyzer(private val context: Context) {
      * [SIG-07] Releases the cached Studio OrtSession when Video Studio closes or ViewModel is cleared.
      */
     fun releaseStudioSession() {
-        synchronized(onnxLock) {
-            runCatching { reusableOnnxCore?.close() }
-            reusableOnnxCore = null
+        NativeRuntimeGuard.withNativeLock("STUDIO_ONNX_CLOSE") {
+            synchronized(onnxLock) {
+                runCatching { reusableOnnxCore?.close() }
+                reusableOnnxCore = null
+            }
         }
     }
 
@@ -319,7 +328,6 @@ class VideoJumpAnalyzer(private val context: Context) {
         )
         val trickClassifierV18 = TrickClassifier()
         val plyometricAnalyzer = PlyometricAnalyzer()
-        val ijrcEngine = IjrcSpeedSprintEngine()
         val beatSyncEngine = BeatSyncEngine()
         val metricsTracker = MetricsTracker(userWeightKg = userWeightKg).apply {
             updateAthleteProfile(userWeightKg, ropeType)
@@ -1675,7 +1683,7 @@ class VideoJumpAnalyzer(private val context: Context) {
                 ensureAudioReady()
             }
 
-            // Early native cleanup: release PoseProvider GPU/native buffers BEFORE offline IJRC & Neural VAR passes!
+            // Early native cleanup: release PoseProvider GPU/native buffers BEFORE offline Neural VAR pass!
             val resolvedCaps = poseProvider.capabilities
             runCatching {
                 NativeRuntimeGuard.withNativeLock("STUDIO_POSE_CLOSE") {
@@ -1685,65 +1693,6 @@ class VideoJumpAnalyzer(private val context: Context) {
 
             val finalDur = maxOf(durationMs, lastFrameMs, 1000L)
             metricsTracker.pause(finalDur)
-
-            // Run AI Engine Specialist IJRC Speed-Sprint & Rope Velocity Pass!
-            val runIjrcCheck = studioMode == VideoStudioMode.IJRC_COMPETITION || studioMode == VideoStudioMode.AUTO_HYBRID
-            val ijrcSummary = if (runIjrcCheck && !effectiveShuffle) {
-                ijrcEngine.analyzeOfflineSession(
-                    poseFrames = collectedPoses,
-                    audioFlux200Hz = audioFlux200Hz,
-                    forceCompetitionMode = (studioMode == VideoStudioMode.IJRC_COMPETITION)
-                )
-            } else {
-                null
-            }
-
-            val useIjrcResult = ijrcSummary != null && ijrcSummary.isCompetitionSprintDetected &&
-                (studioMode == VideoStudioMode.IJRC_COMPETITION ||
-                    ((!jumpDetector.hadSpeedSprint || ijrcSummary.buzzerWindow.detected) &&
-                        ijrcSummary.totalAlternatingSteps > metricsTracker.jumpCount * 1.30))
-
-            if (useIjrcResult && ijrcSummary.stepEvents.isNotEmpty()) {
-                metricsTracker.reset()
-                metricsTracker.start(0L)
-                jumpTimestamps.clear()
-                telemetryEvents.clear()
-                for (se in ijrcSummary.stepEvents) {
-                    metricsTracker.recordJump(se.timestampMs)
-                    jumpTimestamps.add(se.timestampMs)
-                    telemetryEvents.add(
-                        VideoTelemetryEvent(
-                            timestampMs = se.timestampMs,
-                            jumpNumber = se.stepNumber,
-                            currentRpm = se.instantStepSpm,
-                            currentStreak = metricsTracker.getActiveStreak(se.timestampMs),
-                            move = KineticMove.BOXER_STEP,
-                            calories = metricsTracker.estimatedCalories
-                        )
-                    )
-                }
-                metricsTracker.pause(finalDur)
-            }
-
-            val totalJumps = metricsTracker.jumpCount
-            val activeSpanMs = when {
-                useIjrcResult && ijrcSummary.activeSprintDurationMs >= 1_000L ->
-                    ijrcSummary.activeSprintDurationMs
-                jumpTimestamps.size >= 4 ->
-                    (jumpTimestamps.last() - jumpTimestamps.first() + 500L).coerceIn(1_000L, finalDur)
-                else -> finalDur
-            }
-            val avgRpm = if (totalJumps > 0) (totalJumps * 60_000.0 / activeSpanMs).roundToInt() else 0
-            val peakRpm = if (useIjrcResult) {
-                max(metricsTracker.peakRpm, ijrcSummary.peakStepSpm)
-            } else {
-                metricsTracker.peakRpm
-            }
-            val finalMoveCounts = if (useIjrcResult) {
-                mapOf(KineticMove.BOXER_STEP to ijrcSummary.totalAlternatingSteps)
-            } else {
-                kineticTrickCoach.snapshotMoveCounts()
-            }
 
             val calibMeta = runCatching {
                 context.assets.open("models/model_meta.json").use { ModelCalibrationMeta.fromStream(it) }
@@ -1784,10 +1733,10 @@ class VideoJumpAnalyzer(private val context: Context) {
             var studioOnnxPrimaryLoaded = false
             var onnxInputFeatures: List<FeatureFrame> = collectedFeatures
             var onnxTemporals: List<com.jumpropeai.ai.temporal.TemporalOutput> = emptyList()
-            val biNeuralPreds = if (useHeavyVar && collectedPoses.isNotEmpty() && collectedFeatures.isNotEmpty()) {
+            val biNeuralPreds = if (!effectiveShuffle && useHeavyVar && collectedPoses.isNotEmpty() && collectedFeatures.isNotEmpty()) {
                 NativeRuntimeGuard.withNativeLock("STUDIO_ONNX") {
                     runCatching {
-                        val onnx = acquireReusableOnnxCore()
+                        val onnx = acquireReusableOnnxCore(calibMeta)
                         if (onnx != null && !onnx.isClosed && onnx.loadStatus.loaded &&
                             onnx.matchesSchemaHash(calibMeta.channelSchemaSha256)
                         ) {
@@ -1822,39 +1771,8 @@ class VideoJumpAnalyzer(private val context: Context) {
                 null
             }
             var onnxSubFramePeaks: List<Double>? = null
-            if (useIjrcResult && studioOnnxPrimaryLoaded && onnxTemporals.size == onnxInputFeatures.size && onnxTemporals.size >= 3) {
-                // [AI-11] Wire neural IJRC decoder with right-foot attribution and non-empty Pass-1 replacement
-                val targetDurMs = if (finalDur >= 150_000L) 180_000L else 30_000L
-                val ijrcDecoder = IjrcSprintDecoder(targetDurationMs = targetDurMs)
-                if (ijrcSummary.buzzerWindow.detected) {
-                    ijrcDecoder.lockBuzzerStart(ijrcSummary.buzzerWindow.startBuzzerMs)
-                }
-                val ijrcEvents = ijrcDecoder.finalizeBatch(onnxInputFeatures, onnxTemporals)
-                val rightFootEvents = ijrcEvents.filter { !it.isTrip && it.isRightFoot }
-                if (rightFootEvents.isNotEmpty()) {
-                    metricsTracker.reset()
-                    metricsTracker.start(0L)
-                    jumpTimestamps.clear()
-                    telemetryEvents.clear()
-                    for (ev in rightFootEvents) {
-                        metricsTracker.recordJump(ev.timestampMs)
-                        jumpTimestamps.add(ev.timestampMs)
-                        telemetryEvents.add(
-                            VideoTelemetryEvent(
-                                timestampMs = ev.timestampMs,
-                                jumpNumber = metricsTracker.jumpCount,
-                                currentRpm = metricsTracker.getCurrentRpm(ev.timestampMs),
-                                currentStreak = metricsTracker.getActiveStreak(ev.timestampMs),
-                                move = KineticMove.BOXER_STEP,
-                                calories = metricsTracker.estimatedCalories
-                            )
-                        )
-                    }
-                    metricsTracker.pause(finalDur)
-                }
-            }
-            if (!useIjrcResult && biNeuralPreds != null && collectedPoses.size == biNeuralPreds.size) {
-                val resolvedTimestamps: List<Long>? = if (studioOnnxPrimaryLoaded && onnxTemporals.size == onnxInputFeatures.size) {
+            if (!effectiveShuffle && biNeuralPreds != null && collectedPoses.size == biNeuralPreds.size) {
+                val resolvedTimestamps: List<Long>? = if (!effectiveShuffle && studioOnnxPrimaryLoaded && onnxTemporals.size == onnxInputFeatures.size) {
                     // [AI-10] Primary Heavy VAR counter: pJump * ((1-w) + w*pActive), time-based >= 100ms refractory,
                     // and explicit 0-jump output on negative videos (never falls back to Pass-1 false positives!)
                     val onnxPeaks = ArrayList<Long>()
@@ -1958,7 +1876,24 @@ class VideoJumpAnalyzer(private val context: Context) {
                 }
             }
             val totalJumpsFinal = metricsTracker.jumpCount
+            val activeSpanMs = if (jumpTimestamps.size >= 4) {
+                (jumpTimestamps.last() - jumpTimestamps.first() + 500L).coerceIn(1_000L, finalDur)
+            } else {
+                finalDur
+            }
             val avgRpmFinal = if (totalJumpsFinal > 0) (totalJumpsFinal * 60_000.0 / activeSpanMs).roundToInt() else 0
+            val peakRpm = metricsTracker.peakRpm
+            val finalMoveCounts = if (telemetryEvents.isNotEmpty()) {
+                val counts = LinkedHashMap<KineticMove, Int>()
+                for (ev in telemetryEvents) {
+                    counts[ev.move] = (counts[ev.move] ?: 0) + 1
+                }
+                counts
+            } else if (totalJumpsFinal == 0) {
+                emptyMap()
+            } else {
+                kineticTrickCoach.snapshotMoveCounts()
+            }
             val visPassArr = visualPassTimestamps.toLongArray()
 
             val baseRichSeries = RopeAngularVelocityEngine.buildTelemetrySeries(
@@ -1966,7 +1901,6 @@ class VideoJumpAnalyzer(private val context: Context) {
                 poseFrames = collectedPoses,
                 audioFlux = audioFlux200Hz,
                 telemetryEvents = telemetryEvents,
-                ijrcSummary = if (useIjrcResult) ijrcSummary else null,
                 neuralPredictions = biNeuralPreds,
                 visualPassTimestampsMs = visPassArr
             )
@@ -1986,22 +1920,11 @@ class VideoJumpAnalyzer(private val context: Context) {
             val finalBeatSnap = beatSyncEngine.snapshot()
             val (hlStart, hlEnd, hlSummary) = computePeakHighlightWindow(jumpTimestamps, finalDur)
             val activeEngineName = when {
-                useIjrcResult -> "IJRC-VAR-v18.1 (${resolvedCaps.backendName})"
                 effectiveShuffle -> "Shuffle-VAR-v18.1 (${resolvedCaps.backendName})"
                 useHeavyVar -> "Heavy-VAR-v18.1 (${resolvedCaps.backendName})"
                 else -> "Fast-Hybrid-v18.1 (${resolvedCaps.backendName})"
             }
-            val buzzerLabel = if (useIjrcResult && ijrcSummary.buzzerWindow.detected) {
-                String.format(
-                    Locale.US,
-                    "%.2fs-%.2fs",
-                    ijrcSummary.buzzerWindow.startBuzzerMs / 1000.0,
-                    ijrcSummary.buzzerWindow.endBuzzerMs / 1000.0
-                )
-            } else {
-                "None"
-            }
-            val finalTrips = if (useIjrcResult) ijrcSummary.detectedTrips else fusionEngine.totalTrips
+            val finalTrips = fusionEngine.totalTrips
             val wallTimeMs = ((System.nanoTime() - wallStartNs) / 1_000_000L).coerceAtLeast(1L)
             val realtimeFactor = wallTimeMs.toFloat() / finalDur.toFloat()
             val meanPoseMs = if (poseInferredFrames > 0) sumPoseMs / poseInferredFrames else 0f
@@ -2011,8 +1934,6 @@ class VideoJumpAnalyzer(private val context: Context) {
                 finalJumps = totalJumpsFinal,
                 avgRpm = avgRpmFinal,
                 peakRpm = peakRpm,
-                rightFootJudgeScore = if (useIjrcResult) ijrcSummary.rightFootJudgeScore else 0,
-                buzzerWindowLabel = buzzerLabel,
                 trips = finalTrips,
                 visualRopePasses = visPassArr.size,
                 neuralConfPct = richSeries.meanNeuralConfidencePct,
@@ -2038,21 +1959,20 @@ class VideoJumpAnalyzer(private val context: Context) {
                 peakRpm = peakRpm,
                 estimatedCalories = metricsTracker.estimatedCalories,
                 bestStreak = metricsTracker.bestStreak,
-                trips = if (useIjrcResult) ijrcSummary.detectedTrips else fusionEngine.totalTrips,
+                trips = finalTrips,
                 pllBridged = fusionEngine.totalPllBridged,
-                style = if (useIjrcResult) JumpStyle.BOXER_STEP else fusionEngine.latestStyle,
+                style = fusionEngine.latestStyle,
                 fingerprint = fusionEngine.currentFingerprint(),
                 hadAudioTrack = hadAudio,
                 finalPreviewBitmap = lastDisplayedBitmap,
                 sourceUri = uri,
                 formScore = formSnap.overallScore,
                 formTip = formSnap.coachingTip,
-                detectedBpm = if (useIjrcResult) 0 else finalBeatSnap.detectedBpm,
-                beatSyncScore = if (useIjrcResult) 0 else finalBeatSnap.beatSyncScore,
-                comboCount = if (useIjrcResult) 0 else kineticTrickCoach.comboCount,
+                detectedBpm = finalBeatSnap.detectedBpm,
+                beatSyncScore = finalBeatSnap.beatSyncScore,
+                comboCount = kineticTrickCoach.comboCount,
                 moveCounts = finalMoveCounts,
                 telemetryEvents = telemetryEvents,
-                ijrcSummary = if (useIjrcResult) ijrcSummary else null,
                 telemetrySeries = richSeries,
                 plyometrics = plyometricAnalyzer.snapshot(),
                 poseFrames = collectedPoses,

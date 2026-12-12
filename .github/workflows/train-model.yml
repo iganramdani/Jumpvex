@@ -280,8 +280,8 @@ jobs:
           path: training/models
       - id: calibration
         run: |
-          python3 training/vm_pipeline/merge_oof.py training/dataset/features_v19_mixed.jvxbin training/models training/models/oof_studio_scores_v20.npz
-          python3 training/vm_pipeline/calibrate_ai08.py --features training/dataset/features_v19_mixed.jvxbin --model training/models/studio_temporal_v20.onnx --oof-scores training/models/oof_studio_scores_v20.npz --output training/models/ai08_grouped_cv_summary_v20.json
+          python3 training/vm_pipeline/merge_oof.py training/dataset/features_v19_mixed.jvxbin training/models training/models/oof_studio_scores_v20.npz --config training/configs/active_config.json
+          python3 training/vm_pipeline/calibrate_ai08.py --config training/configs/active_config.json --features training/dataset/features_v19_mixed.jvxbin --model training/models/studio_temporal_v20.onnx --oof-scores training/models/oof_studio_scores_v20.npz --output training/models/ai08_grouped_cv_summary_v20.json
           jq -r '"promoted=\(.promoted != null)"' training/models/ai08_grouped_cv_summary_v20.json >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
         with:

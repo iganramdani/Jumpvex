@@ -418,35 +418,6 @@ fun WorkoutModeSheet(
                     )
                 }
 
-                WorkoutModeType.IJRU_SPEED_30S -> {
-                    Text(
-                        text = "Official IJRU 30-Second Speed Sprint",
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = IceMint
-                    )
-                    Text(
-                        text = "Competition-grade 30-second all-out sprint benchmark. Uses 100 Hz STFT acoustic + ankle alternation tracking to resolve 270–350+ RPM sprints without camera aliasing.",
-                        color = TextSecondary,
-                        fontSize = 13.sp,
-                        lineHeight = 19.sp
-                    )
-                }
-
-                WorkoutModeType.IJRU_ENDURANCE_180S -> {
-                    Text(
-                        text = "Official IJRU 3-Minute Speed Endurance",
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = IceMint
-                    )
-                    Text(
-                        text = "Competition-grade 180-second endurance test tracking sustained cadence, trips, unbroken streak, and biomechanical form stability.",
-                        color = TextSecondary,
-                        fontSize = 13.sp,
-                        lineHeight = 19.sp
-                    )
-                }
             }
 
             Button(

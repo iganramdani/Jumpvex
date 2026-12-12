@@ -334,6 +334,15 @@ def filter_records_by_backbone(records: list[dict[str, Any]], backbone: str = "m
     raise ValueError(f"Unsupported backbone filter: {backbone}")
 
 
+def resolve_exclude_ijrc(cli_flag: bool | None, config_path: Path | None) -> bool:
+    if cli_flag is not None:
+        return bool(cli_flag)
+    if config_path is not None:
+        raw_cfg = json.loads(config_path.read_text(encoding="utf-8"))
+        return bool((raw_cfg.get("training") or {}).get("exclude_ijrc", False))
+    return False
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--features", type=Path, default=DATASET / "features_v18.jvxbin")
@@ -345,10 +354,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--backbone", choices=("mediapipe", "mlkit", "both"), default="mediapipe",
                         help="Filter calibration records by pose backbone (mediapipe, mlkit, or both)")
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
+    parser.add_argument("--config", type=Path, default=None,
+                        help="Optional experiment config JSON (reads training.exclude_ijrc if present)")
+    parser.add_argument("--exclude-ijrc", action=argparse.BooleanOptionalAction, default=None,
+                        help="Exclude IJRC sprint videos (is_ijrc==1) from grouped CV calibration")
     args = parser.parse_args(argv)
     inputs = (args.features, args.model, args.groups, args.intervals, REVIEWED_ZERO_JUMP_PATH)
     if args.output.resolve() in {path.resolve() for path in inputs}:
         parser.error("Output cannot overwrite an input")
+
+    exclude_ijrc = resolve_exclude_ijrc(args.exclude_ijrc, args.config)
 
     # This whitelist is built only from training annotations; no hold-out path is opened.
     groups = load_verified_groups_map(args.groups)
@@ -356,6 +371,15 @@ def main(argv: list[str] | None = None) -> int:
     if not groups or not negatives:
         raise ValueError("Missing verified groups or reviewed negative intervals")
     records = filter_records_by_backbone(load_features_v18(args.features), args.backbone)
+    if exclude_ijrc:
+        kept_records = [rec for rec in records if int(rec.get("is_ijrc") or 0) != 1]
+        excluded_ijrc = len(records) - len(kept_records)
+        records = kept_records
+        kept_base_names = {str(rec["name"]).removesuffix("#mlkit") for rec in records}
+        groups = {k: v for k, v in groups.items() if k.removesuffix("#mlkit") in kept_base_names}
+        negatives = {k: v for k, v in negatives.items() if k.removesuffix("#mlkit") in kept_base_names}
+        print(f"[ai08] Excluded {excluded_ijrc} IJRC videos (is_ijrc==1); evaluating {len(records)} Pure Freestyle videos",
+              flush=True)
     names = [str(rec["name"]) for rec in records]
     base_names = {name.removesuffix("#mlkit") for name in names}
     expected_groups = {name.removesuffix("#mlkit") for name in groups}

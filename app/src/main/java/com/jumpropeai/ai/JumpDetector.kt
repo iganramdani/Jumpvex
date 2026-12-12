@@ -387,7 +387,7 @@ class JumpDetector(
             val wasInSprint = t0 <= sprintActiveUntilMs
             val scRatio = cur.scale / imgHeightF
             if (!wasInSprint) {
-                // Bent-over front competition speed-sprint entry gate (side-profile sprints are handled by IjrcSpeedSprintEngine)
+                // Bent-over front high-speed alternation entry gate
                 if (scRatio <= 0.086f && xDrift <= 0.22f) {
                     val enterHighFps = avgFrameDtMs < 82f && zcTimes.size >= 10 && adWin >= 0.32f
                     val enterLowFps = avgFrameDtMs >= 82f && zcTimes.size >= 6 && adWin >= 0.38f

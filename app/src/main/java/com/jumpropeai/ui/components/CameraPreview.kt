@@ -47,7 +47,6 @@ fun CameraPreview(
     lensFacing: Int,
     isCameraActive: Boolean,
     isPreviewEnabled: Boolean,
-    isIjruSprint: Boolean,
     onPoseFrame: (PoseFrame) -> Unit,
     onOpticalRopeEnergy: (kneeAnkleEnergy: Float, subFootRopeEnergy: Float) -> Unit = { _, _ -> },
     isAirborne: Boolean = false,
@@ -106,7 +105,7 @@ fun CameraPreview(
         }
     }
 
-    LaunchedEffect(lensFacing, isCameraActive, isPreviewEnabled, isIjruSprint, lifecycleOwner) {
+    LaunchedEffect(lensFacing, isCameraActive, isPreviewEnabled, lifecycleOwner) {
         val generation = cameraHolder.guard.next()
         val cameraProviderFuture = ProcessCameraProvider.getInstance(context)
         cameraProviderFuture.addListener(
@@ -158,7 +157,7 @@ fun CameraPreview(
                     val exposureRange = characteristics?.getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)
                     val selection = Camera2Policy.choose(
                         characteristics?.getCameraCharacteristic(CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL),
-                        isIjruSprint, false, pairs,
+                        false, pairs,
                         evRange?.lower, evRange?.upper, evStep?.numerator, evStep?.denominator,
                         exposureRange?.lower, exposureRange?.upper
                     )

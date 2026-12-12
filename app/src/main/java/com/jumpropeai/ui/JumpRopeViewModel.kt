@@ -470,7 +470,6 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
         val currentRpm = _uiState.value.pacemakerRpm
         val nextRpm = when {
             next == PacemakerMode.OFF -> 0
-            next == PacemakerMode.IJRC_SPRINT -> (if (currentRpm <= 0) 360 else currentRpm).coerceIn(30, 500)
             else -> (if (currentRpm <= 0) 160 else currentRpm).coerceIn(30, 300)
         }
         pacemakerSynthesizer.configure(next, nextRpm)
@@ -494,8 +493,7 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
         } else {
             _uiState.value.pacemakerMode
         }
-        val maxRpm = if (activeMode == PacemakerMode.IJRC_SPRINT) 500 else 300
-        val clean = rpm.coerceIn(30, maxRpm)
+        val clean = rpm.coerceIn(30, 300)
         pacemakerSynthesizer.configure(activeMode, clean)
         if (_uiState.value.isSessionRunning) {
             pacemakerSynthesizer.start()
@@ -1313,10 +1311,10 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
         metricsTracker.pause(nowMs)
         tickerJob?.cancel()
         tickerJob = null
-        stftAudioEngine.stopLiveCapture()
         pocketImuHost.stop()
         pacemakerSynthesizer.stop()
         unregisterGravityCalibrator()
+        WorkoutForegroundService.stop(getApplication())
         autoSaveIfNeeded(nowMs)
         _uiState.update { state ->
             state.copy(
@@ -1331,6 +1329,7 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
                 )
             )
         }
+        syncAudioCapture()
         viewModelScope.launch {
             val savedLog = autoSaveDiagnosticLogSuspend()
             if (savedLog != null) {
@@ -1347,6 +1346,7 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun finishAndSaveSession(completedByTarget: Boolean = false) {
+        cancelPreStartCountdown()
         val nowMs = SystemClock.elapsedRealtime()
         metricsTracker.pause(nowMs)
         tickerJob?.cancel()
@@ -1354,6 +1354,7 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
         stftAudioEngine.stopLiveCapture()
         pocketImuHost.stop()
         pacemakerSynthesizer.stop()
+        splitBattleArena.stop()
         unregisterGravityCalibrator()
         WorkoutForegroundService.stop(getApplication())
 
@@ -1412,6 +1413,9 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
                 formCoach = FormCoachSnapshot(),
                 beatSync = BeatSyncSnapshot(),
                 fingerprint = AcousticFingerprint(),
+                plyometrics = PlyometricSnapshot(),
+                tripAutopsy = null,
+                battleState = BattleArenaState(),
                 metrics = WorkoutMetrics(),
                 workoutProgress = WorkoutProgress(),
                 completedSessionSummary = session
@@ -1545,6 +1549,7 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
             videoAnalyzer.releaseStudioSession()
         }
         _uiState.update { it.copy(showVideoSheet = false) }
+        syncAudioCapture()
     }
 
     fun closeVideoSheet() {
@@ -1560,6 +1565,7 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
                 videoQueueTotal = 0
             )
         }
+        syncAudioCapture()
     }
 
     fun toggleStudioPrecisionTier() {
@@ -1684,10 +1690,7 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
                         for ((m, c) in result.moveCounts) {
                             if (c > 0) moveStrMap[m.label] = c
                         }
-                        val ijrc = result.ijrcSummary
                         val videoModeLabel = when {
-                            ijrc?.isCompetitionSprintDetected == true ->
-                                "Video • IJRC (${ijrc.rightFootJudgeScore} R-Foot)"
                             shuffleEnabled -> "Video • Shuffle & Tricks"
                             else -> "Video • ${result.style.label}"
                         }
@@ -1696,7 +1699,6 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
                             timestampMillis = System.currentTimeMillis(),
                             modeLabel = videoModeLabel,
                             modeType = when {
-                                ijrc?.isCompetitionSprintDetected == true -> WorkoutModeType.IJRU_SPEED_30S
                                 shuffleEnabled -> WorkoutModeType.FREESTYLE_SHUFFLE
                                 else -> WorkoutModeType.FREE
                             },

@@ -1,17 +1,10 @@
 package com.jumpropeai.ai.decoder
 
-import com.jumpropeai.ai.BodyLandmark
-import com.jumpropeai.ai.IjrcSpeedSprintEngine
-import com.jumpropeai.ai.LandmarkPoint
-import com.jumpropeai.ai.PoseFrame
 import com.jumpropeai.ai.signal.FeatureFrame
 import com.jumpropeai.ai.signal.PhysicalScaleCalibrator
 import com.jumpropeai.ai.temporal.TemporalOutput
-import com.jumpropeai.audio.FluxSample
 import org.junit.Assert.assertEquals
 import org.junit.Test
-import java.util.EnumMap
-import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
 
@@ -99,12 +92,10 @@ class CrossModalPhaseLockGateTest {
     fun standingRopeTwirlWithStrongAudioWhipAndWristCrossProducesZeroFalseJumps() {
         val calibrator = lockCalibrator(headToAnklePx = 400f, pitchDeg = 0.0) // ~3.70 mm/px
         val stdDecoder = StandardSkipDecoder(calibrator)
-        val ijrcDecoder = IjrcSprintDecoder(targetDurationMs = 0L, scaleCalibrator = calibrator)
 
         val feats = ArrayList<FeatureFrame>(30)
         val temps = ArrayList<TemporalOutput>(30)
         var stdLiveJumps = 0
-        var ijrcLiveSteps = 0
 
         for (i in 0 until 30) {
             val tsMs = i * 33L
@@ -131,31 +122,22 @@ class CrossModalPhaseLockGateTest {
             feats.add(feat)
             temps.add(temp)
             stdDecoder.processFrame(feat, temp)?.let { if (!it.isTrip) stdLiveJumps++ }
-            ijrcDecoder.processFrame(feat, temp)?.let { if (!it.isTrip) ijrcLiveSteps++ }
         }
 
         assertEquals("StandardSkipDecoder live must emit 0 false jumps on standing rope twirl", 0, stdLiveJumps)
-        assertEquals("IjrcSprintDecoder live must emit 0 false steps on standing rope twirl", 0, ijrcLiveSteps)
         assertEquals(
             "StandardSkipDecoder batch must emit 0 false jumps on standing rope twirl",
             0,
             stdDecoder.finalizeBatch(feats, temps).count { !it.isTrip }
         )
-        assertEquals(
-            "IjrcSprintDecoder batch must emit 0 false steps on standing rope twirl",
-            0,
-            ijrcDecoder.finalizeBatch(feats, temps).count { !it.isTrip }
-        )
     }
 
     @Test
-    fun clappingOrTripAudioBurstWithoutAnkleLiftIsRejectedAcrossAllDecoders() {
+    fun clappingOrTripAudioBurstWithoutAnkleLiftIsRejectedByStandardDecoder() {
         val calibrator = lockCalibrator(headToAnklePx = 400f, pitchDeg = 0.0)
         val stdDecoder = StandardSkipDecoder(calibrator)
-        val ijrcDecoder = IjrcSprintDecoder(targetDurationMs = 0L, scaleCalibrator = calibrator)
 
         var stdJumps = 0
-        var ijrcSteps = 0
         for (i in 0 until 24) {
             val tsMs = i * 33L
             val isClap = (i % 5 == 2)
@@ -170,46 +152,8 @@ class CrossModalPhaseLockGateTest {
             )
             val temp = makeTemporal(tsMs, pJump = if (isClap) 0.85f else 0.10f)
             stdDecoder.processFrame(feat, temp)?.let { if (!it.isTrip) stdJumps++ }
-            ijrcDecoder.processFrame(feat, temp)?.let { if (!it.isTrip) ijrcSteps++ }
         }
         assertEquals("Clapping with stationary feet must count 0 in StandardSkipDecoder", 0, stdJumps)
-        assertEquals("Clapping with stationary feet must count 0 in IjrcSprintDecoder", 0, ijrcSteps)
-
-        // Verify IjrcSpeedSprintEngine also rejects audio-only bursts with < 15 mm ankle lift
-        val poses = ArrayList<PoseFrame>(90)
-        for (i in 0 until 90) {
-            val map = EnumMap<BodyLandmark, LandmarkPoint>(BodyLandmark::class.java)
-            map[BodyLandmark.LEFT_SHOULDER] = LandmarkPoint(410f, 420f, 0.98f)
-            map[BodyLandmark.RIGHT_SHOULDER] = LandmarkPoint(420f, 425f, 0.95f)
-            map[BodyLandmark.LEFT_HIP] = LandmarkPoint(340f, 560f, 0.98f)
-            map[BodyLandmark.RIGHT_HIP] = LandmarkPoint(350f, 565f, 0.95f)
-            map[BodyLandmark.LEFT_KNEE] = LandmarkPoint(370f, 740f, 0.96f)
-            map[BodyLandmark.RIGHT_KNEE] = LandmarkPoint(370f, 740f, 0.96f)
-            // Tiny 1.5 px jitter (~3.5 mm < 15 mm)
-            val jitter = if (i % 2 == 0) 0.75f else -0.75f
-            map[BodyLandmark.LEFT_ANKLE] = LandmarkPoint(355f, 920f + jitter, 0.94f)
-            map[BodyLandmark.RIGHT_ANKLE] = LandmarkPoint(355f, 920f - jitter, 0.94f)
-            poses.add(PoseFrame(map, i * 33L, 720, 1280, false))
-        }
-        val audio = List(600) { idx ->
-            val burst = (idx % 30 == 10)
-            FluxSample(
-                timestampMs = idx * 5L,
-                mid = if (burst) 3.0f else 0.05f,
-                high1 = if (burst) 2.5f else 0.05f,
-                high2 = if (burst) 3.0f else 0.05f,
-                wideHigh = if (burst) 3.5f else 0.05f,
-                bass = 0.05f,
-                tonalBuzzer = 0.05f
-            )
-        }
-        val summary = IjrcSpeedSprintEngine().analyzeOfflineSession(
-            poseFrames = poses,
-            audioFlux200Hz = audio,
-            forceCompetitionMode = true,
-            scaleCalibrator = lockCalibrator(headToAnklePx = 820f, pitchDeg = 0.0)
-        )
-        assertEquals("IjrcSpeedSprintEngine must count 0 steps when ankle lift < 15 mm", 0, summary.totalAlternatingSteps)
     }
 
     @Test
@@ -217,7 +161,7 @@ class CrossModalPhaseLockGateTest {
         val calibrator = lockCalibrator(headToAnklePx = 400f, pitchDeg = 0.0)
 
         fun runPeakPair(spacingMs: Long): Int {
-            val decoder = IjrcSprintDecoder(targetDurationMs = 0L, scaleCalibrator = calibrator)
+            val decoder = StandardSkipDecoder(scaleCalibrator = calibrator)
             // Peak 1 at t=1000ms, Peak 2 at t=1000ms+spacingMs, both with strong 12px (~44mm >= 15mm) ankle lift
             val seq = listOf(
                 Triple(970L, 0.1f, 0.6f),

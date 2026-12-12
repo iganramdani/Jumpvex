@@ -8,14 +8,14 @@ import kotlin.math.abs
 import kotlin.math.max
 
 /**
- * AI Engine v20 — Live Tier Pure-Kotlin `JVX9` Causal Multi-Scale Depthwise TCN (`< 120 us/frame`, Zero-JNI).
+ * AI Engine v20/v21 — Live Tier Pure-Kotlin `JVX9` Causal Multi-Scale Depthwise TCN (`< 120 us/frame`, Zero-JNI).
  *
  * Mirrors `LiveCausalJvx9` and `export_jvx9()` in `training/vm_pipeline/train_v20.py`.
  *
  * Binary Header Layout (Little-Endian):
  * - `magic`: byte[4] = "JVX9"
  * - `schemaVersion`: uint16 (= 1)
- * - `inChannels`: uint16 (= 20)
+ * - `inChannels`: uint16 (= 24)
  * - `outHeads`: uint16 (= 19)
  * - `numBlocks`: uint16 (default 5)
  * - `hiddenDim`: uint16 (default 32)
@@ -242,10 +242,10 @@ class LiveCausalJvx9Core(
         val h = w.hiddenDim
         val cIn = w.inChannels
 
-        // 1. NaN/Inf-safe standardization of 20-channel input (matches train_v20.py)
+        // 1. NaN/Inf-safe standardization of 24-channel input (matches train_v20.py)
         val x = feature.channels
         for (c in 0 until cIn) {
-            val raw = x[c]
+            val raw = if (c < x.size) x[c] else 0f
             normBuf[c] = when {
                 raw.isNaN() -> 0f
                 raw == Float.POSITIVE_INFINITY -> 8f
@@ -355,11 +355,11 @@ class LiveCausalJvx9Core(
 
     private fun deterministicFallback(f: FeatureFrame): TemporalOutput {
         val ch = f.channels
-        val hipLift = finiteOrZero(ch[0])
-        val ankL = finiteOrZero(ch[2])
-        val ankR = finiteOrZero(ch[3])
-        val audioZ = finiteOrZero(ch[17])
-        val optE = finiteOrZero(ch[18])
+        val hipLift = if (ch.isNotEmpty()) finiteOrZero(ch[0]) else 0f
+        val ankL = if (ch.size > 2) finiteOrZero(ch[2]) else 0f
+        val ankR = if (ch.size > 3) finiteOrZero(ch[3]) else 0f
+        val audioZ = if (ch.size > 17) finiteOrZero(ch[17]) else 0f
+        val optE = if (ch.size > 18) finiteOrZero(ch[18]) else 0f
         outBuf.fill(0f)
         outBuf[0] = hipLift * 4.5f + audioZ * 0.8f - 1.4f
         outBuf[1] = ankL * 3.5f + optE * 0.6f - 1.2f

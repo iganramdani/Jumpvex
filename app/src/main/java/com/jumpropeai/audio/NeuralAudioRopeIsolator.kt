@@ -145,7 +145,7 @@ object NeuralAudioRopeIsolator {
 
     /**
      * AI Engine v18 — 2.5-second sliding local adaptive MAD normalization (500 frames @ 200 Hz).
-     * Prevents mid-sprint crowd cheering or background music volume shifts from saturating or
+     * Prevents mid-session crowd cheering or background music volume shifts from saturating or
      * desensitizing global MAD thresholds.
      */
     fun isolateLocalAdaptiveMadZ(fluxSamples: List<FluxSample>, windowFrames: Int = 500): FloatArray {
@@ -190,8 +190,8 @@ object NeuralAudioRopeIsolator {
     }
 
     /**
-     * Estimates ambient audio SNR (dB) over recent 200 Hz flux samples for pre-sprint IJRC
-     * `AUDIO_DEGRADED_NYQUIST_RISK` detection (`< 6 dB` triggers HUD warning).
+     * Estimates ambient audio SNR (dB) over recent 200 Hz flux samples for ambient audio
+     * quality monitoring (`< 6 dB` indicates a noisy environment).
      */
     fun estimateAmbientSnrDb(fluxSamples: List<FluxSample>): Float {
         val n = fluxSamples.size

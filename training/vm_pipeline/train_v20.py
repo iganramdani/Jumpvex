@@ -18,6 +18,14 @@ from train_v18 import (NUM_OUTPUTS, StudioBiGruTcn, apply_biomechanical_augment,
                        apply_reviewed_zero_jump_overrides, build_count_calibrated_targets, load_features_v18)
 
 
+def filter_ijrc_records(records, exclude_ijrc: bool = False):
+    """Optionally exclude IJRC sprint videos (is_ijrc == 1) for Pure Freestyle training and OOF CV."""
+    if not exclude_ijrc:
+        return list(records), 0
+    kept = [rec for rec in records if int(rec.get('is_ijrc') or 0) != 1]
+    return kept, len(records) - len(kept)
+
+
 def validate_training_sources(records, groups, dataset_dir):
     """Require verified training sources and source-disjoint five-fold partitions."""
     holdout_path = Path(dataset_dir) / 'manifest_holdout20.tsv'
@@ -1279,6 +1287,8 @@ def main():
     p.add_argument('--swa-start-frac', type=float, default=None)
     p.add_argument('--soup-top-k', type=int, default=None)
     p.add_argument('--low-lift-scale-min', type=float, default=None)
+    p.add_argument('--exclude-ijrc', action=argparse.BooleanOptionalAction, default=None,
+                   help='Exclude IJRC sprint videos (is_ijrc==1) from training and OOF grouped CV')
     args = p.parse_args()
     cfg_model, cfg_train = {}, {}
     if args.config is not None:
@@ -1324,6 +1334,7 @@ def main():
     args.swa_start_frac = float(_pick(args.swa_start_frac, cfg_train, 'swa_start_frac', 0.0))
     args.soup_top_k = int(_pick(args.soup_top_k, cfg_train, 'soup_top_k', 0))
     args.low_lift_scale_min = float(_pick(args.low_lift_scale_min, cfg_train, 'low_lift_scale_min', 0.55))
+    args.exclude_ijrc = bool(_pick(args.exclude_ijrc, cfg_train, 'exclude_ijrc', False))
     if args.batch_size < 1 or (args.num_threads is not None and args.num_threads < 1):
         p.error('batch size and thread count must be positive')
     if (args.mode == 'oof-fold') != (args.fold_index is not None):
@@ -1339,6 +1350,9 @@ def main():
     if args.num_threads:
         torch.set_num_threads(args.num_threads)
     records = load_features_v18(args.features)
+    if args.exclude_ijrc:
+        records, n_excluded_ijrc = filter_ijrc_records(records, exclude_ijrc=True)
+        print(f"[v20] Excluded {n_excluded_ijrc} IJRC videos (is_ijrc==1); {len(records)} records remaining", flush=True)
     groups_map = load_verified_groups_map(args.groups)
     folds = validate_training_sources(records, groups_map, args.dataset_dir)
     neg_intervals = load_negative_intervals_map(args.intervals) if args.intervals.exists() else None
@@ -1372,7 +1386,8 @@ def main():
         for fold_idx, (tr_idx, va_idx) in enumerate(folds):
             if args.fold_index is not None and args.fold_index != fold_idx:
                 continue
-            print(f"[v20] OOF fold {fold_idx + 1}/{len(folds)} ({len(tr_idx)} train, {len(va_idx)} val) hp={hp}", flush=True)
+            hp_log = {**hp, 'exclude_ijrc': args.exclude_ijrc}
+            print(f"[v20] OOF fold {fold_idx + 1}/{len(folds)} ({len(tr_idx)} train, {len(va_idx)} val) hp={hp_log}", flush=True)
             _, fold_studio, _, _ = train(
                 [records[i] for i in tr_idx], epochs=args.oof_epochs, seed=42 + fold_idx,
                 device=device, val_records=[records[i] for i in va_idx], neg_intervals=neg_intervals,

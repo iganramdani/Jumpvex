@@ -55,8 +55,8 @@ data class FluxSample(
  * Lightweight pure-Kotlin 256-point Radix-2 STFT Spectral Flux engine (16 kHz, 10ms/5ms hop = 100/200 Hz).
  *
  * v16 Upgrades:
- * - Supports High-Resolution `200 Hz` (`5ms` hop = 80 samples) offline mode for IJRC Competition Speed Wire Whips.
- * - Extracts `tonalBuzzer` (`800–1450 Hz` narrowband tone excess) for automatic IJRU Start/Finish Horn detection.
+ * - Supports High-Resolution `200 Hz` (`5ms` hop = 80 samples) offline mode for high-speed rope whips.
+ * - Extracts `tonalBuzzer` (`800–1450 Hz` narrowband tone excess) for narrowband tone prominence monitoring.
  * - Integrates Zero-GC `DoubleClapDetector` in live capture for hands-free Start/Pause from 5+ meters.
  */
 class StftAudioEngine(
@@ -592,7 +592,7 @@ class StftAudioEngine(
 
     /**
      * Pure Kotlin 256-point Radix-2 FFT computing positive log-magnitude spectral flux across 5 bands
-     * plus narrowband IJRU competition buzzer tone prominence (`800–1450 Hz`).
+     * plus narrowband tone prominence (`800–1450 Hz`).
      */
     internal fun processFftFrame(samples: FloatArray, timestampMs: Long, skipNoiseFloorUpdate: Boolean = false): FluxSample {
         for (i in 0 until fftSize) {

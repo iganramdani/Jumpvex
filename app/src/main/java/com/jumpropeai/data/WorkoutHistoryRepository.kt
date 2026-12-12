@@ -136,9 +136,8 @@ class WorkoutHistoryRepository(
             buildList {
                 for (i in 0 until array.length()) {
                     val obj = array.getJSONObject(i)
-                    val modeType = runCatching {
-                        WorkoutModeType.valueOf(obj.optString("modeType", WorkoutModeType.FREE.name))
-                    }.getOrDefault(WorkoutModeType.FREE)
+                    // Legacy removed mode names (e.g. IJRU_SPEED_30S, IJRU_ENDURANCE_180S) safely fall back to FREE.
+                    val modeType = parseWorkoutModeType(obj.optString("modeType", WorkoutModeType.FREE.name))
 
                     val movesMap = LinkedHashMap<String, Int>()
                     obj.optJSONObject("moveBreakdown")?.let { mb ->
@@ -248,6 +247,13 @@ class WorkoutHistoryRepository(
     companion object {
         private const val MAX_SESSIONS = 5_000
 
+        internal fun parseWorkoutModeType(raw: String?): WorkoutModeType {
+            val name = raw?.trim()
+            if (name.isNullOrEmpty()) return WorkoutModeType.FREE
+            return runCatching { WorkoutModeType.valueOf(name) }
+                .getOrDefault(WorkoutModeType.FREE)
+        }
+
         fun computeStats(sessions: List<WorkoutSession>): CumulativeStats {
             if (sessions.isEmpty()) return CumulativeStats()
 
@@ -269,7 +275,7 @@ class WorkoutHistoryRepository(
                 if (s.timestampMillis >= todayStartMs && s.timestampMillis < todayStartMs + oneDayMs) {
                     todayJumps += s.jumpCount
                 }
-                if (s.modeType == WorkoutModeType.IJRU_SPEED_30S || s.durationMs in 25_000L..35_000L) {
+                if (s.durationMs in 25_000L..35_000L) {
                     if (s.jumpCount > best30s) best30s = s.jumpCount
                 }
                 totalDoubleUnders += (s.moveBreakdown["Double Under"] ?: 0) +

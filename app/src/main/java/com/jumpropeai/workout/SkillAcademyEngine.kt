@@ -45,8 +45,7 @@ object SkillAcademyEngine {
                 (it.moveBreakdown["T-Step"] ?: 0) +
                 (it.moveBreakdown["Charleston"] ?: 0)
         }
-        val best30s = liveSessions.filter { it.modeType == WorkoutModeType.IJRU_SPEED_30S }
-            .maxOfOrNull { it.jumpCount } ?: 0
+        val bestPeakRpm = liveSessions.maxOfOrNull { it.peakRpm } ?: 0
 
         return listOf(
             SkillNode(
@@ -85,12 +84,12 @@ object SkillAcademyEngine {
                 progressPct = ((totalShuffle / 200f) * 100f).toInt().coerceIn(0, 100)
             ),
             SkillNode(
-                id = "ijru_legend",
+                id = "freestyle_legend",
                 tier = 5,
-                title = "Tier 5 • IJRU Speed Legend",
-                requirementText = "90+ jumps in IJRU 30s Sprint & 10,000 lifetime jumps",
-                unlocked = best30s >= 90 && totalJumps >= 10_000,
-                progressPct = (((best30s.coerceAtMost(90) / 90f) * 50f) +
+                title = "Tier 5 • Freestyle Legend",
+                requirementText = "180+ Peak RPM & 10,000 lifetime jumps",
+                unlocked = bestPeakRpm >= 180 && totalJumps >= 10_000,
+                progressPct = (((bestPeakRpm.coerceAtMost(180) / 180f) * 50f) +
                     ((totalJumps.coerceAtMost(10_000) / 10_000f) * 50f)).toInt().coerceIn(0, 100)
             )
         )
@@ -111,8 +110,8 @@ object SkillAcademyEngine {
             AdaptiveWeekPlan(2, "Boxer Step Endurance", avgRpm + stepBoost, 750, 40, 20),
             AdaptiveWeekPlan(3, "Criss-Cross & Rhythm Flow", avgRpm + stepBoost * 2, 1_000, 45, 20),
             AdaptiveWeekPlan(4, "Double-Under Power Prep", avgRpm + stepBoost * 2, 1_200, 45, 15),
-            AdaptiveWeekPlan(5, "IJRU 30s Sprint Intervals", (avgRpm + stepBoost * 3).coerceAtMost(230), 1_500, 30, 15),
-            AdaptiveWeekPlan(6, "Peak Competition Test", (avgRpm + stepBoost * 4).coerceAtMost(240), 1_800, 60, 15)
+            AdaptiveWeekPlan(5, "High-Cadence Freestyle Intervals", (avgRpm + stepBoost * 3).coerceAtMost(230), 1_500, 30, 15),
+            AdaptiveWeekPlan(6, "Peak Freestyle Flow Test", (avgRpm + stepBoost * 4).coerceAtMost(240), 1_800, 60, 15)
         )
     }
 }

@@ -11,6 +11,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.PI
 import kotlin.math.exp
 import kotlin.math.max
@@ -22,15 +23,14 @@ enum class PacemakerMode(val label: String) {
     OFF("Off"),
     CADENCE_LOCK("Cadence Lock"),
     SPEED_LADDER("Speed Ladder (+15/30s)"),
-    DOUBLE_UNDER_DRILL("DU Drill 1-2-3-4-WHIP"),
-    IJRC_SPRINT("IJRC Sprint Pacer (360+)")
+    DOUBLE_UNDER_DRILL("DU Drill 1-2-3-4-WHIP")
 }
 
 /**
  * Jumpvex v6.1 / v19 - Sample-Accurate Procedural PCM Audio Pacemaker (+/-0.05 ms precision, 0 KB assets).
  *
  * Eliminates coroutine delay() jitter by writing exact silent PCM sample spans directly into the
- * hardware AudioTrack ring stream, supporting 100 up to 420-500 SPM for IJRC Speed Sprint training
+ * hardware AudioTrack ring stream, supporting 30 up to 300 RPM freestyle cadence training
  * with optional Bluetooth TWS audio latency compensation (-300..0 ms, default -150 ms).
  */
 class PacemakerSynthesizer(
@@ -57,13 +57,14 @@ class PacemakerSynthesizer(
             audioDispatchMs + computeVisualBeatDelayMs(bluetoothOffsetMs)
 
         fun computePeriodSamples(effectiveRpm: Int): Int {
-            val safeRpm = effectiveRpm.coerceIn(30, 500)
+            val safeRpm = effectiveRpm.coerceIn(30, 300)
             return max(CLICK_SAMPLES + 64, (SAMPLE_RATE * 60.0 / safeRpm).roundToInt())
         }
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var loopJob: Job? = null
+    private val sessionToken = AtomicLong(0L)
     @Volatile
     private var activeTrack: AudioTrack? = null
     private val normalClickPcm: ShortArray = synthesizeClick(freqHz = 1180.0, decay = 9.5)
@@ -104,35 +105,37 @@ class PacemakerSynthesizer(
             return
         }
         mode = newMode
-        val maxRpm = if (newMode == PacemakerMode.IJRC_SPRINT) 500 else 300
-        targetRpm = newRpm.coerceIn(30, maxRpm)
+        targetRpm = newRpm.coerceIn(30, 300)
     }
 
     @Synchronized
     fun start() {
         stop()
         if (mode == PacemakerMode.OFF || targetRpm <= 0) return
+        val myToken = sessionToken.incrementAndGet()
         loopJob = scope.launch(Dispatchers.IO) {
             var beatIndex = 0
             var totalFramesWritten = 0L
+            if (!isActive || sessionToken.get() != myToken) return@launch
             val track = buildAudioTrack() ?: return@launch
+            if (!isActive || sessionToken.get() != myToken) {
+                runCatching { track.release() }
+                return@launch
+            }
             activeTrack = track
             try {
                 track.play()
-                while (isActive && mode != PacemakerMode.OFF && targetRpm > 0) {
+                while (isActive && sessionToken.get() == myToken && mode != PacemakerMode.OFF && targetRpm > 0) {
                     val elapsedSec = totalFramesWritten / SAMPLE_RATE.toLong()
                     val effectiveRpm = when (mode) {
                         PacemakerMode.SPEED_LADDER ->
                             (targetRpm + (elapsedSec / 30L).toInt() * 15).coerceIn(30, 300)
-                        PacemakerMode.IJRC_SPRINT ->
-                            targetRpm.coerceIn(30, 500)
                         else -> targetRpm.coerceIn(30, 300)
                     }
                     if (effectiveRpm <= 0) break
                     val periodSamples = computePeriodSamples(effectiveRpm)
                     val isAccent = when (mode) {
                         PacemakerMode.DOUBLE_UNDER_DRILL -> (beatIndex % 5 == 4)
-                        PacemakerMode.IJRC_SPRINT -> (beatIndex % 2 == 0) // Right-foot IJRC accent
                         else -> (beatIndex % 8 == 0)
                     }
                     val pcm = if (isAccent) accentClickPcm else normalClickPcm
@@ -150,7 +153,7 @@ class PacemakerSynthesizer(
 
                     var remSilence = (periodSamples - clickWritten).coerceAtLeast(0)
                     var writeFailed = false
-                    while (remSilence > 0 && isActive && mode != PacemakerMode.OFF && targetRpm > 0) {
+                    while (remSilence > 0 && isActive && sessionToken.get() == myToken && mode != PacemakerMode.OFF && targetRpm > 0) {
                         val n = min(remSilence, CHUNK_SILENCE_MAX)
                         val written = track.write(zeroPcm, 0, n)
                         if (written <= 0) {
@@ -166,7 +169,9 @@ class PacemakerSynthesizer(
                 }
             } catch (_: Exception) {
             } finally {
-                cancelVisualBeatTimer()
+                if (sessionToken.get() == myToken) {
+                    cancelVisualBeatTimer()
+                }
                 if (activeTrack === track) activeTrack = null
                 runCatching { track.pause() }
                 runCatching { track.flush() }
@@ -178,6 +183,7 @@ class PacemakerSynthesizer(
 
     @Synchronized
     fun stop() {
+        sessionToken.incrementAndGet()
         loopJob?.cancel()
         loopJob = null
         cancelVisualBeatTimer()

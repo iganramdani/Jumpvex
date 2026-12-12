@@ -179,19 +179,24 @@ class ProV6EngineTest {
     }
 
     @Test
-    fun ijrcSpeedSprintAndRopeVelocityEnginesAnalyze30sCompetitionSprint() {
+    fun ropeVelocityEngineAndPacemakerAnalyzeFreestyleSession() {
         val stft = com.jumpropeai.audio.StftAudioEngine()
-        // Synthesize 32s 16kHz PCM with 1000 Hz start buzzer (0.3..0.6s), 180 wire whips (1.0..30.0s), and 1000 Hz end buzzer (30.3..30.8s)
+        // Synthesize 32s 16kHz PCM with 90 freestyle rope whips (1.0..30.0s)
         val sr = 16_000
         val pcm = FloatArray(sr * 32)
-        for (i in (sr * 3 / 10) until (sr * 6 / 10)) {
-            pcm[i] = 0.5f * sin(2.0 * PI * 1050.0 * i / sr).toFloat()
-        }
-        for (i in (sr * 303 / 10) until (sr * 308 / 10)) {
-            pcm[i] = 0.5f * sin(2.0 * PI * 1050.0 * i / sr).toFloat()
-        }
-        for (step in 0 until 180) {
-            val tMs = 1_000L + step * 160L // 375 SPM sprint
+        val events = ArrayList<com.jumpropeai.video.VideoTelemetryEvent>(90)
+        for (step in 0 until 90) {
+            val tMs = 1_000L + step * 320L // ~187 RPM freestyle cadence
+            events.add(
+                com.jumpropeai.video.VideoTelemetryEvent(
+                    timestampMs = tMs,
+                    jumpNumber = step + 1,
+                    currentRpm = 187,
+                    currentStreak = step + 1,
+                    move = if (step % 10 == 0) KineticMove.DOUBLE_UNDER else KineticMove.REGULAR,
+                    calories = (step + 1) * 0.12
+                )
+            )
             val centerSample = ((tMs * sr) / 1000L).toInt()
             for (k in -24..24) {
                 val idx = centerSample + k
@@ -203,7 +208,6 @@ class ProV6EngineTest {
         val flux200 = stft.processOfflinePcm(pcm, sr, highRes200Hz = true)
         assertTrue("Expected 200Hz STFT frames > 6000", flux200.size > 6000)
 
-        // Synthesize 30 FPS side-profile bent-forward alternating knee-drive poses
         val poses = ArrayList<com.jumpropeai.ai.PoseFrame>(960)
         for (f in 0 until 960) {
             val ts = f * 33L
@@ -223,27 +227,19 @@ class ProV6EngineTest {
             poses.add(com.jumpropeai.ai.PoseFrame(map, ts, 720, 1280, false))
         }
 
-        val ijrcEngine = com.jumpropeai.ai.IjrcSpeedSprintEngine()
-        val summary = ijrcEngine.analyzeOfflineSession(poses, flux200, forceCompetitionMode = false)
-        assertTrue("Expected IJRC competition sprint auto-detection", summary.isCompetitionSprintDetected)
-        assertTrue("Expected official 30s buzzer detection", summary.buzzerWindow.detected)
-        assertTrue("Expected ~180 steps, got ${summary.totalAlternatingSteps}", summary.totalAlternatingSteps in 174..184)
-        assertEquals((summary.totalAlternatingSteps + 1) / 2, summary.rightFootJudgeScore)
-
         val telem = com.jumpropeai.ai.RopeAngularVelocityEngine.buildTelemetrySeries(
             durationMs = 32_000L,
             poseFrames = poses,
             audioFlux = flux200,
-            telemetryEvents = emptyList(),
-            ijrcSummary = summary
+            telemetryEvents = events
         )
         assertTrue("Expected telemetry points", telem.points.size >= 150)
         assertTrue("Expected 5s splits", telem.splits5s.size >= 6)
-        assertTrue("Expected peakStepSps > 5.0", telem.peakStepSps > 5.0f)
+        assertTrue("Expected peakStepSps > 2.0", telem.peakStepSps > 2.0f)
 
         val pacemaker = com.jumpropeai.audio.PacemakerSynthesizer()
-        pacemaker.configure(com.jumpropeai.audio.PacemakerMode.IJRC_SPRINT, 420)
-        assertEquals(420, pacemaker.targetRpm)
-        assertEquals(com.jumpropeai.audio.PacemakerMode.IJRC_SPRINT, pacemaker.mode)
+        pacemaker.configure(com.jumpropeai.audio.PacemakerMode.CADENCE_LOCK, 180)
+        assertEquals(180, pacemaker.targetRpm)
+        assertEquals(com.jumpropeai.audio.PacemakerMode.CADENCE_LOCK, pacemaker.mode)
     }
 }

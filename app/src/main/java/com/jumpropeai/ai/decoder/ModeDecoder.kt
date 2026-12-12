@@ -13,8 +13,6 @@ import kotlin.math.roundToLong
 
 enum class SessionMode {
     AUTO,
-    IJRU_SPEED_30S,
-    IJRU_ENDURANCE_180S,
     FREESTYLE,
     SHUFFLE
 }

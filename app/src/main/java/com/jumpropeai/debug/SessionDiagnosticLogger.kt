@@ -311,9 +311,9 @@ class SessionDiagnosticLogger {
     fun loggedRowCount(): Int = rowCount
 
     /**
-     * Appends the final authoritative session summary (including offline IJRC Speed-Sprint override,
-     * Right-Foot Judge Score, active-window RPM, IJRU Buzzer window, Visual Rope Passes, and v18.1
-     * Pose Backend / GPU Fallback / Idle-Skip / Realtime-Factor telemetry) before flushing.
+     * Appends the final authoritative session summary (including active-window RPM, trips,
+     * Visual Rope Passes, neural confidence, and v18.1 Pose Backend / GPU Fallback / Idle-Skip /
+     * Realtime-Factor telemetry) before flushing.
      */
     fun recordFinalSummary(
         activeEngine: String,

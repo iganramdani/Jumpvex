@@ -213,7 +213,7 @@ fun CategorizedWorkoutSettingsSheet(
                         shape = CircleShape,
                         color = MidnightSurface,
                         border = BorderStroke(1.dp, MidnightBorder),
-                        modifier = Modifier.size(40.dp)
+                        modifier = Modifier.size(48.dp)
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
@@ -568,7 +568,7 @@ fun CategorizedWorkoutSettingsSheet(
                         border = BorderStroke(1.dp, MidnightBorder),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        val maxSpm = if (uiState.pacemakerMode == PacemakerMode.IJRC_SPRINT) 500 else 300
+                        val maxSpm = 300
                         Column(
                             modifier = Modifier.padding(16.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -618,11 +618,7 @@ fun CategorizedWorkoutSettingsSheet(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text(
-                                        text = if (uiState.pacemakerMode == PacemakerMode.IJRC_SPRINT) {
-                                            "IJRC Sprint Tempo (0 = Off, 30–500 SPM)"
-                                        } else {
-                                            "Custom Tempo (0 = Off, 30–300 SPM)"
-                                        },
+                                        text = "Custom Tempo (0 = Off, 30–300 SPM)",
                                         color = TextSecondary,
                                         fontSize = 11.5.sp
                                     )

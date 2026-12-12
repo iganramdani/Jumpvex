@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -306,16 +307,16 @@ fun VideoAnalyzerScreen(
                     }
                 }
 
-                val isIjrcSelected = studioMode == VideoStudioMode.IJRC_COMPETITION
+                val isShuffleSelected = studioMode == VideoStudioMode.SHUFFLE_FOOTWORK || isShuffleMode
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     listOf(
                         VideoStudioMode.AUTO_HYBRID to "JumpRope",
-                        VideoStudioMode.IJRC_COMPETITION to "IJRC Speed"
+                        VideoStudioMode.SHUFFLE_FOOTWORK to "Shuffle"
                     ).forEach { (modeItem, shortTitle) ->
-                        val selected = if (modeItem == VideoStudioMode.IJRC_COMPETITION) isIjrcSelected else !isIjrcSelected
+                        val selected = if (modeItem == VideoStudioMode.SHUFFLE_FOOTWORK) isShuffleSelected else !isShuffleSelected
                         Surface(
                             onClick = {
                                 if (!isAnalyzing) {
@@ -328,7 +329,7 @@ fun VideoAnalyzerScreen(
                             border = BorderStroke(1.dp, if (selected) IceMint else MidnightBorder),
                             modifier = Modifier
                                 .weight(1f)
-                                .defaultMinSize(minHeight = 44.dp)
+                                .defaultMinSize(minHeight = 48.dp)
                         ) {
                             Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 8.dp)) {
                                 Text(
@@ -346,9 +347,9 @@ fun VideoAnalyzerScreen(
                     }
                 }
             } else {
-                // Compact single-row metadata strip when a result is loaded (merges Mode + Precision + Jumps/RPM)
-                val isIjrcSelected = studioMode == VideoStudioMode.IJRC_COMPETITION
-                val modeLabel = if (isIjrcSelected) "IJRC Speed" else "JumpRope"
+                // Compact single-row metadata strip when a result is loaded (Freestyle Mode + Precision + Jumps/RPM)
+                val isShuffleSelected = studioMode == VideoStudioMode.SHUFFLE_FOOTWORK || isShuffleMode
+                val modeLabel = if (isShuffleSelected) "Shuffle" else "JumpRope"
                 val shortTierLabel = if (precisionTier == StudioPrecisionTier.HEAVY_VAR) "Pro VAR" else "Quick"
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -363,7 +364,7 @@ fun VideoAnalyzerScreen(
                         Surface(
                             onClick = {
                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                val nextMode = if (isIjrcSelected) VideoStudioMode.AUTO_HYBRID else VideoStudioMode.IJRC_COMPETITION
+                                val nextMode = if (isShuffleSelected) VideoStudioMode.AUTO_HYBRID else VideoStudioMode.SHUFFLE_FOOTWORK
                                 onSelectStudioMode(nextMode)
                             },
                             shape = CircleShape,
@@ -371,7 +372,7 @@ fun VideoAnalyzerScreen(
                             border = BorderStroke(1.dp, MidnightBorder)
                         ) {
                             Text(
-                                text = "$modeLabel ▾",
+                                text = modeLabel,
                                 color = TextPrimary,
                                 fontSize = 11.5.sp,
                                 fontWeight = FontWeight.Bold,
@@ -610,7 +611,7 @@ fun VideoAnalyzerScreen(
                                 )
                                 Spacer(Modifier.height(6.dp))
                                 Text(
-                                    text = "Pick 1 or multiple videos for Hybrid Pose (MediaPipe Full / ML Kit Fast), Sub-Foot Rope Vision, IJRC Judge Scoring, and Slow-Mo Telemetry.",
+                                    text = "Pick 1 or multiple videos for Hybrid Pose (MediaPipe Full / ML Kit Fast), Sub-Foot Rope Vision, Trick Coaching, and Slow-Mo Telemetry.",
                                     color = TextSecondary,
                                     fontSize = 13.sp,
                                     textAlign = TextAlign.Center,
@@ -734,10 +735,6 @@ fun VideoAnalyzerScreen(
             } else if (result != null) {
                 when (activeSubTab) {
                     StudioResultSubTab.OVERVIEW -> {
-                        result.ijrcSummary?.takeIf { it.isCompetitionSprintDetected }?.let { ijrc ->
-                            IjrcCompetitionScoreboardCard(ijrc)
-                        }
-
                         // Compact 4-Metric Summary Strip
                         Surface(
                             shape = RoundedCornerShape(16.dp),
@@ -850,7 +847,7 @@ fun VideoAnalyzerScreen(
                             ),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(46.dp)
+                                .heightIn(min = 48.dp)
                         ) {
                             Text("Auto-Saved • View in History", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
                             Spacer(Modifier.width(6.dp))

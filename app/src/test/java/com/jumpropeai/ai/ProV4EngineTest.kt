@@ -193,13 +193,13 @@ class ProV4EngineTest {
     }
 
     @Test
-    fun ijruCompetitionModesAndWeightedRopeCaloriesWorkAccurately() {
-        val sprintCfg = WorkoutConfig(mode = WorkoutModeType.IJRU_SPEED_30S)
-        val midSprint = WorkoutModeEvaluator.evaluate(sprintCfg, jumpCount = 75, elapsedMs = 15_000L)
-        assertEquals(15_000L, midSprint.remainingMs)
-        assertFalse(midSprint.isCompleted)
-        val doneSprint = WorkoutModeEvaluator.evaluate(sprintCfg, jumpCount = 155, elapsedMs = 30_000L)
-        assertTrue(doneSprint.isCompleted)
+    fun targetTimeModeAndWeightedRopeCaloriesWorkAccurately() {
+        val timedCfg = WorkoutConfig(mode = WorkoutModeType.TARGET_TIME, targetTimeSeconds = 30)
+        val midTimed = WorkoutModeEvaluator.evaluate(timedCfg, jumpCount = 75, elapsedMs = 15_000L)
+        assertEquals(15_000L, midTimed.remainingMs)
+        assertFalse(midTimed.isCompleted)
+        val doneTimed = WorkoutModeEvaluator.evaluate(timedCfg, jumpCount = 155, elapsedMs = 30_000L)
+        assertTrue(doneTimed.isCompleted)
 
         val speedTracker = MetricsTracker(userWeightKg = 70.0).apply {
             updateAthleteProfile(70.0, RopeType.SPEED_CABLE)
@@ -226,8 +226,8 @@ class ProV4EngineTest {
             WorkoutSession(
                 id = "s1",
                 timestampMillis = now,
-                modeLabel = "IJRU 30s Sprint",
-                modeType = WorkoutModeType.IJRU_SPEED_30S,
+                modeLabel = "Target 30s",
+                modeType = WorkoutModeType.TARGET_TIME,
                 jumpCount = 148,
                 durationMs = 30_000L,
                 averageRpm = 296,
@@ -246,5 +246,17 @@ class ProV4EngineTest {
         assertEquals(92, stats.bestFormScore)
         assertEquals(12, stats.totalDoubleUnders)
         assertTrue(AppUpdateChecker.isNewerVersion("4.0.0", "3.3.6"))
+    }
+
+    @Test
+    fun legacyRemovedWorkoutModesDeserializeSafelyToFree() {
+        assertEquals(WorkoutModeType.FREE, WorkoutHistoryRepository.parseWorkoutModeType("IJRU_SPEED_30S"))
+        assertEquals(WorkoutModeType.FREE, WorkoutHistoryRepository.parseWorkoutModeType("IJRU_ENDURANCE_180S"))
+        assertEquals(WorkoutModeType.FREE, WorkoutHistoryRepository.parseWorkoutModeType(null))
+        assertEquals(WorkoutModeType.FREE, WorkoutHistoryRepository.parseWorkoutModeType(""))
+        assertEquals(WorkoutModeType.FREE, WorkoutHistoryRepository.parseWorkoutModeType("   "))
+        assertEquals(WorkoutModeType.FREE, WorkoutHistoryRepository.parseWorkoutModeType("UNKNOWN_LEGACY_MODE"))
+        assertEquals(WorkoutModeType.TARGET_TIME, WorkoutHistoryRepository.parseWorkoutModeType("TARGET_TIME"))
+        assertEquals(WorkoutModeType.FREE, WorkoutHistoryRepository.parseWorkoutModeType("FREE"))
     }
 }

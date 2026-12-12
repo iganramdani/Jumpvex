@@ -7,7 +7,6 @@ import com.jumpropeai.ai.signal.FeatureFrame
 import com.jumpropeai.ai.temporal.TemporalOutput
 import com.jumpropeai.audio.FluxSample
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.math.abs
@@ -47,7 +46,7 @@ class ParabolicSubFrameLatencyTest {
     }
 
     @Test
-    fun refinesAsymmetric30FpsPeakTimestampsSubFrameInStandardAndIjrcDecoders() {
+    fun refinesAsymmetric30FpsPeakTimestampsSubFrameInStandardDecoder() {
         // Asymmetric 30 FPS curve around t=1000 ms: (0.30, 0.90, 0.70)
         // delta = 0.5 * (0.30 - 0.70) / (0.30 - 1.80 + 0.70) = -0.20 / -0.80 = +0.25 frame
         // Expected sub-frame timestamp: 1000 + 0.25 * 33.3333 = 1008.3333 ms
@@ -67,24 +66,6 @@ class ParabolicSubFrameLatencyTest {
             stdSubMs in 1006.0..1012.0
         )
         assertEquals(1008.33, stdSubMs, 0.5)
-
-        val ijrcDecoder = IjrcSprintDecoder(targetDurationMs = 0L)
-        var ijrcEv: DecodedEvent? = null
-        // Feed asymmetric step probabilities (no audio/opt boosts so neuralStep dominates cleanly)
-        for (i in ts.indices) {
-            val f = makeJumpFeature(ts[i]).also {
-                it.channels[17] = 0f
-                it.channels[18] = 0f
-            }
-            val ev = ijrcDecoder.processFrame(f, makeTemporal(ts[i], probs[i]))
-            if (ev != null) ijrcEv = ev
-        }
-        assertNotNull("IjrcSprintDecoder must emit decoded step event", ijrcEv)
-        val ijrcSubMs = ijrcEv!!.subFrameTimestampMs
-        assertTrue(
-            "IjrcSprintDecoder must shift subFrameTimestampMs into (1006..1012) ms, got $ijrcSubMs",
-            ijrcSubMs in 1006.0..1012.0
-        )
     }
 
     @Test
@@ -95,7 +76,7 @@ class ParabolicSubFrameLatencyTest {
         val poses = ArrayList<PoseFrame>()
         val trueLandMs = 1040.0
         for (k in 0..45) {
-            val tMs = 500L + k * 33L // 500 .. 1985 ms (includes frame 1028ms -> 1061ms -> wait: pick clean grid)
+            val tMs = 500L + k * 33L
             val dt = tMs.toDouble() - trueLandMs
             // Smooth parabolic landing trajectory in image Y (higher Y = closer to floor)
             val ankleY = (500.0 - 0.015 * dt * dt).toFloat().coerceAtLeast(380f)
@@ -140,7 +121,7 @@ class ParabolicSubFrameLatencyTest {
         assertEquals("Expected 1 valid rope-to-landing pair", 1, summary.validPairs)
         val expectedMs = (trueLandMs - trueRopeMs).toFloat() // 27.5 ms
         assertTrue(
-            "Expected latency within ±3.0 ms of $expectedMs ms, got ${summary.meanLatencyMs} ms",
+            "Expected latency within +/-3.0 ms of $expectedMs ms, got ${summary.meanLatencyMs} ms",
             abs(summary.meanLatencyMs - expectedMs) <= 3.0f
         )
         assertEquals(summary.meanLatencyMs, summary.medianLatencyMs, 1e-4f)

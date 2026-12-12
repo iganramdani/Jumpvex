@@ -2,7 +2,6 @@ package com.jumpropeai.benchmark
 
 import com.jumpropeai.ai.BodyLandmark
 import com.jumpropeai.ai.FusionEngine
-import com.jumpropeai.ai.IjrcSpeedSprintEngine
 import com.jumpropeai.ai.JumpDetector
 import com.jumpropeai.ai.LandmarkPoint
 import com.jumpropeai.ai.PoseFrame
@@ -24,9 +23,8 @@ import kotlin.math.abs
  * Official Jumpvex v6.1 Real-Video Benchmark Suite (64 Real Videos • 3,767 Verified Jumps/Steps).
  *
  * Benchmarks the ACTUAL production Kotlin AI Engine v16 pipeline (`StftAudioEngine` 200Hz/100Hz,
- * `JumpDetector`, `FusionEngine`, `IjrcSpeedSprintEngine`, and `RopeAngularVelocityEngine`) directly
- * across all 63 videos in the `JumpRope Test` Google Drive benchmark folder plus the official IJRC
- * 30s Stage Speed Sprint (`VID_20261125_163053_520.mp4`).
+ * `JumpDetector`, `FusionEngine`, and `RopeAngularVelocityEngine`) directly
+ * across the `JumpRope Test` Google Drive benchmark folder.
  *
  * Automatically skipped on CI runners where the local multi-GB video pose/WAV cache is absent
  * (configurable via `JUMPVEX_BENCH64_DIR`), while `groundTruthDatasetHasAll64VerifiedRealVideos`
@@ -87,10 +85,6 @@ class RealVideosBenchmarkTest {
         var sumDetected = 0
         var sumAbsErr = 0
 
-        var ijrcGtSum = 0
-        var ijrcDetSum = 0
-        var ijrcAbsErr = 0
-
         val worstOutliers = ArrayList<Triple<String, Int, Int>>()
 
         println("\n====================== JUMPVEX AI ENGINE v16 — 64 REAL VIDEOS BENCHMARK ======================")
@@ -140,7 +134,6 @@ class RealVideosBenchmarkTest {
             val fusionEngine = FusionEngine()
             val causalTcn = com.jumpropeai.ai.NeuralVarEngine.CausalJumpTcnLite(null)
             val trickCoach = com.jumpropeai.ai.KineticTrickCoach()
-            val ijrcEngine = IjrcSpeedSprintEngine()
             val metrics = MetricsTracker()
             metrics.start(0L)
 
@@ -192,20 +185,7 @@ class RealVideosBenchmarkTest {
             } else emptyList()
             val hybridCount = metrics.jumpCount + rescuedVar.size
 
-            val ijrcSummary = if (!isRopelessFootwork) {
-                ijrcEngine.analyzeOfflineSession(
-                    poseFrames = frames,
-                    audioFlux200Hz = flux200,
-                    forceCompetitionMode = false
-                )
-            } else {
-                com.jumpropeai.ai.IjrcSprintSummary()
-            }
-            val useIjrc = ijrcSummary.isCompetitionSprintDetected &&
-                (!jumpDetector.hadSpeedSprint || ijrcSummary.buzzerWindow.detected) &&
-                ijrcSummary.totalAlternatingSteps > hybridCount * 1.30
-
-            val finalCount = if (useIjrc) ijrcSummary.totalAlternatingSteps else hybridCount
+            val finalCount = hybridCount
             val elapsedNs = System.nanoTime() - t0Ns
 
             // Smoke-test Bidirectional Neural VAR + RopeAngularVelocityEngine telemetry builder
@@ -214,7 +194,6 @@ class RealVideosBenchmarkTest {
                 poseFrames = frames,
                 audioFlux = flux200,
                 telemetryEvents = emptyList(),
-                ijrcSummary = if (useIjrc) ijrcSummary else null,
                 neuralPredictions = biNeural
             )
             assertTrue(telem.points.isNotEmpty())
@@ -227,20 +206,11 @@ class RealVideosBenchmarkTest {
             val diff = finalCount - gt
             sumAbsErr += abs(diff)
 
-            val isCompetitionClip = notes.contains("speed-sprint", ignoreCase = true) ||
-                notes.contains("IJRC", ignoreCase = true)
-            if (isCompetitionClip) {
-                ijrcGtSum += gt
-                ijrcDetSum += finalCount
-                ijrcAbsErr += abs(diff)
-            }
-
             if (abs(diff) >= 12) {
                 worstOutliers.add(Triple(fileName, gt, finalCount))
             }
 
             val engineTag = when {
-                useIjrc -> "IJRC-v16"
                 isRopelessFootwork -> "Shuffle-v16"
                 else -> "Hybrid-v16"
             }
@@ -256,12 +226,6 @@ class RealVideosBenchmarkTest {
 
         val volAccuracy = (1.0 - abs(sumDetected - sumGroundTruth).toDouble() / sumGroundTruth.coerceAtLeast(1)) * 100.0
         val strictAccuracy = (1.0 - sumAbsErr.toDouble() / sumGroundTruth.coerceAtLeast(1)) * 100.0
-        val ijrcVolAcc = if (ijrcGtSum > 0) {
-            (1.0 - abs(ijrcDetSum - ijrcGtSum).toDouble() / ijrcGtSum) * 100.0
-        } else 100.0
-        val ijrcStrictAcc = if (ijrcGtSum > 0) {
-            (1.0 - ijrcAbsErr.toDouble() / ijrcGtSum) * 100.0
-        } else 100.0
         val avgUsPerFrame = (totalEngineNs / 1000.0) / totalFrames.coerceAtLeast(1L)
 
         println("-".repeat(98))
@@ -272,22 +236,14 @@ class RealVideosBenchmarkTest {
                 totalVideos, sumDetected, sumGroundTruth, volAccuracy, strictAccuracy, avgUsPerFrame
             )
         )
-        println(
-            String.format(
-                Locale.US,
-                "IJRC SPEED-SPRINT SUBSET: Detected=%d / Truth=%d | VolAcc=%.2f%% | StrictAcc=%.2f%%",
-                ijrcDetSum, ijrcGtSum, ijrcVolAcc, ijrcStrictAcc
-            )
-        )
         if (worstOutliers.isNotEmpty()) {
             println("Outliers (|diff| >= 12): " + worstOutliers.joinToString { "${it.first}(gt=${it.second},det=${it.third})" })
         }
         println("==============================================================================================\n")
 
-        // Legacy v17 pipeline overcounts non-IJRC clips slightly; active Heavy v18 is gated at >= 99.0% below
+        // Active Heavy v18 is gated at >= 99.0% below
         assertTrue("Expected Legacy v17 Volume Accuracy >= 98.5%, got $volAccuracy%", volAccuracy >= 98.5)
         assertTrue("Expected Strict Accuracy >= 89.5%, got $strictAccuracy%", strictAccuracy >= 89.5)
-        assertTrue("Expected IJRC Speed-Sprint Volume Accuracy >= 96.5%, got $ijrcVolAcc%", ijrcVolAcc >= 96.5)
         assertTrue("Expected Dual-Neural VAR CPU < 120 us/frame, got $avgUsPerFrame us", avgUsPerFrame < 120.0)
     }
 
@@ -386,9 +342,7 @@ class RealVideosBenchmarkTest {
 
         val liveCore = com.jumpropeai.ai.temporal.LiveCausalJvx8Core.fromBytes(jvx8File.readBytes(), failLoudOnError = true)
         val liveStd = com.jumpropeai.ai.decoder.StandardSkipDecoder()
-        val liveIjrc = com.jumpropeai.ai.decoder.IjrcSprintDecoder(targetDurationMs = 0L)
         val studioStd = com.jumpropeai.ai.decoder.StandardSkipDecoder()
-        val studioIjrc = com.jumpropeai.ai.decoder.IjrcSprintDecoder(targetDurationMs = 0L)
 
         var totalGt = 0
         var totalLiveDet = 0
@@ -402,7 +356,7 @@ class RealVideosBenchmarkTest {
                 val nameBytes = ByteArray(nameLen).also { bb.get(it) }
                 val tLen = bb.int
                 val gtJumps = bb.int
-                val isIjrc = bb.int == 1
+                bb.int // legacy competition flag preserved for JVF8 binary record alignment
                 val has3d = bb.get().toInt() != 0
 
                 val tsArr = LongArray(tLen) { bb.long }
@@ -417,12 +371,11 @@ class RealVideosBenchmarkTest {
                 // Live Tier JVX8 streaming timing & count
                 val t0 = System.nanoTime()
                 liveCore.reset()
-                val liveDec = if (isIjrc) liveIjrc else liveStd
-                liveDec.reset()
+                liveStd.reset()
                 var liveCount = 0
                 for (f in frames) {
                     val out = liveCore.step(f)
-                    val ev = liveDec.processFrame(f, out)
+                    val ev = liveStd.processFrame(f, out)
                     if (ev != null && !ev.isTrip) liveCount++
                 }
                 liveNs += (System.nanoTime() - t0)
@@ -430,8 +383,7 @@ class RealVideosBenchmarkTest {
 
                 // Studio Tier ONNX batch count
                 val studioOut = studioCore.analyzeSequence(frames)
-                val studioDec = if (isIjrc) studioIjrc else studioStd
-                val studioEvents = studioDec.finalizeBatch(frames, studioOut)
+                val studioEvents = studioStd.finalizeBatch(frames, studioOut)
                 totalStudioDet += studioEvents.count { !it.isTrip }
             }
         }
@@ -491,14 +443,10 @@ class RealVideosBenchmarkTest {
         var sumGt = 0
         var v17SumDet = 0
         var v17AbsErr = 0
-        var v17IjrcGt = 0
-        var v17IjrcDet = 0
         var v17Ns = 0L
 
         var v18SumDet = 0
         var v18AbsErr = 0
-        var v18IjrcGt = 0
-        var v18IjrcDet = 0
         var v18Ns = 0L
 
         studioOnnx.use { onnx ->
@@ -533,7 +481,6 @@ class RealVideosBenchmarkTest {
                 }
                 val hadAudio = flux100.size >= 20
                 val isShuffle = notes.contains("Ropeless", ignoreCase = true)
-                val isIjrcClip = notes.contains("speed-sprint", ignoreCase = true) || notes.contains("IJRC", ignoreCase = true)
 
                 val t17 = System.nanoTime()
                 val det17 = runHeavyPipeline(frames, flux100, flux200, hadAudio, isShuffle, useV18 = false, liveJvx8 = null, studioOnnx = null)
@@ -550,34 +497,25 @@ class RealVideosBenchmarkTest {
                 v17AbsErr += abs(det17 - gt)
                 v18SumDet += det18
                 v18AbsErr += abs(det18 - gt)
-                if (isIjrcClip) {
-                    v17IjrcGt += gt
-                    v17IjrcDet += det17
-                    v18IjrcGt += gt
-                    v18IjrcDet += det18
-                }
             }
         }
 
         val v17Vol = (1.0 - abs(v17SumDet - sumGt).toDouble() / sumGt.coerceAtLeast(1)) * 100.0
         val v17Strict = (1.0 - v17AbsErr.toDouble() / sumGt.coerceAtLeast(1)) * 100.0
-        val v17IjrcVol = (1.0 - abs(v17IjrcDet - v17IjrcGt).toDouble() / v17IjrcGt.coerceAtLeast(1)) * 100.0
         val v17Us = (v17Ns / 1000.0) / totalFrames.coerceAtLeast(1L)
 
         val v18Vol = (1.0 - abs(v18SumDet - sumGt).toDouble() / sumGt.coerceAtLeast(1)) * 100.0
         val v18Strict = (1.0 - v18AbsErr.toDouble() / sumGt.coerceAtLeast(1)) * 100.0
-        val v18IjrcVol = (1.0 - abs(v18IjrcDet - v18IjrcGt).toDouble() / v18IjrcGt.coerceAtLeast(1)) * 100.0
         val v18Us = (v18Ns / 1000.0) / totalFrames.coerceAtLeast(1L)
 
         println("\n==================== HEAVY VAR BENCHMARK: v18 (JVX8+ONNX) vs v17 (NeuralVar) ====================")
         println(String.format(Locale.US, "Videos: %d | Frames: %d | Ground Truth Jumps: %d", totalVideos, totalFrames, sumGt))
-        println(String.format(Locale.US, "Heavy v17 (var_bitemporal_v7) : Det=%4d | VolAcc=%6.2f%% | StrictAcc=%6.2f%% | IJRC=%6.2f%% | CPU=%5.1f us/f", v17SumDet, v17Vol, v17Strict, v17IjrcVol, v17Us))
-        println(String.format(Locale.US, "Heavy v18 (JVX8 + ONNX v18)   : Det=%4d | VolAcc=%6.2f%% | StrictAcc=%6.2f%% | IJRC=%6.2f%% | CPU=%5.1f us/f", v18SumDet, v18Vol, v18Strict, v18IjrcVol, v18Us))
+        println(String.format(Locale.US, "Heavy v17 (var_bitemporal_v7) : Det=%4d | VolAcc=%6.2f%% | StrictAcc=%6.2f%% | CPU=%5.1f us/f", v17SumDet, v17Vol, v17Strict, v17Us))
+        println(String.format(Locale.US, "Heavy v18 (JVX8 + ONNX v18)   : Det=%4d | VolAcc=%6.2f%% | StrictAcc=%6.2f%% | CPU=%5.1f us/f", v18SumDet, v18Vol, v18Strict, v18Us))
         println("=================================================================================================\n")
 
         assertTrue("Heavy v18 Volume Accuracy >= 99.0%, got $v18Vol%", v18Vol >= 99.0)
         assertTrue("Heavy v18 Strict Accuracy >= 89.5%, got $v18Strict%", v18Strict >= 89.5)
-        assertTrue("Heavy v18 IJRC Volume Accuracy >= 98.0%, got $v18IjrcVol%", v18IjrcVol >= 98.0)
     }
 
     private fun runHeavyPipeline(
@@ -593,7 +531,6 @@ class RealVideosBenchmarkTest {
         val jumpDetector = JumpDetector()
         val fusionEngine = FusionEngine()
         val trickCoach = com.jumpropeai.ai.KineticTrickCoach()
-        val ijrcEngine = IjrcSpeedSprintEngine()
         val metrics = MetricsTracker()
         val causalV7 = if (!useV18) com.jumpropeai.ai.NeuralVarEngine.CausalJumpTcnLite(null) else null
         val extractorV18 = if (useV18) com.jumpropeai.ai.signal.KinematicSignalExtractor() else null
@@ -677,15 +614,6 @@ class RealVideosBenchmarkTest {
         val rescued = if (!isRopelessFootwork && !jumpDetector.hadSpeedSprint) {
             com.jumpropeai.ai.NeuralVarEngine.rescueMissedRhythmicJumps(frames, biPreds, evTimes)
         } else emptyList()
-        val hybridCount = metrics.jumpCount + rescued.size
-
-        val ijrcSummary = if (!isRopelessFootwork) {
-            ijrcEngine.analyzeOfflineSession(frames, flux200, forceCompetitionMode = false)
-        } else com.jumpropeai.ai.IjrcSprintSummary()
-
-        val useIjrc = ijrcSummary.isCompetitionSprintDetected &&
-            (!jumpDetector.hadSpeedSprint || ijrcSummary.buzzerWindow.detected) &&
-            ijrcSummary.totalAlternatingSteps > hybridCount * 1.30
-        return if (useIjrc) ijrcSummary.totalAlternatingSteps else hybridCount
+        return metrics.jumpCount + rescued.size
     }
 }

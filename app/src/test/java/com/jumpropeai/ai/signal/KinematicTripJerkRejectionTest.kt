@@ -3,7 +3,6 @@ package com.jumpropeai.ai.signal
 import com.jumpropeai.ai.BodyLandmark
 import com.jumpropeai.ai.LandmarkPoint
 import com.jumpropeai.ai.PoseFrame
-import com.jumpropeai.ai.decoder.IjrcSprintDecoder
 import com.jumpropeai.ai.decoder.StandardSkipDecoder
 import com.jumpropeai.ai.pose.PoseCapabilities
 import com.jumpropeai.ai.temporal.TemporalOutput
@@ -80,13 +79,10 @@ class KinematicTripJerkRejectionTest {
     fun suddenMidAirRopeTripTriggersImmediateJerkDetectionAndZeroFalseJumps() {
         val extractor = KinematicSignalExtractor()
         val stdDecoder = StandardSkipDecoder()
-        val ijrcDecoder = IjrcSprintDecoder(targetDurationMs = 0L)
 
         var tripTriggeredImmediately = false
         var stdJumps = 0
         var stdTrips = 0
-        var ijrcSteps = 0
-        var ijrcTrips = 0
 
         // Frames 0..5: standing warm-up; 6..7: rising takeoff; 8: sudden mid-air rope arrest on right ankle; 9..11: stumble
         val leftAnkles = floatArrayOf(480f, 480f, 480f, 480f, 480f, 480f, 458f, 434f, 428f, 445f, 468f, 480f)
@@ -111,9 +107,6 @@ class KinematicTripJerkRejectionTest {
             stdDecoder.processFrame(feat, temporal)?.let { ev ->
                 if (ev.isTrip) stdTrips++ else stdJumps++
             }
-            ijrcDecoder.processFrame(feat, temporal)?.let { ev ->
-                if (ev.isTrip) ijrcTrips++ else ijrcSteps++
-            }
         }
 
         assertTrue(
@@ -122,8 +115,6 @@ class KinematicTripJerkRejectionTest {
         )
         assertTrue("Expected StandardSkipDecoder to emit isTrip=true", stdTrips >= 1)
         assertEquals("StandardSkipDecoder must count 0 false jumps during a rope trip", 0, stdJumps)
-        assertTrue("Expected IjrcSprintDecoder to emit isTrip=true", ijrcTrips >= 1)
-        assertEquals("IjrcSprintDecoder must count 0 false steps during a rope trip", 0, ijrcSteps)
     }
 
     @Test
@@ -176,7 +167,7 @@ class KinematicTripJerkRejectionTest {
     }
 
     @Test
-    fun cleanSymmetricJumpAndAlternatingSprintDoNotTriggerFalseTripOrWalk() {
+    fun cleanSymmetricJumpAndAlternatingFootworkDoNotTriggerFalseTripOrWalk() {
         val extractor = KinematicSignalExtractor()
         val stdDecoder = StandardSkipDecoder()
         var counted = 0
@@ -211,9 +202,9 @@ class KinematicTripJerkRejectionTest {
         assertFalse("Clean two-foot jump must never trigger isWalkingStepFlag", anyWalk)
         assertEquals("Clean two-foot jump must still count cleanly", 1, counted)
 
-        // Now verify clean alternating IJRU sprint does not trigger trip
+        // Now verify clean alternating footwork does not trigger trip
         extractor.reset()
-        var sprintTrips = 0
+        var footworkTrips = 0
         for (i in 0 until 24) {
             val tsNs = i * KinematicSignalExtractor.NOMINAL_DT_NS
             val phase = sin(2.0 * PI * i / 8.0).toFloat()
@@ -224,9 +215,9 @@ class KinematicTripJerkRejectionTest {
                 rightAnkleY = 480f - 22f * phase
             )
             val feat = extractor.extract(frame, timestampNs = tsNs)
-            if (feat.isTripJerkFlag) sprintTrips++
+            if (feat.isTripJerkFlag) footworkTrips++
         }
-        assertEquals("Clean alternating IJRU sprint must not trigger trip flags", 0, sprintTrips)
+        assertEquals("Clean alternating footwork must not trigger trip flags", 0, footworkTrips)
     }
 
     @Test

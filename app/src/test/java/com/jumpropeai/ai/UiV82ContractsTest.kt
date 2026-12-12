@@ -18,7 +18,7 @@ import org.junit.Test
 class UiV82ContractsTest {
 
     @Test
-    fun pacemakerBoundsEnforceZeroOffCustom300AndIjrc500() {
+    fun pacemakerBoundsEnforceZeroOffAndCustom300() {
         val pacer = PacemakerSynthesizer()
 
         // 0 turns Pacemaker OFF immediately
@@ -31,19 +31,12 @@ class UiV82ContractsTest {
         assertEquals(PacemakerMode.CADENCE_LOCK, pacer.mode)
         assertEquals(30, pacer.targetRpm)
 
-        // Custom / non-IJRC modes cap at 300 SPM
+        // Active pacemaker modes cap at 300 SPM
         pacer.configure(PacemakerMode.CADENCE_LOCK, 350)
         assertEquals(300, pacer.targetRpm)
 
         pacer.configure(PacemakerMode.SPEED_LADDER, 420)
         assertEquals(300, pacer.targetRpm)
-
-        // IJRC_SPRINT allows up to 500 SPM
-        pacer.configure(PacemakerMode.IJRC_SPRINT, 460)
-        assertEquals(460, pacer.targetRpm)
-
-        pacer.configure(PacemakerMode.IJRC_SPRINT, 650)
-        assertEquals(500, pacer.targetRpm)
 
         // Explicit OFF resets targetRpm to 0
         pacer.configure(PacemakerMode.OFF, 180)
@@ -54,11 +47,11 @@ class UiV82ContractsTest {
     @Test
     fun sessionSourceInferenceClassifiesVideoStudioNonCameraAndLiveCamera() {
         assertEquals(SessionSource.VIDEO_STUDIO, SessionSource.inferFromModeLabel("Video • Dual-Tier VAR"))
-        assertEquals(SessionSource.VIDEO_STUDIO, SessionSource.inferFromModeLabel("video • 30s Sprint"))
+        assertEquals(SessionSource.VIDEO_STUDIO, SessionSource.inferFromModeLabel("video • Freestyle"))
         assertEquals(SessionSource.NON_CAMERA, SessionSource.inferFromModeLabel("Pocket IMU • Free"))
         assertEquals(SessionSource.NON_CAMERA, SessionSource.inferFromModeLabel("Audio-Only • HIIT"))
         assertEquals(SessionSource.LIVE_CAMERA, SessionSource.inferFromModeLabel("Free Jump"))
-        assertEquals(SessionSource.LIVE_CAMERA, SessionSource.inferFromModeLabel("IJRU 30s Sprint"))
+        assertEquals(SessionSource.LIVE_CAMERA, SessionSource.inferFromModeLabel("Freestyle & Shuffle"))
     }
 
     @Test
@@ -67,7 +60,7 @@ class UiV82ContractsTest {
             id = "v1",
             timestampMillis = 1_700_000_000_000L,
             modeLabel = "Video • Heavy VAR",
-            modeType = WorkoutModeType.IJRU_SPEED_30S,
+            modeType = WorkoutModeType.FREESTYLE_SHUFFLE,
             jumpCount = 12_000,
             durationMs = 30_000L,
             averageRpm = 200,
