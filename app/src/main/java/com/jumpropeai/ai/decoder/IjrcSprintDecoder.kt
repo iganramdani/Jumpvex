@@ -206,9 +206,10 @@ class IjrcSprintDecoder(
             prevStepScore > fusedScore
         ) {
             val dt = prevTs - lastStepMs
-            // Cluster intra-step whip+slap acoustic doublets (40–75 ms apart) into a single step
-            val isDoubletCluster = dt in 1L..DOUBLET_CLUSTER_MAX_MS && (prevTs - lastRawAudioPulseMs) <= DOUBLET_CLUSTER_MAX_MS
-            if (!isDoubletCluster && dt >= MIN_ALTERNATING_REFRACTORY_MS) {
+            val isAudioDoubletEcho = prevAudioZ > 1.2f &&
+                (prevTs - lastRawAudioPulseMs) in 1L..DOUBLET_CLUSTER_MAX_MS &&
+                prevStepScore < 0.72f
+            if (!isAudioDoubletEcho && dt >= MIN_ALTERNATING_REFRACTORY_MS) {
                 val stepMs = if (prevPrevTs > 0L && prevTs > prevPrevTs) {
                     (prevTs - prevPrevTs).toDouble().coerceIn(5.0, 100.0)
                 } else {

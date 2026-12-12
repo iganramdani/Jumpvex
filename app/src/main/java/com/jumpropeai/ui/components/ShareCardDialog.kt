@@ -54,6 +54,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import androidx.compose.runtime.getValue
@@ -125,8 +126,9 @@ fun ShareCardDialog(
     }
     var activeVideoUri by remember(sourceVideoUri) { mutableStateOf(sourceVideoUri) }
 
-    // Photo tab state
+    // Photo tab state (track user-picked bitmaps separately so we only recycle bitmaps we own)
     var customPhoto by remember(backdropBitmap) { mutableStateOf(backdropBitmap) }
+    var ownedPickedPhoto by remember { mutableStateOf<Bitmap?>(null) }
     var selectedTheme by remember(backdropBitmap) {
         mutableStateOf(
             if (backdropBitmap != null && !backdropBitmap.isRecycled) {
@@ -156,7 +158,11 @@ fun ShareCardDialog(
     var exportHandle by remember { mutableStateOf<VideoWatermarkExporter.ExportHandle?>(null) }
     val dialogScope = rememberCoroutineScope()
     DisposableEffect(Unit) {
-        onDispose { exportHandle?.cancel() }
+        onDispose {
+            exportHandle?.cancel()
+            ownedPickedPhoto?.let { if (!it.isRecycled) it.recycle() }
+            ownedPickedPhoto = null
+        }
     }
     var exportStatusLabel by remember { mutableStateOf("Exporting video...") }
     var exportProgress by remember { mutableIntStateOf(0) }
@@ -170,7 +176,12 @@ fun ShareCardDialog(
             dialogScope.launch {
                 val loaded = withContext(Dispatchers.IO) { context.decodeSampledBitmap(uri, maxDim = 1440) }
                 if (loaded != null) {
+                    val oldOwned = ownedPickedPhoto
+                    ownedPickedPhoto = loaded
                     customPhoto = loaded
+                    if (oldOwned != null && oldOwned !== loaded && !oldOwned.isRecycled) {
+                        oldOwned.recycle()
+                    }
                     selectedTheme = CardTheme.PHOTO_BACKDROP
                 } else {
                     Toast.makeText(context, "Failed to load photo", Toast.LENGTH_SHORT).show()
@@ -190,15 +201,33 @@ fun ShareCardDialog(
         }
     }
 
-    val renderedBitmap by produceState<Bitmap?>(null, session, selectedTheme, selectedTemplate, customPhoto, styleLabel, watermarkScale) {
-        value = withContext(Dispatchers.Default) { WorkoutCardRenderer.renderCard(
-            session = session,
-            theme = selectedTheme,
-            template = selectedTemplate,
-            backdropBitmap = customPhoto,
-            styleLabel = styleLabel,
-            overlayScale = watermarkScale
-        ) }
+    val renderedBitmap by produceState<Bitmap?>(
+        initialValue = null,
+        activeTab,
+        session,
+        selectedTheme,
+        selectedTemplate,
+        customPhoto,
+        styleLabel,
+        watermarkScale
+    ) {
+        if (activeTab != ExportModalTab.PHOTO) return@produceState
+        delay(120L)
+        val next = withContext(Dispatchers.Default) {
+            WorkoutCardRenderer.renderCard(
+                session = session,
+                theme = selectedTheme,
+                template = selectedTemplate,
+                backdropBitmap = customPhoto,
+                styleLabel = styleLabel,
+                overlayScale = watermarkScale
+            )
+        }
+        val prev = value
+        value = next
+        if (prev != null && prev !== next && !prev.isRecycled) {
+            prev.recycle()
+        }
     }
 
     val videoPreviewConfig = VideoExportConfig(
@@ -214,6 +243,7 @@ fun ShareCardDialog(
 
     val videoPreviewBitmap by produceState<Bitmap?>(
         initialValue = null,
+        activeTab,
         session,
         customPhoto,
         poseFrames,
@@ -223,17 +253,26 @@ fun ShareCardDialog(
         watermarkScale,
         styleLabel
     ) {
-        value = withContext(Dispatchers.Default) { WorkoutCardRenderer.renderVideoHudPreviewFrame(
-            context = context,
-            session = session,
-            backdropBitmap = customPhoto,
-            poseFrames = poseFrames,
-            telemetryEvents = telemetryEvents,
-            exportConfig = videoPreviewConfig,
-            template = selectedTemplate,
-            overlayScale = watermarkScale,
-            styleLabel = styleLabel
-        ) }
+        if (activeTab != ExportModalTab.VIDEO) return@produceState
+        delay(120L)
+        val next = withContext(Dispatchers.Default) {
+            WorkoutCardRenderer.renderVideoHudPreviewFrame(
+                context = context,
+                session = session,
+                backdropBitmap = customPhoto,
+                poseFrames = poseFrames,
+                telemetryEvents = telemetryEvents,
+                exportConfig = videoPreviewConfig,
+                template = selectedTemplate,
+                overlayScale = watermarkScale,
+                styleLabel = styleLabel
+            )
+        }
+        val prev = value
+        value = next
+        if (prev != null && prev !== next && !prev.isRecycled) {
+            prev.recycle()
+        }
     }
 
     val hasPoseOverlay = exportVisualMode != ExportVisualMode.VIDEO_CLEAN && poseFrames.isNotEmpty()

@@ -5,6 +5,8 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.os.Handler
+import android.os.HandlerThread
 import kotlin.math.abs
 import kotlin.math.sqrt
 
@@ -160,22 +162,35 @@ class PocketImuEngine {
         private val gravitySensor = sensorManager?.getDefaultSensor(Sensor.TYPE_GRAVITY)
         private val fallbackAccelSensor = sensorManager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
         private var isRunning = false
+        private var sensorThread: HandlerThread? = null
+        private var sensorHandler: Handler? = null
 
+        @Synchronized
         fun start(): Boolean {
             if (isRunning || sensorManager == null) return false
             val mainSensor = linearAccelSensor ?: fallbackAccelSensor ?: return false
             engine.reset()
+            val thread = HandlerThread("JumpvexImuThread").apply { start() }
+            val handler = Handler(thread.looper)
+            sensorThread = thread
+            sensorHandler = handler
+            // [SIG-09] 10_000 us (100 Hz) avoids Android 12+ HIGH_SAMPLING_RATE_SENSORS SecurityException
+            val safeRateUs = 10_000
             gravitySensor?.let {
-                sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME)
+                sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME, handler)
             }
-            sensorManager.registerListener(this, mainSensor, SensorManager.SENSOR_DELAY_FASTEST)
+            sensorManager.registerListener(this, mainSensor, safeRateUs, handler)
             isRunning = true
             return true
         }
 
+        @Synchronized
         fun stop() {
             if (!isRunning) return
             sensorManager?.unregisterListener(this)
+            sensorHandler = null
+            sensorThread?.quitSafely()
+            sensorThread = null
             isRunning = false
         }
 

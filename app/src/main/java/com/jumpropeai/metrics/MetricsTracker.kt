@@ -88,10 +88,12 @@ class MetricsTracker(
 
     @Synchronized
     fun recordJump(timestampMs: Long) {
+        val prevJumpMs = lastJumpMs
+        // Enforce monotonic timestamps so pruneOldJumps() and rolling RPM windows never corrupt.
+        val ts = if (prevJumpMs != null && timestampMs <= prevJumpMs) prevJumpMs + 1L else timestampMs
         jumpCount++
 
-        val prevJumpMs = lastJumpMs
-        if (prevJumpMs != null && (timestampMs - prevJumpMs) <= streakTimeoutMs) {
+        if (prevJumpMs != null && (ts - prevJumpMs) <= streakTimeoutMs) {
             currentStreak++
         } else {
             currentStreak = 1
@@ -100,10 +102,11 @@ class MetricsTracker(
             bestStreak = currentStreak
         }
 
-        jumpTimestamps.addLast(timestampMs)
-        pruneOldJumps(timestampMs)
-        val rpm = computeCurrentRpm(timestampMs)
-        if (rpm > peakRpm) {
+        jumpTimestamps.addLast(ts)
+        pruneOldJumps(ts)
+        val rpm = computeCurrentRpm(ts)
+        val windowSpanMs = if (jumpTimestamps.size >= 2) ts - jumpTimestamps.first() else 0L
+        if (jumpCount >= 4 && windowSpanMs >= 2_500L && rpm > peakRpm) {
             peakRpm = rpm
         }
 
@@ -117,14 +120,14 @@ class MetricsTracker(
         }
         val effectiveMet = baseMet * ropeType.metMultiplier
         val deltaSec = if (prevJumpMs != null) {
-            ((timestampMs - prevJumpMs) / 1000.0).coerceIn(0.18, 1.5)
+            ((ts - prevJumpMs) / 1000.0).coerceIn(0.18, 1.5)
         } else {
             0.55
         }
         val kcalPerSec = (effectiveMet * 3.5 * weightKg / 200.0) / 60.0
         estimatedCalories += kcalPerSec * deltaSec
 
-        lastJumpMs = timestampMs
+        lastJumpMs = ts
     }
 
     @Synchronized

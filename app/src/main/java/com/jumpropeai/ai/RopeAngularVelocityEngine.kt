@@ -87,6 +87,10 @@ object RopeAngularVelocityEngine {
         var poseIdx = 0
         var fluxIdx = 0
         var vPassIdx = 0
+        var ijrcWinStart = 0
+        var evWinStart = 0
+        val useIjrcSteps = ijrcSummary != null && ijrcSummary.isCompetitionSprintDetected && ijrcSummary.stepEvents.isNotEmpty()
+        val ijrcSteps = if (useIjrcSteps) ijrcSummary!!.stepEvents else emptyList()
 
         for (b in 0 until totalBuckets) {
             val tCenter = b * stepSampleMs
@@ -94,29 +98,35 @@ object RopeAngularVelocityEngine {
             val winHi = tCenter + 650L
             val winSec = 1.30f
 
-            // Count steps & rope turns inside sliding 1.3s Hann-like rate window
+            // Sliding two-pointer O(B + N) count of steps & rope turns inside 1.3s Hann-like rate window
             var stepsInWin = 0f
             var turnsInWin = 0f
-            if (ijrcSummary != null && ijrcSummary.isCompetitionSprintDetected && ijrcSummary.stepEvents.isNotEmpty()) {
-                for (se in ijrcSummary.stepEvents) {
-                    val dt = abs(se.timestampMs - tCenter)
-                    if (dt <= 650L) {
-                        val w = 1f - (dt / 750f) * 0.25f
-                        stepsInWin += w
-                        turnsInWin += w
-                    }
+            if (useIjrcSteps) {
+                while (ijrcWinStart < ijrcSteps.size && ijrcSteps[ijrcWinStart].timestampMs < winLo) {
+                    ijrcWinStart++
+                }
+                var k = ijrcWinStart
+                while (k < ijrcSteps.size && ijrcSteps[k].timestampMs <= winHi) {
+                    val dt = abs(ijrcSteps[k].timestampMs - tCenter)
+                    val w = 1f - (dt / 750f) * 0.25f
+                    stepsInWin += w
+                    turnsInWin += w
+                    k++
                 }
             } else {
-                for (ev in telemetryEvents) {
-                    if (ev.timestampMs in winLo..winHi) {
-                        stepsInWin += 1f
-                        val mult = when (ev.move) {
-                            KineticMove.TRIPLE_UNDER -> 3f
-                            KineticMove.DOUBLE_UNDER, KineticMove.DOUBLE_UNDER_CROSS -> 2f
-                            else -> 1f
-                        }
-                        turnsInWin += mult
+                while (evWinStart < telemetryEvents.size && telemetryEvents[evWinStart].timestampMs < winLo) {
+                    evWinStart++
+                }
+                var k = evWinStart
+                while (k < telemetryEvents.size && telemetryEvents[k].timestampMs <= winHi) {
+                    stepsInWin += 1f
+                    val mult = when (telemetryEvents[k].move) {
+                        KineticMove.TRIPLE_UNDER -> 3f
+                        KineticMove.DOUBLE_UNDER, KineticMove.DOUBLE_UNDER_CROSS -> 2f
+                        else -> 1f
                     }
+                    turnsInWin += mult
+                    k++
                 }
             }
 
@@ -205,8 +215,10 @@ object RopeAngularVelocityEngine {
         } else {
             (durationMs - baseOffsetMs).coerceAtLeast(5_000L)
         }
-        val numSplits = ((effectiveSpanMs + 4_999L) / 5_000L).toInt().coerceIn(1, 12)
+        val numSplits = ((effectiveSpanMs + 4_999L) / 5_000L).toInt().coerceIn(1, 36)
         val splits = ArrayList<SplitIntervalBar>(numSplits)
+        var splitIjrcIdx = 0
+        var splitEvIdx = 0
 
         for (s in 0 until numSplits) {
             val sLo = baseOffsetMs + s * 5_000L
@@ -215,26 +227,31 @@ object RopeAngularVelocityEngine {
             var rFoot = 0
             var totSteps = 0
             var rTurns = 0
-            if (ijrcSummary != null && ijrcSummary.isCompetitionSprintDetected && ijrcSummary.stepEvents.isNotEmpty()) {
-                for (se in ijrcSummary.stepEvents) {
-                    if (se.timestampMs in sLo until sHi) {
-                        totSteps++
-                        rTurns++
-                        if (se.isRightFoot) rFoot++
-                    }
+            if (useIjrcSteps) {
+                while (splitIjrcIdx < ijrcSteps.size && ijrcSteps[splitIjrcIdx].timestampMs < sLo) {
+                    splitIjrcIdx++
+                }
+                while (splitIjrcIdx < ijrcSteps.size && ijrcSteps[splitIjrcIdx].timestampMs < sHi) {
+                    totSteps++
+                    rTurns++
+                    if (ijrcSteps[splitIjrcIdx].isRightFoot) rFoot++
+                    splitIjrcIdx++
                 }
             } else {
-                for (ev in telemetryEvents) {
-                    if (ev.timestampMs in sLo until sHi) {
-                        totSteps++
-                        rFoot = (totSteps + 1) / 2
-                        rTurns += when (ev.move) {
-                            KineticMove.TRIPLE_UNDER -> 3
-                            KineticMove.DOUBLE_UNDER, KineticMove.DOUBLE_UNDER_CROSS -> 2
-                            else -> 1
-                        }
-                    }
+                while (splitEvIdx < telemetryEvents.size && telemetryEvents[splitEvIdx].timestampMs < sLo) {
+                    splitEvIdx++
                 }
+                while (splitEvIdx < telemetryEvents.size && telemetryEvents[splitEvIdx].timestampMs < sHi) {
+                    val ev = telemetryEvents[splitEvIdx]
+                    totSteps++
+                    rTurns += when (ev.move) {
+                        KineticMove.TRIPLE_UNDER -> 3
+                        KineticMove.DOUBLE_UNDER, KineticMove.DOUBLE_UNDER_CROSS -> 2
+                        else -> 1
+                    }
+                    splitEvIdx++
+                }
+                rFoot = (totSteps + 1) / 2
             }
             val startSecLabel = s * 5
             val endSecLabel = startSecLabel + 5

@@ -24,9 +24,14 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        viewModel.onAppForegrounded()
+    }
+
     override fun onStop() {
         super.onStop()
-        // Auto-save active workout immediately when app goes to background or screen turns off
-        viewModel.autoSaveIfNeeded()
+        // Auto-save active workout & release non-FGS background sensors cleanly
+        viewModel.onAppBackgrounded()
     }
 }

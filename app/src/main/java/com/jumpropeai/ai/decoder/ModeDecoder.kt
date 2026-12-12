@@ -59,6 +59,26 @@ object RopeToLandingEstimator {
         }
     }
 
+    private fun lowerBoundPose(poses: List<PoseFrame>, targetMs: Double): Int {
+        var lo = 0
+        var hi = poses.size
+        while (lo < hi) {
+            val mid = (lo + hi) ushr 1
+            if (poses[mid].timestampMs.toDouble() < targetMs) lo = mid + 1 else hi = mid
+        }
+        return lo
+    }
+
+    private fun lowerBoundFlux(flux: List<FluxSample>, targetMs: Double): Int {
+        var lo = 0
+        var hi = flux.size
+        while (lo < hi) {
+            val mid = (lo + hi) ushr 1
+            if (flux[mid].timestampMs.toDouble() < targetMs) lo = mid + 1 else hi = mid
+        }
+        return lo
+    }
+
     fun computeLatencies(
         poses: List<PoseFrame>,
         audioFlux200Hz: List<FluxSample>,
@@ -75,19 +95,21 @@ object RopeToLandingEstimator {
             var bestPoseIdx = -1
             var bestAnkleY = Float.NEGATIVE_INFINITY
 
-            for (i in 1 until poses.size - 1) {
+            var i = max(1, lowerBoundPose(poses, landWinStart))
+            while (i < poses.size - 1) {
                 val ts = poses[i].timestampMs.toDouble()
-                if (ts < landWinStart || ts > landWinEnd) continue
+                if (ts > landWinEnd) break
                 val yPrev = ankleYAt(poses[i - 1])
                 val yCurr = ankleYAt(poses[i])
                 val yNext = ankleYAt(poses[i + 1])
-                if (!yPrev.isFinite() || !yCurr.isFinite() || !yNext.isFinite()) continue
-                if (yCurr >= yPrev && yCurr > yNext && yCurr > min(yPrev, yNext)) {
-                    if (yCurr > bestAnkleY) {
-                        bestAnkleY = yCurr
-                        bestPoseIdx = i
-                    }
+                if (yPrev.isFinite() && yCurr.isFinite() && yNext.isFinite() &&
+                    yCurr >= yPrev && yCurr > yNext && yCurr > min(yPrev, yNext) &&
+                    yCurr > bestAnkleY
+                ) {
+                    bestAnkleY = yCurr
+                    bestPoseIdx = i
                 }
+                i++
             }
             if (bestPoseIdx < 0) continue
 
@@ -109,19 +131,24 @@ object RopeToLandingEstimator {
 
             val ropeWinStart = tLandMs - 80.0
             val ropeWinEnd = tLandMs + 20.0
+            val fluxStart = lowerBoundFlux(audioFlux200Hz, ropeWinStart)
             var hasCoincident = false
-            for (j in 0 until audioFlux200Hz.size) {
+            var j = fluxStart
+            while (j < audioFlux200Hz.size) {
                 val ft = audioFlux200Hz[j].timestampMs.toDouble()
-                if (ft in ropeWinStart..ropeWinEnd && audioFlux200Hz[j].coincidentJumpEnergy > 0f) {
+                if (ft > ropeWinEnd) break
+                if (audioFlux200Hz[j].coincidentJumpEnergy > 0f) {
                     hasCoincident = true
                     break
                 }
+                j++
             }
             var bestAudioIdx = -1
             var bestAudioEnergy = 0f
-            for (j in 1 until audioFlux200Hz.size - 1) {
+            j = max(1, fluxStart)
+            while (j < audioFlux200Hz.size - 1) {
                 val ft = audioFlux200Hz[j].timestampMs.toDouble()
-                if (ft < ropeWinStart || ft > ropeWinEnd) continue
+                if (ft > ropeWinEnd) break
                 val sPrev = audioFlux200Hz[j - 1]
                 val sCurr = audioFlux200Hz[j]
                 val sNext = audioFlux200Hz[j + 1]
@@ -132,6 +159,7 @@ object RopeToLandingEstimator {
                     bestAudioEnergy = eCurr
                     bestAudioIdx = j
                 }
+                j++
             }
             if (bestAudioIdx < 0) continue
 
@@ -204,7 +232,10 @@ class StandardSkipDecoder(
     companion object {
         /** Physical lower bound: no more than 600 jumps per minute. */
         const val MIN_JUMP_REFRACTORY_MS = 100L
+        /** Python hold-out parity gap used by selectPeakIndices / consensus batch tests. */
         const val MAX_CAPTURE_GAP_MS = 40L
+        /** Live & general batch gap tolerance: avoids false resets on 20-24 FPS mid-range cameras (42-50 ms dt). */
+        const val LIVE_MAX_CAPTURE_GAP_MS = 150L
         const val MIN_PHYSICAL_REFRACTORY_MS = 100L
         const val MIN_CALIBRATED_LIFT_MM = 15.0f
         private const val DEFAULT_LEG_HEIGHT_MM = PhysicalScaleCalibrator.DEFAULT_ATHLETE_HEIGHT_MM * 0.50f
@@ -300,9 +331,10 @@ class StandardSkipDecoder(
     override fun processFrame(feature: FeatureFrame, temporal: TemporalOutput): DecodedEvent? {
         val ts = feature.timestampMs
         if (prevTs != 0L && (ts <= prevTs ||
-                (prevTs <= Long.MAX_VALUE - MAX_CAPTURE_GAP_MS &&
-                    ts > prevTs + MAX_CAPTURE_GAP_MS))) {
+                (prevTs <= Long.MAX_VALUE - LIVE_MAX_CAPTURE_GAP_MS &&
+                    ts > prevTs + LIVE_MAX_CAPTURE_GAP_MS))) {
             // Capture sessions are independent; never carry a peak or refractory state across a gap.
+            lastJumpMs = -10_000L
             prevProb = 0f
             prevPrevProb = 0f
             prevPrevTs = 0L
@@ -428,15 +460,27 @@ class StandardSkipDecoder(
         var lastMs = -10_000L
         var batchLastTripMs = -10_000L
         var previousTs = features[0].timestampMs
+        var batchAirborneStartMs = if (features[0].channels[0] > 0.08f) features[0].timestampMs else -1L
+        var batchLastFlightMs = 0L
 
         for (i in 1 until n - 1) {
             val f = features[i]
             val t = temporals[i]
             val captureReset = f.timestampMs <= previousTs ||
-                (previousTs <= Long.MAX_VALUE - MAX_CAPTURE_GAP_MS &&
-                    f.timestampMs > previousTs + MAX_CAPTURE_GAP_MS)
-            if (captureReset) lastMs = Long.MIN_VALUE
+                (previousTs <= Long.MAX_VALUE - LIVE_MAX_CAPTURE_GAP_MS &&
+                    f.timestampMs > previousTs + LIVE_MAX_CAPTURE_GAP_MS)
+            if (captureReset) {
+                lastMs = Long.MIN_VALUE
+                batchAirborneStartMs = -1L
+            }
             previousTs = f.timestampMs
+            val isAirborneNow = f.channels[0] > 0.08f
+            if (isAirborneNow && batchAirborneStartMs < 0L) {
+                batchAirborneStartMs = f.timestampMs
+            } else if (!isAirborneNow && batchAirborneStartMs >= 0L) {
+                batchLastFlightMs = (f.timestampMs - batchAirborneStartMs).coerceIn(40L, 900L)
+                batchAirborneStartMs = -1L
+            }
             if (f.isTripJerkFlag || t.pTrip >= TRIP_PROB_THRESHOLD) {
                 val emitTrip = (f.timestampMs - batchLastTripMs) > TRIP_COOLDOWN_DEDUP_MS
                 batchLastTripMs = f.timestampMs
@@ -495,7 +539,7 @@ class StandardSkipDecoder(
                         confidence = pCur,
                         source = src,
                         jumpAmplitude = max(0f, f.channels[0]),
-                        flightMs = 0L,
+                        flightMs = if (batchAirborneStartMs >= 0L) (f.timestampMs - batchAirborneStartMs).coerceIn(40L, 900L) else batchLastFlightMs,
                         subFrameTimestampMs = refinedMs
                     )
                 )

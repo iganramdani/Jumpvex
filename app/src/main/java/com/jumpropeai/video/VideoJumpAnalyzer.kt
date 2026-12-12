@@ -1350,16 +1350,34 @@ class VideoJumpAnalyzer(private val context: Context) {
             }
             var onnxSubFramePeaks: List<Double>? = null
             if (useIjrcResult && studioOnnxPrimaryLoaded && onnxTemporals.size == onnxInputFeatures.size && onnxTemporals.size >= 3) {
-                // [AI-10] Wire neural IJRC decoder so IJRC Speed leverages ONNX pLeftStep/pRightStep
-                val ijrcDecoder = IjrcSprintDecoder(targetDurationMs = 30_000L)
+                // [AI-11] Wire neural IJRC decoder with right-foot attribution and non-empty Pass-1 replacement
+                val targetDurMs = if (finalDur >= 150_000L) 180_000L else 30_000L
+                val ijrcDecoder = IjrcSprintDecoder(targetDurationMs = targetDurMs)
+                if (ijrcSummary.buzzerWindow.detected) {
+                    ijrcDecoder.lockBuzzerStart(ijrcSummary.buzzerWindow.startBuzzerMs)
+                }
                 val ijrcEvents = ijrcDecoder.finalizeBatch(onnxInputFeatures, onnxTemporals)
-                if (ijrcEvents.isNotEmpty() && jumpTimestamps.isEmpty()) {
-                    for (ev in ijrcEvents) {
-                        if (!ev.isTrip) {
-                            metricsTracker.recordJump(ev.timestampMs)
-                            jumpTimestamps.add(ev.timestampMs)
-                        }
+                val rightFootEvents = ijrcEvents.filter { !it.isTrip && it.isRightFoot }
+                if (rightFootEvents.isNotEmpty()) {
+                    metricsTracker.reset()
+                    metricsTracker.start(0L)
+                    jumpTimestamps.clear()
+                    telemetryEvents.clear()
+                    for (ev in rightFootEvents) {
+                        metricsTracker.recordJump(ev.timestampMs)
+                        jumpTimestamps.add(ev.timestampMs)
+                        telemetryEvents.add(
+                            VideoTelemetryEvent(
+                                timestampMs = ev.timestampMs,
+                                jumpNumber = metricsTracker.jumpCount,
+                                currentRpm = metricsTracker.getCurrentRpm(ev.timestampMs),
+                                currentStreak = metricsTracker.getActiveStreak(ev.timestampMs),
+                                move = KineticMove.BOXER_STEP,
+                                calories = metricsTracker.estimatedCalories
+                            )
+                        )
                     }
+                    metricsTracker.pause(finalDur)
                 }
             }
             if (!useIjrcResult && biNeuralPreds != null && collectedPoses.size == biNeuralPreds.size) {
@@ -1373,8 +1391,17 @@ class VideoJumpAnalyzer(private val context: Context) {
                     val minRefractoryMs = calibMeta.minRefractoryMs
                     val scoreThr = calibMeta.threshold
                     var lastPeakMs = Long.MIN_VALUE
+                    var lastTripMs = -10_000L
                     for (i in 0 until n) {
+                        val fCur = onnxInputFeatures[i]
                         val tCur = onnxTemporals[i]
+                        if (fCur.isTripJerkFlag || tCur.pTrip >= 0.72f) {
+                            lastTripMs = fCur.timestampMs
+                            continue
+                        }
+                        if (fCur.isWalkingStepFlag || (fCur.timestampMs - lastTripMs) <= 220L) {
+                            continue
+                        }
                         val p = (tCur.pJump * (baseW + activeW * tCur.pActive)).coerceIn(0f, 1f)
                         if (p < scoreThr) continue
                         val prevP = if (i > 0) {
@@ -1986,7 +2013,8 @@ class VideoJumpAnalyzer(private val context: Context) {
             }
 
             val stftEngine = StftAudioEngine()
-            var streamSession = stftEngine.StreamingOfflineSession(sampleRate, highRes200Hz = highRes200Hz)
+            var firstAudioPtsMs: Long? = null
+            var streamSession: StftAudioEngine.StreamingOfflineSession? = null
             var monoChunk = FloatArray(8192)
             val bufferInfo = MediaCodec.BufferInfo()
             var inputDone = false
@@ -2017,7 +2045,7 @@ class VideoJumpAnalyzer(private val context: Context) {
                         val newSr = newFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE)
                         if (newSr != sampleRate && totalMonoFrames == 0L) {
                             sampleRate = newSr
-                            streamSession = stftEngine.StreamingOfflineSession(sampleRate, highRes200Hz = highRes200Hz)
+                            streamSession = stftEngine.StreamingOfflineSession(sampleRate, highRes200Hz = highRes200Hz, startOffsetMs = firstAudioPtsMs ?: 0L)
                         }
                     }
                     if (newFmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
@@ -2029,6 +2057,12 @@ class VideoJumpAnalyzer(private val context: Context) {
                 } else if (outIdx >= 0) {
                     val outBuf = codec.getOutputBuffer(outIdx)
                     if (outBuf != null && bufferInfo.size > 0) {
+                        if (firstAudioPtsMs == null) {
+                            firstAudioPtsMs = (bufferInfo.presentationTimeUs / 1000L).coerceAtLeast(0L)
+                        }
+                        val activeStream = streamSession ?: stftEngine.StreamingOfflineSession(
+                            sampleRate, highRes200Hz = highRes200Hz, startOffsetMs = firstAudioPtsMs ?: 0L
+                        ).also { streamSession = it }
                         outBuf.position(bufferInfo.offset)
                         outBuf.limit(bufferInfo.offset + bufferInfo.size)
                         if (pcmEncoding == AudioFormat.ENCODING_PCM_FLOAT) {
@@ -2046,7 +2080,7 @@ class VideoJumpAnalyzer(private val context: Context) {
                                 monoChunk[mLen++] = sum / channels
                                 i += channels
                             }
-                            streamSession.feedMonoChunk(monoChunk, mLen)
+                            activeStream.feedMonoChunk(monoChunk, mLen)
                             totalMonoFrames += mLen
                         } else {
                             val shorts = outBuf.order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
@@ -2063,7 +2097,7 @@ class VideoJumpAnalyzer(private val context: Context) {
                                 monoChunk[mLen++] = sum / channels
                                 i += channels
                             }
-                            streamSession.feedMonoChunk(monoChunk, mLen)
+                            activeStream.feedMonoChunk(monoChunk, mLen)
                             totalMonoFrames += mLen
                         }
                     }
@@ -2074,7 +2108,7 @@ class VideoJumpAnalyzer(private val context: Context) {
                 }
             }
 
-            if (totalMonoFrames < 1024L) emptyList() else streamSession.finish()
+            if (totalMonoFrames < 1024L) emptyList() else (streamSession?.finish() ?: emptyList())
         } catch (_: Exception) {
             emptyList()
         } finally {

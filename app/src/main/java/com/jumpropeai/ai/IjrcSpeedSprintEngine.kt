@@ -132,15 +132,19 @@ class IjrcSpeedSprintEngine {
             )
             var rightScore = 0
             var prevT = -1L
+            var lastWasRight = false
+            var kinCursor = 0
             val rollingIntervals = LongArray(8)
             var intHead = 0
             var intCnt = 0
             for (i in peaks.indices) {
                 val t = peaks[i]
+                var hadTripGap = false
                 if (prevT > 0L) {
                     val dt = t - prevT
                     if (dt > 420L && i >= 4) {
                         trips++
+                        hadTripGap = true
                     } else if (dt in 102L..320L) {
                         rollingIntervals[intHead] = dt
                         intHead = (intHead + 1) % rollingIntervals.size
@@ -148,7 +152,14 @@ class IjrcSpeedSprintEngine {
                     }
                 }
                 prevT = t
-                val isRight = (i % 2 == 0)
+                while (kinCursor + 1 < kinFrames.size && kinFrames[kinCursor + 1].tsMs <= t) kinCursor++
+                val osc = kinFrames[kinCursor].acLegOsc
+                val isRight = when {
+                    abs(osc) >= 0.035f -> osc > 0f
+                    hadTripGap -> true
+                    else -> !lastWasRight
+                }
+                lastWasRight = isRight
                 if (isRight) rightScore++
                 val medDt = if (intCnt > 0) medianLongPrefix(rollingIntervals, intCnt) else 150L
                 val spm = (60_000.0 / max(100L, medDt)).roundToInt()
@@ -202,7 +213,7 @@ class IjrcSpeedSprintEngine {
             else -> 1_000L
         }
         val totalSteps = events.size
-        val rightFoot = (totalSteps + 1) / 2
+        val rightFoot = events.count { it.isRightFoot }.coerceAtLeast((totalSteps + 1) / 2 - trips)
         val avgSpm = (totalSteps * 60_000.0 / activeSpanMs).roundToInt()
         val peakSpm = events.maxOfOrNull { it.instantStepSpm } ?: avgSpm
 
@@ -242,11 +253,13 @@ class IjrcSpeedSprintEngine {
         var bestScore = 0f
         var bestStart = 0L
         var bestEnd = 0L
+        var bestDuration = 30_000L
+        val maxStartMs = if (lastTs >= 175_000L) 60_000L else (lastTs - 28_000L).coerceAtLeast(22_000L)
 
         for (i in audioFlux.indices) {
             val tStart = audioFlux[i].timestampMs
             if (tStart < 60L) continue
-            if (tStart > 22_000L) break
+            if (tStart > maxStartMs) break
             val sTone = audioFlux[i].tonalBuzzer
             if (sTone < minStartTone) continue
 
@@ -265,6 +278,7 @@ class IjrcSpeedSprintEngine {
                             bestScore = pairScore
                             bestStart = tStart
                             bestEnd = audioFlux[lo].timestampMs
+                            bestDuration = dur
                         }
                     }
                     lo++
@@ -274,7 +288,11 @@ class IjrcSpeedSprintEngine {
 
         if (bestScore <= 0f) return CompetitionBuzzerWindow()
         val span = bestEnd - bestStart
-        val cleanStart = if (span > 30_250L) (bestEnd - 30_050L).coerceAtLeast(bestStart) else bestStart
+        val cleanStart = if (span > bestDuration + 250L) {
+            (bestEnd - (bestDuration + 50L)).coerceAtLeast(bestStart)
+        } else {
+            bestStart
+        }
         return CompetitionBuzzerWindow(
             detected = true,
             startBuzzerMs = cleanStart,

@@ -185,6 +185,7 @@ object WorkoutCardRenderer {
     private val dateFormatter = SimpleDateFormat("dd MMM yyyy", Locale.US)
 
     @Synchronized
+    @Synchronized
     fun renderCard(
         session: WorkoutSession,
         theme: CardTheme,
@@ -237,6 +238,7 @@ object WorkoutCardRenderer {
      * Renders a frame-accurate live animated Jumpvex Signature telemetry overlay into a reusable
      * [targetBitmap] (`canvasW` x `canvasH`) at [presentationTimeMs] with zero Bitmap allocations.
      */
+    @Synchronized
     @Synchronized
     fun renderDynamicTelemetryFrame(
         targetBitmap: Bitmap,
@@ -329,6 +331,7 @@ object WorkoutCardRenderer {
      * Renders a fast 1-frame Video Export preview showing the selected [HudPositionPreset],
      * Safe-Zone top-left Jumpvex Signature watermark, visual mode, and skeleton overlay before Media3.
      */
+    @Synchronized
     @Synchronized
     fun renderVideoHudPreviewFrame(
         context: Context,

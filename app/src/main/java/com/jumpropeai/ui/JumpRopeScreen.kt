@@ -10,6 +10,7 @@ import android.graphics.Bitmap
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.view.WindowManager
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -289,6 +290,17 @@ fun JumpRopeScreen(viewModel: JumpRopeViewModel) {
     }
 
     var shareCardTarget by remember { mutableStateOf<ShareCardRequest?>(null) }
+
+    // [UI-11] Predictive BackHandler guarding active workout, countdown, or video analysis
+    BackHandler(
+        enabled = uiState.isSessionRunning || uiState.isCountingDown || uiState.isAnalyzingVideo
+    ) {
+        when {
+            uiState.isAnalyzingVideo -> viewModel.cancelVideoAnalysis()
+            uiState.isCountingDown -> viewModel.pauseSession()
+            uiState.isSessionRunning -> viewModel.pauseSession()
+        }
+    }
 
     if (!hasCameraPermission) {
         CameraPermissionView(
@@ -686,7 +698,7 @@ private fun DynamicRingLiveHud(
         // 1. Full-bleed Camera Preview
         CameraPreview(
             lensFacing = uiState.lensFacing,
-            isCameraActive = uiState.isCameraActive && isCameraAllowedOnTab,
+            isCameraActive = uiState.isCameraActive && isCameraAllowedOnTab && !uiState.showHeartRateDialog,
             isPreviewEnabled = !isRunningEco,
             isIjruSprint = config.mode == WorkoutModeType.IJRU_SPEED_30S,
             onPoseFrame = onPoseFrame,

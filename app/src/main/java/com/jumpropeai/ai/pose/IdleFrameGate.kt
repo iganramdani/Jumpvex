@@ -33,6 +33,7 @@ class IdleFrameGate(
         const val VISUAL_WAKE_WITH_AUDIO = 7.5f
         const val VISUAL_WAKE_MUTED = 5.0f
         const val AUDIO_FLUX_WAKE_THRESHOLD = 0.25f
+        const val VISUAL_MIN_FOR_AUDIO_WAKE = 2.0f
         const val AUDIO_WINDOW_HALF_MS = 40L
         private const val GRID_CELLS = 8
         private const val PIXEL_STRIDE = 4
@@ -90,7 +91,7 @@ class IdleFrameGate(
         val inInitialLock = (timestampMs - firstTsMs) < initialLockMs
         val triggered = inInitialLock ||
             blockMax >= visualWakeThreshold ||
-            (hadAudio && audioPeak >= AUDIO_FLUX_WAKE_THRESHOLD)
+            (hadAudio && audioPeak >= AUDIO_FLUX_WAKE_THRESHOLD && blockMax >= VISUAL_MIN_FOR_AUDIO_WAKE)
 
         if (triggered) {
             lastActiveTriggerMs = timestampMs
