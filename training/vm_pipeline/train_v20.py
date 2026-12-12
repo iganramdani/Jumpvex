@@ -145,7 +145,7 @@ class StudioMultiScaleGru(nn.Module):
         self.shuffle_veto_thresh = float(shuffle_veto_thresh)
         self.stem = nn.Linear(in_ch + 23, hidden)
         self.gru = nn.GRU(hidden, hidden // 2, num_layers=2, batch_first=True, bidirectional=True, dropout=0.25)
-        self.convs = nn.ModuleList(nn.Conv1d(hidden, hidden, 3, padding=d, dilation=d) for d in (1, 2, 4, 8))
+        self.convs = nn.ModuleList(nn.Conv1d(hidden, hidden, 3, padding=d, dilation=d) for d in (1, 2, 4))
         se_mid = max(8, hidden // 4)
         self.se = nn.Sequential(
             nn.Conv1d(hidden, se_mid, 1),
@@ -529,8 +529,8 @@ def checkpoint_selection_score(
 ) -> float:
     """Higher-is-better OOF checkpoint score balancing capped peak readiness against negative leakage and val_loss."""
     neg_spike = max(0.0, float(val_neg_max) - 0.70)
-    ready = 0.60 * min(float(agg80), 0.60)
-    return ready - 0.60 * neg_spike - 6.0 * float(val_neg_over50) - 0.55 * float(val_mean)
+    ready = 0.60 * min(float(agg80), 0.55)
+    return ready - 0.60 * neg_spike - 8.0 * float(val_neg_over50) - 0.65 * float(val_mean)
 
 
 def apply_low_lift_positive_augment(
@@ -555,6 +555,10 @@ def apply_low_lift_positive_augment(
     seg = out[apply_mask, :, :4]
     seg_mu = seg.mean(dim=1, keepdim=True)
     out[apply_mask, :, :4] = seg_mu + (seg - seg_mu) * scale
+    if out.shape[-1] >= 7:
+        knee = out[apply_mask, :, 5:7]
+        knee_mu = knee.mean(dim=1, keepdim=True)
+        out[apply_mask, :, 5:7] = knee_mu + (knee - knee_mu) * scale
     return out
 
 

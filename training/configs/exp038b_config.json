@@ -1,0 +1,39 @@
+{
+  "experiment_id": "exp-038b-v21-24ch-h48-tcn4-antifit-ch19drop20",
+  "parent_run_id": "kaggle-gpu-20261212-122724",
+  "author": "agent",
+  "hypothesis": "Raising isolated p_ch19_drop from 0.05 to 0.20 on top of the clean exp-038A base (TCN4, ohem=0.0, anti-overfit selector, knee-flex low-lift aug) will wake up ch19=0 dead-zero positive VID_20261128_045635_193 (86 lost jumps) while cutting false-ch19 boxing/ladder FP on VID_20261123_041415_375 and VID_20261123_040943_357.",
+  "code_diff_summary": "Slot B A/B companion to exp-038A: identical clean TCN4 + anti-overfit selector + knee-flex low-lift aug base with isolated p_ch19_drop=0.20.",
+  "model": {
+    "studio_arch": "v20",
+    "studio_hidden": 48,
+    "shuffle_veto_scale": 5.5,
+    "shuffle_veto_thresh": 0.35,
+    "margin_weight": 3.5,
+    "shuffle_loss_weight": 0.75,
+    "head_dropout": 0.45
+  },
+  "training": {
+    "epochs": 100,
+    "oof_epochs": 55,
+    "batch_size": 64,
+    "lr": 0.0008,
+    "weight_decay": 0.03,
+    "warmup_epochs": 5,
+    "pos_weight": 3.5,
+    "focal_gamma": 0.25,
+    "count_loss_weight": 0.35,
+    "hard_neg_mult": 3.5,
+    "p_audio_dropout": 0.35,
+    "p_ch19_drop": 0.2,
+    "p_wrist_y_drop": 0.0,
+    "p_extra24_drop": 0.25,
+    "p_low_lift_aug": 0.35,
+    "p_time_stretch": 0.0,
+    "valley_weight": 0.0,
+    "ohem_top_frac": 0.0,
+    "ckpt_min_agg80": 0.2,
+    "feature_noise_std": 0.06,
+    "time_mask_prob": 0.1
+  }
+}

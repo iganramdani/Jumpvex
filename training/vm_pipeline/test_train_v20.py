@@ -527,19 +527,21 @@ class TrainV20Tests(unittest.TestCase):
         # 3. Positive-only low-lift augmentation attenuates ch0..3 on positive windows and leaves hard-neg untouched
         xb = torch.zeros((2, 64, v20.NUM_CHANNELS))
         xb[:, :, :4] = 1.0 + torch.sin(t).view(1, 64, 1)
+        xb[:, :, 5:7] = 0.8 + 0.4 * torch.sin(t).view(1, 64, 1)
         xb[:, :, 19] = 2.5
         nf = torch.zeros((2, 64, 1))
         nf[1, 10:20, 0] = 1.0  # window 1 is hard negative
         out = v20.apply_low_lift_positive_augment(xb, nf, p_low_lift_aug=1.0, scale_min=0.55, scale_max=0.60)
         self.assertLess(float(out[0, :, 0].std()), float(xb[0, :, 0].std()) * 0.65)
+        self.assertLess(float(out[0, :, 5].std()), float(xb[0, :, 5].std()) * 0.65)
         self.assertTrue(torch.allclose(out[0, :, 19], xb[0, :, 19]))
         self.assertTrue(torch.allclose(out[1], xb[1]))
 
 
     def test_exp036_multiscale_shuffle_tcn8_timestretch_valley_ohem(self):
-        # 1. TCN has 4 dilations (1, 2, 4, 8) and 1s shuffle_head accepts hidden across T=1, 12, 96
+        # 1. TCN uses sharp 3-branch dilations (1, 2, 4) and 1s shuffle_head accepts hidden across T=1, 12, 96
         studio = v20.StudioMultiScaleGru(hidden=48).eval()
-        self.assertEqual([c.dilation[0] for c in studio.convs], [1, 2, 4, 8])
+        self.assertEqual([c.dilation[0] for c in studio.convs], [1, 2, 4])
         self.assertEqual(studio.shuffle_head[0].in_features, 48)
         with torch.no_grad():
             for t_len in (1, 12, 96):
