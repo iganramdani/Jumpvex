@@ -657,9 +657,9 @@ class TrainV20Tests(unittest.TestCase):
         self.assertEqual(tuple(per_s.shape), (2,))
 
         # 5. make_windows return_group_ids maps records sharing a group to the same ID
-        r1 = {'name': 'a.mp4', 'feats': np.zeros((32, v20.NUM_CHANNELS), np.float32), 'gt_jumps': 0}
-        r2 = {'name': 'b.mp4', 'feats': np.zeros((32, v20.NUM_CHANNELS), np.float32), 'gt_jumps': 0}
-        r3 = {'name': 'c.mp4', 'feats': np.zeros((32, v20.NUM_CHANNELS), np.float32), 'gt_jumps': 0}
+        r1 = {'name': 'a.mp4', 'feats': np.zeros((32, v20.NUM_CHANNELS), np.float32), 'gt_jumps': 0, 'is_ijrc': 0}
+        r2 = {'name': 'b.mp4', 'feats': np.zeros((32, v20.NUM_CHANNELS), np.float32), 'gt_jumps': 0, 'is_ijrc': 0}
+        r3 = {'name': 'c.mp4', 'feats': np.zeros((32, v20.NUM_CHANNELS), np.float32), 'gt_jumps': 0, 'is_ijrc': 0}
         gmap = {'a.mp4': 'grp_x', 'b.mp4': 'grp_x', 'c.mp4': 'grp_y'}
         _, _, _, _, out_gids = v20.make_windows([r1, r2, r3], length=32, stride=32, return_group_ids=True, groups_map=gmap)
         self.assertEqual(int(out_gids[0]), int(out_gids[1]))
