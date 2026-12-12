@@ -85,7 +85,11 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            signingConfig = if (hasReleaseKeystore) signingConfigs.getByName("release") else null
+            signingConfig = when {
+                hasReleaseKeystore -> signingConfigs.getByName("release")
+                ossKeystoreFile.exists() -> signingConfigs.getByName("ossBenchmark")
+                else -> null
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

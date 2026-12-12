@@ -479,7 +479,7 @@ fun JumpRopeScreen(viewModel: JumpRopeViewModel) {
                     if (nextTab == MainTab.VIDEO) {
                         viewModel.openVideoSheet()
                     } else if (selectedTab == MainTab.VIDEO) {
-                        viewModel.closeVideoSheet()
+                        viewModel.leaveVideoTab()
                     }
                     selectedTab = nextTab
                 }
