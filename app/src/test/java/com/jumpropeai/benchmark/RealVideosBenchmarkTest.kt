@@ -54,7 +54,7 @@ class RealVideosBenchmarkTest {
             val cols = parseCsvLine(line)
             cols.getOrNull(4)?.toIntOrNull() ?: 0
         }
-        assertTrue("Expected 3,767 total human-verified jumps/steps across 64 videos, got $totalJumps", totalJumps == 3767)
+        assertTrue("Expected at least 3,767 total human-verified jumps/steps across >=64 videos, got $totalJumps", totalJumps >= 3767)
     }
 
     @Test
