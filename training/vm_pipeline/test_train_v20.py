@@ -1003,5 +1003,32 @@ class TrainV20Tests(unittest.TestCase):
             self.assertEqual(int(cfg_b['training']['soup_top_k']), 3)
 
 
+    def test_wave10_v21_glu_tcn_7lag_and_configs(self):
+        """[AI-19] Verify studio_arch=v21_glu dilated GLU-TCN (d=1..16) + 7-lag periodicity and Wave 10 configs."""
+        import json
+        import torch
+        from training.vm_pipeline import train_v20 as v20
+
+        m = v20.StudioMultiScaleGru(hidden=48, dilated_glu_tcn=True)
+        self.assertEqual(len(m.convs), 5)
+        self.assertEqual([c.dilation[0] for c in m.convs], [1, 2, 4, 8, 16])
+        self.assertTrue(all(c.out_channels == 96 for c in m.convs))
+        x = torch.randn(2, 64, v20.NUM_CHANNELS)
+        logits, shuf = m.forward_with_shuffle(x)
+        self.assertEqual(tuple(logits.shape), (2, 64, v20.NUM_OUTPUTS))
+        self.assertEqual(tuple(shuf.shape), (2, 64, 1))
+        self.assertTrue(torch.isfinite(logits).all())
+        self.assertTrue(torch.isfinite(shuf).all())
+
+        cfg_a = json.loads(Path('training/configs/active_config.json').read_text(encoding='utf-8'))
+        cfg_b = json.loads(Path('training/configs/exp044b_config.json').read_text(encoding='utf-8'))
+        self.assertEqual(cfg_a['model']['studio_arch'], 'v20')
+        self.assertEqual(cfg_b['model']['studio_arch'], 'v21_glu')
+        self.assertEqual(float(cfg_a['training']['expected_count_weight']), 0.0)
+        self.assertEqual(float(cfg_b['training']['expected_count_weight']), 0.0)
+        self.assertEqual(int(cfg_a['training']['soup_top_k']), 3)
+        self.assertEqual(int(cfg_b['training']['soup_top_k']), 3)
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -135,7 +135,8 @@ class StudioMultiScaleGru(nn.Module):
     """ONNX-exportable BiGRU + Multi-Scale TCN + SE + Active ONNX-Connected Shuffle-Suppression Veto Head."""
     def __init__(self, in_ch=NUM_CHANNELS, out_ch=NUM_OUTPUTS, hidden=48,
                  shuffle_veto_scale=3.0, shuffle_veto_thresh=0.50, head_dropout=0.25,
-                 mask_ch19=False, mask_wrist_y=False, mask_extra24=False):
+                 mask_ch19=False, mask_wrist_y=False, mask_extra24=False,
+                 dilated_glu_tcn=False):
         super().__init__()
         self.register_buffer('norm_mean', torch.zeros(in_ch))
         self.register_buffer('norm_std', torch.ones(in_ch))
@@ -151,9 +152,12 @@ class StudioMultiScaleGru(nn.Module):
         self.register_buffer('channel_mask', ch_mask)
         self.shuffle_veto_scale = float(shuffle_veto_scale)
         self.shuffle_veto_thresh = float(shuffle_veto_thresh)
+        self.dilated_glu_tcn = bool(dilated_glu_tcn)
         self.stem = nn.Linear(in_ch + 27, hidden)
         self.gru = nn.GRU(hidden, hidden // 2, num_layers=2, batch_first=True, bidirectional=True, dropout=0.25)
-        self.convs = nn.ModuleList(nn.Conv1d(hidden, hidden, 3, padding=d, dilation=d) for d in (1, 2, 4))
+        tcn_dilations = (1, 2, 4, 8, 16) if self.dilated_glu_tcn else (1, 2, 4)
+        tcn_out_ch = hidden * 2 if self.dilated_glu_tcn else hidden
+        self.convs = nn.ModuleList(nn.Conv1d(hidden, tcn_out_ch, 3, padding=d, dilation=d) for d in tcn_dilations)
         se_mid = max(8, hidden // 4)
         self.se = nn.Sequential(
             nn.Conv1d(hidden, se_mid, 1),
@@ -173,7 +177,7 @@ class StudioMultiScaleGru(nn.Module):
         )
 
     @staticmethod
-    def _kinematic_coupling(normed: torch.Tensor) -> torch.Tensor:
+    def _kinematic_coupling(normed: torch.Tensor, extended_lags: bool = False) -> torch.Tensor:
         """Compute 27 ONNX-safe physical & 2nd-order kinematic invariants from normalized 24-ch pose."""
         diff = F.pad(normed[:, 1:, :] - normed[:, :-1, :], (0, 0, 1, 0))
         acc = F.pad(diff[:, 1:, :] - diff[:, :-1, :], (0, 0, 1, 0))
@@ -248,7 +252,8 @@ class StudioMultiScaleGru(nn.Module):
             vc = sig_1ct - mu
             pwr = F.avg_pool1d(vc.pow(2), kernel_size=31, stride=1, padding=15).clamp(min=1e-4)
             ac_max = None
-            for lag in (9, 12, 15, 19):
+            per_lags = (8, 10, 12, 15, 19, 23, 28) if extended_lags else (9, 12, 15, 19)
+            for lag in per_lags:
                 vl = F.pad(vc, (lag, 0))[:, :, :-lag]
                 ac = (F.avg_pool1d(vc * vl, kernel_size=31, stride=1, padding=15) / pwr).clamp(-1.0, 1.0)
                 ac_max = ac if ac_max is None else torch.maximum(ac_max, ac)
@@ -351,13 +356,21 @@ class StudioMultiScaleGru(nn.Module):
     def forward_with_shuffle(self, features: torch.Tensor, return_embed: bool = False):
         clean = torch.nan_to_num(features, nan=0.0, posinf=8.0, neginf=-8.0)
         normed = ((clean - self.norm_mean) / self.norm_std.clamp(min=1e-4)).clamp(-8.0, 8.0) * self.channel_mask
-        coup = self._kinematic_coupling(normed)
+        coup = self._kinematic_coupling(normed, extended_lags=self.dilated_glu_tcn)
         enriched = torch.cat([normed, coup], dim=-1)
         x = F.relu(self.stem(enriched))
         g, _ = self.gru(x)
         h = x + g
         c = h.transpose(1, 2)
-        c_ms = sum(F.relu(conv(c)) for conv in self.convs) / len(self.convs)
+        if self.dilated_glu_tcn:
+            c_acc = None
+            for conv in self.convs:
+                val, gate = conv(c).chunk(2, dim=1)
+                branch = val * torch.sigmoid(gate)
+                c_acc = branch if c_acc is None else (c_acc + branch)
+            c_ms = c_acc / float(len(self.convs))
+        else:
+            c_ms = sum(F.relu(conv(c)) for conv in self.convs) / len(self.convs)
         # Local ~1s temporal SE pooling keeps train (T=192) and full-session eval (T=600..3500) identical
         se_ctx = F.avg_pool1d(c_ms, kernel_size=31, stride=1, padding=15)
         se_scale = self.se(se_ctx)
@@ -897,6 +910,7 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
             mask_ch19=(float(p_ch19_drop) >= 1.0),
             mask_wrist_y=(float(p_wrist_y_drop) >= 1.0),
             mask_extra24=(float(p_extra24_drop) >= 1.0),
+            dilated_glu_tcn=(studio_arch == 'v21_glu'),
         ).to(device)
         studio.norm_mean.copy_(mean_d)
         studio.norm_std.copy_(std_d)
@@ -1352,7 +1366,7 @@ def main():
     p.add_argument('--focal-gamma', type=float, default=None)
     p.add_argument('--count-loss-weight', type=float, default=None)
     p.add_argument('--expected-count-weight', type=float, default=None)
-    p.add_argument('--studio-arch', choices=['v18', 'v20'], default=None)
+    p.add_argument('--studio-arch', choices=['v18', 'v20', 'v21_glu'], default=None)
     p.add_argument('--no-ema', action='store_true')
     p.add_argument('--hard-neg-mult', type=float, default=None)
     p.add_argument('--margin-weight', type=float, default=None)
