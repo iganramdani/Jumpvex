@@ -70,7 +70,10 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.min
 import androidx.compose.ui.unit.sp
@@ -391,45 +394,77 @@ fun StudioVideoPlayer(
                     }
                 }
 
-                // Top-left live timestamp + Jump # / Trip / Trick pill
-                Surface(
-                    shape = CircleShape,
-                    color = DeepMidnight.copy(alpha = 0.82f),
-                    border = BorderStroke(
-                        1.dp,
-                        when (nearMarker?.type) {
-                            TimelineMarkerType.TRIP -> TripMarkerCoral.copy(alpha = 0.8f)
-                            TimelineMarkerType.TRICK -> TrickMarkerGold.copy(alpha = 0.8f)
-                            null -> IceMint.copy(alpha = 0.5f)
-                        }
-                    ),
+                // Top-left tabular fixed-width timestamp pill + separate jump/trick badge (zero horizontal jitter)
+                val pillColor = when (nearMarker?.type) {
+                    TimelineMarkerType.TRIP -> TripMarkerCoral
+                    TimelineMarkerType.TRICK -> TrickMarkerGold
+                    null -> IceMint
+                }
+                val badgeText = buildString {
+                    if (nearEvent != null) append("#${nearEvent.jumpNumber}")
+                    if (nearMarker != null) {
+                        if (isNotEmpty()) append(" • ")
+                        append(nearMarker.label)
+                    }
+                }
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
                     modifier = Modifier
                         .align(Alignment.TopStart)
                         .padding(6.dp)
                 ) {
-                    val jumpTag = nearEvent?.let { " • #${it.jumpNumber}" } ?: ""
-                    val markerTag = nearMarker?.let { " • ${it.label}" } ?: ""
-                    val pillColor = when (nearMarker?.type) {
-                        TimelineMarkerType.TRIP -> TripMarkerCoral
-                        TimelineMarkerType.TRICK -> TrickMarkerGold
-                        null -> IceMint
+                    Surface(
+                        shape = CircleShape,
+                        color = DeepMidnight.copy(alpha = 0.82f),
+                        border = BorderStroke(1.dp, IceMint.copy(alpha = 0.5f))
+                    ) {
+                        Text(
+                            text = String.format(
+                                Locale.US,
+                                "%05.2fs / %.1fs",
+                                scrubTimeMs / 1000.0,
+                                durationMs / 1000.0
+                            ),
+                            color = IceMint,
+                            style = TextStyle(
+                                fontFamily = FontFamily.Monospace,
+                                fontFeatureSettings = "tnum",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
                     }
-                    Text(
-                        text = String.format(
-                            Locale.US,
-                            "%.2fs / %.1fs%s%s",
-                            scrubTimeMs / 1000.0,
-                            durationMs / 1000.0,
-                            jumpTag,
-                            markerTag
-                        ),
-                        color = pillColor,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        softWrap = false,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                    )
+                    if (badgeText.isNotEmpty()) {
+                        Surface(
+                            shape = CircleShape,
+                            color = DeepMidnight.copy(alpha = 0.82f),
+                            border = BorderStroke(
+                                1.dp,
+                                when (nearMarker?.type) {
+                                    TimelineMarkerType.TRIP -> TripMarkerCoral.copy(alpha = 0.8f)
+                                    TimelineMarkerType.TRICK -> TrickMarkerGold.copy(alpha = 0.8f)
+                                    null -> IceMint.copy(alpha = 0.5f)
+                                }
+                            )
+                        ) {
+                            Text(
+                                text = badgeText,
+                                color = pillColor,
+                                style = TextStyle(
+                                    fontFeatureSettings = "tnum",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold
+                                ),
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
                 }
 
                 // Top-right Expand/Compact pill

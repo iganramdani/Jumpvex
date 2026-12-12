@@ -155,10 +155,10 @@ class StudioMultiScaleGru(nn.Module):
         )
         self.head_drop = nn.Dropout(float(head_dropout))
         self.head = nn.Linear(hidden, out_ch)
-        # Connected to shared latent backbone so ONNX DCE never prunes it (1s + 3s multi-scale context)
-        shuf_mid = max(16, hidden // 2)
+        # Connected to shared latent backbone so ONNX DCE never prunes it (1s local context)
+        shuf_mid = max(8, hidden // 2)
         self.shuffle_head = nn.Sequential(
-            nn.Linear(hidden * 2, shuf_mid),
+            nn.Linear(hidden, shuf_mid),
             nn.SiLU(),
             nn.Dropout(0.35),
             nn.Linear(shuf_mid, 1),
@@ -304,11 +304,8 @@ class StudioMultiScaleGru(nn.Module):
         se_scale = self.se(se_ctx)
         h_fused = h + (c_ms * se_scale).transpose(1, 2)
         raw_logits = self.head(self.head_drop(h_fused))
-        # Pool multi-scale ~1s (31f) + ~3s (91f) local temporal context before shuffle_head (ONNX-safe)
-        h_t = h_fused.transpose(1, 2)
-        shuf_ctx_1s = F.avg_pool1d(h_t, kernel_size=31, stride=1, padding=15)
-        shuf_ctx_3s = F.avg_pool1d(h_t, kernel_size=91, stride=1, padding=45)
-        shuf_ctx = torch.cat([shuf_ctx_1s, shuf_ctx_3s], dim=1).transpose(1, 2)
+        # Pool ~1s (31f) local temporal context before shuffle_head (ONNX-safe; matches train/eval scale)
+        shuf_ctx = F.avg_pool1d(h_fused.transpose(1, 2), kernel_size=31, stride=1, padding=15).transpose(1, 2)
         shuffle_logits = self.shuffle_head(shuf_ctx)
         if self.shuffle_veto_scale > 0.0:
             shuffle_prob = torch.sigmoid(shuffle_logits)

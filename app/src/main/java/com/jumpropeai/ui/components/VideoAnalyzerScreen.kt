@@ -91,6 +91,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.jumpropeai.ai.signal.FeatureFrame
 import com.jumpropeai.debug.CorrectionLabel
 import com.jumpropeai.ui.shared.SkeletonStyle
 import com.jumpropeai.ui.shared.StudioPoseRenderMode
@@ -1118,6 +1119,7 @@ fun VideoAnalyzerScreen(
                         }
 
                         if (showFixConsentDialog) {
+                            val frozenCenterMs = remember { scrubTimeMs.coerceAtLeast(0L) }
                             AlertDialog(
                                 onDismissRequest = { showFixConsentDialog = false },
                                 containerColor = MidnightElevated,
@@ -1127,12 +1129,13 @@ fun VideoAnalyzerScreen(
                                     Text(
                                         text = "Share Anonymous Count Fix (.jvxfix)?",
                                         fontWeight = FontWeight.Bold,
-                                        fontSize = 16.sp
+                                        fontSize = 16.sp,
+                                        lineHeight = 22.sp
                                     )
                                 },
                                 text = {
                                     Text(
-                                        text = "This exports ONLY a +-1.5 s window around ${scrubTimeMs.coerceAtLeast(0L)} ms as 20-channel normalized numeric keypoints (~3 KB, GZIP). Zero video frames, zero facial/image data, and zero personal identifiers are included. Select the error type to share via Android Share Sheet (e.g., GitHub Issue):",
+                                        text = "This exports ONLY a +-1.5 s window around $frozenCenterMs ms as ${FeatureFrame.NUM_CHANNELS}-channel normalized numeric keypoints (~3 KB, GZIP). Zero video frames, zero facial/image data, and zero personal identifiers are included. Select the error type to share via Android Share Sheet (e.g., GitHub Issue):",
                                         fontSize = 13.sp,
                                         lineHeight = 18.sp
                                     )
@@ -1141,18 +1144,16 @@ fun VideoAnalyzerScreen(
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         TextButton(
                                             onClick = {
-                                                val center = scrubTimeMs.coerceAtLeast(0L)
                                                 showFixConsentDialog = false
-                                                onExportActiveLearningFix(center, CorrectionLabel.MISSED_JUMP, true)
+                                                onExportActiveLearningFix(frozenCenterMs, CorrectionLabel.MISSED_JUMP, true)
                                             }
                                         ) {
                                             Text("Missed Jump", color = IceMint, fontWeight = FontWeight.Bold)
                                         }
                                         TextButton(
                                             onClick = {
-                                                val center = scrubTimeMs.coerceAtLeast(0L)
                                                 showFixConsentDialog = false
-                                                onExportActiveLearningFix(center, CorrectionLabel.FALSE_POSITIVE, true)
+                                                onExportActiveLearningFix(frozenCenterMs, CorrectionLabel.FALSE_POSITIVE, true)
                                             }
                                         ) {
                                             Text("False Positive", color = DangerSoft, fontWeight = FontWeight.Bold)

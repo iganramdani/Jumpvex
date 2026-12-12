@@ -537,10 +537,10 @@ class TrainV20Tests(unittest.TestCase):
 
 
     def test_exp036_multiscale_shuffle_tcn8_timestretch_valley_ohem(self):
-        # 1. TCN has 4 dilations (1, 2, 4, 8) and multi-scale 1s+3s shuffle_head accepts 2*hidden across T=1, 12, 96
-        studio = v20.StudioMultiScaleGru(hidden=64).eval()
+        # 1. TCN has 4 dilations (1, 2, 4, 8) and 1s shuffle_head accepts hidden across T=1, 12, 96
+        studio = v20.StudioMultiScaleGru(hidden=48).eval()
         self.assertEqual([c.dilation[0] for c in studio.convs], [1, 2, 4, 8])
-        self.assertEqual(studio.shuffle_head[0].in_features, 128)
+        self.assertEqual(studio.shuffle_head[0].in_features, 48)
         with torch.no_grad():
             for t_len in (1, 12, 96):
                 out, shuf = studio.forward_with_shuffle(torch.randn(1, t_len, v20.NUM_CHANNELS))
