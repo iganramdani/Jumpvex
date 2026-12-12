@@ -70,7 +70,7 @@ CHANNEL_NAMES = [
     "wristMidYRelHip",        # 20 (pure 2D vertical wrist height above hip, normalized by torso scale)
     "wristDiffYNorm",         # 21 (pure 2D vertical left-minus-right wrist asymmetry, normalized by torso scale)
     "comVertKeRatio",         # 22 (pure 2D dimensionless vertical-to-total hip kinetic energy ratio 0..1, 15-frame EMA)
-    "elbowHipDist",           # 23 (pure 2D mean elbow-to-hip Euclidean distance, normalized by torso scale)
+    "elbowRelShoulderY",      # 23 (pure 2D vertical elbow drop below shoulder, normalized by torso scale)
 ]
 NUM_CHANNELS = len(CHANNEL_NAMES)
 CHANNEL_SCHEMA_SHA256_PREFIX = hashlib.sha256(",".join(CHANNEL_NAMES).encode("utf-8")).digest()[:8]
@@ -540,12 +540,12 @@ def extract_20ch_from_pose_tsv(
         if hip_x is not None:
             prev_hip_x = hip_x
             prev_hip_y = hip_y
-        d_el_l = math.hypot(l_elb[0] - l_hip[0], l_elb[1] - l_hip[1]) / scale if (l_elb and l_hip) else None
-        d_el_r = math.hypot(r_elb[0] - r_hip[0], r_elb[1] - r_hip[1]) / scale if (r_elb and r_hip) else None
+        d_el_l = (l_elb[1] - l_sh[1]) / scale if (l_elb and l_sh) else None
+        d_el_r = (r_elb[1] - r_sh[1]) / scale if (r_elb and r_sh) else None
         if d_el_l is not None and d_el_r is not None:
-            ch[23] = float(np.clip(0.5 * (d_el_l + d_el_r), 0.0, 3.0))
+            ch[23] = float(np.clip(0.5 * (d_el_l + d_el_r), -2.0, 2.5))
         elif d_el_l is not None or d_el_r is not None:
-            ch[23] = float(np.clip(d_el_l if d_el_l is not None else d_el_r, 0.0, 3.0))
+            ch[23] = float(np.clip(d_el_l if d_el_l is not None else d_el_r, -2.0, 2.5))
         else:
             ch[23] = 0.0
 

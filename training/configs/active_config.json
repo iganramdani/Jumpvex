@@ -1,9 +1,9 @@
 {
-  "experiment_id": "exp-033a-v21-22ch-plv-guard-antifp-sel",
-  "parent_run_id": "kaggle-b15-exp032b",
+  "experiment_id": "exp-034a-v21-24ch-elbrel-periodicity",
+  "parent_run_id": "kaggle-gpu-20261212-033224",
   "author": "agent",
-  "hypothesis": "Upgrading the record exp-032B 22-ch champion (72.64% Strict, 288 FP, p_extra24_drop=1.0) with zero-schema ONNX-safe analytic Wrist-to-Hip PLV (AUROC 0.842 All / 0.701 Top-7), 31-frame Wrist Guard Mean (AUROC 0.727 Top-7), and the stronger anti-FP checkpoint selector (val_neg_over50 weight 2.5->6.0) will fix Fold-1 premature epoch-15 selection, cut total NegFP below 160, and push OOF Strict Acc past 74.0%.",
-  "code_diff_summary": "Sync exp-032A/B Kaggle logs to Flight Recorder (33 runs); upgrade ch22 across extract_poses.py and KinematicSignalExtractor.kt from raw hipLateralSpeed to dimensionless comVertKeRatio (15-frame causal EMA, AUROC 0.845 All / 0.707 Top-7); extend StudioMultiScaleGru._kinematic_coupling (15->17 ch) with ONNX-safe wy_guard_mu and analytic wh_plv; strengthen checkpoint_selection_score neg_fp50 penalty (2.5->6.0) and add paired unit tests; configure exp-033A (Slot 1: 22-ch Champion + PLV/Guard/Selector via p_extra24_drop=1.0) vs exp-033B (Slot 2: 24-ch comVertKeRatio + PLV/Guard/Selector with p_extra24_drop=0.25).",
+  "hypothesis": "Upgrading the new all-time record 24-ch exp-033B champion (72.76% Strict, 271 FP, AbsErr 1663) by replacing dead-noise ch23 elbowHipDist (AUROC 0.483) with elbowRelShoulderY (31-frame rolling volatility AUROC 0.782 vs Top-5 hard negatives / 0.733 All) and adding ONNX-safe 31-frame rolling hip and wrist cadence periodicity (wri_per AUROC 0.797 All / 0.696 Top-5) at identical exp-033B hyperparameters (p_extra24_drop=0.25, hard_neg_mult=3.5, margin_weight=3.5) will slash NegFP below 200 and push OOF Strict Acc past 74.0%.",
+  "code_diff_summary": "Sync exp-033A/B Kaggle results to Flight Recorder (35 runs, promoting 24-ch exp-033B to Production Champion); upgrade ch23 1:1 across extract_poses.py and KinematicSignalExtractor.kt from flat-noise elbowHipDist to elbowRelShoulderY (Zero-GC pure 2D); extend StudioMultiScaleGru._kinematic_coupling (17->19 ch) with ONNX-safe 31-frame rolling cadence periodicity (hip_per, wri_per across lags 9,12,15,19) and add paired unit tests; configure exp-034A (Slot 1: isolated physics upgrade at exp-033B hyperparams) vs exp-034B (Slot 2: stronger anti-FP pressure with p_extra24_drop=0.15, hard_neg_mult=4.5, margin_weight=4.5).",
   "model": {
     "studio_arch": "v20",
     "studio_hidden": 48,
@@ -27,7 +27,7 @@
     "p_audio_dropout": 0.35,
     "p_ch19_drop": 0.05,
     "p_wrist_y_drop": 0.0,
-    "p_extra24_drop": 1.0,
+    "p_extra24_drop": 0.25,
     "ckpt_min_agg80": 0.2,
     "feature_noise_std": 0.06,
     "time_mask_prob": 0.1

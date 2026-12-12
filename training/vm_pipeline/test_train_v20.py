@@ -1,3 +1,4 @@
+import math
 import sys
 import tempfile
 import unittest
@@ -360,7 +361,7 @@ class TrainV20Tests(unittest.TestCase):
         x_swing[0, :, 12] = torch.tensor([(-1.0) ** i * 2.0 for i in range(40)])
         c_rope = studio._kinematic_coupling(x_rope)
         c_swing = studio._kinematic_coupling(x_swing)
-        self.assertEqual(c_rope.shape[-1], 17)
+        self.assertEqual(c_rope.shape[-1], 19)
         self.assertTrue(torch.isfinite(c_rope).all() and torch.isfinite(c_swing).all())
         self.assertLess(float(c_rope[0, 20, 9]), 0.05)
         self.assertGreater(float(c_swing[0, 20, 9]), 1.5)
@@ -422,13 +423,13 @@ class TrainV20Tests(unittest.TestCase):
         x_high[0, :, 23] = wave
         c_low = studio._kinematic_coupling(x_low)
         c_high = studio._kinematic_coupling(x_high)
-        self.assertEqual(c_low.shape[-1], 17)
+        self.assertEqual(c_low.shape[-1], 19)
         self.assertLess(float(c_low[0, 20, 11]), 0.05)
         self.assertGreater(float(c_high[0, 20, 11]), 1.0)
         self.assertGreater(float(c_high[0, 20, 10]), 2.0)
         self.assertGreater(float(c_high[0, 20, 12]), 0.90)   # wrist-to-hip phase lock
         self.assertGreater(float(c_high[0, 20, 13]), 1.50)   # ch22 hipLateralSpeed rolling mean
-        self.assertGreater(float(c_high[0, 20, 14]), 1.00)   # ch23 elbowHipDist rolling volatility
+        self.assertGreater(float(c_high[0, 20, 14]), 1.00)   # ch23 elbowRelShoulderY rolling volatility
         # Sterile control arm: mask_wrist_y=True zeroes ch20 & ch21 identically in eval()
         ctrl_wy = v20.StudioMultiScaleGru(hidden=16, mask_wrist_y=True).eval()
         x_a = torch.randn(1, 32, v20.NUM_CHANNELS)
@@ -459,7 +460,7 @@ class TrainV20Tests(unittest.TestCase):
         x_locked[0, :, 0] = sine
         x_locked[0, :, 20] = sine + 1.5
         c_locked = studio._kinematic_coupling(x_locked)
-        self.assertEqual(c_locked.shape[-1], 17)
+        self.assertEqual(c_locked.shape[-1], 19)
         self.assertTrue(torch.isfinite(c_locked).all())
         self.assertGreater(float(c_locked[0, 32, 15]), 1.2)    # wy_guard_mu tracks elevated ch20 baseline
         self.assertGreater(float(c_locked[0, 32, 16]), 0.70)   # wh_plv locks strongly to coherent oscillation
@@ -468,6 +469,32 @@ class TrainV20Tests(unittest.TestCase):
         ep15_raw = v20.checkpoint_selection_score(val_mean=1.1224, agg80=0.40, val_neg_max=0.945, val_neg_over50=0.0388)
         ep30_mat = v20.checkpoint_selection_score(val_mean=1.3176, agg80=0.53, val_neg_max=0.982, val_neg_over50=0.0276)
         self.assertGreater(ep30_mat, ep15_raw)
+
+
+    def test_exp034_rolling_rhythm_periodicity_and_short_seq_safety(self):
+        # Periodic 12-frame (~2.5 Hz) oscillation on ch00 (hip) and ch20 (wrist) should score high periodicity
+        t = torch.arange(80, dtype=torch.float32)
+        wave = torch.sin(2.0 * math.pi * t / 12.0)
+        x_per = torch.zeros(1, 80, v20.NUM_CHANNELS)
+        x_per[0, :, 0] = wave
+        x_per[0, :, 20] = wave
+        c_per = v20.StudioMultiScaleGru._kinematic_coupling(x_per)
+        self.assertEqual(c_per.shape[-1], 19)
+        self.assertGreater(float(c_per[0, 40, 17]), 0.65)  # hip_per
+        self.assertGreater(float(c_per[0, 40, 18]), 0.65)  # wri_per
+        # Non-periodic linear drift should score low periodicity
+        x_flat = torch.zeros(1, 80, v20.NUM_CHANNELS)
+        x_flat[0, :, 0] = t * 0.01
+        x_flat[0, :, 20] = t * 0.01
+        c_flat = v20.StudioMultiScaleGru._kinematic_coupling(x_flat)
+        self.assertLess(float(c_flat[0, 40, 17]), 0.20)
+        self.assertLess(float(c_flat[0, 40, 18]), 0.20)
+        # Short sequence (T=5 < max lag 19) must remain finite with exact shape
+        x_short = torch.randn(1, 5, v20.NUM_CHANNELS)
+        c_short = v20.StudioMultiScaleGru._kinematic_coupling(x_short)
+        self.assertEqual(tuple(c_short.shape), (1, 5, 19))
+        self.assertTrue(torch.isfinite(c_short).all())
+
 
 if __name__ == '__main__':
     unittest.main()

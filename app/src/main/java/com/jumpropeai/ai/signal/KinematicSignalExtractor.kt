@@ -59,7 +59,7 @@ data class FeatureFrame(
             "wristMidYRelHip",        // 20 (pure 2D vertical wrist height above hip, normalized by torso scale)
             "wristDiffYNorm",         // 21 (pure 2D vertical left-minus-right wrist asymmetry, normalized by torso scale)
             "comVertKeRatio",         // 22 (pure 2D dimensionless vertical-to-total hip kinetic energy ratio 0..1, 15-frame EMA)
-            "elbowHipDist"            // 23 (pure 2D mean elbow-to-hip Euclidean distance, normalized by torso scale)
+            "elbowRelShoulderY"       // 23 (pure 2D vertical elbow drop below shoulder, normalized by torso scale)
         )
 
         /** 8-byte SHA-256 prefix of the ordered 24-channel names — verified in JVX9/JVF8 headers. */
@@ -477,19 +477,19 @@ class KinematicSignalExtractor {
             prevHipMidX = hipMidX
             prevHipMidY = hipMidY
         }
-        val dElbL = if (lElbow != null && lHip != null) {
-            kotlin.math.hypot(lElbow.x - lHip.x, lElbow.y - lHip.y) / scale
+        val dElbL = if (lElbow != null && lSh != null) {
+            (lElbow.y - lSh.y) / scale
         } else Float.NaN
-        val dElbR = if (rElbow != null && rHip != null) {
-            kotlin.math.hypot(rElbow.x - rHip.x, rElbow.y - rHip.y) / scale
+        val dElbR = if (rElbow != null && rSh != null) {
+            (rElbow.y - rSh.y) / scale
         } else Float.NaN
-        val elbowDist = when {
+        val elbowRelSh = when {
             dElbL.isFinite() && dElbR.isFinite() -> 0.5f * (dElbL + dElbR)
             dElbL.isFinite() -> dElbL
             dElbR.isFinite() -> dElbR
             else -> 0f
         }
-        ch[23] = if (elbowDist.isFinite()) elbowDist.coerceIn(0f, 3.0f) else 0f
+        ch[23] = if (elbowRelSh.isFinite()) elbowRelSh.coerceIn(-2.0f, 2.5f) else 0f
         lastTorsoScalePx = scale
         lastLegScalePx = legScale
         lastHasWorld3D = has3D
