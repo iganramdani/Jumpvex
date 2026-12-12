@@ -361,9 +361,15 @@ class SkeletonStyleRenderer {
     private val segDepths = FloatArray(SEGMENT_COUNT)
     private val segOrder = IntArray(SEGMENT_COUNT)
 
-    // Pre-allocated online bone-length ratio calibration relative to torsoH (Zero-GC)
-    private val calibratedBoneRatio = FloatArray(BONE_SLOT_COUNT)
-    private val hasCalibratedBone = BooleanArray(BONE_SLOT_COUNT)
+    // Peak upright torso height envelope so forward-leaning sprints never truncate limbs (Zero-GC)
+    private var refTorsoH = 0f
+
+    // Smooth Zero-GC PiP auto-framing state (in source-image pixel space)
+    private var pipCenterX = 0f
+    private var pipCenterY = 0f
+    private var pipSpanW = 0f
+    private var pipSpanH = 0f
+    private var hasPipFrame = false
 
     // Auto gender proportion EMA (shoulderWidth / hipWidth) + hysteresis
     private var autoProportionEma = 1.15f
@@ -413,10 +419,12 @@ class SkeletonStyleRenderer {
 
     fun reset() {
         smoother.reset()
-        for (i in 0 until BONE_SLOT_COUNT) {
-            calibratedBoneRatio[i] = 0f
-            hasCalibratedBone[i] = false
-        }
+        refTorsoH = 0f
+        pipCenterX = 0f
+        pipCenterY = 0f
+        pipSpanW = 0f
+        pipSpanH = 0f
+        hasPipFrame = false
         autoProportionEma = 1.15f
         hasAutoProportion = false
         autoResolvedFemale = false
@@ -441,7 +449,8 @@ class SkeletonStyleRenderer {
         isLiveFrontCamera: Boolean = true,
         isAsymmetryOrTripAlert: Boolean = false,
         hologramOpacity: Float = SkeletonCoordinateMapper.HOLOGRAM_AVATAR_OPACITY,
-        signatureGender: SignatureGender = SignatureGender.AUTO
+        signatureGender: SignatureGender = SignatureGender.AUTO,
+        autoFrameToDest: Boolean = false
     ) {
         if (frame.imageWidth <= 0 || frame.imageHeight <= 0 || frame.landmarks.isEmpty()) {
             reset()
@@ -464,7 +473,8 @@ class SkeletonStyleRenderer {
             isAsymmetryOrTripAlert = isAsymmetryOrTripAlert,
             hologramOpacity = hologramOpacity,
             signatureGender = signatureGender,
-            fadeAlpha = 1.0f
+            fadeAlpha = 1.0f,
+            autoFrameToDest = autoFrameToDest
         )
     }
 
@@ -485,7 +495,8 @@ class SkeletonStyleRenderer {
         isAsymmetryOrTripAlert: Boolean = false,
         hologramOpacity: Float = SkeletonCoordinateMapper.HOLOGRAM_AVATAR_OPACITY,
         signatureGender: SignatureGender = SignatureGender.AUTO,
-        fadeAlpha: Float = 1.0f
+        fadeAlpha: Float = 1.0f,
+        autoFrameToDest: Boolean = false
     ) {
         if (fadeAlpha <= 0.01f) return
         if (frameA.imageWidth <= 0 || frameA.imageHeight <= 0 || frameA.landmarks.isEmpty()) {
@@ -516,7 +527,8 @@ class SkeletonStyleRenderer {
             isAsymmetryOrTripAlert = isAsymmetryOrTripAlert,
             hologramOpacity = hologramOpacity,
             signatureGender = signatureGender,
-            fadeAlpha = fadeAlpha
+            fadeAlpha = fadeAlpha,
+            autoFrameToDest = autoFrameToDest
         )
     }
 
@@ -532,7 +544,8 @@ class SkeletonStyleRenderer {
         isAsymmetryOrTripAlert: Boolean,
         hologramOpacity: Float,
         signatureGender: SignatureGender,
-        fadeAlpha: Float
+        fadeAlpha: Float,
+        autoFrameToDest: Boolean
     ) {
         val w = destRect.width()
         val h = destRect.height()
@@ -548,10 +561,62 @@ class SkeletonStyleRenderer {
             )
         ) return
 
-        val scaledWidth = fitTransform[SkeletonCoordinateMapper.IDX_SCALED_WIDTH]
-        val scaledHeight = fitTransform[SkeletonCoordinateMapper.IDX_SCALED_HEIGHT]
-        val offsetX = fitTransform[SkeletonCoordinateMapper.IDX_OFFSET_X]
-        val offsetY = fitTransform[SkeletonCoordinateMapper.IDX_OFFSET_Y]
+        var scaledWidth = fitTransform[SkeletonCoordinateMapper.IDX_SCALED_WIDTH]
+        var scaledHeight = fitTransform[SkeletonCoordinateMapper.IDX_SCALED_HEIGHT]
+        var offsetX = fitTransform[SkeletonCoordinateMapper.IDX_OFFSET_X]
+        var offsetY = fitTransform[SkeletonCoordinateMapper.IDX_OFFSET_Y]
+
+        if (autoFrameToDest && imageWidth > 0 && imageHeight > 0) {
+            var minX = Float.POSITIVE_INFINITY
+            var maxX = Float.NEGATIVE_INFINITY
+            var minY = Float.POSITIVE_INFINITY
+            var maxY = Float.NEGATIVE_INFINITY
+            var vCount = 0
+            val imgWf = imageWidth.toFloat()
+            val imgHf = imageHeight.toFloat()
+            for (i in 0 until LANDMARK_COUNT) {
+                if (smoother.valid[i]) {
+                    val sx = smoother.normX[i] * imgWf
+                    val sy = smoother.normY[i] * imgHf
+                    if (sx.isFinite() && sy.isFinite()) {
+                        if (sx < minX) minX = sx
+                        if (sx > maxX) maxX = sx
+                        if (sy < minY) minY = sy
+                        if (sy > maxY) maxY = sy
+                        vCount++
+                    }
+                }
+            }
+            if (vCount >= 4 && maxY > minY) {
+                val rawH = (maxY - minY).coerceAtLeast(imgHf * 0.16f)
+                val rawW = (maxX - minX).coerceAtLeast(rawH * 0.42f)
+                val padTop = rawH * 0.18f
+                val padBot = rawH * 0.08f
+                val padSide = rawW * 0.22f
+                val targetSpanW = (rawW + padSide * 2f).coerceAtLeast(16f)
+                val targetSpanH = (rawH + padTop + padBot).coerceAtLeast(16f)
+                val targetCx = (minX + maxX) * 0.5f
+                val targetCy = ((minY - padTop) + (maxY + padBot)) * 0.5f
+                if (!hasPipFrame || !pipSpanH.isFinite() || pipSpanH <= 1f) {
+                    pipCenterX = targetCx
+                    pipCenterY = targetCy
+                    pipSpanW = targetSpanW
+                    pipSpanH = targetSpanH
+                    hasPipFrame = true
+                } else {
+                    val fAlpha = 0.14f
+                    pipCenterX += (targetCx - pipCenterX) * fAlpha
+                    pipCenterY += (targetCy - pipCenterY) * fAlpha
+                    pipSpanW += (targetSpanW - pipSpanW) * fAlpha
+                    pipSpanH += (targetSpanH - pipSpanH) * fAlpha
+                }
+                val boxScale = min(w / pipSpanW.coerceAtLeast(1f), h / pipSpanH.coerceAtLeast(1f))
+                scaledWidth = imgWf * boxScale
+                scaledHeight = imgHf * boxScale
+                offsetX = destRect.centerX() - pipCenterX * boxScale
+                offsetY = destRect.centerY() - pipCenterY * boxScale
+            }
+        }
 
         for (i in 0 until LANDMARK_COUNT) {
             valid[i] = smoother.valid[i]
@@ -646,32 +711,32 @@ class SkeletonStyleRenderer {
                     )
                     SEG_L_UPPER_ARM -> drawSignatureLimbSegment(
                         canvas, BodyLandmark.LEFT_SHOULDER.ordinal, BodyLandmark.LEFT_ELBOW.ordinal,
-                        r1 = 10.2f * bodyUnit * pal.limbScale, r2 = 8.0f * bodyUnit * pal.limbScale,
+                        r1 = 7.2f * bodyUnit * pal.limbScale, r2 = 5.6f * bodyUnit * pal.limbScale,
                         fill = pal.bodyFill, rim = leftAccent, u = u, drawEndJoint = true
                     )
                     SEG_L_FOREARM -> drawSignatureLimbSegment(
                         canvas, BodyLandmark.LEFT_ELBOW.ordinal, BodyLandmark.LEFT_WRIST.ordinal,
-                        r1 = 7.8f * bodyUnit * pal.limbScale, r2 = 5.6f * bodyUnit * pal.limbScale,
+                        r1 = 5.6f * bodyUnit * pal.limbScale, r2 = 4.2f * bodyUnit * pal.limbScale,
                         fill = pal.bodyFill, rim = leftAccent, u = u, drawEndJoint = true
                     )
                     SEG_R_UPPER_ARM -> drawSignatureLimbSegment(
                         canvas, BodyLandmark.RIGHT_SHOULDER.ordinal, BodyLandmark.RIGHT_ELBOW.ordinal,
-                        r1 = 10.2f * bodyUnit * pal.limbScale, r2 = 8.0f * bodyUnit * pal.limbScale,
+                        r1 = 7.2f * bodyUnit * pal.limbScale, r2 = 5.6f * bodyUnit * pal.limbScale,
                         fill = pal.bodyFill, rim = rightAccent, u = u, drawEndJoint = true
                     )
                     SEG_R_FOREARM -> drawSignatureLimbSegment(
                         canvas, BodyLandmark.RIGHT_ELBOW.ordinal, BodyLandmark.RIGHT_WRIST.ordinal,
-                        r1 = 7.8f * bodyUnit * pal.limbScale, r2 = 5.6f * bodyUnit * pal.limbScale,
+                        r1 = 5.6f * bodyUnit * pal.limbScale, r2 = 4.2f * bodyUnit * pal.limbScale,
                         fill = pal.bodyFill, rim = rightAccent, u = u, drawEndJoint = true
                     )
                     SEG_L_THIGH -> drawSignatureLimbSegment(
                         canvas, BodyLandmark.LEFT_HIP.ordinal, BodyLandmark.LEFT_KNEE.ordinal,
-                        r1 = 13.6f * bodyUnit * pal.limbScale, r2 = 10.0f * bodyUnit * pal.limbScale,
+                        r1 = 9.4f * bodyUnit * pal.limbScale, r2 = 6.8f * bodyUnit * pal.limbScale,
                         fill = pal.bodyFill, rim = leftAccent, u = u, drawEndJoint = true
                     )
                     SEG_L_SHIN -> drawSignatureLimbSegment(
                         canvas, BodyLandmark.LEFT_KNEE.ordinal, BodyLandmark.LEFT_ANKLE.ordinal,
-                        r1 = 9.8f * bodyUnit * pal.limbScale, r2 = 6.8f * bodyUnit * pal.limbScale,
+                        r1 = 6.8f * bodyUnit * pal.limbScale, r2 = 4.8f * bodyUnit * pal.limbScale,
                         fill = pal.bodyFill, rim = leftAccent, u = u, drawEndJoint = true
                     )
                     SEG_L_FOOT -> drawSignatureFoot(
@@ -679,12 +744,12 @@ class SkeletonStyleRenderer {
                     )
                     SEG_R_THIGH -> drawSignatureLimbSegment(
                         canvas, BodyLandmark.RIGHT_HIP.ordinal, BodyLandmark.RIGHT_KNEE.ordinal,
-                        r1 = 13.6f * bodyUnit * pal.limbScale, r2 = 10.0f * bodyUnit * pal.limbScale,
+                        r1 = 9.4f * bodyUnit * pal.limbScale, r2 = 6.8f * bodyUnit * pal.limbScale,
                         fill = pal.bodyFill, rim = rightAccent, u = u, drawEndJoint = true
                     )
                     SEG_R_SHIN -> drawSignatureLimbSegment(
                         canvas, BodyLandmark.RIGHT_KNEE.ordinal, BodyLandmark.RIGHT_ANKLE.ordinal,
-                        r1 = 9.8f * bodyUnit * pal.limbScale, r2 = 6.8f * bodyUnit * pal.limbScale,
+                        r1 = 6.8f * bodyUnit * pal.limbScale, r2 = 4.8f * bodyUnit * pal.limbScale,
                         fill = pal.bodyFill, rim = rightAccent, u = u, drawEndJoint = true
                     )
                     SEG_R_FOOT -> drawSignatureFoot(
@@ -753,70 +818,46 @@ class SkeletonStyleRenderer {
     }
 
     private fun applyAnatomicalRigClamp(torsoH: Float) {
-        if (torsoH <= 1f) return
+        if (!torsoH.isFinite() || torsoH <= 1f) return
+        // Maintain upright peak torso reference so forward-leaning speed sprints never shrink leg/arm bounds
+        refTorsoH = if (refTorsoH <= 1f || !refTorsoH.isFinite()) {
+            torsoH
+        } else {
+            max(refTorsoH * 0.998f, torsoH)
+        }
+        val baseH = max(torsoH, refTorsoH)
         clampBonePair(
-            BONE_UPPER_ARM,
             BodyLandmark.LEFT_SHOULDER.ordinal, BodyLandmark.LEFT_ELBOW.ordinal,
             BodyLandmark.RIGHT_SHOULDER.ordinal, BodyLandmark.RIGHT_ELBOW.ordinal,
-            torsoH, maxHardRatio = 0.85f
+            baseH * 1.05f
         )
         clampBonePair(
-            BONE_FOREARM,
             BodyLandmark.LEFT_ELBOW.ordinal, BodyLandmark.LEFT_WRIST.ordinal,
             BodyLandmark.RIGHT_ELBOW.ordinal, BodyLandmark.RIGHT_WRIST.ordinal,
-            torsoH, maxHardRatio = 0.80f
+            baseH * 1.00f
         )
         clampBonePair(
-            BONE_THIGH,
             BodyLandmark.LEFT_HIP.ordinal, BodyLandmark.LEFT_KNEE.ordinal,
             BodyLandmark.RIGHT_HIP.ordinal, BodyLandmark.RIGHT_KNEE.ordinal,
-            torsoH, maxHardRatio = 1.15f
+            baseH * 1.45f
         )
         clampBonePair(
-            BONE_SHIN,
             BodyLandmark.LEFT_KNEE.ordinal, BodyLandmark.LEFT_ANKLE.ordinal,
             BodyLandmark.RIGHT_KNEE.ordinal, BodyLandmark.RIGHT_ANKLE.ordinal,
-            torsoH, maxHardRatio = 1.10f
+            baseH * 1.40f
         )
         clampBonePair(
-            BONE_FOOT,
             BodyLandmark.LEFT_ANKLE.ordinal, BodyLandmark.LEFT_FOOT_INDEX.ordinal,
             BodyLandmark.RIGHT_ANKLE.ordinal, BodyLandmark.RIGHT_FOOT_INDEX.ordinal,
-            torsoH, maxHardRatio = 0.52f
+            baseH * 0.65f
         )
     }
 
     private fun clampBonePair(
-        slot: Int,
         pL: Int, cL: Int,
         pR: Int, cR: Int,
-        torsoH: Float,
-        maxHardRatio: Float
+        maxLen: Float
     ) {
-        var sumRatio = 0f
-        var cnt = 0
-        if (valid[pL] && valid[cL]) {
-            val d = hypot((px[cL] - px[pL]).toDouble(), (py[cL] - py[pL]).toDouble()).toFloat() / torsoH
-            if (d.isFinite() && d in 0.08f..maxHardRatio) {
-                sumRatio += d; cnt++
-            }
-        }
-        if (valid[pR] && valid[cR]) {
-            val d = hypot((px[cR] - px[pR]).toDouble(), (py[cR] - py[pR]).toDouble()).toFloat() / torsoH
-            if (d.isFinite() && d in 0.08f..maxHardRatio) {
-                sumRatio += d; cnt++
-            }
-        }
-        if (cnt > 0) {
-            val obs = sumRatio / cnt.toFloat()
-            calibratedBoneRatio[slot] = if (!hasCalibratedBone[slot]) obs else calibratedBoneRatio[slot] * 0.90f + obs * 0.10f
-            hasCalibratedBone[slot] = true
-        }
-        val maxLen = if (hasCalibratedBone[slot]) {
-            min(calibratedBoneRatio[slot] * 1.45f, maxHardRatio) * torsoH
-        } else {
-            maxHardRatio * torsoH
-        }
         clampSingleBone(pL, cL, maxLen)
         clampSingleBone(pR, cR, maxLen)
     }

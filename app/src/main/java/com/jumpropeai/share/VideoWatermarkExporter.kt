@@ -482,20 +482,27 @@ object VideoWatermarkExporter {
                                     canvas.drawRoundRect(cornerPipRect, cornerR, cornerR, cornerBorderPaint)
                                     val pad = (right - left) * 0.05f
                                     cornerInnerRect.set(left + pad, top + pad, right - pad, bottom - pad)
-                                    skeletonRenderer.drawInterpolated(
-                                        canvas = canvas,
-                                        frameA = frameA,
-                                        frameB = frameB,
-                                        timestampMs = timeMs,
-                                        destRect = cornerInnerRect,
-                                        style = exportConfig.skeletonStyle,
-                                        isAirborne = isAirborne,
-                                        fitCenter = true,
-                                        isLiveFrontCamera = false,
-                                        hologramOpacity = 1.0f,
-                                        signatureGender = exportConfig.signatureGender,
-                                        fadeAlpha = poseFadeAlpha
-                                    )
+                                    val pipClipSave = canvas.save()
+                                    try {
+                                        canvas.clipRect(cornerPipRect)
+                                        skeletonRenderer.drawInterpolated(
+                                            canvas = canvas,
+                                            frameA = frameA,
+                                            frameB = frameB,
+                                            timestampMs = timeMs,
+                                            destRect = cornerInnerRect,
+                                            style = exportConfig.skeletonStyle,
+                                            isAirborne = isAirborne,
+                                            fitCenter = true,
+                                            isLiveFrontCamera = false,
+                                            hologramOpacity = 1.0f,
+                                            signatureGender = exportConfig.signatureGender,
+                                            fadeAlpha = poseFadeAlpha,
+                                            autoFrameToDest = true
+                                        )
+                                    } finally {
+                                        canvas.restoreToCount(pipClipSave)
+                                    }
                                 }
                             }
                             ExportVisualMode.VIDEO_CLEAN -> Unit

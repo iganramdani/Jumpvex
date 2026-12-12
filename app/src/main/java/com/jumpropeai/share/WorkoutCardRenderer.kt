@@ -428,17 +428,24 @@ object WorkoutCardRenderer {
                         )
                         val pad = (right - left) * 0.05f
                         scratchRect2.set(left + pad, top + pad, right - pad, bottom - pad)
-                        renderer.draw(
-                            canvas = canvas,
-                            frame = repPose,
-                            destRect = scratchRect2,
-                            style = exportConfig.skeletonStyle,
-                            isAirborne = isAirborne,
-                            fitCenter = true,
-                            isLiveFrontCamera = false,
-                            hologramOpacity = 1.0f,
-                            signatureGender = exportConfig.signatureGender
-                        )
+                        val pipClipSave = canvas.save()
+                        try {
+                            canvas.clipRect(scratchRect)
+                            renderer.draw(
+                                canvas = canvas,
+                                frame = repPose,
+                                destRect = scratchRect2,
+                                style = exportConfig.skeletonStyle,
+                                isAirborne = isAirborne,
+                                fitCenter = true,
+                                isLiveFrontCamera = false,
+                                hologramOpacity = 1.0f,
+                                signatureGender = exportConfig.signatureGender,
+                                autoFrameToDest = true
+                            )
+                        } finally {
+                            canvas.restoreToCount(pipClipSave)
+                        }
                     }
                 }
                 ExportVisualMode.VIDEO_CLEAN -> Unit
