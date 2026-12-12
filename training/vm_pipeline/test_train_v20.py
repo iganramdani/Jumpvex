@@ -360,7 +360,7 @@ class TrainV20Tests(unittest.TestCase):
         x_swing[0, :, 12] = torch.tensor([(-1.0) ** i * 2.0 for i in range(40)])
         c_rope = studio._kinematic_coupling(x_rope)
         c_swing = studio._kinematic_coupling(x_swing)
-        self.assertEqual(c_rope.shape[-1], 15)
+        self.assertEqual(c_rope.shape[-1], 17)
         self.assertTrue(torch.isfinite(c_rope).all() and torch.isfinite(c_swing).all())
         self.assertLess(float(c_rope[0, 20, 9]), 0.05)
         self.assertGreater(float(c_swing[0, 20, 9]), 1.5)
@@ -422,7 +422,7 @@ class TrainV20Tests(unittest.TestCase):
         x_high[0, :, 23] = wave
         c_low = studio._kinematic_coupling(x_low)
         c_high = studio._kinematic_coupling(x_high)
-        self.assertEqual(c_low.shape[-1], 15)
+        self.assertEqual(c_low.shape[-1], 17)
         self.assertLess(float(c_low[0, 20, 11]), 0.05)
         self.assertGreater(float(c_high[0, 20, 11]), 1.0)
         self.assertGreater(float(c_high[0, 20, 10]), 2.0)
@@ -449,6 +449,25 @@ class TrainV20Tests(unittest.TestCase):
         self.assertIn('p_wrist_y_drop', cfg['training'])
         self.assertIn('p_extra24_drop', cfg['training'])
         self.assertIn('ckpt_min_agg80', cfg['training'])
+
+
+    def test_exp033_plv_wrist_guard_and_antifp_selector(self):
+        studio = v20.StudioMultiScaleGru(hidden=16).eval()
+        t_idx = torch.arange(64, dtype=torch.float32)
+        sine = torch.sin(2.0 * 3.14159265 * 2.5 * t_idx / 30.0)
+        x_locked = torch.zeros((1, 64, v20.NUM_CHANNELS))
+        x_locked[0, :, 0] = sine
+        x_locked[0, :, 20] = sine + 1.5
+        c_locked = studio._kinematic_coupling(x_locked)
+        self.assertEqual(c_locked.shape[-1], 17)
+        self.assertTrue(torch.isfinite(c_locked).all())
+        self.assertGreater(float(c_locked[0, 32, 15]), 1.2)    # wy_guard_mu tracks elevated ch20 baseline
+        self.assertGreater(float(c_locked[0, 32, 16]), 0.70)   # wh_plv locks strongly to coherent oscillation
+        self.assertLessEqual(float(c_locked[0, 32, 16]), 1.0)
+        # Anti-FP checkpoint selector prefers mature Fold-1 epoch with ~40% lower neg_fp50 over premature epoch 15
+        ep15_raw = v20.checkpoint_selection_score(val_mean=1.1224, agg80=0.40, val_neg_max=0.945, val_neg_over50=0.0388)
+        ep30_mat = v20.checkpoint_selection_score(val_mean=1.3176, agg80=0.53, val_neg_max=0.982, val_neg_over50=0.0276)
+        self.assertGreater(ep30_mat, ep15_raw)
 
 if __name__ == '__main__':
     unittest.main()

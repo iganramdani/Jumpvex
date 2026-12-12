@@ -1,9 +1,9 @@
 {
-  "experiment_id": "exp-032a-v21-24ch-phase-hipx-elbow-sniper",
-  "parent_run_id": "kaggle-b14-exp031b",
+  "experiment_id": "exp-033a-v21-22ch-plv-guard-antifp-sel",
+  "parent_run_id": "kaggle-b15-exp032b",
   "author": "agent",
-  "hypothesis": "Upgrading the JVF8/Kotlin feature schema from 22 to 24 channels with pure-2D hipLateralSpeed (ch22, AUROC 0.719 vs Top-7 neg) and elbowHipDist (ch23, AUROC 0.719 vs Top-7 / 0.738 vs all neg) plus ONNX-safe 31-frame Wrist-to-Hip Phase Coupling (AUROC 0.793 vs all neg) in _kinematic_coupling (12->15 ch) on top of the record exp-031B sniper baseline (71.59% Strict, 234 FP) will push OOF Strict Acc past 74% and slash the remaining 6 hard negatives below 160 total FP.",
-  "code_diff_summary": "Sync exp-031A/B Kaggle logs to Flight Recorder (31 runs); upgrade JVF8/Kotlin schema 22->24 channels (ch22 hipLateralSpeed, ch23 elbowHipDist) across extract_poses.py and KinematicSignalExtractor.kt; extend StudioMultiScaleGru._kinematic_coupling (12->15 ch) with ONNX-safe Wrist-to-Hip Phase Coupling + hipLateralSpeed rolling mean + elbowHipDist rolling volatility and add mask_extra24/p_extra24_drop control-arm masking in train_v20.py + paired tests; configure exp-032A (Opsi B: full 24-ch + Phase Coupling) vs exp-032B (Opsi A: 22-ch + Phase Coupling control via p_extra24_drop=1.0) A/B duel.",
+  "hypothesis": "Upgrading the record exp-032B 22-ch champion (72.64% Strict, 288 FP, p_extra24_drop=1.0) with zero-schema ONNX-safe analytic Wrist-to-Hip PLV (AUROC 0.842 All / 0.701 Top-7), 31-frame Wrist Guard Mean (AUROC 0.727 Top-7), and the stronger anti-FP checkpoint selector (val_neg_over50 weight 2.5->6.0) will fix Fold-1 premature epoch-15 selection, cut total NegFP below 160, and push OOF Strict Acc past 74.0%.",
+  "code_diff_summary": "Sync exp-032A/B Kaggle logs to Flight Recorder (33 runs); upgrade ch22 across extract_poses.py and KinematicSignalExtractor.kt from raw hipLateralSpeed to dimensionless comVertKeRatio (15-frame causal EMA, AUROC 0.845 All / 0.707 Top-7); extend StudioMultiScaleGru._kinematic_coupling (15->17 ch) with ONNX-safe wy_guard_mu and analytic wh_plv; strengthen checkpoint_selection_score neg_fp50 penalty (2.5->6.0) and add paired unit tests; configure exp-033A (Slot 1: 22-ch Champion + PLV/Guard/Selector via p_extra24_drop=1.0) vs exp-033B (Slot 2: 24-ch comVertKeRatio + PLV/Guard/Selector with p_extra24_drop=0.25).",
   "model": {
     "studio_arch": "v20",
     "studio_hidden": 48,
@@ -27,9 +27,9 @@
     "p_audio_dropout": 0.35,
     "p_ch19_drop": 0.05,
     "p_wrist_y_drop": 0.0,
-    "p_extra24_drop": 0.0,
-    "ckpt_min_agg80": 0.20,
+    "p_extra24_drop": 1.0,
+    "ckpt_min_agg80": 0.2,
     "feature_noise_std": 0.06,
-    "time_mask_prob": 0.10
+    "time_mask_prob": 0.1
   }
 }

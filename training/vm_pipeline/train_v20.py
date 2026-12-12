@@ -136,7 +136,7 @@ class StudioMultiScaleGru(nn.Module):
         self.register_buffer('channel_mask', ch_mask)
         self.shuffle_veto_scale = float(shuffle_veto_scale)
         self.shuffle_veto_thresh = float(shuffle_veto_thresh)
-        self.stem = nn.Linear(in_ch + 15, hidden)
+        self.stem = nn.Linear(in_ch + 17, hidden)
         self.gru = nn.GRU(hidden, hidden // 2, num_layers=2, batch_first=True, bidirectional=True, dropout=0.25)
         self.convs = nn.ModuleList(nn.Conv1d(hidden, hidden, 3, padding=d, dilation=d) for d in (1, 2, 4))
         se_mid = max(8, hidden // 4)
@@ -158,7 +158,7 @@ class StudioMultiScaleGru(nn.Module):
 
     @staticmethod
     def _kinematic_coupling(normed: torch.Tensor) -> torch.Tensor:
-        """Compute 15 ONNX-safe physical & 2nd-order kinematic invariants from normalized 24-ch pose."""
+        """Compute 17 ONNX-safe physical & 2nd-order kinematic invariants from normalized 24-ch pose."""
         diff = F.pad(normed[:, 1:, :] - normed[:, :-1, :], (0, 0, 1, 0))
         acc = F.pad(diff[:, 1:, :] - diff[:, :-1, :], (0, 0, 1, 0))
         d_ank_l, d_ank_r = diff[..., 2], diff[..., 3]
@@ -173,24 +173,44 @@ class StudioMultiScaleGru(nn.Module):
         wz_mu = F.avg_pool1d(wz, kernel_size=31, stride=1, padding=15)
         wz_var = F.avg_pool1d((wz - wz_mu).pow(2), kernel_size=31, stride=1, padding=15)
         wz_vol = torch.sqrt(wz_var.clamp(min=1e-6)).squeeze(1).clamp(0.0, 8.0)
-        # Pure 2D vertical wrist (ch20 wristMidYRelHip) velocity + 31-frame rolling volatility + wrist-to-hip phase lock (AUC=0.793)
+        # Pure 2D vertical wrist (ch20 wristMidYRelHip) velocity + rolling volatility + guard height + phase lock + analytic PLV
         if normed.shape[-1] >= 22:
             d_wy_mid = diff[..., 20].abs().clamp(0.0, 8.0)
             wy = normed[..., 20:21].transpose(1, 2)
             wy_mu = F.avg_pool1d(wy, kernel_size=31, stride=1, padding=15)
             wy_var = F.avg_pool1d((wy - wy_mu).pow(2), kernel_size=31, stride=1, padding=15)
             wy_vol = torch.sqrt(wy_var.clamp(min=1e-6)).squeeze(1).clamp(0.0, 8.0)
+            wy_guard_mu = wy_mu.squeeze(1).clamp(-8.0, 8.0)
             d_hip_t = diff[..., 0:1].transpose(1, 2)
             d_wy_t = diff[..., 20:21].transpose(1, 2)
             wh_cov = F.avg_pool1d(d_hip_t * d_wy_t, kernel_size=31, stride=1, padding=15)
             dh_rms = torch.sqrt(F.avg_pool1d(d_hip_t.pow(2), kernel_size=31, stride=1, padding=15).clamp(min=1e-6))
             dw_rms = torch.sqrt(F.avg_pool1d(d_wy_t.pow(2), kernel_size=31, stride=1, padding=15).clamp(min=1e-6))
             wh_phase = (wh_cov.abs() / (dh_rms * dw_rms).clamp(min=1e-6)).squeeze(1).clamp(0.0, 1.0)
+            # ONNX-safe shift-invariant analytic Phase-Locking Value (PLV) between hip (ch00) and wrist (ch20)
+            hp = normed[..., 0:1].transpose(1, 2)
+            hp_mu = F.avg_pool1d(hp, kernel_size=31, stride=1, padding=15)
+            hp_u = hp - hp_mu
+            hp_u_rms = torch.sqrt(F.avg_pool1d(hp_u.pow(2), kernel_size=31, stride=1, padding=15).clamp(min=1e-6))
+            hp_re = hp_u / hp_u_rms
+            hp_im = d_hip_t / dh_rms
+            wy_u = wy - wy_mu
+            wy_u_rms = torch.sqrt(wy_var.clamp(min=1e-6))
+            wy_re = wy_u / wy_u_rms
+            wy_im = d_wy_t / dw_rms
+            cr = wy_re * hp_re + wy_im * hp_im
+            ci = wy_im * hp_re - wy_re * hp_im
+            cm = torch.sqrt((cr.pow(2) + ci.pow(2)).clamp(min=1e-6))
+            plv_re = F.avg_pool1d(cr / cm, kernel_size=31, stride=1, padding=15)
+            plv_im = F.avg_pool1d(ci / cm, kernel_size=31, stride=1, padding=15)
+            wh_plv = torch.sqrt((plv_re.pow(2) + plv_im.pow(2)).clamp(min=1e-6)).squeeze(1).clamp(0.0, 1.0)
         else:
             d_wy_mid = torch.zeros_like(d_w_z)
             wy_vol = torch.zeros_like(wz_vol)
             wh_phase = torch.zeros_like(wz_vol)
-        # 24-ch extra kinematic invariants: ch22 hipLateralSpeed rolling mean (AUC=0.719 Top-7) + ch23 elbowHipDist volatility (AUC=0.738)
+            wy_guard_mu = torch.zeros_like(wz_vol)
+            wh_plv = torch.zeros_like(wz_vol)
+        # 24-ch extra kinematic invariants: ch22 comVertKeRatio rolling mean (AUC=0.845 All / 0.707 Top-7) + ch23 elbowHipDist volatility
         if normed.shape[-1] >= 24:
             hl = normed[..., 22:23].transpose(1, 2)
             hl_mu = F.avg_pool1d(hl, kernel_size=31, stride=1, padding=15).squeeze(1).clamp(-8.0, 8.0)
@@ -215,8 +235,10 @@ class StudioMultiScaleGru(nn.Module):
             d_wy_mid,                                                   # 10: 2D wristMidYRelHip vertical velocity
             wy_vol,                                                     # 11: local 31-frame 2D wristMidYRelHip volatility
             wh_phase,                                                   # 12: 31-frame wrist-to-hip vertical phase coupling
-            hl_mu,                                                      # 13: 31-frame rolling mean of hipLateralSpeed (ch22)
+            hl_mu,                                                      # 13: 31-frame rolling mean of comVertKeRatio (ch22)
             el_vol,                                                     # 14: 31-frame rolling volatility of elbowHipDist (ch23)
+            wy_guard_mu,                                                # 15: 31-frame rolling mean of wristMidYRelHip (anti-boxing guard)
+            wh_plv,                                                     # 16: ONNX-safe analytic wrist-to-hip Phase-Locking Value (PLV)
         ], dim=-1)
 
     def forward_with_shuffle(self, features: torch.Tensor):
@@ -447,8 +469,8 @@ def checkpoint_selection_score(
 ) -> float:
     """Higher-is-better OOF checkpoint score balancing capped peak readiness against negative leakage and val_loss."""
     neg_spike = max(0.0, float(val_neg_max) - 0.70)
-    ready = 0.50 * min(float(agg80), 0.60)
-    return ready - 0.60 * neg_spike - 2.5 * float(val_neg_over50) - 0.80 * float(val_mean)
+    ready = 0.60 * min(float(agg80), 0.60)
+    return ready - 0.60 * neg_spike - 6.0 * float(val_neg_over50) - 0.55 * float(val_mean)
 
 
 def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=None,

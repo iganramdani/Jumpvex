@@ -69,7 +69,7 @@ CHANNEL_NAMES = [
     "opticalSubFootRopeEnergy",# 19
     "wristMidYRelHip",        # 20 (pure 2D vertical wrist height above hip, normalized by torso scale)
     "wristDiffYNorm",         # 21 (pure 2D vertical left-minus-right wrist asymmetry, normalized by torso scale)
-    "hipLateralSpeed",        # 22 (pure 2D horizontal hip travel speed per frame, normalized by torso scale)
+    "comVertKeRatio",         # 22 (pure 2D dimensionless vertical-to-total hip kinetic energy ratio 0..1, 15-frame EMA)
     "elbowHipDist",           # 23 (pure 2D mean elbow-to-hip Euclidean distance, normalized by torso scale)
 ]
 NUM_CHANNELS = len(CHANNEL_NAMES)
@@ -417,6 +417,9 @@ def extract_20ch_from_pose_tsv(
     drop_cnt = [0] * 17
     prev_ank_y = None
     prev_hip_x = None
+    prev_hip_y = None
+    ema_hip_vy2 = 0.0
+    ema_hip_vx2 = 0.0
 
     for t, (ts, opt_subfoot, vals) in enumerate(rows):
         ts_arr[t] = ts
@@ -526,12 +529,17 @@ def extract_20ch_from_pose_tsv(
             hip_x = l_hip[0] if l_hip else r_hip[0]
         else:
             hip_x = None
-        if hip_x is not None and prev_hip_x is not None:
-            ch[22] = float(np.clip(abs(hip_x - prev_hip_x) / scale, 0.0, 2.0))
+        if hip_x is not None and prev_hip_x is not None and prev_hip_y is not None:
+            dx_hip = (hip_x - prev_hip_x) / scale
+            dy_hip = (hip_y - prev_hip_y) / scale
+            ema_hip_vx2 = ema_hip_vx2 * 0.875 + (dx_hip * dx_hip) * 0.125
+            ema_hip_vy2 = ema_hip_vy2 * 0.875 + (dy_hip * dy_hip) * 0.125
+            ch[22] = float(np.clip(ema_hip_vy2 / (ema_hip_vy2 + ema_hip_vx2 + 1e-6), 0.0, 1.0))
         else:
             ch[22] = 0.0
         if hip_x is not None:
             prev_hip_x = hip_x
+            prev_hip_y = hip_y
         d_el_l = math.hypot(l_elb[0] - l_hip[0], l_elb[1] - l_hip[1]) / scale if (l_elb and l_hip) else None
         d_el_r = math.hypot(r_elb[0] - r_hip[0], r_elb[1] - r_hip[1]) / scale if (r_elb and r_hip) else None
         if d_el_l is not None and d_el_r is not None:
@@ -571,7 +579,7 @@ def synthesize_mlkit_domain_features(ts: np.ndarray, mp_feats: np.ndarray, seed:
         out[:, 20:22] += rng.normal(0.0, 0.015, size=(out.shape[0], 2)).astype(np.float32)
     if out.shape[1] >= 24:
         out[:, 22:24] += rng.normal(0.0, 0.012, size=(out.shape[0], 2)).astype(np.float32)
-        out[:, 22] = np.clip(out[:, 22], 0.0, 2.0)
+        out[:, 22] = np.clip(out[:, 22], 0.0, 1.0)
         out[:, 23] = np.clip(out[:, 23], 0.0, 3.0)
 
     # 4. Remap meanDistalConf toward ML Kit inFrameLikelihood distribution

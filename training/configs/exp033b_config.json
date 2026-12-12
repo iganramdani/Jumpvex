@@ -1,0 +1,35 @@
+{
+  "experiment_id": "exp-033b-v21-24ch-comke-plv-drop25",
+  "parent_run_id": "kaggle-b15-exp032b",
+  "author": "agent",
+  "hypothesis": "Enabling the dimensionless ch22 comVertKeRatio (AUROC 0.845 All / 0.707 Top-7) and ch23 elbowHipDist with protective p_extra24_drop=0.25 alongside the exp-033A PLV, Wrist Guard Mean, and anti-FP checkpoint selector will eliminate exp-032A's positive-video collapse while beating exp-033A on boxing/track hard-negative rejection and pushing OOF Strict Acc past 74.5%.",
+  "code_diff_summary": "Paired Kaggle Slot 2 [SIG-10] 24-ch Physics Lab arm for exp-033A: identical 17-ch _kinematic_coupling (wy_guard_mu + analytic wh_plv) and anti-FP checkpoint selector, enabling upgraded ch22 comVertKeRatio + ch23 elbowHipDist with p_extra24_drop=0.25 regularization.",
+  "model": {
+    "studio_arch": "v20",
+    "studio_hidden": 48,
+    "shuffle_veto_scale": 5.5,
+    "shuffle_veto_thresh": 0.35,
+    "margin_weight": 3.5,
+    "shuffle_loss_weight": 0.75,
+    "head_dropout": 0.45
+  },
+  "training": {
+    "epochs": 100,
+    "oof_epochs": 55,
+    "batch_size": 64,
+    "lr": 0.0008,
+    "weight_decay": 0.03,
+    "warmup_epochs": 5,
+    "pos_weight": 3.5,
+    "focal_gamma": 0.25,
+    "count_loss_weight": 0.35,
+    "hard_neg_mult": 3.5,
+    "p_audio_dropout": 0.35,
+    "p_ch19_drop": 0.05,
+    "p_wrist_y_drop": 0.0,
+    "p_extra24_drop": 0.25,
+    "ckpt_min_agg80": 0.2,
+    "feature_noise_std": 0.06,
+    "time_mask_prob": 0.1
+  }
+}
