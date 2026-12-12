@@ -14,7 +14,7 @@ class TestV20AuditParity(unittest.TestCase):
     def test_session_split_tolerates_vfr_jitter(self):
         # VFR frame drops under 1000 ms (120 ms, 450 ms, 850 ms) must stay in 1 session
         timestamps = [0, 33, 153, 186, 636, 669, 1519, 1552]
-        features = np.zeros((len(timestamps), 20), dtype=np.float32)
+        features = np.zeros((len(timestamps), train_v20.NUM_CHANNELS), dtype=np.float32)
         features[:, 15] = 0.9
         features[0::2, 0] = 0.05
         features[0::2, 2] = 0.08
@@ -29,7 +29,7 @@ class TestV20AuditParity(unittest.TestCase):
         torch.manual_seed(0)
         model = train_v20.StudioMultiScaleGru()
         model.eval()
-        x = torch.randn(2, 64, 20)
+        x = torch.randn(2, 64, train_v20.NUM_CHANNELS)
         # Zero out audio (16:18) and optical (18:20) channels (muted / dark)
         x_muted = x.clone()
         x_muted[..., 16:20] = 0.0
@@ -42,7 +42,7 @@ class TestV20AuditParity(unittest.TestCase):
 
     def test_studio_only_validation_does_not_crash(self):
         rng = np.random.default_rng(7)
-        feat = rng.normal(0.0, 0.2, size=(200, 20)).astype(np.float32)
+        feat = rng.normal(0.0, 0.2, size=(200, train_v20.NUM_CHANNELS)).astype(np.float32)
         feat[:, 15] = 0.9
         rec = {
             "name": "synthetic_pos.mp4",
@@ -52,7 +52,7 @@ class TestV20AuditParity(unittest.TestCase):
             "is_ijrc": 0,
             "mode": "STANDARD",
         }
-        neg_feat = rng.normal(0.0, 0.1, size=(200, 20)).astype(np.float32)
+        neg_feat = rng.normal(0.0, 0.1, size=(200, train_v20.NUM_CHANNELS)).astype(np.float32)
         neg_feat[:, 15] = 0.9
         neg_rec = {
             "name": "synthetic_neg.mp4",
@@ -73,8 +73,8 @@ class TestV20AuditParity(unittest.TestCase):
         )
         self.assertIsNone(live)
         self.assertIsNotNone(studio)
-        self.assertEqual(mean.shape, (20,))
-        self.assertEqual(std.shape, (20,))
+        self.assertEqual(mean.shape, (train_v20.NUM_CHANNELS,))
+        self.assertEqual(std.shape, (train_v20.NUM_CHANNELS,))
 
     def test_aggregate_jump_scores_and_backbone_filter(self):
         import calibrate_ai08
