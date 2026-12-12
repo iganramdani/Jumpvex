@@ -289,7 +289,7 @@ class StudioMultiScaleGru(nn.Module):
             foot_pitch_mu,                                              # 22: 31-frame rolling mean of bilateral foot pitch (ch08/ch09, AUC 0.622)
         ], dim=-1)
 
-    def forward_with_shuffle(self, features: torch.Tensor):
+    def forward_with_shuffle(self, features: torch.Tensor, return_embed: bool = False):
         clean = torch.nan_to_num(features, nan=0.0, posinf=8.0, neginf=-8.0)
         normed = ((clean - self.norm_mean) / self.norm_std.clamp(min=1e-4)).clamp(-8.0, 8.0) * self.channel_mask
         coup = self._kinematic_coupling(normed)
@@ -317,6 +317,8 @@ class StudioMultiScaleGru(nn.Module):
             logits = torch.cat([raw_logits[..., :1] - veto, raw_logits[..., 1:3] - 0.6 * veto, raw_logits[..., 3:]], dim=-1)
         else:
             logits = raw_logits
+        if return_embed:
+            return logits, shuffle_logits, h_fused
         return logits, shuffle_logits
 
     def forward(self, features: torch.Tensor) -> torch.Tensor:
@@ -324,12 +326,16 @@ class StudioMultiScaleGru(nn.Module):
         return logits
 
 
-def event_peak_focal_loss(logits, targets, gamma=1.5, mask=None, pos_weight=3.0, valley_weight=0.0):
+def event_peak_focal_loss(logits, targets, gamma=1.5, mask=None, pos_weight=3.0, valley_weight=0.0,
+                          sample_weights=None, return_per_sample=False):
     """Stable soft-target focal BCE matching v18: pos_w on jump-peak channels 0..2, unit weight elsewhere."""
     if logits.shape != targets.shape:
         raise ValueError('logits and targets must have equal shapes')
     if logits.numel() == 0:
-        return _zero_loss(logits)
+        z = _zero_loss(logits)
+        if return_per_sample:
+            return z, torch.zeros((logits.shape[0],), device=logits.device, dtype=logits.dtype)
+        return z
     valid = torch.isfinite(logits) & torch.isfinite(targets)
     if mask is not None:
         valid = valid & torch.isfinite(mask) & (mask > 0)
@@ -369,7 +375,81 @@ def event_peak_focal_loss(logits, targets, gamma=1.5, mask=None, pos_weight=3.0,
             valley_boost[..., :3],
         )
         elem_w = elem_w * valley_boost
-    return (loss * elem_w).sum() / elem_w.sum().clamp(min=1e-6)
+    per_sample = None
+    if return_per_sample:
+        if loss.ndim == 3:
+            per_sample = (loss * elem_w).sum(dim=(1, 2)) / elem_w.sum(dim=(1, 2)).clamp(min=1e-6)
+        else:
+            per_sample = torch.full((loss.shape[0],), float(((loss * elem_w).sum() / elem_w.sum().clamp(min=1e-6)).item()),
+                                    device=loss.device, dtype=loss.dtype)
+    eff_w = elem_w
+    if sample_weights is not None and loss.ndim == 3:
+        sw = sample_weights.to(device=loss.device, dtype=loss.dtype).clamp(min=0.0).view(-1, 1, 1)
+        eff_w = elem_w * sw
+    scalar_loss = (loss * eff_w).sum() / eff_w.sum().clamp(min=1e-6)
+    if return_per_sample:
+        return scalar_loss, per_sample.detach()
+    return scalar_loss
+
+
+def supervised_contrastive_loss(embed, frame_hn, mask=None, temperature=0.10):
+    """Window-level Supervised Contrastive Loss (Khosla et al. 2020) separating positive skipping from hard negatives."""
+    if embed.numel() == 0 or embed.ndim != 3 or embed.shape[0] < 2:
+        return _zero_loss(embed)
+    bsz = embed.shape[0]
+    safe_e = torch.nan_to_num(embed, nan=0.0, posinf=0.0, neginf=0.0)
+    if mask is not None:
+        valid = (torch.nan_to_num(mask, nan=0.0) > 0).to(dtype=safe_e.dtype)
+        if valid.ndim == 2:
+            valid = valid.unsqueeze(-1)
+    else:
+        valid = torch.ones((bsz, embed.shape[1], 1), device=embed.device, dtype=safe_e.dtype)
+    denom = valid.sum(dim=1).clamp(min=1.0)
+    pooled = (safe_e * valid).sum(dim=1) / denom
+    z = F.normalize(pooled, dim=-1, eps=1e-6)
+    hn_2d = frame_hn.squeeze(-1) if frame_hn.ndim == 3 else frame_hn
+    hn_frac = (hn_2d.to(dtype=safe_e.dtype) * valid.squeeze(-1)).sum(dim=1) / denom.squeeze(-1)
+    labels = (hn_frac >= 0.5).long()
+    if int(labels.min().item()) == int(labels.max().item()):
+        return _zero_loss(embed)
+    temp = max(float(temperature), 1e-3)
+    sim = torch.matmul(z, z.transpose(0, 1)) / temp
+    eye = torch.eye(bsz, device=embed.device, dtype=torch.bool)
+    sim_max = sim.masked_fill(eye, -1e4).max(dim=1, keepdim=True).values.detach()
+    logits_sc = (sim - sim_max).clamp(-30.0, 30.0)
+    exp_sim = torch.exp(logits_sc).masked_fill(eye, 0.0)
+    log_prob = logits_sc - torch.log(exp_sim.sum(dim=1, keepdim=True).clamp(min=1e-6))
+    pos_mask = (labels.unsqueeze(0) == labels.unsqueeze(1)) & (~eye)
+    pos_cnt = pos_mask.sum(dim=1)
+    has_pos = pos_cnt > 0
+    if not bool(has_pos.any()):
+        return _zero_loss(embed)
+    mean_log_prob_pos = (pos_mask.to(log_prob.dtype) * log_prob).sum(dim=1) / pos_cnt.clamp(min=1).to(log_prob.dtype)
+    return (-mean_log_prob_pos[has_pos]).mean()
+
+
+def group_dro_batch_weights(dro_q, group_ids, min_mult=0.25, max_mult=4.0):
+    """Convert normalized Group DRO probability vector dro_q into bounded mean-1 batch sample weights."""
+    num_groups = max(1, int(dro_q.numel()))
+    mult = (dro_q * float(num_groups)).clamp(float(min_mult), float(max_mult))
+    wb = mult[group_ids]
+    return wb / wb.mean().clamp(min=1e-6)
+
+
+def update_group_dro_weights(dro_q, group_ids, sample_losses, eta=0.05):
+    """In-place exponentiated gradient ascent on Group DRO weights (Sagawa et al. 2020)."""
+    step = float(eta)
+    if step <= 0.0 or dro_q.numel() == 0 or group_ids.numel() == 0:
+        return dro_q
+    with torch.no_grad():
+        safe_l = torch.nan_to_num(sample_losses.detach(), nan=0.0, posinf=5.0, neginf=0.0).clamp(0.0, 5.0)
+        for g in torch.unique(group_ids):
+            g_idx = int(g.item())
+            if 0 <= g_idx < dro_q.numel():
+                g_mean = safe_l[group_ids == g].mean()
+                dro_q[g_idx] = dro_q[g_idx] * torch.exp((step * g_mean).clamp(-2.0, 2.0))
+        dro_q.div_(dro_q.sum().clamp(min=1e-6))
+    return dro_q
 
 
 def export_jvx9(model, norm_mean, norm_std, out_path):
@@ -417,16 +497,22 @@ def count_calibration_loss(logits, targets, mask=None):
 
 
 def make_windows(records, length=192, stride=96, neg_intervals=None,
-                 return_hard_neg=False, return_neg_frame_mask=False):
-    xs, ys, ms, nfs, positive, hard_neg = [], [], [], [], [], []
+                 return_hard_neg=False, return_neg_frame_mask=False,
+                 return_group_ids=False, groups_map=None):
+    xs, ys, ms, nfs, positive, hard_neg, gids = [], [], [], [], [], [], []
+    group_vocab = {}
     for rec in records:
         feats = np.nan_to_num(np.asarray(rec['feats'], dtype=np.float32), nan=0.0, posinf=8.0, neginf=-8.0)
         if feats.ndim != 2 or feats.shape[1] != NUM_CHANNELS or len(feats) == 0:
             continue
         is_zero_gt = int(rec.get('gt_jumps', 0)) == 0
+        base_name = str(rec.get('name', '')).removesuffix('#mlkit')
+        g_key = str((groups_map or {}).get(base_name, base_name))
+        if g_key not in group_vocab:
+            group_vocab[g_key] = len(group_vocab)
+        rec_gid = group_vocab[g_key]
         forbidden = np.zeros(len(feats), dtype=bool)
         if neg_intervals:
-            base_name = str(rec.get('name', '')).removesuffix('#mlkit')
             spans = neg_intervals.get(base_name)
             if spans and 'ts' in rec and len(rec['ts']) == len(feats):
                 ts_ms = np.asarray(rec['ts'], dtype=np.float64)
@@ -450,6 +536,7 @@ def make_windows(records, length=192, stride=96, neg_intervals=None,
             xs.append(x); ys.append(y); ms.append(m); nfs.append(nf)
             positive.append(is_pos)
             hard_neg.append(bool((is_zero_gt or has_forb) and not is_pos))
+            gids.append(rec_gid)
     if not xs:
         out = [torch.empty(0, length, NUM_CHANNELS), torch.empty(0, length, NUM_OUTPUTS),
                torch.empty(0, length, 1), np.empty(0, bool)]
@@ -457,6 +544,8 @@ def make_windows(records, length=192, stride=96, neg_intervals=None,
             out.append(np.empty(0, bool))
         if return_neg_frame_mask:
             out.append(torch.empty(0, length, 1))
+        if return_group_ids:
+            out.append(np.empty(0, np.int64))
         return tuple(out)
     out = [torch.from_numpy(np.stack(xs)), torch.from_numpy(np.stack(ys)),
            torch.from_numpy(np.stack(ms)), np.asarray(positive)]
@@ -464,6 +553,8 @@ def make_windows(records, length=192, stride=96, neg_intervals=None,
         out.append(np.asarray(hard_neg))
     if return_neg_frame_mask:
         out.append(torch.from_numpy(np.stack(nfs)))
+    if return_group_ids:
+        out.append(np.asarray(gids, dtype=np.int64))
     return tuple(out)
 
 
@@ -640,15 +731,20 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
           weight_decay=2e-3, p_audio_dropout=0.35, p_ch19_drop=0.70, head_dropout=0.25,
           studio_hidden=48, feature_noise_std=0.0, time_mask_prob=0.0,
           p_wrist_y_drop=0.0, p_extra24_drop=0.0, p_low_lift_aug=0.0, ckpt_min_agg80=0.20,
-          p_time_stretch=0.0, valley_weight=0.0, ohem_top_frac=0.0):
+          p_time_stretch=0.0, valley_weight=0.0, ohem_top_frac=0.0,
+          groups_map=None, supcon_weight=0.0, supcon_temp=0.10, group_dro_eta=0.0):
     if studio_only and live_only:
         raise ValueError('Cannot set both studio_only and live_only')
     torch.manual_seed(seed)
     np.random.seed(seed)
-    x_raw, y, m, positive, hard_neg, neg_frames = make_windows(
+    x_raw, y, m, positive, hard_neg, neg_frames, win_group_ids = make_windows(
         apply_reviewed_zero_jump_overrides(records),
         neg_intervals=neg_intervals, return_hard_neg=True, return_neg_frame_mask=True,
+        return_group_ids=True, groups_map=groups_map,
     )
+    win_group_ids_t = torch.from_numpy(win_group_ids).long()
+    num_dro_groups = max(1, int(win_group_ids.max()) + 1) if len(win_group_ids) else 1
+    dro_q = torch.ones(num_dro_groups, device=device, dtype=torch.float32) / float(num_dro_groups)
     if len(x_raw) == 0:
         raise ValueError('no nonempty training windows')
     valid_frames = x_raw[m.squeeze(-1) > 0]
@@ -719,6 +815,7 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                 continue
             xb_raw, yb, mb = x_raw[ids].to(device), y[ids].to(device), m[ids].to(device)
             nf_b = neg_frames[ids].to(device)
+            gb = win_group_ids_t[ids].to(device)
             xb_aug, yb_aug, _, mb_aug, nf_aug = apply_biomechanical_augment(
                 xb_raw, yb, is_live=False, norm_std=std_d,
                 p_mlkit_mask=0.50, p_audio_dropout=float(p_audio_dropout), fw=mb, hn_mask=nf_b,
@@ -755,26 +852,55 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
             loss = torch.tensor(0.0, device=device)
             ep_focal = ep_count = ep_margin = ep_shuf = 0.0
             if studio is not None:
+                use_supcon = float(supcon_weight) > 0.0 and hasattr(studio, 'forward_with_shuffle')
+                use_dro = float(group_dro_eta) > 0.0
+                dro_wb = group_dro_batch_weights(dro_q, gb) if use_dro else None
+                sc_loss = torch.tensor(0.0, device=device)
+                shuf_per_sample = None
                 if hasattr(studio, 'forward_with_shuffle'):
-                    studio_out, shuffle_logits = studio.forward_with_shuffle(xb_aug)
+                    if use_supcon:
+                        studio_out, shuffle_logits, h_embed = studio.forward_with_shuffle(xb_aug, return_embed=True)
+                        sc_loss = float(supcon_weight) * supervised_contrastive_loss(
+                            h_embed, frame_hn, mask=mb_aug, temperature=float(supcon_temp),
+                        )
+                    else:
+                        studio_out, shuffle_logits = studio.forward_with_shuffle(xb_aug)
                     shuf_target = frame_hn.float() * 0.90 + 0.05
                     valid_m = (mb_aug > 0).float()
                     shuf_bce = F.binary_cross_entropy_with_logits(
                         shuffle_logits.clamp(-30.0, 30.0), shuf_target, reduction='none'
                     )
-                    shuf_loss = float(shuffle_loss_weight) * (shuf_bce * valid_m).sum() / valid_m.sum().clamp(min=1.0)
+                    if use_dro:
+                        shuf_per_sample = (
+                            float(shuffle_loss_weight)
+                            * (shuf_bce * valid_m).sum(dim=(1, 2))
+                            / valid_m.sum(dim=(1, 2)).clamp(min=1.0)
+                        ).detach()
+                        shuf_w = valid_m * dro_wb.view(-1, 1, 1)
+                        shuf_loss = float(shuffle_loss_weight) * (shuf_bce * shuf_w).sum() / shuf_w.sum().clamp(min=1.0)
+                    else:
+                        shuf_loss = float(shuffle_loss_weight) * (shuf_bce * valid_m).sum() / valid_m.sum().clamp(min=1.0)
                 else:
                     studio_out = studio(xb_aug)
                     shuf_loss = torch.tensor(0.0, device=device)
-                f_loss = event_peak_focal_loss(
-                    studio_out, yb_aug, gamma=focal_gamma, mask=mb_aug,
-                    pos_weight=pos_weight, valley_weight=float(valley_weight),
-                )
+                if use_dro:
+                    f_loss, f_per_sample = event_peak_focal_loss(
+                        studio_out, yb_aug, gamma=focal_gamma, mask=mb_aug,
+                        pos_weight=pos_weight, valley_weight=float(valley_weight),
+                        sample_weights=dro_wb, return_per_sample=True,
+                    )
+                    dro_sample_loss = f_per_sample + (shuf_per_sample if shuf_per_sample is not None else 0.0)
+                    update_group_dro_weights(dro_q, gb, dro_sample_loss, eta=float(group_dro_eta))
+                else:
+                    f_loss = event_peak_focal_loss(
+                        studio_out, yb_aug, gamma=focal_gamma, mask=mb_aug,
+                        pos_weight=pos_weight, valley_weight=float(valley_weight),
+                    )
                 c_loss = float(count_loss_weight) * count_calibration_loss(studio_out, yb_aug, mask=mb_aug)
                 m_loss = float(margin_weight) * hard_negative_margin_loss(
                     studio_out, frame_hn, mask=mb_aug, channels=3, ohem_top_frac=float(ohem_top_frac),
                 )
-                loss = loss + f_loss + c_loss + m_loss + shuf_loss
+                loss = loss + f_loss + c_loss + m_loss + shuf_loss + sc_loss
                 ep_focal, ep_count, ep_margin, ep_shuf = (
                     float(f_loss.item()), float(c_loss.item()), float(m_loss.item()), float(shuf_loss.item())
                 )
@@ -998,6 +1124,9 @@ def main():
     p.add_argument('--p-time-stretch', type=float, default=None)
     p.add_argument('--valley-weight', type=float, default=None)
     p.add_argument('--ohem-top-frac', type=float, default=None)
+    p.add_argument('--supcon-weight', type=float, default=None)
+    p.add_argument('--supcon-temp', type=float, default=None)
+    p.add_argument('--group-dro-eta', type=float, default=None)
     args = p.parse_args()
     cfg_model, cfg_train = {}, {}
     if args.config is not None:
@@ -1036,6 +1165,9 @@ def main():
     args.p_time_stretch = float(_pick(args.p_time_stretch, cfg_train, 'p_time_stretch', 0.0))
     args.valley_weight = float(_pick(args.valley_weight, cfg_train, 'valley_weight', 0.0))
     args.ohem_top_frac = float(_pick(args.ohem_top_frac, cfg_train, 'ohem_top_frac', 0.0))
+    args.supcon_weight = float(_pick(args.supcon_weight, cfg_train, 'supcon_weight', 0.0))
+    args.supcon_temp = float(_pick(args.supcon_temp, cfg_train, 'supcon_temp', 0.10))
+    args.group_dro_eta = float(_pick(args.group_dro_eta, cfg_train, 'group_dro_eta', 0.0))
     if args.batch_size < 1 or (args.num_threads is not None and args.num_threads < 1):
         p.error('batch size and thread count must be positive')
     if (args.mode == 'oof-fold') != (args.fold_index is not None):
@@ -1051,7 +1183,8 @@ def main():
     if args.num_threads:
         torch.set_num_threads(args.num_threads)
     records = load_features_v18(args.features)
-    folds = validate_training_sources(records, load_verified_groups_map(args.groups), args.dataset_dir)
+    groups_map = load_verified_groups_map(args.groups)
+    folds = validate_training_sources(records, groups_map, args.dataset_dir)
     neg_intervals = load_negative_intervals_map(args.intervals) if args.intervals.exists() else None
     device = 'cuda' if torch.cuda.is_available() else 'cpu'
     args.out_dir.mkdir(parents=True, exist_ok=True)
@@ -1069,7 +1202,10 @@ def main():
               ckpt_min_agg80=args.ckpt_min_agg80,
               p_time_stretch=args.p_time_stretch,
               valley_weight=args.valley_weight,
-              ohem_top_frac=args.ohem_top_frac)
+              ohem_top_frac=args.ohem_top_frac,
+              supcon_weight=args.supcon_weight,
+              supcon_temp=args.supcon_temp,
+              group_dro_eta=args.group_dro_eta)
 
     if args.oof_epochs > 0 and args.mode != 'refit-final':
         oof_scores = {}
@@ -1080,7 +1216,7 @@ def main():
             _, fold_studio, _, _ = train(
                 [records[i] for i in tr_idx], epochs=args.oof_epochs, seed=42 + fold_idx,
                 device=device, val_records=[records[i] for i in va_idx], neg_intervals=neg_intervals,
-                batch_size=args.batch_size, studio_only=args.studio_only, **hp
+                batch_size=args.batch_size, studio_only=args.studio_only, groups_map=groups_map, **hp
             )
             fold_studio.eval()
             with torch.no_grad():
@@ -1105,12 +1241,12 @@ def main():
         live, studio, mean, std = train(
             records, epochs=args.epochs, batch_size=args.batch_size, device=device,
             val_records=None, neg_intervals=neg_intervals,
-            studio_only=args.studio_only, live_only=args.live_only, **hp
+            studio_only=args.studio_only, live_only=args.live_only, groups_map=groups_map, **hp
         )
     else:
         train_idx, val_idx = folds[0]
         live, studio, mean, std = train([records[i] for i in train_idx], epochs=args.epochs, batch_size=args.batch_size, device=device,
-                                        val_records=[records[i] for i in val_idx], neg_intervals=neg_intervals, **hp)
+                                        val_records=[records[i] for i in val_idx], neg_intervals=neg_intervals, groups_map=groups_map, **hp)
 
     if live is not None:
         export_jvx9(live, mean, std, args.out_dir / 'live_causal_v20.jvxmodel')
