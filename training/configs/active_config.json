@@ -1,9 +1,9 @@
 {
-  "experiment_id": "exp-052a-v21-24ch-h48-freestyle-163vid-newneg11",
+  "experiment_id": "exp-053a-v21-24ch-h48-freestyle-163vid-hn28",
   "parent_run_id": "kaggle-gpu-20261213-144355",
   "author": "agent",
-  "hypothesis": "Expanding the Pure Freestyle training dataset from 152 to 163 videos by adding 11 verified CLEAN hard-negative videos across 7 new creator groups (Jumping Jacks, Criss-Cross Jacks, High Knees, Butt Kicks, Jump Squats, dynamic warm-ups), while keeping the exact exp-050A champion recipe (72.91% Strict) with restored Lens #21 opt_rope_leg_diff and proven Wave 17 ckpt_min_epoch=11 + refit=40, will sharply cut OOF NegFP and push StrictAcc past 74.0%.",
-  "code_diff_summary": "Wave 18 Slot A: +11 CLEAN hard-negative videos (163 PF total, 116 groups, 0 holdout leaks) on restored exp-050A recipe + ckpt_min_epoch=11 + refit=40.",
+  "hypothesis": "Lowering hard_neg_mult from 3.5 to 2.8 on the expanded 163-video Pure Freestyle dataset restores the exact exp-050A effective hard-negative:positive frame ratio (~2.92x vs 3.00x), reversing the +21.7% negative flooding that collapsed VID_20261130_065845_547 (86->0/140) in Wave 18 while preserving the clean rejection of the 11 new hard-negative videos, recovering VolAcc >= 91.5% and StrictAcc >= 72.5%.",
+  "code_diff_summary": "Wave 19 Slot A: 163 PF dataset with rebalanced hard_neg_mult=2.8 (matching exp-050A 3.00x ratio) + merged 7 P0 / 10 P1 parity/Zero-GC/Rust audit fixes.",
   "model": {
     "studio_arch": "v20",
     "studio_hidden": 48,
@@ -27,7 +27,7 @@
     "focal_gamma": 0.25,
     "count_loss_weight": 0.35,
     "expected_count_weight": 0.0,
-    "hard_neg_mult": 3.5,
+    "hard_neg_mult": 2.8,
     "p_audio_dropout": 0.35,
     "p_ch19_drop": 0.0,
     "p_wrist_y_drop": 0.0,
