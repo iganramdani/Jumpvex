@@ -229,7 +229,7 @@ class OpticalRopeRustDiffTest {
                 thinRope.put(r * w + c, 200.toByte())
             }
         }
-        for (r in 6 until 18) {
+        for (r in 6 until 17) {
             for (c in 10 until 70) {
                 broadBlob.put(r * w + c, 200.toByte())
             }
@@ -251,7 +251,7 @@ class OpticalRopeRustDiffTest {
         val thinStreak = stateThin.getFloat(JumpvexNativeBridge.OPTICAL_OUT_STREAK_OFFSET)
         val blobStreak = stateBlob.getFloat(JumpvexNativeBridge.OPTICAL_OUT_STREAK_OFFSET)
         val blobSuppressed = stateBlob.getFloat(JumpvexNativeBridge.OPTICAL_OUT_FLICKER_SUPPRESSED_OFFSET)
-        val expectedBlobStreak = (90.0f - 45.0f * 0.38f) * 0.15f
+        val expectedBlobStreak = (90.0f - 41.25f * 0.38f) * 0.15f
 
         assertEquals(0.0f, blobSuppressed, 1e-6f)
         assertTrue("Thin 2-px rope must pass unattenuated (>100), got $thinStreak", thinStreak > 100.0f)

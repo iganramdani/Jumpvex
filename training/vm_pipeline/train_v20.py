@@ -1789,6 +1789,15 @@ def main():
             if not src_oof and oof_npz_path.is_file():
                 with np.load(oof_npz_path) as npz:
                     src_oof = {k: npz[k] for k in npz.files}
+            if not src_oof:
+                fold_npzs = sorted(args.out_dir.glob('oof_fold_*.npz'))
+                if fold_npzs:
+                    merged_folds = {}
+                    for fp in fold_npzs:
+                        with np.load(fp) as npz:
+                            for k in npz.files:
+                                merged_folds[k] = npz[k]
+                    src_oof = merged_folds
             if src_oof:
                 teacher_probs_map = {
                     k: (1.0 / (1.0 + np.exp(-np.clip(np.asarray(v, dtype=np.float32), -30.0, 30.0)))).astype(np.float32)
@@ -1796,6 +1805,8 @@ def main():
                 }
                 print(f"[v20] Enabled OOF Teacher-Student distillation for {len(teacher_probs_map)} videos "
                       f"(alpha={args.distill_alpha:.2f}, temp={args.distill_temp:.2f})", flush=True)
+            else:
+                print(f"[v20] WARNING: distill_alpha={args.distill_alpha:.2f} requested but no OOF teacher logits found in {args.out_dir}; falling back to supervised loss", flush=True)
         live, studio, mean, std = train(
             records, epochs=args.epochs, batch_size=args.batch_size, device=device,
             val_records=None, neg_intervals=neg_intervals,

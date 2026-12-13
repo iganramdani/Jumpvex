@@ -3416,11 +3416,11 @@ mod tests {
             thin_out.streak_energy
         );
 
-        // 2. Broad moving shoe/leg blob spanning 12/24 rows (50% > 45%) across 60/80 cols
-        //    (37.5% of total pixels so median delta remains 0 and is_ac_oscillation is false):
-        //    raw streak is ~72.9 -> attenuated by 0.15x to ~10.94.
+        // 2. Broad moving shoe/leg blob spanning 11/24 rows (45.83% > 45%) across 60/80 cols
+        //    (13/24 zero rows so median_row_signed_delta remains 0 and is_ac_oscillation is false):
+        //    mean_line = 11/24 * 90 = 41.25 -> raw streak = 90 - 41.25*0.38 = 74.325 -> 0.15x = 11.14875.
         let mut broad_blob = [80u8; 1920];
-        for r in 6..18 {
+        for r in 6..17 {
             for c in 10..70 {
                 broad_blob[r * w + c] = 200;
             }
@@ -3444,7 +3444,7 @@ mod tests {
             33.3,
         );
         assert!(!blob_out.is_flicker_suppressed);
-        let expected_blob_streak = (90.0f32 - 45.0f32 * 0.38f32) * 0.15f32;
+        let expected_blob_streak = (90.0f32 - 41.25f32 * 0.38f32) * 0.15f32;
         assert!(
             (blob_out.streak_energy - expected_blob_streak).abs() < 0.25,
             "Broad non-flickering blob must be attenuated by 0.15x (expected ~{}, got {})",
