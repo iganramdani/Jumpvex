@@ -296,6 +296,8 @@ class MLOpsGovernanceTests(unittest.TestCase):
     def test_termux_kaggle_watch_ghost_queue_guard_isolates_slots(self):
         import termux_kaggle_watch as w
 
+        self.assertEqual(w.GhostQueueGuard().timeout_sec, 10.0)
+        self.assertNotIn("next_shape = alternate_machine_shape(prev_shape)", Path(w.__file__).read_text(encoding="utf-8"))
         guard = w.GhostQueueGuard(timeout_sec=180.0, max_repush=2)
         slot_a = "jumpvex-v20-kaggle-gpu-retrain"
         slot_b = "jumpvex-v20-kaggle-gpu-retrain-b"

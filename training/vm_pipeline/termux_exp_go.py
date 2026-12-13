@@ -161,8 +161,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument("--slot-a-only", action="store_true", help="Push and watch only Slot A")
     parser.add_argument("--slot-b-only", action="store_true", help="Push and watch only Slot B")
     parser.add_argument("--gpu", choices=["auto", "t4"], default="auto", help="Initial Kaggle GPU pool: 'auto' (Gpu, default) or 't4' (NvidiaTeslaT4)")
-    parser.add_argument("--stagger-sec", type=int, default=30, help="Seconds to wait between Slot A and Slot B push (default 30s)")
-    parser.add_argument("--ghost-timeout", type=int, default=180, help="Ghost-queue auto-repush timeout in seconds (default 180s = 3m)")
+    parser.add_argument("--stagger-sec", type=int, default=0, help="Seconds to wait between Slot A and Slot B push (default 0s = immediate)")
+    parser.add_argument("--ghost-timeout", type=int, default=10, help="Ghost-queue auto-repush timeout in seconds (default 10s)")
     parser.add_argument("--skip-git", action="store_true", help="Skip git bundle pull and git push")
     parser.add_argument("--skip-watch", action="store_true", help="Skip launching termux_kaggle_watch.py")
     args = parser.parse_args(argv)
@@ -216,7 +216,7 @@ def main(argv: Optional[list[str]] = None) -> int:
 
     if not args.slot_a_only:
         if (repo / slot_b_rel).exists():
-            if pushed_a:
+            if pushed_a and args.stagger_sec > 0:
                 wait_stagger_before_slot_b(username, api_key, slot_a_slug, args.stagger_sec)
             nb_text_b = nb_text.replace(DEFAULT_CONFIG_REL, slot_b_rel)
             payload_b = build_kaggle_push_payload(

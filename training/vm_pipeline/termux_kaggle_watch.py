@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Termux one-command Kaggle GPU dual-slot watcher with 3-minute per-slot ghost-queue auto-heal,
-automatic Gpu <-> NvidiaTeslaT4 pool switching, Android notifications, and local X-Ray summary.
+"""Termux one-command Kaggle GPU dual-slot watcher with 10-second per-slot ghost-queue auto-heal
+locked to the same GPU pool (Gpu / T4 x2), Android notifications, and local X-Ray summary.
 """
 
 from __future__ import annotations
@@ -42,7 +42,7 @@ def alternate_machine_shape(current_shape: str) -> str:
 class GhostQueueGuard:
     """Independent per-slot ghost-queue detector with bounded auto-repush and manual fallback alert."""
 
-    def __init__(self, timeout_sec: float = 180.0, max_repush: int = 2) -> None:
+    def __init__(self, timeout_sec: float = 10.0, max_repush: int = 2) -> None:
         self.timeout_sec = max(0.0, float(timeout_sec))
         self.max_repush = max(0, int(max_repush))
         self.queued_since: dict[str, float] = {}
@@ -331,7 +331,7 @@ def main() -> int:
     parser.add_argument("--slot-b", default="jumpvex-v20-kaggle-gpu-retrain-b")
     parser.add_argument("--only-slot", choices=["both", "a", "b"], default="both", help="Watch both slots or a single slot")
     parser.add_argument("--gpu", choices=["auto", "t4"], default="auto", help="Initial GPU pool used on launch (auto-flips Gpu <-> NvidiaTeslaT4 on ghost queue)")
-    parser.add_argument("--ghost-timeout", type=int, default=180, help="Seconds in queued before auto-repush (default 180s = 3m; 0 disables)")
+    parser.add_argument("--ghost-timeout", type=int, default=10, help="Seconds in queued before auto-repush on same GPU pool (default 10s; 0 disables)")
     parser.add_argument("--max-repush", type=int, default=2, help="Max automatic single-slot repush retries per slot")
     parser.add_argument("--repo", type=Path, default=Path.cwd(), help="Jumpvex repository root for single-slot auto-repush")
     parser.add_argument("--slot-b-config", default="", help="Optional explicit Slot B config path relative to repo")
@@ -382,9 +382,9 @@ def main() -> int:
                 if action == "repush":
                     attempt = guard.repush_count.get(slug, 1)
                     prev_shape = slot_shapes.get(slug, initial_shape)
-                    next_shape = alternate_machine_shape(prev_shape)
+                    next_shape = prev_shape
                     print(
-                        f"[{ts}] GHOST QUEUE (>={args.ghost_timeout}s) on {tag} -> AUTO-SWITCH GPU {prev_shape} -> {next_shape} (#{attempt}/{args.max_repush}, other slot untouched)",
+                        f"[{ts}] GHOST QUEUE (>={args.ghost_timeout}s) on {tag} -> AUTO-REPUSH SAME GPU {next_shape} (#{attempt}/{args.max_repush}, other slot untouched)",
                         flush=True,
                     )
                     try:
@@ -402,8 +402,8 @@ def main() -> int:
                             slot_shapes[slug] = next_shape
                             print(f"[{ts}] AUTO-REPUSH {tag} OK ({next_shape}, v{ver_num}): {resp_txt[:120]}", flush=True)
                             _notify_android(
-                                f"Jumpvex {tag} Auto-Switch #{attempt}",
-                                f"Switched {prev_shape}->{next_shape} on {slug} (v{ver_num})",
+                                f"Jumpvex {tag} Auto-Repush #{attempt}",
+                                f"Repushed on {next_shape} for {slug} (v{ver_num})",
                             )
                         else:
                             print(f"[{ts}] AUTO-REPUSH {tag} REJECTED: {push_err}", flush=True)
@@ -426,12 +426,12 @@ def main() -> int:
                         )
                 elif action == "alert_manual":
                     print(
-                        f"[{ts}] GHOST QUEUE PERSISTING on {tag} after {args.max_repush} auto-switches -> Cancel ONLY {slug} in Kaggle Active Events!",
+                        f"[{ts}] GHOST QUEUE PERSISTING on {tag} after {args.max_repush} auto-repushes -> Cancel ONLY {slug} in Kaggle Active Events!",
                         flush=True,
                     )
                     _notify_android(
                         f"Jumpvex {tag} GHOST QUEUE!",
-                        f"Still queued after {args.max_repush} GPU switches. Cancel {slug} in Active Events.",
+                        f"Still queued after {args.max_repush} auto-repushes on {slot_shapes.get(slug, initial_shape)}. Cancel {slug} in Active Events.",
                     )
 
                 if status == "complete":
