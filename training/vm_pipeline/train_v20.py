@@ -136,7 +136,7 @@ class StudioMultiScaleGru(nn.Module):
     def __init__(self, in_ch=NUM_CHANNELS, out_ch=NUM_OUTPUTS, hidden=48,
                  shuffle_veto_scale=3.0, shuffle_veto_thresh=0.50, head_dropout=0.25,
                  mask_ch19=False, mask_wrist_y=False, mask_extra24=False,
-                 dilated_glu_tcn=False):
+                 dilated_glu_tcn=False, global_gatekeeper=False):
         super().__init__()
         self.register_buffer('norm_mean', torch.zeros(in_ch))
         self.register_buffer('norm_std', torch.ones(in_ch))
@@ -153,6 +153,8 @@ class StudioMultiScaleGru(nn.Module):
         self.shuffle_veto_scale = float(shuffle_veto_scale)
         self.shuffle_veto_thresh = float(shuffle_veto_thresh)
         self.dilated_glu_tcn = bool(dilated_glu_tcn)
+        self.global_gatekeeper = bool(global_gatekeeper)
+        self._last_clip_gate_logit = None
         self.stem = nn.Linear(in_ch + 27, hidden)
         self.gru = nn.GRU(hidden, hidden // 2, num_layers=2, batch_first=True, bidirectional=True, dropout=0.25)
         tcn_dilations = (1, 2, 4, 8, 16) if self.dilated_glu_tcn else (1, 2, 4)
@@ -175,6 +177,17 @@ class StudioMultiScaleGru(nn.Module):
             nn.Dropout(0.35),
             nn.Linear(shuf_mid, 1),
         )
+        if self.global_gatekeeper:
+            gate_mid = max(8, hidden // 2)
+            self.clip_gate_attn = nn.Linear(hidden, 1)
+            self.clip_gate_head = nn.Sequential(
+                nn.Linear(hidden, gate_mid),
+                nn.SiLU(),
+                nn.Linear(gate_mid, 1),
+            )
+        else:
+            self.clip_gate_attn = None
+            self.clip_gate_head = None
 
     @staticmethod
     def _kinematic_coupling(normed: torch.Tensor, extended_lags: bool = False) -> torch.Tensor:
@@ -353,7 +366,8 @@ class StudioMultiScaleGru(nn.Module):
             plv_wy_ank,                                                 # 26: [SIG-10] analytic quadrature PLV between ch20 (wristMidYRelHip) & ch01 (ankleBounce)
         ], dim=-1)
 
-    def forward_with_shuffle(self, features: torch.Tensor, return_embed: bool = False):
+    def encode_sequence(self, features: torch.Tensor) -> torch.Tensor:
+        """Run shared normalization, kinematic coupling, BiGRU, multi-scale TCN, and local SE encoder."""
         clean = torch.nan_to_num(features, nan=0.0, posinf=8.0, neginf=-8.0)
         normed = ((clean - self.norm_mean) / self.norm_std.clamp(min=1e-4)).clamp(-8.0, 8.0) * self.channel_mask
         coup = self._kinematic_coupling(normed, extended_lags=self.dilated_glu_tcn)
@@ -374,7 +388,10 @@ class StudioMultiScaleGru(nn.Module):
         # Local ~1s temporal SE pooling keeps train (T=192) and full-session eval (T=600..3500) identical
         se_ctx = F.avg_pool1d(c_ms, kernel_size=31, stride=1, padding=15)
         se_scale = self.se(se_ctx)
-        h_fused = h + (c_ms * se_scale).transpose(1, 2)
+        return h + (c_ms * se_scale).transpose(1, 2)
+
+    def forward_with_shuffle(self, features: torch.Tensor, return_embed: bool = False):
+        h_fused = self.encode_sequence(features)
         raw_logits = self.head(self.head_drop(h_fused))
         # Pool ~1s (31f) local temporal context before shuffle_head (ONNX-safe; matches train/eval scale)
         shuf_ctx = F.avg_pool1d(h_fused.transpose(1, 2), kernel_size=31, stride=1, padding=15).transpose(1, 2)
@@ -389,6 +406,16 @@ class StudioMultiScaleGru(nn.Module):
             logits = torch.cat([raw_logits[..., :1] - veto, raw_logits[..., 1:3] - 0.6 * veto, raw_logits[..., 3:]], dim=-1)
         else:
             logits = raw_logits
+        if self.global_gatekeeper and self.clip_gate_attn is not None and self.clip_gate_head is not None:
+            attn_weights = torch.softmax(self.clip_gate_attn(h_fused), dim=1)
+            global_ctx = (h_fused * attn_weights).sum(dim=1)
+            clip_gate_logit = self.clip_gate_head(global_ctx)
+            if not torch.jit.is_tracing():
+                self._last_clip_gate_logit = clip_gate_logit
+            gate_bias = -F.softplus(-clip_gate_logit.clamp(-15.0, 15.0)).unsqueeze(1)
+            logits = torch.cat([logits[..., :3] + gate_bias, logits[..., 3:]], dim=-1)
+        elif not torch.jit.is_tracing():
+            self._last_clip_gate_logit = None
         if return_embed:
             return logits, shuffle_logits, h_fused
         return logits, shuffle_logits
@@ -635,10 +662,125 @@ def expected_count_loss(logits, targets, mask=None, beta=0.25):
     return F.smooth_l1_loss(pred_ratio[pos_pair], tgt_ratio[pos_pair], beta=float(beta), reduction='mean')
 
 
+def distillation_loss(student_logits, teacher_probs, mask=None, temperature=2.0, teacher_mask=None):
+    """Temperature-scaled Bernoulli KL distillation loss from Studio OOF soft probabilities."""
+    if student_logits.numel() == 0 or teacher_probs is None or student_logits.shape != teacher_probs.shape:
+        return _zero_loss(student_logits)
+    temp = max(1.0, float(temperature))
+    tp = teacher_probs.to(device=student_logits.device, dtype=student_logits.dtype)
+    valid = torch.isfinite(student_logits) & torch.isfinite(tp)
+    if mask is not None:
+        m_dev = mask.to(device=student_logits.device)
+        valid = valid & torch.isfinite(m_dev) & (m_dev > 0)
+    if teacher_mask is not None:
+        tm = teacher_mask.to(device=student_logits.device)
+        valid = valid & torch.isfinite(tm) & (tm > 0.5)
+    if not bool(valid.any()):
+        return _zero_loss(student_logits)
+    safe_s = torch.where(valid, student_logits, torch.zeros_like(student_logits)).clamp(-30.0, 30.0)
+    safe_tp = torch.where(valid, tp, torch.full_like(student_logits, 0.5)).clamp(1e-5, 1.0 - 1e-5)
+    t_logit = torch.logit(safe_tp)
+    soft_t = torch.sigmoid(t_logit / temp)
+    s_scaled = safe_s / temp
+    bce = F.binary_cross_entropy_with_logits(s_scaled, soft_t, reduction='none')
+    ent = -(soft_t * torch.log(soft_t.clamp(min=1e-6)) + (1.0 - soft_t) * torch.log((1.0 - soft_t).clamp(min=1e-6)))
+    kl = (bce - ent).clamp(min=0.0) * (temp * temp)
+    ch = student_logits.shape[-1]
+    ch_w = torch.ones(ch, device=student_logits.device, dtype=kl.dtype)
+    if ch >= 4:
+        ch_w[0:3] = 4.0
+        ch_w[3] = 2.0
+        if ch > 4:
+            ch_w[4:] = 0.25
+    elem_w = valid.to(kl.dtype) * ch_w
+    return (kl * elem_w).sum() / elem_w.sum().clamp(min=1e-6)
+
+
+def run_masked_motion_ssl_pretrain(model, loader, device, epochs, mask_ratio, lr, weight_decay, mask_ch19=False):
+    """Per-fold zero-leakage masked motion self-supervised pretraining on training windows only."""
+    n_epochs = int(epochs)
+    m_ratio = float(mask_ratio)
+    if n_epochs <= 0 or m_ratio <= 0.0 or model is None or not hasattr(model, 'encode_sequence'):
+        return 0.0
+    enc_dim = int(model.head.in_features)
+    in_ch = int(model.norm_mean.numel())
+    recon_head = nn.Linear(enc_dim, in_ch).to(device)
+    ssl_params = list(model.parameters()) + list(recon_head.parameters())
+    ssl_opt = torch.optim.AdamW(ssl_params, lr=float(lr), weight_decay=float(weight_decay))
+    ch_w = model.channel_mask.to(device=device, dtype=torch.float32).clone()
+    if mask_ch19 and in_ch >= 20:
+        ch_w[19] = 0.0
+    clamped_ratio = min(max(m_ratio, 0.05), 0.85)
+    final_mse = 0.0
+    model.train()
+    recon_head.train()
+    for ep in range(n_epochs):
+        ep_losses = []
+        for batch in loader:
+            if isinstance(batch, (tuple, list)):
+                xb = batch[0]
+                mb = batch[1] if len(batch) >= 2 else torch.ones((xb.shape[0], xb.shape[1], 1), dtype=xb.dtype)
+            else:
+                xb = batch
+                mb = torch.ones((xb.shape[0], xb.shape[1], 1), dtype=xb.dtype)
+            xb = xb.to(device)
+            mb = mb.to(device)
+            if xb.numel() == 0 or xb.ndim != 3 or xb.shape[1] < 4:
+                continue
+            bsz, t_len, _ = xb.shape
+            clean = torch.nan_to_num(xb, nan=0.0, posinf=8.0, neginf=-8.0)
+            norm_target = ((clean - model.norm_mean) / model.norm_std.clamp(min=1e-4)).clamp(-8.0, 8.0) * model.channel_mask
+            if mask_ch19 and in_ch >= 20:
+                norm_target = norm_target.clone()
+                norm_target[..., 19] = 0.0
+            valid_2d = (mb.squeeze(-1) > 0.5) if mb.ndim == 3 else (mb > 0.5)
+            ssl_mask = torch.zeros((bsz, t_len), dtype=torch.bool, device=device)
+            for b in range(bsz):
+                valid_len = int(valid_2d[b].sum().item())
+                if valid_len < 4:
+                    continue
+                target_masked = max(4, int(round(valid_len * clamped_ratio)))
+                max_span = min(10, valid_len)
+                min_span = min(4, max_span)
+                max_draws = max(1, (target_masked // max(1, min_span)) + 2)
+                for _ in range(max_draws):
+                    if int(ssl_mask[b].sum().item()) >= target_masked:
+                        break
+                    span = int(torch.randint(min_span, max_span + 1, (1,)).item())
+                    start = int(torch.randint(0, valid_len - span + 1, (1,)).item())
+                    ssl_mask[b, start:start + span] = True
+                ssl_mask[b] &= valid_2d[b]
+            if not bool(ssl_mask.any()):
+                continue
+            mean_fill = model.norm_mean.view(1, 1, -1).expand_as(clean)
+            xb_masked = torch.where(ssl_mask.unsqueeze(-1), mean_fill, clean)
+            h_enc = model.encode_sequence(xb_masked)
+            pred = recon_head(h_enc)
+            elem_mask = ssl_mask.unsqueeze(-1).to(pred.dtype) * ch_w.to(pred.dtype).view(1, 1, -1)
+            denom = elem_mask.sum()
+            if float(denom.item()) <= 0.0:
+                continue
+            sq_err = torch.nan_to_num((pred - norm_target.detach()).pow(2), nan=0.0, posinf=0.0, neginf=0.0)
+            ssl_loss = (sq_err * elem_mask).sum() / denom.clamp(min=1.0)
+            if not torch.isfinite(ssl_loss):
+                continue
+            ssl_opt.zero_grad()
+            ssl_loss.backward()
+            torch.nn.utils.clip_grad_norm_(ssl_params, 1.0)
+            ssl_opt.step()
+            ep_losses.append(float(ssl_loss.item()))
+        if ep_losses:
+            final_mse = sum(ep_losses) / len(ep_losses)
+            if ep == 0 or (ep + 1) % 10 == 0 or ep + 1 == n_epochs:
+                print(f"[v20] SSL pretrain epoch={ep + 1}/{n_epochs} mask_ratio={clamped_ratio:.2f} mse={final_mse:.4f}", flush=True)
+    return final_mse
+
+
 def make_windows(records, length=192, stride=96, neg_intervals=None,
                  return_hard_neg=False, return_neg_frame_mask=False,
-                 return_group_ids=False, groups_map=None):
-    xs, ys, ms, nfs, positive, hard_neg, gids = [], [], [], [], [], [], []
+                 return_group_ids=False, groups_map=None,
+                 teacher_probs_map=None, return_teacher_probs=False):
+    xs, ys, ms, nfs, tps, tms, positive, hard_neg, gids = [], [], [], [], [], [], [], [], []
     group_vocab = {}
     for rec in records:
         feats = np.nan_to_num(np.asarray(rec['feats'], dtype=np.float32), nan=0.0, posinf=8.0, neginf=-8.0)
@@ -661,18 +803,37 @@ def make_windows(records, length=192, stride=96, neg_intervals=None,
         targets = np.nan_to_num(build_count_calibrated_targets({**rec, 'feats': feats, 'forbidden_centers': forbidden}), nan=0.0)
         targets[forbidden, :4] = 0.0
         neg_frames_rec = np.ones(len(feats), dtype=np.float32) if is_zero_gt else forbidden.astype(np.float32)
+        t_rec = None
+        if teacher_probs_map:
+            rec_name = str(rec.get('name', ''))
+            cand = teacher_probs_map.get(rec_name)
+            if cand is None:
+                cand = teacher_probs_map.get(base_name)
+            if cand is not None:
+                cand_arr = np.asarray(cand, dtype=np.float32)
+                if cand_arr.shape == (len(feats), NUM_OUTPUTS):
+                    t_rec = cand_arr
         for start in range(0, len(feats), stride):
             end = min(start + length, len(feats))
             x = np.zeros((length, NUM_CHANNELS), np.float32)
             y = np.zeros((length, NUM_OUTPUTS), np.float32)
             m = np.zeros((length, 1), np.float32)
             nf = np.zeros((length, 1), np.float32)
+            tp = np.zeros((length, NUM_OUTPUTS), np.float32)
+            tm = np.zeros((length, 1), np.float32)
             x[:end-start], y[:end-start] = feats[start:end], targets[start:end]
             m[:end-start, 0] = 1.0
             nf[:end-start, 0] = neg_frames_rec[start:end]
+            if t_rec is not None:
+                t_slice = t_rec[start:end]
+                t_fin = np.isfinite(t_slice).all(axis=-1)
+                tp[:end-start] = np.nan_to_num(t_slice, nan=0.0, posinf=1.0, neginf=0.0)
+                tm[:end-start, 0] = t_fin.astype(np.float32)
             is_pos = bool((y[:, :3] > 0.5).any())
             has_forb = bool(forbidden[start:end].any())
             xs.append(x); ys.append(y); ms.append(m); nfs.append(nf)
+            if return_teacher_probs:
+                tps.append(tp); tms.append(tm)
             positive.append(is_pos)
             hard_neg.append(bool((is_zero_gt or has_forb) and not is_pos))
             gids.append(rec_gid)
@@ -685,6 +846,9 @@ def make_windows(records, length=192, stride=96, neg_intervals=None,
             out.append(torch.empty(0, length, 1))
         if return_group_ids:
             out.append(np.empty(0, np.int64))
+        if return_teacher_probs:
+            out.append(torch.empty(0, length, NUM_OUTPUTS))
+            out.append(torch.empty(0, length, 1))
         return tuple(out)
     out = [torch.from_numpy(np.stack(xs)), torch.from_numpy(np.stack(ys)),
            torch.from_numpy(np.stack(ms)), np.asarray(positive)]
@@ -694,6 +858,9 @@ def make_windows(records, length=192, stride=96, neg_intervals=None,
         out.append(torch.from_numpy(np.stack(nfs)))
     if return_group_ids:
         out.append(np.asarray(gids, dtype=np.int64))
+    if return_teacher_probs:
+        out.append(torch.from_numpy(np.stack(tps)))
+        out.append(torch.from_numpy(np.stack(tms)))
     return tuple(out)
 
 
@@ -874,16 +1041,28 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
           p_time_stretch=0.0, valley_weight=0.0, ohem_top_frac=0.0,
           groups_map=None, supcon_weight=0.0, supcon_temp=0.10, supcon_proj_dim=32,
           group_dro_eta=0.0, swa_start_frac=0.0, soup_top_k=0, low_lift_scale_min=0.55,
-          expected_count_weight=0.0):
+          expected_count_weight=0.0, global_gatekeeper=False, clip_gate_weight=0.35,
+          ssl_pretrain_epochs=0, ssl_mask_ratio=0.30,
+          distill_alpha=0.0, distill_temp=2.0, teacher_probs_map=None):
     if studio_only and live_only:
         raise ValueError('Cannot set both studio_only and live_only')
     torch.manual_seed(seed)
     np.random.seed(seed)
-    x_raw, y, m, positive, hard_neg, neg_frames, win_group_ids = make_windows(
-        apply_reviewed_zero_jump_overrides(records),
-        neg_intervals=neg_intervals, return_hard_neg=True, return_neg_frame_mask=True,
-        return_group_ids=True, groups_map=groups_map,
-    )
+    use_distill = (float(distill_alpha) > 0.0) and bool(teacher_probs_map)
+    if use_distill:
+        x_raw, y, m, positive, hard_neg, neg_frames, win_group_ids, teacher_probs, teacher_mask = make_windows(
+            apply_reviewed_zero_jump_overrides(records),
+            neg_intervals=neg_intervals, return_hard_neg=True, return_neg_frame_mask=True,
+            return_group_ids=True, groups_map=groups_map,
+            teacher_probs_map=teacher_probs_map, return_teacher_probs=True,
+        )
+    else:
+        x_raw, y, m, positive, hard_neg, neg_frames, win_group_ids = make_windows(
+            apply_reviewed_zero_jump_overrides(records),
+            neg_intervals=neg_intervals, return_hard_neg=True, return_neg_frame_mask=True,
+            return_group_ids=True, groups_map=groups_map,
+        )
+        teacher_probs, teacher_mask = None, None
     win_group_ids_t = torch.from_numpy(win_group_ids).long()
     num_dro_groups = max(1, int(win_group_ids.max()) + 1) if len(win_group_ids) else 1
     dro_q = torch.ones(num_dro_groups, device=device, dtype=torch.float32) / float(num_dro_groups)
@@ -911,9 +1090,22 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
             mask_wrist_y=(float(p_wrist_y_drop) >= 1.0),
             mask_extra24=(float(p_extra24_drop) >= 1.0),
             dilated_glu_tcn=(studio_arch == 'v21_glu'),
+            global_gatekeeper=bool(global_gatekeeper),
         ).to(device)
         studio.norm_mean.copy_(mean_d)
         studio.norm_std.copy_(std_d)
+        if int(ssl_pretrain_epochs) > 0 and float(ssl_mask_ratio) > 0.0:
+            ssl_loader = torch.utils.data.DataLoader(
+                torch.utils.data.TensorDataset(x_raw, m),
+                batch_size=max(1, int(batch_size)),
+                shuffle=True,
+            )
+            run_masked_motion_ssl_pretrain(
+                studio, ssl_loader, device=device,
+                epochs=int(ssl_pretrain_epochs), mask_ratio=float(ssl_mask_ratio),
+                lr=float(lr), weight_decay=float(weight_decay),
+                mask_ch19=(float(p_ch19_drop) >= 1.0),
+            )
     supcon_proj = None
     if studio is not None and float(supcon_weight) > 0.0 and hasattr(studio, 'forward_with_shuffle'):
         supcon_proj = SupConProjectionHead(int(studio_hidden), proj_dim=int(supcon_proj_dim)).to(device)
@@ -1035,7 +1227,7 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
             supcon_proj.train()
         if live is not None:
             live.train()
-        train_losses, focal_losses, count_losses, margin_losses, shuffle_losses, sc_losses, ec_losses = [], [], [], [], [], [], []
+        train_losses, focal_losses, count_losses, margin_losses, shuffle_losses, sc_losses, ec_losses, gate_losses, distill_losses = [], [], [], [], [], [], [], [], []
         ep_idx = epoch_window_indices(positive, hard_neg, seed=seed + epoch, hard_neg_mult=hard_neg_mult)
         for ids in np.array_split(ep_idx, max(1, (len(ep_idx) + batch_size - 1) // batch_size)):
             if not len(ids):
@@ -1043,14 +1235,25 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
             xb_raw, yb, mb = x_raw[ids].to(device), y[ids].to(device), m[ids].to(device)
             nf_b = neg_frames[ids].to(device)
             gb = win_group_ids_t[ids].to(device)
+            tp_b = teacher_probs[ids].to(device) if use_distill and teacher_probs is not None else None
+            tm_b = teacher_mask[ids].to(device) if use_distill and teacher_mask is not None else None
             xb_aug, yb_aug, _, mb_aug, nf_aug = apply_biomechanical_augment(
                 xb_raw, yb, is_live=False, norm_std=std_d,
                 p_mlkit_mask=0.50, p_audio_dropout=float(p_audio_dropout), fw=mb, hn_mask=nf_b,
             )
+            if tm_b is not None:
+                synth_hn = (nf_aug > 0.5) & ~(nf_b > 0.5)
+                if bool(synth_hn.any()):
+                    tm_b = tm_b.masked_fill(synth_hn, 0.0)
             if float(p_time_stretch) > 0.0:
+                yb_pre_ts = yb_aug if tm_b is not None else None
                 xb_aug, yb_aug, mb_aug, nf_aug = apply_time_stretch_positive_augment(
                     xb_aug, yb_aug, mb_aug, nf_aug, p_time_stretch=float(p_time_stretch),
                 )
+                if tm_b is not None and yb_pre_ts is not None:
+                    for b_i in range(yb_aug.shape[0]):
+                        if not torch.equal(yb_aug[b_i], yb_pre_ts[b_i]):
+                            tm_b[b_i].zero_()
             if float(p_low_lift_aug) > 0.0:
                 xb_aug = apply_low_lift_positive_augment(
                     xb_aug, nf_aug, p_low_lift_aug=float(p_low_lift_aug),
@@ -1080,7 +1283,8 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                     xb_aug[..., 23] = xb_aug[..., 23].masked_fill(ex_drop, 0.0)
             frame_hn = nf_aug > 0.5
             loss = torch.tensor(0.0, device=device)
-            ep_focal = ep_count = ep_margin = ep_shuf = ep_sc = ep_ec = 0.0
+            ep_focal = ep_count = ep_margin = ep_shuf = ep_sc = ep_ec = ep_gate = ep_distill = 0.0
+            d_alpha = min(max(float(distill_alpha), 0.0), 1.0) if use_distill else 0.0
             if studio is not None:
                 use_supcon = float(supcon_weight) > 0.0 and hasattr(studio, 'forward_with_shuffle')
                 use_dro = float(group_dro_eta) > 0.0
@@ -1136,9 +1340,31 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                 m_loss = float(margin_weight) * hard_negative_margin_loss(
                     studio_out, frame_hn, mask=mb_aug, channels=3, ohem_top_frac=float(ohem_top_frac),
                 )
-                loss = loss + f_loss + c_loss + ec_loss + m_loss + shuf_loss + sc_loss
-                ep_focal, ep_count, ep_margin, ep_shuf, ep_sc, ep_ec = (
-                    float(f_loss.item()), float(c_loss.item()), float(m_loss.item()), float(shuf_loss.item()), float(sc_loss.item()), float(ec_loss.item())
+                gate_loss = torch.tensor(0.0, device=device)
+                gate_logit = getattr(studio, '_last_clip_gate_logit', None)
+                if bool(global_gatekeeper) and float(clip_gate_weight) > 0.0 and gate_logit is not None:
+                    valid_y0 = torch.where(mb_aug > 0, yb_aug[..., 0:1], torch.zeros_like(yb_aug[..., 0:1])).squeeze(-1)
+                    clip_active = (valid_y0.max(dim=1).values > 0.5).float().unsqueeze(1)
+                    win_is_hn = frame_hn.squeeze(-1).any(dim=1, keepdim=True) if frame_hn.ndim == 3 else frame_hn.any(dim=1, keepdim=True)
+                    gate_w = torch.where(win_is_hn & (clip_active < 0.5), torch.full_like(clip_active, 2.0), torch.ones_like(clip_active))
+                    gate_bce = F.binary_cross_entropy_with_logits(
+                        gate_logit.clamp(-30.0, 30.0), clip_active, reduction='none'
+                    )
+                    gate_loss = float(clip_gate_weight) * (gate_bce * gate_w).sum() / gate_w.sum().clamp(min=1.0)
+                studio_sup = f_loss + c_loss + ec_loss + m_loss + shuf_loss + sc_loss + gate_loss
+                if d_alpha > 0.0 and tp_b is not None and tm_b is not None and bool((tm_b > 0.5).any()):
+                    sd_loss = distillation_loss(
+                        studio_out, tp_b, mask=mb_aug, temperature=float(distill_temp), teacher_mask=tm_b,
+                    )
+                    studio_total = (1.0 - d_alpha) * studio_sup + d_alpha * sd_loss
+                    ep_distill = float(sd_loss.item())
+                else:
+                    studio_total = studio_sup
+                loss = loss + studio_total
+                ep_focal, ep_count, ep_margin, ep_shuf, ep_sc, ep_ec, ep_gate = (
+                    float(f_loss.item()), float(c_loss.item()), float(m_loss.item()),
+                    float(shuf_loss.item()), float(sc_loss.item()), float(ec_loss.item()),
+                    float(gate_loss.item()),
                 )
             if live is not None:
                 live_out = live(((xb_aug - mean_d) / std_d).clamp(-8.0, 8.0))
@@ -1155,7 +1381,17 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                 lm_loss = float(margin_weight) * hard_negative_margin_loss(
                     live_out, frame_hn, mask=mb_aug, channels=3, ohem_top_frac=float(ohem_top_frac),
                 )
-                loss = loss + lf_loss + lc_loss + lec_loss + lm_loss
+                live_sup = lf_loss + lc_loss + lec_loss + lm_loss
+                if d_alpha > 0.0 and tp_b is not None and tm_b is not None and bool((tm_b > 0.5).any()):
+                    ld_loss = distillation_loss(
+                        live_out, tp_b, mask=mb_aug, temperature=float(distill_temp), teacher_mask=tm_b,
+                    )
+                    live_total = (1.0 - d_alpha) * live_sup + d_alpha * ld_loss
+                    if studio is None:
+                        ep_distill = float(ld_loss.item())
+                else:
+                    live_total = live_sup
+                loss = loss + live_total
                 if studio is None:
                     ep_focal, ep_count, ep_margin, ep_ec = (
                         float(lf_loss.item()), float(lc_loss.item()), float(lm_loss.item()), float(lec_loss.item())
@@ -1179,6 +1415,7 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
             focal_losses.append(ep_focal); count_losses.append(ep_count)
             margin_losses.append(ep_margin); shuffle_losses.append(ep_shuf)
             sc_losses.append(ep_sc); ec_losses.append(ep_ec)
+            gate_losses.append(ep_gate); distill_losses.append(ep_distill)
         scheduler.step()
         if use_swa and (epoch + 1) >= swa_start_epoch:
             swa_n += 1
@@ -1191,8 +1428,12 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
         s_mean = sum(shuffle_losses) / max(1, len(shuffle_losses))
         sc_mean = sum(sc_losses) / max(1, len(sc_losses))
         ec_mean = sum(ec_losses) / max(1, len(ec_losses))
+        g_mean = sum(gate_losses) / max(1, len(gate_losses))
+        d_mean = sum(distill_losses) / max(1, len(distill_losses))
         sc_tag = f" sc={sc_mean:.4f}" if float(supcon_weight) > 0.0 else ""
         ec_tag = f" expcnt={ec_mean:.4f}" if float(expected_count_weight) > 0.0 else ""
+        gate_tag = f" gate={g_mean:.4f}" if (bool(global_gatekeeper) and float(clip_gate_weight) > 0.0) else ""
+        distill_tag = f" distill={d_mean:.4f}" if use_distill else ""
         cur_lr = float(optimizer.param_groups[0]['lr'])
 
         if vx_raw is not None:
@@ -1239,7 +1480,7 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                                 top_k_studio.pop()
                 if epoch == 0 or (epoch + 1) % 10 == 0 or epoch + 1 == epochs:
                     print(f"[v20] epoch={epoch+1}/{epochs} lr={cur_lr:.2e} train={train_mean:.4f} "
-                          f"(focal={f_mean:.4f} count={c_mean:.4f} margin={m_mean:.4f} shuf={s_mean:.4f}{sc_tag}{ec_tag}) "
+                          f"(focal={f_mean:.4f} count={c_mean:.4f} margin={m_mean:.4f} shuf={s_mean:.4f}{sc_tag}{ec_tag}{gate_tag}{distill_tag}) "
                           f"val={val_mean:.4f} val_shuf={val_shuf_mean:.4f} val_max_p={val_max_p:.3f} "
                           f"val_pos_ratio={ratio:.2f} val_agg80={agg80:.2f} val_neg_max={val_neg_max:.3f} "
                           f"val_neg_fp50={neg_fp50:.4f} ckpt_score={ckpt_score:.4f}", flush=True)
@@ -1253,7 +1494,7 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                 studio.load_state_dict(raw_studio_backup)
         elif epoch == 0 or (epoch + 1) % 10 == 0 or epoch + 1 == epochs:
             print(f"[v20] refit epoch={epoch+1}/{epochs} lr={cur_lr:.2e} train={train_mean:.4f} "
-                  f"(focal={f_mean:.4f} count={c_mean:.4f} margin={m_mean:.4f} shuf={s_mean:.4f}{sc_tag}{ec_tag})", flush=True)
+                  f"(focal={f_mean:.4f} count={c_mean:.4f} margin={m_mean:.4f} shuf={s_mean:.4f}{sc_tag}{ec_tag}{gate_tag}{distill_tag})", flush=True)
 
     # Validation-gated Top-K Checkpoint Soup (averages top-K best-val epochs from the generalization sweet spot)
     if soup_k >= 2 and len(top_k_studio) >= 2 and studio is not None and vx_raw is not None:
@@ -1396,6 +1637,13 @@ def main():
     p.add_argument('--low-lift-scale-min', type=float, default=None)
     p.add_argument('--exclude-ijrc', action=argparse.BooleanOptionalAction, default=None,
                    help='Exclude IJRC sprint videos (is_ijrc==1) from training and OOF grouped CV')
+    p.add_argument('--global-gatekeeper', action=argparse.BooleanOptionalAction, default=None,
+                   help='Enable attentive global window gatekeeper on StudioMultiScaleGru')
+    p.add_argument('--clip-gate-weight', type=float, default=None)
+    p.add_argument('--ssl-pretrain-epochs', type=int, default=None)
+    p.add_argument('--ssl-mask-ratio', type=float, default=None)
+    p.add_argument('--distill-alpha', type=float, default=None)
+    p.add_argument('--distill-temp', type=float, default=None)
     args = p.parse_args()
     cfg_model, cfg_train = {}, {}
     if args.config is not None:
@@ -1443,6 +1691,12 @@ def main():
     args.soup_top_k = int(_pick(args.soup_top_k, cfg_train, 'soup_top_k', 0))
     args.low_lift_scale_min = float(_pick(args.low_lift_scale_min, cfg_train, 'low_lift_scale_min', 0.55))
     args.exclude_ijrc = bool(_pick(args.exclude_ijrc, cfg_train, 'exclude_ijrc', False))
+    args.global_gatekeeper = bool(_pick(args.global_gatekeeper, cfg_model, 'global_gatekeeper', cfg_train.get('global_gatekeeper', False)))
+    args.clip_gate_weight = float(_pick(args.clip_gate_weight, cfg_model, 'clip_gate_weight', cfg_train.get('clip_gate_weight', 0.35)))
+    args.ssl_pretrain_epochs = int(_pick(args.ssl_pretrain_epochs, cfg_train, 'ssl_pretrain_epochs', 0))
+    args.ssl_mask_ratio = float(_pick(args.ssl_mask_ratio, cfg_train, 'ssl_mask_ratio', 0.30))
+    args.distill_alpha = float(_pick(args.distill_alpha, cfg_train, 'distill_alpha', 0.0))
+    args.distill_temp = float(_pick(args.distill_temp, cfg_train, 'distill_temp', 2.0))
     if args.batch_size < 1 or (args.num_threads is not None and args.num_threads < 1):
         p.error('batch size and thread count must be positive')
     if (args.mode == 'oof-fold') != (args.fold_index is not None):
@@ -1488,10 +1742,16 @@ def main():
               swa_start_frac=args.swa_start_frac,
               soup_top_k=args.soup_top_k,
               low_lift_scale_min=args.low_lift_scale_min,
-              expected_count_weight=args.expected_count_weight)
+              expected_count_weight=args.expected_count_weight,
+              global_gatekeeper=args.global_gatekeeper,
+              clip_gate_weight=args.clip_gate_weight,
+              ssl_pretrain_epochs=args.ssl_pretrain_epochs,
+              ssl_mask_ratio=args.ssl_mask_ratio,
+              distill_alpha=args.distill_alpha,
+              distill_temp=args.distill_temp)
 
+    oof_scores = {}
     if args.oof_epochs > 0 and args.mode != 'refit-final':
-        oof_scores = {}
         for fold_idx, (tr_idx, va_idx) in enumerate(folds):
             if args.fold_index is not None and args.fold_index != fold_idx:
                 continue
@@ -1522,10 +1782,25 @@ def main():
         np.savez_compressed(args.out_dir / 'oof_studio_scores_v20.npz', **oof_scores)
         print(f"[v20] Saved true OOF Studio logits for {len(oof_scores)} base videos", flush=True)
     if args.mode == 'refit-final' or args.oof_epochs > 0:
+        teacher_probs_map = None
+        if float(args.distill_alpha) > 0.0:
+            src_oof = oof_scores
+            oof_npz_path = args.out_dir / 'oof_studio_scores_v20.npz'
+            if not src_oof and oof_npz_path.is_file():
+                with np.load(oof_npz_path) as npz:
+                    src_oof = {k: npz[k] for k in npz.files}
+            if src_oof:
+                teacher_probs_map = {
+                    k: (1.0 / (1.0 + np.exp(-np.clip(np.asarray(v, dtype=np.float32), -30.0, 30.0)))).astype(np.float32)
+                    for k, v in src_oof.items()
+                }
+                print(f"[v20] Enabled OOF Teacher-Student distillation for {len(teacher_probs_map)} videos "
+                      f"(alpha={args.distill_alpha:.2f}, temp={args.distill_temp:.2f})", flush=True)
         live, studio, mean, std = train(
             records, epochs=args.epochs, batch_size=args.batch_size, device=device,
             val_records=None, neg_intervals=neg_intervals,
-            studio_only=args.studio_only, live_only=args.live_only, groups_map=groups_map, **hp
+            studio_only=args.studio_only, live_only=args.live_only, groups_map=groups_map,
+            teacher_probs_map=teacher_probs_map, **hp
         )
     else:
         train_idx, val_idx = folds[0]

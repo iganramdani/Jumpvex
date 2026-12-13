@@ -1,9 +1,9 @@
 {
-  "experiment_id": "exp-045a-v21-24ch-h48-freestyle-v20-ohem20-drop60",
+  "experiment_id": "exp-046a-v21-24ch-h48-freestyle-v20-clean-maskch19",
   "parent_run_id": "kaggle-gpu-20261212-222217",
   "author": "agent",
-  "hypothesis": "Reverting to the proven 48k-param v20 4-lag wri_per4 champion (shuffle_veto=5.5/0.35, soup_top_k=1, exclude_ijrc=true) while breaking ch19/ch22 shortcuts (p_ch19_drop 0.35->0.60, p_extra24_drop 0.25->0.50) and focusing hard_negative_margin_loss via ohem_top_frac=0.20 on the 4 hyper-kinematic negatives (171/256 FP) will recover the 5 stubborn missed freestyle positives and push Pure Freestyle OOF Strict Accuracy >= 72.5% with negative_fp <= 220.",
-  "code_diff_summary": "Wave 11 Slot A: revert studio_arch to v20 (4-lag wri_per4, shuffle_veto=5.5/0.35, soup_top_k=1) and set p_ch19_drop=0.60, p_extra24_drop=0.50, ohem_top_frac=0.20 on top of exp-043A Pure Freestyle recipe.",
+  "hypothesis": "Training the proven exp-043A Pure Freestyle v20 baseline (ohem_top_frac=0.0, p_extra24_drop=0.25, soup_top_k=1, shuffle_veto=5.5/0.35, exclude_ijrc=true) on the cleaned intervals.csv with permanent ch19 masking (p_ch19_drop=1.0) will eliminate optical-rope shortcut collapse on unseen invisible-rope freestyle videos while keeping negative_fp <= 230.",
+  "code_diff_summary": "Wave 12 Slot A: clean intervals.csv hygiene fixes (clamped 5 boxing negatives, added VID_20261128_111648_840.mp4 negative) and exp-043A Pure Freestyle v20 baseline with p_ch19_drop=1.0 (mask_ch19=True) and Wave 12 features disabled.",
   "model": {
     "studio_arch": "v20",
     "studio_hidden": 48,
@@ -11,7 +11,9 @@
     "shuffle_veto_thresh": 0.35,
     "margin_weight": 3.5,
     "shuffle_loss_weight": 0.75,
-    "head_dropout": 0.45
+    "head_dropout": 0.45,
+    "global_gatekeeper": false,
+    "clip_gate_weight": 0.0
   },
   "training": {
     "epochs": 100,
@@ -26,14 +28,14 @@
     "expected_count_weight": 0.0,
     "hard_neg_mult": 3.5,
     "p_audio_dropout": 0.35,
-    "p_ch19_drop": 0.6,
+    "p_ch19_drop": 1.0,
     "p_wrist_y_drop": 0.0,
-    "p_extra24_drop": 0.5,
+    "p_extra24_drop": 0.25,
     "p_low_lift_aug": 0.35,
     "low_lift_scale_min": 0.4,
     "p_time_stretch": 0.0,
     "valley_weight": 0.0,
-    "ohem_top_frac": 0.2,
+    "ohem_top_frac": 0.0,
     "ckpt_min_agg80": 0.3,
     "swa_start_frac": 0.7,
     "soup_top_k": 1,
@@ -43,6 +45,10 @@
     "group_dro_eta": 0.0,
     "feature_noise_std": 0.06,
     "time_mask_prob": 0.1,
-    "exclude_ijrc": true
+    "exclude_ijrc": true,
+    "ssl_pretrain_epochs": 0,
+    "ssl_mask_ratio": 0.3,
+    "distill_alpha": 0.0,
+    "distill_temp": 2.0
   }
 }

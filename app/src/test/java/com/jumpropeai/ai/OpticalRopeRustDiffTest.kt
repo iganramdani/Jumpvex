@@ -203,4 +203,105 @@ class OpticalRopeRustDiffTest {
             JumpvexNativeBridge.evalOpticalRoiDirect(smallBuf, smallBuf, smallBuf, stateBuf, 80, 24, false)
         )
     }
+
+    @Test
+    fun attenuatesNonFlickeringBroadBandBlobAndPassesThinRope() {
+        val w = OpticalRopeTracker.ROI_W
+        val h = OpticalRopeTracker.ROI_H
+        val size = w * h
+        val bg = ByteBuffer.allocateDirect(size).order(ByteOrder.LITTLE_ENDIAN)
+        val thinRope = ByteBuffer.allocateDirect(size).order(ByteOrder.LITTLE_ENDIAN)
+        val broadBlob = ByteBuffer.allocateDirect(size).order(ByteOrder.LITTLE_ENDIAN)
+        val bgMaskThin = ByteBuffer.allocateDirect(size).order(ByteOrder.LITTLE_ENDIAN)
+        val bgMaskBlob = ByteBuffer.allocateDirect(size).order(ByteOrder.LITTLE_ENDIAN)
+        val stateThin = ByteBuffer.allocateDirect(JumpvexNativeBridge.OPTICAL_STATE_BYTES).order(ByteOrder.LITTLE_ENDIAN)
+        val stateBlob = ByteBuffer.allocateDirect(JumpvexNativeBridge.OPTICAL_STATE_BYTES).order(ByteOrder.LITTLE_ENDIAN)
+
+        for (i in 0 until size) {
+            bg.put(i, 80.toByte())
+            thinRope.put(i, 80.toByte())
+            broadBlob.put(i, 80.toByte())
+            bgMaskThin.put(i, 0)
+            bgMaskBlob.put(i, 0)
+        }
+        for (r in 11..12) {
+            for (c in 0 until w) {
+                thinRope.put(r * w + c, 200.toByte())
+            }
+        }
+        for (r in 6 until 18) {
+            for (c in 10 until 70) {
+                broadBlob.put(r * w + c, 200.toByte())
+            }
+        }
+
+        assertTrue(
+            JumpvexNativeBridge.evalOpticalRoiRadon3FrameDirect(
+                thinRope, bg, bg, bgMaskThin, stateThin, w, h,
+                isCalibratingStatic = false, use3Frame = true, dtMs = 33.3f
+            )
+        )
+        assertTrue(
+            JumpvexNativeBridge.evalOpticalRoiRadon3FrameDirect(
+                broadBlob, bg, bg, bgMaskBlob, stateBlob, w, h,
+                isCalibratingStatic = false, use3Frame = true, dtMs = 33.3f
+            )
+        )
+
+        val thinStreak = stateThin.getFloat(JumpvexNativeBridge.OPTICAL_OUT_STREAK_OFFSET)
+        val blobStreak = stateBlob.getFloat(JumpvexNativeBridge.OPTICAL_OUT_STREAK_OFFSET)
+        val blobSuppressed = stateBlob.getFloat(JumpvexNativeBridge.OPTICAL_OUT_FLICKER_SUPPRESSED_OFFSET)
+        val expectedBlobStreak = (90.0f - 45.0f * 0.38f) * 0.15f
+
+        assertEquals(0.0f, blobSuppressed, 1e-6f)
+        assertTrue("Thin 2-px rope must pass unattenuated (>100), got $thinStreak", thinStreak > 100.0f)
+        assertEquals(expectedBlobStreak, blobStreak, 0.25f)
+        assertTrue("Thin rope must dominate attenuated broad blob", thinStreak > blobStreak * 8.0f)
+    }
+
+    @Test
+    fun groundedFootRoiUsesLowestFootPointBelowSoleToPreventPlantarflexedToeLeakage() {
+        val tracker = OpticalRopeTracker()
+        val imgW = 320
+        val imgH = 240
+        val effW = 240
+        val effH = 320
+        val nv21 = ByteArray(imgW * imgH * 3 / 2) { 45 }
+
+        // Plantarflexed foot: heel at y=220, toes (footIndex) extend down to y=245, torsoScale=70.
+        // Grounded rawSubY0 = max(220, 245) + 70 * 0.02 = 246.4 -> 246, strictly below toes at y=245.
+        fun makePlantarflexedPose(tsMs: Long) = PoseFrame(
+            landmarks = mapOf(
+                BodyLandmark.NOSE to LandmarkPoint(120f, 50f, 0.95f),
+                BodyLandmark.LEFT_SHOULDER to LandmarkPoint(95f, 85f, 0.95f),
+                BodyLandmark.RIGHT_SHOULDER to LandmarkPoint(145f, 85f, 0.95f),
+                BodyLandmark.LEFT_HIP to LandmarkPoint(100f, 155f, 0.95f),
+                BodyLandmark.RIGHT_HIP to LandmarkPoint(140f, 155f, 0.95f),
+                BodyLandmark.LEFT_HEEL to LandmarkPoint(105f, 220f, 0.95f),
+                BodyLandmark.RIGHT_HEEL to LandmarkPoint(135f, 220f, 0.95f),
+                BodyLandmark.LEFT_FOOT_INDEX to LandmarkPoint(105f, 245f, 0.95f),
+                BodyLandmark.RIGHT_FOOT_INDEX to LandmarkPoint(135f, 245f, 0.95f)
+            ),
+            timestampMs = tsMs,
+            imageWidth = effW,
+            imageHeight = effH,
+            isMirrored = false
+        )
+
+        // Warmup grounded background
+        tracker.processNv21Frame(nv21, imgW, imgH, 90, effW, effH, makePlantarflexedPose(0L), isAirborne = false)
+
+        // Paint bright moving toes at y=235..244 (below heel y=220, above sole bottom y=245).
+        // With the old HEEL-only ROI (y=219..237), these toes leaked directly into the ROI.
+        for (ey in 235..244) {
+            for (ex in 75..165) {
+                val sx = ey.coerceIn(0, imgW - 1)
+                val sy = (imgH - 1 - ex).coerceIn(0, imgH - 1)
+                nv21[sy * imgW + sx] = 220.toByte()
+            }
+        }
+        val sig = tracker.processNv21Frame(nv21, imgW, imgH, 90, effW, effH, makePlantarflexedPose(100L), isAirborne = false)
+        assertEquals("Plantarflexed toes above maxFootY + 0.02*torsoScale must not leak into ROI", 0f, sig.horizontalMotionEnergy, 1e-4f)
+        assertFalse(sig.ropePassConfirmed)
+    }
 }

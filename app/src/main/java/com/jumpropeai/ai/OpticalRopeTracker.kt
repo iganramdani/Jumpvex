@@ -153,12 +153,14 @@ class OpticalRopeTracker {
         }
 
         val lHeel = poseFrame.landmarks[BodyLandmark.LEFT_HEEL]
-            ?: poseFrame.landmarks[BodyLandmark.LEFT_FOOT_INDEX]
-            ?: poseFrame.landmarks[BodyLandmark.LEFT_ANKLE]
+        val lFootIndex = poseFrame.landmarks[BodyLandmark.LEFT_FOOT_INDEX]
+        val lAnkle = poseFrame.landmarks[BodyLandmark.LEFT_ANKLE]
         val rHeel = poseFrame.landmarks[BodyLandmark.RIGHT_HEEL]
-            ?: poseFrame.landmarks[BodyLandmark.RIGHT_FOOT_INDEX]
-            ?: poseFrame.landmarks[BodyLandmark.RIGHT_ANKLE]
-        if (lHeel == null && rHeel == null) {
+        val rFootIndex = poseFrame.landmarks[BodyLandmark.RIGHT_FOOT_INDEX]
+        val rAnkle = poseFrame.landmarks[BodyLandmark.RIGHT_ANKLE]
+        val lAnchor = lHeel ?: lFootIndex ?: lAnkle
+        val rAnchor = rHeel ?: rFootIndex ?: rAnkle
+        if (lAnchor == null && rAnchor == null) {
             return OpticalRopeSignal(verifiedPassCount = verifiedPassCount)
         }
 
@@ -181,16 +183,23 @@ class OpticalRopeTracker {
         val torsoScale = max(abs(hipY - shY), effH * 0.08f)
 
         val footCenterX = when {
-            lHeel != null && rHeel != null -> 0.5f * (lHeel.x + rHeel.x)
-            lHeel != null -> lHeel.x
-            rHeel != null -> rHeel.x
+            lAnchor != null && rAnchor != null -> 0.5f * (lAnchor.x + rAnchor.x)
+            lAnchor != null -> lAnchor.x
+            rAnchor != null -> rAnchor.x
             else -> return OpticalRopeSignal(verifiedPassCount = verifiedPassCount)
         }
-        val maxFootY = when {
-            lHeel != null && rHeel != null -> max(lHeel.y, rHeel.y)
-            lHeel != null -> lHeel.y
-            rHeel != null -> rHeel.y
-            else -> return OpticalRopeSignal(verifiedPassCount = verifiedPassCount)
+        if (!footCenterX.isFinite()) {
+            return OpticalRopeSignal(verifiedPassCount = verifiedPassCount)
+        }
+        var maxFootY = Float.NEGATIVE_INFINITY
+        if (lHeel != null && lHeel.y.isFinite()) maxFootY = max(maxFootY, lHeel.y)
+        if (lFootIndex != null && lFootIndex.y.isFinite()) maxFootY = max(maxFootY, lFootIndex.y)
+        if (lAnkle != null && lAnkle.y.isFinite()) maxFootY = max(maxFootY, lAnkle.y)
+        if (rHeel != null && rHeel.y.isFinite()) maxFootY = max(maxFootY, rHeel.y)
+        if (rFootIndex != null && rFootIndex.y.isFinite()) maxFootY = max(maxFootY, rFootIndex.y)
+        if (rAnkle != null && rAnkle.y.isFinite()) maxFootY = max(maxFootY, rAnkle.y)
+        if (!maxFootY.isFinite()) {
+            return OpticalRopeSignal(verifiedPassCount = verifiedPassCount)
         }
 
         // Grounded-heel floor-anchored ROI ([SIG-11]): tracks floor line when grounded and spans
@@ -211,7 +220,7 @@ class OpticalRopeTracker {
         val rawSubY0 = if (isAirborne) {
             min(maxFootY, floorAnchorY) - torsoScale * 0.02f
         } else {
-            maxFootY - torsoScale * 0.02f
+            maxFootY + torsoScale * 0.02f
         }
         val rawSubY1 = if (isAirborne) {
             min(
@@ -619,12 +628,14 @@ class OpticalRopeTracker {
             return OpticalRopeSignal(verifiedPassCount = verifiedPassCount)
         }
         val lHeel = poseFrame.landmarks[BodyLandmark.LEFT_HEEL]
-            ?: poseFrame.landmarks[BodyLandmark.LEFT_FOOT_INDEX]
-            ?: poseFrame.landmarks[BodyLandmark.LEFT_ANKLE]
+        val lFootIndex = poseFrame.landmarks[BodyLandmark.LEFT_FOOT_INDEX]
+        val lAnkle = poseFrame.landmarks[BodyLandmark.LEFT_ANKLE]
         val rHeel = poseFrame.landmarks[BodyLandmark.RIGHT_HEEL]
-            ?: poseFrame.landmarks[BodyLandmark.RIGHT_FOOT_INDEX]
-            ?: poseFrame.landmarks[BodyLandmark.RIGHT_ANKLE]
-        if (lHeel == null && rHeel == null) {
+        val rFootIndex = poseFrame.landmarks[BodyLandmark.RIGHT_FOOT_INDEX]
+        val rAnkle = poseFrame.landmarks[BodyLandmark.RIGHT_ANKLE]
+        val lAnchor = lHeel ?: lFootIndex ?: lAnkle
+        val rAnchor = rHeel ?: rFootIndex ?: rAnkle
+        if (lAnchor == null && rAnchor == null) {
             return OpticalRopeSignal(verifiedPassCount = verifiedPassCount)
         }
 
@@ -646,16 +657,23 @@ class OpticalRopeTracker {
         }
         val torsoScale = max(abs(hipY - shY), effH * 0.08f)
         val footCenterX = when {
-            lHeel != null && rHeel != null -> 0.5f * (lHeel.x + rHeel.x)
-            lHeel != null -> lHeel.x
-            rHeel != null -> rHeel.x
+            lAnchor != null && rAnchor != null -> 0.5f * (lAnchor.x + rAnchor.x)
+            lAnchor != null -> lAnchor.x
+            rAnchor != null -> rAnchor.x
             else -> return OpticalRopeSignal(verifiedPassCount = verifiedPassCount)
         }
-        val maxFootY = when {
-            lHeel != null && rHeel != null -> max(lHeel.y, rHeel.y)
-            lHeel != null -> lHeel.y
-            rHeel != null -> rHeel.y
-            else -> return OpticalRopeSignal(verifiedPassCount = verifiedPassCount)
+        if (!footCenterX.isFinite()) {
+            return OpticalRopeSignal(verifiedPassCount = verifiedPassCount)
+        }
+        var maxFootY = Float.NEGATIVE_INFINITY
+        if (lHeel != null && lHeel.y.isFinite()) maxFootY = max(maxFootY, lHeel.y)
+        if (lFootIndex != null && lFootIndex.y.isFinite()) maxFootY = max(maxFootY, lFootIndex.y)
+        if (lAnkle != null && lAnkle.y.isFinite()) maxFootY = max(maxFootY, lAnkle.y)
+        if (rHeel != null && rHeel.y.isFinite()) maxFootY = max(maxFootY, rHeel.y)
+        if (rFootIndex != null && rFootIndex.y.isFinite()) maxFootY = max(maxFootY, rFootIndex.y)
+        if (rAnkle != null && rAnkle.y.isFinite()) maxFootY = max(maxFootY, rAnkle.y)
+        if (!maxFootY.isFinite()) {
+            return OpticalRopeSignal(verifiedPassCount = verifiedPassCount)
         }
 
         if (!isAirborne && maxFootY.isFinite()) {
@@ -674,7 +692,7 @@ class OpticalRopeTracker {
         val rawSubY0 = if (isAirborne) {
             min(maxFootY, floorAnchorY) - torsoScale * 0.02f
         } else {
-            maxFootY - torsoScale * 0.02f
+            maxFootY + torsoScale * 0.02f
         }
         val rawSubY1 = if (isAirborne) {
             min(

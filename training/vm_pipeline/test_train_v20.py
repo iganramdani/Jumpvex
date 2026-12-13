@@ -1030,5 +1030,113 @@ class TrainV20Tests(unittest.TestCase):
         self.assertEqual(int(cfg_b['training']['soup_top_k']), 3)
 
 
+    def test_wave12_gatekeeper_ssl_distill_and_configs(self):
+        """Verify Wave 12 Option 1: Global Gatekeeper, Masked Motion SSL, OOF Distillation, and exp-046A/B configs."""
+        import inspect
+        import json
+
+        # 1. StudioMultiScaleGru(global_gatekeeper=True): forward, negative-bias gating, T=1, and ONNX opset-17 export
+        base_m = v20.StudioMultiScaleGru(hidden=48, global_gatekeeper=False).eval()
+        gate_m = v20.StudioMultiScaleGru(hidden=48, global_gatekeeper=True, shuffle_veto_scale=0.0).eval()
+        base_params = sum(p.numel() for p in base_m.parameters())
+        gate_params = sum(p.numel() for p in gate_m.parameters())
+        self.assertGreater(gate_params, base_params)
+        self.assertLess(gate_params - base_params, 2500)
+
+        x = torch.randn(2, 32, v20.NUM_CHANNELS)
+        gate_m.train()
+        logits_tr, shuf_tr = gate_m.forward_with_shuffle(x)
+        self.assertEqual(tuple(logits_tr.shape), (2, 32, v20.NUM_OUTPUTS))
+        self.assertEqual(tuple(shuf_tr.shape), (2, 32, 1))
+        self.assertIsNotNone(gate_m._last_clip_gate_logit)
+        self.assertEqual(tuple(gate_m._last_clip_gate_logit.shape), (2, 1))
+        self.assertTrue(torch.isfinite(logits_tr).all())
+
+        # Negative clip_gate_logit collapses ch0..2 logits down while leaving ch3.. untouched; positive gives ~0 bias
+        gate_m.eval()
+        with torch.no_grad():
+            gate_m.clip_gate_head[-1].weight.zero_()
+            gate_m.clip_gate_head[-1].bias.fill_(10.0)
+            out_open = gate_m(x)
+            gate_m.clip_gate_head[-1].bias.fill_(-6.0)
+            out_closed = gate_m(x)
+        drop_jump = out_open[..., :3] - out_closed[..., :3]
+        self.assertTrue((drop_jump > 5.0).all())
+        self.assertTrue(torch.allclose(out_open[..., 3:], out_closed[..., 3:], atol=1e-6))
+
+        # T=1 edge case + ONNX opset-17 export
+        with torch.no_grad():
+            out_t1 = gate_m(torch.randn(1, 1, v20.NUM_CHANNELS))
+            self.assertEqual(tuple(out_t1.shape), (1, 1, v20.NUM_OUTPUTS))
+            self.assertTrue(torch.isfinite(out_t1).all())
+        with tempfile.TemporaryDirectory() as d:
+            onnx_path = Path(d) / 'studio_gatekeeper.onnx'
+            _onnx_kw = {'dynamo': False} if 'dynamo' in inspect.signature(torch.onnx.export).parameters else {}
+            torch.onnx.export(
+                gate_m, torch.zeros(1, 32, v20.NUM_CHANNELS), str(onnx_path),
+                input_names=['features'], output_names=['logits'],
+                dynamic_axes={'features': {1: 'seq_len'}, 'logits': {1: 'seq_len'}},
+                opset_version=17, **_onnx_kw,
+            )
+            self.assertGreater(onnx_path.stat().st_size, 0)
+
+        # 2. run_masked_motion_ssl_pretrain: updates encoder weights, keeps state_dict clean, guards epochs=0 & mask_ch19
+        ssl_m = v20.StudioMultiScaleGru(hidden=16, mask_ch19=True)
+        orig_keys = set(ssl_m.state_dict().keys())
+        w_before = ssl_m.stem.weight.detach().clone()
+        xs = torch.randn(4, 48, v20.NUM_CHANNELS)
+        ms = torch.ones(4, 48, 1)
+        loader = [(xs, ms)]
+        self.assertEqual(
+            v20.run_masked_motion_ssl_pretrain(ssl_m, loader, 'cpu', epochs=0, mask_ratio=0.30, lr=1e-3, weight_decay=1e-2),
+            0.0,
+        )
+        mse = v20.run_masked_motion_ssl_pretrain(
+            ssl_m, loader, 'cpu', epochs=2, mask_ratio=0.30, lr=1e-3, weight_decay=1e-2, mask_ch19=True,
+        )
+        self.assertTrue(math.isfinite(mse) and mse > 0.0)
+        self.assertEqual(set(ssl_m.state_dict().keys()), orig_keys)
+        self.assertFalse(torch.allclose(w_before, ssl_m.stem.weight.detach()))
+
+        # 3. distillation_loss: zero on matched logits, positive on mismatch, finite gradients, NaN/mask safety
+        s_match = torch.full((2, 16, v20.NUM_OUTPUTS), 2.0, requires_grad=True)
+        tp_match = torch.sigmoid(s_match.detach())
+        tm_all = torch.ones((2, 16, 1))
+        m_all = torch.ones((2, 16, 1))
+        d_zero = v20.distillation_loss(s_match, tp_match, mask=m_all, temperature=2.0, teacher_mask=tm_all)
+        self.assertLess(float(d_zero.item()), 1e-4)
+
+        s_mis = torch.full((2, 16, v20.NUM_OUTPUTS), -3.0, requires_grad=True)
+        d_pos = v20.distillation_loss(s_mis, tp_match, mask=m_all, temperature=2.0, teacher_mask=tm_all)
+        self.assertGreater(float(d_pos.item()), 0.5)
+        d_pos.backward()
+        self.assertTrue(torch.isfinite(s_mis.grad).all())
+
+        # Absent teacher mask or NaN teacher probs safely return 0.0 / finite loss
+        d_empty = v20.distillation_loss(s_mis.detach(), tp_match, mask=m_all, temperature=2.0, teacher_mask=torch.zeros((2, 16, 1)))
+        self.assertEqual(float(d_empty.item()), 0.0)
+        tp_nan = tp_match.clone()
+        tp_nan[0, 0, 0] = float('nan')
+        self.assertTrue(torch.isfinite(v20.distillation_loss(s_mis.detach(), tp_nan, mask=m_all, temperature=2.0, teacher_mask=tm_all)))
+
+        # 4. Wave 12 Dual-Slot configs (exp-046A Slot A & exp-046B Slot B)
+        cfg_a = json.loads(Path('training/configs/active_config.json').read_text(encoding='utf-8'))
+        cfg_b = json.loads(Path('training/configs/exp046b_config.json').read_text(encoding='utf-8'))
+        self.assertEqual(cfg_a['experiment_id'], 'exp-046a-v21-24ch-h48-freestyle-v20-clean-maskch19')
+        self.assertEqual(cfg_b['experiment_id'], 'exp-046b-v21-24ch-h48-freestyle-gatekeeper-ssl-distill')
+        self.assertEqual(float(cfg_a['training']['p_ch19_drop']), 1.0)
+        self.assertEqual(float(cfg_b['training']['p_ch19_drop']), 1.0)
+        self.assertFalse(bool(cfg_a['model']['global_gatekeeper']))
+        self.assertEqual(float(cfg_a['model']['clip_gate_weight']), 0.0)
+        self.assertEqual(int(cfg_a['training']['ssl_pretrain_epochs']), 0)
+        self.assertEqual(float(cfg_a['training']['distill_alpha']), 0.0)
+        self.assertTrue(bool(cfg_b['model']['global_gatekeeper']))
+        self.assertAlmostEqual(float(cfg_b['model']['clip_gate_weight']), 0.35, places=6)
+        self.assertEqual(int(cfg_b['training']['ssl_pretrain_epochs']), 25)
+        self.assertAlmostEqual(float(cfg_b['training']['ssl_mask_ratio']), 0.30, places=6)
+        self.assertAlmostEqual(float(cfg_b['training']['distill_alpha']), 0.30, places=6)
+        self.assertAlmostEqual(float(cfg_b['training']['distill_temp']), 2.0, places=6)
+
+
 if __name__ == '__main__':
     unittest.main()

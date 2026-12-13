@@ -1088,11 +1088,18 @@ pub fn evaluate_optical_roi_radon_3frame(
     let flicker_ratio = flush_denormal(
         (global_delta.abs() / (global_delta.abs() + best_raw_streak + 1e-4)).clamp(0.0, 1.0),
     );
-    let broad_band = best_peak_line > 1.0 && best_valid_rows > 0 && best_broad_rows * 3 > best_valid_rows;
+    let broad_band =
+        best_peak_line > 1.0 && best_valid_rows > 0 && best_broad_rows * 100 > best_valid_rows * 45;
     let is_ac_oscillation = sign_flips >= 3;
     let is_flicker_suppressed = (is_ac_oscillation && (broad_band || best_raw_streak < 12.0))
         || (global_delta.abs() >= 10.0 && best_raw_streak < 6.0);
-    let streak_energy = if is_flicker_suppressed { 0.0 } else { best_raw_streak };
+    let streak_energy = if is_flicker_suppressed {
+        0.0
+    } else if broad_band {
+        flush_denormal(best_raw_streak * 0.15)
+    } else {
+        best_raw_streak
+    };
 
     OpticalRoiRadonResult {
         streak_energy,
@@ -3369,5 +3376,86 @@ mod tests {
         assert_eq!(out_status[1], 0.0);
         assert_eq!(out_status[2], 0.0);
         assert!(out_xy[4].is_finite() && out_xy[5].is_finite());
+    }
+
+    #[test]
+    fn test_radon_3frame_broad_band_concentration_gate_attenuates_blob_and_passes_thin_rope() {
+        let w = 80usize;
+        let h = 24usize;
+        let bg = [80u8; 1920];
+
+        // 1. Thin 2-px horizontal rope streak (2/24 = 8.3% active rows <= 45%): passes unattenuated.
+        let mut thin_rope = [80u8; 1920];
+        for r in 11..=12 {
+            for c in 0..w {
+                thin_rope[r * w + c] = 200;
+            }
+        }
+        let mut mask_thin = [0u8; 1920];
+        let mut hist_thin = [0.0f32; OPTICAL_FLICKER_HISTORY];
+        let mut head_thin = 0usize;
+        let mut count_thin = 0usize;
+        let thin_out = evaluate_optical_roi_radon_3frame(
+            &thin_rope,
+            &bg,
+            &bg,
+            &mut mask_thin,
+            w,
+            h,
+            false,
+            true,
+            &mut hist_thin,
+            &mut head_thin,
+            &mut count_thin,
+            33.3,
+        );
+        assert!(!thin_out.is_flicker_suppressed);
+        assert!(
+            thin_out.streak_energy > 100.0,
+            "Thin 2-px rope streak must pass unattenuated (>100), got {}",
+            thin_out.streak_energy
+        );
+
+        // 2. Broad moving shoe/leg blob spanning 12/24 rows (50% > 45%) across 60/80 cols
+        //    (37.5% of total pixels so median delta remains 0 and is_ac_oscillation is false):
+        //    raw streak is ~72.9 -> attenuated by 0.15x to ~10.94.
+        let mut broad_blob = [80u8; 1920];
+        for r in 6..18 {
+            for c in 10..70 {
+                broad_blob[r * w + c] = 200;
+            }
+        }
+        let mut mask_blob = [0u8; 1920];
+        let mut hist_blob = [0.0f32; OPTICAL_FLICKER_HISTORY];
+        let mut head_blob = 0usize;
+        let mut count_blob = 0usize;
+        let blob_out = evaluate_optical_roi_radon_3frame(
+            &broad_blob,
+            &bg,
+            &bg,
+            &mut mask_blob,
+            w,
+            h,
+            false,
+            true,
+            &mut hist_blob,
+            &mut head_blob,
+            &mut count_blob,
+            33.3,
+        );
+        assert!(!blob_out.is_flicker_suppressed);
+        let expected_blob_streak = (90.0f32 - 45.0f32 * 0.38f32) * 0.15f32;
+        assert!(
+            (blob_out.streak_energy - expected_blob_streak).abs() < 0.25,
+            "Broad non-flickering blob must be attenuated by 0.15x (expected ~{}, got {})",
+            expected_blob_streak,
+            blob_out.streak_energy
+        );
+        assert!(
+            thin_out.streak_energy > blob_out.streak_energy * 8.0,
+            "Thin rope ({}) must strongly dominate attenuated broad blob ({})",
+            thin_out.streak_energy,
+            blob_out.streak_energy
+        );
     }
 }

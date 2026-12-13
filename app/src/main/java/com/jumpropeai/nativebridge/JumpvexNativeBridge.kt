@@ -911,11 +911,15 @@ object JumpvexNativeBridge {
         val safeDt = if (dtMs.isFinite() && dtMs > 0.0f) dtMs else 33.333f
         if (safeDt < 0.0f) return false
         val flickerRatio = flushDenormal((abs(globalDelta) / (abs(globalDelta) + bestRawStreak + 1e-4f)).coerceIn(0.0f, 1.0f))
-        val broadBand = bestPeakLine > 1.0f && bestValidRows > 0 && bestBroadRows * 3 > bestValidRows
+        val broadBand = bestPeakLine > 1.0f && bestValidRows > 0 && bestBroadRows * 100 > bestValidRows * 45
         val isAcOscillation = signFlips >= 3
         val isFlickerSuppressed = (isAcOscillation && (broadBand || bestRawStreak < 12.0f)) ||
             (abs(globalDelta) >= 10.0f && bestRawStreak < 6.0f)
-        val streakEnergy = if (isFlickerSuppressed) 0.0f else bestRawStreak
+        val streakEnergy = when {
+            isFlickerSuppressed -> 0.0f
+            broadBand -> flushDenormal(bestRawStreak * 0.15f)
+            else -> bestRawStreak
+        }
         val finalSlope = if (isFlickerSuppressed) 0 else bestSlope
 
         stateDirect.putInt(8 * 4, head)
