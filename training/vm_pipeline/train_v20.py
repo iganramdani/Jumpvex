@@ -192,7 +192,7 @@ class StudioMultiScaleGru(nn.Module):
             self.clip_gate_head = None
 
     @staticmethod
-    def _kinematic_coupling(normed: torch.Tensor, extended_lags: bool = False, raw_ch20=None) -> torch.Tensor:
+    def _kinematic_coupling(normed: torch.Tensor, extended_lags: bool = False) -> torch.Tensor:
         """Compute 30 ONNX-safe physical & 2nd-order kinematic invariants from normalized 24-ch pose."""
         diff = F.pad(normed[:, 1:, :] - normed[:, :-1, :], (0, 0, 1, 0))
         acc = F.pad(diff[:, 1:, :] - diff[:, :-1, :], (0, 0, 1, 0))
@@ -347,15 +347,14 @@ class StudioMultiScaleGru(nn.Module):
             stance_w_std = torch.sqrt((sw_e2 - sw_e1.pow(2)).clamp(min=1e-6)).squeeze(1).clamp(0.0, 8.0)
         else:
             stance_w_std = torch.zeros_like(wz_vol)
-        # (28) wrist_guard_high (z-scored ch20, AUROC 0.8185) & (29) wrist_at_hip (physical-unit ch20, AUROC 0.7377 vs 0.6904 z-scored)
+        # (28) wrist_guard_high (z-scored ch20, AUROC 0.8185) & (29) wrist_at_hip (z-space shift-invariant equivalent of physical ch20=0.10+/-0.40, AUROC 0.7377 vs 0.6904 naive)
         if normed.shape[-1] >= 22:
             ch20_t = normed[..., 20:21].transpose(1, 2)
-            ch20_phys_t = raw_ch20.transpose(1, 2) if raw_ch20 is not None else ch20_t
             wrist_guard_high = F.avg_pool1d(
                 torch.sigmoid((ch20_t - 0.65) * 6.0), kernel_size=31, stride=1, padding=15
             ).squeeze(1).clamp(0.0, 1.0)
             wrist_at_hip = F.avg_pool1d(
-                torch.exp(-((ch20_phys_t - 0.10) / 0.40) ** 2), kernel_size=31, stride=1, padding=15
+                torch.exp(-((ch20_t + 0.675) / 1.035) ** 2), kernel_size=31, stride=1, padding=15
             ).squeeze(1).clamp(0.0, 1.0)
         else:
             wrist_guard_high = torch.zeros_like(wz_vol)
@@ -397,8 +396,7 @@ class StudioMultiScaleGru(nn.Module):
         """Run shared normalization, kinematic coupling, BiGRU, multi-scale TCN, and local SE encoder."""
         clean = torch.nan_to_num(features, nan=0.0, posinf=8.0, neginf=-8.0)
         normed = ((clean - self.norm_mean) / self.norm_std.clamp(min=1e-4)).clamp(-8.0, 8.0) * self.channel_mask
-        raw_ch20 = (clean[..., 20:21] * self.channel_mask[20]) if clean.shape[-1] >= 22 else None
-        coup = self._kinematic_coupling(normed, extended_lags=self.dilated_glu_tcn, raw_ch20=raw_ch20)
+        coup = self._kinematic_coupling(normed, extended_lags=self.dilated_glu_tcn)
         enriched = torch.cat([normed, coup], dim=-1)
         x = F.relu(self.stem(enriched))
         g, _ = self.gru(x)

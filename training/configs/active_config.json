@@ -3,7 +3,7 @@
   "parent_run_id": "kaggle-gpu-20261213-134135",
   "author": "agent",
   "hypothesis": "Fixing the verified wrist_at_hip z-score center shift bug in train_v20.py (restoring physical-unit ch20 hip-parked Gaussian, AUROC 0.6904 -> 0.7377) and disabling ineffective Top-3 Soup (soup_top_k=1, rejected 10/10 folds in Wave 15) on top of the exp-049A record VolAcc (90.74%) recipe will push Pure Freestyle OOF StrictAcc past the 71.76% record and reduce NegFP below 290.",
-  "code_diff_summary": "Wave 16 Slot A: exact exp-049A winner + physical-unit raw_ch20 fix for wrist_at_hip lens (#29) + soup_top_k=1 (clean production train, zero unverified hyperparameter changes).",
+  "code_diff_summary": "Wave 16 Slot A: exact exp-049A winner + z-space shift-invariant wrist_at_hip lens (#29) peak fix ((ch20_z + 0.675) / 1.035) + soup_top_k=1 (clean production train, zero unverified hyperparameter changes).",
   "model": {
     "studio_arch": "v20",
     "studio_hidden": 48,
