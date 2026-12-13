@@ -590,6 +590,7 @@ fun ShareCardDialog(
                                         color = IceMint,
                                         fontSize = 32.sp,
                                         fontWeight = FontWeight.Black,
+                                        style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = "tnum"),
                                         maxLines = 1,
                                         softWrap = false
                                     )
@@ -716,9 +717,10 @@ fun ShareCardDialog(
                                 Text(
                                     text = "9:16 Safe-Zone (>=48dp top, >=16dp left)",
                                     color = IceMint.copy(alpha = 0.8f),
-                                    fontSize = 9.5.sp,
+                                    fontSize = 12.sp,
                                     maxLines = 1,
-                                    softWrap = false
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                             Row(
@@ -855,7 +857,9 @@ fun ShareCardDialog(
                                                 shape = RoundedCornerShape(10.dp),
                                                 color = if (selected) IceMintSoft else DeepMidnight,
                                                 border = BorderStroke(1.dp, if (selected) IceMint else MidnightBorder),
-                                                modifier = Modifier.weight(1f)
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .defaultMinSize(minHeight = 48.dp)
                                             ) {
                                                 Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(vertical = 6.dp)) {
                                                     Text(

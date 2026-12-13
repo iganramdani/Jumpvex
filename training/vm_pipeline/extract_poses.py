@@ -580,7 +580,7 @@ def synthesize_mlkit_domain_features(ts: np.ndarray, mp_feats: np.ndarray, seed:
     if out.shape[1] >= 24:
         out[:, 22:24] += rng.normal(0.0, 0.012, size=(out.shape[0], 2)).astype(np.float32)
         out[:, 22] = np.clip(out[:, 22], 0.0, 1.0)
-        out[:, 23] = np.clip(out[:, 23], 0.0, 3.0)
+        out[:, 23] = np.clip(out[:, 23], -2.0, 2.5)
 
     # 4. Remap meanDistalConf toward ML Kit inFrameLikelihood distribution
     out[:, 15] = np.clip(0.15 + 0.85 * np.sqrt(np.clip(out[:, 15], 0.0, 1.0)), 0.0, 1.0)

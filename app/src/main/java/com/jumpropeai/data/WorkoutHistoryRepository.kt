@@ -11,6 +11,8 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Crash-safe, thread-safe local persistence for rich workout sessions (up to 5,000 sessions / ~13+ years).
@@ -24,6 +26,8 @@ class WorkoutHistoryRepository(
 ) {
 
     private val lock = Any()
+    private val jsonWriteLock = Any()
+    private val pendingJsonSnapshot = AtomicReference<List<WorkoutSession>?>(null)
     private var memoryCache: List<WorkoutSession>? = null
 
     private val tempFile: File
@@ -51,30 +55,50 @@ class WorkoutHistoryRepository(
 
     fun saveSession(session: WorkoutSession): List<WorkoutSession> = upsertSession(session)
 
-    fun upsertSession(session: WorkoutSession): List<WorkoutSession> = synchronized(lock) {
-        val existing = loadSessions().filterNot { it.id == session.id }
-        val updated = (listOf(session) + existing)
-            .sortedByDescending { it.timestampMillis }
-            .take(MAX_SESSIONS)
-        memoryCache = updated
-        runCatching { sqliteStore?.upsertSession(session) }
-        writeSessionsAtomically(updated)
-        updated
+    fun upsertSession(session: WorkoutSession): List<WorkoutSession> {
+        val updated = synchronized(lock) {
+            val existing = loadSessions().filterNot { it.id == session.id }
+            val next = (listOf(session) + existing)
+                .sortedByDescending { it.timestampMillis }
+                .take(MAX_SESSIONS)
+            memoryCache = next
+            runCatching { sqliteStore?.upsertSession(session) }
+            next
+        }
+        scheduleJsonSync(updated)
+        return updated
     }
 
-    fun deleteSession(sessionId: String): List<WorkoutSession> = synchronized(lock) {
-        val updated = loadSessions().filterNot { it.id == sessionId }
-        memoryCache = updated
-        runCatching { sqliteStore?.deleteSession(sessionId) }
-        writeSessionsAtomically(updated)
-        updated
+    fun deleteSession(sessionId: String): List<WorkoutSession> {
+        val updated = synchronized(lock) {
+            val next = loadSessions().filterNot { it.id == sessionId }
+            memoryCache = next
+            runCatching { sqliteStore?.deleteSession(sessionId) }
+            next
+        }
+        scheduleJsonSync(updated)
+        return updated
     }
 
-    fun clearAll(): List<WorkoutSession> = synchronized(lock) {
-        memoryCache = emptyList()
-        runCatching { sqliteStore?.clearAll() }
-        writeSessionsAtomically(emptyList())
-        emptyList()
+    fun clearAll(): List<WorkoutSession> {
+        synchronized(lock) {
+            memoryCache = emptyList()
+            runCatching { sqliteStore?.clearAll() }
+        }
+        scheduleJsonSync(emptyList())
+        return emptyList()
+    }
+
+    private fun scheduleJsonSync(snapshot: List<WorkoutSession>) {
+        pendingJsonSnapshot.set(snapshot)
+        runCatching {
+            jsonSyncExecutor.execute {
+                val latest = pendingJsonSnapshot.getAndSet(null) ?: return@execute
+                synchronized(jsonWriteLock) {
+                    writeSessionsAtomically(latest)
+                }
+            }
+        }
     }
 
     fun exportBackupCsvAndShare(context: Context): Boolean {
@@ -246,6 +270,9 @@ class WorkoutHistoryRepository(
 
     companion object {
         private const val MAX_SESSIONS = 5_000
+        private val jsonSyncExecutor = Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "jumpvex-history-json").apply { isDaemon = true }
+        }
 
         internal fun parseWorkoutModeType(raw: String?): WorkoutModeType {
             val name = raw?.trim()

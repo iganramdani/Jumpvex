@@ -31,7 +31,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
-        // Auto-save active workout & release non-FGS background sensors cleanly
-        viewModel.onAppBackgrounded()
+        if (!isChangingConfigurations) {
+            // Auto-save active workout and release non-FGS background sensors cleanly
+            viewModel.onAppBackgrounded()
+        }
     }
 }

@@ -1,5 +1,7 @@
 package com.jumpropeai.share
 
+import android.app.Activity
+import android.content.ClipData
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
@@ -12,12 +14,14 @@ import android.graphics.PorterDuff
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
+import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
+import android.util.Log
 import androidx.annotation.OptIn
 import androidx.core.content.FileProvider
 import androidx.media3.common.Effect
@@ -48,6 +52,7 @@ import com.jumpropeai.video.VideoTelemetryEvent
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -212,13 +217,26 @@ object VideoWatermarkExporter {
             preset = exportConfig.resolutionPreset
         )
         val clipStartOffsetMs = trimWindow?.first ?: 0L
+        val hudTotalDurationMs = if (trimWindow != null) {
+            (trimWindow.second - trimWindow.first).coerceAtLeast(1000L)
+        } else {
+            safeTotalDurationMs
+        }
+        val hudEvents = if (trimWindow != null) {
+            telemetryEvents.map { ev ->
+                ev.copy(timestampMs = (ev.timestampMs - clipStartOffsetMs).coerceAtLeast(0L))
+            }
+        } else {
+            telemetryEvents
+        }
         val dynamicOverlay = DynamicTelemetryBitmapOverlay(
             appContext = context.applicationContext,
             session = session,
             events = telemetryEvents,
+            hudEvents = hudEvents,
             poseFrames = poseFrames,
             exportConfig = exportConfig,
-            totalDurationMs = safeTotalDurationMs,
+            hudTotalDurationMs = hudTotalDurationMs,
             clipStartOffsetMs = clipStartOffsetMs,
             template = template,
             userOverlayScale = overlayScale,
@@ -269,6 +287,10 @@ object VideoWatermarkExporter {
             onError = onError,
             handle = handle
         )
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: OutOfMemoryError) {
+            if (!handle.cancelled) onError("Out of memory while preparing video export")
         } catch (error: Exception) {
             if (!handle.cancelled) onError(error.localizedMessage ?: "Unable to prepare video export")
         }
@@ -355,6 +377,10 @@ object VideoWatermarkExporter {
             onError = onError,
             handle = handle
         )
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: OutOfMemoryError) {
+            if (!handle.cancelled) onError("Out of memory while preparing video export")
         } catch (error: Exception) {
             if (!handle.cancelled) onError(error.localizedMessage ?: "Unable to prepare video export")
         }
@@ -406,8 +432,8 @@ object VideoWatermarkExporter {
                     isFinished = true
                     handle.cancelAction = null
                     pollRunnableRef?.let { mainHandler.removeCallbacks(it) }
+                    runCatching { if (outFile.exists()) outFile.delete() }
                     if (handle.cancelled) {
-                        outFile.delete()
                         return
                     }
                     onError(exportException.localizedMessage ?: "Failed to export video")
@@ -453,9 +479,10 @@ object VideoWatermarkExporter {
         private val appContext: Context,
         private val session: WorkoutSession,
         private val events: List<VideoTelemetryEvent>,
+        private val hudEvents: List<VideoTelemetryEvent>,
         private val poseFrames: List<PoseFrame>,
         private val exportConfig: VideoExportConfig,
-        private val totalDurationMs: Long,
+        private val hudTotalDurationMs: Long,
         private val clipStartOffsetMs: Long,
         private val template: WatermarkTemplate,
         private val userOverlayScale: Float,
@@ -499,7 +526,8 @@ object VideoWatermarkExporter {
             }
             val canvas = reusableCanvas ?: Canvas(bmp).also { reusableCanvas = it }
 
-            val timeMs = (presentationTimeUs / 1000L).coerceAtLeast(0L) + clipStartOffsetMs
+            val clipRelTimeMs = (presentationTimeUs / 1000L).coerceAtLeast(0L)
+            val timeMs = clipRelTimeMs + clipStartOffsetMs
             val bucket = if (isPoseActive) {
                 presentationTimeUs
             } else {
@@ -609,9 +637,9 @@ object VideoWatermarkExporter {
                     WorkoutCardRenderer.renderDynamicTelemetryFrame(
                         targetBitmap = bmp,
                         session = session,
-                        events = events,
-                        presentationTimeMs = timeMs,
-                        totalDurationMs = totalDurationMs,
+                        events = hudEvents,
+                        presentationTimeMs = clipRelTimeMs,
+                        totalDurationMs = hudTotalDurationMs,
                         template = template,
                         overlayScale = userOverlayScale,
                         clearCanvas = false,
@@ -644,15 +672,21 @@ object VideoWatermarkExporter {
             val canvasW = (effW * downscale).roundToInt().coerceAtLeast(1)
             val canvasH = (effH * downscale).roundToInt().coerceAtLeast(1)
 
-            val scaleX = effW.toFloat() / canvasW.toFloat()
-            val scaleY = effH.toFloat() / canvasH.toFloat()
+            reusableBitmap?.let { old -> if (!old.isRecycled) old.recycle() }
+            reusableBitmap = null
+            val fresh = try {
+                Bitmap.createBitmap(canvasW, canvasH, Bitmap.Config.ARGB_8888)
+            } catch (_: OutOfMemoryError) {
+                val halfW = (canvasW / 2).coerceAtLeast(1)
+                val halfH = (canvasH / 2).coerceAtLeast(1)
+                Bitmap.createBitmap(halfW, halfH, Bitmap.Config.ARGB_8888)
+            }
+            val scaleX = effW.toFloat() / fresh.width.toFloat().coerceAtLeast(1f)
+            val scaleY = effH.toFloat() / fresh.height.toFloat().coerceAtLeast(1f)
             overlaySettings = OverlaySettings.Builder()
                 .setAlphaScale(1.0f)
                 .setScale(scaleX, scaleY)
                 .build()
-
-            reusableBitmap?.let { old -> if (!old.isRecycled) old.recycle() }
-            val fresh = Bitmap.createBitmap(canvasW, canvasH, Bitmap.Config.ARGB_8888)
             reusableBitmap = fresh
             reusableCanvas = Canvas(fresh)
             lastRenderedBucket = Long.MIN_VALUE
@@ -713,8 +747,8 @@ object VideoWatermarkExporter {
 
             val out = renderWatermarkIntoExactCanvas(sourceWatermark, canvasW, canvasH)
 
-            val scaleX = videoW.toFloat() / canvasW.toFloat()
-            val scaleY = videoH.toFloat() / canvasH.toFloat()
+            val scaleX = videoW.toFloat() / out.width.toFloat().coerceAtLeast(1f)
+            val scaleY = videoH.toFloat() / out.height.toFloat().coerceAtLeast(1f)
             overlaySettings = OverlaySettings.Builder()
                 .setAlphaScale(1.0f)
                 .setScale(scaleX, scaleY)
@@ -735,23 +769,37 @@ object VideoWatermarkExporter {
         canvasW: Int,
         canvasH: Int
     ): Bitmap {
-        val out = Bitmap.createBitmap(canvasW, canvasH, Bitmap.Config.ARGB_8888)
+        val out = try {
+            Bitmap.createBitmap(canvasW, canvasH, Bitmap.Config.ARGB_8888)
+        } catch (_: OutOfMemoryError) {
+            try {
+                Bitmap.createBitmap(
+                    (canvasW / 2).coerceAtLeast(1),
+                    (canvasH / 2).coerceAtLeast(1),
+                    Bitmap.Config.ARGB_8888
+                )
+            } catch (_: OutOfMemoryError) {
+                return watermark
+            }
+        }
+        val outW = out.width
+        val outH = out.height
         val canvas = Canvas(out)
         canvas.drawColor(Color.TRANSPARENT)
 
-        val videoAspect = canvasW.toFloat() / canvasH.toFloat()
+        val videoAspect = outW.toFloat() / outH.toFloat()
         val wmAspect = watermark.width.toFloat() / watermark.height.toFloat()
 
-        val safeW = canvasW * 0.94f
-        val safeH = canvasH * 0.94f
+        val safeW = outW * 0.94f
+        val safeH = outH * 0.94f
         val scale = minOf(safeW / watermark.width.toFloat(), safeH / watermark.height.toFloat())
         val drawW = watermark.width * scale
         val drawH = watermark.height * scale
-        val left = (canvasW - drawW) / 2f
+        val left = (outW - drawW) / 2f
         val top = if (videoAspect < wmAspect) {
-            (canvasH - drawH) * 0.56f
+            (outH - drawH) * 0.56f
         } else {
-            (canvasH - drawH) / 2f
+            (outH - drawH) / 2f
         }
 
         canvas.drawBitmap(
@@ -789,11 +837,20 @@ object VideoWatermarkExporter {
                 type = "video/mp4"
                 putExtra(Intent.EXTRA_STREAM, uri)
                 putExtra(Intent.EXTRA_TEXT, "Jump rope workout tracked with Jumpvex AI!")
+                clipData = ClipData.newRawUri(null, uri)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                if (context !is Activity) {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
             }
-            context.startActivity(Intent.createChooser(intent, "Share Workout Video"))
-        } catch (_: Exception) {
-            // Ignore gracefully
+            val chooser = Intent.createChooser(intent, "Share Workout Video").apply {
+                if (context !is Activity) {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            }
+            context.startActivity(chooser)
+        } catch (e: Exception) {
+            Log.w("VideoWatermarkExporter", "Failed to share exported video", e)
         }
     }
 
@@ -821,8 +878,8 @@ object VideoWatermarkExporter {
                         throw java.io.IOException("Unable to publish MediaStore video")
                     }
                     true
-                } catch (_: Exception) {
-                    resolver.delete(uri, null, null)
+                } catch (_: Throwable) {
+                    runCatching { resolver.delete(uri, null, null) }
                     false
                 }
             } else {
@@ -836,9 +893,15 @@ object VideoWatermarkExporter {
                 FileInputStream(videoFile).use { input ->
                     FileOutputStream(dest).use { out -> input.copyTo(out) }
                 }
+                MediaScannerConnection.scanFile(
+                    context.applicationContext,
+                    arrayOf(dest.absolutePath),
+                    arrayOf("video/mp4"),
+                    null
+                )
                 true
             }
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             false
         }
     }

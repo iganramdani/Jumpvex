@@ -113,6 +113,7 @@ class StftAudioEngine(
 
     private val isRecording = AtomicBoolean(false)
     private var recordThread: Thread? = null
+    private var drainingThread: Thread? = null
     private var activeRecorder: AudioRecord? = null
     @Volatile
     private var liveOnAudioOnlyJump: ((Long) -> Unit)? = null
@@ -207,7 +208,6 @@ class StftAudioEngine(
         liveOnDoubleClap = onDoubleClap
     }
 
-    @Synchronized
     @SuppressLint("MissingPermission")
     fun startLiveCapture(
         onAudioOnlyJump: ((Long) -> Unit)? = null,
@@ -215,169 +215,208 @@ class StftAudioEngine(
     ) {
         liveOnAudioOnlyJump = onAudioOnlyJump
         liveOnDoubleClap = onDoubleClap
-        // [SIG-09] No-teardown callback swap if AudioRecord is already capturing
-        if (!isRecording.compareAndSet(false, true)) return
-
-        val minBuf = AudioRecord.getMinBufferSize(
-            sampleRate,
-            AudioFormat.CHANNEL_IN_MONO,
-            AudioFormat.ENCODING_PCM_16BIT
-        ).coerceAtLeast(fftSize * 4)
-
-        // [SIG-09] Prefer UNPROCESSED (API 24+) to bypass MIUI NS/AGC rope-whip suppression
-        val sources = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            intArrayOf(
-                MediaRecorder.AudioSource.UNPROCESSED,
-                MediaRecorder.AudioSource.CAMCORDER,
-                MediaRecorder.AudioSource.VOICE_RECOGNITION
-            )
-        } else {
-            intArrayOf(
-                MediaRecorder.AudioSource.CAMCORDER,
-                MediaRecorder.AudioSource.VOICE_RECOGNITION
-            )
+        val prevThread: Thread?
+        synchronized(this) {
+            // [SIG-09] No-teardown callback swap if AudioRecord is already capturing
+            if (!isRecording.compareAndSet(false, true)) return
+            prevThread = drainingThread
         }
-        var recorder: AudioRecord? = null
-        for (src in sources) {
-            val cand = runCatching {
-                AudioRecord(
-                    src,
-                    sampleRate,
-                    AudioFormat.CHANNEL_IN_MONO,
-                    AudioFormat.ENCODING_PCM_16BIT,
-                    minBuf
-                )
-            }.getOrNull()
-            if (cand != null && cand.state == AudioRecord.STATE_INITIALIZED) {
-                recorder = cand
-                break
+        // Wait for any previous capture worker to finish releasing AudioRecord on single-client Audio HALs
+        // without holding `this`, avoiding AB-BA deadlock with the worker finally block.
+        if (prevThread != null && prevThread.isAlive && prevThread !== Thread.currentThread()) {
+            prevThread.interrupt()
+            runCatching { prevThread.join(500L) }
+        }
+        synchronized(this) {
+            if (!isRecording.get()) return
+            if (drainingThread === prevThread && prevThread?.isAlive == false) {
+                drainingThread = null
             }
-            runCatching { cand?.release() }
-        }
 
-        if (recorder == null || recorder.state != AudioRecord.STATE_INITIALIZED) {
-            isRecording.set(false)
-            runCatching { recorder?.release() }
-            return
-        }
+            val minBuf = AudioRecord.getMinBufferSize(
+                sampleRate,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT
+            ).coerceAtLeast(fftSize * 4)
 
-        val generation = captureGeneration.start()
-        activeRecorder = recorder
-        recordThread = Thread({
-            runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO) }
-            synchronized(captureWorkerLock) {
-                if (!captureGeneration.isCurrent(generation)) {
-                    recorder.release()
-                    return@synchronized
+            // [SIG-09] Prefer UNPROCESSED (API 24+) to bypass MIUI NS/AGC rope-whip suppression
+            val sources = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                intArrayOf(
+                    MediaRecorder.AudioSource.UNPROCESSED,
+                    MediaRecorder.AudioSource.CAMCORDER,
+                    MediaRecorder.AudioSource.VOICE_RECOGNITION
+                )
+            } else {
+                intArrayOf(
+                    MediaRecorder.AudioSource.CAMCORDER,
+                    MediaRecorder.AudioSource.VOICE_RECOGNITION
+                )
+            }
+            var recorder: AudioRecord? = null
+            for (src in sources) {
+                val cand = runCatching {
+                    AudioRecord(
+                        src,
+                        sampleRate,
+                        AudioFormat.CHANNEL_IN_MONO,
+                        AudioFormat.ENCODING_PCM_16BIT,
+                        minBuf
+                    )
+                }.getOrNull()
+                if (cand != null && cand.state == AudioRecord.STATE_INITIALIZED) {
+                    recorder = cand
+                    break
                 }
-                val readBuf = ShortArray(hopSize)
-                val frameRing = FloatArray(fftSize)
-                val audioTimestamp = AudioTimestamp()
-                val clockSync = MonotonicClockSync()
-                var totalFramesRead = 0L
-                var filled = 0
-                var wasMuted = false
+                runCatching { cand?.release() }
+            }
+
+            if (recorder == null || recorder.state != AudioRecord.STATE_INITIALIZED) {
+                isRecording.set(false)
+                runCatching { recorder?.release() }
+                return
+            }
+
+            val generation = captureGeneration.start()
+            activeRecorder = recorder
+            recordThread = Thread({
+                runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO) }
                 try {
-                    recorder.startRecording()
-                    while (captureGeneration.isCurrent(generation)) {
-                        val read = recorder.read(readBuf, 0, hopSize)
-                        if (!captureGeneration.isCurrent(generation) || CaptureGeneration.isTerminalRead(read)) break
-                        if (read == 0) continue
-                        totalFramesRead += read.toLong()
-                        val fallbackElapsedNs = SystemClock.elapsedRealtimeNanos()
-                        val hwValid = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N &&
-                            recorder.getTimestamp(audioTimestamp, AudioTimestamp.TIMEBASE_BOOTTIME) == AudioRecord.SUCCESS
-                        val nowMs = clockSync.resolveAudioTimestampMs(
-                            totalFramesRead = totalFramesRead,
-                            sampleRate = sampleRate,
-                            hwFramePosition = audioTimestamp.framePosition,
-                            hwNanoTime = audioTimestamp.nanoTime,
-                            hwValid = hwValid,
-                            fallbackElapsedNs = fallbackElapsedNs
-                        )
-                        val muted = nowMs < echoMuteUntilMs
-
-                        if (read < fftSize) {
-                            System.arraycopy(frameRing, read, frameRing, 0, fftSize - read)
+                    synchronized(captureWorkerLock) {
+                        if (!captureGeneration.isCurrent(generation)) {
+                            runCatching { recorder.release() }
+                            return@synchronized
                         }
-                        val startDst = max(0, fftSize - read)
-                        val copyLen = min(read, fftSize)
+                        val readBuf = ShortArray(hopSize)
+                        val frameRing = FloatArray(fftSize)
+                        val audioTimestamp = AudioTimestamp()
+                        val clockSync = MonotonicClockSync()
+                        var totalFramesRead = 0L
+                        var filled = 0
+                        var wasMuted = false
+                        try {
+                            recorder.startRecording()
+                            while (captureGeneration.isCurrent(generation)) {
+                                val read = recorder.read(readBuf, 0, hopSize)
+                                if (!captureGeneration.isCurrent(generation) || CaptureGeneration.isTerminalRead(read)) break
+                                if (read == 0) continue
+                                totalFramesRead += read.toLong()
+                                val fallbackElapsedNs = SystemClock.elapsedRealtimeNanos()
+                                val hwValid = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N &&
+                                    recorder.getTimestamp(audioTimestamp, AudioTimestamp.TIMEBASE_BOOTTIME) == AudioRecord.SUCCESS
+                                val nowMs = clockSync.resolveAudioTimestampMs(
+                                    totalFramesRead = totalFramesRead,
+                                    sampleRate = sampleRate,
+                                    hwFramePosition = audioTimestamp.framePosition,
+                                    hwNanoTime = audioTimestamp.nanoTime,
+                                    hwValid = hwValid,
+                                    fallbackElapsedNs = fallbackElapsedNs
+                                )
+                                val muted = nowMs < echoMuteUntilMs
 
-                        var jumpTime: Long? = null
-                        var clapTriggered = false
-                        val cbAudioJump = liveOnAudioOnlyJump
-                        val cbDoubleClap = liveOnDoubleClap
+                                if (read < fftSize) {
+                                    System.arraycopy(frameRing, read, frameRing, 0, fftSize - read)
+                                }
+                                val startDst = max(0, fftSize - read)
+                                val copyLen = min(read, fftSize)
 
-                        // [SIG-09] Guard JNI windHpfStateBuf + subBandStateBuf + FFT state under lock
-                        synchronized(lock) {
-                            if (wasMuted && !muted) {
-                                hasPrevSpectrum = false
-                            }
-                            wasMuted = muted
-                            for (i in 0 until copyLen) {
-                                val sVal = if (muted) 0f else readBuf[i] * (1f / 32768f)
-                                windPcmDirectBuf.putFloat(i * 4, sVal)
-                            }
-                            JumpvexNativeBridge.highPassWindFilterDirect(
-                                pcmDirect = windPcmDirectBuf,
-                                stateDirect = windHpfStateBuf,
-                                count = copyLen,
-                                sampleRate = sampleRate.toFloat(),
-                                cutoffHz = JumpvexNativeBridge.WIND_HPF_DEFAULT_CUTOFF_HZ
-                            )
-                            for (i in 0 until copyLen) {
-                                frameRing[startDst + i] = windPcmDirectBuf.getFloat(i * 4)
-                            }
-                            filled = min(fftSize, filled + read)
-                            if (filled >= fftSize) {
-                                val sample = processFftFrame(frameRing, nowMs, skipNoiseFloorUpdate = muted)
-                                ringBuffer.addLast(sample)
-                                while (ringBuffer.size > maxHistoryFrames) {
-                                    ringBuffer.removeFirst()
+                                var jumpTime: Long? = null
+                                var clapTriggered = false
+                                val cbAudioJump = liveOnAudioOnlyJump
+                                val cbDoubleClap = liveOnDoubleClap
+
+                                // [SIG-09] Guard JNI windHpfStateBuf + subBandStateBuf + FFT state under lock
+                                synchronized(lock) {
+                                    if (wasMuted && !muted) {
+                                        hasPrevSpectrum = false
+                                    }
+                                    wasMuted = muted
+                                    for (i in 0 until copyLen) {
+                                        val sVal = if (muted) 0f else readBuf[i] * (1f / 32768f)
+                                        windPcmDirectBuf.putFloat(i * 4, sVal)
+                                    }
+                                    JumpvexNativeBridge.highPassWindFilterDirect(
+                                        pcmDirect = windPcmDirectBuf,
+                                        stateDirect = windHpfStateBuf,
+                                        count = copyLen,
+                                        sampleRate = sampleRate.toFloat(),
+                                        cutoffHz = JumpvexNativeBridge.WIND_HPF_DEFAULT_CUTOFF_HZ
+                                    )
+                                    for (i in 0 until copyLen) {
+                                        frameRing[startDst + i] = windPcmDirectBuf.getFloat(i * 4)
+                                    }
+                                    filled = min(fftSize, filled + read)
+                                    if (filled >= fftSize) {
+                                        val sample = processFftFrame(frameRing, nowMs, skipNoiseFloorUpdate = muted)
+                                        ringBuffer.addLast(sample)
+                                        while (ringBuffer.size > maxHistoryFrames) {
+                                            ringBuffer.removeFirst()
+                                        }
+                                        if (!muted && cbAudioJump != null) {
+                                            jumpTime = evaluateAudioOnlyStepLocked(sample)
+                                        }
+                                        if (!muted && cbDoubleClap != null && doubleClapDetector.processFlux(sample)) {
+                                            clapTriggered = true
+                                        }
+                                    }
                                 }
-                                if (!muted && cbAudioJump != null) {
-                                    jumpTime = evaluateAudioOnlyStepLocked(sample)
+                                if (jumpTime != null && cbAudioJump != null) {
+                                    cbAudioJump(jumpTime!!)
                                 }
-                                if (!muted && cbDoubleClap != null && doubleClapDetector.processFlux(sample)) {
-                                    clapTriggered = true
+                                if (clapTriggered && cbDoubleClap != null) {
+                                    cbDoubleClap()
                                 }
                             }
-                        }
-                        if (jumpTime != null && cbAudioJump != null) {
-                            cbAudioJump(jumpTime!!)
-                        }
-                        if (clapTriggered && cbDoubleClap != null) {
-                            cbDoubleClap()
+                        } catch (_: Exception) {
+                            // Gracefully stop capture on audio error
+                        } finally {
+                            runCatching { recorder.stop() }
+                            runCatching { recorder.release() }
                         }
                     }
-                } catch (_: Exception) {
-                    // Gracefully stop capture on audio error
                 } finally {
-                    runCatching { recorder.stop() }
-                    runCatching { recorder.release() }
                     synchronized(this@StftAudioEngine) {
                         if (captureGeneration.isCurrent(generation)) {
                             captureGeneration.stop()
                             isRecording.set(false)
                             activeRecorder = null
+                            if (recordThread === Thread.currentThread()) {
+                                recordThread = null
+                            }
+                        }
+                        if (drainingThread === Thread.currentThread()) {
+                            drainingThread = null
                         }
                     }
                 }
+            }, "JumpRopeAudioSTFT").apply {
+                priority = Thread.NORM_PRIORITY
+                start()
             }
-        }, "JumpRopeAudioSTFT").apply {
-            priority = Thread.NORM_PRIORITY
-            start()
         }
     }
 
-    @Synchronized
     fun stopLiveCapture() {
-        captureGeneration.stop()
-        isRecording.set(false)
-        runCatching { activeRecorder?.stop() }
-        activeRecorder = null
-        recordThread?.interrupt()
-        recordThread = null
+        val threadToJoin: Thread?
+        synchronized(this) {
+            captureGeneration.stop()
+            isRecording.set(false)
+            runCatching { activeRecorder?.stop() }
+            activeRecorder = null
+            threadToJoin = recordThread
+            recordThread = null
+            if (threadToJoin != null) {
+                drainingThread = threadToJoin
+            }
+        }
+        if (threadToJoin != null && threadToJoin !== Thread.currentThread()) {
+            threadToJoin.interrupt()
+            runCatching { threadToJoin.join(500L) }
+            synchronized(this) {
+                if (drainingThread === threadToJoin && !threadToJoin.isAlive) {
+                    drainingThread = null
+                }
+            }
+        }
     }
 
     /**

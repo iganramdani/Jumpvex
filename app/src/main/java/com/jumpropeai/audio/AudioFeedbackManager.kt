@@ -62,6 +62,9 @@ class AudioFeedbackManager(context: Context) {
     @Volatile
     private var activeSpeechPriority = 0
 
+    @Volatile
+    private var activeUtteranceId: String? = null
+
     // Lock-guarded cooldown timestamps and single-slot pending priority queue (Zero-GC)
     private var lastFormCueMs = 0L
     private var lastComboCueMs = 0L
@@ -100,27 +103,27 @@ class AudioFeedbackManager(context: Context) {
 
     private val utteranceListener = object : UtteranceProgressListener() {
         override fun onStart(utteranceId: String?) {
-            if (!released.get()) {
+            if (!released.get() && utteranceId != null && utteranceId == activeUtteranceId) {
                 isSpeaking = true
             }
         }
 
         override fun onDone(utteranceId: String?) {
-            onUtteranceFinished()
+            onUtteranceFinished(utteranceId)
         }
 
         @Deprecated("Deprecated in Java")
         override fun onError(utteranceId: String?) {
-            onUtteranceFinished()
+            onUtteranceFinished(utteranceId)
         }
 
         override fun onError(utteranceId: String?, errorCode: Int) {
-            onUtteranceFinished()
+            onUtteranceFinished(utteranceId)
         }
 
         override fun onStop(utteranceId: String?, interrupted: Boolean) {
             if (!interrupted) {
-                onUtteranceFinished()
+                onUtteranceFinished(utteranceId)
             }
         }
     }
@@ -250,7 +253,7 @@ class AudioFeedbackManager(context: Context) {
     private fun speakWithPriority(text: String, priority: VoiceCuePriority) {
         if (!isTtsReady || released.get()) return
         val nowMs = SystemClock.elapsedRealtime()
-        var shouldSpeakNow = false
+        var utteranceIdToSpeak: String? = null
 
         synchronized(coachLock) {
             if (released.get()) return
@@ -258,12 +261,14 @@ class AudioFeedbackManager(context: Context) {
 
             if (!isSpeaking || priority.level > activeSpeechPriority) {
                 recordCooldownLocked(priority, nowMs)
+                val id = "jumpvex_p${priority.level}_${utteranceSeq.incrementAndGet()}"
                 isSpeaking = true
                 activeSpeechPriority = priority.level
+                activeUtteranceId = id
                 if (priority == VoiceCuePriority.SESSION_CRITICAL) {
                     clearPendingLocked()
                 }
-                shouldSpeakNow = true
+                utteranceIdToSpeak = id
             } else if (priority.level >= pendingPriority) {
                 pendingText = text
                 pendingPriority = priority.level
@@ -271,8 +276,9 @@ class AudioFeedbackManager(context: Context) {
             }
         }
 
-        if (shouldSpeakNow) {
-            dispatchSpeak(text, priority.level)
+        val id = utteranceIdToSpeak
+        if (id != null) {
+            dispatchSpeak(text, id)
         }
     }
 
@@ -300,16 +306,21 @@ class AudioFeedbackManager(context: Context) {
         pendingEnqueuedMs = 0L
     }
 
-    private fun onUtteranceFinished() {
+    private fun onUtteranceFinished(finishedUtteranceId: String?) {
         if (released.get()) {
             abandonTransientDuckFocus()
             return
         }
         val nowMs = SystemClock.elapsedRealtime()
         var nextText: String? = null
-        var nextPriority = 0
+        var nextUtteranceId: String? = null
+        var shouldAbandonFocus = false
 
         synchronized(coachLock) {
+            val currentActiveId = activeUtteranceId
+            if (finishedUtteranceId == null || currentActiveId == null || finishedUtteranceId != currentActiveId) {
+                return
+            }
             val queued = pendingText
             val queuedPriority = pendingPriority
             val queuedAt = pendingEnqueuedMs
@@ -319,57 +330,69 @@ class AudioFeedbackManager(context: Context) {
                 val resolved = priorityFromLevel(queuedPriority)
                 if (passesCooldownLocked(resolved, nowMs)) {
                     recordCooldownLocked(resolved, nowMs)
+                    val newId = "jumpvex_p${queuedPriority}_${utteranceSeq.incrementAndGet()}"
                     isSpeaking = true
                     activeSpeechPriority = queuedPriority
+                    activeUtteranceId = newId
                     nextText = queued
-                    nextPriority = queuedPriority
+                    nextUtteranceId = newId
                 } else {
                     isSpeaking = false
                     activeSpeechPriority = 0
+                    activeUtteranceId = null
+                    shouldAbandonFocus = true
                 }
             } else {
                 isSpeaking = false
                 activeSpeechPriority = 0
+                activeUtteranceId = null
+                shouldAbandonFocus = true
             }
         }
 
         val toSpeak = nextText
-        if (toSpeak != null) {
-            dispatchSpeak(toSpeak, nextPriority)
-        } else {
+        val toSpeakId = nextUtteranceId
+        if (toSpeak != null && toSpeakId != null) {
+            dispatchSpeak(toSpeak, toSpeakId)
+        } else if (shouldAbandonFocus) {
             abandonTransientDuckFocus()
         }
     }
 
-    private fun dispatchSpeak(text: String, priorityLevel: Int) {
-        if (!isTtsReady || released.get()) {
-            synchronized(coachLock) {
+    private fun clearSpeechStateIfActive(utteranceId: String) {
+        var shouldAbandonFocus = false
+        synchronized(coachLock) {
+            if (activeUtteranceId == utteranceId) {
                 isSpeaking = false
                 activeSpeechPriority = 0
+                activeUtteranceId = null
+                shouldAbandonFocus = true
             }
+        }
+        if (shouldAbandonFocus) {
             abandonTransientDuckFocus()
+        }
+    }
+
+    private fun dispatchSpeak(text: String, utteranceId: String) {
+        if (!isTtsReady || released.get()) {
+            clearSpeechStateIfActive(utteranceId)
             return
         }
         val engine = tts
         if (engine == null) {
-            synchronized(coachLock) {
-                isSpeaking = false
-                activeSpeechPriority = 0
-            }
-            abandonTransientDuckFocus()
+            clearSpeechStateIfActive(utteranceId)
+            return
+        }
+        if (activeUtteranceId != utteranceId) {
             return
         }
         requestTransientDuckFocus()
-        val id = "jumpvex_p${priorityLevel}_${utteranceSeq.incrementAndGet()}"
         val result = runCatching {
-            engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, id)
+            engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
         }.getOrDefault(TextToSpeech.ERROR)
         if (result != TextToSpeech.SUCCESS) {
-            synchronized(coachLock) {
-                isSpeaking = false
-                activeSpeechPriority = 0
-            }
-            abandonTransientDuckFocus()
+            clearSpeechStateIfActive(utteranceId)
         }
     }
 
@@ -421,6 +444,7 @@ class AudioFeedbackManager(context: Context) {
         synchronized(coachLock) {
             isSpeaking = false
             activeSpeechPriority = 0
+            activeUtteranceId = null
             clearPendingLocked()
         }
         val engine = tts

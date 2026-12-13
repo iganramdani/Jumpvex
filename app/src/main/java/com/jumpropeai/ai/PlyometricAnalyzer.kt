@@ -18,7 +18,9 @@ data class PlyometricSnapshot(
     val anklePeakAsymmetryPct: Float = 0f,
     val wristAmplitudeAsymmetryPct: Float = 0f,
     val bilateralAsymmetryIndexPct: Float = 0f,
-    val dominantSide: String = "Balanced"
+    val dominantSide: String = "Balanced",
+    val lastFlightTimeMs: Int = 0,
+    val avgFlightTimeMs: Int = 0
 )
 
 /**
@@ -116,6 +118,7 @@ class PlyometricAnalyzer {
     private var symCount = 0
 
     private var lastHeightCm = 0f
+    private var lastFlightMs = 0
     private var lastGctMs = 0
     private var cachedSnapshot = PlyometricSnapshot()
 
@@ -159,6 +162,7 @@ class PlyometricAnalyzer {
         symSum = 0f
         symCount = 0
         lastHeightCm = 0f
+        lastFlightMs = 0
         lastGctMs = 0
         cachedSnapshot = PlyometricSnapshot()
     }
@@ -394,6 +398,7 @@ class PlyometricAnalyzer {
                 heightHead = (heightHead + 1) % RING_SIZE
                 if (heightCount < RING_SIZE) heightCount++
 
+                lastFlightMs = flightMs.roundToInt()
                 flightRing[flightHead] = flightMs
                 flightHead = (flightHead + 1) % RING_SIZE
                 if (flightCount < RING_SIZE) flightCount++
@@ -564,7 +569,9 @@ class PlyometricAnalyzer {
             anklePeakAsymmetryPct = avgAnkleAsym,
             wristAmplitudeAsymmetryPct = avgWristAsym,
             bilateralAsymmetryIndexPct = compositeAsym,
-            dominantSide = domSide
+            dominantSide = domSide,
+            lastFlightTimeMs = lastFlightMs,
+            avgFlightTimeMs = avgFlightMs.roundToInt()
         )
     }
 }

@@ -2,6 +2,8 @@ package com.jumpropeai.ui.components
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -116,22 +118,28 @@ fun LiveLogDialog(
                         Text(
                             text = "${lines.size} lines shown • $loggedRowCount total rows",
                             color = TextSecondary,
-                            fontSize = 11.5.sp
+                            fontSize = 11.5.sp,
+                            style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = "tnum")
                         )
                     }
                     Surface(
                         onClick = { autoScroll = !autoScroll },
                         shape = RoundedCornerShape(10.dp),
                         color = if (autoScroll) IceMintSoft else DeepMidnight,
-                        border = BorderStroke(1.dp, if (autoScroll) IceMint else MidnightBorder)
+                        border = BorderStroke(1.dp, if (autoScroll) IceMint else MidnightBorder),
+                        modifier = Modifier.defaultMinSize(minHeight = 48.dp)
                     ) {
-                        Text(
-                            text = if (autoScroll) "Auto-Scroll ON" else "Auto-Scroll OFF",
-                            color = if (autoScroll) IceMint else TextSecondary,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
-                        )
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                        ) {
+                            Text(
+                                text = if (autoScroll) "Auto-Scroll ON" else "Auto-Scroll OFF",
+                                color = if (autoScroll) IceMint else TextSecondary,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
                     }
                     IconButton(onClick = { refreshNonce++ }) {
                         Icon(Icons.Rounded.Refresh, contentDescription = "Refresh", tint = IceMint, modifier = Modifier.size(18.dp))

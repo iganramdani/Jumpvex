@@ -268,7 +268,20 @@ class StudioOnnxTemporalCore private constructor(
                     OnnxTensor.createTensor(ortEnv, FloatBuffer.wrap(flat, 0, len * cIn), shape).use { tensor ->
                         ortSession.run(mapOf("features" to tensor)).use { results ->
                             val outTensor = results[0] as OnnxTensor
+                            val outShape = outTensor.info?.shape
+                            require(
+                                outShape != null &&
+                                    outShape.size == 3 &&
+                                    outShape[0] == 1L &&
+                                    outShape[1] == len.toLong() &&
+                                    outShape[2] == cOut.toLong()
+                            ) {
+                                "Unexpected ONNX output tensor shape: ${outShape?.contentToString()} (expected [1, $len, $cOut])"
+                            }
                             val outBuf = outTensor.floatBuffer
+                            require(outBuf != null && outBuf.remaining() >= len * cOut) {
+                                "ONNX output buffer underflow: remaining=${outBuf?.remaining() ?: -1}, expected>=${len * cOut}"
+                            }
                             for (i in 0 until len) {
                                 val globalIdx = start + i
                                 // Triangular taper inside overlap margins to eliminate boundary seams

@@ -191,9 +191,14 @@ val buildRustCoreArm64 by tasks.registering(Exec::class) {
             runCatching { android.ndkDirectory.exists() }.getOrDefault(false)
         hasCargoNdk && hasNdk
     }
+    environment(
+        "RUSTFLAGS",
+        "-C link-arg=-Wl,-z,max-page-size=16384 -C target-feature=+neon,+fp-armv8"
+    )
     commandLine(
         "cargo", "ndk",
         "-t", "arm64-v8a",
+        "-p", "24",
         "-o", "../jniLibs",
         "build", "--release", "--features", "android"
     )

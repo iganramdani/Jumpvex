@@ -626,7 +626,8 @@ fun CategorizedWorkoutSettingsSheet(
                                         text = if (uiState.pacemakerRpm <= 0) "OFF" else "${uiState.pacemakerRpm} SPM",
                                         color = IceMint,
                                         fontSize = 12.sp,
-                                        fontWeight = FontWeight.Bold
+                                        fontWeight = FontWeight.Bold,
+                                        style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = "tnum")
                                     )
                                 }
                                 Row(
@@ -697,7 +698,8 @@ fun CategorizedWorkoutSettingsSheet(
                                         },
                                         color = IceMint,
                                         fontSize = 12.sp,
-                                        fontWeight = FontWeight.Bold
+                                        fontWeight = FontWeight.Bold,
+                                        style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = "tnum")
                                     )
                                 }
                                 Row(

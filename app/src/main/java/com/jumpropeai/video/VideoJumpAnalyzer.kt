@@ -17,6 +17,8 @@ import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.os.Build
+import com.jumpropeai.ai.BodyLandmark
 import com.jumpropeai.ai.pose.FrameInput
 import com.jumpropeai.ai.pose.GateDecision
 import com.jumpropeai.ai.pose.IdleFrameGate
@@ -47,6 +49,7 @@ import com.jumpropeai.ai.decoder.RopeToLandingEstimator
 import com.jumpropeai.ai.decoder.StandardSkipDecoder
 import com.jumpropeai.ai.signal.FeatureFrame
 import com.jumpropeai.ai.signal.KinematicSignalExtractor
+import com.jumpropeai.ai.signal.PhysicalScaleCalibrator
 import com.jumpropeai.ai.temporal.LiveTemporalLoader
 import com.jumpropeai.ai.temporal.ModelCalibrationMeta
 import com.jumpropeai.ai.temporal.StudioOnnxTemporalCore
@@ -275,7 +278,20 @@ private class TopologyAwareOnnxRunner(
                     OnnxTensor.createTensor(env, FloatBuffer.wrap(flat, 0, len * cIn), shape).use { tensor ->
                         session.run(mapOf("features" to tensor)).use { results ->
                             val outTensor = results[0] as OnnxTensor
+                            val outShape = outTensor.info?.shape
+                            require(
+                                outShape != null &&
+                                    outShape.size == 3 &&
+                                    outShape[0] == 1L &&
+                                    outShape[1] == len.toLong() &&
+                                    outShape[2] == cOut.toLong()
+                            ) {
+                                "Unexpected ONNX output tensor shape: ${outShape?.contentToString()} (expected [1, $len, $cOut])"
+                            }
                             val outBuf = outTensor.floatBuffer
+                            require(outBuf != null && outBuf.remaining() >= len * cOut) {
+                                "ONNX output buffer underflow: remaining=${outBuf?.remaining() ?: -1}, expected>=${len * cOut}"
+                            }
                             for (i in 0 until len) {
                                 val globalIdx = start + i
                                 val wLeft = if (start > 0 && i < overlapFrames) {
@@ -638,15 +654,46 @@ class VideoJumpAnalyzer(private val context: Context) {
                         durationMs = durationMs
                     )
                 )
-                lastDisplayedBitmap = runCatching {
+                // Restore plyometrics from cached 24-ch features (hip lift > 0.08 indicates airborne phase)
+                for (feat in collectedFeatures) {
+                    plyometricAnalyzer.processFrame(
+                        timestampMs = feat.timestampMs,
+                        isAirborne = feat.channels[0] > 0.08f
+                    )
+                }
+                lastDisplayedBitmap = try {
                     val retriever = MediaMetadataRetriever()
                     try {
                         retriever.setDataSource(context, uri)
-                        retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                            retriever.getScaledFrameAtTime(
+                                0L,
+                                MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                                420,
+                                420
+                            )
+                        } else {
+                            val raw = retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                            if (raw != null && max(raw.width, raw.height) > 420) {
+                                val scale = 420f / max(raw.width, raw.height).toFloat()
+                                val scaled = Bitmap.createScaledBitmap(
+                                    raw,
+                                    (raw.width * scale).roundToInt().coerceAtLeast(1),
+                                    (raw.height * scale).roundToInt().coerceAtLeast(1),
+                                    true
+                                )
+                                if (scaled !== raw) raw.recycle()
+                                scaled
+                            } else {
+                                raw
+                            }
+                        }
                     } finally {
                         runCatching { retriever.release() }
                     }
-                }.getOrNull()
+                } catch (_: Throwable) {
+                    null
+                }
                 ensureAudioReady()
             } else {
             val activePoseProvider: PoseProvider = if (useHeavyVar && (proPrecisionEnabled || flipTtaEnabled)) {
@@ -2155,13 +2202,82 @@ class VideoJumpAnalyzer(private val context: Context) {
                 null
             }
             var onnxSubFramePeaks: List<Double>? = null
+            var neuralTripCount = 0
             if (!effectiveShuffle && biNeuralPreds != null &&
                 (collectedPoses.size == biNeuralPreds.size || (studioOnnxPrimaryLoaded && usedSidecarFastPath))
             ) {
                 val resolvedTimestamps: List<Long>? = if (!effectiveShuffle && studioOnnxPrimaryLoaded && onnxTemporals.size == onnxInputFeatures.size) {
                     // [AI-19] Primary Heavy VAR counter: Zero-GC 2-State Viterbi HMM Session Gate +
-                    // Cadence-Aware Semi-Markov DP Decoder with >= 100ms physical floor & 0-jump negative purity.
-                    val studioDecoder = StandardSkipDecoder()
+                    // Cadence-Aware Semi-Markov DP Decoder bound to Studio PhysicalScaleCalibrator.
+                    val studioScaleCalibrator = PhysicalScaleCalibrator()
+                    if (collectedPoses.isNotEmpty()) {
+                        for (idx in collectedPoses.indices) {
+                            val pf = collectedPoses[idx]
+                            if (pf.imageHeight <= 0) continue
+                            val isGrounded = idx >= collectedFeatures.size || collectedFeatures[idx].channels[0] <= 0.08f
+                            val lSh = pf.landmarks[BodyLandmark.LEFT_SHOULDER]
+                            val rSh = pf.landmarks[BodyLandmark.RIGHT_SHOULDER]
+                            val lHip = pf.landmarks[BodyLandmark.LEFT_HIP]
+                            val rHip = pf.landmarks[BodyLandmark.RIGHT_HIP]
+                            val lKn = pf.landmarks[BodyLandmark.LEFT_KNEE]
+                            val rKn = pf.landmarks[BodyLandmark.RIGHT_KNEE]
+                            val lAnk = pf.landmarks[BodyLandmark.LEFT_ANKLE]
+                            val rAnk = pf.landmarks[BodyLandmark.RIGHT_ANKLE]
+                            val usedRigidBones = if (
+                                (lSh != null || rSh != null) &&
+                                (lHip != null || rHip != null) &&
+                                (lKn != null || rKn != null) &&
+                                (lAnk != null || rAnk != null)
+                            ) {
+                                val shX = if (lSh != null && rSh != null) 0.5f * (lSh.x + rSh.x) else (lSh ?: rSh)!!.x
+                                val shY = if (lSh != null && rSh != null) 0.5f * (lSh.y + rSh.y) else (lSh ?: rSh)!!.y
+                                val shV = if (lSh != null && rSh != null) min(lSh.confidence, rSh.confidence) else (lSh ?: rSh)!!.confidence
+                                val hipX = if (lHip != null && rHip != null) 0.5f * (lHip.x + rHip.x) else (lHip ?: rHip)!!.x
+                                val hipY = if (lHip != null && rHip != null) 0.5f * (lHip.y + rHip.y) else (lHip ?: rHip)!!.y
+                                val hipV = if (lHip != null && rHip != null) min(lHip.confidence, rHip.confidence) else (lHip ?: rHip)!!.confidence
+                                val knX = if (lKn != null && rKn != null) 0.5f * (lKn.x + rKn.x) else (lKn ?: rKn)!!.x
+                                val knY = if (lKn != null && rKn != null) 0.5f * (lKn.y + rKn.y) else (lKn ?: rKn)!!.y
+                                val knV = if (lKn != null && rKn != null) min(lKn.confidence, rKn.confidence) else (lKn ?: rKn)!!.confidence
+                                val ankX = if (lAnk != null && rAnk != null) 0.5f * (lAnk.x + rAnk.x) else (lAnk ?: rAnk)!!.x
+                                val ankY = if (lAnk != null && rAnk != null) 0.5f * (lAnk.y + rAnk.y) else (lAnk ?: rAnk)!!.y
+                                val ankV = if (lAnk != null && rAnk != null) min(lAnk.confidence, rAnk.confidence) else (lAnk ?: rAnk)!!.confidence
+                                studioScaleCalibrator.observeRigidBonesFrame(
+                                    shoulderMidX = shX,
+                                    shoulderMidY = shY,
+                                    shoulderVis = shV,
+                                    hipMidX = hipX,
+                                    hipMidY = hipY,
+                                    hipVis = hipV,
+                                    kneeMidX = knX,
+                                    kneeMidY = knY,
+                                    kneeVis = knV,
+                                    ankleMidX = ankX,
+                                    ankleMidY = ankY,
+                                    ankleVis = ankV,
+                                    imageHeightPx = pf.imageHeight,
+                                    timestampNs = pf.timestampMs * 1_000_000L,
+                                    isGrounded = isGrounded
+                                )
+                            } else {
+                                false
+                            }
+                            if (!usedRigidBones && isGrounded) {
+                                val nose = pf.landmarks[BodyLandmark.NOSE]
+                                if (nose != null && (lAnk != null || rAnk != null)) {
+                                    val ankY = if (lAnk != null && rAnk != null) 0.5f * (lAnk.y + rAnk.y) else (lAnk ?: rAnk)!!.y
+                                    studioScaleCalibrator.observeStandingFrame(
+                                        noseY = nose.y,
+                                        ankleMidY = ankY,
+                                        imageHeightPx = pf.imageHeight,
+                                        timestampNs = pf.timestampMs * 1_000_000L
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    val studioDecoder = StandardSkipDecoder(
+                        scaleCalibrator = if (studioScaleCalibrator.isLocked) studioScaleCalibrator else null
+                    )
                     val decoded = studioDecoder.decodeOfflineSequence(
                         features = onnxInputFeatures,
                         temporals = onnxTemporals,
@@ -2172,7 +2288,9 @@ class VideoJumpAnalyzer(private val context: Context) {
                     val onnxPeaks = ArrayList<Long>(decoded.size)
                     val subPeaks = ArrayList<Double>(decoded.size)
                     for (ev in decoded) {
-                        if (!ev.isTrip) {
+                        if (ev.isTrip) {
+                            neuralTripCount++
+                        } else {
                             onnxPeaks.add(ev.timestampMs)
                             subPeaks.add(ev.subFrameTimestampMs)
                         }
@@ -2276,6 +2394,12 @@ class VideoJumpAnalyzer(private val context: Context) {
                 ropeToLandingSamplesMs = r2lSummary.perJumpLatencyMs
             )
 
+            if (usedSidecarFastPath && audioFlux100Hz.isNotEmpty()) {
+                beatSyncEngine.updateFromAudio(audioFlux100Hz, audioFlux100Hz.last().timestampMs)
+                for (tJump in jumpTimestamps) {
+                    beatSyncEngine.recordMoveOnBeat(tJump)
+                }
+            }
             val formSnap = kineticTrickCoach.currentFormSnapshot()
             val finalBeatSnap = beatSyncEngine.snapshot()
             val (hlStart, hlEnd, hlSummary) = computePeakHighlightWindow(jumpTimestamps, finalDur)
@@ -2284,7 +2408,7 @@ class VideoJumpAnalyzer(private val context: Context) {
                 useHeavyVar -> "Heavy-VAR-v18.1 (${resolvedCaps.backendName})"
                 else -> "Fast-Hybrid-v18.1 (${resolvedCaps.backendName})"
             }
-            val finalTrips = fusionEngine.totalTrips
+            val finalTrips = max(fusionEngine.totalTrips, neuralTripCount)
             val wallTimeMs = ((System.nanoTime() - wallStartNs) / 1_000_000L).coerceAtLeast(1L)
             val realtimeFactor = wallTimeMs.toFloat() / finalDur.toFloat()
             val meanPoseMs = if (poseInferredFrames > 0) sumPoseMs / poseInferredFrames else 0f

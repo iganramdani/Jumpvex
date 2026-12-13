@@ -43,6 +43,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -563,18 +564,19 @@ fun SessionSummaryDialog(
                     )
                 }
 
-                if (session.avgJumpHeightCm > 0.1f || session.avgGctMs > 0 || session.postWorkoutBpm > 0) {
+                if (session.avgJumpHeightCm > 0.1f || session.avgGctMs > 0 || session.avgRsi > 0.05f || session.postWorkoutBpm > 0) {
                     Surface(
                         shape = RoundedCornerShape(14.dp),
                         color = DeepMidnight,
                         border = BorderStroke(1.dp, MidnightBorder),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Row(
+                        FlowRow(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(vertical = 10.dp, horizontal = 12.dp),
-                            horizontalArrangement = Arrangement.SpaceEvenly
+                            horizontalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterHorizontally),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             if (session.avgJumpHeightCm > 0.1f) {
                                 SummaryStat("Height", String.format(Locale.US, "%.1f cm", session.avgJumpHeightCm), IceMint)
@@ -702,12 +704,18 @@ private fun SummaryStat(label: String, value: String, valueColor: Color) {
             color = valueColor,
             fontSize = 20.sp,
             fontWeight = FontWeight.ExtraBold,
-            style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = "tnum")
+            style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = "tnum"),
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis
         )
         Text(
             text = label,
             color = TextSecondary,
-            fontSize = 11.sp
+            fontSize = 11.sp,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }

@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -160,11 +161,13 @@ fun HistoryTabScreen(
                             onClick = onExportHistoryCsv,
                             shape = CircleShape,
                             color = MidnightSurface,
-                            border = BorderStroke(1.dp, MidnightBorder)
+                            border = BorderStroke(1.dp, MidnightBorder),
+                            modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.Download,
@@ -619,6 +622,55 @@ private fun HistorySessionCard(
                         tint = TextSecondary.copy(alpha = 0.7f),
                         modifier = Modifier.size(20.dp)
                     )
+                }
+            }
+
+            val scienceChips = buildList {
+                if (session.avgJumpHeightCm > 0.5f) {
+                    add(String.format(Locale.US, "Height %.1f cm", session.avgJumpHeightCm))
+                }
+                if (session.avgGctMs > 0) {
+                    add("GCT ${session.avgGctMs} ms")
+                }
+                if (session.avgRsi > 0.05f) {
+                    add(String.format(Locale.US, "RSI %.2f", session.avgRsi))
+                }
+                if (session.postWorkoutBpm > 0) {
+                    val hrrSuffix = if (session.hrr60DropBpm > 0) " (-${session.hrr60DropBpm} HRR60)" else ""
+                    add("HR ${session.postWorkoutBpm} bpm$hrrSuffix")
+                } else if (session.hrr60DropBpm > 0) {
+                    add("HRR60 -${session.hrr60DropBpm} bpm")
+                }
+                if (session.topTripCause.isNotBlank()) {
+                    add("Trip: ${session.topTripCause}")
+                }
+            }
+            if (scienceChips.isNotEmpty()) {
+                Spacer(Modifier.height(8.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    scienceChips.forEach { chip ->
+                        val isTripChip = chip.startsWith("Trip:")
+                        Surface(
+                            shape = CircleShape,
+                            color = if (isTripChip) MidnightElevated else IceMintSoft
+                        ) {
+                            Text(
+                                text = chip,
+                                color = if (isTripChip) TextSecondary else IceMint,
+                                style = androidx.compose.ui.text.TextStyle(
+                                    fontFeatureSettings = "tnum",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                ),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
                 }
             }
 

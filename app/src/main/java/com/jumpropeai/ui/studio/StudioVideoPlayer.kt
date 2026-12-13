@@ -118,7 +118,7 @@ private val TripMarkerCoral = Color(0xFFFB7185)
 private val TrickMarkerGold = Color(0xFFF59E0B)
 private const val AB_LOOP_HALF_WINDOW_MS = 1_500L
 private const val DRAG_SEEK_THROTTLE_MS = 50L
-private const val EXTERNAL_SCRUB_NOTIFY_INTERVAL_MS = 33L
+private const val EXTERNAL_SCRUB_NOTIFY_INTERVAL_MS = 120L
 private const val TWO_PI_F = (2.0 * PI).toFloat()
 private const val HALF_PI_F = (PI / 2.0).toFloat()
 
@@ -240,6 +240,7 @@ fun StudioVideoPlayer(
         if (isPlaying) {
             runCatching { exoPlayer.pause() }
             isPlaying = false
+            currentOnScrubChanged(displayTimeMs)
         }
     }
 
@@ -461,24 +462,13 @@ fun StudioVideoPlayer(
                 val nowWallMs = SystemClock.uptimeMillis()
                 if (clampedMs != currentScrubTimeState &&
                     (nowWallMs - lastNotifiedWallMs >= EXTERNAL_SCRUB_NOTIFY_INTERVAL_MS ||
-                        abs(clampedMs - currentScrubTimeState) >= 80L)
+                        abs(clampedMs - currentScrubTimeState) >= 250L)
                 ) {
                     lastNotifiedWallMs = nowWallMs
                     currentOnScrubChanged(clampedMs)
                 }
             }
         }
-    }
-
-    val nearRopePass = remember(result, displayTimeMs) {
-        val passes = result?.visualPassTimestampsMs
-        hasPassNearMs(passes, displayTimeMs, windowMs = 85L)
-    }
-    val nearEvent = remember(result, displayTimeMs) {
-        findNearestEvent(result?.telemetryEvents, displayTimeMs, maxDeltaMs = 120L)
-    }
-    val nearMarker = remember(timelineMarkers, displayTimeMs) {
-        findNearestMarker(timelineMarkers, displayTimeMs, maxDeltaMs = 140L)
     }
 
     val showVideoLayer = poseRenderMode != StudioPoseRenderMode.SKELETON_ONLY
@@ -560,11 +550,13 @@ fun StudioVideoPlayer(
                         } else {
                             SkeletonCoordinateMapper.HOLOGRAM_AVATAR_OPACITY
                         }
-                        val isTripAlert = nearMarker?.type == TimelineMarkerType.TRIP
-                        val isAirborneNow = nearEvent != null || nearRopePass
-
                         Canvas(modifier = Modifier.fillMaxSize()) {
                             val tMs = displayTimeMs
+                            val nearMarker = findNearestMarker(timelineMarkers, tMs, maxDeltaMs = 140L)
+                            val nearEvent = findNearestEvent(result?.telemetryEvents, tMs, maxDeltaMs = 120L)
+                            val nearRopePass = hasPassNearMs(result?.visualPassTimestampsMs, tMs, windowMs = 85L)
+                            val isTripAlert = nearMarker?.type == TimelineMarkerType.TRIP
+                            val isAirborneNow = nearEvent != null || nearRopePass
                             val poseFadeAlpha = resolveBracketingPoseFrames(
                                 poseFrames = poseFrames,
                                 timestampMs = tMs,
@@ -629,78 +621,16 @@ fun StudioVideoPlayer(
                     }
                 }
 
-                // Top-left tabular fixed-width timestamp pill + separate jump/trick badge (zero horizontal jitter)
-                val pillColor = when (nearMarker?.type) {
-                    TimelineMarkerType.TRIP -> TripMarkerCoral
-                    TimelineMarkerType.TRICK -> TrickMarkerGold
-                    null -> IceMint
-                }
-                val badgeText = buildString {
-                    if (nearEvent != null) append("#${nearEvent.jumpNumber}")
-                    if (nearMarker != null) {
-                        if (isNotEmpty()) append(" • ")
-                        append(nearMarker.label)
-                    }
-                }
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                // Top-left tabular fixed-width timestamp pill + separate jump/trick badge (isolated 60 Hz child scope)
+                StudioTimestampAndBadgeOverlay(
+                    displayTimeMsProvider = { displayTimeMs },
+                    durationMs = durationMs,
+                    result = result,
+                    timelineMarkers = timelineMarkers,
                     modifier = Modifier
                         .align(Alignment.TopStart)
                         .padding(6.dp)
-                ) {
-                    Surface(
-                        shape = CircleShape,
-                        color = DeepMidnight.copy(alpha = 0.82f),
-                        border = BorderStroke(1.dp, IceMint.copy(alpha = 0.5f))
-                    ) {
-                        Text(
-                            text = String.format(
-                                Locale.US,
-                                "%05.2fs / %.1fs",
-                                displayTimeMs / 1000.0,
-                                durationMs / 1000.0
-                            ),
-                            color = IceMint,
-                            style = TextStyle(
-                                fontFamily = FontFamily.Monospace,
-                                fontFeatureSettings = "tnum",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold
-                            ),
-                            maxLines = 1,
-                            softWrap = false,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                        )
-                    }
-                    if (badgeText.isNotEmpty()) {
-                        Surface(
-                            shape = CircleShape,
-                            color = DeepMidnight.copy(alpha = 0.82f),
-                            border = BorderStroke(
-                                1.dp,
-                                when (nearMarker?.type) {
-                                    TimelineMarkerType.TRIP -> TripMarkerCoral.copy(alpha = 0.8f)
-                                    TimelineMarkerType.TRICK -> TrickMarkerGold.copy(alpha = 0.8f)
-                                    null -> IceMint.copy(alpha = 0.5f)
-                                }
-                            )
-                        ) {
-                            Text(
-                                text = badgeText,
-                                color = pillColor,
-                                style = TextStyle(
-                                    fontFeatureSettings = "tnum",
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold
-                                ),
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                            )
-                        }
-                    }
-                }
+                )
 
                 // Top-right Expand/Compact pill (>= 48dp touch target)
                 Surface(
@@ -746,7 +676,7 @@ fun StudioVideoPlayer(
                     Canvas(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(32.dp)
+                            .height(48.dp)
                             .pointerInput(sourceUri, durationMs) {
                                 detectTapGestures { offset ->
                                     if (durationMs <= 0L) return@detectTapGestures
@@ -921,7 +851,7 @@ fun StudioVideoPlayer(
                                 color = if (abLoopEnabled) TrickMarkerGold else TextSecondary,
                                 style = TextStyle(
                                     fontFeatureSettings = "tnum",
-                                    fontSize = 10.sp,
+                                    fontSize = 12.sp,
                                     fontWeight = if (abLoopEnabled) FontWeight.Bold else FontWeight.Normal
                                 ),
                                 maxLines = 1,
@@ -932,7 +862,7 @@ fun StudioVideoPlayer(
                                 color = IceMint.copy(alpha = 0.85f),
                                 style = TextStyle(
                                     fontFeatureSettings = "tnum",
-                                    fontSize = 10.sp,
+                                    fontSize = 12.sp,
                                     fontWeight = FontWeight.SemiBold
                                 ),
                                 maxLines = 1,
@@ -1509,4 +1439,86 @@ private fun computeDeterministicRopeThetaRad(
     var theta = (HALF_PI_F + dtSec * omega) % TWO_PI_F
     if (theta < 0f) theta += TWO_PI_F
     return theta
+}
+
+@Composable
+private fun StudioTimestampAndBadgeOverlay(
+    displayTimeMsProvider: () -> Long,
+    durationMs: Long,
+    result: VideoAnalysisResult?,
+    timelineMarkers: List<TimelineMarker>,
+    modifier: Modifier = Modifier
+) {
+    val currentTimeMs = displayTimeMsProvider()
+    val nearEvent = findNearestEvent(result?.telemetryEvents, currentTimeMs, maxDeltaMs = 120L)
+    val nearMarker = findNearestMarker(timelineMarkers, currentTimeMs, maxDeltaMs = 140L)
+    val pillColor = when (nearMarker?.type) {
+        TimelineMarkerType.TRIP -> TripMarkerCoral
+        TimelineMarkerType.TRICK -> TrickMarkerGold
+        null -> IceMint
+    }
+    val badgeText = buildString {
+        if (nearEvent != null) append("#${nearEvent.jumpNumber}")
+        if (nearMarker != null) {
+            if (isNotEmpty()) append(" • ")
+            append(nearMarker.label)
+        }
+    }
+    Column(
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+        modifier = modifier
+    ) {
+        Surface(
+            shape = CircleShape,
+            color = DeepMidnight.copy(alpha = 0.82f),
+            border = BorderStroke(1.dp, IceMint.copy(alpha = 0.5f))
+        ) {
+            Text(
+                text = String.format(
+                    Locale.US,
+                    "%05.2fs / %.1fs",
+                    currentTimeMs / 1000.0,
+                    durationMs / 1000.0
+                ),
+                color = IceMint,
+                style = TextStyle(
+                    fontFamily = FontFamily.Monospace,
+                    fontFeatureSettings = "tnum",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold
+                ),
+                maxLines = 1,
+                softWrap = false,
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+            )
+        }
+        if (badgeText.isNotEmpty()) {
+            Surface(
+                shape = CircleShape,
+                color = DeepMidnight.copy(alpha = 0.82f),
+                border = BorderStroke(
+                    1.dp,
+                    when (nearMarker?.type) {
+                        TimelineMarkerType.TRIP -> TripMarkerCoral.copy(alpha = 0.8f)
+                        TimelineMarkerType.TRICK -> TrickMarkerGold.copy(alpha = 0.8f)
+                        null -> IceMint.copy(alpha = 0.5f)
+                    }
+                )
+            ) {
+                Text(
+                    text = badgeText,
+                    color = pillColor,
+                    style = TextStyle(
+                        fontFeatureSettings = "tnum",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    ),
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                )
+            }
+        }
+    }
 }

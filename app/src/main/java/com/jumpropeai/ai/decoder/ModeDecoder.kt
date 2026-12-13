@@ -520,8 +520,8 @@ class StandardSkipDecoder(
                             activeHits++
                         }
                     }
-                    // Confirm bout if Viterbi HMM marked at least 1 peak ACTIVE or >= 2 strong rhythmic peaks
-                    if (activeHits > 0 || boutLen >= HMM_MIN_BOUT_PEAKS) {
+                    // Confirm bout only if Viterbi HMM marked at least 1 peak ACTIVE (or mask unavailable)
+                    if (isActiveFrame.isEmpty() || activeHits > 0) {
                         for (b in boutStart until boutEnd) {
                             outSelected[writeIdx++] = outSelected[b]
                         }

@@ -3,6 +3,8 @@ package com.jumpropeai.ui.studio
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -14,6 +16,7 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Surface
@@ -62,6 +65,10 @@ import kotlin.math.roundToInt
 private val SkyCyan = Color(0xFF38BDF8)
 private val CoralAlert = Color(0xFFFB7185)
 private val GoldAccent = Color(0xFFF59E0B)
+
+private fun Float.safeRoundToInt(): Int = if (isFinite()) roundToInt() else 0
+
+private fun Float.safeCoerceIn(min: Float, max: Float): Float = if (isFinite()) coerceIn(min, max) else min
 internal fun telemetryX(timeMs: Long, durationMs: Long, width: Float): Float =
     (timeMs.toDouble() / durationMs.coerceAtLeast(1L).toDouble() * width).toFloat().coerceIn(0f, width)
 
@@ -190,7 +197,7 @@ fun StudioSpeedAndSplitsGraphs(
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = "Peak Rope ${(series.peakRopeRps * 60f).roundToInt()} RPM • Peak Step ${(series.peakStepSps * 60f).roundToInt()} SPM",
+                                text = "Peak Rope ${(series.peakRopeRps * 60f).safeRoundToInt()} RPM • Peak Step ${(series.peakStepSps * 60f).safeRoundToInt()} SPM",
                                 color = TextSecondary,
                                 fontSize = 11.5.sp
                             )
@@ -220,8 +227,10 @@ fun StudioSpeedAndSplitsGraphs(
                         series.points[idx]
                     }
                     val unitMult = if (showPerMinute) 60f else 1f
-                    val stepLabel = if (showPerMinute) "${(activePt.stepSps * 60f).roundToInt()} SPM" else String.format(Locale.US, "%.2f SPS", activePt.stepSps)
-                    val ropeLabel = if (showPerMinute) "${(activePt.ropeRps * 60f).roundToInt()} RPM" else String.format(Locale.US, "%.2f RPS", activePt.ropeRps)
+                    val safeStepSps = if (activePt.stepSps.isFinite()) activePt.stepSps else 0f
+                    val safeRopeRps = if (activePt.ropeRps.isFinite()) activePt.ropeRps else 0f
+                    val stepLabel = if (showPerMinute) "${(safeStepSps * 60f).safeRoundToInt()} SPM" else String.format(Locale.US, "%.2f SPS", safeStepSps)
+                    val ropeLabel = if (showPerMinute) "${(safeRopeRps * 60f).safeRoundToInt()} RPM" else String.format(Locale.US, "%.2f RPS", safeRopeRps)
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -241,7 +250,7 @@ fun StudioSpeedAndSplitsGraphs(
 
                     Spacer(Modifier.height(8.dp))
 
-                    val maxRate = maxOf(series.peakRopeRps, series.peakStepSps, 3f) * unitMult * 1.12f
+                    val maxRate = maxOf(series.peakRopeRps.safeCoerceIn(0f, 1000f), series.peakStepSps.safeCoerceIn(0f, 1000f), 3f) * unitMult * 1.12f
                     val areaBrush = remember {
                         Brush.verticalGradient(
                             colors = listOf(IceMint.copy(alpha = 0.24f), Color.Transparent)
@@ -289,8 +298,8 @@ fun StudioSpeedAndSplitsGraphs(
                             for (i in decimated.indices) {
                                 val x = telemetryX(decimated[i].timeMs, result.durationMs, w)
                                 val pt = decimated[i]
-                                val yStep = padV + plotH * (1f - ((pt.stepSps * unitMult) / maxRate).coerceIn(0f, 1f))
-                                val yRope = padV + plotH * (1f - ((pt.ropeRps * unitMult) / maxRate).coerceIn(0f, 1f))
+                                val yStep = padV + plotH * (1f - ((pt.stepSps * unitMult) / maxRate).safeCoerceIn(0f, 1f))
+                                val yRope = padV + plotH * (1f - ((pt.ropeRps * unitMult) / maxRate).safeCoerceIn(0f, 1f))
                                 if (i == 0) {
                                     cachedStepPath.moveTo(x, yStep)
                                     cachedRopePath.moveTo(x, yRope)
@@ -373,12 +382,13 @@ fun StudioSpeedAndSplitsGraphs(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
                             .height(112.dp),
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                         verticalAlignment = Alignment.Bottom
                     ) {
-                        series.splits5s.take(8).forEach { sp ->
-                            val frac = (sp.totalSteps.toFloat() / maxSplitSteps.toFloat()).coerceIn(0.08f, 1f)
+                        series.splits5s.forEach { sp ->
+                            val frac = (sp.totalSteps.toFloat() / maxSplitSteps.toFloat()).safeCoerceIn(0.08f, 1f)
                             val startMs = (sp.startSec.toLong() * 1000L).coerceIn(0L, safeDurationMs)
                             val endMs = (sp.endSec.toLong() * 1000L).coerceAtLeast(startMs + 1L)
                             val isActiveSplit = scrubTimeMs in startMs until endMs
@@ -391,8 +401,8 @@ fun StudioSpeedAndSplitsGraphs(
                                 color = if (isActiveSplit) MidnightElevated else Color.Transparent,
                                 border = if (isActiveSplit) BorderStroke(1.dp, IceMint.copy(alpha = 0.65f)) else null,
                                 modifier = Modifier
-                                    .weight(1f)
-                                    .defaultMinSize(minHeight = 48.dp)
+                                    .width(52.dp)
+                                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                             ) {
                                 Column(
                                     modifier = Modifier.padding(horizontal = 2.dp, vertical = 4.dp),
@@ -478,7 +488,7 @@ fun StudioVarAndLegDriveGraphs(
                             Text("Visual Passes: ${series.verifiedVisualRopePasses} • Mean Conf: ${series.meanNeuralConfidencePct}%", color = TextSecondary, fontSize = 11.5.sp)
                         }
                         Text(
-                            text = "P=${(activePt.neuralVarProb * 100f).roundToInt()}%",
+                            text = "P=${(activePt.neuralVarProb * 100f).safeRoundToInt()}%",
                             color = IceMint,
                             style = TextStyle(fontFeatureSettings = "tnum", fontSize = 14.sp, fontWeight = FontWeight.ExtraBold)
                         )
@@ -527,7 +537,7 @@ fun StudioVarAndLegDriveGraphs(
                             cachedProbFill.reset()
                             for (i in decimated.indices) {
                                 val x = telemetryX(decimated[i].timeMs, result.durationMs, w)
-                                val yP = padV + plotH * (1f - decimated[i].neuralVarProb.coerceIn(0f, 1f))
+                                val yP = padV + plotH * (1f - decimated[i].neuralVarProb.safeCoerceIn(0f, 1f))
                                 if (i == 0) {
                                     cachedProbPath.moveTo(x, yP)
                                     cachedProbFill.moveTo(x, h)

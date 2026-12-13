@@ -117,10 +117,7 @@ class OpticalRopeTracker {
         for (i in 0 until JumpvexNativeBridge.OPTICAL_STATE_FLOATS) {
             subFootStateDirect.putFloat(i * 4, 0f)
         }
-        hasLegPrev = false
         prevArcLuma.fill(0)
-        legRoiPrev.fill(0)
-        bgRoiPrev.fill(0)
     }
 
     /** Clears only the previous ROI luma snapshot on IDLE -> ACTIVE wake so stale luma is never diffed. */
@@ -530,79 +527,6 @@ class OpticalRopeTracker {
                 outBuf[rowOff + rx] = nv21[sy * imgW + sx]
             }
         }
-    }
-
-    private val legRoiCurr = ByteArray(32 * 24)
-    private val legRoiPrev = ByteArray(32 * 24)
-    private val bgRoiCurr = ByteArray(16 * 12)
-    private val bgRoiPrev = ByteArray(16 * 12)
-    private var hasLegPrev = false
-
-    /**
-     * AI Engine v18 — Computes ego-motion-subtracted 1D knee-to-ankle vertical luma energy (`[0..6]`).
-     * Preserves periodic lower-body step oscillation at 6+ steps/sec even when 30 FPS shutter blur
-     * smears discrete ankles or causes L<->R ankle swaps.
-     */
-    fun computeKneeAnkleOpticalEnergy(
-        nv21: ByteArray,
-        imgW: Int,
-        imgH: Int,
-        rotationDegrees: Int,
-        effW: Int,
-        effH: Int,
-        poseFrame: PoseFrame
-    ): Float {
-        if (imgW <= 8 || imgH <= 8 || nv21.size < imgW * imgH) return 0f
-        val lKnee = poseFrame.landmarks[BodyLandmark.LEFT_KNEE]
-        val rKnee = poseFrame.landmarks[BodyLandmark.RIGHT_KNEE]
-        val lAnk = poseFrame.landmarks[BodyLandmark.LEFT_ANKLE]
-        val rAnk = poseFrame.landmarks[BodyLandmark.RIGHT_ANKLE]
-        val lKneeY = lKnee?.y
-        val rKneeY = rKnee?.y
-        val lAnkY = lAnk?.y
-        val rAnkY = rAnk?.y
-        val topY = when {
-            lKneeY != null && rKneeY != null -> min(lKneeY, rKneeY)
-            lKneeY != null -> lKneeY
-            rKneeY != null -> rKneeY
-            else -> return 0f
-        }.roundToInt().coerceIn(0, effH - 2)
-        val botY = when {
-            lAnkY != null && rAnkY != null -> max(lAnkY, rAnkY)
-            lAnkY != null -> lAnkY
-            rAnkY != null -> rAnkY
-            else -> return 0f
-        }.roundToInt().coerceIn(topY + 2, effH - 1)
-        val minX = minOf(lKnee?.x ?: effW * 0.4f, rKnee?.x ?: effW * 0.6f, lAnk?.x ?: effW * 0.4f, rAnk?.x ?: effW * 0.6f)
-        val maxX = maxOf(lKnee?.x ?: effW * 0.4f, rKnee?.x ?: effW * 0.6f, lAnk?.x ?: effW * 0.4f, rAnk?.x ?: effW * 0.6f)
-        val padX = max(12f, (maxX - minX) * 0.25f)
-        val x0 = (minX - padX).roundToInt().coerceIn(0, effW - 2)
-        val x1 = (maxX + padX).roundToInt().coerceIn(x0 + 2, effW - 1)
-
-        sampleRotatedLumaPatch(nv21, imgW, imgH, rotationDegrees, effW, effH, x0, topY, x1, botY, 32, 24, legRoiCurr)
-        // Upper-corner background patch for handheld ego-motion subtraction
-        sampleRotatedLumaPatch(nv21, imgW, imgH, rotationDegrees, effW, effH, 4, 4, (effW * 0.18f).roundToInt().coerceAtLeast(16), (effH * 0.12f).roundToInt().coerceAtLeast(16), 16, 12, bgRoiCurr)
-
-        var legEnergy = 0f
-        var bgEnergy = 0f
-        if (hasLegPrev) {
-            var legSum = 0
-            for (i in legRoiCurr.indices) {
-                legSum += abs((legRoiCurr[i].toInt() and 0xFF) - (legRoiPrev[i].toInt() and 0xFF))
-            }
-            legEnergy = legSum.toFloat() / legRoiCurr.size.toFloat()
-
-            var bgSum = 0
-            for (i in bgRoiCurr.indices) {
-                bgSum += abs((bgRoiCurr[i].toInt() and 0xFF) - (bgRoiPrev[i].toInt() and 0xFF))
-            }
-            bgEnergy = bgSum.toFloat() / bgRoiCurr.size.toFloat()
-        }
-        System.arraycopy(legRoiCurr, 0, legRoiPrev, 0, legRoiCurr.size)
-        System.arraycopy(bgRoiCurr, 0, bgRoiPrev, 0, bgRoiCurr.size)
-        hasLegPrev = true
-
-        return (max(0f, legEnergy - bgEnergy * 1.15f) / 10f).coerceIn(0f, 6f)
     }
 
     /**

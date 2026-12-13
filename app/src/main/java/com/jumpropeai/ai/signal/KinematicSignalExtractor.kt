@@ -491,8 +491,8 @@ class KinematicSignalExtractor {
         ch[15] = meanDistal.coerceIn(0f, 1f)
 
         // Synchronized 200 Hz audio & optical-flow channels
-        ch[16] = audioHpssWhipFlux.coerceIn(0f, 4f)
-        ch[17] = audioLocalMadZ.coerceIn(-2f, 6f)
+        ch[16] = if (audioHpssWhipFlux.isFinite()) audioHpssWhipFlux.coerceIn(0f, 4f) else 0f
+        ch[17] = if (audioLocalMadZ.isFinite()) audioLocalMadZ.coerceIn(-2f, 6f) else 0f
         val proxyCh18 = if (prevAnkMidY.isFinite()) {
             (abs(ankMidY - prevAnkMidY) / (legScale * 0.12f)).coerceIn(0f, 6f)
         } else 0f

@@ -162,7 +162,6 @@ data class JumpRopeUiState(
     // Diagnostics & Performance
     val isDiagnosticsEnabled: Boolean = false,
     val perfStats: PerfStats = PerfStats(),
-    val recommendEcoLowFps: Boolean = false,
     // Live Metrics & AI Coaching
     val metrics: WorkoutMetrics = WorkoutMetrics(),
     val jumpStyle: JumpStyle = JumpStyle.REGULAR,
@@ -178,7 +177,6 @@ data class JumpRopeUiState(
     val completedSessionSummary: WorkoutSession? = null,
     val historySessions: List<WorkoutSession> = emptyList(),
     val cumulativeStats: CumulativeStats = CumulativeStats(),
-    val showHistorySheet: Boolean = false,
     val showModeSheet: Boolean = false,
     // Video Studio analysis state
     val showVideoSheet: Boolean = false,
@@ -311,6 +309,37 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
         }
         return bursts
     }
+
+    private fun findAudioLandingTimestampMs(
+        audioHistory: List<com.jumpropeai.audio.FluxSample>,
+        refMs: Long,
+        halfWinMs: Long = 35L
+    ): Long {
+        if (audioHistory.isEmpty()) return -1L
+        val loMs = refMs - halfWinMs
+        val hiMs = refMs + halfWinMs
+        var bestTs = -1L
+        var bestScore = 1.2f
+        for (i in audioHistory.indices) {
+            val s = audioHistory[i]
+            if (s.timestampMs < loMs) continue
+            if (s.timestampMs > hiMs) break
+            val score = s.bass + 0.5f * s.mid + s.coincidentJumpEnergy
+            if (score.isFinite() && score > bestScore) {
+                bestScore = score
+                bestTs = s.timestampMs
+            }
+        }
+        return bestTs
+    }
+
+    private fun isComboMilestone(comboCount: Int): Boolean {
+        return comboCount == 10 ||
+            comboCount == 25 ||
+            comboCount == 50 ||
+            (comboCount >= 100 && comboCount % 50 == 0)
+    }
+
     private val kineticTrickCoach = KineticTrickCoach()
     private val touchlessController = TouchlessGestureController()
     private val trackingLostController = TrackingLostFeedbackController()
@@ -379,6 +408,13 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
     private var lastAutoSavedJumpCount: Int = 0
     private var lastAudioBeatPollMs: Long = -10_000L
     private var lastLiveMoveAcceptedMs: Long = -10_000L
+    private var lastFusionTripCount: Int = 0
+    private var neuralTripCount: Int = 0
+    private var lastNeuralTripMs: Long = -10_000L
+    private var lastVoiceTripCueMs: Long = -10_000L
+    private var lastVoiceFormCueMs: Long = -10_000L
+    private var lastVoiceComboMilestone: Int = 0
+    private var lastVoiceFormTip: String = ""
 
     // Live FPS & CPU profiler counters (Zero-GC)
     private var fpsWindowStartMs: Long = 0L
@@ -406,10 +442,7 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
         }
         thermalGovernor.start { tier ->
             _uiState.update {
-                it.copy(
-                    thermalTier = tier,
-                    recommendEcoLowFps = it.recommendEcoLowFps || tier.recommendEcoFps
-                )
+                it.copy(thermalTier = tier)
             }
         }
         checkForUpdates(manual = false)
@@ -424,6 +457,13 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
         private const val KEY_ROPE_TYPE = "rope_type"
         private const val KEY_DAILY_GOAL_JUMPS = "daily_goal_jumps"
         private const val KEY_PACEMAKER_BT_OFFSET_MS = "pacemaker_bluetooth_offset_ms"
+        private const val NEURAL_TRIP_PROB_THRESHOLD = 0.65f
+        private const val NEURAL_STEP_PROB_THRESHOLD = 0.45f
+        private const val NEURAL_TRIP_COOLDOWN_MS = 2_500L
+        private const val VOICE_TRIP_COOLDOWN_MS = 4_000L
+        private const val VOICE_FORM_COOLDOWN_MS = 12_000L
+        private const val VOICE_FORM_REPEAT_COOLDOWN_MS = 24_000L
+        private const val DEFAULT_FORM_COACHING_TIP = "Start moving for live AI Form Coach"
     }
 
     fun onAudioPermissionResult(granted: Boolean) {
@@ -451,6 +491,9 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
                 sensorMode = next,
                 isEcoMode = if (next == SensorMode.AUDIO_ONLY || next == SensorMode.POCKET_IMU) false else it.isEcoMode
             )
+        }
+        if (next == SensorMode.POCKET_IMU && _uiState.value.isSessionRunning) {
+            pocketImuHost.start()
         }
         syncAudioCapture()
     }
@@ -682,7 +725,9 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
 
     fun onPoseFrame(frame: PoseFrame) {
         val currentState = _uiState.value
-        if (currentState.sensorMode == SensorMode.AUDIO_ONLY) return
+        if (currentState.sensorMode == SensorMode.AUDIO_ONLY ||
+            currentState.sensorMode == SensorMode.POCKET_IMU
+        ) return
 
         val needsSkeletonRender = currentState.showSkeletonOverlay && !(currentState.isSessionRunning && currentState.isEcoMode)
         if (needsSkeletonRender &&
@@ -738,13 +783,14 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
         var jumpsAccepted = 0
         var latestStyle = currentState.jumpStyle
         var latestFingerprint = currentState.fingerprint
-        var recommendLowFps = currentState.recommendEcoLowFps
 
         val useAudio = currentState.hasAudioPermission && currentState.sensorMode == SensorMode.FUSION
         val candidate = result.candidate
+        val isLandingEdge = currentState.metrics.isAirborne && !result.isAirborne
         val shouldPollBeatAudio = isCountingAllowed && useAudio && (nowMs - lastAudioBeatPollMs >= 500L)
 
-        val needFullAudioSnapshot = isCountingAllowed && useAudio && (candidate != null || shouldPollBeatAudio)
+        val needFullAudioSnapshot = isCountingAllowed && useAudio &&
+            (candidate != null || isLandingEdge || shouldPollBeatAudio)
         val audioSnapshot = if (needFullAudioSnapshot) {
             if (shouldPollBeatAudio) lastAudioBeatPollMs = nowMs
             stftAudioEngine.snapshotHistory()
@@ -815,7 +861,6 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
                 jumpsAccepted = decision.acceptedJumps
                 latestStyle = decision.jumpStyle
                 latestFingerprint = decision.fingerprint
-                recommendLowFps = decision.recommendEcoLowFps
             } else if (result.jumpDetected) {
                 jumpsAccepted = 1
             }
@@ -960,7 +1005,7 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
                     vYawL = kineticTrickCoach.lastVYawL,
                     vYawR = kineticTrickCoach.lastVYawR,
                     neuralProb = liveNeural.combinedVarProb,
-                    ropeVisEnergy = 0f,
+                    ropeVisEnergy = maxOf(latestOpticalKneeAnkleEnergy, latestOpticalSubFootRopeEnergy),
                     cleanWhipEnergy = liveNeural.cleanWhipEnergy,
                     poseMs = frame.inferenceMs
                 )
@@ -977,6 +1022,105 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
             }
         }
 
+        val activeTemporal = latestLiveTemporalV18
+        val activeMove = kineticRes?.currentMove ?: currentState.currentMove
+        val isNeuralAlternatingStep = activeTemporal != null &&
+            !activeTemporal.isDegradedFallback &&
+            (activeTemporal.pLeftStep >= NEURAL_STEP_PROB_THRESHOLD ||
+                activeTemporal.pRightStep >= NEURAL_STEP_PROB_THRESHOLD)
+        val isAlternatingTrick = activeMove == KineticMove.BOXER_STEP ||
+            activeMove == KineticMove.HEEL_TOE ||
+            activeMove == KineticMove.HIGH_KNEES ||
+            activeMove.isShuffle ||
+            isNeuralAlternatingStep
+
+        // Feed every active frame (including mid-flight apex) so sub-frame parabolic refinement stays intact.
+        val plyoSnap = if (isCountingAllowed) {
+            val audioLandingTs = if (useAudio && isLandingEdge && audioSnapshot.isNotEmpty()) {
+                findAudioLandingTimestampMs(audioSnapshot, nowMs, 35L)
+            } else {
+                -1L
+            }
+            plyometricAnalyzer.processPoseFrame(
+                timestampMs = nowMs,
+                isAirborne = result.isAirborne,
+                poseFrame = frame,
+                audioLandingTimestampMs = audioLandingTs,
+                isAlternatingTrick = isAlternatingTrick
+            )
+        } else {
+            currentState.plyometrics
+        }
+
+        // Evaluate fusion + neural pTrip autopsy and priority-gated live voice coach cues.
+        val fusionTrips = fusionEngine.totalTrips
+        val fusionTripTriggered = fusionTrips > lastFusionTripCount
+        if (fusionTripTriggered) {
+            lastFusionTripCount = fusionTrips
+            lastNeuralTripMs = nowMs
+        }
+        val neuralTripTriggered = isCountingAllowed &&
+            !fusionTripTriggered &&
+            activeTemporal != null &&
+            !activeTemporal.isDegradedFallback &&
+            activeTemporal.pTrip >= NEURAL_TRIP_PROB_THRESHOLD &&
+            metricsTracker.jumpCount >= 3 &&
+            (nowMs - lastNeuralTripMs) >= NEURAL_TRIP_COOLDOWN_MS
+        if (neuralTripTriggered) {
+            lastNeuralTripMs = nowMs
+            neuralTripCount++
+        }
+        val currTrips = fusionTrips + neuralTripCount
+        val tripDetected = fusionTripTriggered || neuralTripTriggered
+        val autopsy = if (tripDetected) {
+            val diagnosed = kineticTrickCoach.diagnoseTrip(nowMs)
+            if (nowMs - lastVoiceTripCueMs >= VOICE_TRIP_COOLDOWN_MS) {
+                lastVoiceTripCueMs = nowMs
+                val causeHint = diagnosed.coachingFix.ifBlank { diagnosed.headline }
+                val comboBeforeTrip = metricsTracker.getActiveStreak(nowMs)
+                notifySpeakerPlayed(1_600L)
+                _audioCues.tryEmit(
+                    AudioCue.TripAutopsy(
+                        causeHint = causeHint,
+                        comboBeforeTrip = comboBeforeTrip
+                    )
+                )
+            }
+            diagnosed
+        } else {
+            currentState.tripAutopsy
+        }
+
+        val activeCombo = kineticRes?.comboCount ?: currentState.comboCount
+        if (isCountingAllowed && activeCombo > lastVoiceComboMilestone && isComboMilestone(activeCombo)) {
+            lastVoiceComboMilestone = activeCombo
+            notifySpeakerPlayed(1_200L)
+            _audioCues.tryEmit(
+                AudioCue.ComboMilestone(
+                    trickName = activeMove.label,
+                    comboCount = activeCombo
+                )
+            )
+        }
+
+        val formSnap = kineticRes?.formSnapshot
+        if (isCountingAllowed && formSnap != null && formSnap.sampleCount >= 8 && formSnap.overallScore in 1..78) {
+            val tip = formSnap.coachingTip
+            if (tip.isNotBlank() && tip != DEFAULT_FORM_COACHING_TIP) {
+                val requiredCooldown = if (tip == lastVoiceFormTip) {
+                    VOICE_FORM_REPEAT_COOLDOWN_MS
+                } else {
+                    VOICE_FORM_COOLDOWN_MS
+                }
+                if (nowMs - lastVoiceFormCueMs >= requiredCooldown) {
+                    lastVoiceFormCueMs = nowMs
+                    lastVoiceFormTip = tip
+                    notifySpeakerPlayed(1_400L)
+                    _audioCues.tryEmit(AudioCue.FormCue(tip))
+                }
+            }
+        }
+
         val prevMetrics = currentState.metrics
         val moveChanged = kineticRes != null && (
             kineticRes.currentMove != currentState.currentMove ||
@@ -988,8 +1132,11 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
         val framingOrGestureChanged = touchlessState.framingStatus != currentState.framingStatus ||
             abs(touchlessState.gestureProgress - currentState.gestureHoldProgress) >= 0.04f ||
             (touchlessState.gestureProgress == 0f && currentState.gestureHoldProgress > 0f)
+        val plyoChanged = plyoSnap !== currentState.plyometrics && plyoSnap != currentState.plyometrics
 
         val stateChanged = totalMovesAccepted > 0 ||
+            tripDetected ||
+            plyoChanged ||
             moveChanged ||
             beatChanged ||
             framingOrGestureChanged ||
@@ -1008,23 +1155,6 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
             jumpCount = metricsTracker.jumpCount,
             elapsedMs = elapsedMs
         )
-
-        val prevTrips = currentState.tripsCount
-        val currTrips = fusionEngine.totalTrips
-        val autopsy = if (currTrips > prevTrips) {
-            kineticTrickCoach.diagnoseTrip(nowMs)
-        } else {
-            currentState.tripAutopsy
-        }
-        val plyoSnap = if (isCountingAllowed) {
-            plyometricAnalyzer.processPoseFrame(
-                timestampMs = nowMs,
-                isAirborne = result.isAirborne,
-                poseFrame = frame
-            )
-        } else {
-            currentState.plyometrics
-        }
         val updatedBattle = if (currentState.battleState.isActive && isCountingAllowed) {
             val slot = splitBattleArena.nextInterleavedPlayerSlot()
             splitBattleArena.processPlayerFrame(slot, frame, elapsedMs)
@@ -1051,7 +1181,6 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
                 perfStats = updatedPerf ?: state.perfStats,
                 fingerprint = latestFingerprint,
                 tripsCount = currTrips,
-                recommendEcoLowFps = recommendLowFps || state.thermalTier.recommendEcoFps,
                 metrics = state.metrics.copy(
                     jumpCount = metricsTracker.jumpCount,
                     elapsedMs = elapsedMs,
@@ -1260,7 +1389,7 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
             peakRpm = metricsTracker.peakRpm,
             estimatedCalories = metricsTracker.estimatedCalories,
             bestStreak = metricsTracker.bestStreak,
-            trips = fusionEngine.totalTrips,
+            trips = fusionEngine.totalTrips + neuralTripCount,
             formScore = formSnap.overallScore,
             beatSyncScore = beatSnap.beatSyncScore,
             detectedBpm = beatSnap.detectedBpm,
@@ -1321,7 +1450,6 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
                 isSessionRunning = false,
                 isControlsVisible = true,
                 gestureHoldProgress = 0f,
-                recommendEcoLowFps = false,
                 metrics = state.metrics.copy(
                     elapsedMs = metricsTracker.getElapsedMs(nowMs),
                     currentRpm = 0,
@@ -1390,6 +1518,8 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
         kineticTrickCoach.reset()
         plyometricAnalyzer.reset()
         touchlessController.reset()
+        trackingLostController.reset()
+        opticalHrScanner.reset()
         beatSyncEngine.reset()
         stftAudioEngine.reset()
         metricsTracker.reset()
@@ -1398,6 +1528,13 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
         lastAutoSavedJumpCount = 0
         lastHiitPhase = null
         lastCountdownSecond = -1
+        lastFusionTripCount = 0
+        neuralTripCount = 0
+        lastNeuralTripMs = -10_000L
+        lastVoiceTripCueMs = -10_000L
+        lastVoiceFormCueMs = -10_000L
+        lastVoiceComboMilestone = 0
+        lastVoiceFormTip = ""
 
         _uiState.update { state ->
             state.copy(
@@ -1405,7 +1542,6 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
                 isControlsVisible = true,
                 isEcoMode = false,
                 gestureHoldProgress = 0f,
-                recommendEcoLowFps = false,
                 tripsCount = 0,
                 currentMove = KineticMove.REGULAR,
                 moveCounts = emptyMap(),
@@ -1415,6 +1551,7 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
                 fingerprint = AcousticFingerprint(),
                 plyometrics = PlyometricSnapshot(),
                 tripAutopsy = null,
+                heartRateSnapshot = HeartRateScanSnapshot(),
                 battleState = BattleArenaState(),
                 metrics = WorkoutMetrics(),
                 workoutProgress = WorkoutProgress(),
@@ -1459,6 +1596,7 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
         stftAudioEngine.stopLiveCapture()
         pocketImuHost.stop()
         pacemakerSynthesizer.stop()
+        splitBattleArena.stop()
         unregisterGravityCalibrator()
         WorkoutForegroundService.stop(getApplication())
         jumpDetector.reset()
@@ -1480,6 +1618,8 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
         kineticTrickCoach.reset()
         plyometricAnalyzer.reset()
         touchlessController.reset()
+        trackingLostController.reset()
+        opticalHrScanner.reset()
         beatSyncEngine.reset()
         stftAudioEngine.reset()
         metricsTracker.reset()
@@ -1488,13 +1628,19 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
         lastAutoSavedJumpCount = 0
         lastHiitPhase = null
         lastCountdownSecond = -1
+        lastFusionTripCount = 0
+        neuralTripCount = 0
+        lastNeuralTripMs = -10_000L
+        lastVoiceTripCueMs = -10_000L
+        lastVoiceFormCueMs = -10_000L
+        lastVoiceComboMilestone = 0
+        lastVoiceFormTip = ""
         _uiState.update { state ->
             state.copy(
                 isSessionRunning = false,
                 isControlsVisible = true,
                 isEcoMode = false,
                 gestureHoldProgress = 0f,
-                recommendEcoLowFps = false,
                 tripsCount = 0,
                 currentMove = KineticMove.REGULAR,
                 moveCounts = emptyMap(),
@@ -1504,6 +1650,8 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
                 fingerprint = AcousticFingerprint(),
                 plyometrics = PlyometricSnapshot(),
                 tripAutopsy = null,
+                heartRateSnapshot = HeartRateScanSnapshot(),
+                battleState = BattleArenaState(),
                 completedSessionSummary = null,
                 metrics = WorkoutMetrics(),
                 workoutProgress = WorkoutProgress()
@@ -1715,6 +1863,9 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
                             comboCount = result.comboCount,
                             ropeTypeLabel = ropeType.label,
                             moveBreakdown = moveStrMap,
+                            avgJumpHeightCm = result.plyometrics.avgJumpHeightCm,
+                            avgGctMs = result.plyometrics.avgGctMs,
+                            avgRsi = result.plyometrics.reactiveStrengthIndex,
                             sessionSource = SessionSource.VIDEO_STUDIO
                         )
                         val savedPair = withContext(Dispatchers.IO) {
@@ -1770,10 +1921,15 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
 
     fun toggleCamera() {
         jumpDetector.reset()
+        fusionEngine.reset()
+        lastFusionTripCount = 0
         liveSignalExtractorV18.reset()
         liveTemporalCore.reset()
         liveTrickClassifierV18.reset()
         liveScaleCalibrator.reset()
+        recentVisualPassHead = 0
+        recentVisualPassCount = 0
+        prevVisualSubFootHigh = false
         latestOpticalKneeAnkleEnergy = 0f
         latestOpticalSubFootRopeEnergy = 0f
         latestLiveNeuralPred = NeuralFramePrediction()
@@ -1781,6 +1937,7 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
         kineticTrickCoach.reset()
         plyometricAnalyzer.reset()
         touchlessController.reset()
+        trackingLostController.reset()
         _latestPose.value = null
         _uiState.update { state ->
             val nextLens = if (state.lensFacing == CameraSelector.LENS_FACING_FRONT) {
@@ -1903,10 +2060,6 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
         if (_uiState.value.availableUpdate != null) {
             _uiState.update { it.copy(showUpdateDialog = true) }
         }
-    }
-
-    fun setShowHistorySheet(show: Boolean) {
-        _uiState.update { it.copy(showHistorySheet = show) }
     }
 
     fun setShowModeSheet(show: Boolean) {
@@ -2056,11 +2209,12 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
         updateCheckJob?.cancel()
         stftAudioEngine.stopLiveCapture()
         pocketImuHost.stop()
-        pacemakerSynthesizer.stop()
+        pacemakerSynthesizer.release()
         unregisterGravityCalibrator()
         WorkoutForegroundService.stop(getApplication())
         liveTemporalCore.close()
         thermalGovernor.stop()
         videoAnalyzer.releaseStudioSession()
+        runCatching { sqliteStore.close() }
     }
 }

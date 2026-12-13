@@ -8,6 +8,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.Build
 import androidx.camera.core.CameraSelector
 import android.provider.OpenableColumns
 import android.view.WindowManager
@@ -113,6 +114,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -282,10 +284,28 @@ fun JumpRopeScreen(viewModel: JumpRopeViewModel) {
         viewModel.onAudioPermissionResult(micGranted)
     }
 
+    val requiredPermissions = remember {
+        buildList {
+            add(Manifest.permission.CAMERA)
+            add(Manifest.permission.RECORD_AUDIO)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                add(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }.toTypedArray()
+    }
+
     val videoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments()
     ) { uris: List<Uri> ->
         if (uris.isNotEmpty()) {
+            uris.forEach { uri ->
+                runCatching {
+                    context.contentResolver.takePersistableUriPermission(
+                        uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    )
+                }
+            }
             val entries = uris.map { uri -> uri to context.resolveDisplayName(uri) }
             selectedTab = MainTab.VIDEO
             viewModel.analyzeMultipleVideos(entries)
@@ -295,11 +315,12 @@ fun JumpRopeScreen(viewModel: JumpRopeViewModel) {
     LaunchedEffect(Unit) {
         val micGranted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
+        val notifGranted = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
+            PackageManager.PERMISSION_GRANTED
         viewModel.onAudioPermissionResult(micGranted)
-        if (!hasCameraPermission || !micGranted) {
-            permissionsLauncher.launch(
-                arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)
-            )
+        if (!hasCameraPermission || !micGranted || !notifGranted) {
+            permissionsLauncher.launch(requiredPermissions)
         }
     }
 
@@ -314,17 +335,6 @@ fun JumpRopeScreen(viewModel: JumpRopeViewModel) {
             uiState.isCountingDown -> viewModel.pauseSession()
             uiState.isSessionRunning -> viewModel.pauseSession()
         }
-    }
-
-    if (!hasCameraPermission) {
-        CameraPermissionView(
-            onRequestPermission = {
-                permissionsLauncher.launch(
-                    arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)
-                )
-            }
-        )
-        return
     }
 
     val showBottomNav = !(
@@ -344,10 +354,17 @@ fun JumpRopeScreen(viewModel: JumpRopeViewModel) {
         ) {
             when (selectedTab) {
                 MainTab.LATIHAN -> {
-                    DynamicRingLiveHud(
-                        uiState = uiState,
-                        latestPoseFlow = viewModel.latestPose,
-                        isCameraAllowedOnTab = true,
+                    val needsCameraForMode = uiState.sensorMode == SensorMode.FUSION ||
+                        uiState.sensorMode == SensorMode.CAMERA_ONLY
+                    if (!hasCameraPermission && needsCameraForMode) {
+                        CameraPermissionView(
+                            onRequestPermission = { permissionsLauncher.launch(requiredPermissions) }
+                        )
+                    } else {
+                        DynamicRingLiveHud(
+                            uiState = uiState,
+                            latestPoseFlow = viewModel.latestPose,
+                            isCameraAllowedOnTab = hasCameraPermission,
                         onPoseFrame = viewModel::onPoseFrame,
                         onOpticalRopeEnergy = viewModel::updateLiveOpticalRopeEnergy,
                         onToggleSession = viewModel::toggleSession,
@@ -381,9 +398,10 @@ fun JumpRopeScreen(viewModel: JumpRopeViewModel) {
                         },
                         onOpenLiveLog = { showLiveLogDialog = true },
                         onCycleBattleMode = viewModel::cycleBattleArenaMode,
-                        onResetBattle = viewModel::resetBattleArena,
-                        onCloseBattle = { viewModel.toggleBattleArena() }
-                    )
+                            onResetBattle = viewModel::resetBattleArena,
+                            onCloseBattle = { viewModel.toggleBattleArena() }
+                        )
+                    }
                 }
 
                 MainTab.VIDEO -> {
@@ -443,6 +461,9 @@ fun JumpRopeScreen(viewModel: JumpRopeViewModel) {
                                 comboCount = res.comboCount,
                                 ropeTypeLabel = uiState.ropeType.label,
                                 moveBreakdown = moveStrMap,
+                                avgJumpHeightCm = res.plyometrics.avgJumpHeightCm,
+                                avgGctMs = res.plyometrics.avgGctMs,
+                                avgRsi = res.plyometrics.reactiveStrengthIndex,
                                 sessionSource = SessionSource.VIDEO_STUDIO
                             )
                             shareCardTarget = ShareCardRequest(
@@ -950,16 +971,21 @@ private fun DynamicRingLiveHud(
                     onClick = onOpenLiveLog,
                     shape = CircleShape,
                     color = DeepMidnight.copy(alpha = 0.58f),
-                    border = BorderStroke(1.dp, IceMint.copy(alpha = 0.45f))
+                    border = BorderStroke(1.dp, IceMint.copy(alpha = 0.45f)),
+                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
                 ) {
-                    Text(
-                        text = "${p.liveFps} FPS • AI $aiMsStr • ${p.usedHeapMb}MB • LOG ${p.loggedRows} ↗",
-                        color = IceMint,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
-                        style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = "tnum"),
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
-                    )
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                    ) {
+                        Text(
+                            text = "${p.liveFps} FPS • AI $aiMsStr • ${p.usedHeapMb}MB • LOG ${p.loggedRows}",
+                            color = IceMint,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = "tnum")
+                        )
+                    }
                 }
             }
 
@@ -1085,7 +1111,7 @@ private fun DynamicRingLiveHud(
                 val badgeText = buildString {
                     append(uiState.currentMove.label.uppercase(Locale.US))
                     if (formScore > 0) append("  •  FORM $formScore%")
-                    if (bpm > 0 && isShuffleMode) {
+                    if (bpm > 0) {
                         append("  •  $bpm BPM")
                         if (syncScore > 0) append(" ($syncScore%)")
                     }
@@ -1108,20 +1134,34 @@ private fun DynamicRingLiveHud(
                 }
 
                 // Live Plyometrics Force-Plate Strip
-                val showPlyo = uiState.plyometrics.avgJumpHeightCm > 0.2f && uiState.plyometrics.avgGctMs > 0
+                val plyo = uiState.plyometrics
+                val showPlyo = plyo.avgJumpHeightCm > 0.2f && plyo.avgGctMs > 0
                 if (showPlyo) {
                     Spacer(Modifier.height(6.dp))
-                    Text(
-                        text = String.format(
+                    val plyoLine = if (plyo.lrSymmetryPct > 0) {
+                        String.format(
+                            Locale.US,
+                            "%.1fcm • %dms GCT • RSI %.2f • L/R %d%%",
+                            plyo.avgJumpHeightCm,
+                            plyo.avgGctMs,
+                            plyo.reactiveStrengthIndex,
+                            plyo.lrSymmetryPct
+                        )
+                    } else {
+                        String.format(
                             Locale.US,
                             "%.1fcm • %dms GCT • RSI %.2f",
-                            uiState.plyometrics.avgJumpHeightCm,
-                            uiState.plyometrics.avgGctMs,
-                            uiState.plyometrics.reactiveStrengthIndex
-                        ),
+                            plyo.avgJumpHeightCm,
+                            plyo.avgGctMs,
+                            plyo.reactiveStrengthIndex
+                        )
+                    }
+                    Text(
+                        text = plyoLine,
                         color = IceMint,
-                        fontSize = 11.sp,
+                        fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
+                        style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = "tnum"),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -1251,6 +1291,7 @@ private fun DynamicRingLiveHud(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .navigationBarsPadding()
                         .padding(bottom = 6.dp),
                     horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically
@@ -1275,7 +1316,8 @@ private fun DynamicRingLiveHud(
                                 border = BorderStroke(
                                     1.dp,
                                     if (uiState.startCountdownDurationSec > 0) IceMint.copy(alpha = 0.5f) else MidnightBorder
-                                )
+                                ),
+                                modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                             ) {
                                 Row(
                                     modifier = Modifier.padding(horizontal = 11.dp, vertical = 10.dp),
@@ -1378,28 +1420,34 @@ private fun DynamicProgressRingCounter(
     isAirborne: Boolean,
     scaleFactor: Float
 ) {
+    val density = LocalDensity.current
+    val strokePx = remember(density) { with(density) { 7.5.dp.toPx() } }
+    val glowStrokePx = remember(density) { with(density) { 18.dp.toPx() } }
+    val ringStroke = remember(strokePx) { Stroke(width = strokePx, cap = StrokeCap.Round) }
+    val haloStroke = remember(glowStrokePx) { Stroke(width = glowStrokePx * 0.72f, cap = StrokeCap.Round) }
+    val ambientBrush = remember(isAirborne, density) {
+        val boxPx = with(density) { 236.dp.toPx() }
+        Brush.radialGradient(
+            colors = listOf(
+                IceMint.copy(alpha = if (isAirborne) 0.22f else 0.12f),
+                Color.Transparent
+            ),
+            center = Offset(boxPx * 0.5f, boxPx * 0.5f),
+            radius = boxPx * 0.56f
+        )
+    }
+
     Box(
         modifier = Modifier.size(236.dp),
         contentAlignment = Alignment.Center
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
-            val strokePx = 7.5.dp.toPx()
-            val glowStrokePx = 18.dp.toPx()
             val inset = glowStrokePx / 2f
             val arcSize = Size(size.width - glowStrokePx, size.height - glowStrokePx)
             val topLeft = Offset(inset, inset)
 
             // Soft radial ambient glow behind the ring
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(
-                        IceMint.copy(alpha = if (isAirborne) 0.22f else 0.12f),
-                        Color.Transparent
-                    ),
-                    center = center,
-                    radius = size.minDimension * 0.56f
-                )
-            )
+            drawCircle(brush = ambientBrush)
 
             // Subtle dark track ring
             drawArc(
@@ -1409,7 +1457,7 @@ private fun DynamicProgressRingCounter(
                 useCenter = false,
                 topLeft = topLeft,
                 size = arcSize,
-                style = Stroke(width = strokePx, cap = StrokeCap.Round)
+                style = ringStroke
             )
 
             val sweep = (progress.coerceIn(0f, 1f) * 360f).coerceAtLeast(if (jumpCount > 0) 6f else 0f)
@@ -1422,7 +1470,7 @@ private fun DynamicProgressRingCounter(
                     useCenter = false,
                     topLeft = topLeft,
                     size = arcSize,
-                    style = Stroke(width = glowStrokePx * 0.72f, cap = StrokeCap.Round)
+                    style = haloStroke
                 )
                 // Crisp Ice Mint progress arc
                 drawArc(
@@ -1432,7 +1480,7 @@ private fun DynamicProgressRingCounter(
                     useCenter = false,
                     topLeft = topLeft,
                     size = arcSize,
-                    style = Stroke(width = strokePx, cap = StrokeCap.Round)
+                    style = ringStroke
                 )
 
                 // Leading bright tip dot
@@ -1838,15 +1886,20 @@ private fun EcoModeOverlay(
                         onClick = onExitEco,
                         shape = RoundedCornerShape(16.dp),
                         color = MidnightSurface,
-                        border = BorderStroke(1.dp, MidnightBorder)
+                        border = BorderStroke(1.dp, MidnightBorder),
+                        modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                     ) {
-                        Text(
-                            text = "Exit Eco",
-                            color = TextPrimary,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
+                        Box(
+                            contentAlignment = Alignment.Center,
                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
-                        )
+                        ) {
+                            Text(
+                                text = "Exit Eco",
+                                color = TextPrimary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
                     }
                 }
             }
@@ -1967,24 +2020,29 @@ private fun PreStartCountdownOverlay(
                 letterSpacing = 3.sp
             )
             Spacer(Modifier.height(22.dp))
+            val density = LocalDensity.current
+            val strokePx = remember(density) { with(density) { 8.dp.toPx() } }
+            val glowPx = remember(density) { with(density) { 20.dp.toPx() } }
+            val ringStroke = remember(strokePx) { Stroke(width = strokePx, cap = StrokeCap.Round) }
+            val haloStroke = remember(glowPx) { Stroke(width = glowPx * 0.72f, cap = StrokeCap.Round) }
+            val countdownBrush = remember(density) {
+                val boxPx = with(density) { 216.dp.toPx() }
+                Brush.radialGradient(
+                    colors = listOf(IceMint.copy(alpha = 0.22f), Color.Transparent),
+                    center = Offset(boxPx * 0.5f, boxPx * 0.5f),
+                    radius = boxPx * 0.56f
+                )
+            }
             Box(
                 modifier = Modifier.size(216.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Canvas(modifier = Modifier.fillMaxSize()) {
-                    val strokePx = 8.dp.toPx()
-                    val glowPx = 20.dp.toPx()
                     val inset = glowPx / 2f
                     val arcSize = Size(size.width - glowPx, size.height - glowPx)
                     val topLeft = Offset(inset, inset)
 
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colors = listOf(IceMint.copy(alpha = 0.22f), Color.Transparent),
-                            center = center,
-                            radius = size.minDimension * 0.56f
-                        )
-                    )
+                    drawCircle(brush = countdownBrush)
                     drawArc(
                         color = Color.White.copy(alpha = 0.14f),
                         startAngle = -90f,
@@ -1992,7 +2050,7 @@ private fun PreStartCountdownOverlay(
                         useCenter = false,
                         topLeft = topLeft,
                         size = arcSize,
-                        style = Stroke(width = strokePx, cap = StrokeCap.Round)
+                        style = ringStroke
                     )
                     drawArc(
                         color = IceMintGlow,
@@ -2001,7 +2059,7 @@ private fun PreStartCountdownOverlay(
                         useCenter = false,
                         topLeft = topLeft,
                         size = arcSize,
-                        style = Stroke(width = glowPx * 0.72f, cap = StrokeCap.Round)
+                        style = haloStroke
                     )
                     drawArc(
                         color = IceMint,
@@ -2010,7 +2068,7 @@ private fun PreStartCountdownOverlay(
                         useCenter = false,
                         topLeft = topLeft,
                         size = arcSize,
-                        style = Stroke(width = strokePx, cap = StrokeCap.Round)
+                        style = ringStroke
                     )
                 }
 
@@ -2067,7 +2125,9 @@ private fun AppUpdateDialog(
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(
-                modifier = Modifier.padding(24.dp),
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .padding(24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Surface(

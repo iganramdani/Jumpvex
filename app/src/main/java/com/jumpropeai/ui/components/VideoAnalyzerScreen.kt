@@ -35,6 +35,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -91,7 +92,9 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -235,7 +238,7 @@ fun VideoAnalyzerScreen(
                     shape = CircleShape,
                     border = BorderStroke(1.dp, DangerSoft),
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = DangerSoft),
-                    modifier = Modifier.defaultMinSize(minHeight = 40.dp)
+                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
                 ) {
                     Icon(Icons.Rounded.Close, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
@@ -253,7 +256,7 @@ fun VideoAnalyzerScreen(
                     shape = CircleShape,
                     border = BorderStroke(1.dp, IceMint),
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = IceMint),
-                    modifier = Modifier.defaultMinSize(minHeight = 40.dp)
+                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
                 ) {
                     Text(
                         text = "Pick Video(s)",
@@ -295,7 +298,7 @@ fun VideoAnalyzerScreen(
                             1.dp,
                             if (precisionTier == StudioPrecisionTier.HEAVY_VAR) IceMint else MidnightBorder
                         ),
-                        modifier = Modifier.defaultMinSize(minHeight = 38.dp)
+                        modifier = Modifier.defaultMinSize(minHeight = 48.dp)
                     ) {
                         Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)) {
                             Text(
@@ -390,17 +393,19 @@ fun VideoAnalyzerScreen(
                             },
                             shape = CircleShape,
                             color = MidnightSurface,
-                            border = BorderStroke(1.dp, MidnightBorder)
+                            border = BorderStroke(1.dp, MidnightBorder),
+                            modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                         ) {
-                            Text(
-                                text = modeLabel,
-                                color = TextPrimary,
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                softWrap = false,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                            )
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
+                                Text(
+                                    text = modeLabel,
+                                    color = TextPrimary,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
                         }
                         Surface(
                             onClick = {
@@ -412,17 +417,19 @@ fun VideoAnalyzerScreen(
                             border = BorderStroke(
                                 1.dp,
                                 if (precisionTier == StudioPrecisionTier.HEAVY_VAR) IceMint else MidnightBorder
-                            )
+                            ),
+                            modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                         ) {
-                            Text(
-                                text = shortTierLabel,
-                                color = if (precisionTier == StudioPrecisionTier.HEAVY_VAR) IceMint else TextSecondary,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                softWrap = false,
-                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
-                            )
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
+                                Text(
+                                    text = shortTierLabel,
+                                    color = if (precisionTier == StudioPrecisionTier.HEAVY_VAR) IceMint else TextSecondary,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
                         }
                     }
                     Spacer(Modifier.width(6.dp))
@@ -478,7 +485,7 @@ fun VideoAnalyzerScreen(
                                 border = BorderStroke(1.dp, if (selected) IceMint else MidnightBorder),
                                 modifier = Modifier
                                     .weight(1f)
-                                    .defaultMinSize(minHeight = 40.dp)
+                                    .defaultMinSize(minHeight = 48.dp)
                             ) {
                                 Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 4.dp)) {
                                     Text(
@@ -550,29 +557,6 @@ fun VideoAnalyzerScreen(
 
                                 // Skeleton overlay intentionally disabled during active VAR analysis so CPU/GPU
                                 // stay dedicated to MediaPipe Pose + ONNX inference (full skeleton renders in Studio Player).
-
-                                if (isAnalyzing && progress != null && liveJumpCount > 0) {
-                                    val pillLabel = buildString {
-                                        append(progress.currentMove.label.uppercase(Locale.US))
-                                        if (progress.detectedBpm > 0) append(" • ${progress.detectedBpm} BPM")
-                                    }
-                                    Surface(
-                                        shape = CircleShape,
-                                        color = DeepMidnight.copy(alpha = 0.82f),
-                                        border = BorderStroke(1.dp, IceMint.copy(alpha = 0.45f)),
-                                        modifier = Modifier
-                                            .align(Alignment.TopStart)
-                                            .padding(10.dp)
-                                    ) {
-                                        Text(
-                                            text = pillLabel,
-                                            color = IceMint,
-                                            fontSize = 11.5.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                                        )
-                                    }
-                                }
 
                                 Surface(
                                     shape = CircleShape,
@@ -797,6 +781,72 @@ fun VideoAnalyzerScreen(
                             }
                         }
 
+                        val plyo = result.plyometrics
+                        val hasPlyometrics = plyo.avgJumpHeightCm > 0.5f ||
+                            plyo.avgGctMs > 0 ||
+                            plyo.reactiveStrengthIndex > 0.05f ||
+                            plyo.lrSymmetryPct in 1..99
+                        if (hasPlyometrics) {
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = MidnightSurface,
+                                border = BorderStroke(1.dp, IceMint.copy(alpha = 0.35f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = "Plyometrics Force-Plate",
+                                        color = TextPrimary,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceEvenly,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        CompactStudioStat(
+                                            value = if (plyo.avgJumpHeightCm > 0.5f) {
+                                                String.format(Locale.US, "%.1f cm", plyo.avgJumpHeightCm)
+                                            } else {
+                                                "--"
+                                            },
+                                            label = "Height",
+                                            accent = IceMint,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        CompactStudioStat(
+                                            value = if (plyo.avgGctMs > 0) "${plyo.avgGctMs} ms" else "--",
+                                            label = "GCT",
+                                            accent = TextPrimary,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        CompactStudioStat(
+                                            value = if (plyo.reactiveStrengthIndex > 0.05f) {
+                                                String.format(Locale.US, "%.2f", plyo.reactiveStrengthIndex)
+                                            } else {
+                                                "--"
+                                            },
+                                            label = "RSI",
+                                            accent = Color(0xFF38BDF8),
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        CompactStudioStat(
+                                            value = if (plyo.lrSymmetryPct > 0) "${plyo.lrSymmetryPct}%" else "--",
+                                            label = "L/R Sym",
+                                            accent = if (plyo.lrSymmetryPct in 1..89) Color(0xFFF59E0B) else IceMint,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
                         if (batchResults.size > 1) {
                             Surface(
                                 shape = RoundedCornerShape(16.dp),
@@ -849,24 +899,28 @@ fun VideoAnalyzerScreen(
                             )
                         }
                         val canTrimActiveSet = activeTrimWindow != null
+                        val trimChecked = localTrimToActiveSet && canTrimActiveSet
                         Surface(
-                            onClick = {
-                                if (canTrimActiveSet) {
-                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    val next = !localTrimToActiveSet
-                                    localTrimToActiveSet = next
-                                    onToggleTrimExportToActiveSet(next)
-                                }
-                            },
                             shape = RoundedCornerShape(16.dp),
                             color = MidnightSurface,
                             border = BorderStroke(
                                 1.dp,
-                                if (localTrimToActiveSet && canTrimActiveSet) IceMint.copy(alpha = 0.65f) else MidnightBorder
+                                if (trimChecked) IceMint.copy(alpha = 0.65f) else MidnightBorder
                             ),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .defaultMinSize(minHeight = 52.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                                .toggleable(
+                                    value = trimChecked,
+                                    enabled = canTrimActiveSet,
+                                    role = Role.Switch,
+                                    onValueChange = { checked ->
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        localTrimToActiveSet = checked
+                                        onToggleTrimExportToActiveSet(checked)
+                                    }
+                                )
                         ) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
@@ -880,7 +934,7 @@ fun VideoAnalyzerScreen(
                                     Icon(
                                         imageVector = Icons.Rounded.ContentCut,
                                         contentDescription = null,
-                                        tint = if (localTrimToActiveSet && canTrimActiveSet) IceMint else TextSecondary,
+                                        tint = if (trimChecked) IceMint else TextSecondary,
                                         modifier = Modifier.size(18.dp)
                                     )
                                     Spacer(Modifier.width(10.dp))
@@ -899,10 +953,10 @@ fun VideoAnalyzerScreen(
                                             } else {
                                                 "Active jumps cover full clip"
                                             },
-                                            color = if (localTrimToActiveSet && canTrimActiveSet) IceMint else TextSecondary,
+                                            color = if (trimChecked) IceMint else TextSecondary,
                                             style = androidx.compose.ui.text.TextStyle(
                                                 fontFeatureSettings = "tnum",
-                                                fontSize = 11.sp
+                                                fontSize = 12.sp
                                             ),
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
@@ -911,13 +965,9 @@ fun VideoAnalyzerScreen(
                                 }
                                 Spacer(Modifier.width(8.dp))
                                 Switch(
-                                    checked = localTrimToActiveSet && canTrimActiveSet,
+                                    checked = trimChecked,
                                     enabled = canTrimActiveSet,
-                                    onCheckedChange = { checked ->
-                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        localTrimToActiveSet = checked
-                                        onToggleTrimExportToActiveSet(checked)
-                                    },
+                                    onCheckedChange = null,
                                     colors = SwitchDefaults.colors(
                                         checkedThumbColor = DeepMidnight,
                                         checkedTrackColor = IceMint,
@@ -1404,7 +1454,7 @@ private fun CompactStudioStat(
         Text(
             text = label,
             color = TextSecondary,
-            fontSize = 10.5.sp,
+            fontSize = 12.sp,
             fontWeight = FontWeight.Medium,
             maxLines = 1
         )
@@ -1462,7 +1512,12 @@ private fun StudioNeuralAnalysisVisualizer(
 
     val skyMint = Color(0xFF38BDF8)
     val deepPanel = Color(0xFF0A101D)
+    val density = LocalDensity.current
     val progressBrush = remember { Brush.sweepGradient(listOf(IceMint, skyMint, IceMint)) }
+    val pulseStroke = remember(density) { with(density) { Stroke(width = 1.5.dp.toPx()) } }
+    val trackStroke = remember(density) { with(density) { Stroke(width = 5.dp.toPx()) } }
+    val progressArcStroke = remember(density) { with(density) { Stroke(width = 5.dp.toPx(), cap = StrokeCap.Round) } }
+    val orbitArcStroke = remember(density) { with(density) { Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round) } }
 
     Box(
         modifier = modifier
@@ -1499,7 +1554,7 @@ private fun StudioNeuralAnalysisVisualizer(
                 color = IceMint.copy(alpha = pulseAlpha),
                 radius = baseRadius * pulseRadiusFrac,
                 center = Offset(cx, cy),
-                style = Stroke(width = 1.5.dp.toPx())
+                style = pulseStroke
             )
 
             // Outer subtle track ring
@@ -1507,7 +1562,7 @@ private fun StudioNeuralAnalysisVisualizer(
                 color = Color.White.copy(alpha = 0.08f),
                 radius = baseRadius,
                 center = Offset(cx, cy),
-                style = Stroke(width = 5.dp.toPx())
+                style = trackStroke
             )
 
             // Active progress arc (Ice Mint -> Sky Mint)
@@ -1520,7 +1575,7 @@ private fun StudioNeuralAnalysisVisualizer(
                 useCenter = false,
                 topLeft = arcTopLeft,
                 size = arcSize,
-                style = Stroke(width = 5.dp.toPx(), cap = StrokeCap.Round)
+                style = progressArcStroke
             )
 
             // Rotating outer scanner accent arc
@@ -1532,7 +1587,7 @@ private fun StudioNeuralAnalysisVisualizer(
                 useCenter = false,
                 topLeft = Offset(cx - outerR, cy - outerR),
                 size = Size(outerR * 2f, outerR * 2f),
-                style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round)
+                style = orbitArcStroke
             )
 
             // 16-bar animated kinematic signal equalizer along lower band
@@ -1627,7 +1682,7 @@ private fun StudioNeuralAnalysisVisualizer(
                     "24-CH POSE + ROPE"
                 },
                 color = TextSecondary,
-                fontSize = 10.5.sp,
+                fontSize = 12.sp,
                 fontWeight = FontWeight.Medium,
                 style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = "tnum")
             )
@@ -1695,7 +1750,7 @@ private fun StudioNeuralPipelineCard(
                 Text(
                     text = if (precisionTier == StudioPrecisionTier.HEAVY_VAR) "CPU-OPTIMIZED • NO PREVIEW" else "FAST 30FPS • NO PREVIEW",
                     color = Color(0xFF38BDF8),
-                    fontSize = 10.sp,
+                    fontSize = 12.sp,
                     fontWeight = FontWeight.Bold
                 )
             }

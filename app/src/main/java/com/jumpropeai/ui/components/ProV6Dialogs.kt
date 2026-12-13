@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -62,6 +63,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -99,6 +101,13 @@ import kotlin.math.min
  * Automatically binds Rear Camera + Torch LED at `176×144` while open, extracts Zero-GC YUV capillary
  * red/green mean intensity at ~30 FPS, and plots a live scrolling photoplethysmogram (PPG) pulse trace.
  */
+private enum class RppgScanState {
+    INITIALIZING,
+    SCANNING,
+    COMPLETED,
+    ERROR
+}
+
 @Composable
 fun OpticalHeartRateDialog(
     snapshot: HeartRateScanSnapshot,
@@ -114,7 +123,7 @@ fun OpticalHeartRateDialog(
     var waveHead by remember { mutableIntStateOf(0) }
     var waveTick by remember { mutableIntStateOf(0) }
     var cameraRef by remember { mutableStateOf<Camera?>(null) }
-    var torchActive by remember { mutableStateOf(false) }
+    var rppgScanState by remember { mutableStateOf(RppgScanState.INITIALIZING) }
 
     val stabilityColor = when (snapshot.signalStability) {
         RppgSignalStability.NO_SIGNAL -> Color(0xFFEF4444)
@@ -138,14 +147,16 @@ fun OpticalHeartRateDialog(
         val cam = cameraRef ?: return@LaunchedEffect
         delay(OpticalHeartRateScanner.TORCH_AUTO_OFF_MS)
         runCatching { cam.cameraControl.enableTorch(false) }
-        torchActive = false
+        if (rppgScanState == RppgScanState.SCANNING) {
+            rppgScanState = RppgScanState.COMPLETED
+        }
     }
 
     // Also mirror scanner's deterministic 15s auto-off flag immediately
     LaunchedEffect(snapshot.isTorchAutoOff, cameraRef) {
         if (snapshot.isTorchAutoOff) {
             runCatching { cameraRef?.cameraControl?.enableTorch(false) }
-            torchActive = false
+            rppgScanState = RppgScanState.COMPLETED
         }
     }
 
@@ -200,10 +211,18 @@ fun OpticalHeartRateDialog(
                 cameraRef = cam
                 val torchFuture = cam.cameraControl.enableTorch(true)
                 torchFuture.addListener({
-                    if (bindingGuard.isCurrent(token) && runCatching { torchFuture.get() }.isSuccess) {
-                        torchActive = true
+                    if (bindingGuard.isCurrent(token)) {
+                        rppgScanState = if (runCatching { torchFuture.get() }.isSuccess) {
+                            RppgScanState.SCANNING
+                        } else {
+                            RppgScanState.ERROR
+                        }
                     }
                 }, mainExecutor)
+            }.onFailure {
+                if (bindingGuard.isCurrent(token)) {
+                    rppgScanState = RppgScanState.ERROR
+                }
             }
         }, mainExecutor)
 
@@ -211,7 +230,7 @@ fun OpticalHeartRateDialog(
             bindingGuard.dispose()
             runCatching { cameraRef?.cameraControl?.enableTorch(false) }
             cameraRef = null
-            torchActive = false
+            rppgScanState = RppgScanState.INITIALIZING
             ownedAnalysis?.let { analysis ->
                 runCatching { analysis.clearAnalyzer() }
                 runCatching { boundProvider?.unbind(analysis) }
@@ -259,15 +278,24 @@ fun OpticalHeartRateDialog(
                 }
 
                 Spacer(Modifier.height(6.dp))
+                val effectiveState = if (snapshot.isTorchAutoOff) RppgScanState.COMPLETED else rppgScanState
                 Text(
-                    text = if (torchActive && !snapshot.isTorchAutoOff) {
-                        "Rear Lens + Torch Active (${snapshot.torchRemainingSec}s) • 100% Phone-Only"
-                    } else {
-                        "Torch Auto-Off (15s Safety) • Scan Complete"
+                    text = when (effectiveState) {
+                        RppgScanState.INITIALIZING -> "Starting Sensor..."
+                        RppgScanState.SCANNING ->
+                            "Rear Lens + Torch Active (${snapshot.torchRemainingSec}s) • 100% Phone-Only"
+                        RppgScanState.COMPLETED -> "Torch Auto-Off (15s Safety) • Scan Complete"
+                        RppgScanState.ERROR -> "Camera or Torch Unavailable • Check Permissions"
                     },
-                    color = if (torchActive && !snapshot.isTorchAutoOff) IceMint else Color(0xFFF59E0B),
+                    color = when (effectiveState) {
+                        RppgScanState.INITIALIZING -> TextSecondary
+                        RppgScanState.SCANNING -> IceMint
+                        RppgScanState.COMPLETED -> Color(0xFFF59E0B)
+                        RppgScanState.ERROR -> Color(0xFFEF4444)
+                    },
                     fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold
+                    fontWeight = FontWeight.SemiBold,
+                    style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = "tnum")
                 )
                 Spacer(Modifier.height(8.dp))
 
@@ -314,7 +342,8 @@ fun OpticalHeartRateDialog(
                             text = if (snapshot.currentBpm > 0) "${snapshot.currentBpm}" else "--",
                             color = if (snapshot.isFingerDetected) stabilityColor else TextPrimary,
                             fontSize = 40.sp,
-                            fontWeight = FontWeight.ExtraBold
+                            fontWeight = FontWeight.ExtraBold,
+                            style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = "tnum")
                         )
                         Text(
                             text = "BPM",
@@ -328,7 +357,9 @@ fun OpticalHeartRateDialog(
                 Spacer(Modifier.height(12.dp))
 
                 // Live Scrolling Capillary PPG Pulse Waveform Chart
+                val density = LocalDensity.current
                 val wavePath = remember { Path() }
+                val waveStroke = remember(density) { with(density) { Stroke(width = 2.2.dp.toPx(), cap = StrokeCap.Round) } }
                 Surface(
                     shape = RoundedCornerShape(14.dp),
                     color = DeepMidnight,
@@ -364,7 +395,7 @@ fun OpticalHeartRateDialog(
                             drawPath(
                                 path = wavePath,
                                 color = if (snapshot.isFingerDetected) stabilityColor else TextSecondary.copy(alpha = 0.45f),
-                                style = Stroke(width = 2.2.dp.toPx(), cap = StrokeCap.Round)
+                                style = waveStroke
                             )
                         }
                     }
@@ -760,7 +791,7 @@ fun ConsistencyHeatmapAndGearCard(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "Native SQLite WAL • Gear Wear & Skill Academy",
+                        text = "Workout Log • Gear Wear & Skill Academy",
                         color = TextSecondary,
                         fontSize = 11.5.sp,
                         maxLines = 1,
@@ -772,11 +803,13 @@ fun ConsistencyHeatmapAndGearCard(
                     onClick = onOpenSkillAcademy,
                     shape = CircleShape,
                     color = IceMintSoft,
-                    border = BorderStroke(1.dp, IceMint.copy(alpha = 0.6f))
+                    border = BorderStroke(1.dp, IceMint.copy(alpha = 0.6f)),
+                    modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.EmojiEvents,
@@ -907,11 +940,13 @@ fun VideoSlowMoInspectorCard(
                         onClick = { onJumpToTimestampMs?.invoke(ev.timestampMs) },
                         shape = RoundedCornerShape(10.dp),
                         color = IceMintSoft,
-                        border = BorderStroke(1.dp, IceMint.copy(alpha = 0.45f))
+                        border = BorderStroke(1.dp, IceMint.copy(alpha = 0.45f)),
+                        modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Bolt,
@@ -952,7 +987,7 @@ private fun MiniMetricTile(
         ) {
             Text(text = label, color = TextSecondary, fontSize = 10.5.sp)
             Spacer(Modifier.height(2.dp))
-            Text(text = value, color = Color(0xFF2EE59D), fontSize = 16.sp, fontWeight = FontWeight.ExtraBold)
+            Text(text = value, color = Color(0xFF2EE59D), fontSize = 16.sp, fontWeight = FontWeight.ExtraBold, style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = "tnum"))
         }
     }
 }

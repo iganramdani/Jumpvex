@@ -92,7 +92,9 @@ class PoseAnalyzer(
                     effH = effH,
                     poseFrame = enrichedFrame,
                     isAirborne = isAirborneProvider(),
-                    isMirrored = isMirrored
+                    // MlKitLandmarkMapper keeps un-mirrored upright sensor coordinates that match yBuffer;
+                    // PoseFrame.isMirrored is UI render metadata only, so do not flip X during luma sampling.
+                    isMirrored = false
                 )
                 optCb(0f, OpticalRopeTracker.normalizedCh19Energy(optSig))
             }
