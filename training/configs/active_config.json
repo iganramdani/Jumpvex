@@ -1,9 +1,9 @@
 {
-  "experiment_id": "exp-051a-v21-24ch-h48-freestyle-stancewmu-ckpt11-refit40",
+  "experiment_id": "exp-052a-v21-24ch-h48-freestyle-163vid-newneg11",
   "parent_run_id": "kaggle-gpu-20261213-144355",
   "author": "agent",
-  "hypothesis": "Replacing stale cross-modal Lens #21 (ch19 - ch18) with clean stance_w_mu (ch19 rolling mean), lowering OOF checkpoint floor from epoch 15 to 11 (ckpt_min_epoch=warm+6) so Folds 0-3 capture their generalization trough, and capping refit-final epochs from 100 to 40 on top of the exp-050A record recipe (72.91% Strict) will push OOF StrictAcc past 73.5% and reduce NegFP below 270.",
-  "code_diff_summary": "Wave 17 Slot A: exp-050A winner + clean Lens #21 stance_w_mu + ckpt_min_epoch warm+6 (11) + refit epochs=40 + training-serving skew parity test.",
+  "hypothesis": "Expanding the Pure Freestyle training dataset from 152 to 163 videos by adding 11 verified CLEAN hard-negative videos across 7 new creator groups (Jumping Jacks, Criss-Cross Jacks, High Knees, Butt Kicks, Jump Squats, dynamic warm-ups), while keeping the exact exp-050A champion recipe (72.91% Strict) with restored Lens #21 opt_rope_leg_diff and proven Wave 17 ckpt_min_epoch=11 + refit=40, will sharply cut OOF NegFP and push StrictAcc past 74.0%.",
+  "code_diff_summary": "Wave 18 Slot A: +11 CLEAN hard-negative videos (163 PF total, 116 groups, 0 holdout leaks) on restored exp-050A recipe + ckpt_min_epoch=11 + refit=40.",
   "model": {
     "studio_arch": "v20",
     "studio_hidden": 48,
