@@ -275,11 +275,11 @@ class TrainV20Tests(unittest.TestCase):
 
 
     def test_min_checkpoint_epoch_guards_oof_and_preserves_short_runs(self):
-        self.assertEqual(v20.min_checkpoint_epoch(60, 5), 15)
-        self.assertEqual(v20.min_checkpoint_epoch(120, 5), 15)
+        self.assertEqual(v20.min_checkpoint_epoch(60, 5), 11)
+        self.assertEqual(v20.min_checkpoint_epoch(120, 5), 11)
         self.assertEqual(v20.min_checkpoint_epoch(1, 5), 1)
         self.assertEqual(v20.min_checkpoint_epoch(5, 5), 5)
-        self.assertEqual(v20.min_checkpoint_epoch(60, 0), 10)
+        self.assertEqual(v20.min_checkpoint_epoch(60, 0), 6)
         studio = v20.StudioMultiScaleGru(hidden=16)
         self.assertTrue(any(isinstance(m, torch.nn.Dropout) for m in studio.shuffle_head.modules()))
 
@@ -521,7 +521,7 @@ class TrainV20Tests(unittest.TestCase):
 
         self.assertGreater(float(c_pos[0, 32, 19]), float(c_neg[0, 32, 19]) + 2.0)  # wz_mu (ch12)
         self.assertGreater(float(c_neg[0, 32, 20]), float(c_pos[0, 32, 20]) + 0.8)  # opt_leg_vol (ch18 chaos)
-        self.assertGreater(float(c_pos[0, 32, 21]), float(c_neg[0, 32, 21]) + 3.0)  # opt_rope_leg_diff (ch19 - ch18)
+        self.assertGreater(float(c_pos[0, 32, 21]), float(c_neg[0, 32, 21]) + 2.0)  # stance_w_mu (ch19 rolling mean)
         self.assertGreater(float(c_pos[0, 32, 22]), float(c_neg[0, 32, 22]) + 1.5)  # foot_pitch_mu (ch08/ch09)
 
         # 3. Positive-only low-lift augmentation attenuates ch0..3 on positive windows and leaves hard-neg untouched

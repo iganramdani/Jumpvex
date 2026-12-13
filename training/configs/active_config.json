@@ -1,9 +1,9 @@
 {
-  "experiment_id": "exp-050a-v21-24ch-h48-freestyle-stancew-hipfix-nosoup",
-  "parent_run_id": "kaggle-gpu-20261213-134135",
+  "experiment_id": "exp-051a-v21-24ch-h48-freestyle-stancewmu-ckpt11-refit40",
+  "parent_run_id": "kaggle-gpu-20261213-144355",
   "author": "agent",
-  "hypothesis": "Fixing the verified wrist_at_hip z-score center shift bug in train_v20.py (restoring physical-unit ch20 hip-parked Gaussian, AUROC 0.6904 -> 0.7377) and disabling ineffective Top-3 Soup (soup_top_k=1, rejected 10/10 folds in Wave 15) on top of the exp-049A record VolAcc (90.74%) recipe will push Pure Freestyle OOF StrictAcc past the 71.76% record and reduce NegFP below 290.",
-  "code_diff_summary": "Wave 16 Slot A: exact exp-049A winner + z-space shift-invariant wrist_at_hip lens (#29) peak fix ((ch20_z + 0.675) / 1.035) + soup_top_k=1 (clean production train, zero unverified hyperparameter changes).",
+  "hypothesis": "Replacing stale cross-modal Lens #21 (ch19 - ch18) with clean stance_w_mu (ch19 rolling mean), lowering OOF checkpoint floor from epoch 15 to 11 (ckpt_min_epoch=warm+6) so Folds 0-3 capture their generalization trough, and capping refit-final epochs from 100 to 40 on top of the exp-050A record recipe (72.91% Strict) will push OOF StrictAcc past 73.5% and reduce NegFP below 270.",
+  "code_diff_summary": "Wave 17 Slot A: exp-050A winner + clean Lens #21 stance_w_mu + ckpt_min_epoch warm+6 (11) + refit epochs=40 + training-serving skew parity test.",
   "model": {
     "studio_arch": "v20",
     "studio_hidden": 48,
@@ -17,7 +17,7 @@
     "gate_bias_scale": 0.0
   },
   "training": {
-    "epochs": 100,
+    "epochs": 40,
     "oof_epochs": 55,
     "batch_size": 64,
     "lr": 0.0008,
