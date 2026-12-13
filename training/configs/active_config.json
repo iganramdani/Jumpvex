@@ -1,9 +1,9 @@
 {
-  "experiment_id": "exp-049a-v21-24ch-h48-freestyle-stancew-lenses30-soup3-noswa",
-  "parent_run_id": "kaggle-gpu-20261213-121404",
+  "experiment_id": "exp-050a-v21-24ch-h48-freestyle-stancew-hipfix-nosoup",
+  "parent_run_id": "kaggle-gpu-20261213-134135",
   "author": "agent",
-  "hypothesis": "Activating AUROC-proven ankleStanceWidthNorm on ch19 (p_ch19_drop=0.0) with 30 derived lenses (stance_w_std, wrist_guard_high, wrist_at_hip), Top-3 Checkpoint Soup (soup_top_k=3), and disabled late-epoch SWA (swa_start_frac=0.0) on the exp-048A auxiliary-gatekeeper SSL+Distill baseline will cut ropeless hard-negative FP sharply and push Pure Freestyle OOF StrictAcc past 75.0%.",
-  "code_diff_summary": "Wave 15 Slot A: ch19=ankleStanceWidthNorm active (p_ch19_drop=0.0) + 30 derived lenses (+stance_w_std, +wrist_guard_high, +wrist_at_hip) + Top-3 Soup (soup_top_k=3) + SWA disabled (swa_start_frac=0.0) + auxiliary-only gatekeeper (gate_bias_scale=0.0) + Paket #2 fold checkpoint saving and fused ensemble export.",
+  "hypothesis": "Fixing the verified wrist_at_hip z-score center shift bug in train_v20.py (restoring physical-unit ch20 hip-parked Gaussian, AUROC 0.6904 -> 0.7377) and disabling ineffective Top-3 Soup (soup_top_k=1, rejected 10/10 folds in Wave 15) on top of the exp-049A record VolAcc (90.74%) recipe will push Pure Freestyle OOF StrictAcc past the 71.76% record and reduce NegFP below 290.",
+  "code_diff_summary": "Wave 16 Slot A: exact exp-049A winner + physical-unit raw_ch20 fix for wrist_at_hip lens (#29) + soup_top_k=1 (clean production train, zero unverified hyperparameter changes).",
   "model": {
     "studio_arch": "v20",
     "studio_hidden": 48,
@@ -39,7 +39,7 @@
     "ohem_top_frac": 0.0,
     "ckpt_min_agg80": 0.3,
     "swa_start_frac": 0.0,
-    "soup_top_k": 3,
+    "soup_top_k": 1,
     "supcon_weight": 0.025,
     "supcon_temp": 0.1,
     "supcon_proj_dim": 32,
