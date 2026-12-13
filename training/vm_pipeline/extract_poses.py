@@ -493,11 +493,18 @@ def extract_20ch_from_pose_tsv(
         sh_sign = 1.0 if (l_sh and r_sh and l_sh[0] < r_sh[0]) else -1.0
         ch[10] = np.clip(abs(l_wr[0] - r_wr[0]) / sh_span, 0.0, 3.5) if (l_wr and r_wr) else 1.0
         ch[11] = np.clip(((r_wr[0] - l_wr[0]) * sh_sign) / sh_span, -2.5, 2.5) if (l_wr and r_wr) else 1.0
-        ch[12] = np.clip((l_wr[2] - r_wr[2]) / scale, -2.5, 2.5) if (has_world_3d and l_wr and r_wr) else 0.0
+        ch[12] = (
+            float(np.clip((l_wr[2] - r_wr[2]) / scale, -2.5, 2.5))
+            if (has_world_3d and l_wr and r_wr and math.isfinite(l_wr[2]) and math.isfinite(r_wr[2]))
+            else 0.0
+        )
         ch[13] = np.clip(abs(l_sh[0] - r_sh[0]) / scale, 0.0, 2.0) if (l_sh and r_sh) else 0.5
         ch[14] = np.clip(scale / max(eff_h, 1), 0.02, 1.0)
 
-        d_confs = [vals[LM_IDX[k] * 4 + 3] for k in ("LEFT_ANKLE", "RIGHT_ANKLE", "LEFT_WRIST", "RIGHT_WRIST")]
+        d_confs = [
+            (c if math.isfinite(c) else 0.0)
+            for c in (vals[LM_IDX[k] * 4 + 3] for k in ("LEFT_ANKLE", "RIGHT_ANKLE", "LEFT_WRIST", "RIGHT_WRIST"))
+        ]
         ch[15] = float(np.clip(sum(d_confs) * 0.25, 0.0, 1.0))
 
         if has_aud:

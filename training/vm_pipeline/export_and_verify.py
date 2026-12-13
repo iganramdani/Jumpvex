@@ -51,29 +51,62 @@ def verify_v20(models_dir: Path, golden_path: Path | None = None) -> int:
     assert onnx_path.exists(), f"Missing {onnx_path}"
 
     raw_jvx = jvx9_path.read_bytes()
+    assert len(raw_jvx) >= 22, f"JVX9 payload too small: {len(raw_jvx)} bytes"
     assert raw_jvx[:4] == b"JVX9", f"Invalid JVX9 magic: {raw_jvx[:4]!r}"
     ver, in_ch, out_ch, n_blocks, hid = struct.unpack_from("<HHHHH", raw_jvx, 4)
     file_hash = raw_jvx[14:22]
     assert ver == 1 and in_ch == NUM_CHANNELS and out_ch == 19, (
         f"Unexpected JVX9 header: ver={ver}, in={in_ch}, out={out_ch}, blk={n_blocks}, h={hid}"
     )
+    assert 1 <= n_blocks <= 10 and 1 <= hid <= 512, (
+        f"Unsupported JVX9 geometry: blk={n_blocks}, h={hid}"
+    )
     assert file_hash == CHANNEL_SCHEMA_SHA256_PREFIX, "JVX9 schema hash mismatch"
+
+    expected_floats = (
+        2 * in_ch
+        + hid * in_ch + hid
+        + n_blocks * (hid * 3 + hid + hid * 5 + hid + hid * hid + hid)
+        + out_ch * hid + out_ch
+    )
+    expected_bytes = 22 + expected_floats * 4
+    assert len(raw_jvx) == expected_bytes, (
+        f"JVX9 payload size mismatch: actual={len(raw_jvx)} != expected={expected_bytes} bytes"
+    )
+    payload_floats = np.frombuffer(raw_jvx, dtype="<f4", offset=22, count=expected_floats)
+    assert np.isfinite(payload_floats).all(), "JVX9 contains non-finite normalization or weight floats"
+    norm_std = payload_floats[in_ch : 2 * in_ch]
+    assert (norm_std >= 1e-4).all(), f"JVX9 norm_std contains values < 1e-4: min={float(norm_std.min())}"
 
     sess = ort.InferenceSession(str(onnx_path), providers=["CPUExecutionProvider"])
     input_name = sess.get_inputs()[0].name
+    output_name = sess.get_outputs()[0].name
+    assert input_name == "features", f"ONNX v20 input name mismatch: {input_name!r} != 'features'"
+    assert output_name == "logits", f"ONNX v20 output name mismatch: {output_name!r} != 'logits'"
+
+    # Always verify dynamic T=1 edge case required by Android StudioOnnxTemporalCore
+    x_t1 = np.zeros((1, 1, NUM_CHANNELS), dtype=np.float32)
+    logits_t1 = sess.run([output_name], {input_name: x_t1})[0]
+    assert logits_t1.shape == (1, 1, 19) and np.isfinite(logits_t1).all(), (
+        f"ONNX v20 T=1 dynamic shape check failed: shape={logits_t1.shape}"
+    )
+
     if golden_path is not None and golden_path.exists():
         golden = json.loads(golden_path.read_text(encoding="utf-8"))
         x = np.array(golden["raw_features"], dtype=np.float32)[None, :, :]
-        logits = sess.run(None, {input_name: x})[0][0]
+        logits = sess.run([output_name], {input_name: x})[0][0]
+        assert logits.shape == (x.shape[1], 19) and np.isfinite(logits).all(), (
+            f"ONNX v20 golden output invalid: shape={logits.shape}"
+        )
         probs = 1.0 / (1.0 + np.exp(-np.clip(logits, -16, 16)))
         diff = float(np.max(np.abs(probs - np.array(golden["studio_onnx_probs"], dtype=np.float32))))
         assert diff <= 1e-4, f"ONNX v20 golden diff {diff} > 1e-4"
-        print(f"VERIFIED OK: JVX9(v{ver}, in={in_ch}, out={out_ch}) | ONNX v20 diff={diff:.2e}")
+        print(f"VERIFIED OK: JVX9(v{ver}, in={in_ch}, out={out_ch}, blk={n_blocks}, h={hid}) | ONNX v20 diff={diff:.2e}")
     else:
         x = np.zeros((1, 32, NUM_CHANNELS), dtype=np.float32)
-        logits = sess.run(None, {input_name: x})[0]
+        logits = sess.run([output_name], {input_name: x})[0]
         assert logits.shape == (1, 32, 19) and np.isfinite(logits).all(), "ONNX v20 forward check failed"
-        print(f"VERIFIED OK: JVX9(v{ver}, in={in_ch}, out={out_ch}) | ONNX v20 smoke shape={logits.shape}")
+        print(f"VERIFIED OK: JVX9(v{ver}, in={in_ch}, out={out_ch}, blk={n_blocks}, h={hid}) | ONNX v20 smoke shape={logits.shape}")
     return 0
 
 

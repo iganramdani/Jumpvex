@@ -309,6 +309,7 @@ class StudioPoseProvider(
         val activeRtm = rtmPoseProvider
         if (activeRtm != null && activeRtm.isAvailable()) {
             val rtmPose = if (activeCrop != null &&
+                activeCrop.width > 0 && activeCrop.height > 0 &&
                 activeCrop.left >= 0 && activeCrop.top >= 0 &&
                 activeCrop.right <= bmp.width && activeCrop.bottom <= bmp.height
             ) {
@@ -343,6 +344,7 @@ class StudioPoseProvider(
         }
 
         if (activeCrop != null &&
+            activeCrop.width > 0 && activeCrop.height > 0 &&
             activeCrop.left >= 0 && activeCrop.top >= 0 &&
             activeCrop.right <= bmp.width && activeCrop.bottom <= bmp.height
         ) {
@@ -373,6 +375,22 @@ class StudioPoseProvider(
         return fullPose
     }
 
+    private val cachedRotationOptions = arrayOfNulls<ImageProcessingOptions>(4)
+
+    private fun getRotationOptions(normRot: Int): ImageProcessingOptions? {
+        if (normRot == 0) return null
+        val quadrant = when (normRot) {
+            90 -> 1
+            180 -> 2
+            270 -> 3
+            else -> return ImageProcessingOptions.builder().setRotationDegrees(normRot).build()
+        }
+        return cachedRotationOptions[quadrant]
+            ?: ImageProcessingOptions.builder().setRotationDegrees(normRot).build().also {
+                cachedRotationOptions[quadrant] = it
+            }
+    }
+
     private fun detectMediaPipeOnBitmap(
         frame: FrameInput,
         bmp: android.graphics.Bitmap,
@@ -381,11 +399,7 @@ class StudioPoseProvider(
         t0: Long
     ): PoseFrame {
         val mpImage = BitmapImageBuilder(bmp).build()
-        val imgOpts = if (normRot != 0) {
-            ImageProcessingOptions.builder().setRotationDegrees(normRot).build()
-        } else {
-            null
-        }
+        val imgOpts = getRotationOptions(normRot)
 
         val currentLandmarker = landmarker
             ?: return PoseFrame(emptyMap(), tsMs, frame.width, frame.height, frame.isMirrored, activeCapabilities)
@@ -411,15 +425,19 @@ class StudioPoseProvider(
                 Log.w(TAG, "GPU delegate failed at runtime; switching to CPU ($reason)")
                 gpuDelegateFailedInProcess = true
                 lastProcessGpuFallbackReason = reason
-                rebuildCpuOnPoseThread(reason)
-                lastTimestampMs = tsMs
-                val cpuLm = landmarker
-                if (cpuLm != null) {
-                    if (imgOpts != null) cpuLm.detectForVideo(mpImage, imgOpts, tsMs)
-                    else cpuLm.detectForVideo(mpImage, tsMs)
-                } else {
-                    null
-                }
+                runCatching {
+                    rebuildCpuOnPoseThread(reason)
+                    lastTimestampMs = tsMs
+                    val cpuLm = landmarker
+                    if (cpuLm != null) {
+                        if (imgOpts != null) cpuLm.detectForVideo(mpImage, imgOpts, tsMs)
+                        else cpuLm.detectForVideo(mpImage, tsMs)
+                    } else {
+                        null
+                    }
+                }.onFailure { cpuErr ->
+                    Log.w(TAG, "CPU fallback detectForVideo failed: ${cpuErr.javaClass.simpleName}: ${cpuErr.message}")
+                }.getOrNull()
             } else {
                 Log.w(TAG, "CPU detectForVideo failed: ${t.javaClass.simpleName}: ${t.message}")
                 null
@@ -441,7 +459,7 @@ class StudioPoseProvider(
 
     override fun close() {
         if (closed.compareAndSet(false, true)) {
-            runCatching {
+            val cleanClose = runCatching {
                 executor.submit {
                     runCatching { landmarker?.close() }
                     landmarker = null
@@ -449,8 +467,13 @@ class StudioPoseProvider(
                     rtmPoseProvider = null
                     personCropper.reset()
                 }.get(3L, TimeUnit.SECONDS)
+                true
+            }.getOrDefault(false)
+            if (cleanClose) {
+                runCatching { executor.shutdown() }
+            } else {
+                runCatching { executor.shutdownNow() }
             }
-            runCatching { executor.shutdown() }
         }
     }
 }

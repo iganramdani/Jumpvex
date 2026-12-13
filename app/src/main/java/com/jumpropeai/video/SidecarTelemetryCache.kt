@@ -191,6 +191,26 @@ object SidecarTelemetryCache {
         return h
     }
 
+    private const val CHUNK_RECORDS = 512
+    private const val CHUNK_BYTES = CHUNK_RECORDS * RECORD_BYTES
+
+    private fun writeFully(channel: FileChannel, buf: ByteBuffer) {
+        while (buf.hasRemaining()) {
+            channel.write(buf)
+        }
+    }
+
+    private fun readFully(channel: FileChannel, buf: ByteBuffer, byteCount: Int): Boolean {
+        buf.clear()
+        buf.limit(byteCount)
+        while (buf.hasRemaining()) {
+            val n = channel.read(buf)
+            if (n < 0) return false
+        }
+        buf.flip()
+        return true
+    }
+
     fun writeSidecar(
         targetFile: File,
         features: List<FeatureFrame>,
@@ -205,6 +225,8 @@ object SidecarTelemetryCache {
         val schemaPrefix = FeatureFrame.CHANNEL_SCHEMA_SHA256_PREFIX
         if (schemaPrefix.size != 8) return false
 
+        val parent = targetFile.parentFile ?: File(".")
+        val tempFile = File(parent, "${targetFile.name}.tmp")
         return runCatching {
             targetFile.parentFile?.mkdirs()
 
@@ -224,49 +246,52 @@ object SidecarTelemetryCache {
             if (first.hasWorld3D) flags = flags or FLAG_HAS_WORLD_3D
             if (first.isFrontFacing) flags = flags or FLAG_IS_FRONT_FACING
 
-            val totalBytes = HEADER_BYTES + features.size * RECORD_BYTES
-            val buf = ByteBuffer.allocate(totalBytes).order(ByteOrder.LITTLE_ENDIAN)
+            val headerBuf = ByteBuffer.allocate(HEADER_BYTES).order(ByteOrder.LITTLE_ENDIAN)
+            headerBuf.put(MAGIC_0)
+            headerBuf.put(MAGIC_1)
+            headerBuf.put(MAGIC_2)
+            headerBuf.put(MAGIC_3)
+            headerBuf.putInt(SCHEMA_VERSION)
+            headerBuf.putInt(numChannels)
+            headerBuf.putInt(features.size)
+            headerBuf.put(schemaPrefix, 0, 8)
+            headerBuf.putFloat(meanDtMs)
+            headerBuf.putInt(flags)
+            headerBuf.putLong(fingerprint.fileSizeBytes)
+            headerBuf.putLong(fingerprint.durationMs)
+            headerBuf.putLong(fingerprint.sampleHash64)
+            headerBuf.flip()
 
-            buf.put(MAGIC_0)
-            buf.put(MAGIC_1)
-            buf.put(MAGIC_2)
-            buf.put(MAGIC_3)
-            buf.putInt(SCHEMA_VERSION)
-            buf.putInt(numChannels)
-            buf.putInt(features.size)
-            buf.put(schemaPrefix, 0, 8)
-            buf.putFloat(meanDtMs)
-            buf.putInt(flags)
-            buf.putLong(fingerprint.fileSizeBytes)
-            buf.putLong(fingerprint.durationMs)
-            buf.putLong(fingerprint.sampleHash64)
-
-            for (i in features.indices) {
-                val f = features[i]
-                val dtMs = if (i > 0) {
-                    (f.timestampMs - features[i - 1].timestampMs).coerceAtLeast(0L).toFloat()
-                } else {
-                    meanDtMs
-                }
-                buf.putLong(f.timestampMs)
-                buf.putFloat(dtMs)
-                buf.putFloat(f.torsoScalePx)
-                buf.putFloat(f.legScalePx)
-                buf.putFloat(f.meanDistalConf)
-                val ch = f.channels
-                for (c in 0 until numChannels) {
-                    buf.putFloat(ch[c])
-                }
-            }
-
-            val parent = targetFile.parentFile ?: File(".")
-            val tempFile = File(parent, "${targetFile.name}.tmp")
+            val chunkBuf = ByteBuffer.allocate(CHUNK_BYTES).order(ByteOrder.LITTLE_ENDIAN)
             RandomAccessFile(tempFile, "rw").use { raf ->
                 raf.setLength(0L)
-                buf.flip()
                 raf.channel.use { ch ->
-                    while (buf.hasRemaining()) {
-                        ch.write(buf)
+                    writeFully(ch, headerBuf)
+                    var idx = 0
+                    val total = features.size
+                    while (idx < total) {
+                        chunkBuf.clear()
+                        val end = minOf(total, idx + CHUNK_RECORDS)
+                        while (idx < end) {
+                            val f = features[idx]
+                            val dtMs = if (idx > 0) {
+                                (f.timestampMs - features[idx - 1].timestampMs).coerceAtLeast(0L).toFloat()
+                            } else {
+                                meanDtMs
+                            }
+                            chunkBuf.putLong(f.timestampMs)
+                            chunkBuf.putFloat(dtMs)
+                            chunkBuf.putFloat(f.torsoScalePx)
+                            chunkBuf.putFloat(f.legScalePx)
+                            chunkBuf.putFloat(f.meanDistalConf)
+                            val chArr = f.channels
+                            for (c in 0 until numChannels) {
+                                chunkBuf.putFloat(chArr[c])
+                            }
+                            idx++
+                        }
+                        chunkBuf.flip()
+                        writeFully(ch, chunkBuf)
                     }
                     ch.force(true)
                 }
@@ -286,6 +311,8 @@ object SidecarTelemetryCache {
                 }
             }
             true
+        }.onFailure {
+            runCatching { if (tempFile.exists()) tempFile.delete() }
         }.getOrDefault(false)
     }
 
@@ -302,42 +329,44 @@ object SidecarTelemetryCache {
 
             RandomAccessFile(sidecarFile, "r").use { raf ->
                 raf.channel.use { channel ->
-                    val mapped = channel.map(FileChannel.MapMode.READ_ONLY, 0L, fileLength)
-                    mapped.order(ByteOrder.LITTLE_ENDIAN)
+                    val headerBuf = ByteBuffer.allocate(HEADER_BYTES).order(ByteOrder.LITTLE_ENDIAN)
+                    if (!readFully(channel, headerBuf, HEADER_BYTES)) {
+                        return@runCatching null
+                    }
 
-                    if (mapped.get() != MAGIC_0 ||
-                        mapped.get() != MAGIC_1 ||
-                        mapped.get() != MAGIC_2 ||
-                        mapped.get() != MAGIC_3
+                    if (headerBuf.get() != MAGIC_0 ||
+                        headerBuf.get() != MAGIC_1 ||
+                        headerBuf.get() != MAGIC_2 ||
+                        headerBuf.get() != MAGIC_3
                     ) {
                         return@runCatching null
                     }
 
-                    val version = mapped.getInt()
+                    val version = headerBuf.getInt()
                     if (version != SCHEMA_VERSION) return@runCatching null
 
-                    val numChannels = mapped.getInt()
+                    val numChannels = headerBuf.getInt()
                     if (numChannels != FeatureFrame.NUM_CHANNELS) return@runCatching null
 
-                    val frameCount = mapped.getInt()
+                    val frameCount = headerBuf.getInt()
                     if (frameCount <= 0) return@runCatching null
 
                     val expectedSize = HEADER_BYTES.toLong() + frameCount.toLong() * RECORD_BYTES.toLong()
                     if (expectedSize != fileLength) return@runCatching null
 
                     val hashBytes = ByteArray(8)
-                    mapped.get(hashBytes, 0, 8)
+                    headerBuf.get(hashBytes, 0, 8)
                     if (!hashBytes.contentEquals(FeatureFrame.CHANNEL_SCHEMA_SHA256_PREFIX)) {
                         return@runCatching null
                     }
 
-                    val meanDtMs = mapped.getFloat()
+                    val meanDtMs = headerBuf.getFloat()
                     if (!meanDtMs.isFinite() || meanDtMs <= 0f) return@runCatching null
 
-                    val flags = mapped.getInt()
-                    val storedFileSize = mapped.getLong()
-                    val storedDurationMs = mapped.getLong()
-                    val storedSampleHash = mapped.getLong()
+                    val flags = headerBuf.getInt()
+                    val storedFileSize = headerBuf.getLong()
+                    val storedDurationMs = headerBuf.getLong()
+                    val storedSampleHash = headerBuf.getLong()
                     val storedFingerprint = VideoContentFingerprint(
                         fileSizeBytes = storedFileSize,
                         durationMs = storedDurationMs,
@@ -353,29 +382,40 @@ object SidecarTelemetryCache {
                     val hasWorld3D = (flags and FLAG_HAS_WORLD_3D) != 0
                     val isFrontFacing = (flags and FLAG_IS_FRONT_FACING) != 0
 
+                    // Bounded chunked FileChannel reads eliminate native MappedByteBuffer mmap leaks & SIGBUS risks.
+                    val chunkBuf = ByteBuffer.allocate(CHUNK_BYTES).order(ByteOrder.LITTLE_ENDIAN)
                     val frames = ArrayList<FeatureFrame>(frameCount)
-                    for (i in 0 until frameCount) {
-                        val ts = mapped.getLong()
-                        @Suppress("UNUSED_VARIABLE")
-                        val dtMs = mapped.getFloat()
-                        val torsoScale = mapped.getFloat()
-                        val legScale = mapped.getFloat()
-                        val meanConf = mapped.getFloat()
-                        val channels = FloatArray(numChannels)
-                        for (c in 0 until numChannels) {
-                            channels[c] = mapped.getFloat()
+                    var remaining = frameCount
+                    while (remaining > 0) {
+                        val batchCount = minOf(remaining, CHUNK_RECORDS)
+                        val batchBytes = batchCount * RECORD_BYTES
+                        if (!readFully(channel, chunkBuf, batchBytes)) {
+                            return@runCatching null
                         }
-                        frames.add(
-                            FeatureFrame(
-                                timestampMs = ts,
-                                channels = channels,
-                                torsoScalePx = torsoScale,
-                                legScalePx = legScale,
-                                meanDistalConf = meanConf,
-                                hasWorld3D = hasWorld3D,
-                                isFrontFacing = isFrontFacing
+                        for (i in 0 until batchCount) {
+                            val ts = chunkBuf.getLong()
+                            @Suppress("UNUSED_VARIABLE")
+                            val dtMs = chunkBuf.getFloat()
+                            val torsoScale = chunkBuf.getFloat()
+                            val legScale = chunkBuf.getFloat()
+                            val meanConf = chunkBuf.getFloat()
+                            val channels = FloatArray(numChannels)
+                            for (c in 0 until numChannels) {
+                                channels[c] = chunkBuf.getFloat()
+                            }
+                            frames.add(
+                                FeatureFrame(
+                                    timestampMs = ts,
+                                    channels = channels,
+                                    torsoScalePx = torsoScale,
+                                    legScalePx = legScale,
+                                    meanDistalConf = meanConf,
+                                    hasWorld3D = hasWorld3D,
+                                    isFrontFacing = isFrontFacing
+                                )
                             )
-                        )
+                        }
+                        remaining -= batchCount
                     }
 
                     SidecarReadResult(

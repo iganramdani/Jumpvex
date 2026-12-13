@@ -51,7 +51,7 @@ class OpticalRopeTracker {
         private const val STATIC_MASK_CALIB_WINDOW_MS = 1_000L
         private const val MIN_WHIP_STREAK_ENERGY = 13.5f
         private const val REFRACTORY_MS = 95L
-        /** Matches `extract_poses.py:505` (`clip(opt_subfoot / 10.0, 0.0, 6.0)`). */
+        /** Legacy sub-foot optical energy scale divisor (`clip(opt_subfoot / 10.0, 0.0, 6.0)`); JVF8 ch[19] now carries ankleStanceWidthNorm. */
         const val CH19_PYTHON_SCALE_DIVISOR = 10.0f
 
         fun normalizedCh19Energy(signal: OpticalRopeSignal): Float {
@@ -61,11 +61,11 @@ class OpticalRopeTracker {
     }
 
     private val subFootBuf = ByteArray(ROI_SIZE)
-    private val subFootCurrDirect: ByteBuffer =
+    private var subFootCurrDirect: ByteBuffer =
         ByteBuffer.allocateDirect(ROI_SIZE).order(ByteOrder.LITTLE_ENDIAN)
-    private val subFootPrevDirect: ByteBuffer =
+    private var subFootPrevDirect: ByteBuffer =
         ByteBuffer.allocateDirect(ROI_SIZE).order(ByteOrder.LITTLE_ENDIAN)
-    private val subFootPrev2Direct: ByteBuffer =
+    private var subFootPrev2Direct: ByteBuffer =
         ByteBuffer.allocateDirect(ROI_SIZE).order(ByteOrder.LITTLE_ENDIAN)
     private val subFootBgMaskDirect: ByteBuffer =
         ByteBuffer.allocateDirect(ROI_SIZE).order(ByteOrder.LITTLE_ENDIAN)
@@ -144,8 +144,11 @@ class OpticalRopeTracker {
         heelVerticalLiftNorm: Float = Float.NaN,
         isMirrored: Boolean = false
     ): OpticalRopeSignal {
-        val yPlaneLen = imgW * imgH
-        if (imgW <= 8 || imgH <= 8 || effW <= 8 || effH <= 8 || nv21.size < yPlaneLen) {
+        if (imgW <= 8 || imgH <= 8 || effW <= 8 || effH <= 8) {
+            return OpticalRopeSignal(verifiedPassCount = verifiedPassCount)
+        }
+        val yPlaneLen = imgW.toLong() * imgH.toLong()
+        if (nv21.size.toLong() < yPlaneLen) {
             return OpticalRopeSignal(verifiedPassCount = verifiedPassCount)
         }
 
@@ -165,24 +168,34 @@ class OpticalRopeTracker {
         val rSh = poseFrame.landmarks[BodyLandmark.RIGHT_SHOULDER]
         val lHip = poseFrame.landmarks[BodyLandmark.LEFT_HIP]
         val rHip = poseFrame.landmarks[BodyLandmark.RIGHT_HIP]
+        val lShOk = lSh != null && lSh.y.isFinite()
+        val rShOk = rSh != null && rSh.y.isFinite()
         val shY = when {
-            lSh != null && rSh != null -> 0.5f * (lSh.y + rSh.y)
-            lSh != null -> lSh.y
-            rSh != null -> rSh.y
+            lShOk && rShOk -> 0.5f * (lSh!!.y + rSh!!.y)
+            lShOk -> lSh!!.y
+            rShOk -> rSh!!.y
             else -> effH * 0.3f
         }
+        val lHipOk = lHip != null && lHip.y.isFinite()
+        val rHipOk = rHip != null && rHip.y.isFinite()
         val hipY = when {
-            lHip != null && rHip != null -> 0.5f * (lHip.y + rHip.y)
-            lHip != null -> lHip.y
-            rHip != null -> rHip.y
+            lHipOk && rHipOk -> 0.5f * (lHip!!.y + rHip!!.y)
+            lHipOk -> lHip!!.y
+            rHipOk -> rHip!!.y
             else -> shY + effH * 0.22f
         }
-        val torsoScale = max(abs(hipY - shY), effH * 0.08f)
+        val rawTorsoSpan = abs(hipY - shY)
+        val torsoScale = if (rawTorsoSpan.isFinite()) {
+            rawTorsoSpan.coerceIn(effH * 0.08f, effH.toFloat())
+        } else {
+            effH * 0.22f
+        }
 
         val footCenterX = when {
-            lAnchor != null && rAnchor != null -> 0.5f * (lAnchor.x + rAnchor.x)
-            lAnchor != null -> lAnchor.x
-            rAnchor != null -> rAnchor.x
+            lAnchor != null && rAnchor != null && lAnchor.x.isFinite() && rAnchor.x.isFinite() ->
+                0.5f * (lAnchor.x + rAnchor.x)
+            lAnchor != null && lAnchor.x.isFinite() -> lAnchor.x
+            rAnchor != null && rAnchor.x.isFinite() -> rAnchor.x
             else -> return OpticalRopeSignal(verifiedPassCount = verifiedPassCount)
         }
         if (!footCenterX.isFinite()) {
@@ -202,18 +215,19 @@ class OpticalRopeTracker {
         // Grounded-heel floor-anchored ROI ([SIG-11]): tracks floor line when grounded and spans
         // lifted shoe sole -> grounded floor when airborne so floor-skimming & elevated cables are both captured.
         if (!isAirborne && maxFootY.isFinite()) {
-            if (!hasGroundedFloorY) {
+            if (!hasGroundedFloorY || !groundedFloorY.isFinite()) {
                 groundedFloorY = maxFootY
                 hasGroundedFloorY = true
             } else {
                 groundedFloorY += 0.25f * (maxFootY - groundedFloorY)
             }
         }
-        val floorAnchorY = if (hasGroundedFloorY) groundedFloorY else maxFootY
+        val floorAnchorY = if (hasGroundedFloorY && groundedFloorY.isFinite()) groundedFloorY else maxFootY
         val maxX0 = (effW - 5).coerceAtLeast(0)
         val maxY0 = (effH - 5).coerceAtLeast(0)
-        val subX0 = (footCenterX - torsoScale * 0.75f).roundToInt().coerceIn(0, maxX0)
-        val subX1 = (footCenterX + torsoScale * 0.75f).roundToInt().coerceIn((subX0 + 4).coerceAtMost(effW - 1), effW - 1)
+        val subX0 = (footCenterX - torsoScale * 0.75f).coerceIn(0f, maxX0.toFloat()).roundToInt()
+        val subX1Min = (subX0 + 4).coerceAtMost(effW - 1)
+        val subX1 = (footCenterX + torsoScale * 0.75f).coerceIn(subX1Min.toFloat(), (effW - 1).toFloat()).roundToInt()
         val rawSubY0 = if (isAirborne) {
             min(maxFootY, floorAnchorY) - torsoScale * 0.02f
         } else {
@@ -227,8 +241,9 @@ class OpticalRopeTracker {
         } else {
             maxFootY + torsoScale * 0.24f
         }
-        val subY0 = rawSubY0.roundToInt().coerceIn(0, maxY0)
-        val subY1 = rawSubY1.roundToInt().coerceIn((subY0 + 4).coerceAtMost(effH - 1), effH - 1)
+        val subY0 = if (rawSubY0.isFinite()) rawSubY0.coerceIn(0f, maxY0.toFloat()).roundToInt() else 0
+        val subY1Min = (subY0 + 4).coerceAtMost(effH - 1)
+        val subY1 = if (rawSubY1.isFinite()) rawSubY1.coerceIn(subY1Min.toFloat(), (effH - 1).toFloat()).roundToInt() else subY1Min
 
         sampleRotatedLumaPatch(
             nv21 = nv21,
@@ -249,12 +264,14 @@ class OpticalRopeTracker {
 
         // Overhead crown arc zone above nose/head (safe edge-clamped!)
         val nose = poseFrame.landmarks[BodyLandmark.NOSE]
-        val headX = nose?.x ?: footCenterX
-        val headY = nose?.y ?: (shY - torsoScale * 0.35f)
-        val arcX0 = (headX - torsoScale * 0.70f).roundToInt().coerceIn(0, maxX0)
-        val arcX1 = (headX + torsoScale * 0.70f).roundToInt().coerceIn((arcX0 + 4).coerceAtMost(effW - 1), effW - 1)
-        val arcY0 = (headY - torsoScale * 0.65f).roundToInt().coerceIn(0, maxY0)
-        val arcY1 = (headY - torsoScale * 0.18f).roundToInt().coerceIn((arcY0 + 4).coerceAtMost(effH - 1), effH - 1)
+        val headX = if (nose != null && nose.x.isFinite()) nose.x else footCenterX
+        val headY = if (nose != null && nose.y.isFinite()) nose.y else (shY - torsoScale * 0.35f)
+        val arcX0 = (headX - torsoScale * 0.70f).coerceIn(0f, maxX0.toFloat()).roundToInt()
+        val arcX1Min = (arcX0 + 4).coerceAtMost(effW - 1)
+        val arcX1 = (headX + torsoScale * 0.70f).coerceIn(arcX1Min.toFloat(), (effW - 1).toFloat()).roundToInt()
+        val arcY0 = (headY - torsoScale * 0.65f).coerceIn(0f, maxY0.toFloat()).roundToInt()
+        val arcY1Min = (arcY0 + 4).coerceAtMost(effH - 1)
+        val arcY1 = (headY - torsoScale * 0.18f).coerceIn(arcY1Min.toFloat(), (effH - 1).toFloat()).roundToInt()
 
         sampleRotatedLumaPatch(
             nv21 = nv21,
@@ -305,15 +322,17 @@ class OpticalRopeTracker {
             staticCalibStartMs = timestampMs
         }
 
-        for (i in 0 until ROI_SIZE) {
-            subFootCurrDirect.put(i, lumaRoi[i])
-        }
+        subFootCurrDirect.clear()
+        subFootCurrDirect.put(lumaRoi, 0, ROI_SIZE)
+        subFootCurrDirect.rewind()
 
         if (!hasPrev) {
-            for (i in 0 until ROI_SIZE) {
-                subFootPrevDirect.put(i, lumaRoi[i])
-                subFootPrev2Direct.put(i, lumaRoi[i])
-            }
+            subFootPrevDirect.clear()
+            subFootPrevDirect.put(lumaRoi, 0, ROI_SIZE)
+            subFootPrevDirect.rewind()
+            subFootPrev2Direct.clear()
+            subFootPrev2Direct.put(lumaRoi, 0, ROI_SIZE)
+            subFootPrev2Direct.rewind()
             if (!isAirborne) {
                 JumpvexNativeBridge.evalOpticalRoiRadon3FrameDirect(
                     currDirect = subFootCurrDirect,
@@ -386,13 +405,15 @@ class OpticalRopeTracker {
 
         val currWasTransient = !isUncertain && !flickerSuppressed && streakScore >= MIN_WHIP_STREAK_ENERGY
         if (!prevFrameWasTransient) {
-            for (i in 0 until ROI_SIZE) {
-                subFootPrev2Direct.put(i, subFootPrevDirect.get(i))
-            }
+            val recycled = subFootPrev2Direct
+            subFootPrev2Direct = subFootPrevDirect
+            subFootPrevDirect = subFootCurrDirect
+            subFootCurrDirect = recycled
             hasPrev2 = true
-        }
-        for (i in 0 until ROI_SIZE) {
-            subFootPrevDirect.put(i, lumaRoi[i])
+        } else {
+            val recycled = subFootPrevDirect
+            subFootPrevDirect = subFootCurrDirect
+            subFootCurrDirect = recycled
         }
         prevFrameWasTransient = currWasTransient
 
@@ -567,23 +588,33 @@ class OpticalRopeTracker {
         val rSh = poseFrame.landmarks[BodyLandmark.RIGHT_SHOULDER]
         val lHip = poseFrame.landmarks[BodyLandmark.LEFT_HIP]
         val rHip = poseFrame.landmarks[BodyLandmark.RIGHT_HIP]
+        val lShOk = lSh != null && lSh.y.isFinite()
+        val rShOk = rSh != null && rSh.y.isFinite()
         val shY = when {
-            lSh != null && rSh != null -> 0.5f * (lSh.y + rSh.y)
-            lSh != null -> lSh.y
-            rSh != null -> rSh.y
+            lShOk && rShOk -> 0.5f * (lSh!!.y + rSh!!.y)
+            lShOk -> lSh!!.y
+            rShOk -> rSh!!.y
             else -> effH * 0.3f
         }
+        val lHipOk = lHip != null && lHip.y.isFinite()
+        val rHipOk = rHip != null && rHip.y.isFinite()
         val hipY = when {
-            lHip != null && rHip != null -> 0.5f * (lHip.y + rHip.y)
-            lHip != null -> lHip.y
-            rHip != null -> rHip.y
+            lHipOk && rHipOk -> 0.5f * (lHip!!.y + rHip!!.y)
+            lHipOk -> lHip!!.y
+            rHipOk -> rHip!!.y
             else -> shY + effH * 0.22f
         }
-        val torsoScale = max(abs(hipY - shY), effH * 0.08f)
+        val rawTorsoSpan = abs(hipY - shY)
+        val torsoScale = if (rawTorsoSpan.isFinite()) {
+            rawTorsoSpan.coerceIn(effH * 0.08f, effH.toFloat())
+        } else {
+            effH * 0.22f
+        }
         val footCenterX = when {
-            lAnchor != null && rAnchor != null -> 0.5f * (lAnchor.x + rAnchor.x)
-            lAnchor != null -> lAnchor.x
-            rAnchor != null -> rAnchor.x
+            lAnchor != null && rAnchor != null && lAnchor.x.isFinite() && rAnchor.x.isFinite() ->
+                0.5f * (lAnchor.x + rAnchor.x)
+            lAnchor != null && lAnchor.x.isFinite() -> lAnchor.x
+            rAnchor != null && rAnchor.x.isFinite() -> rAnchor.x
             else -> return OpticalRopeSignal(verifiedPassCount = verifiedPassCount)
         }
         if (!footCenterX.isFinite()) {
@@ -601,18 +632,19 @@ class OpticalRopeTracker {
         }
 
         if (!isAirborne && maxFootY.isFinite()) {
-            if (!hasGroundedFloorY) {
+            if (!hasGroundedFloorY || !groundedFloorY.isFinite()) {
                 groundedFloorY = maxFootY
                 hasGroundedFloorY = true
             } else {
                 groundedFloorY += 0.25f * (maxFootY - groundedFloorY)
             }
         }
-        val floorAnchorY = if (hasGroundedFloorY) groundedFloorY else maxFootY
+        val floorAnchorY = if (hasGroundedFloorY && groundedFloorY.isFinite()) groundedFloorY else maxFootY
         val maxX0 = (effW - 5).coerceAtLeast(0)
         val maxY0 = (effH - 5).coerceAtLeast(0)
-        val subX0 = (footCenterX - torsoScale * 0.75f).roundToInt().coerceIn(0, maxX0)
-        val subX1 = (footCenterX + torsoScale * 0.75f).roundToInt().coerceIn((subX0 + 4).coerceAtMost(effW - 1), effW - 1)
+        val subX0 = (footCenterX - torsoScale * 0.75f).coerceIn(0f, maxX0.toFloat()).roundToInt()
+        val subX1Min = (subX0 + 4).coerceAtMost(effW - 1)
+        val subX1 = (footCenterX + torsoScale * 0.75f).coerceIn(subX1Min.toFloat(), (effW - 1).toFloat()).roundToInt()
         val rawSubY0 = if (isAirborne) {
             min(maxFootY, floorAnchorY) - torsoScale * 0.02f
         } else {
@@ -626,8 +658,9 @@ class OpticalRopeTracker {
         } else {
             maxFootY + torsoScale * 0.24f
         }
-        val subY0 = rawSubY0.roundToInt().coerceIn(0, maxY0)
-        val subY1 = rawSubY1.roundToInt().coerceIn((subY0 + 4).coerceAtMost(effH - 1), effH - 1)
+        val subY0 = if (rawSubY0.isFinite()) rawSubY0.coerceIn(0f, maxY0.toFloat()).roundToInt() else 0
+        val subY1Min = (subY0 + 4).coerceAtMost(effH - 1)
+        val subY1 = if (rawSubY1.isFinite()) rawSubY1.coerceIn(subY1Min.toFloat(), (effH - 1).toFloat()).roundToInt() else subY1Min
 
         sampleRotatedLumaPlanePatch(
             yBuffer, rowStride, pixelStride, imgW, imgH, rotationDegrees, effW, effH,
@@ -635,12 +668,14 @@ class OpticalRopeTracker {
         )
 
         val nose = poseFrame.landmarks[BodyLandmark.NOSE]
-        val headX = nose?.x ?: footCenterX
-        val headY = nose?.y ?: (shY - torsoScale * 0.35f)
-        val arcX0 = (headX - torsoScale * 0.70f).roundToInt().coerceIn(0, maxX0)
-        val arcX1 = (headX + torsoScale * 0.70f).roundToInt().coerceIn((arcX0 + 4).coerceAtMost(effW - 1), effW - 1)
-        val arcY0 = (headY - torsoScale * 0.65f).roundToInt().coerceIn(0, maxY0)
-        val arcY1 = (headY - torsoScale * 0.18f).roundToInt().coerceIn((arcY0 + 4).coerceAtMost(effH - 1), effH - 1)
+        val headX = if (nose != null && nose.x.isFinite()) nose.x else footCenterX
+        val headY = if (nose != null && nose.y.isFinite()) nose.y else (shY - torsoScale * 0.35f)
+        val arcX0 = (headX - torsoScale * 0.70f).coerceIn(0f, maxX0.toFloat()).roundToInt()
+        val arcX1Min = (arcX0 + 4).coerceAtMost(effW - 1)
+        val arcX1 = (headX + torsoScale * 0.70f).coerceIn(arcX1Min.toFloat(), (effW - 1).toFloat()).roundToInt()
+        val arcY0 = (headY - torsoScale * 0.65f).coerceIn(0f, maxY0.toFloat()).roundToInt()
+        val arcY1Min = (arcY0 + 4).coerceAtMost(effH - 1)
+        val arcY1 = (headY - torsoScale * 0.18f).coerceIn(arcY1Min.toFloat(), (effH - 1).toFloat()).roundToInt()
 
         sampleRotatedLumaPlanePatch(
             yBuffer, rowStride, pixelStride, imgW, imgH, rotationDegrees, effW, effH,

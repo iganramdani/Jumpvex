@@ -396,6 +396,107 @@ class TestTorchStudioEnsembleExport(unittest.TestCase):
                 got = reloaded(sample).numpy()
             np.testing.assert_allclose(got, ref, atol=1e-6)
 
+    def test_wave18_gate_bias_scale_alignment_nested_config_and_five_fold_onnx(self) -> None:
+        import torch
+        from train_v20 import StudioMultiScaleGru
+
+        torch.manual_seed(42)
+        sample = torch.randn(1, 32, DEFAULT_IN_CHANNELS, dtype=torch.float32)
+
+        # Build a Wave 18 global_gatekeeper=True, gate_bias_scale=0.0 model and force a strongly
+        # negative clip_gate_head bias so any accidental gate_bias_scale=1.0 drift drops logits by ~3.5.
+        folds = []
+        for idx in range(5):
+            torch.manual_seed(100 + idx)
+            m = StudioMultiScaleGru(
+                in_ch=DEFAULT_IN_CHANNELS,
+                out_ch=DEFAULT_OUT_CHANNELS,
+                hidden=48,
+                shuffle_veto_scale=5.5,
+                shuffle_veto_thresh=0.35,
+                global_gatekeeper=True,
+                gate_bias_scale=0.0,
+            ).eval()
+            with torch.no_grad():
+                m.clip_gate_head[-1].weight.zero_()
+                m.clip_gate_head[-1].bias.fill_(-8.0)
+            folds.append(m)
+
+        # 1. Plain state_dict without metadata must default gate_bias_scale to 0.0 (not 1.0).
+        inferred_default = infer_studio_arch_from_state_dict(folds[0].state_dict())
+        self.assertTrue(inferred_default["global_gatekeeper"])
+        self.assertEqual(inferred_default["gate_bias_scale"], 0.0)
+        # Explicit gate_bias_scale in model_config must still be honored.
+        inferred_explicit = infer_studio_arch_from_state_dict(
+            folds[0].state_dict(), {"gate_bias_scale": 0.25}
+        )
+        self.assertAlmostEqual(inferred_explicit["gate_bias_scale"], 0.25)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            active_cfg = {
+                "model": {"studio_arch": "v20", "studio_hidden": 48},
+                "training": {
+                    "global_gatekeeper": True,
+                    "gate_bias_scale": 0.0,
+                    "shuffle_veto_scale": 5.5,
+                    "shuffle_veto_thresh": 0.35,
+                },
+            }
+            cfg_path = tmp_dir / "active_config.json"
+            cfg_path.write_text(json.dumps(active_cfg), encoding="utf-8")
+
+            ckpt_paths = []
+            for idx, model in enumerate(folds):
+                p = tmp_dir / f"studio_fold{idx}.pt"
+                if idx == 0:
+                    # Nested config format (training + model) matching train_v20.py
+                    torch.save({"studio_state_dict": model.state_dict(), "config": active_cfg}, str(p))
+                else:
+                    # Plain state_dict checkpoint relying on --config / default alignment
+                    torch.save(model.state_dict(), str(p))
+                ckpt_paths.append(p)
+
+            # Nested config reload preserves shuffle_veto_scale=5.5, thresh=0.35, gate_bias_scale=0.0
+            reloaded0 = load_studio_fold_model(ckpt_paths[0], map_location="cpu")
+            self.assertEqual(reloaded0.gate_bias_scale, 0.0)
+            self.assertAlmostEqual(reloaded0.shuffle_veto_scale, 5.5)
+            self.assertAlmostEqual(reloaded0.shuffle_veto_thresh, 0.35)
+            with torch.no_grad():
+                np.testing.assert_allclose(reloaded0(sample).numpy(), folds[0](sample).numpy(), atol=1e-6)
+
+            # Explicit override (--gate-bias-scale 1.0) must re-enable the ~3.5 logit suppression
+            reloaded_veto = load_studio_fold_model(
+                ckpt_paths[0], map_location="cpu", gate_bias_scale_override=1.0
+            )
+            with torch.no_grad():
+                diff_jump = folds[0](sample)[..., :3] - reloaded_veto(sample)[..., :3]
+            self.assertTrue((diff_jump > 3.0).all())
+
+            # Full CLI 5-fold fused ONNX opset-17 export with --config must pass Helio G85 budget & parity
+            out_onnx = tmp_dir / "studio_ensemble_5fold_w18.onnx"
+            out_json = tmp_dir / "export_w18.json"
+            rc = main([
+                "--checkpoints",
+                *[str(p) for p in ckpt_paths],
+                "--config",
+                str(cfg_path),
+                "--gate-bias-scale",
+                "0.0",
+                "--out",
+                str(out_onnx),
+                "--json-report",
+                str(out_json),
+            ])
+            self.assertEqual(rc, 0)
+            self.assertTrue(out_onnx.is_file())
+            report = json.loads(out_json.read_text(encoding="utf-8"))
+            ver = report["export"]["verification"]
+            self.assertTrue(ver["passed"], msg=f"Verification failed: {ver}")
+            self.assertEqual(report["export"]["num_models"], 5)
+            self.assertLessEqual(ver["file_size_mb"], DEFAULT_MAX_SIZE_MB)
+            self.assertLessEqual(ver["max_abs_diff"], DEFAULT_MAX_PARITY_DIFF)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -139,40 +139,51 @@ class LiveCausalJvx9Core(
                     error("JVX9 payload truncated: remaining=${bb.remaining()} < expected=$expectedBytes bytes")
                 }
 
-                fun readFloats(n: Int): FloatArray {
+                fun readFloats(n: Int, label: String): FloatArray {
                     val arr = FloatArray(n)
-                    for (i in 0 until n) arr[i] = bb.float
+                    for (i in 0 until n) {
+                        val v = bb.float
+                        if (!v.isFinite()) {
+                            error("Non-finite JVX9 parameter in $label[$i]")
+                        }
+                        arr[i] = v
+                    }
                     return arr
                 }
 
-                val normMean = readFloats(inChannels)
-                val normStd = readFloats(inChannels)
-                val stemW = readFloats(hiddenDim * inChannels)
-                val stemB = readFloats(hiddenDim)
+                val normMean = readFloats(inChannels, "normMean")
+                val normStd = readFloats(inChannels, "normStd")
+                for (c in 0 until inChannels) {
+                    if (normStd[c] <= 0f) {
+                        error("Invalid non-positive JVX9 normStd[$c]=${normStd[c]}")
+                    }
+                }
+                val stemW = readFloats(hiddenDim * inChannels, "stemW")
+                val stemB = readFloats(hiddenDim, "stemB")
 
                 val dws3W = Array(numBlocks) { FloatArray(0) }
                 val dws3B = Array(numBlocks) { FloatArray(0) }
                 for (b in 0 until numBlocks) {
-                    dws3W[b] = readFloats(hiddenDim * 3)
-                    dws3B[b] = readFloats(hiddenDim)
+                    dws3W[b] = readFloats(hiddenDim * 3, "dws3W[$b]")
+                    dws3B[b] = readFloats(hiddenDim, "dws3B[$b]")
                 }
 
                 val dws5W = Array(numBlocks) { FloatArray(0) }
                 val dws5B = Array(numBlocks) { FloatArray(0) }
                 for (b in 0 until numBlocks) {
-                    dws5W[b] = readFloats(hiddenDim * 5)
-                    dws5B[b] = readFloats(hiddenDim)
+                    dws5W[b] = readFloats(hiddenDim * 5, "dws5W[$b]")
+                    dws5B[b] = readFloats(hiddenDim, "dws5B[$b]")
                 }
 
                 val pwsW = Array(numBlocks) { FloatArray(0) }
                 val pwsB = Array(numBlocks) { FloatArray(0) }
                 for (b in 0 until numBlocks) {
-                    pwsW[b] = readFloats(hiddenDim * hiddenDim)
-                    pwsB[b] = readFloats(hiddenDim)
+                    pwsW[b] = readFloats(hiddenDim * hiddenDim, "pwsW[$b]")
+                    pwsB[b] = readFloats(hiddenDim, "pwsB[$b]")
                 }
 
-                val headW = readFloats(outHeads * hiddenDim)
-                val headB = readFloats(outHeads)
+                val headW = readFloats(outHeads * hiddenDim, "headW")
+                val headB = readFloats(outHeads, "headB")
 
                 val w = Jvx9Weights(
                     inChannels, outHeads, numBlocks, hiddenDim,
@@ -237,8 +248,13 @@ class LiveCausalJvx9Core(
         for (r in rings) r.fill(0f)
     }
 
-    override fun step(feature: FeatureFrame): TemporalOutput {
-        val w = weights ?: return deterministicFallback(feature)
+    /** Zero-GC forward kernel writing raw logits into [outBuf]; returns true if degraded fallback ran. */
+    private fun computeForwardIntoOutBuf(feature: FeatureFrame): Boolean {
+        val w = weights
+        if (w == null) {
+            fillDeterministicFallbackOutBuf(feature)
+            return true
+        }
         val h = w.hiddenDim
         val cIn = w.inChannels
 
@@ -331,8 +347,13 @@ class LiveCausalJvx9Core(
             for (c in 0 until h) acc += w.headW[rowOff + c] * curBuf[c]
             outBuf[o] = acc
         }
+        return false
+    }
+
+    override fun step(feature: FeatureFrame): TemporalOutput {
+        val isDegraded = computeForwardIntoOutBuf(feature)
         return TemporalOutput.fromRawOutputsInto(
-            feature.timestampMs, outBuf, armOutBuf, legOutBuf, ropeOutBuf, isDegraded = false
+            feature.timestampMs, outBuf, armOutBuf, legOutBuf, ropeOutBuf, isDegraded = isDegraded
         )
     }
 
@@ -341,19 +362,19 @@ class LiveCausalJvx9Core(
         val out = ArrayList<TemporalOutput>(features.size)
         for (i in 0 until features.size) {
             val f = features[i]
-            val s = step(f)
-            out.add(TemporalOutput.fromRawOutputs(f.timestampMs, outBuf, isDegraded = s.isDegradedFallback))
+            val isDegraded = computeForwardIntoOutBuf(f)
+            out.add(TemporalOutput.fromRawOutputs(f.timestampMs, outBuf, isDegraded = isDegraded))
         }
         return out
     }
 
     override fun close() {
-        // Pure Kotlin — zero native resources to release
+        // Pure Kotlin -- zero native resources to release
     }
 
     private fun finiteOrZero(v: Float): Float = if (v.isFinite()) v else 0f
 
-    private fun deterministicFallback(f: FeatureFrame): TemporalOutput {
+    private fun fillDeterministicFallbackOutBuf(f: FeatureFrame) {
         val ch = f.channels
         val hipLift = if (ch.isNotEmpty()) finiteOrZero(ch[0]) else 0f
         val ankL = if (ch.size > 2) finiteOrZero(ch[2]) else 0f
@@ -366,8 +387,5 @@ class LiveCausalJvx9Core(
         outBuf[2] = ankR * 3.5f + optE * 0.6f - 1.2f
         outBuf[3] = (abs(hipLift) + optE * 0.3f + audioZ * 0.3f) * 2.0f - 0.8f
         outBuf[4] = -4f
-        return TemporalOutput.fromRawOutputsInto(
-            f.timestampMs, outBuf, armOutBuf, legOutBuf, ropeOutBuf, isDegraded = true
-        )
     }
 }

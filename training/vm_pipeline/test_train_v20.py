@@ -1007,7 +1007,6 @@ class TrainV20Tests(unittest.TestCase):
         """[AI-19] Verify studio_arch=v21_glu dilated GLU-TCN (d=1..16) + 7-lag periodicity and Wave 10 configs."""
         import json
         import torch
-        from training.vm_pipeline import train_v20 as v20
 
         m = v20.StudioMultiScaleGru(hidden=48, dilated_glu_tcn=True)
         self.assertEqual(len(m.convs), 5)

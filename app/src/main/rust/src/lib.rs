@@ -167,43 +167,61 @@ impl RopePhaseKalmanSolver {
         if !dt_sec.is_finite() || dt_sec <= 0.0 {
             return;
         }
-        self.theta = (self.theta + self.omega * dt_sec).rem_euclid(TAU);
+        // Clamp extreme finite dt_sec so omega*dt_sec and dt_sec^2 cannot overflow to Inf/NaN.
+        let dt = dt_sec.min(60.0);
+        let theta_raw = self.theta + self.omega * dt;
+        self.theta = if theta_raw.is_finite() {
+            theta_raw.rem_euclid(TAU)
+        } else {
+            0.0
+        };
 
-        let q_theta = 0.02 * dt_sec;
-        let q_omega = 0.50 * dt_sec;
+        let q_theta = 0.02 * dt;
+        let q_omega = 0.50 * dt;
 
-        let p00_new = self.p00 + dt_sec * (self.p10 + self.p01) + dt_sec * dt_sec * self.p11 + q_theta;
-        let p01_new = self.p01 + dt_sec * self.p11;
-        let p10_new = self.p10 + dt_sec * self.p11;
+        let p00_new = self.p00 + dt * (self.p10 + self.p01) + dt * dt * self.p11 + q_theta;
+        let p01_new = self.p01 + dt * self.p11;
+        let p10_new = self.p10 + dt * self.p11;
         let p11_new = self.p11 + q_omega;
 
-        self.p00 = p00_new;
-        self.p01 = p01_new;
-        self.p10 = p10_new;
-        self.p11 = p11_new;
+        self.p00 = if p00_new.is_finite() { p00_new.clamp(1e-6, 1e6) } else { 0.25 };
+        self.p01 = if p01_new.is_finite() { p01_new.clamp(-1e6, 1e6) } else { 0.0 };
+        self.p10 = if p10_new.is_finite() { p10_new.clamp(-1e6, 1e6) } else { 0.0 };
+        self.p11 = if p11_new.is_finite() { p11_new.clamp(1e-6, 1e6) } else { 1.0 };
     }
 
     /// Correct phase with an observed bottom-dead-center (theta = 0.0) optical/audio hit.
     pub fn update_bottom_hit(&mut self, measurement_noise_var: f32) {
         let r_var = if measurement_noise_var.is_finite() && measurement_noise_var >= 0.0 {
-            measurement_noise_var
+            measurement_noise_var.min(1e6)
         } else {
             0.05
         };
         let innovation = Self::wrap_pi(0.0 - self.theta);
-        let s = (self.p00 + r_var).max(1e-5);
-        let k0 = self.p00 / s;
-        let k1 = self.p10 / s;
+        let s_raw = self.p00 + r_var;
+        let s = if s_raw.is_finite() { s_raw.max(1e-5) } else { 1.0 };
+        let k0 = if (self.p00 / s).is_finite() { (self.p00 / s).clamp(0.0, 1.0) } else { 0.0 };
+        let k1 = if (self.p10 / s).is_finite() { (self.p10 / s).clamp(-1e3, 1e3) } else { 0.0 };
 
-        self.theta = (self.theta + k0 * innovation).rem_euclid(TAU);
-        self.omega = (self.omega + k1 * innovation).clamp(TAU * 0.5, TAU * 12.0);
+        let theta_next = self.theta + k0 * innovation;
+        self.theta = if theta_next.is_finite() { theta_next.rem_euclid(TAU) } else { 0.0 };
+        let omega_next = self.omega + k1 * innovation;
+        self.omega = if omega_next.is_finite() {
+            omega_next.clamp(TAU * 0.5, TAU * 12.0)
+        } else {
+            TAU * 2.0
+        };
 
         let p00_old = self.p00;
         let p01_old = self.p01;
-        self.p00 = (self.p00 - k0 * p00_old).max(1e-6);
-        self.p01 -= k0 * p01_old;
-        self.p10 -= k1 * p00_old;
-        self.p11 = (self.p11 - k1 * p01_old).max(1e-6);
+        let p00_upd = p00_old - k0 * p00_old;
+        let p01_upd = p01_old - k0 * p01_old;
+        let p10_upd = self.p10 - k1 * p00_old;
+        let p11_upd = self.p11 - k1 * p01_old;
+        self.p00 = if p00_upd.is_finite() { p00_upd.clamp(1e-6, 1e6) } else { 0.25 };
+        self.p01 = if p01_upd.is_finite() { p01_upd.clamp(-1e6, 1e6) } else { 0.0 };
+        self.p10 = if p10_upd.is_finite() { p10_upd.clamp(-1e6, 1e6) } else { 0.0 };
+        self.p11 = if p11_upd.is_finite() { p11_upd.clamp(1e-6, 1e6) } else { 1.0 };
     }
 
     #[inline]
@@ -457,7 +475,7 @@ pub fn hpss_subband_isolate_batch(
     let mut who_scratch = [0.0f32; HPSS_MAX_WINDOW];
     for i in 0..n {
         let w0 = i.saturating_sub(half_hpss);
-        let w1 = (i + half_hpss).min(n - 1);
+        let w1 = i.saturating_add(half_hpss).min(n - 1);
         let mut cnt = 0usize;
         for k in w0..=w1 {
             if cnt < HPSS_MAX_WINDOW {
@@ -481,7 +499,7 @@ pub fn hpss_subband_isolate_batch(
             continue;
         }
         let w0 = i.saturating_sub(eff_coinc);
-        let w1 = (i + eff_coinc).min(n - 1);
+        let w1 = i.saturating_add(eff_coinc).min(n - 1);
         let mut nearby_impact = 0.0f32;
         for &imp_v in &out_impact_perc[w0..=w1] {
             if imp_v > nearby_impact {
@@ -1160,8 +1178,8 @@ pub fn yuv420_to_y_and_argb(
     if max_y_idx >= y_plane.len() {
         return false;
     }
-    let uv_rows = (height + 1) / 2;
-    let uv_cols = (width + 1) / 2;
+    let uv_rows = height / 2 + (height & 1);
+    let uv_cols = width / 2 + (width & 1);
     let max_uv_idx = match (uv_rows - 1)
         .checked_mul(uv_row_stride)
         .and_then(|row_off| {
@@ -1248,7 +1266,7 @@ pub fn compute_dual_path_superflux_sfm(
     if imp0 < imp1 {
         for k in imp0..imp1 {
             let lo = k.saturating_sub(radius);
-            let hi = (k + radius).min(n - 1);
+            let hi = k.saturating_add(radius).min(n - 1);
             let mut ref_max = 0.0f32;
             for &pv in &prev_mag[lo..=hi] {
                 let s = sanitize_flux(pv);
@@ -1275,7 +1293,7 @@ pub fn compute_dual_path_superflux_sfm(
         let count = (who1 - who0) as f64;
         for k in who0..who1 {
             let lo = k.saturating_sub(radius);
-            let hi = (k + radius).min(n - 1);
+            let hi = k.saturating_add(radius).min(n - 1);
             let mut ref_max = 0.0f32;
             for &pv in &prev_mag[lo..=hi] {
                 let s = sanitize_flux(pv);
@@ -1757,7 +1775,7 @@ mod android_jni {
             let mut who_scratch = [0.0f32; HPSS_MAX_WINDOW];
             for i in 0..n {
                 let w0 = i.saturating_sub(half_hpss);
-                let w1 = (i + half_hpss).min(n - 1);
+                let w1 = i.saturating_add(half_hpss).min(n - 1);
                 let mut cnt = 0usize;
                 for k in w0..=w1 {
                     if cnt < HPSS_MAX_WINDOW {
@@ -1786,7 +1804,7 @@ mod android_jni {
                     continue;
                 }
                 let w0 = i.saturating_sub(eff_coinc);
-                let w1 = (i + eff_coinc).min(n - 1);
+                let w1 = i.saturating_add(eff_coinc).min(n - 1);
                 let mut nearby_impact = 0.0f32;
                 for k in w0..=w1 {
                     let v = unsafe { read_le_f32(out_imp_ro, k) };
@@ -1836,14 +1854,14 @@ mod android_jni {
             let rw = state_addr as *mut u8;
             let mut ring = SubBandHpssRing::new();
             for k in 0..HPSS_MAX_WINDOW {
-                ring.impact_hist[k] = unsafe { read_le_f32(ro, k) };
-                ring.whoosh_hist[k] = unsafe { read_le_f32(ro, HPSS_MAX_WINDOW + k) };
+                ring.impact_hist[k] = sanitize_flux(unsafe { read_le_f32(ro, k) });
+                ring.whoosh_hist[k] = sanitize_flux(unsafe { read_le_f32(ro, HPSS_MAX_WINDOW + k) });
             }
             let coinc_base = HPSS_MAX_WINDOW * 2;
             for k in 0..COINCIDENCE_MAX_WINDOW {
-                ring.impact_perc_ring[k] = unsafe { read_le_f32(ro, coinc_base + k) };
+                ring.impact_perc_ring[k] = sanitize_flux(unsafe { read_le_f32(ro, coinc_base + k) });
                 ring.whoosh_perc_ring[k] =
-                    unsafe { read_le_f32(ro, coinc_base + COINCIDENCE_MAX_WINDOW + k) };
+                    sanitize_flux(unsafe { read_le_f32(ro, coinc_base + COINCIDENCE_MAX_WINDOW + k) });
             }
             ring.hpss_head = (unsafe { read_le_u32(ro, 40) } as usize) % HPSS_MAX_WINDOW;
             ring.hpss_count = (unsafe { read_le_u32(ro, 41) } as usize).min(HPSS_MAX_WINDOW);
@@ -1972,7 +1990,8 @@ mod android_jni {
 
             let mut hist = [0.0f32; OPTICAL_FLICKER_HISTORY];
             for (k, slot) in hist.iter_mut().enumerate() {
-                *slot = unsafe { read_le_f32(state_ro, k) };
+                let v = unsafe { read_le_f32(state_ro, k) };
+                *slot = if v.is_finite() { v } else { 0.0 };
             }
             let mut head = (unsafe { read_le_u32(state_ro, 8) } as usize) % OPTICAL_FLICKER_HISTORY;
             let mut count = (unsafe { read_le_u32(state_ro, 9) } as usize).min(OPTICAL_FLICKER_HISTORY);
@@ -2165,7 +2184,8 @@ mod android_jni {
 
             let mut hist = [0.0f32; OPTICAL_FLICKER_HISTORY];
             for (k, slot) in hist.iter_mut().enumerate() {
-                *slot = unsafe { read_le_f32(state_ro, k) };
+                let v = unsafe { read_le_f32(state_ro, k) };
+                *slot = if v.is_finite() { v } else { 0.0 };
             }
             let mut head = (unsafe { read_le_u32(state_ro, 8) } as usize) % OPTICAL_FLICKER_HISTORY;
             let mut count = (unsafe { read_le_u32(state_ro, 9) } as usize).min(OPTICAL_FLICKER_HISTORY);
@@ -2333,8 +2353,8 @@ mod android_jni {
             Some(v) => v,
             None => return -3,
         };
-        let uv_rows = (h + 1) / 2;
-        let uv_cols = (w + 1) / 2;
+        let uv_rows = h / 2 + (h & 1);
+        let uv_cols = w / 2 + (w & 1);
         let max_uv_idx = match (uv_rows - 1).checked_mul(uv_stride).and_then(|row_off| {
             (uv_cols - 1)
                 .checked_mul(uv_pix)
@@ -2492,7 +2512,7 @@ mod android_jni {
             if c_imp0 < c_imp1 {
                 for k in c_imp0..c_imp1 {
                     let lo = k.saturating_sub(radius);
-                    let hi = (k + radius).min(n - 1);
+                    let hi = k.saturating_add(radius).min(n - 1);
                     let mut ref_max = 0.0f32;
                     for j in lo..=hi {
                         let s = sanitize_flux(unsafe { read_le_f32(prev_ro, j) });
@@ -2519,7 +2539,7 @@ mod android_jni {
                 let count = (c_who1 - c_who0) as f64;
                 for k in c_who0..c_who1 {
                     let lo = k.saturating_sub(radius);
-                    let hi = (k + radius).min(n - 1);
+                    let hi = k.saturating_add(radius).min(n - 1);
                     let mut ref_max = 0.0f32;
                     for j in lo..=hi {
                         let s = sanitize_flux(unsafe { read_le_f32(prev_ro, j) });
@@ -2637,6 +2657,7 @@ mod android_jni {
         let out_status_addr = out_status_ptr as usize;
         if ranges_overlap_sizes(out_xy_addr, xy_bytes, prev_addr, frame_len)
             || ranges_overlap_sizes(out_xy_addr, xy_bytes, curr_addr, frame_len)
+            || (out_xy_addr != pts_addr && ranges_overlap_sizes(out_xy_addr, xy_bytes, pts_addr, xy_bytes))
             || ranges_overlap_sizes(out_xy_addr, xy_bytes, out_status_addr, status_bytes)
             || ranges_overlap_sizes(out_status_addr, status_bytes, prev_addr, frame_len)
             || ranges_overlap_sizes(out_status_addr, status_bytes, curr_addr, frame_len)
@@ -3457,5 +3478,79 @@ mod tests {
             thin_out.streak_energy,
             blob_out.streak_energy
         );
+    }
+
+    #[test]
+    fn test_kalman_extreme_finite_dt_and_noise_remain_finite() {
+        let mut kf = RopePhaseKalmanSolver::new(140.0);
+        kf.predict(f32::MAX);
+        assert!(kf.theta.is_finite() && kf.theta >= 0.0 && kf.theta < TAU);
+        assert!(kf.omega.is_finite());
+        let (p00, p01, p10, p11) = kf.covariance();
+        assert!(p00.is_finite() && p01.is_finite() && p10.is_finite() && p11.is_finite());
+
+        kf.update_bottom_hit(f32::MAX);
+        assert!(kf.theta.is_finite() && kf.omega.is_finite() && kf.current_rpm().is_finite());
+        let (q00, q01, q10, q11) = kf.covariance();
+        assert!(q00.is_finite() && q01.is_finite() && q10.is_finite() && q11.is_finite());
+    }
+
+    #[test]
+    fn test_yuv420_and_audio_helpers_reject_extreme_usize_bounds_without_panic() {
+        let y = [128u8; 4];
+        let u = [128u8; 4];
+        let v = [128u8; 4];
+        let mut out_y = [0u8; 4];
+        let mut out_argb = [0u32; 4];
+        assert!(!yuv420_to_y_and_argb(
+            &y,
+            &u,
+            &v,
+            usize::MAX,
+            1,
+            1,
+            usize::MAX,
+            1,
+            &mut out_y,
+            &mut out_argb,
+        ));
+        assert!(!yuv420_to_y_and_argb(
+            &y,
+            &u,
+            &v,
+            1,
+            1,
+            1,
+            1,
+            usize::MAX,
+            &mut out_y,
+            &mut out_argb,
+        ));
+
+        let imp = [f32::NAN, f32::INFINITY, 1.0, -5.0];
+        let who = [f32::NEG_INFINITY, 0.5, f32::NAN, 2.0];
+        let mut out_imp = [0.0f32; 4];
+        let mut out_who = [0.0f32; 4];
+        let mut out_gated = [0.0f32; 4];
+        hpss_subband_isolate_batch(
+            &imp,
+            &who,
+            usize::MAX,
+            usize::MAX,
+            f32::NAN,
+            f32::INFINITY,
+            &mut out_imp,
+            &mut out_who,
+            &mut out_gated,
+        );
+        assert!(out_imp.iter().all(|v| v.is_finite()));
+        assert!(out_who.iter().all(|v| v.is_finite()));
+        assert!(out_gated.iter().all(|v| v.is_finite()));
+
+        let sf = compute_dual_path_superflux_sfm(&imp, &who, 0, usize::MAX, 0, usize::MAX, usize::MAX);
+        assert!(sf.impact_superflux.is_finite());
+        assert!(sf.whoosh_superflux.is_finite());
+        assert!(sf.whoosh_sfm.is_finite());
+        assert!(sf.sfm_gated_whoosh.is_finite());
     }
 }

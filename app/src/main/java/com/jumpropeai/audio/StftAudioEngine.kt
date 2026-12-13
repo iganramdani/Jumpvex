@@ -124,7 +124,7 @@ class StftAudioEngine(
 
     // Audio-Only v14 Zero-GC state & scratch arrays
     private var audioOnlyLastJumpMs: Long = -10_000L
-    private var audioOnlyPendingFirstMs: Long? = null
+    private var audioOnlyPendingFirstMs: Long = Long.MIN_VALUE
     private val audioOnlyIntervals = LongArray(6)
     private var audioOnlyIntervalHead = 0
     private var audioOnlyIntervalCount = 0
@@ -154,7 +154,7 @@ class StftAudioEngine(
             noiseFloorDevEma = 0f
             doubleClapDetector.reset()
             audioOnlyLastJumpMs = -10_000L
-            audioOnlyPendingFirstMs = null
+            audioOnlyPendingFirstMs = Long.MIN_VALUE
             audioOnlyIntervalHead = 0
             audioOnlyIntervalCount = 0
             audioOnlyPrevFlux = 0f
@@ -319,7 +319,7 @@ class StftAudioEngine(
                                 val startDst = max(0, fftSize - read)
                                 val copyLen = min(read, fftSize)
 
-                                var jumpTime: Long? = null
+                                var jumpTimeMs = Long.MIN_VALUE
                                 var clapTriggered = false
                                 val cbAudioJump = liveOnAudioOnlyJump
                                 val cbDoubleClap = liveOnDoubleClap
@@ -352,15 +352,15 @@ class StftAudioEngine(
                                             ringBuffer.removeFirst()
                                         }
                                         if (!muted && cbAudioJump != null) {
-                                            jumpTime = evaluateAudioOnlyStepLocked(sample)
+                                            jumpTimeMs = evaluateAudioOnlyStepMsLocked(sample)
                                         }
                                         if (!muted && cbDoubleClap != null && doubleClapDetector.processFlux(sample)) {
                                             clapTriggered = true
                                         }
                                     }
                                 }
-                                if (jumpTime != null && cbAudioJump != null) {
-                                    cbAudioJump(jumpTime!!)
+                                if (jumpTimeMs != Long.MIN_VALUE && cbAudioJump != null) {
+                                    cbAudioJump(jumpTimeMs)
                                 }
                                 if (clapTriggered && cbDoubleClap != null) {
                                     cbDoubleClap()
@@ -504,40 +504,41 @@ class StftAudioEngine(
         }
 
         fun feedMonoChunk(chunk: FloatArray, length: Int) {
-            if (length <= 0) return
+            val safeLen = min(length, chunk.size)
+            if (safeLen <= 0) return
             if (inSr == sampleRate) {
-                for (i in 0 until length) {
+                for (i in 0 until safeLen) {
                     appendStreamSample(chunk[i])
                 }
                 return
             }
             if (step <= 1.05) {
-                while (srcPos < length) {
-                    val idx = srcPos.toInt().coerceIn(0, length - 1)
-                    val nextIdx = (idx + 1).coerceAtMost(length - 1)
+                while (srcPos < safeLen) {
+                    val idx = srcPos.toInt().coerceIn(0, safeLen - 1)
+                    val nextIdx = (idx + 1).coerceAtMost(safeLen - 1)
                     val frac = (srcPos - idx).toFloat()
                     appendStreamSample(chunk[idx] * (1f - frac) + chunk[nextIdx] * frac)
                     srcPos += step
                 }
-                srcPos -= length.toDouble()
+                srcPos -= safeLen.toDouble()
                 if (srcPos < 0.0) srcPos = 0.0
                 return
             }
 
             // [SIG-12] Zero-GC 15-tap Blackman-windowed sinc FIR decimation with chunk overlap history
-            while (srcPos < length) {
-                val center = srcPos.toInt().coerceIn(0, length - 1)
+            while (srcPos < safeLen) {
+                val center = srcPos.toInt().coerceIn(0, safeLen - 1)
                 var acc = 0f
                 var wSum = 0f
                 for (tap in 0 until FIR_TAPS) {
                     val k = center + tap - FIR_HALF
                     val sampleVal = when {
-                        k >= 0 && k < length -> chunk[k]
+                        k >= 0 && k < safeLen -> chunk[k]
                         k < 0 -> {
                             val histIdx = firHistoryLen + k
                             if (histIdx in 0 until firHistoryLen) firHistory[histIdx] else chunk[0]
                         }
-                        else -> chunk[length - 1]
+                        else -> chunk[safeLen - 1]
                     }
                     val w = firKernel[tap]
                     acc += sampleVal * w
@@ -547,21 +548,21 @@ class StftAudioEngine(
                 appendStreamSample(filtered)
                 srcPos += step
             }
-            srcPos -= length.toDouble()
+            srcPos -= safeLen.toDouble()
             if (srcPos < 0.0) srcPos = 0.0
 
             // Maintain trailing (FIR_TAPS - 1) samples for seamless next-chunk convolution
             val keep = FIR_TAPS - 1
-            if (length >= keep) {
-                System.arraycopy(chunk, length - keep, firHistory, 0, keep)
+            if (safeLen >= keep) {
+                System.arraycopy(chunk, safeLen - keep, firHistory, 0, keep)
                 firHistoryLen = keep
             } else {
-                val shift = min(firHistoryLen, keep - length)
+                val shift = min(firHistoryLen, keep - safeLen)
                 if (shift > 0) {
                     System.arraycopy(firHistory, firHistoryLen - shift, firHistory, 0, shift)
                 }
-                System.arraycopy(chunk, 0, firHistory, shift, length)
-                firHistoryLen = shift + length
+                System.arraycopy(chunk, 0, firHistory, shift, safeLen)
+                firHistoryLen = shift + safeLen
             }
         }
 
@@ -633,8 +634,13 @@ class StftAudioEngine(
                 idx--
             }
             if (!found) {
-                val last = ringBuffer[totalSize - 1].coincidentJumpEnergy
-                maxWhip = if (last.isFinite() && last > 0f) last else 0f
+                val lastSample = ringBuffer[totalSize - 1]
+                val last = lastSample.coincidentJumpEnergy
+                maxWhip = if (abs(centerTsMs - lastSample.timestampMs) <= 250L && last.isFinite() && last > 0f) {
+                    last
+                } else {
+                    0f
+                }
             }
             val count = min(150, totalSize)
             val startIdx = totalSize - count
@@ -836,6 +842,11 @@ class StftAudioEngine(
      * Gated strictly on Dual-Path SuperFlux + HPSS jump energy ([AI-06], [SIG-12]).
      */
     internal fun evaluateAudioOnlyStepLocked(sample: FluxSample): Long? {
+        val jumpMs = evaluateAudioOnlyStepMsLocked(sample)
+        return if (jumpMs == Long.MIN_VALUE) null else jumpMs
+    }
+
+    private fun evaluateAudioOnlyStepMsLocked(sample: FluxSample): Long {
         val curCoincident = sample.coincidentJumpEnergy
         val smoothed = 0.2f * audioOnlyPrev2Flux + 0.6f * audioOnlyPrevFlux + 0.2f * curCoincident
         val prev = audioOnlyPrevFlux
@@ -844,7 +855,7 @@ class StftAudioEngine(
         audioOnlyPrevFlux = curCoincident
 
         val totalSize = ringBuffer.size
-        if (totalSize < 25) return null
+        if (totalSize < 25) return Long.MIN_VALUE
 
         val count = min(150, totalSize)
         val startIdx = totalSize - count
@@ -895,9 +906,9 @@ class StftAudioEngine(
         if (isLocalPeak && prev > max(minAbs, med + zThresh * mad) && (prev / med) >= 2.2f) {
             if (dt >= refractory) {
                 val pending = audioOnlyPendingFirstMs
-                return if (pending != null && (nowMs - pending) in 260L..850L) {
+                return if (pending != Long.MIN_VALUE && (nowMs - pending) in 260L..850L) {
                     recordAudioInterval(nowMs - pending)
-                    audioOnlyPendingFirstMs = null
+                    audioOnlyPendingFirstMs = Long.MIN_VALUE
                     audioOnlyLastJumpMs = nowMs
                     nowMs
                 } else if (audioOnlyLastJumpMs > 0L && dt <= 1100L) {
@@ -907,11 +918,11 @@ class StftAudioEngine(
                 } else {
                     audioOnlyPendingFirstMs = nowMs
                     audioOnlyLastJumpMs = nowMs
-                    null
+                    Long.MIN_VALUE
                 }
             }
         }
-        return null
+        return Long.MIN_VALUE
     }
 
     private fun recordAudioInterval(dt: Long) {

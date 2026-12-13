@@ -127,6 +127,78 @@ class TestV20AuditParity(unittest.TestCase):
         with torch.no_grad():
             self.assertTrue(torch.allclose(studio(x), studio_shift(x_shift), atol=1e-4))
 
+    def test_extract_poses_sanitizes_nan_wrist_z_and_distal_conf(self):
+        import tempfile
+        import extract_poses
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            pose_tsv = tmp_dir / "pose.tsv"
+            missing_wav = tmp_dir / "missing.wav"
+            rows = ["ts_ms\tlandmarks"]
+            for i in range(4):
+                ts = i * 33
+                rows.append(
+                    f"{ts}\tL_SH:300,350,0.95,0.0\tR_SH:420,350,0.95,0.0"
+                    f"\tL_WR:260,620,0.90,nan\tR_WR:460,620,0.90,0.05"
+                    f"\tL_HIP:320,650,0.95,0.0\tR_HIP:400,650,0.95,0.0"
+                    f"\tL_KNEE:320,880,0.90,0.0\tR_KNEE:400,880,0.90,0.0"
+                    f"\tL_ANK:320,1120,nan,0.0\tR_ANK:400,1120,0.90,0.0"
+                )
+            pose_tsv.write_text("\n".join(rows) + "\n", encoding="utf-8")
+            ts_arr, feats = extract_poses.extract_20ch_from_pose_tsv(pose_tsv, missing_wav, 720, 1280)
+            self.assertEqual(ts_arr.shape, (4,))
+            self.assertEqual(feats.shape, (4, train_v20.NUM_CHANNELS))
+            self.assertTrue(np.isfinite(feats).all(), f"Non-finite features found: {feats}")
+            self.assertTrue(np.all(feats[:, 12] == 0.0))
+            self.assertTrue(np.all((feats[:, 15] >= 0.0) & (feats[:, 15] <= 1.0)))
+
+    def test_export_jvx9_and_verify_v20_hardening(self):
+        import inspect
+        import tempfile
+        import export_and_verify
+
+        torch.manual_seed(7)
+        live = train_v20.LiveCausalJvx9(in_ch=train_v20.NUM_CHANNELS, hidden=16, num_blocks=2).eval()
+        studio = train_v20.StudioMultiScaleGru(in_ch=train_v20.NUM_CHANNELS, hidden=16).eval()
+        mean = np.zeros(train_v20.NUM_CHANNELS, dtype=np.float32)
+        std = np.ones(train_v20.NUM_CHANNELS, dtype=np.float32)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            jvx9_path = tmp_dir / "live_causal_v20.jvxmodel"
+            onnx_path = tmp_dir / "studio_temporal_v20.onnx"
+            train_v20.export_jvx9(live, mean, std, jvx9_path)
+            studio.norm_mean.copy_(torch.from_numpy(mean))
+            studio.norm_std.copy_(torch.from_numpy(std))
+            _onnx_kw = {"dynamo": False} if "dynamo" in inspect.signature(torch.onnx.export).parameters else {}
+            torch.onnx.export(
+                studio,
+                torch.zeros(1, 16, train_v20.NUM_CHANNELS),
+                str(onnx_path),
+                input_names=["features"],
+                output_names=["logits"],
+                dynamic_axes={"features": {1: "T"}, "logits": {1: "T"}},
+                opset_version=17,
+                **_onnx_kw,
+            )
+            # Valid artifacts must pass verify_v20 (including T=1 dynamic shape and exact byte length)
+            self.assertEqual(export_and_verify.verify_v20(tmp_dir), 0)
+
+            # Truncated JVX9 payload must be rejected
+            bad_dir = tmp_dir / "bad_trunc"
+            bad_dir.mkdir()
+            (bad_dir / "live_causal_v20.jvxmodel").write_bytes(jvx9_path.read_bytes()[:-4])
+            (bad_dir / "studio_temporal_v20.onnx").write_bytes(onnx_path.read_bytes())
+            with self.assertRaises(AssertionError):
+                export_and_verify.verify_v20(bad_dir)
+
+            # Non-finite stats or weights must fail fast in export_jvx9
+            bad_std = std.copy()
+            bad_std[0] = float("nan")
+            with self.assertRaises(ValueError):
+                train_v20.export_jvx9(live, mean, bad_std, tmp_dir / "bad.jvxmodel")
+
 
 if __name__ == "__main__":
     unittest.main()

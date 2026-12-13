@@ -296,7 +296,9 @@ def infer_studio_arch_from_state_dict(
         "mask_extra24": mask_extra24,
         "dilated_glu_tcn": dilated_glu_tcn,
         "global_gatekeeper": global_gatekeeper,
-        "gate_bias_scale": float(cfg.get("gate_bias_scale", 1.0)),
+        # Default to auxiliary-only gatekeeper (gate_bias_scale=0.0) per Wave 15-18 active_config.json
+        # so checkpoints omitting gate_bias_scale do not silently apply a -3.5 logit veto at export.
+        "gate_bias_scale": float(cfg.get("gate_bias_scale", 0.0)),
     }
 
 
@@ -311,9 +313,22 @@ def _import_studio_model_cls() -> Any:
     return StudioMultiScaleGru
 
 
+def _merge_nested_config(target: dict[str, Any], raw_cfg: dict[str, Any]) -> None:
+    """Merge flat or nested {'training': ..., 'model': ...} config dicts without dropping training keys."""
+    if isinstance(raw_cfg.get("training"), dict):
+        target.update(raw_cfg["training"])
+    if isinstance(raw_cfg.get("model"), dict):
+        target.update(raw_cfg["model"])
+    for key, val in raw_cfg.items():
+        if key not in ("training", "model"):
+            target[key] = val
+
+
 def load_studio_fold_model(
     checkpoint_path: str | Path,
     map_location: str = "cpu",
+    config_override: dict[str, Any] | None = None,
+    gate_bias_scale_override: float | None = None,
 ) -> Any:
     """Load a StudioMultiScaleGru fold checkpoint (.pt/.pth) in eval mode on CPU."""
     torch = _require_torch()
@@ -328,6 +343,8 @@ def load_studio_fold_model(
 
     if isinstance(payload, torch.nn.Module):
         model = payload.to(map_location).eval()
+        if gate_bias_scale_override is not None and hasattr(model, "gate_bias_scale"):
+            model.gate_bias_scale = float(gate_bias_scale_override)
         for param in model.parameters():
             param.requires_grad_(False)
         return model
@@ -336,11 +353,14 @@ def load_studio_fold_model(
         raise ValueError(f"Unsupported checkpoint payload type in {path}: {type(payload).__name__}")
 
     model_cfg: dict[str, Any] = {}
+    if isinstance(payload.get("config"), dict):
+        _merge_nested_config(model_cfg, payload["config"])
     if isinstance(payload.get("model_config"), dict):
-        model_cfg = payload["model_config"]
-    elif isinstance(payload.get("config"), dict):
-        raw_cfg = payload["config"]
-        model_cfg = raw_cfg.get("model", raw_cfg) if isinstance(raw_cfg.get("model"), dict) else raw_cfg
+        _merge_nested_config(model_cfg, payload["model_config"])
+    if isinstance(config_override, dict):
+        _merge_nested_config(model_cfg, config_override)
+    if gate_bias_scale_override is not None:
+        model_cfg["gate_bias_scale"] = float(gate_bias_scale_override)
 
     state_dict = None
     for key in ("studio_state_dict", "model_state_dict", "state_dict"):
@@ -836,6 +856,18 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Optional output .npz path to save fused OOF predictions from --benchmark-oof",
     )
     parser.add_argument(
+        "--config",
+        type=Path,
+        default=None,
+        help="Optional JSON config file (e.g. active_config.json) providing StudioMultiScaleGru hyperparameters",
+    )
+    parser.add_argument(
+        "--gate-bias-scale",
+        type=float,
+        default=None,
+        help="Optional explicit gate_bias_scale override (default: 0.0 when omitted in checkpoint metadata)",
+    )
+    parser.add_argument(
         "--json-report",
         type=Path,
         default=None,
@@ -852,6 +884,19 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error("--max-mb must be a positive finite number")
     if args.max_diff <= 0.0 or not math.isfinite(args.max_diff):
         parser.error("--max-diff must be a positive finite number")
+    if args.gate_bias_scale is not None and (
+        not math.isfinite(args.gate_bias_scale) or args.gate_bias_scale < 0.0
+    ):
+        parser.error("--gate-bias-scale must be a finite number >= 0.0")
+
+    cli_config: dict[str, Any] | None = None
+    if args.config is not None:
+        if not args.config.is_file():
+            parser.error(f"--config file not found: {args.config}")
+        loaded_cfg = json.loads(args.config.read_text(encoding="utf-8"))
+        if not isinstance(loaded_cfg, dict):
+            parser.error(f"--config must contain a JSON object: {args.config}")
+        cli_config = loaded_cfg
 
     report: dict[str, Any] = {}
 
@@ -902,7 +947,15 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.checkpoints is not None:
         normalize_ensemble_weights(len(args.checkpoints), args.weights)
-        models = [load_studio_fold_model(ckpt, map_location="cpu") for ckpt in args.checkpoints]
+        models = [
+            load_studio_fold_model(
+                ckpt,
+                map_location="cpu",
+                config_override=cli_config,
+                gate_bias_scale_override=args.gate_bias_scale,
+            )
+            for ckpt in args.checkpoints
+        ]
         export_summary = export_fused_ensemble_onnx(
             models,
             args.out,

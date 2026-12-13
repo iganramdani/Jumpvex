@@ -630,9 +630,22 @@ def average_state_dicts(states):
 def export_jvx9(model, norm_mean, norm_std, out_path):
     """Write little-endian JVX9 header, schema, normalization and ordered weights."""
     mean = np.asarray(norm_mean, dtype='<f4')
-    std = np.maximum(np.asarray(norm_std, dtype='<f4'), 1e-4)
-    if mean.shape != (NUM_CHANNELS,) or std.shape != (NUM_CHANNELS,):
-        raise ValueError('normalization must have 20 channels')
+    raw_std = np.asarray(norm_std, dtype='<f4')
+    if mean.shape != (NUM_CHANNELS,) or raw_std.shape != (NUM_CHANNELS,):
+        raise ValueError(f'normalization must have {NUM_CHANNELS} channels')
+    if not (np.isfinite(mean).all() and np.isfinite(raw_std).all()):
+        raise ValueError('normalization statistics must be finite')
+    if int(model.in_ch) != NUM_CHANNELS:
+        raise ValueError(f'LiveCausalJvx9 in_ch={model.in_ch} != NUM_CHANNELS={NUM_CHANNELS}')
+    std = np.maximum(raw_std, 1e-4)
+    layers = [model.stem, *model.dws3, *model.dws5, *model.pws, model.head]
+    serialized = []
+    for layer in layers:
+        w = layer.weight.detach().cpu().numpy().astype('<f4')
+        b = layer.bias.detach().cpu().numpy().astype('<f4')
+        if not (np.isfinite(w).all() and np.isfinite(b).all()):
+            raise ValueError('LiveCausalJvx9 contains non-finite weights or biases')
+        serialized.append((w, b))
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     with out_path.open('wb') as f:
@@ -640,9 +653,9 @@ def export_jvx9(model, norm_mean, norm_std, out_path):
         f.write(struct.pack('<HHHHH', 1, model.in_ch, model.out_ch, model.num_blocks, model.hidden))
         f.write(CHANNEL_SCHEMA_SHA256_PREFIX)
         f.write(mean.tobytes()); f.write(std.tobytes())
-        for layer in [model.stem, *model.dws3, *model.dws5, *model.pws, model.head]:
-            f.write(layer.weight.detach().cpu().numpy().astype('<f4').tobytes())
-            f.write(layer.bias.detach().cpu().numpy().astype('<f4').tobytes())
+        for w, b in serialized:
+            f.write(w.tobytes())
+            f.write(b.tobytes())
 
 
 def count_calibration_loss(logits, targets, mask=None):
