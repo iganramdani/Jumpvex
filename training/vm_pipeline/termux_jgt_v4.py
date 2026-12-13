@@ -1,12 +1,5 @@
 #!/usr/bin/env python3
-"""One-command Termux launcher for Jumpvex Global Teacher v4 on Kaggle GPU T4 x2.
-
-Pushes training/Jumpvex_Global_Teacher_v4_Kaggle.ipynb to Kaggle with:
-  - machineShape='Gpu' (GPU T4 x2)
-  - datasetDataSources=['<username>/jumpvex-global-mp4-v4']
-  - 10s ghost-queue auto-heal & live status polling
-  - Prints final log/scoreboard automatically when complete.
-"""
+"""One-command Termux launcher for Jumpvex Global Teacher v4.1 on Kaggle GPU T4 x2."""
 
 from __future__ import annotations
 
@@ -68,11 +61,22 @@ def fetch_output_log(username: str, api_key: str, slug: str) -> str:
     req = urllib.request.Request(url, headers=_auth_header(username, api_key))
     with urllib.request.urlopen(req, timeout=30) as resp:
         obj = json.loads(resp.read().decode("utf-8", errors="replace"))
-    return str(obj.get("log", "") or "")
+    raw = str(obj.get("log", "") or "")
+    try:
+        items = json.loads(raw)
+        if isinstance(items, list):
+            parts = []
+            for it in items:
+                if isinstance(it, dict) and "data" in it:
+                    parts.append(str(it["data"]))
+            return "".join(parts)
+    except Exception:
+        pass
+    return raw
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Push & monitor Jumpvex Global Teacher v4 on Kaggle GPU T4 x2.")
+    ap = argparse.ArgumentParser(description="Push & monitor Jumpvex Global Teacher v4.1 on Kaggle GPU T4 x2.")
     ap.add_argument("--slug", default=DEFAULT_SLUG)
     ap.add_argument("--dataset", default=DEFAULT_DATASET)
     ap.add_argument("--no-watch", action="store_true", help="Exit immediately after pushing to background.")
@@ -120,9 +124,9 @@ def main() -> int:
             print(f"[auto-heal] Still queued after {elapsed}s -> repushing with machineShape='Gpu'...", flush=True)
             push_kernel(username, api_key, nb_text, args.slug, ds_slug, machine_shape="Gpu")
         if any(k in st for k in ("complete", "error", "cancel")):
-            print("\n=== KAGGLE OUTPUT LOG (TAIL) ===")
+            print("\n=== KAGGLE OUTPUT LOG (CLEAN TAIL) ===")
             log_txt = fetch_output_log(username, api_key, args.slug)
-            lines = log_txt.splitlines()
+            lines = [ln for ln in log_txt.splitlines() if ln.strip()]
             print("\n".join(lines[-80:]))
             return 0 if "complete" in st else 2
 
