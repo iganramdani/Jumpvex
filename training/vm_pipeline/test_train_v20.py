@@ -361,7 +361,7 @@ class TrainV20Tests(unittest.TestCase):
         x_swing[0, :, 12] = torch.tensor([(-1.0) ** i * 2.0 for i in range(40)])
         c_rope = studio._kinematic_coupling(x_rope)
         c_swing = studio._kinematic_coupling(x_swing)
-        self.assertEqual(c_rope.shape[-1], 27)
+        self.assertEqual(c_rope.shape[-1], 30)
         self.assertTrue(torch.isfinite(c_rope).all() and torch.isfinite(c_swing).all())
         self.assertLess(float(c_rope[0, 20, 9]), 0.05)
         self.assertGreater(float(c_swing[0, 20, 9]), 1.5)
@@ -423,7 +423,7 @@ class TrainV20Tests(unittest.TestCase):
         x_high[0, :, 23] = wave
         c_low = studio._kinematic_coupling(x_low)
         c_high = studio._kinematic_coupling(x_high)
-        self.assertEqual(c_low.shape[-1], 27)
+        self.assertEqual(c_low.shape[-1], 30)
         self.assertLess(float(c_low[0, 20, 11]), 0.05)
         self.assertGreater(float(c_high[0, 20, 11]), 1.0)
         self.assertGreater(float(c_high[0, 20, 10]), 2.0)
@@ -460,7 +460,7 @@ class TrainV20Tests(unittest.TestCase):
         x_locked[0, :, 0] = sine
         x_locked[0, :, 20] = sine + 1.5
         c_locked = studio._kinematic_coupling(x_locked)
-        self.assertEqual(c_locked.shape[-1], 27)
+        self.assertEqual(c_locked.shape[-1], 30)
         self.assertTrue(torch.isfinite(c_locked).all())
         self.assertGreater(float(c_locked[0, 32, 15]), 1.2)    # wy_guard_mu tracks elevated ch20 baseline
         self.assertGreater(float(c_locked[0, 32, 16]), 0.70)   # wh_plv locks strongly to coherent oscillation
@@ -479,7 +479,7 @@ class TrainV20Tests(unittest.TestCase):
         x_per[0, :, 0] = wave
         x_per[0, :, 20] = wave
         c_per = v20.StudioMultiScaleGru._kinematic_coupling(x_per)
-        self.assertEqual(c_per.shape[-1], 27)
+        self.assertEqual(c_per.shape[-1], 30)
         self.assertGreater(float(c_per[0, 40, 17]), 0.65)  # hip_per
         self.assertGreater(float(c_per[0, 40, 18]), 0.65)  # wri_per
         # Non-periodic linear drift should score low periodicity
@@ -492,7 +492,7 @@ class TrainV20Tests(unittest.TestCase):
         # Short sequence (T=5 < max lag 19) must remain finite with exact shape
         x_short = torch.randn(1, 5, v20.NUM_CHANNELS)
         c_short = v20.StudioMultiScaleGru._kinematic_coupling(x_short)
-        self.assertEqual(tuple(c_short.shape), (1, 5, 27))
+        self.assertEqual(tuple(c_short.shape), (1, 5, 30))
         self.assertTrue(torch.isfinite(c_short).all())
 
 
@@ -506,7 +506,7 @@ class TrainV20Tests(unittest.TestCase):
         x_pos[0, :, 8] = 1.2
         x_pos[0, :, 9] = 1.2
         c_pos = v20.StudioMultiScaleGru._kinematic_coupling(x_pos)
-        self.assertEqual(c_pos.shape[-1], 27)
+        self.assertEqual(c_pos.shape[-1], 30)
         self.assertTrue(torch.isfinite(c_pos).all())
 
         # 2. Chaotic ropeless negative: low ch12 (-1.0), oscillating ch18 chaos, zero ch19, low foot pitch (-0.5)
@@ -917,9 +917,9 @@ class TrainV20Tests(unittest.TestCase):
 
 
     def test_exp043_sig10_coupling_expected_count_loss_and_config_wiring(self):
-        # 1. [SIG-10] 27 derived channels: footPitch_LR_corr (23), ankle_LR_vcorr (24), amdf_60_360 (25), plv_wy_ank (26)
+        # 1. [SIG-10] + Wave 15 30 derived channels: footPitch_LR_corr (23)..plv_wy_ank (26), stance_w_std (27), wrist_guard_high (28), wrist_at_hip (29)
         studio = v20.StudioMultiScaleGru(hidden=16).eval()
-        self.assertEqual(studio.stem.in_features, v20.NUM_CHANNELS + 27)
+        self.assertEqual(studio.stem.in_features, v20.NUM_CHANNELS + 30)
         t = torch.arange(96, dtype=torch.float32)
         wave = torch.sin(2.0 * math.pi * t / 15.0)
         x_pos = torch.zeros((1, 96, v20.NUM_CHANNELS))
@@ -931,7 +931,7 @@ class TrainV20Tests(unittest.TestCase):
         x_pos[0, :, 9] = wave
         x_pos[0, :, 20] = torch.sin(2.0 * math.pi * t / 15.0 + 0.5)
         c_pos = studio._kinematic_coupling(x_pos)
-        self.assertEqual(tuple(c_pos.shape), (1, 96, 27))
+        self.assertEqual(tuple(c_pos.shape), (1, 96, 30))
         self.assertTrue(torch.isfinite(c_pos).all())
         self.assertGreater(float(c_pos[0, 48, 23]), 0.85)  # footPitch_LR_corr in-phase
         self.assertGreater(float(c_pos[0, 48, 24]), 0.85)  # ankle_LR_vcorr in-phase
@@ -952,7 +952,7 @@ class TrainV20Tests(unittest.TestCase):
 
         # Short T=1 edge case with NaN safety
         c_t1 = studio._kinematic_coupling(torch.zeros((1, 1, v20.NUM_CHANNELS)))
-        self.assertEqual(tuple(c_t1.shape), (1, 1, 27))
+        self.assertEqual(tuple(c_t1.shape), (1, 1, 30))
         self.assertTrue(torch.isfinite(c_t1).all())
 
         # 2. [AI-19] expected_count_loss: zero-jump gating, shift invariance, NaN safety, and monotonic count gradient
@@ -1146,24 +1146,118 @@ class TrainV20Tests(unittest.TestCase):
         tp_nan[0, 0, 0] = float('nan')
         self.assertTrue(torch.isfinite(v20.distillation_loss(s_mis.detach(), tp_nan, mask=m_all, temperature=2.0, teacher_mask=tm_all)))
 
-        # 4. Wave 14 Dual-Slot configs (exp-048A Slot A auxgate + mask_ch19 & exp-048B Slot B auxgate + ch19soft35)
+        # 4. Active config exposes Wave 12+ gatekeeper, SSL, and distillation keys
         cfg_a = json.loads(Path('training/configs/active_config.json').read_text(encoding='utf-8'))
-        cfg_b = json.loads(Path('training/configs/exp048b_config.json').read_text(encoding='utf-8'))
-        self.assertEqual(cfg_a['experiment_id'], 'exp-048a-v21-24ch-h48-freestyle-auxgate-ssl25-maskch19')
-        self.assertEqual(cfg_b['experiment_id'], 'exp-048b-v21-24ch-h48-freestyle-auxgate-ssl25-ch19soft35')
-        self.assertEqual(float(cfg_a['training']['p_ch19_drop']), 1.0)
-        self.assertAlmostEqual(float(cfg_b['training']['p_ch19_drop']), 0.35, places=6)
+        for key in ('global_gatekeeper', 'clip_gate_weight', 'gate_bias_scale'):
+            self.assertIn(key, cfg_a['model'])
+        for key in ('ssl_pretrain_epochs', 'ssl_mask_ratio', 'distill_alpha', 'distill_temp', 'exclude_ijrc'):
+            self.assertIn(key, cfg_a['training'])
+
+
+    def test_wave15_derived_lenses30_swa_bypass_ch19_active_and_configs(self):
+        """Verify Wave 15: 30 derived lenses, swa_start_frac=0.0 clean bypass, p_ch19_drop=0.0 active ch19, and exp-049A/B configs."""
+        import io
+        import json
+        from contextlib import redirect_stdout
+
+        # 1. 30 derived lenses: stance_w_std (27), wrist_guard_high (28), wrist_at_hip (29)
+        studio = v20.StudioMultiScaleGru(hidden=16, mask_ch19=False).eval()
+        self.assertEqual(studio.stem.in_features, v20.NUM_CHANNELS + 30)
+        self.assertAlmostEqual(float(studio.channel_mask[19].item()), 1.0, places=6)
+
+        t = torch.arange(64, dtype=torch.float32)
+        # Wide oscillating stance (ch19) + high boxing guard (ch20=1.5)
+        x_box = torch.zeros((1, 64, v20.NUM_CHANNELS))
+        x_box[0, :, 19] = 1.0 + 1.5 * torch.sin(2.0 * math.pi * t / 12.0)
+        x_box[0, :, 20] = 1.5
+        c_box = studio._kinematic_coupling(x_box)
+        self.assertEqual(tuple(c_box.shape), (1, 64, 30))
+        self.assertTrue(torch.isfinite(c_box).all())
+        self.assertGreater(float(c_box[0, 32, 27]), 0.85)   # stance_w_std high on oscillating stance
+        self.assertGreater(float(c_box[0, 32, 28]), 0.95)   # wrist_guard_high ~1.0 when ch20=1.5
+        self.assertLess(float(c_box[0, 32, 29]), 0.05)      # wrist_at_hip ~0.0 when ch20=1.5
+
+        # Tight constant stance (ch19=0.2) + hip-parked wrists (ch20=0.10)
+        x_rope = torch.zeros((1, 64, v20.NUM_CHANNELS))
+        x_rope[0, :, 19] = 0.2
+        x_rope[0, :, 20] = 0.10
+        c_rope = studio._kinematic_coupling(x_rope)
+        self.assertLess(float(c_rope[0, 32, 27]), 0.02)     # stance_w_std ~0 on constant stance
+        self.assertLess(float(c_rope[0, 32, 28]), 0.05)     # wrist_guard_high ~0 when ch20=0.10
+        self.assertGreater(float(c_rope[0, 32, 29]), 0.95)  # wrist_at_hip ~1.0 when ch20=0.10
+
+        # T=1 edge case safety
+        c_t1 = studio._kinematic_coupling(torch.zeros((1, 1, v20.NUM_CHANNELS)))
+        self.assertEqual(tuple(c_t1.shape), (1, 1, 30))
+        self.assertTrue(torch.isfinite(c_t1).all())
+
+        # 2. p_ch19_drop=0.0 keeps ch19 100% active (mask_ch19=False and output sensitive to ch19)
+        x_a = torch.randn(1, 32, v20.NUM_CHANNELS)
+        x_b = x_a.clone()
+        x_b[..., 19] = x_a[..., 19] + 3.0
+        with torch.no_grad():
+            self.assertFalse(torch.allclose(studio(x_a), studio(x_b), atol=1e-5))
+
+        # 3. swa_start_frac=0.0 and >=1.0 cleanly disable SWA in both OOF and refit_studio
+        rec_pos = {
+            'name': 'pos_swa.mp4',
+            'feats': np.random.default_rng(7).normal(0.0, 0.5, (48, v20.NUM_CHANNELS)).astype(np.float32),
+            'ts': np.arange(48, dtype=np.int64) * 33,
+            'gt_jumps': 2,
+            'is_ijrc': 0,
+        }
+        rec_neg = {
+            'name': 'neg_swa.mp4',
+            'feats': np.random.default_rng(8).normal(0.0, 0.5, (48, v20.NUM_CHANNELS)).astype(np.float32),
+            'ts': np.arange(48, dtype=np.int64) * 33,
+            'gt_jumps': 0,
+            'is_ijrc': 0,
+        }
+        for swa_val in (0.0, 1.0):
+            buf_refit = io.StringIO()
+            with redirect_stdout(buf_refit):
+                _, st_refit, _, _ = v20.train(
+                    [rec_pos, rec_neg], epochs=2, batch_size=2, device='cpu',
+                    val_records=None, studio_only=True, studio_hidden=16,
+                    p_ch19_drop=0.0, swa_start_frac=swa_val, soup_top_k=3,
+                )
+            self.assertIsNotNone(st_refit)
+            self.assertAlmostEqual(float(st_refit.channel_mask[19].item()), 1.0, places=6)
+            self.assertNotIn('SWA', buf_refit.getvalue())
+
+            buf_oof = io.StringIO()
+            with redirect_stdout(buf_oof):
+                _, st_oof, _, _ = v20.train(
+                    [rec_pos, rec_neg], epochs=2, batch_size=2, device='cpu',
+                    val_records=[rec_pos, rec_neg], studio_only=True, studio_hidden=16,
+                    p_ch19_drop=0.0, swa_start_frac=swa_val, soup_top_k=3,
+                )
+            self.assertIsNotNone(st_oof)
+            self.assertNotIn('SWA', buf_oof.getvalue())
+
+        # 4. Wave 15 Dual-Slot configs (exp-049A Slot A & exp-049B Slot B)
+        cfg_a = json.loads(Path('training/configs/active_config.json').read_text(encoding='utf-8'))
+        cfg_b = json.loads(Path('training/configs/exp049b_config.json').read_text(encoding='utf-8'))
+        self.assertEqual(cfg_a['parent_run_id'], 'kaggle-gpu-20261213-121404')
+        self.assertEqual(cfg_b['parent_run_id'], 'kaggle-gpu-20261213-121404')
+        self.assertAlmostEqual(float(cfg_a['model']['gate_bias_scale']), 0.0, places=6)
+        self.assertAlmostEqual(float(cfg_b['model']['gate_bias_scale']), 0.25, places=6)
+        self.assertAlmostEqual(float(cfg_a['model']['margin_weight']), 3.5, places=6)
+        self.assertAlmostEqual(float(cfg_b['model']['margin_weight']), 4.2, places=6)
+        self.assertAlmostEqual(float(cfg_a['training']['hard_neg_mult']), 3.5, places=6)
+        self.assertAlmostEqual(float(cfg_b['training']['hard_neg_mult']), 4.2, places=6)
+        self.assertAlmostEqual(float(cfg_a['training']['expected_count_weight']), 0.0, places=6)
+        self.assertAlmostEqual(float(cfg_b['training']['expected_count_weight']), 0.10, places=6)
         for cfg in (cfg_a, cfg_b):
+            self.assertAlmostEqual(float(cfg['training']['p_ch19_drop']), 0.0, places=6)
+            self.assertEqual(int(cfg['training']['soup_top_k']), 3)
+            self.assertAlmostEqual(float(cfg['training']['swa_start_frac']), 0.0, places=6)
             self.assertTrue(bool(cfg['model']['global_gatekeeper']))
             self.assertAlmostEqual(float(cfg['model']['clip_gate_weight']), 0.35, places=6)
-            self.assertAlmostEqual(float(cfg['model']['gate_bias_scale']), 0.0, places=6)
-            self.assertAlmostEqual(float(cfg['model']['margin_weight']), 3.5, places=6)
-            self.assertAlmostEqual(float(cfg['training']['hard_neg_mult']), 3.5, places=6)
             self.assertEqual(int(cfg['training']['ssl_pretrain_epochs']), 25)
-            self.assertAlmostEqual(float(cfg['training']['ssl_mask_ratio']), 0.30, places=6)
             self.assertAlmostEqual(float(cfg['training']['distill_alpha']), 0.30, places=6)
-            self.assertAlmostEqual(float(cfg['training']['distill_temp']), 2.0, places=6)
             self.assertTrue(bool(cfg['training']['exclude_ijrc']))
+            self.assertGreaterEqual(len(str(cfg.get('hypothesis', ''))), 25)
 
 
 if __name__ == '__main__':

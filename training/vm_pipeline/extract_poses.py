@@ -66,7 +66,7 @@ CHANNEL_NAMES = [
     "audioHpssWhipFlux",      # 16
     "audioLocalMadZ",         # 17
     "opticalKneeAnkleEnergy", # 18
-    "opticalSubFootRopeEnergy",# 19
+    "ankleStanceWidthNorm",   # 19 (pure 2D horizontal ankle spread normalized by torso scale)
     "wristMidYRelHip",        # 20 (pure 2D vertical wrist height above hip, normalized by torso scale)
     "wristDiffYNorm",         # 21 (pure 2D vertical left-minus-right wrist asymmetry, normalized by torso scale)
     "comVertKeRatio",         # 22 (pure 2D dimensionless vertical-to-total hip kinetic energy ratio 0..1, 15-frame EMA)
@@ -512,7 +512,12 @@ def extract_20ch_from_pose_tsv(
         if prev_ank_y is not None:
             ch[18] = float(np.clip(abs(ank_y - prev_ank_y) / (leg_scale * 0.12), 0.0, 6.0))
         prev_ank_y = ank_y
-        ch[19] = float(np.clip(opt_subfoot / 10.0, 0.0, 6.0))
+        # ch19 (`ankleStanceWidthNorm`): pure 2D horizontal ankle spread normalized by torso scale [0..6]
+        if l_ank and r_ank and math.isfinite(l_ank[0]) and math.isfinite(r_ank[0]) and scale > 1e-4:
+            raw_stance = abs(l_ank[0] - r_ank[0]) / scale
+            ch[19] = float(np.clip(raw_stance, 0.0, 6.0)) if math.isfinite(raw_stance) else 0.0
+        else:
+            ch[19] = 0.0
         if l_wr and r_wr:
             ch[20] = float(np.clip((hip_y - 0.5 * (l_wr[1] + r_wr[1])) / scale, -2.5, 3.0))
             ch[21] = float(np.clip((l_wr[1] - r_wr[1]) / scale, -3.0, 3.0))

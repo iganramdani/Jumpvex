@@ -54,7 +54,7 @@ data class FeatureFrame(
             "audioHpssWhipFlux",      // 16
             "audioLocalMadZ",         // 17
             "opticalKneeAnkleEnergy", // 18
-            "opticalSubFootRopeEnergy",// 19
+            "ankleStanceWidthNorm",    // 19 (pure 2D horizontal ankle spread normalized by torso scale)
             "wristMidYRelHip",        // 20 (pure 2D vertical wrist height above hip, normalized by torso scale)
             "wristDiffYNorm",         // 21 (pure 2D vertical left-minus-right wrist asymmetry, normalized by torso scale)
             "comVertKeRatio",         // 22 (pure 2D dimensionless vertical-to-total hip kinetic energy ratio 0..1, 15-frame EMA)
@@ -375,7 +375,7 @@ class KinematicSignalExtractor {
         audioHpssWhipFlux: Float = 0f,
         audioLocalMadZ: Float = 0f,
         opticalKneeAnkleEnergy: Float = 0f,
-        opticalSubFootRopeEnergy: Float = 0f,
+        opticalSubFootRopeEnergy: Float = 0f, // deprecated/unused: ch[19] is now ankleStanceWidthNorm
         timestampNs: Long = frame.timestampMs * 1_000_000L,
         outputChannels: FloatArray? = null,
         outputFrame: FeatureFrame? = null
@@ -502,7 +502,13 @@ class KinematicSignalExtractor {
         } else {
             proxyCh18
         }
-        ch[19] = if (opticalSubFootRopeEnergy.isFinite()) opticalSubFootRopeEnergy.coerceIn(0f, 6f) else 0f
+        // ch19 (`ankleStanceWidthNorm`): pure 2D horizontal ankle spread normalized by torso scale [0..6]
+        ch[19] = if (lAnk != null && rAnk != null && lAnk.x.isFinite() && rAnk.x.isFinite() && scale > 1e-4f) {
+            val rawStance = abs(lAnk.x - rAnk.x) / scale
+            if (rawStance.isFinite()) rawStance.coerceIn(0f, 6f) else 0f
+        } else {
+            0f
+        }
         // Pure 2D vertical wrist geometry (100% ML Kit Live & MediaPipe Studio parity, zero 3D Z dependency)
         if (lWrist != null && rWrist != null) {
             val midRel = (hipMidY - 0.5f * (lWrist.y + rWrist.y)) / scale
@@ -702,7 +708,7 @@ class KinematicSignalExtractor {
         audioHpssWhipFlux: Float = 0f,
         audioLocalMadZ: Float = 0f,
         opticalKneeAnkleEnergy: Float = 0f,
-        opticalSubFootRopeEnergy: Float = 0f,
+        opticalSubFootRopeEnergy: Float = 0f, // deprecated/unused: ch[19] is now ankleStanceWidthNorm
         onGridFrame: (timestampNs: Long, channels: FloatArray) -> Unit
     ): Int {
         val current = extract(

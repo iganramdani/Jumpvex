@@ -244,7 +244,7 @@ def infer_studio_arch_from_state_dict(
     if "norm_mean" in state_dict:
         in_ch = int(state_dict["norm_mean"].shape[0])
     elif "stem.weight" in state_dict:
-        in_ch = int(state_dict["stem.weight"].shape[1]) - 27
+        in_ch = int(state_dict["stem.weight"].shape[1]) - 30
     else:
         in_ch = int(cfg.get("in_ch", DEFAULT_IN_CHANNELS))
 

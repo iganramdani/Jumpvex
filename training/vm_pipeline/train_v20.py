@@ -156,7 +156,7 @@ class StudioMultiScaleGru(nn.Module):
         self.global_gatekeeper = bool(global_gatekeeper)
         self.gate_bias_scale = float(gate_bias_scale)
         self._last_clip_gate_logit = None
-        self.stem = nn.Linear(in_ch + 27, hidden)
+        self.stem = nn.Linear(in_ch + 30, hidden)
         self.gru = nn.GRU(hidden, hidden // 2, num_layers=2, batch_first=True, bidirectional=True, dropout=0.25)
         tcn_dilations = (1, 2, 4, 8, 16) if self.dilated_glu_tcn else (1, 2, 4)
         tcn_out_ch = hidden * 2 if self.dilated_glu_tcn else hidden
@@ -193,7 +193,7 @@ class StudioMultiScaleGru(nn.Module):
 
     @staticmethod
     def _kinematic_coupling(normed: torch.Tensor, extended_lags: bool = False) -> torch.Tensor:
-        """Compute 27 ONNX-safe physical & 2nd-order kinematic invariants from normalized 24-ch pose."""
+        """Compute 30 ONNX-safe physical & 2nd-order kinematic invariants from normalized 24-ch pose."""
         diff = F.pad(normed[:, 1:, :] - normed[:, :-1, :], (0, 0, 1, 0))
         acc = F.pad(diff[:, 1:, :] - diff[:, :-1, :], (0, 0, 1, 0))
         d_ank_l, d_ank_r = diff[..., 2], diff[..., 3]
@@ -338,6 +338,27 @@ class StudioMultiScaleGru(nn.Module):
             amdf_min = norm_amdf if amdf_min is None else torch.minimum(amdf_min, norm_amdf)
         b_active = (b_mad / (b_mad + 0.05)).clamp(0.0, 1.0)
         amdf_60_360 = ((1.0 - 0.5 * amdf_min).clamp(0.0, 1.0) * b_active).squeeze(1)
+        # Wave 15 AUROC-proven derived lenses (25-lens zero-leakage discovery):
+        # (27) stance_w_std: 31-frame rolling std of ch19 (ankleStanceWidthNorm, AUROC 0.8563 / Hard-8 0.8278)
+        if normed.shape[-1] >= 20:
+            sw = normed[..., 19:20].transpose(1, 2)
+            sw_e1 = F.avg_pool1d(sw, kernel_size=31, stride=1, padding=15)
+            sw_e2 = F.avg_pool1d(sw.pow(2), kernel_size=31, stride=1, padding=15)
+            stance_w_std = torch.sqrt((sw_e2 - sw_e1.pow(2)).clamp(min=1e-6)).squeeze(1).clamp(0.0, 8.0)
+        else:
+            stance_w_std = torch.zeros_like(wz_vol)
+        # (28) wrist_guard_high (AUROC 0.8228 / Hard-8 0.7722) & (29) wrist_at_hip (AUROC 0.8029 / Hard-8 0.7292)
+        if normed.shape[-1] >= 22:
+            ch20_t = normed[..., 20:21].transpose(1, 2)
+            wrist_guard_high = F.avg_pool1d(
+                torch.sigmoid((ch20_t - 0.65) * 6.0), kernel_size=31, stride=1, padding=15
+            ).squeeze(1).clamp(0.0, 1.0)
+            wrist_at_hip = F.avg_pool1d(
+                torch.exp(-((ch20_t - 0.10) / 0.40) ** 2), kernel_size=31, stride=1, padding=15
+            ).squeeze(1).clamp(0.0, 1.0)
+        else:
+            wrist_guard_high = torch.zeros_like(wz_vol)
+            wrist_at_hip = torch.zeros_like(wz_vol)
         return torch.stack([
             (d_knee_l * d_knee_r).clamp(-8.0, 8.0),                     # 0: knee anti-coupling (Running Man)
             (d_knee_l - d_knee_r).abs().clamp(0.0, 8.0),                # 1: alternating knee drive
@@ -366,6 +387,9 @@ class StudioMultiScaleGru(nn.Module):
             ankle_lr_vcorr,                                             # 24: [SIG-10] 31-frame rolling correlation between L/R ankle velocities (AUROC 0.686)
             amdf_60_360,                                                # 25: [SIG-10] multi-lag AMDF periodicity 60-360 RPM on hip/ankle bounce (AUROC 0.802)
             plv_wy_ank,                                                 # 26: [SIG-10] analytic quadrature PLV between ch20 (wristMidYRelHip) & ch01 (ankleBounce)
+            stance_w_std,                                               # 27: 31-frame rolling std of ch19 ankleStanceWidthNorm (AUROC 0.8563 / Hard-8 0.8278)
+            wrist_guard_high,                                           # 28: 31-frame rolling mean of sigmoid((ch20 - 0.65) * 6.0) boxing guard proxy (AUROC 0.8228)
+            wrist_at_hip,                                               # 29: 31-frame rolling mean of exp(-((ch20 - 0.10) / 0.40)^2) hip-parked wrist proxy (AUROC 0.8029)
         ], dim=-1)
 
     def encode_sequence(self, features: torch.Tensor) -> torch.Tensor:
@@ -1584,7 +1608,7 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
     if studio is not None:
         if best_studio is not None:
             studio.load_state_dict(best_studio)
-        elif swa_studio is not None:
+        elif use_swa and swa_studio is not None:
             studio.load_state_dict(swa_studio)
             print(f"[v20] refit-final loaded SWA studio weights (n={swa_n}, start_ep={swa_start_epoch})", flush=True)
         elif ema_studio is not None:
@@ -1781,6 +1805,31 @@ def main():
                 batch_size=args.batch_size, studio_only=args.studio_only, groups_map=groups_map, **hp
             )
             fold_studio.eval()
+            fold_ckpt_path = args.out_dir / f'studio_fold{fold_idx}.pt'
+            fold_model_cfg = {
+                'in_ch': NUM_CHANNELS,
+                'out_ch': NUM_OUTPUTS,
+                'hidden': int(args.studio_hidden),
+                'studio_arch': str(args.studio_arch),
+                'dilated_glu_tcn': (args.studio_arch == 'v21_glu'),
+                'shuffle_veto_scale': float(args.shuffle_veto_scale),
+                'shuffle_veto_thresh': float(args.shuffle_veto_thresh),
+                'head_dropout': float(args.head_dropout),
+                'mask_ch19': (float(args.p_ch19_drop) >= 1.0),
+                'mask_wrist_y': (float(args.p_wrist_y_drop) >= 1.0),
+                'mask_extra24': (float(args.p_extra24_drop) >= 1.0),
+                'global_gatekeeper': bool(args.global_gatekeeper),
+                'gate_bias_scale': float(args.gate_bias_scale),
+            }
+            torch.save(
+                {
+                    'fold_index': int(fold_idx),
+                    'studio_state_dict': {k: v.detach().cpu() for k, v in fold_studio.state_dict().items()},
+                    'model_config': fold_model_cfg,
+                },
+                fold_ckpt_path,
+            )
+            print(f"[v20] Saved fold Studio checkpoint to {fold_ckpt_path}", flush=True)
             with torch.no_grad():
                 for i in va_idx:
                     rec = records[i]

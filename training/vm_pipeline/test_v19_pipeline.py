@@ -226,5 +226,59 @@ class TestV19PipelineAI05(unittest.TestCase):
             self.assertEqual(export_and_verify.verify(out_dir, golden_path), 0)
 
 
+
+class TestAnkleStanceWidthNormCh19(unittest.TestCase):
+    def test_ch19_schema_name_and_calculation(self):
+        import tempfile
+
+        self.assertEqual(extract_poses.NUM_CHANNELS, 24)
+        self.assertEqual(extract_poses.CHANNEL_NAMES[19], "ankleStanceWidthNorm")
+
+        # Row 0: normal stance |120 - 200| / 100 = 0.8
+        # Row 1: extreme stance |0 - 800| / 100 = 8.0 -> clipped to 6.0
+        # Row 2..4: NaN left ankle; dropout hold covers 2 frames (rows 2, 3), expires at row 4 -> 0.0
+        rows = [
+            "0\tOPT:50.0\tLEFT_SHOULDER:140,100,0.95,0\tRIGHT_SHOULDER:180,100,0.95,0"
+            "\tLEFT_HIP:145,200,0.95,0\tRIGHT_HIP:175,200,0.95,0"
+            "\tLEFT_ANKLE:120,340,0.95,0\tRIGHT_ANKLE:200,340,0.95,0",
+            "33\tOPT:50.0\tLEFT_SHOULDER:140,100,0.95,0\tRIGHT_SHOULDER:180,100,0.95,0"
+            "\tLEFT_HIP:145,200,0.95,0\tRIGHT_HIP:175,200,0.95,0"
+            "\tLEFT_ANKLE:0,340,0.95,0\tRIGHT_ANKLE:800,340,0.95,0",
+            "66\tOPT:50.0\tLEFT_SHOULDER:140,100,0.95,0\tRIGHT_SHOULDER:180,100,0.95,0"
+            "\tLEFT_HIP:145,200,0.95,0\tRIGHT_HIP:175,200,0.95,0"
+            "\tLEFT_ANKLE:nan,340,0.95,0\tRIGHT_ANKLE:200,340,0.95,0",
+            "99\tOPT:50.0\tLEFT_SHOULDER:140,100,0.95,0\tRIGHT_SHOULDER:180,100,0.95,0"
+            "\tLEFT_HIP:145,200,0.95,0\tRIGHT_HIP:175,200,0.95,0"
+            "\tLEFT_ANKLE:nan,340,0.95,0\tRIGHT_ANKLE:200,340,0.95,0",
+            "132\tOPT:50.0\tLEFT_SHOULDER:140,100,0.95,0\tRIGHT_SHOULDER:180,100,0.95,0"
+            "\tLEFT_HIP:145,200,0.95,0\tRIGHT_HIP:175,200,0.95,0"
+            "\tLEFT_ANKLE:nan,340,0.95,0\tRIGHT_ANKLE:200,340,0.95,0",
+        ]
+        # Also test frame-0 missing ankle directly -> 0.0 immediately
+        missing_rows = [
+            "0\tOPT:50.0\tLEFT_SHOULDER:140,100,0.95,0\tRIGHT_SHOULDER:180,100,0.95,0"
+            "\tLEFT_HIP:145,200,0.95,0\tRIGHT_HIP:175,200,0.95,0"
+            "\tLEFT_ANKLE:nan,340,0.95,0\tRIGHT_ANKLE:200,340,0.95,0",
+        ]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            pose_tsv = tmp_dir / "stance.tsv"
+            pose_tsv.write_text("\n".join(rows) + "\n", encoding="utf-8")
+            missing_tsv = tmp_dir / "missing.tsv"
+            missing_tsv.write_text("\n".join(missing_rows) + "\n", encoding="utf-8")
+            dummy_wav = tmp_dir / "none.wav"
+
+            ts, feats = extract_poses.extract_20ch_from_pose_tsv(pose_tsv, dummy_wav, 640, 480)
+            self.assertEqual(len(ts), 5)
+            self.assertAlmostEqual(float(feats[0, 19]), 0.8, places=5)
+            self.assertAlmostEqual(float(feats[1, 19]), 6.0, places=5)
+            self.assertAlmostEqual(float(feats[4, 19]), 0.0, places=5)
+
+            ts_m, feats_m = extract_poses.extract_20ch_from_pose_tsv(missing_tsv, dummy_wav, 640, 480)
+            self.assertEqual(len(ts_m), 1)
+            self.assertAlmostEqual(float(feats_m[0, 19]), 0.0, places=5)
+
+
 if __name__ == "__main__":
     unittest.main()

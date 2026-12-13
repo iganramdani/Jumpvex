@@ -282,7 +282,7 @@ class TestBudgetVerificationAndBenchmark(unittest.TestCase):
         fake_sd = {
             "norm_mean": np.zeros(24, dtype=np.float32),
             "channel_mask": ch_mask,
-            "stem.weight": np.zeros((48, 51), dtype=np.float32),
+            "stem.weight": np.zeros((48, 54), dtype=np.float32),
             "convs.0.weight": np.zeros((96, 48, 3), dtype=np.float32),
             "convs.3.weight": np.zeros((96, 48, 3), dtype=np.float32),
             "head.weight": np.zeros((19, 48), dtype=np.float32),
@@ -296,6 +296,9 @@ class TestBudgetVerificationAndBenchmark(unittest.TestCase):
         self.assertTrue(inferred["global_gatekeeper"])
         self.assertTrue(inferred["mask_ch19"])
         self.assertFalse(inferred["mask_wrist_y"])
+        # Fallback without norm_mean must infer 24 from 54 - 30 derived channels
+        no_norm = {k: v for k, v in fake_sd.items() if k != "norm_mean"}
+        self.assertEqual(infer_studio_arch_from_state_dict(no_norm)["in_ch"], 24)
 
 
 class TestCliArgumentParsing(unittest.TestCase):
