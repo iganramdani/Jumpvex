@@ -238,13 +238,13 @@ class OpticalRopeRustDiffTest {
         assertTrue(
             JumpvexNativeBridge.evalOpticalRoiRadon3FrameDirect(
                 thinRope, bg, bg, bgMaskThin, stateThin, w, h,
-                isCalibratingStatic = false, use3Frame = true, dtMs = 33.3f
+                learnStaticMask = false, use3Frame = true, dtMs = 33.3f
             )
         )
         assertTrue(
             JumpvexNativeBridge.evalOpticalRoiRadon3FrameDirect(
                 broadBlob, bg, bg, bgMaskBlob, stateBlob, w, h,
-                isCalibratingStatic = false, use3Frame = true, dtMs = 33.3f
+                learnStaticMask = false, use3Frame = true, dtMs = 33.3f
             )
         )
 
