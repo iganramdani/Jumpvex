@@ -91,14 +91,14 @@ def main() -> int:
     slots = {
         "A": {
             "slug": "jumpvex-global-teacher-v5a",
-            "title": "Jumpvex Global Teacher v5A Murni",
+            "title": "Jumpvex Global Teacher v5a",
             "nb": nb_tmpl.replace("__JGT_MODE__", "A_MURNI"),
             "done": False,
             "repushed": False,
         },
         "B": {
             "slug": "jumpvex-global-teacher-v5b",
-            "title": "Jumpvex Global Teacher v5B Brutal",
+            "title": "Jumpvex Global Teacher v5b",
             "nb": nb_tmpl.replace("__JGT_MODE__", "B_BRUTAL"),
             "done": False,
             "repushed": False,
