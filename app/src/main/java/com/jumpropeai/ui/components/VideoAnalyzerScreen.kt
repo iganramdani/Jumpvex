@@ -331,49 +331,8 @@ fun VideoAnalyzerScreen(
                     }
                 }
 
-                val isShuffleSelected = studioMode == VideoStudioMode.SHUFFLE_FOOTWORK || isShuffleMode
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    listOf(
-                        VideoStudioMode.AUTO_HYBRID to "JumpRope",
-                        VideoStudioMode.SHUFFLE_FOOTWORK to "Shuffle"
-                    ).forEach { (modeItem, shortTitle) ->
-                        val selected = if (modeItem == VideoStudioMode.SHUFFLE_FOOTWORK) isShuffleSelected else !isShuffleSelected
-                        Surface(
-                            onClick = {
-                                if (!isAnalyzing) {
-                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onSelectStudioMode(modeItem)
-                                }
-                            },
-                            shape = RoundedCornerShape(14.dp),
-                            color = if (selected) IceMint else MidnightSurface,
-                            border = BorderStroke(1.dp, if (selected) IceMint else MidnightBorder),
-                            modifier = Modifier
-                                .weight(1f)
-                                .defaultMinSize(minHeight = 48.dp)
-                        ) {
-                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 8.dp)) {
-                                Text(
-                                    text = shortTitle,
-                                    color = if (selected) DeepMidnight else TextSecondary,
-                                    fontSize = 13.5.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    textAlign = TextAlign.Center,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-                    }
-                }
             } else {
-                // Compact single-row metadata strip when a result is loaded (Freestyle Mode + Precision + Jumps/RPM)
-                val isShuffleSelected = studioMode == VideoStudioMode.SHUFFLE_FOOTWORK || isShuffleMode
-                val modeLabel = if (isShuffleSelected) "Shuffle" else "JumpRope"
+                // Compact single-row metadata strip when a result is loaded (Pure Freestyle Precision + Jumps/RPM)
                 val shortTierLabel = if (precisionTier == StudioPrecisionTier.HEAVY_VAR) "Pro VAR" else "Quick"
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -385,28 +344,6 @@ fun VideoAnalyzerScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.weight(1f)
                     ) {
-                        Surface(
-                            onClick = {
-                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                val nextMode = if (isShuffleSelected) VideoStudioMode.AUTO_HYBRID else VideoStudioMode.SHUFFLE_FOOTWORK
-                                onSelectStudioMode(nextMode)
-                            },
-                            shape = CircleShape,
-                            color = MidnightSurface,
-                            border = BorderStroke(1.dp, MidnightBorder),
-                            modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                        ) {
-                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
-                                Text(
-                                    text = modeLabel,
-                                    color = TextPrimary,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
-                            }
-                        }
                         Surface(
                             onClick = {
                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)

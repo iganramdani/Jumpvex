@@ -26,6 +26,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -44,6 +45,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.jumpropeai.ai.TelemetryChartPoint
@@ -164,12 +166,14 @@ fun StudioSpeedAndSplitsGraphs(
 ) {
     val series: RichTelemetrySeries = result.telemetrySeries
     val haptics = LocalHapticFeedback.current
-    var showPerMinute by remember { mutableStateOf(true) }
+    var proMode by rememberSaveable { mutableStateOf(false) }
+    var showPerMinute by rememberSaveable { mutableStateOf(true) }
     val decimated = remember(result) { decimateTelemetryPeakPreserving(series.points, 180) }
     val cachedStepPath = remember(result) { Path() }
+    val cachedStepFill = remember(result) { Path() }
     val cachedRopePath = remember(result) { Path() }
     val cachedRopeFill = remember(result) { Path() }
-    val stepStroke = remember { Stroke(width = 3.0f, cap = StrokeCap.Round, join = StrokeJoin.Round) }
+    val stepStroke = remember { Stroke(width = 3.2f, cap = StrokeCap.Round, join = StrokeJoin.Round) }
     val ropeStroke = remember { Stroke(width = 3.6f, cap = StrokeCap.Round, join = StrokeJoin.Round) }
 
     Column(
@@ -189,32 +193,45 @@ fun StudioSpeedAndSplitsGraphs(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                             Text(
-                                text = "Step Speed vs Rope Rotation",
+                                text = if (proMode) "Step Speed vs Rope Rotation" else "Jump Pace",
                                 color = TextPrimary,
                                 fontSize = 14.sp,
-                                fontWeight = FontWeight.Bold
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
+                            val subtitleText = if (proMode) {
+                                "Rope ${(series.peakRopeRps * 60f).safeRoundToInt()} RPM • Step ${(series.peakStepSps * 60f).safeRoundToInt()} SPM"
+                            } else {
+                                "Avg ${result.averageRpm} • Peak ${(series.peakStepSps * 60f).safeRoundToInt()} JPM"
+                            }
                             Text(
-                                text = "Peak Rope ${(series.peakRopeRps * 60f).safeRoundToInt()} RPM • Peak Step ${(series.peakStepSps * 60f).safeRoundToInt()} SPM",
+                                text = subtitleText,
                                 color = TextSecondary,
-                                fontSize = 11.5.sp
+                                fontSize = 11.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                         Surface(
-                            onClick = { showPerMinute = !showPerMinute },
+                            onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                proMode = !proMode
+                            },
                             shape = CircleShape,
-                            color = MidnightElevated,
-                            border = BorderStroke(1.dp, IceMint.copy(alpha = 0.45f)),
-                            modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                            color = if (proMode) IceMint.copy(alpha = 0.16f) else MidnightElevated,
+                            border = BorderStroke(1.dp, if (proMode) IceMint else MidnightBorder),
+                            modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                         ) {
-                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 11.dp)) {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 12.dp)) {
                                 Text(
-                                    text = if (showPerMinute) "SPM / RPM" else "SPS / RPS",
-                                    color = IceMint,
+                                    text = if (proMode) "Pro ON" else "Pro",
+                                    color = if (proMode) IceMint else TextSecondary,
                                     fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.Bold
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1
                                 )
                             }
                         }
@@ -226,37 +243,76 @@ fun StudioSpeedAndSplitsGraphs(
                         val idx = nearestTelemetryIndex(series.points, scrubTimeMs)
                         series.points[idx]
                     }
-                    val unitMult = if (showPerMinute) 60f else 1f
+                    val unitMult = if (!proMode || showPerMinute) 60f else 1f
                     val safeStepSps = if (activePt.stepSps.isFinite()) activePt.stepSps else 0f
                     val safeRopeRps = if (activePt.ropeRps.isFinite()) activePt.ropeRps else 0f
                     val stepLabel = if (showPerMinute) "${(safeStepSps * 60f).safeRoundToInt()} SPM" else String.format(Locale.US, "%.2f SPS", safeStepSps)
                     val ropeLabel = if (showPerMinute) "${(safeRopeRps * 60f).safeRoundToInt()} RPM" else String.format(Locale.US, "%.2f RPS", safeRopeRps)
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            text = "● Rope: $ropeLabel",
-                            color = IceMint,
-                            style = TextStyle(fontFeatureSettings = "tnum", fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                        )
-                        Text(
-                            text = "● Step: $stepLabel",
-                            color = SkyCyan,
-                            style = TextStyle(fontFeatureSettings = "tnum", fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                        )
+                    if (proMode) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Rope: $ropeLabel",
+                                color = IceMint,
+                                style = TextStyle(fontFeatureSettings = "tnum", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            )
+                            Text(
+                                text = "Step: $stepLabel",
+                                color = SkyCyan,
+                                style = TextStyle(fontFeatureSettings = "tnum", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            )
+                            Surface(
+                                onClick = { showPerMinute = !showPerMinute },
+                                shape = CircleShape,
+                                color = MidnightElevated,
+                                border = BorderStroke(1.dp, MidnightBorder)
+                            ) {
+                                Text(
+                                    text = if (showPerMinute) "RPM" else "RPS",
+                                    color = TextSecondary,
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Current Pace: ${(safeStepSps * 60f).safeRoundToInt()} JPM",
+                                color = IceMint,
+                                style = TextStyle(fontFeatureSettings = "tnum", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            )
+                            Text(
+                                text = "Drag chart to scrub",
+                                color = TextSecondary,
+                                fontSize = 10.5.sp
+                            )
+                        }
                     }
 
                     Spacer(Modifier.height(8.dp))
 
-                    val maxRate = maxOf(series.peakRopeRps.safeCoerceIn(0f, 1000f), series.peakStepSps.safeCoerceIn(0f, 1000f), 3f) * unitMult * 1.12f
+                    val rawPeak = if (proMode) {
+                        maxOf(series.peakRopeRps.safeCoerceIn(0f, 1000f), series.peakStepSps.safeCoerceIn(0f, 1000f), 3f)
+                    } else {
+                        maxOf(series.peakStepSps.safeCoerceIn(0f, 1000f), 2.5f)
+                    }
+                    val maxRate = rawPeak * unitMult * 1.12f
                     val areaBrush = remember {
                         Brush.verticalGradient(
                             colors = listOf(IceMint.copy(alpha = 0.24f), Color.Transparent)
                         )
                     }
-                    val lastCanvasSize = remember(result, showPerMinute) { FloatArray(2) { -1f } }
+                    val lastCanvasSize = remember(result, showPerMinute, proMode) { FloatArray(2) { -1f } }
                     val currentOnScrubChanged by rememberUpdatedState(onScrubTimeChanged)
 
                     Canvas(
@@ -293,6 +349,7 @@ fun StudioSpeedAndSplitsGraphs(
                             lastCanvasSize[0] = w
                             lastCanvasSize[1] = h
                             cachedStepPath.reset()
+                            cachedStepFill.reset()
                             cachedRopePath.reset()
                             cachedRopeFill.reset()
                             for (i in decimated.indices) {
@@ -302,45 +359,69 @@ fun StudioSpeedAndSplitsGraphs(
                                 val yRope = padV + plotH * (1f - ((pt.ropeRps * unitMult) / maxRate).safeCoerceIn(0f, 1f))
                                 if (i == 0) {
                                     cachedStepPath.moveTo(x, yStep)
+                                    cachedStepFill.moveTo(x, h)
+                                    cachedStepFill.lineTo(x, yStep)
                                     cachedRopePath.moveTo(x, yRope)
                                     cachedRopeFill.moveTo(x, h)
                                     cachedRopeFill.lineTo(x, yRope)
                                 } else {
                                     cachedStepPath.lineTo(x, yStep)
+                                    cachedStepFill.lineTo(x, yStep)
                                     cachedRopePath.lineTo(x, yRope)
                                     cachedRopeFill.lineTo(x, yRope)
                                 }
                             }
+                            cachedStepFill.lineTo(w, h)
+                            cachedStepFill.close()
                             cachedRopeFill.lineTo(w, h)
                             cachedRopeFill.close()
                         }
 
-                        for (i in decimated.indices) {
-                            if (decimated[i].isTripZone) {
-                                val x = telemetryX(decimated[i].timeMs, result.durationMs, w)
-                                drawRect(
-                                    color = CoralAlert.copy(alpha = 0.18f),
-                                    topLeft = Offset(x - 2f, 0f),
-                                    size = Size(max(4f, w / decimated.size), h)
-                                )
+                        if (proMode) {
+                            for (i in decimated.indices) {
+                                if (decimated[i].isTripZone) {
+                                    val x = telemetryX(decimated[i].timeMs, result.durationMs, w)
+                                    drawRect(
+                                        color = CoralAlert.copy(alpha = 0.18f),
+                                        topLeft = Offset(x - 2f, 0f),
+                                        size = Size(max(4f, w / decimated.size), h)
+                                    )
+                                }
                             }
+                            drawPath(path = cachedRopeFill, brush = areaBrush)
+                            drawPath(
+                                path = cachedStepPath,
+                                color = SkyCyan,
+                                style = stepStroke
+                            )
+                            drawPath(
+                                path = cachedRopePath,
+                                color = IceMint,
+                                style = ropeStroke
+                            )
+                        } else {
+                            drawPath(path = cachedStepFill, brush = areaBrush)
+                            drawPath(
+                                path = cachedStepPath,
+                                color = IceMint,
+                                style = ropeStroke
+                            )
                         }
-
-                        drawPath(path = cachedRopeFill, brush = areaBrush)
-                        drawPath(
-                            path = cachedStepPath,
-                            color = SkyCyan,
-                            style = stepStroke
-                        )
-                        drawPath(
-                            path = cachedRopePath,
-                            color = IceMint,
-                            style = ropeStroke
-                        )
 
                         val cursorX = ((scrubTimeMs.toFloat() / max(1L, result.durationMs)) * w).coerceIn(0f, w)
                         drawLine(Color.White.copy(alpha = 0.92f), Offset(cursorX, 0f), Offset(cursorX, h), 2.2f)
                         drawCircle(IceMint, radius = 4.5f, center = Offset(cursorX, padV))
+                    }
+
+                    Spacer(Modifier.height(4.dp))
+                    val totalSec = (result.durationMs / 1000L).coerceAtLeast(1L)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("0s", color = TextSecondary, fontSize = 10.sp)
+                        Text("${totalSec / 2}s", color = TextSecondary, fontSize = 10.sp)
+                        Text("${totalSec}s", color = TextSecondary, fontSize = 10.sp)
                     }
                 }
             }
@@ -360,16 +441,29 @@ fun StudioSpeedAndSplitsGraphs(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("5-Second Pace Splits", color = TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                            Text("Tap any split to jump", color = TextSecondary, fontSize = 10.5.sp)
+                            Text(
+                                text = if (proMode) "5-Second Pace Splits" else "5-Second Rhythm",
+                                color = TextPrimary,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text("Tap any bar to jump", color = TextSecondary, fontSize = 10.5.sp)
                         }
-                        val dropTxt = if (series.fatigueDropPct >= 0f) {
-                            String.format(Locale.US, "Fatigue: -%.1f%%", series.fatigueDropPct)
+                        val statusTxt = if (proMode) {
+                            if (series.fatigueDropPct >= 0f) {
+                                String.format(Locale.US, "Fatigue: -%.1f%%", series.fatigueDropPct)
+                            } else {
+                                String.format(Locale.US, "Negative Split: +%.1f%%", abs(series.fatigueDropPct))
+                            }
                         } else {
-                            String.format(Locale.US, "Negative Split: +%.1f%%", abs(series.fatigueDropPct))
+                            when {
+                                series.fatigueDropPct < -10f -> "Strong Finish"
+                                series.fatigueDropPct <= 12f -> "Steady Pace"
+                                else -> "Slowing Down"
+                            }
                         }
                         Text(
-                            text = dropTxt,
+                            text = statusTxt,
                             color = if (series.fatigueDropPct <= 12f) IceMint else GoldAccent,
                             style = TextStyle(fontFeatureSettings = "tnum", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         )
@@ -401,7 +495,7 @@ fun StudioSpeedAndSplitsGraphs(
                                 color = if (isActiveSplit) MidnightElevated else Color.Transparent,
                                 border = if (isActiveSplit) BorderStroke(1.dp, IceMint.copy(alpha = 0.65f)) else null,
                                 modifier = Modifier
-                                    .width(52.dp)
+                                    .width(58.dp)
                                     .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                             ) {
                                 Column(
@@ -429,7 +523,8 @@ fun StudioSpeedAndSplitsGraphs(
                                         color = if (isActiveSplit) TextPrimary else TextSecondary,
                                         style = TextStyle(fontFeatureSettings = "tnum", fontSize = 10.sp, fontWeight = if (isActiveSplit) FontWeight.Bold else FontWeight.Normal),
                                         textAlign = TextAlign.Center,
-                                        maxLines = 1
+                                        maxLines = 1,
+                                        softWrap = false
                                     )
                                 }
                             }
@@ -453,6 +548,8 @@ fun StudioVarAndLegDriveGraphs(
     modifier: Modifier = Modifier
 ) {
     val series = result.telemetrySeries
+    val haptics = LocalHapticFeedback.current
+    var showDevSignals by rememberSaveable { mutableStateOf(false) }
     val decimated = remember(result) { decimateTelemetryPeakPreserving(series.points, 180) }
     val cachedProbPath = remember(result) { Path() }
     val cachedProbFill = remember(result) { Path() }
@@ -464,7 +561,84 @@ fun StudioVarAndLegDriveGraphs(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        if (decimated.size >= 4) {
+        // Newbie-friendly AI Confidence summary + 1-tap Developer Signal Lab drawer
+        val confPct = series.meanNeuralConfidencePct
+        val confQuality = when {
+            confPct >= 75 -> "High"
+            confPct >= 55 -> "Good"
+            else -> "Fair"
+        }
+        Surface(
+            shape = RoundedCornerShape(18.dp),
+            color = MidnightSurface,
+            border = BorderStroke(1.dp, MidnightBorder),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text(
+                            text = "AI Confidence: $confQuality",
+                            color = TextPrimary,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "Verified jump rhythm across this clip.",
+                            color = TextSecondary,
+                            fontSize = 11.5.sp
+                        )
+                    }
+                    Text(
+                        text = "$confPct%",
+                        color = IceMint,
+                        style = TextStyle(fontFeatureSettings = "tnum", fontSize = 16.sp, fontWeight = FontWeight.ExtraBold)
+                    )
+                }
+                if (decimated.size >= 4) {
+                    Surface(
+                        onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            showDevSignals = !showDevSignals
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (showDevSignals) IceMint.copy(alpha = 0.14f) else MidnightElevated,
+                        border = BorderStroke(1.dp, if (showDevSignals) IceMint else MidnightBorder),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 48.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Developer Signal Lab",
+                                color = if (showDevSignals) IceMint else TextPrimary,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = if (showDevSignals) "Hide Signals" else "Show Signals",
+                                color = if (showDevSignals) IceMint else TextSecondary,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        if (showDevSignals && decimated.size >= 4) {
             val activePt = remember(series.points, scrubTimeMs) {
                 val idx = nearestTelemetryIndex(series.points, scrubTimeMs)
                 series.points[idx]

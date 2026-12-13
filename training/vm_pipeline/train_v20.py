@@ -136,7 +136,7 @@ class StudioMultiScaleGru(nn.Module):
     def __init__(self, in_ch=NUM_CHANNELS, out_ch=NUM_OUTPUTS, hidden=48,
                  shuffle_veto_scale=3.0, shuffle_veto_thresh=0.50, head_dropout=0.25,
                  mask_ch19=False, mask_wrist_y=False, mask_extra24=False,
-                 dilated_glu_tcn=False, global_gatekeeper=False):
+                 dilated_glu_tcn=False, global_gatekeeper=False, gate_bias_scale=1.0):
         super().__init__()
         self.register_buffer('norm_mean', torch.zeros(in_ch))
         self.register_buffer('norm_std', torch.ones(in_ch))
@@ -154,6 +154,7 @@ class StudioMultiScaleGru(nn.Module):
         self.shuffle_veto_thresh = float(shuffle_veto_thresh)
         self.dilated_glu_tcn = bool(dilated_glu_tcn)
         self.global_gatekeeper = bool(global_gatekeeper)
+        self.gate_bias_scale = float(gate_bias_scale)
         self._last_clip_gate_logit = None
         self.stem = nn.Linear(in_ch + 27, hidden)
         self.gru = nn.GRU(hidden, hidden // 2, num_layers=2, batch_first=True, bidirectional=True, dropout=0.25)
@@ -408,17 +409,22 @@ class StudioMultiScaleGru(nn.Module):
         else:
             logits = raw_logits
         if self.global_gatekeeper and self.clip_gate_attn is not None and self.clip_gate_head is not None:
-            attn_weights = torch.softmax(self.clip_gate_attn(h_fused), dim=1)
-            global_ctx = (h_fused * attn_weights).sum(dim=1)
-            clip_gate_logit = self.clip_gate_head(global_ctx)
-            if not torch.jit.is_tracing():
-                self._last_clip_gate_logit = clip_gate_logit
-            gate_bias = -F.softplus(-clip_gate_logit.clamp(-3.5, 3.5)).clamp(max=3.5).unsqueeze(1)
-            # Detach gate_bias during training (matching shuffle_veto) so focal/margin gradients cannot over-sharpen clip_gate_head;
-            # ONNX export runs in eval() mode so clip_gate_head stays mathematically connected to logits.
-            if self.training:
-                gate_bias = gate_bias.detach()
-            logits = torch.cat([logits[..., :3] + gate_bias, logits[..., 3:]], dim=-1)
+            if not (self.gate_bias_scale <= 0.0 and torch.jit.is_tracing()):
+                attn_weights = torch.softmax(self.clip_gate_attn(h_fused), dim=1)
+                global_ctx = (h_fused * attn_weights).sum(dim=1)
+                clip_gate_logit = self.clip_gate_head(global_ctx)
+                if not torch.jit.is_tracing():
+                    self._last_clip_gate_logit = clip_gate_logit
+                if self.gate_bias_scale > 0.0:
+                    gate_bias = (
+                        self.gate_bias_scale
+                        * (-F.softplus(-clip_gate_logit.clamp(-3.5, 3.5)).clamp(max=3.5)).unsqueeze(1)
+                    )
+                    # Detach gate_bias during training (matching shuffle_veto) so focal/margin gradients cannot over-sharpen clip_gate_head;
+                    # ONNX export runs in eval() mode so clip_gate_head stays mathematically connected to logits when gate_bias_scale > 0.
+                    if self.training:
+                        gate_bias = gate_bias.detach()
+                    logits = torch.cat([logits[..., :3] + gate_bias, logits[..., 3:]], dim=-1)
         elif not torch.jit.is_tracing():
             self._last_clip_gate_logit = None
         if return_embed:
@@ -1046,7 +1052,7 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
           p_time_stretch=0.0, valley_weight=0.0, ohem_top_frac=0.0,
           groups_map=None, supcon_weight=0.0, supcon_temp=0.10, supcon_proj_dim=32,
           group_dro_eta=0.0, swa_start_frac=0.0, soup_top_k=0, low_lift_scale_min=0.55,
-          expected_count_weight=0.0, global_gatekeeper=False, clip_gate_weight=0.35,
+          expected_count_weight=0.0, global_gatekeeper=False, clip_gate_weight=0.35, gate_bias_scale=1.0,
           ssl_pretrain_epochs=0, ssl_mask_ratio=0.30,
           distill_alpha=0.0, distill_temp=2.0, teacher_probs_map=None):
     if studio_only and live_only:
@@ -1096,6 +1102,7 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
             mask_extra24=(float(p_extra24_drop) >= 1.0),
             dilated_glu_tcn=(studio_arch == 'v21_glu'),
             global_gatekeeper=bool(global_gatekeeper),
+            gate_bias_scale=float(gate_bias_scale),
         ).to(device)
         studio.norm_mean.copy_(mean_d)
         studio.norm_std.copy_(std_d)
@@ -1647,6 +1654,8 @@ def main():
     p.add_argument('--global-gatekeeper', action=argparse.BooleanOptionalAction, default=None,
                    help='Enable attentive global window gatekeeper on StudioMultiScaleGru')
     p.add_argument('--clip-gate-weight', type=float, default=None)
+    p.add_argument('--gate-bias-scale', type=float, default=None,
+                   help='Inference logit bias scale for global gatekeeper (0.0 = auxiliary-only supervision)')
     p.add_argument('--ssl-pretrain-epochs', type=int, default=None)
     p.add_argument('--ssl-mask-ratio', type=float, default=None)
     p.add_argument('--distill-alpha', type=float, default=None)
@@ -1700,6 +1709,7 @@ def main():
     args.exclude_ijrc = bool(_pick(args.exclude_ijrc, cfg_train, 'exclude_ijrc', False))
     args.global_gatekeeper = bool(_pick(args.global_gatekeeper, cfg_model, 'global_gatekeeper', cfg_train.get('global_gatekeeper', False)))
     args.clip_gate_weight = float(_pick(args.clip_gate_weight, cfg_model, 'clip_gate_weight', cfg_train.get('clip_gate_weight', 0.35)))
+    args.gate_bias_scale = float(_pick(args.gate_bias_scale, cfg_model, 'gate_bias_scale', cfg_train.get('gate_bias_scale', 1.0)))
     args.ssl_pretrain_epochs = int(_pick(args.ssl_pretrain_epochs, cfg_train, 'ssl_pretrain_epochs', 0))
     args.ssl_mask_ratio = float(_pick(args.ssl_mask_ratio, cfg_train, 'ssl_mask_ratio', 0.30))
     args.distill_alpha = float(_pick(args.distill_alpha, cfg_train, 'distill_alpha', 0.0))
@@ -1752,6 +1762,7 @@ def main():
               expected_count_weight=args.expected_count_weight,
               global_gatekeeper=args.global_gatekeeper,
               clip_gate_weight=args.clip_gate_weight,
+              gate_bias_scale=args.gate_bias_scale,
               ssl_pretrain_epochs=args.ssl_pretrain_epochs,
               ssl_mask_ratio=args.ssl_mask_ratio,
               distill_alpha=args.distill_alpha,

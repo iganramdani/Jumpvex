@@ -1064,7 +1064,7 @@ class TrainV20Tests(unittest.TestCase):
         self.assertTrue((drop_jump > 2.5).all() and (drop_jump <= 3.6).all())
         self.assertTrue(torch.allclose(out_open[..., 3:], out_closed[..., 3:], atol=1e-6))
 
-        # T=1 edge case + ONNX opset-17 export
+        # T=1 edge case + ONNX opset-17 export (gate_bias_scale=1.0)
         with torch.no_grad():
             out_t1 = gate_m(torch.randn(1, 1, v20.NUM_CHANNELS))
             self.assertEqual(tuple(out_t1.shape), (1, 1, v20.NUM_OUTPUTS))
@@ -1079,6 +1079,33 @@ class TrainV20Tests(unittest.TestCase):
                 opset_version=17, **_onnx_kw,
             )
             self.assertGreater(onnx_path.stat().st_size, 0)
+
+        # 1b. Auxiliary-only Global Gatekeeper (gate_bias_scale=0.0): trains via _last_clip_gate_logit, zero inference veto, clean ONNX export
+        aux_m = v20.StudioMultiScaleGru(hidden=48, global_gatekeeper=True, gate_bias_scale=0.0, shuffle_veto_scale=0.0)
+        aux_m.train()
+        logits_aux_tr, _ = aux_m.forward_with_shuffle(x)
+        self.assertIsNotNone(aux_m._last_clip_gate_logit)
+        self.assertEqual(tuple(aux_m._last_clip_gate_logit.shape), (2, 1))
+        self.assertTrue(aux_m._last_clip_gate_logit.requires_grad)
+        self.assertTrue(torch.isfinite(logits_aux_tr).all())
+        aux_m.eval()
+        with torch.no_grad():
+            aux_m.clip_gate_head[-1].weight.zero_()
+            aux_m.clip_gate_head[-1].bias.fill_(10.0)
+            aux_open = aux_m(x)
+            aux_m.clip_gate_head[-1].bias.fill_(-6.0)
+            aux_closed = aux_m(x)
+        self.assertTrue(torch.allclose(aux_open, aux_closed, atol=1e-6))
+        with tempfile.TemporaryDirectory() as d:
+            onnx_aux_path = Path(d) / 'studio_auxgate.onnx'
+            _onnx_kw = {'dynamo': False} if 'dynamo' in inspect.signature(torch.onnx.export).parameters else {}
+            torch.onnx.export(
+                aux_m, torch.zeros(1, 32, v20.NUM_CHANNELS), str(onnx_aux_path),
+                input_names=['features'], output_names=['logits'],
+                dynamic_axes={'features': {1: 'seq_len'}, 'logits': {1: 'seq_len'}},
+                opset_version=17, **_onnx_kw,
+            )
+            self.assertGreater(onnx_aux_path.stat().st_size, 0)
 
         # 2. run_masked_motion_ssl_pretrain: updates encoder weights, keeps state_dict clean, guards epochs=0 & mask_ch19
         ssl_m = v20.StudioMultiScaleGru(hidden=16, mask_ch19=True)
@@ -1119,25 +1146,24 @@ class TrainV20Tests(unittest.TestCase):
         tp_nan[0, 0, 0] = float('nan')
         self.assertTrue(torch.isfinite(v20.distillation_loss(s_mis.detach(), tp_nan, mask=m_all, temperature=2.0, teacher_mask=tm_all)))
 
-        # 4. Wave 13 Dual-Slot configs (exp-047A Slot A clean SSL + distill & exp-047B Slot B hardened gatekeeper + neg5)
+        # 4. Wave 14 Dual-Slot configs (exp-048A Slot A auxgate + mask_ch19 & exp-048B Slot B auxgate + ch19soft35)
         cfg_a = json.loads(Path('training/configs/active_config.json').read_text(encoding='utf-8'))
-        cfg_b = json.loads(Path('training/configs/exp047b_config.json').read_text(encoding='utf-8'))
-        self.assertEqual(cfg_a['experiment_id'], 'exp-047a-v21-24ch-h48-freestyle-v20-clean-ssl-distill')
-        self.assertEqual(cfg_b['experiment_id'], 'exp-047b-v21-24ch-h48-freestyle-ssl30-hardgate-neg5')
+        cfg_b = json.loads(Path('training/configs/exp048b_config.json').read_text(encoding='utf-8'))
+        self.assertEqual(cfg_a['experiment_id'], 'exp-048a-v21-24ch-h48-freestyle-auxgate-ssl25-maskch19')
+        self.assertEqual(cfg_b['experiment_id'], 'exp-048b-v21-24ch-h48-freestyle-auxgate-ssl25-ch19soft35')
         self.assertEqual(float(cfg_a['training']['p_ch19_drop']), 1.0)
-        self.assertEqual(float(cfg_b['training']['p_ch19_drop']), 1.0)
-        self.assertFalse(bool(cfg_a['model']['global_gatekeeper']))
-        self.assertEqual(float(cfg_a['model']['clip_gate_weight']), 0.0)
-        self.assertEqual(int(cfg_a['training']['ssl_pretrain_epochs']), 25)
-        self.assertAlmostEqual(float(cfg_a['training']['distill_alpha']), 0.30, places=6)
-        self.assertTrue(bool(cfg_b['model']['global_gatekeeper']))
-        self.assertAlmostEqual(float(cfg_b['model']['clip_gate_weight']), 0.35, places=6)
-        self.assertAlmostEqual(float(cfg_b['model']['margin_weight']), 5.0, places=6)
-        self.assertAlmostEqual(float(cfg_b['training']['hard_neg_mult']), 5.0, places=6)
-        self.assertEqual(int(cfg_b['training']['ssl_pretrain_epochs']), 30)
-        self.assertAlmostEqual(float(cfg_b['training']['ssl_mask_ratio']), 0.30, places=6)
-        self.assertAlmostEqual(float(cfg_b['training']['distill_alpha']), 0.30, places=6)
-        self.assertAlmostEqual(float(cfg_b['training']['distill_temp']), 2.0, places=6)
+        self.assertAlmostEqual(float(cfg_b['training']['p_ch19_drop']), 0.35, places=6)
+        for cfg in (cfg_a, cfg_b):
+            self.assertTrue(bool(cfg['model']['global_gatekeeper']))
+            self.assertAlmostEqual(float(cfg['model']['clip_gate_weight']), 0.35, places=6)
+            self.assertAlmostEqual(float(cfg['model']['gate_bias_scale']), 0.0, places=6)
+            self.assertAlmostEqual(float(cfg['model']['margin_weight']), 3.5, places=6)
+            self.assertAlmostEqual(float(cfg['training']['hard_neg_mult']), 3.5, places=6)
+            self.assertEqual(int(cfg['training']['ssl_pretrain_epochs']), 25)
+            self.assertAlmostEqual(float(cfg['training']['ssl_mask_ratio']), 0.30, places=6)
+            self.assertAlmostEqual(float(cfg['training']['distill_alpha']), 0.30, places=6)
+            self.assertAlmostEqual(float(cfg['training']['distill_temp']), 2.0, places=6)
+            self.assertTrue(bool(cfg['training']['exclude_ijrc']))
 
 
 if __name__ == '__main__':

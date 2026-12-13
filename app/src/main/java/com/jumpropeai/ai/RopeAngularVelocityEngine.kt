@@ -275,10 +275,16 @@ object RopeAngularVelocityEngine {
             )
         }
 
+        val lastJumpMs = telemetryEvents.lastOrNull()?.timestampMs ?: 0L
         val activeSplits = splits.filter { it.totalSteps >= 3 }
-        val fatigueDrop = if (activeSplits.size >= 2) {
-            val firstSps = activeSplits.first().avgSps.coerceAtLeast(0.1f)
-            val lastSps = activeSplits.last().avgSps
+        val fullActiveSplits = activeSplits.filter { sp ->
+            val splitEndMs = baseOffsetMs + sp.endSec.toLong() * 1000L
+            lastJumpMs >= splitEndMs - 1_500L
+        }
+        val fatiguePool = if (fullActiveSplits.size >= 2) fullActiveSplits else activeSplits
+        val fatigueDrop = if (fatiguePool.size >= 2) {
+            val firstSps = fatiguePool.first().avgSps.coerceAtLeast(0.1f)
+            val lastSps = fatiguePool.last().avgSps
             (((firstSps - lastSps) / firstSps) * 100f).coerceIn(-50f, 80f)
         } else {
             0f
