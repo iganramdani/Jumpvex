@@ -263,6 +263,10 @@ class MLOpsGovernanceTests(unittest.TestCase):
             self.assertTrue(zp.is_file())
             with zipfile.ZipFile(zp, "r") as zf:
                 self.assertEqual(sorted(zf.namelist()), [f1.name, f2.name])
+            # Separate-tab run (only slot B passed) must still preserve sibling slot A in the zip
+            zp2 = termux_kaggle_watch._bundle_logs_zip([f2], td_p / "exp024_kaggle_logs.zip", prefix="exp024")
+            with zipfile.ZipFile(zp2, "r") as zf2:
+                self.assertEqual(sorted(zf2.namelist()), [f1.name, f2.name])
 
     def test_termux_exp_go_bundle_lookup_and_payload(self):
         import time

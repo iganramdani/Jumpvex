@@ -8,6 +8,7 @@ from __future__ import annotations
 import argparse
 import base64
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -260,11 +261,24 @@ def sync_or_remind_flight_recorder(
     )
 
 
-def _bundle_logs_zip(saved_paths: list[Path], out_zip: Path) -> Path:
-    with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
-        for path in saved_paths:
-            if path.is_file():
-                zf.write(path, arcname=path.name)
+def _bundle_logs_zip(saved_paths: list[Path], out_zip: Path, prefix: str | None = None) -> Path:
+    candidates: dict[str, Path] = {}
+    for path in saved_paths:
+        if path.is_file():
+            candidates[path.name] = path
+    inferred_prefix = prefix
+    if not inferred_prefix and out_zip.name.endswith("_kaggle_logs.zip"):
+        inferred_prefix = out_zip.name[: -len("_kaggle_logs.zip")]
+    if inferred_prefix and out_zip.parent.is_dir():
+        for suffix in ("a", "b"):
+            sibling = out_zip.parent / f"{inferred_prefix}{suffix}_kaggle_full_logs.txt"
+            if sibling.is_file():
+                candidates[sibling.name] = sibling
+    tmp_zip = out_zip.with_name(f"{out_zip.name}.{os.getpid()}.tmp")
+    with zipfile.ZipFile(tmp_zip, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
+        for name in sorted(candidates):
+            zf.write(candidates[name], arcname=name)
+    os.replace(tmp_zip, out_zip)
     return out_zip
 
 
@@ -481,9 +495,11 @@ def main() -> int:
             time.sleep(max(3, args.interval))
 
     if saved_files:
-        zip_path = _bundle_logs_zip(saved_files, args.out_dir / f"{args.prefix}_kaggle_logs.zip")
+        zip_path = _bundle_logs_zip(saved_files, args.out_dir / f"{args.prefix}_kaggle_logs.zip", prefix=args.prefix)
+        with zipfile.ZipFile(zip_path, "r") as zf_check:
+            zipped_count = len(zf_check.namelist())
         zip_kb = zip_path.stat().st_size / 1024.0
-        print(f"ZIPPED {len(saved_files)} log(s) -> {zip_path} ({zip_kb:.1f} KB)", flush=True)
+        print(f"ZIPPED {zipped_count} log(s) -> {zip_path} ({zip_kb:.1f} KB)", flush=True)
         if completed_summaries:
             print("=== COMPLETED WAVE SUMMARY ===", flush=True)
             for tag, summary, _ in completed_summaries:
