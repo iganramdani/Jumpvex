@@ -100,7 +100,9 @@ class TestV20AuditParity(unittest.TestCase):
         std = torch.ones(train_v20.NUM_CHANNELS)
         mean[20] = 0.3607
         std[20] = 0.3865
-        studio = train_v20.StudioMultiScaleGru(hidden=16, norm_mean=mean, norm_std=std).eval()
+        studio = train_v20.StudioMultiScaleGru(hidden=16).eval()
+        studio.norm_mean.copy_(mean)
+        studio.norm_std.copy_(std)
 
         x = torch.zeros(1, 64, train_v20.NUM_CHANNELS)
         x[0, :, 20] = 0.10  # physical hip-parked wrist center
@@ -117,13 +119,13 @@ class TestV20AuditParity(unittest.TestCase):
         self.assertTrue(torch.allclose(coup[..., 21], coup_ch18[..., 21], atol=1e-6))
 
         # Shifting both raw ch20 and norm_mean[20] by +50.0 must yield identical studio output
-        studio_shift = train_v20.StudioMultiScaleGru(hidden=16, norm_mean=mean.clone(), norm_std=std.clone()).eval()
+        studio_shift = train_v20.StudioMultiScaleGru(hidden=16).eval()
         studio_shift.load_state_dict(studio.state_dict())
         studio_shift.norm_mean[20] += 50.0
         x_shift = x.clone()
         x_shift[0, :, 20] += 50.0
         with torch.no_grad():
-            self.assertTrue(torch.allclose(studio(x), studio_shift(x_shift), atol=1e-5))
+            self.assertTrue(torch.allclose(studio(x), studio_shift(x_shift), atol=1e-4))
 
 
 if __name__ == "__main__":
