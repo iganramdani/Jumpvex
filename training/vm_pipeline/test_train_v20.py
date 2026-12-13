@@ -1177,14 +1177,14 @@ class TrainV20Tests(unittest.TestCase):
         self.assertGreater(float(c_box[0, 32, 28]), 0.95)   # wrist_guard_high ~1.0 when ch20=1.5
         self.assertLess(float(c_box[0, 32, 29]), 0.05)      # wrist_at_hip ~0.0 when ch20=1.5
 
-        # Tight constant stance (ch19=0.2) + hip-parked wrists (ch20=0.10)
+        # Tight constant stance (ch19=0.2) + hip-parked wrists (z-scored ch20=-0.675 == physical 0.10)
         x_rope = torch.zeros((1, 64, v20.NUM_CHANNELS))
         x_rope[0, :, 19] = 0.2
-        x_rope[0, :, 20] = 0.10
+        x_rope[0, :, 20] = -0.675
         c_rope = studio._kinematic_coupling(x_rope)
         self.assertLess(float(c_rope[0, 32, 27]), 0.02)     # stance_w_std ~0 on constant stance
-        self.assertLess(float(c_rope[0, 32, 28]), 0.05)     # wrist_guard_high ~0 when ch20=0.10
-        self.assertGreater(float(c_rope[0, 32, 29]), 0.95)  # wrist_at_hip ~1.0 when ch20=0.10
+        self.assertLess(float(c_rope[0, 32, 28]), 0.05)     # wrist_guard_high ~0 when ch20_z=-0.675
+        self.assertGreater(float(c_rope[0, 32, 29]), 0.95)  # wrist_at_hip ~1.0 when ch20_z=-0.675
 
         # T=1 edge case safety
         c_t1 = studio._kinematic_coupling(torch.zeros((1, 1, v20.NUM_CHANNELS)))
