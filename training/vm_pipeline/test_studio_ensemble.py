@@ -1,0 +1,398 @@
+#!/usr/bin/env python3
+"""Unit tests for Helio-G85-safe fused Studio multi-fold ONNX ensemble exporter."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+import numpy as np
+
+PIPELINE_DIR = Path(__file__).resolve().parent
+if str(PIPELINE_DIR) not in sys.path:
+    sys.path.insert(0, str(PIPELINE_DIR))
+
+from export_studio_ensemble import (
+    DEFAULT_IN_CHANNELS,
+    DEFAULT_MAX_PARITY_DIFF,
+    DEFAULT_MAX_SIZE_MB,
+    DEFAULT_OUT_CHANNELS,
+    HAS_TORCH,
+    StudioEnsembleWrapper,
+    benchmark_oof_ensembles,
+    build_arg_parser,
+    combine_fold_logits,
+    combine_fold_probs,
+    export_fused_ensemble_onnx,
+    infer_studio_arch_from_state_dict,
+    load_studio_fold_model,
+    main,
+    normalize_ensemble_weights,
+    stable_logit,
+    stable_sigmoid,
+    verify_ensemble_budget,
+)
+
+
+class TestPureNumpyEnsembleCombiners(unittest.TestCase):
+    """Tests for pure-NumPy fold logit/probability combiners (no PyTorch required)."""
+
+    def test_equal_weight_logit_and_prob_averaging_2d_and_3d(self) -> None:
+        rng = np.random.default_rng(7)
+        for shape in ((16, 5), (2, 16, 5), (12, 19), (1, 12, 19)):
+            folds_logits = [rng.normal(0.0, 2.0, size=shape).astype(np.float32) for _ in range(3)]
+            fused_logits = combine_fold_logits(folds_logits, mode="logit_avg")
+            expected_logits = np.mean(np.stack(folds_logits, axis=0), axis=0)
+            self.assertEqual(fused_logits.shape, shape)
+            self.assertEqual(fused_logits.dtype, np.float32)
+            np.testing.assert_allclose(fused_logits, expected_logits, atol=1e-5, rtol=1e-5)
+
+            folds_probs = [stable_sigmoid(arr) for arr in folds_logits]
+            fused_probs = combine_fold_probs(folds_probs)
+            expected_probs = np.mean(np.stack(folds_probs, axis=0), axis=0)
+            self.assertEqual(fused_probs.shape, shape)
+            self.assertEqual(fused_probs.dtype, np.float32)
+            np.testing.assert_allclose(fused_probs, expected_probs, atol=1e-6)
+
+            # prob_avg mode in combine_fold_logits matches stable_logit(combine_fold_probs)
+            fused_prob_logits = combine_fold_logits(folds_logits, mode="prob_avg")
+            np.testing.assert_allclose(
+                stable_sigmoid(fused_prob_logits),
+                fused_probs,
+                atol=1e-5,
+            )
+
+    def test_custom_validation_weights_normalization(self) -> None:
+        f0 = np.full((4, 5), 1.0, dtype=np.float32)
+        f1 = np.full((4, 5), 3.0, dtype=np.float32)
+        f2 = np.full((4, 5), 5.0, dtype=np.float32)
+        weights = [0.70, 0.20, 0.10]
+        fused = combine_fold_logits([f0, f1, f2], weights=weights, mode="logit_avg")
+        expected = 0.70 * 1.0 + 0.20 * 3.0 + 0.10 * 5.0
+        np.testing.assert_allclose(fused, expected, atol=1e-6)
+
+        # Unnormalized positive weights must auto-normalize identically.
+        fused_unnorm = combine_fold_logits([f0, f1, f2], weights=[7.0, 2.0, 1.0], mode="logit_avg")
+        np.testing.assert_allclose(fused_unnorm, expected, atol=1e-6)
+
+        p0 = np.full((1, 4, 5), 0.10, dtype=np.float32)
+        p1 = np.full((1, 4, 5), 0.90, dtype=np.float32)
+        fused_p = combine_fold_probs([p0, p1], weights=[3.0, 1.0])
+        np.testing.assert_allclose(fused_p, 0.30, atol=1e-6)
+
+    def test_false_positive_spike_cancellation_across_five_folds(self) -> None:
+        # 1 noisy fold spikes to 0.95 while 4 clean folds sit at 0.05 -> mean = 0.23 < 0.25.
+        clean = np.full((1, 8, 5), 0.05, dtype=np.float32)
+        noisy = np.full((1, 8, 5), 0.05, dtype=np.float32)
+        noisy[0, 3, 0] = 0.95
+        folds_probs = [noisy, clean.copy(), clean.copy(), clean.copy(), clean.copy()]
+        fused_probs = combine_fold_probs(folds_probs)
+        self.assertLess(float(fused_probs[0, 3, 0]), 0.25)
+        self.assertAlmostEqual(float(fused_probs[0, 3, 0]), 0.23, places=5)
+
+        # Also verify variance reduction in logit space (both prob_avg and logit_avg).
+        folds_logits = [stable_logit(p) for p in folds_probs]
+        fused_prob_mode = stable_sigmoid(combine_fold_logits(folds_logits, mode="prob_avg"))
+        fused_logit_mode = stable_sigmoid(combine_fold_logits(folds_logits, mode="logit_avg"))
+        self.assertLess(float(fused_prob_mode[0, 3, 0]), 0.25)
+        self.assertLess(float(fused_logit_mode[0, 3, 0]), 0.25)
+
+    def test_nan_and_inf_sanitization(self) -> None:
+        f0 = np.array([[np.nan, np.inf, -np.inf, 0.5, -0.5]], dtype=np.float32)
+        f1 = np.array([[0.2, 0.4, 0.6, 0.5, -0.5]], dtype=np.float32)
+        for mode in ("logit_avg", "prob_avg"):
+            out_logits = combine_fold_logits([f0, f1], mode=mode)
+            self.assertTrue(np.isfinite(out_logits).all(), f"Non-finite logits in mode={mode}")
+        out_probs = combine_fold_probs([f0, f1])
+        self.assertTrue(np.isfinite(out_probs).all())
+        self.assertGreaterEqual(float(out_probs.min()), 0.0)
+        self.assertLessEqual(float(out_probs.max()), 1.0)
+
+    def test_single_frame_t1_edge_case(self) -> None:
+        for shape in ((1, 5), (1, 1, 5), (1, 19), (1, 1, 19)):
+            folds = [np.zeros(shape, dtype=np.float32), np.ones(shape, dtype=np.float32)]
+            out_l = combine_fold_logits(folds, mode="logit_avg")
+            out_p = combine_fold_probs([np.full(shape, 0.2, dtype=np.float32), np.full(shape, 0.8, dtype=np.float32)])
+            self.assertEqual(out_l.shape, shape)
+            self.assertEqual(out_p.shape, shape)
+            np.testing.assert_allclose(out_l, 0.5, atol=1e-6)
+            np.testing.assert_allclose(out_p, 0.5, atol=1e-6)
+
+    def test_validation_rejects_invalid_inputs(self) -> None:
+        a = np.zeros((4, 5), dtype=np.float32)
+        b = np.zeros((4, 6), dtype=np.float32)
+        # Too few / too many folds
+        with self.assertRaises(ValueError):
+            combine_fold_logits([a])
+        with self.assertRaises(ValueError):
+            combine_fold_logits([a] * 6)
+        # Shape mismatch
+        with self.assertRaises(ValueError):
+            combine_fold_logits([a, b])
+        # Invalid ndim (1D)
+        with self.assertRaises(ValueError):
+            combine_fold_probs([np.zeros((5,), dtype=np.float32), np.zeros((5,), dtype=np.float32)])
+        # Empty tensor
+        with self.assertRaises(ValueError):
+            combine_fold_logits([np.zeros((0, 5), dtype=np.float32), np.zeros((0, 5), dtype=np.float32)])
+        # Invalid weights
+        with self.assertRaises(ValueError):
+            normalize_ensemble_weights(2, [-0.5, 1.5])
+        with self.assertRaises(ValueError):
+            normalize_ensemble_weights(2, [0.0, 0.0])
+        with self.assertRaises(ValueError):
+            normalize_ensemble_weights(2, [1.0, float("nan")])
+        with self.assertRaises(ValueError):
+            normalize_ensemble_weights(2, [1.0, 1.0, 1.0])
+        # Invalid mode
+        with self.assertRaises(ValueError):
+            combine_fold_logits([a, a], mode="geometric_mean")
+
+
+class TestBudgetVerificationAndBenchmark(unittest.TestCase):
+    """Tests for Helio G85 budget verification, OOF benchmark, and arch inference."""
+
+    def test_verify_ensemble_budget_passes_valid_model(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_onnx = Path(tmp) / "valid_ensemble.onnx"
+            fake_onnx.write_bytes(b"\x00" * (1024 * 512))  # 0.5 MB <= 2.5 MB
+
+            def _runner(x: np.ndarray) -> np.ndarray:
+                return np.zeros((x.shape[0], x.shape[1], 5), dtype=np.float32)
+
+            def _ref(x: np.ndarray) -> np.ndarray:
+                return np.full((x.shape[0], x.shape[1], 5), 1e-5, dtype=np.float32)
+
+            report = verify_ensemble_budget(
+                fake_onnx,
+                reference_fn=_ref,
+                session_runner=_runner,
+                in_ch=DEFAULT_IN_CHANNELS,
+                expected_out_ch=5,
+                max_mb=DEFAULT_MAX_SIZE_MB,
+                max_diff=DEFAULT_MAX_PARITY_DIFF,
+                lengths=(1, 192, 900),
+            )
+            self.assertTrue(report["passed"], f"Expected pass, got errors: {report['errors']}")
+            self.assertEqual(report["tested_lengths"], [1, 192, 900])
+            self.assertEqual(report["output_shapes"][1], [1, 1, 5])
+            self.assertEqual(report["output_shapes"][192], [1, 192, 5])
+            self.assertEqual(report["output_shapes"][900], [1, 900, 5])
+            self.assertLessEqual(report["max_abs_diff"], DEFAULT_MAX_PARITY_DIFF)
+
+    def test_verify_ensemble_budget_rejects_oversized_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            big_onnx = Path(tmp) / "oversized.onnx"
+            big_onnx.write_bytes(b"\x00" * (3 * 1024 * 1024))  # 3.0 MB > 2.5 MB
+
+            report = verify_ensemble_budget(
+                big_onnx,
+                session_runner=lambda x: np.zeros((1, x.shape[1], 5), dtype=np.float32),
+                max_mb=2.5,
+                lengths=(1, 16),
+            )
+            self.assertFalse(report["passed"])
+            self.assertTrue(any("exceeds Helio G85 budget" in e for e in report["errors"]))
+            with self.assertRaises(ValueError):
+                verify_ensemble_budget(
+                    big_onnx,
+                    session_runner=lambda x: np.zeros((1, x.shape[1], 5), dtype=np.float32),
+                    max_mb=2.5,
+                    lengths=(1,),
+                    raise_on_failure=True,
+                )
+
+    def test_verify_ensemble_budget_rejects_nan_and_parity_drift(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_onnx = Path(tmp) / "drift.onnx"
+            fake_onnx.write_bytes(b"\x00" * 1024)
+
+            # Reject NaN output
+            def _nan_runner(x: np.ndarray) -> np.ndarray:
+                out = np.zeros((1, x.shape[1], 5), dtype=np.float32)
+                out[0, 0, 0] = np.nan
+                return out
+
+            nan_report = verify_ensemble_budget(
+                fake_onnx,
+                session_runner=_nan_runner,
+                lengths=(1, 16),
+            )
+            self.assertFalse(nan_report["passed"])
+            self.assertTrue(any("Non-finite output" in e for e in nan_report["errors"]))
+
+            # Reject parity drift > 1e-4
+            drift_report = verify_ensemble_budget(
+                fake_onnx,
+                session_runner=lambda x: np.zeros((1, x.shape[1], 5), dtype=np.float32),
+                reference_fn=lambda x: np.full((1, x.shape[1], 5), 5e-4, dtype=np.float32),
+                max_diff=1e-4,
+                lengths=(1, 16),
+            )
+            self.assertFalse(drift_report["passed"])
+            self.assertTrue(any("Parity drift" in e for e in drift_report["errors"]))
+
+    def test_verify_ensemble_budget_rejects_missing_file(self) -> None:
+        report = verify_ensemble_budget("/tmp/nonexistent_studio_ensemble_12345.onnx")
+        self.assertFalse(report["passed"])
+        self.assertTrue(any("not found" in e for e in report["errors"]))
+
+    def test_benchmark_oof_ensembles_and_cli_roundtrip(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            clean_p = np.full((20, 5), 0.05, dtype=np.float32)
+            noisy_p = clean_p.copy()
+            noisy_p[10, 0] = 0.95
+            paths = []
+            for idx, arr in enumerate((noisy_p, clean_p, clean_p, clean_p, clean_p)):
+                p = tmp_dir / f"oof_seed{idx}.npz"
+                np.savez_compressed(p, vid_a=stable_logit(arr))
+                paths.append(p)
+            out_oof = tmp_dir / "fused_oof.npz"
+            out_json = tmp_dir / "bench.json"
+
+            rc = main([
+                "--benchmark-oof",
+                *[str(p) for p in paths],
+                "--mode",
+                "prob_avg",
+                "--out-oof",
+                str(out_oof),
+                "--json-report",
+                str(out_json),
+            ])
+            self.assertEqual(rc, 0)
+            self.assertTrue(out_oof.is_file())
+            self.assertTrue(out_json.is_file())
+
+            payload = json.loads(out_json.read_text(encoding="utf-8"))
+            bench = payload["oof_benchmark"]
+            self.assertEqual(bench["num_models"], 5)
+            self.assertEqual(bench["common_videos"], 1)
+            self.assertEqual(bench["ensemble_frames_ge_80"], 0)
+            self.assertEqual(bench["cancelled_single_model_spikes"], 1)
+
+    def test_infer_studio_arch_from_state_dict(self) -> None:
+        ch_mask = np.ones(24, dtype=np.float32)
+        ch_mask[19] = 0.0
+        fake_sd = {
+            "norm_mean": np.zeros(24, dtype=np.float32),
+            "channel_mask": ch_mask,
+            "stem.weight": np.zeros((48, 51), dtype=np.float32),
+            "convs.0.weight": np.zeros((96, 48, 3), dtype=np.float32),
+            "convs.3.weight": np.zeros((96, 48, 3), dtype=np.float32),
+            "head.weight": np.zeros((19, 48), dtype=np.float32),
+            "clip_gate_attn.weight": np.zeros((1, 48), dtype=np.float32),
+        }
+        inferred = infer_studio_arch_from_state_dict(fake_sd)
+        self.assertEqual(inferred["in_ch"], 24)
+        self.assertEqual(inferred["hidden"], 48)
+        self.assertEqual(inferred["out_ch"], 19)
+        self.assertTrue(inferred["dilated_glu_tcn"])
+        self.assertTrue(inferred["global_gatekeeper"])
+        self.assertTrue(inferred["mask_ch19"])
+        self.assertFalse(inferred["mask_wrist_y"])
+
+
+class TestCliArgumentParsing(unittest.TestCase):
+    """Tests for CLI --help output and argument parsing."""
+
+    def test_parser_arguments(self) -> None:
+        parser = build_arg_parser()
+        args = parser.parse_args([
+            "--checkpoints",
+            "f0.pt",
+            "f1.pt",
+            "f2.pt",
+            "--out",
+            "studio_ensemble.onnx",
+            "--mode",
+            "prob_avg",
+            "--weights",
+            "0.5",
+            "0.3",
+            "0.2",
+            "--max-mb",
+            "2.5",
+        ])
+        self.assertEqual([str(p) for p in args.checkpoints], ["f0.pt", "f1.pt", "f2.pt"])
+        self.assertEqual(str(args.out), "studio_ensemble.onnx")
+        self.assertEqual(args.mode, "prob_avg")
+        self.assertEqual(args.weights, [0.5, 0.3, 0.2])
+        self.assertAlmostEqual(args.max_mb, 2.5)
+
+    def test_cli_help_exits_zero(self) -> None:
+        script = PIPELINE_DIR / "export_studio_ensemble.py"
+        proc = subprocess.run(
+            [sys.executable, str(script), "--help"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+        self.assertIn("--checkpoints", proc.stdout)
+        self.assertIn("--benchmark-oof", proc.stdout)
+        self.assertIn("--max-mb", proc.stdout)
+
+
+@unittest.skipUnless(HAS_TORCH, "torch not installed")
+class TestTorchStudioEnsembleExport(unittest.TestCase):
+    """PyTorch + ONNX opset-17 export tests (runs automatically on Kaggle GPU / torch VMs)."""
+
+    def test_wrapper_forward_and_onnx_opset17_export(self) -> None:
+        import torch
+        from train_v20 import StudioMultiScaleGru
+
+        torch.manual_seed(123)
+        models = [
+            StudioMultiScaleGru(in_ch=DEFAULT_IN_CHANNELS, out_ch=DEFAULT_OUT_CHANNELS, hidden=48).eval()
+            for _ in range(3)
+        ]
+        weights = [0.5, 0.3, 0.2]
+
+        for mode in ("logit_avg", "prob_avg"):
+            wrapper = StudioEnsembleWrapper(models, weights=weights, mode=mode).eval()
+            sample = torch.randn(1, 32, DEFAULT_IN_CHANNELS, dtype=torch.float32)
+            with torch.no_grad():
+                fused = wrapper(sample).numpy()
+                indiv = [m(sample).numpy() for m in models]
+            expected = combine_fold_logits(indiv, weights=weights, mode=mode)
+            np.testing.assert_allclose(fused, expected, atol=1e-5, rtol=1e-5)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out_onnx = Path(tmp) / "studio_ensemble_3fold.onnx"
+            result = export_fused_ensemble_onnx(
+                models,
+                out_onnx,
+                weights=weights,
+                mode="logit_avg",
+                opset_version=17,
+                verify=True,
+                max_mb=DEFAULT_MAX_SIZE_MB,
+                max_diff=DEFAULT_MAX_PARITY_DIFF,
+                verify_lengths=(1, 192, 900),
+            )
+            self.assertTrue(out_onnx.is_file())
+            self.assertEqual(result["opset_version"], 17)
+            self.assertEqual(result["in_ch"], DEFAULT_IN_CHANNELS)
+            self.assertEqual(result["out_ch"], DEFAULT_OUT_CHANNELS)
+            self.assertTrue(result["verification"]["passed"])
+            self.assertLessEqual(result["verification"]["file_size_mb"], DEFAULT_MAX_SIZE_MB)
+            self.assertLessEqual(result["verification"]["max_abs_diff"], DEFAULT_MAX_PARITY_DIFF)
+
+            # Checkpoint save/load round-trip
+            ckpt_path = Path(tmp) / "fold0.pt"
+            torch.save({"studio_state_dict": models[0].state_dict()}, str(ckpt_path))
+            reloaded = load_studio_fold_model(ckpt_path, map_location="cpu")
+            with torch.no_grad():
+                ref = models[0](sample).numpy()
+                got = reloaded(sample).numpy()
+            np.testing.assert_allclose(got, ref, atol=1e-6)
+
+
+if __name__ == "__main__":
+    unittest.main()
