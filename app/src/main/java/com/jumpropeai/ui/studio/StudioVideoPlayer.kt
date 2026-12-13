@@ -1446,7 +1446,7 @@ private fun StudioTimestampAndBadgeOverlay(
     displayTimeMsProvider: () -> Long,
     durationMs: Long,
     result: VideoAnalysisResult?,
-    timelineMarkers: List<TimelineMarker>,
+    timelineMarkers: List<StudioTimelineMarker>,
     modifier: Modifier = Modifier
 ) {
     val currentTimeMs = displayTimeMsProvider()
