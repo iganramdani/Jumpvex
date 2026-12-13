@@ -68,10 +68,10 @@
   "metrics": {
     "negative_fp": 284,
     "promotion_status": "no_eligible_candidate",
-    "strict_acc": 0.729058,
+    "strict_acc": 72.9058,
     "total_gt": 4990,
     "total_pred": 4610,
-    "vol_acc": 0.923848
+    "vol_acc": 92.3848
   },
   "model_sha256": "missing",
   "notes": "Kaggle 2x-T4 Wave 16A: NEW ALL-TIME PF RECORD Strict 72.9058% (+1.32%), Vol 92.3848% (+1.64%), NegFP 284 (-6; 112031_395 <5FP, 065845_547 79->86/140). Fused 5-fold ONNX PASS (1.598 MB, diff=3.81e-06).",

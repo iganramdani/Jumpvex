@@ -303,10 +303,10 @@ class StudioMultiScaleGru(nn.Module):
             opt_leg_vol = torch.sqrt(opt_leg_var.clamp(min=1e-6)).squeeze(1).clamp(0.0, 8.0)
             opt_rope = normed[..., 19:20].transpose(1, 2)
             opt_rope_mu = F.avg_pool1d(opt_rope, kernel_size=31, stride=1, padding=15)
-            stance_w_mu = opt_rope_mu.squeeze(1).clamp(-8.0, 8.0)
+            opt_rope_leg_diff = (opt_rope_mu - opt_leg_mu).squeeze(1).clamp(-8.0, 8.0)
         else:
             opt_leg_vol = torch.zeros_like(wz_vol)
-            stance_w_mu = torch.zeros_like(wz_vol)
+            opt_rope_leg_diff = torch.zeros_like(wz_vol)
         # [SIG-10] (a) footPitch_LR_corr: 31-frame rolling correlation between ch08 & ch09 (AUROC 0.763)
         fp_l = normed[..., 8:9].transpose(1, 2)
         fp_r = normed[..., 9:10].transpose(1, 2)
@@ -381,7 +381,7 @@ class StudioMultiScaleGru(nn.Module):
             wri_per,                                                    # 18: 31-frame rolling wrist vertical cadence periodicity (AUC 0.797)
             wz_mu_out,                                                  # 19: 31-frame rolling mean of wristDiffZNorm (ch12, AUC 0.736)
             opt_leg_vol,                                                # 20: 31-frame rolling volatility of opticalKneeAnkleEnergy (ch18, inv AUC 0.826)
-            stance_w_mu,                                                # 21: 31-frame rolling mean of ch19 ankleStanceWidthNorm
+            opt_rope_leg_diff,                                          # 21: 31-frame rolling contrast (z_ch19 - z_ch18, AUROC 0.7909)
             foot_pitch_mu,                                              # 22: 31-frame rolling mean of bilateral foot pitch (ch08/ch09, AUC 0.622)
             foot_pitch_lr_corr,                                         # 23: [SIG-10] 31-frame rolling correlation between ch08 & ch09 (AUROC 0.763)
             ankle_lr_vcorr,                                             # 24: [SIG-10] 31-frame rolling correlation between L/R ankle velocities (AUROC 0.686)

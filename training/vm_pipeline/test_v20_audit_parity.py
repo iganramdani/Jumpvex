@@ -92,10 +92,10 @@ class TestV20AuditParity(unittest.TestCase):
         self.assertEqual(len(calibrate_ai08.filter_records_by_backbone(recs, "mlkit")), 1)
         self.assertEqual(len(calibrate_ai08.filter_records_by_backbone(recs, "both")), 3)
 
-    def test_kinematic_coupling_skew_parity_wrist_at_hip_and_stance_w_mu(self):
+    def test_kinematic_coupling_skew_parity_wrist_at_hip_and_opt_rope_leg_diff(self):
         # Training-serving skew guard: z-space wrist_at_hip must match physical ch20=0.10+/-0.40
         # under PF train stats (mean=0.3607, std=0.3865) and remain shift-invariant, while
-        # Lens #21 (stance_w_mu) must depend strictly on ch19 and stay invariant to ch18 chaos.
+        # Lens #21 (opt_rope_leg_diff) must reflect constructive z_ch19 - z_ch18 contrast.
         mean = torch.zeros(train_v20.NUM_CHANNELS)
         std = torch.ones(train_v20.NUM_CHANNELS)
         mean[20] = 0.3607
@@ -112,11 +112,11 @@ class TestV20AuditParity(unittest.TestCase):
         self.assertGreater(float(coup[0, 32, 29]), 0.999)
         self.assertAlmostEqual(float(coup[0, 32, 21]), 1.25, places=4)
 
-        # Perturbing ch18 (opticalKneeAnkleEnergy) must NOT alter Lens #21 (stance_w_mu)
+        # Increasing ch18 (opticalKneeAnkleEnergy) by +4.0 must reduce Lens #21 (z_ch19 - z_ch18) to -2.75
         x_ch18 = x.clone()
         x_ch18[0, :, 18] = 4.0
         coup_ch18 = studio._kinematic_coupling((x_ch18 - studio.norm_mean) / studio.norm_std)
-        self.assertTrue(torch.allclose(coup[..., 21], coup_ch18[..., 21], atol=1e-6))
+        self.assertAlmostEqual(float(coup_ch18[0, 32, 21]), -2.75, places=4)
 
         # Shifting both raw ch20 and norm_mean[20] by +50.0 must yield identical studio output
         studio_shift = train_v20.StudioMultiScaleGru(hidden=16).eval()

@@ -521,7 +521,7 @@ class TrainV20Tests(unittest.TestCase):
 
         self.assertGreater(float(c_pos[0, 32, 19]), float(c_neg[0, 32, 19]) + 2.0)  # wz_mu (ch12)
         self.assertGreater(float(c_neg[0, 32, 20]), float(c_pos[0, 32, 20]) + 0.8)  # opt_leg_vol (ch18 chaos)
-        self.assertGreater(float(c_pos[0, 32, 21]), float(c_neg[0, 32, 21]) + 2.0)  # stance_w_mu (ch19 rolling mean)
+        self.assertGreater(float(c_pos[0, 32, 21]), float(c_neg[0, 32, 21]) + 2.0)  # opt_rope_leg_diff (ch19 - ch18)
         self.assertGreater(float(c_pos[0, 32, 22]), float(c_neg[0, 32, 22]) + 1.5)  # foot_pitch_mu (ch08/ch09)
 
         # 3. Positive-only low-lift augmentation attenuates ch0..3 on positive windows and leaves hard-neg untouched

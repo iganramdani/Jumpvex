@@ -68,10 +68,10 @@
   "metrics": {
     "negative_fp": 314,
     "promotion_status": "no_eligible_candidate",
-    "strict_acc": 0.715431,
+    "strict_acc": 71.5431,
     "total_gt": 4990,
     "total_pred": 4558,
-    "vol_acc": 0.913427
+    "vol_acc": 91.3427
   },
   "model_sha256": "missing",
   "notes": "Kaggle 2x-T4 Wave 16B: REGRESSED Strict 71.5431% (-1.36%), Vol 91.3427%, NegFP 314 (+30) due to raw-zero ch19 masking forging narrow-stance negatives; 045635_193 stayed 0/86 due to shuffle_veto.",
