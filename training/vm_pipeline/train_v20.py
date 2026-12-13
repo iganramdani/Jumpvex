@@ -183,6 +183,7 @@ class StudioMultiScaleGru(nn.Module):
             self.clip_gate_head = nn.Sequential(
                 nn.Linear(hidden, gate_mid),
                 nn.SiLU(),
+                nn.Dropout(0.45),
                 nn.Linear(gate_mid, 1),
             )
         else:
@@ -412,7 +413,11 @@ class StudioMultiScaleGru(nn.Module):
             clip_gate_logit = self.clip_gate_head(global_ctx)
             if not torch.jit.is_tracing():
                 self._last_clip_gate_logit = clip_gate_logit
-            gate_bias = -F.softplus(-clip_gate_logit.clamp(-15.0, 15.0)).unsqueeze(1)
+            gate_bias = -F.softplus(-clip_gate_logit.clamp(-3.5, 3.5)).clamp(max=3.5).unsqueeze(1)
+            # Detach gate_bias during training (matching shuffle_veto) so focal/margin gradients cannot over-sharpen clip_gate_head;
+            # ONNX export runs in eval() mode so clip_gate_head stays mathematically connected to logits.
+            if self.training:
+                gate_bias = gate_bias.detach()
             logits = torch.cat([logits[..., :3] + gate_bias, logits[..., 3:]], dim=-1)
         elif not torch.jit.is_tracing():
             self._last_clip_gate_logit = None
@@ -1345,10 +1350,12 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                 if bool(global_gatekeeper) and float(clip_gate_weight) > 0.0 and gate_logit is not None:
                     valid_y0 = torch.where(mb_aug > 0, yb_aug[..., 0:1], torch.zeros_like(yb_aug[..., 0:1])).squeeze(-1)
                     clip_active = (valid_y0.max(dim=1).values > 0.5).float().unsqueeze(1)
+                    # Label smoothing (0.05 / 0.95) prevents clip_gate_head binary memorization on training folds
+                    clip_target = clip_active * 0.90 + 0.05
                     win_is_hn = frame_hn.squeeze(-1).any(dim=1, keepdim=True) if frame_hn.ndim == 3 else frame_hn.any(dim=1, keepdim=True)
                     gate_w = torch.where(win_is_hn & (clip_active < 0.5), torch.full_like(clip_active, 2.0), torch.ones_like(clip_active))
                     gate_bce = F.binary_cross_entropy_with_logits(
-                        gate_logit.clamp(-30.0, 30.0), clip_active, reduction='none'
+                        gate_logit.clamp(-30.0, 30.0), clip_target, reduction='none'
                     )
                     gate_loss = float(clip_gate_weight) * (gate_bce * gate_w).sum() / gate_w.sum().clamp(min=1.0)
                 studio_sup = f_loss + c_loss + ec_loss + m_loss + shuf_loss + sc_loss + gate_loss

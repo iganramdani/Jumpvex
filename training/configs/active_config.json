@@ -1,9 +1,9 @@
 {
-  "experiment_id": "exp-046a-v21-24ch-h48-freestyle-v20-clean-maskch19",
-  "parent_run_id": "kaggle-gpu-20261212-222217",
+  "experiment_id": "exp-047a-v21-24ch-h48-freestyle-v20-clean-ssl-distill",
+  "parent_run_id": "kaggle-gpu-20261213-101533",
   "author": "agent",
-  "hypothesis": "Training the proven exp-043A Pure Freestyle v20 baseline (ohem_top_frac=0.0, p_extra24_drop=0.25, soup_top_k=1, shuffle_veto=5.5/0.35, exclude_ijrc=true) on the cleaned intervals.csv with permanent ch19 masking (p_ch19_drop=1.0) will eliminate optical-rope shortcut collapse on unseen invisible-rope freestyle videos while keeping negative_fp <= 230.",
-  "code_diff_summary": "Wave 12 Slot A: clean intervals.csv hygiene fixes (clamped 5 boxing negatives, added VID_20261128_111648_840.mp4 negative) and exp-043A Pure Freestyle v20 baseline with p_ch19_drop=1.0 (mask_ch19=True) and Wave 12 features disabled.",
+  "hypothesis": "Isolating per-fold Masked Motion SSL (25 epochs, mask_ratio=0.30) and refit OOF Distillation (alpha=0.30) on the clean mask_ch19 baseline with global_gatekeeper=false will recover the 83 positive jumps zeroed by the unregularized Wave 12 gatekeeper (055703_487, 052607_947) and push Pure Freestyle OOF StrictAcc above 73.0%.",
+  "code_diff_summary": "Wave 13 Slot A: clean mask_ch19 + Masked Motion SSL 25ep + OOF Distillation alpha=0.30 with global_gatekeeper=false.",
   "model": {
     "studio_arch": "v20",
     "studio_hidden": 48,
@@ -46,9 +46,9 @@
     "feature_noise_std": 0.06,
     "time_mask_prob": 0.1,
     "exclude_ijrc": true,
-    "ssl_pretrain_epochs": 0,
+    "ssl_pretrain_epochs": 25,
     "ssl_mask_ratio": 0.3,
-    "distill_alpha": 0.0,
+    "distill_alpha": 0.3,
     "distill_temp": 2.0
   }
 }
