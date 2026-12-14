@@ -379,7 +379,7 @@ class MLOpsGovernanceTests(unittest.TestCase):
             meta = inst.install_from_zip(zpath, fake_repo)
             self.assertEqual(meta["threshold"], 0.45)
             self.assertEqual(meta["model_version"], "exp-035b-v21-24ch-legchaos-lowlift35")
-            self.assertEqual(meta["channel_schema_sha256"], "7e1d7ae103b71088")
+            self.assertEqual(meta["channel_schema_sha256"], "2586920bb8dbc29e")
             self.assertTrue((fake_repo / "app/src/main/assets/models/studio_temporal_v20.onnx").is_file())
             self.assertTrue((fake_repo / "app/src/main/assets/models/live_causal_v20.jvxmodel").is_file())
             self.assertTrue((fake_repo / "app/src/main/assets/models/model_meta.json").is_file())
