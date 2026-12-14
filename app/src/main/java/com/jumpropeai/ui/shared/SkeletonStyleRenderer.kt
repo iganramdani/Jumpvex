@@ -7,6 +7,7 @@ import android.graphics.Path
 import android.graphics.RectF
 import com.jumpropeai.ai.BodyLandmark
 import com.jumpropeai.ai.PoseFrame
+import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
@@ -347,6 +348,32 @@ class SkeletonStyleRenderer {
                 }
             }
         }
+
+        const val WRIST_RIBBON_LEN = 6
+        const val LANDING_WAVE_DURATION_MS = 380L
+        const val BROADCAST_POP_DURATION_MS = 220L
+
+        /**
+         * Deterministic cubic ease-out progress in [0, 1] for broadcast landing shockwave rings.
+         * Returns -1f outside the active window so callers skip drawing with zero allocations.
+         */
+        fun computeLandingShockwaveProgress(elapsedMs: Long): Float {
+            if (elapsedMs < 0L || elapsedMs > LANDING_WAVE_DURATION_MS) return -1f
+            val t = (elapsedMs.toFloat() / LANDING_WAVE_DURATION_MS.toFloat()).coerceIn(0f, 1f)
+            val inv = 1f - t
+            return (1f - inv * inv * inv).coerceIn(0f, 1f)
+        }
+
+        /**
+         * Deterministic broadcast counter/trick badge spring-overshoot scale (1.0 -> ~1.16 -> 1.0).
+         */
+        fun computeBroadcastPopScale(elapsedMs: Long): Float {
+            if (elapsedMs < 0L || elapsedMs >= BROADCAST_POP_DURATION_MS) return 1f
+            val t = (elapsedMs.toFloat() / BROADCAST_POP_DURATION_MS.toFloat()).coerceIn(0f, 1f)
+            val envelope = (1f - t) * (1f - t)
+            val pulse = sin(t * PI.toFloat()).coerceAtLeast(0f)
+            return (1f + 0.22f * pulse * envelope).coerceIn(1f, 1.22f)
+        }
     }
 
     // Adaptive One-Euro smoother for crisp zero-jitter stillness + zero-lag jump tracking
@@ -417,6 +444,23 @@ class SkeletonStyleRenderer {
     private val scratchPath = Path()
     private val scratchRect = RectF()
 
+    // Pre-allocated Zero-GC Broadcast Kinetic FX buffers (Wrist Motion Ribbon + Landing Shockwave)
+    private val leftWristRibbonX = FloatArray(WRIST_RIBBON_LEN)
+    private val leftWristRibbonY = FloatArray(WRIST_RIBBON_LEN)
+    private val leftWristRibbonValid = BooleanArray(WRIST_RIBBON_LEN)
+    private val rightWristRibbonX = FloatArray(WRIST_RIBBON_LEN)
+    private val rightWristRibbonY = FloatArray(WRIST_RIBBON_LEN)
+    private val rightWristRibbonValid = BooleanArray(WRIST_RIBBON_LEN)
+    private var wristRibbonHead = 0
+    private var wristRibbonCount = 0
+    private var lastWristRibbonTsMs = Long.MIN_VALUE
+
+    private var prevAirborneForWave = false
+    private var landingWaveStartTsMs = Long.MIN_VALUE
+    private var landingWaveX = 0f
+    private var landingWaveY = 0f
+    private var landingWaveUnit = 1f
+
     fun reset() {
         smoother.reset()
         refTorsoH = 0f
@@ -436,6 +480,145 @@ class SkeletonStyleRenderer {
         ponytailLagY = 0f
         ponytailVelX = 0f
         ponytailVelY = 0f
+        resetBroadcastKineticFxState()
+    }
+
+    private fun resetBroadcastKineticFxState() {
+        wristRibbonHead = 0
+        wristRibbonCount = 0
+        lastWristRibbonTsMs = Long.MIN_VALUE
+        for (i in 0 until WRIST_RIBBON_LEN) {
+            leftWristRibbonValid[i] = false
+            rightWristRibbonValid[i] = false
+        }
+        prevAirborneForWave = false
+        landingWaveStartTsMs = Long.MIN_VALUE
+        landingWaveX = 0f
+        landingWaveY = 0f
+        landingWaveUnit = 1f
+    }
+
+    private fun updateBroadcastKineticFxState(timestampMs: Long, isAirborne: Boolean, u: Float) {
+        if (lastWristRibbonTsMs != Long.MIN_VALUE) {
+            val dtMs = timestampMs - lastWristRibbonTsMs
+            if (dtMs < 0L || dtMs > 350L) {
+                resetBroadcastKineticFxState()
+            }
+        }
+        lastWristRibbonTsMs = timestampMs
+
+        val lwIdx = BodyLandmark.LEFT_WRIST.ordinal
+        val rwIdx = BodyLandmark.RIGHT_WRIST.ordinal
+        val lwOk = valid[lwIdx] && px[lwIdx].isFinite() && py[lwIdx].isFinite()
+        val rwOk = valid[rwIdx] && px[rwIdx].isFinite() && py[rwIdx].isFinite()
+
+        leftWristRibbonX[wristRibbonHead] = if (lwOk) px[lwIdx] else 0f
+        leftWristRibbonY[wristRibbonHead] = if (lwOk) py[lwIdx] else 0f
+        leftWristRibbonValid[wristRibbonHead] = lwOk
+        rightWristRibbonX[wristRibbonHead] = if (rwOk) px[rwIdx] else 0f
+        rightWristRibbonY[wristRibbonHead] = if (rwOk) py[rwIdx] else 0f
+        rightWristRibbonValid[wristRibbonHead] = rwOk
+        wristRibbonHead = (wristRibbonHead + 1) % WRIST_RIBBON_LEN
+        if (wristRibbonCount < WRIST_RIBBON_LEN) wristRibbonCount++
+
+        if (prevAirborneForWave && !isAirborne) {
+            val laIdx = BodyLandmark.LEFT_ANKLE.ordinal
+            val raIdx = BodyLandmark.RIGHT_ANKLE.ordinal
+            val laOk = valid[laIdx] && px[laIdx].isFinite() && py[laIdx].isFinite()
+            val raOk = valid[raIdx] && px[raIdx].isFinite() && py[raIdx].isFinite()
+            if (laOk || raOk) {
+                landingWaveX = when {
+                    laOk && raOk -> 0.5f * (px[laIdx] + px[raIdx])
+                    laOk -> px[laIdx]
+                    else -> px[raIdx]
+                }
+                landingWaveY = when {
+                    laOk && raOk -> max(py[laIdx], py[raIdx]) + 4f * u
+                    laOk -> py[laIdx] + 4f * u
+                    else -> py[raIdx] + 4f * u
+                }
+                landingWaveUnit = u.coerceIn(0.35f, 4.5f)
+                landingWaveStartTsMs = timestampMs
+            }
+        }
+        prevAirborneForWave = isAirborne
+    }
+
+    private fun drawBroadcastLandingShockwave(
+        canvas: Canvas,
+        timestampMs: Long,
+        leftAccent: Int,
+        rightAccent: Int
+    ) {
+        if (landingWaveStartTsMs == Long.MIN_VALUE) return
+        val progress = computeLandingShockwaveProgress(timestampMs - landingWaveStartTsMs)
+        if (progress < 0f) return
+
+        val fade = (1f - progress) * (1f - progress)
+        if (fade <= 0.02f) return
+
+        val rx = (12f + 36f * progress) * landingWaveUnit
+        val ry = rx * 0.36f
+        val ringColor = lerpArgb(leftAccent, rightAccent, 0.5f)
+
+        // Outer soft broadcast glow ring
+        scratchRect.set(landingWaveX - rx, landingWaveY - ry, landingWaveX + rx, landingWaveY + ry)
+        glowPaint.strokeWidth = (4.2f * landingWaveUnit * (1f - 0.45f * progress)).coerceAtLeast(1.2f)
+        glowPaint.color = withAlpha(ringColor, (125f * fade).toInt())
+        canvas.drawOval(scratchRect, glowPaint)
+
+        // Crisp inner core ring
+        val innerRx = rx * 0.72f
+        val innerRy = ry * 0.72f
+        scratchRect.set(
+            landingWaveX - innerRx,
+            landingWaveY - innerRy,
+            landingWaveX + innerRx,
+            landingWaveY + innerRy
+        )
+        accentStrokePaint.strokeWidth = (2.0f * landingWaveUnit * (1f - 0.35f * progress)).coerceAtLeast(1.0f)
+        accentStrokePaint.color = withAlpha(ICE_WHITE, (185f * fade).toInt())
+        canvas.drawOval(scratchRect, accentStrokePaint)
+    }
+
+    private fun drawSingleWristRibbon(
+        canvas: Canvas,
+        xs: FloatArray,
+        ys: FloatArray,
+        valids: BooleanArray,
+        accentColor: Int,
+        u: Float
+    ) {
+        if (wristRibbonCount < 2) return
+        val startIdx = (wristRibbonHead - wristRibbonCount + WRIST_RIBBON_LEN) % WRIST_RIBBON_LEN
+        val minStepSq = (2.5f * u) * (2.5f * u)
+        for (k in 0 until wristRibbonCount - 1) {
+            val i0 = (startIdx + k) % WRIST_RIBBON_LEN
+            val i1 = (startIdx + k + 1) % WRIST_RIBBON_LEN
+            if (!valids[i0] || !valids[i1]) continue
+            val dx = xs[i1] - xs[i0]
+            val dy = ys[i1] - ys[i0]
+            if (dx * dx + dy * dy < minStepSq) continue
+            val frac = (k + 1).toFloat() / (wristRibbonCount - 1).toFloat()
+            val alphaOuter = (95f * frac * frac).toInt().coerceIn(8, 105)
+            val alphaCore = (195f * frac * frac).toInt().coerceIn(16, 205)
+            glowPaint.strokeWidth = ((2.2f + 4.0f * frac) * u).coerceAtLeast(1.5f)
+            glowPaint.color = withAlpha(accentColor, alphaOuter)
+            canvas.drawLine(xs[i0], ys[i0], xs[i1], ys[i1], glowPaint)
+            accentStrokePaint.strokeWidth = ((1.0f + 1.8f * frac) * u).coerceAtLeast(1.0f)
+            accentStrokePaint.color = withAlpha(lerpArgb(accentColor, ICE_WHITE, 0.45f), alphaCore)
+            canvas.drawLine(xs[i0], ys[i0], xs[i1], ys[i1], accentStrokePaint)
+        }
+    }
+
+    private fun drawBroadcastWristRibbons(
+        canvas: Canvas,
+        leftAccent: Int,
+        rightAccent: Int,
+        u: Float
+    ) {
+        drawSingleWristRibbon(canvas, leftWristRibbonX, leftWristRibbonY, leftWristRibbonValid, leftAccent, u)
+        drawSingleWristRibbon(canvas, rightWristRibbonX, rightWristRibbonY, rightWristRibbonValid, rightAccent, u)
     }
 
     fun draw(
@@ -638,11 +821,18 @@ class SkeletonStyleRenderer {
         // Apply online anatomical rig length clamp to eliminate stretched arms or giant shoes
         applyAnatomicalRigClamp(torsoH)
 
+        // Update Zero-GC Broadcast Kinetic FX (Wrist Motion Ribbons + Landing Shockwave)
+        updateBroadcastKineticFxState(timestampMs, isAirborne, u)
+
         // [UI-07 / UI-14] Pro 14-Point Biomechanical Wireframe ("Standard")
         if (style == SkeletonStyle.PRO_WIREFRAME) {
             val wireAlpha = (fadeAlpha.coerceIn(0f, 1f) * 255f).toInt()
             val saveCount = if (wireAlpha < 255) canvas.saveLayerAlpha(destRect, wireAlpha) else -1
             try {
+                val wireLeft = if (isAsymmetryOrTripAlert) SkeletonCoordinateMapper.ALERT_ASYMMETRY_TRIP_COLOR else SkeletonCoordinateMapper.LEFT_LIMB_COLOR
+                val wireRight = if (isAsymmetryOrTripAlert) SkeletonCoordinateMapper.ALERT_ASYMMETRY_TRIP_COLOR else SkeletonCoordinateMapper.RIGHT_LIMB_COLOR
+                drawBroadcastLandingShockwave(canvas, timestampMs, wireLeft, wireRight)
+                drawBroadcastWristRibbons(canvas, wireLeft, wireRight, u)
                 drawCoreChain2DSkeleton(
                     canvas = canvas,
                     scaledWidth = scaledWidth,
@@ -681,6 +871,10 @@ class SkeletonStyleRenderer {
             } else {
                 lerpArgb(pal.rightAccent, pal.airborneBoost, airborneGlow * 0.35f)
             }
+
+            // 0. Broadcast deterministic landing shockwave + glowing wrist motion ribbons
+            drawBroadcastLandingShockwave(canvas, timestampMs, leftAccent, rightAccent)
+            drawBroadcastWristRibbons(canvas, leftAccent, rightAccent, u)
 
             // 1. Dual-tone kinetic airborne trails behind limbs
             drawDualToneAirborneTrails(
@@ -1543,8 +1737,17 @@ class SkeletonStyleRenderer {
         val midZ = ropeArcZ[ROPE_ARC_SEGMENTS / 2]
         val isFront = midZ >= 0f
         val baseStroke = (min(width, height) * 0.0065f).coerceIn(2.5f, 7f)
-        ropeArcPaint.strokeWidth = if (isFront) baseStroke * 1.25f else baseStroke * 0.8f
-        ropeArcPaint.color = withAlpha(CHROMA_SAFE_MINT, if (isFront) 215 else 105)
+        val coreStroke = if (isFront) baseStroke * 1.25f else baseStroke * 0.8f
+        val arcTint = if (isFront) lerpArgb(CHROMA_SAFE_MINT, ICE_WHITE, 0.28f) else CHROMA_SAFE_MINT
+
+        // Outer broadcast glow pass (Zero-GC reuse of ropeArcPaint)
+        ropeArcPaint.strokeWidth = coreStroke * 2.35f
+        ropeArcPaint.color = withAlpha(CHROMA_SAFE_MINT, if (isFront) 78 else 36)
+        canvas.drawPath(ropeArcPath, ropeArcPaint)
+
+        // Crisp inner core pass
+        ropeArcPaint.strokeWidth = coreStroke
+        ropeArcPaint.color = withAlpha(arcTint, if (isFront) 232 else 118)
         canvas.drawPath(ropeArcPath, ropeArcPaint)
     }
 

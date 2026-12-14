@@ -64,6 +64,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
@@ -1450,8 +1451,13 @@ private fun StudioTimestampAndBadgeOverlay(
     modifier: Modifier = Modifier
 ) {
     val currentTimeMs = displayTimeMsProvider()
-    val nearEvent = findNearestEvent(result?.telemetryEvents, currentTimeMs, maxDeltaMs = 120L)
-    val nearMarker = findNearestMarker(timelineMarkers, currentTimeMs, maxDeltaMs = 140L)
+    val nearEvent = findNearestEvent(result?.telemetryEvents, currentTimeMs, maxDeltaMs = 220L)
+    val nearMarker = findNearestMarker(timelineMarkers, currentTimeMs, maxDeltaMs = 360L)
+    val liveRpm = if (result != null) {
+        resolveCadenceRpm(result.telemetryEvents, currentTimeMs, result.averageRpm).toInt()
+    } else {
+        0
+    }
     val pillColor = when (nearMarker?.type) {
         TimelineMarkerType.TRIP -> TripMarkerCoral
         TimelineMarkerType.TRICK -> TrickMarkerGold
@@ -1464,46 +1470,86 @@ private fun StudioTimestampAndBadgeOverlay(
             append(nearMarker.label)
         }
     }
+    val popElapsedMs = when {
+        nearEvent != null -> (currentTimeMs - nearEvent.timestampMs).coerceAtLeast(0L)
+        nearMarker != null -> (currentTimeMs - nearMarker.timestampMs).coerceAtLeast(0L)
+        else -> SkeletonStyleRenderer.BROADCAST_POP_DURATION_MS
+    }
+    val popScale = SkeletonStyleRenderer.computeBroadcastPopScale(popElapsedMs)
+
     Column(
-        verticalArrangement = Arrangement.spacedBy(4.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp),
         modifier = modifier
     ) {
+        // Broadcast VAR Timecode + Live RPM Scorebug
         Surface(
             shape = CircleShape,
-            color = DeepMidnight.copy(alpha = 0.82f),
-            border = BorderStroke(1.dp, IceMint.copy(alpha = 0.5f))
+            color = DeepMidnight.copy(alpha = 0.86f),
+            border = BorderStroke(1.dp, IceMint.copy(alpha = 0.55f))
         ) {
-            Text(
-                text = String.format(
-                    Locale.US,
-                    "%05.2fs / %.1fs",
-                    currentTimeMs / 1000.0,
-                    durationMs / 1000.0
-                ),
-                color = IceMint,
-                style = TextStyle(
-                    fontFamily = FontFamily.Monospace,
-                    fontFeatureSettings = "tnum",
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold
-                ),
-                maxLines = 1,
-                softWrap = false,
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .background(
+                            color = if (nearMarker?.type == TimelineMarkerType.TRIP) TripMarkerCoral else IceMint,
+                            shape = CircleShape
+                        )
+                )
+                Text(
+                    text = String.format(
+                        Locale.US,
+                        "%05.2fs / %.1fs",
+                        currentTimeMs / 1000.0,
+                        durationMs / 1000.0
+                    ),
+                    color = IceMint,
+                    style = TextStyle(
+                        fontFamily = FontFamily.Monospace,
+                        fontFeatureSettings = "tnum",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    ),
+                    maxLines = 1,
+                    softWrap = false
+                )
+                if (liveRpm > 0) {
+                    Text(
+                        text = "$liveRpm RPM",
+                        color = Color.White.copy(alpha = 0.92f),
+                        style = TextStyle(
+                            fontFamily = FontFamily.Monospace,
+                            fontFeatureSettings = "tnum",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        ),
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            }
         }
+        // Deterministic Broadcast Spring-Pop Jump & Trick Pill
         if (badgeText.isNotEmpty()) {
             Surface(
                 shape = CircleShape,
-                color = DeepMidnight.copy(alpha = 0.82f),
+                color = DeepMidnight.copy(alpha = 0.90f),
                 border = BorderStroke(
-                    1.dp,
+                    1.2.dp,
                     when (nearMarker?.type) {
-                        TimelineMarkerType.TRIP -> TripMarkerCoral.copy(alpha = 0.8f)
-                        TimelineMarkerType.TRICK -> TrickMarkerGold.copy(alpha = 0.8f)
-                        null -> IceMint.copy(alpha = 0.5f)
+                        TimelineMarkerType.TRIP -> TripMarkerCoral.copy(alpha = 0.9f)
+                        TimelineMarkerType.TRICK -> TrickMarkerGold.copy(alpha = 0.9f)
+                        null -> IceMint.copy(alpha = 0.65f)
                     }
-                )
+                ),
+                modifier = Modifier.graphicsLayer {
+                    scaleX = popScale
+                    scaleY = popScale
+                }
             ) {
                 Text(
                     text = badgeText,
@@ -1511,12 +1557,12 @@ private fun StudioTimestampAndBadgeOverlay(
                     style = TextStyle(
                         fontFeatureSettings = "tnum",
                         fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.ExtraBold
                     ),
                     maxLines = 1,
                     softWrap = false,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                 )
             }
         }
