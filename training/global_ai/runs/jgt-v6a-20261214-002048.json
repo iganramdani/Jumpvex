@@ -1,0 +1,261 @@
+{
+  "run_id": "jgt-v6a-20261214-002048",
+  "timestamp_utc": "2026-12-14T00:30:22.916801+00:00",
+  "status": "COMPLETED",
+  "slot": "A",
+  "mode": "A_MURNI",
+  "git_commit": "9142bbb",
+  "experiment_id": "jgt-v6a-murni-exact-v3-yolo11x-bpraft",
+  "parent_run_id": "jgt-v3-colab-t4",
+  "config_sha256": "deed4a2bbe0ed25a",
+  "hypothesis": "Restoring 100% verbatim JGT-v3 local 2s YIN + GPU Sym-SSM prior, savgol_filter kinematics, STFT audio, zero-init residual heads, and lr=8e-4 onto cached YOLO11x-Pose + MediaPipe + Bandpass RAFT (1.2-4.8 Hz) in 2x T4 parallel will beat the 89.99% JGT-v3 all-time champion.",
+  "code_diff_summary": "JGT-v6 Slot A (Murni): Exact JGT-v3 physics core ported onto dual-backbone 2x T4 parallel (YOLO11x-Pose on GPU-0, MediaPipe on GPU-1) + Bandpass RAFT + dual Zero-Leakage and v3-Parity reporting.",
+  "metrics": {
+    "strict_acc": 90.0,
+    "mae": 5.09,
+    "winner_label": "Cross-Backbone 40% YL / 60% MP",
+    "zero_leak_strict_acc": 89.31,
+    "zero_leak_mae": 5.44,
+    "zero_leak_label": "MediaPipe + BP-RAFT",
+    "v3_parity_strict_acc": 90.0,
+    "v3_parity_mae": 5.09,
+    "v3_parity_label": "Cross-Backbone 40% YL / 60% MP",
+    "yolo_strict_acc": 88.25,
+    "mp_strict_acc": 89.82,
+    "cross50_strict_acc": 89.8,
+    "tier1_strict_acc": 90.6,
+    "tier1_mae": 5.27,
+    "tier1_videos": 23,
+    "tier1_total": 61,
+    "neg_fp": null,
+    "runtime_sec": 508.1
+  },
+  "folds": {
+    "A_MURNI YOLO11x+BP-RAFT": {
+      "fold_0": {
+        "zero_leak_strict_acc": 90.14,
+        "v3_parity_strict_acc": 93.5
+      },
+      "fold_1": {
+        "zero_leak_strict_acc": 82.84,
+        "v3_parity_strict_acc": 85.47
+      },
+      "fold_2": {
+        "zero_leak_strict_acc": 80.39,
+        "v3_parity_strict_acc": 80.64
+      },
+      "fold_3": {
+        "zero_leak_strict_acc": 90.95,
+        "v3_parity_strict_acc": 91.46
+      },
+      "fold_4": {
+        "zero_leak_strict_acc": 81.9,
+        "v3_parity_strict_acc": 83.17
+      }
+    },
+    "A_MURNI MP+BP-RAFT": {
+      "fold_0": {
+        "zero_leak_strict_acc": 92.59,
+        "v3_parity_strict_acc": 93.46
+      },
+      "fold_1": {
+        "zero_leak_strict_acc": 88.6,
+        "v3_parity_strict_acc": 89.75
+      },
+      "fold_2": {
+        "zero_leak_strict_acc": 82.5,
+        "v3_parity_strict_acc": 83.12
+      },
+      "fold_3": {
+        "zero_leak_strict_acc": 91.48,
+        "v3_parity_strict_acc": 91.3
+      },
+      "fold_4": {
+        "zero_leak_strict_acc": 87.05,
+        "v3_parity_strict_acc": 87.18
+      }
+    }
+  },
+  "hardest_videos": [
+    {
+      "video_id": "VID_20261123_040449_013",
+      "gt": 108,
+      "pred": 78.3,
+      "yolo_pred": 81.8,
+      "mp_pred": 74.8,
+      "abs_err": 29.7
+    },
+    {
+      "video_id": "VID_20261122_055205_353",
+      "gt": 41,
+      "pred": 66.6,
+      "yolo_pred": 68.9,
+      "mp_pred": 64.3,
+      "abs_err": 25.6
+    },
+    {
+      "video_id": "VID_20261123_040328_280",
+      "gt": 92,
+      "pred": 66.6,
+      "yolo_pred": 66.8,
+      "mp_pred": 66.4,
+      "abs_err": 25.4
+    },
+    {
+      "video_id": "VID_20261122_052613_168",
+      "gt": 30,
+      "pred": 50.3,
+      "yolo_pred": 53.7,
+      "mp_pred": 46.8,
+      "abs_err": 20.3
+    },
+    {
+      "video_id": "VID_20261122_054519_197",
+      "gt": 10,
+      "pred": 24.5,
+      "yolo_pred": 23.0,
+      "mp_pred": 25.9,
+      "abs_err": 14.5
+    },
+    {
+      "video_id": "VID_20261123_080907_287",
+      "gt": 51,
+      "pred": 38.7,
+      "yolo_pred": 34.6,
+      "mp_pred": 42.8,
+      "abs_err": 12.3
+    },
+    {
+      "video_id": "VID_20261123_040633_539",
+      "gt": 61,
+      "pred": 51.4,
+      "yolo_pred": 45.7,
+      "mp_pred": 57.1,
+      "abs_err": 9.6
+    },
+    {
+      "video_id": "VID_20261122_054403_520",
+      "gt": 144,
+      "pred": 134.8,
+      "yolo_pred": 140.8,
+      "mp_pred": 128.8,
+      "abs_err": 9.2
+    },
+    {
+      "video_id": "VID_20261122_112203_489",
+      "gt": 42,
+      "pred": 32.9,
+      "yolo_pred": 33.7,
+      "mp_pred": 32.0,
+      "abs_err": 9.1
+    },
+    {
+      "video_id": "VID_20261123_041631_919",
+      "gt": 96,
+      "pred": 87.9,
+      "yolo_pred": 88.2,
+      "mp_pred": 87.6,
+      "abs_err": 8.1
+    },
+    {
+      "video_id": "VID_20261122_055036_328",
+      "gt": 71,
+      "pred": 78.5,
+      "yolo_pred": 80.4,
+      "mp_pred": 76.6,
+      "abs_err": 7.5
+    },
+    {
+      "video_id": "VID_20261123_041423_990",
+      "gt": 90,
+      "pred": 82.6,
+      "yolo_pred": 84.1,
+      "mp_pred": 81.0,
+      "abs_err": 7.4
+    }
+  ],
+  "notes": "",
+  "parent_diff": {
+    "baseline_run_id": "jgt-v3-colab-t4",
+    "strict_acc_delta": 0.01,
+    "v3_parity_strict_acc_delta": 0.01,
+    "mae_delta": -0.01,
+    "tier1_strict_acc_delta": -1.19,
+    "improved_videos": [],
+    "regressed_videos": [
+      {
+        "video_id": "VID_20261123_040449_013",
+        "baseline_err": 0.0,
+        "current_err": 29.7,
+        "delta_err": 29.7
+      },
+      {
+        "video_id": "VID_20261122_055205_353",
+        "baseline_err": 0.0,
+        "current_err": 25.6,
+        "delta_err": 25.6
+      },
+      {
+        "video_id": "VID_20261123_040328_280",
+        "baseline_err": 0.0,
+        "current_err": 25.4,
+        "delta_err": 25.4
+      },
+      {
+        "video_id": "VID_20261122_052613_168",
+        "baseline_err": 0.0,
+        "current_err": 20.3,
+        "delta_err": 20.3
+      },
+      {
+        "video_id": "VID_20261122_054519_197",
+        "baseline_err": 0.0,
+        "current_err": 14.5,
+        "delta_err": 14.5
+      }
+    ]
+  },
+  "champion_diff": {
+    "baseline_run_id": "jgt-v3-colab-t4",
+    "strict_acc_delta": 0.01,
+    "v3_parity_strict_acc_delta": 0.01,
+    "mae_delta": -0.01,
+    "tier1_strict_acc_delta": -1.19,
+    "improved_videos": [],
+    "regressed_videos": [
+      {
+        "video_id": "VID_20261123_040449_013",
+        "baseline_err": 0.0,
+        "current_err": 29.7,
+        "delta_err": 29.7
+      },
+      {
+        "video_id": "VID_20261122_055205_353",
+        "baseline_err": 0.0,
+        "current_err": 25.6,
+        "delta_err": 25.6
+      },
+      {
+        "video_id": "VID_20261123_040328_280",
+        "baseline_err": 0.0,
+        "current_err": 25.4,
+        "delta_err": 25.4
+      },
+      {
+        "video_id": "VID_20261122_052613_168",
+        "baseline_err": 0.0,
+        "current_err": 20.3,
+        "delta_err": 20.3
+      },
+      {
+        "video_id": "VID_20261122_054519_197",
+        "baseline_err": 0.0,
+        "current_err": 14.5,
+        "delta_err": 14.5
+      }
+    ]
+  },
+  "sanity_flags": [
+    "NEW_CHAMPION: +0.01% over jgt-v3-colab-t4"
+  ]
+}

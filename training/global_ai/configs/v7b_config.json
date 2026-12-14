@@ -1,0 +1,40 @@
+{
+  "experiment_id": "jgt-v7b-brutal-path1-dinov2-var-camera",
+  "parent_run_id": "jgt-v6b-20261214-002404",
+  "slot": "B",
+  "mode": "B_BRUTAL",
+  "author": "agent",
+  "hypothesis": "Layering 5 FPS DINOv2-Small (vit_small_patch14_dinov2) visual VAR camera embeddings with strictly zero-leakage fold-local PCA-16 onto the exact JGT-v7A Path-1 engine will resolve side-swing and tutorial/outro overcounts (052613_168, 055205_353, 054519_197) and push Zero-Leakage OOF toward 93%+ while permanently caching DINOv2 embeddings for v8.",
+  "code_diff_summary": "JGT-v7 Slot B (Brutal): Exact JGT-v7A Path-1 engine + 5 FPS DINOv2-Small FP16 visual VAR camera extraction & permanent /kaggle/working/dinov2_cache/ + zero-leakage fold-local PCA-16.",
+  "architecture": {
+    "backbones": ["YOLO11x-Pose-FP16", "MediaPipe-24ch"],
+    "optical_flow": "RAFT-Small-Bandpass-1.2-4.8Hz",
+    "visual_var_camera": "DINOv2-Small-vits14-5fps-FoldLocal-PCA16",
+    "temporal_models": ["TCN-Residual", "BiGRU-Residual", "ZeroInit-ConvNeXt-1D"],
+    "head_init": "zero_init_exp_delta_gate_bias_3.0"
+  },
+  "physics_prior": {
+    "local_yin_window_sec": 2.0,
+    "raft_fused_local_yin": true,
+    "yin_octave_ratio_raft": 0.55,
+    "jury1_peak_density_blend": 0.65,
+    "sym_ssm_raft_dedup_yolo": true
+  },
+  "training": {
+    "cv_folds": 5,
+    "epochs": 45,
+    "grad_accum_batch_size": 4,
+    "lr": 0.0005,
+    "swa_last_epochs": 10,
+    "loss": "smooth_l1_beta2",
+    "delta_l2_anchor": 0.08,
+    "machine_shape": "Gpu",
+    "parallel_gpus": 2
+  },
+  "data": {
+    "benchmark_positives": 61,
+    "benchmark_total_gt": 3106,
+    "kaggle_dataset": "iganramdani/jumpvex-global-mp4-v4",
+    "pose_cache_kernel": "iganramdani/jumpvex-global-teacher-v4"
+  }
+}

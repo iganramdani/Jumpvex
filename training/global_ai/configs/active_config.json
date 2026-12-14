@@ -1,28 +1,33 @@
 {
-  "experiment_id": "jgt-v6a-murni-exact-v3-yolo11x-bpraft",
-  "parent_run_id": "jgt-v3-colab-t4",
+  "experiment_id": "jgt-v7a-murni-path1-5fixes-swa-j1prior",
+  "parent_run_id": "jgt-v6b-20261214-002404",
   "slot": "A",
   "mode": "A_MURNI",
   "author": "agent",
-  "hypothesis": "Restoring 100% verbatim JGT-v3 local 2s YIN + GPU Sym-SSM prior, savgol_filter kinematics, STFT audio, zero-init residual heads, and lr=8e-4 onto cached YOLO11x-Pose + MediaPipe + Bandpass RAFT (1.2-4.8 Hz) in 2x T4 parallel will beat the 89.99% JGT-v3 all-time champion.",
-  "code_diff_summary": "JGT-v6 Slot A (Murni): Exact JGT-v3 physics core ported onto dual-backbone 2x T4 parallel (YOLO11x-Pose on GPU-0, MediaPipe on GPU-1) + Bandpass RAFT + dual Zero-Leakage and v3-Parity reporting.",
+  "hypothesis": "Applying all 5 forensic Path-1 fixes (gate bias 3.0, Jury-1 peak-density prior + RAFT-fused de-duplicated Sym-SSM, fair Huber jump loss, bs=4/45ep + 10-ep SWA, and RAFT-aware octave_ratio=0.55) will make YOLO11x neural strictly beat Jury 1 (90.05%) and push Zero-Leakage OOF above 91.5%.",
+  "code_diff_summary": "JGT-v7 Slot A (Murni): Pure Path-1 forensic fixes on 3-Arch (TCN+BiGRU+ConvNeXt-1D) 2x T4 parallel without new feature extraction.",
   "architecture": {
     "backbones": ["YOLO11x-Pose-FP16", "MediaPipe-24ch"],
     "optical_flow": "RAFT-Small-Bandpass-1.2-4.8Hz",
-    "temporal_models": ["TCN-Residual", "BiGRU-Residual"],
-    "head_init": "zero_init_exp_delta"
+    "visual_var_camera": "none",
+    "temporal_models": ["TCN-Residual", "BiGRU-Residual", "ZeroInit-ConvNeXt-1D"],
+    "head_init": "zero_init_exp_delta_gate_bias_3.0"
   },
   "physics_prior": {
     "local_yin_window_sec": 2.0,
-    "sym_ssm_gpu": true,
-    "savgol_derivatives": true,
-    "audio_stft_band_hz": [2500, 7500]
+    "raft_fused_local_yin": true,
+    "yin_octave_ratio_raft": 0.55,
+    "jury1_peak_density_blend": 0.65,
+    "sym_ssm_raft_dedup_yolo": true
   },
   "training": {
     "cv_folds": 5,
-    "lr": 0.0008,
+    "epochs": 45,
+    "grad_accum_batch_size": 4,
+    "lr": 0.0005,
+    "swa_last_epochs": 10,
+    "loss": "smooth_l1_beta2",
     "delta_l2_anchor": 0.08,
-    "hard_negatives_count": 0,
     "machine_shape": "Gpu",
     "parallel_gpus": 2
   },
