@@ -48,18 +48,24 @@ def _api_json(url: str, headers: dict[str, str], body: dict | None = None, metho
 
 def upload_blob(username: str, api_key: str, file_path: pathlib.Path) -> str:
     """Two-step Kaggle GCS blob upload returning the upload token."""
-    size = file_path.stat().st_size
+    size = int(file_path.stat().st_size)
     mtime = int(file_path.stat().st_mtime)
     hdr = _auth_header(username, api_key)
 
-    # Step 1: Request signed GCS upload URL & token
-    init_url = f"https://www.kaggle.com/api/v1/blobs/upload/{size}/{mtime}"
-    req = urllib.request.Request(init_url, data=b"", headers=hdr, method="POST")
-    with urllib.request.urlopen(req, timeout=30) as resp:
-        init_obj = json.loads(resp.read().decode("utf-8", errors="replace"))
+    # Step 1: Request signed GCS upload URL & token via POST /api/v1/blobs/upload
+    init_url = "https://www.kaggle.com/api/v1/blobs/upload"
+    init_body = {
+        "type": "DATASET",
+        "name": file_path.name,
+        "contentLength": size,
+        "lastModifiedEpochSeconds": mtime,
+    }
+    code, init_obj = _api_json(init_url, hdr, init_body, method="POST")
+    if code not in (200, 201):
+        raise RuntimeError(f"Kaggle blob init failed ({code}): {init_obj}")
 
     token = init_obj.get("token")
-    create_url = init_obj.get("createUrl")
+    create_url = init_obj.get("createUrl") or init_obj.get("create_url")
     if not token or not create_url:
         raise RuntimeError(f"Unexpected Kaggle blob init response: {init_obj}")
 
