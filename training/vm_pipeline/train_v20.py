@@ -3,6 +3,7 @@
 import argparse
 import copy
 import json
+import re
 import struct
 from pathlib import Path
 
@@ -176,26 +177,23 @@ def hard_negative_lse_burst_loss(
     z_m = float(logit_margin)
     frac = min(max(float(topk_frac), 0.02), 1.0)
 
-    win_losses = []
-    for b_i in range(b_dim):
-        z_hn = sel_logits[b_i][sel_hn[b_i]]  # [N_hn, ch]
-        n_hn = int(z_hn.shape[0])
-        if n_hn <= 0:
-            continue
-        k = max(1, min(n_hn, int(round(n_hn * frac))))
-        z_top = torch.topk(z_hn, k=k, dim=0, largest=True, sorted=False).values  # [k, ch]
-        z_max = z_top.max(dim=0, keepdim=True).values
-        lse_k = z_max.squeeze(0) + (
-            torch.log(torch.exp((b_val * (z_top - z_max)).clamp(-40.0, 0.0)).mean(dim=0).clamp(min=1e-8))
-            / b_val
-        )
-        # Scale by 0.25 so loss magnitude aligns cleanly with existing focal/margin terms
-        lse_pen = 0.25 * F.softplus(lse_k - z_m).pow(2).mean()
-        bce_pen = F.softplus(z_top).mean()
-        win_losses.append(0.65 * lse_pen + 0.35 * bce_pen)
-    if not win_losses:
-        return _zero_loss(logits)
-    return torch.stack(win_losses).mean()
+    # Vectorized batched top-K LSE (zero Python loop, zero CUDA-to-CPU sync)
+    n_hn = sel_hn.sum(dim=1)  # [B_hn], each >= 1
+    k_per = torch.round(n_hn.to(torch.float32) * frac).to(torch.long).clamp(min=1)
+    k_per = torch.minimum(k_per, n_hn)
+    k_max = max(1, min(t_dim, int(round(t_dim * frac))))
+    masked_z = sel_logits.masked_fill(~sel_hn.unsqueeze(-1), -1e4)
+    z_top = torch.topk(masked_z, k=k_max, dim=1, largest=True, sorted=True).values  # [B_hn, k_max, ch]
+    k_idx = torch.arange(k_max, device=sel_logits.device).unsqueeze(0)
+    k_mask = (k_idx < k_per.unsqueeze(1)).unsqueeze(-1).to(sel_logits.dtype)  # [B_hn, k_max, 1]
+    k_cnt = k_per.to(sel_logits.dtype).view(-1, 1)  # [B_hn, 1]
+    z_max = z_top[:, :1, :]
+    exp_terms = torch.exp((b_val * (z_top - z_max)).clamp(-40.0, 0.0)) * k_mask
+    lse_k = z_max.squeeze(1) + torch.log((exp_terms.sum(dim=1) / k_cnt).clamp(min=1e-8)) / b_val
+    # Scale by 0.25 so loss magnitude aligns cleanly with existing focal/margin terms
+    lse_pen = 0.25 * F.softplus(lse_k - z_m).pow(2).mean(dim=1)
+    bce_pen = ((F.softplus(z_top) * k_mask).sum(dim=1) / k_cnt).mean(dim=1)
+    return (0.65 * lse_pen + 0.35 * bce_pen).mean()
 
 
 class StudioMultiScaleGru(nn.Module):
@@ -814,6 +812,14 @@ def distillation_loss(student_logits, teacher_probs, mask=None, temperature=2.0,
 JGT_PEAK_MASS = 2.60  # Forensic-calibrated peak+shoulder mass (exp-055) for sharper JGT-v12.1A density alignment
 
 
+_VIDEO_EXT_RE = re.compile(r'\.(?:mp4|mov|mkv|avi|webm|m4v)$', re.IGNORECASE)
+
+
+def normalize_video_stem(name: str) -> str:
+    """Strip only known video file extensions so dot-containing stems (SnapVideo.app_*, SaveInta.com_*) never collide."""
+    return _VIDEO_EXT_RE.sub('', Path(str(name)).name)
+
+
 def load_jgt_distill_npz(npz_path, dataset_dir, tier1_boost=1.35):
     """Load JGT-v12.1 30Hz Teacher distillation archive with strict zero-leakage hold-out check.
 
@@ -888,22 +894,24 @@ def load_jgt_distill_npz(npz_path, dataset_dir, tier1_boost=1.35):
                 rate_pf = rate_raw.astype(np.float32)
 
             amask_key = f'amask_{stem}'
-            if amask_key in files_set:
+            has_amask = amask_key in files_set
+            if has_amask:
                 amask = np.nan_to_num(
                     np.asarray(npz[amask_key], dtype=np.float32), nan=1.0, posinf=1.0, neginf=0.0
                 )
                 amask = np.clip(amask, 0.0, 1.0)
             else:
-                amask = np.ones(len(rate_pf), dtype=np.float32)
+                amask = np.full(len(rate_pf), -1.0, dtype=np.float32)
 
             ss_key = f'ss_gate_{stem}'
-            if ss_key in files_set:
+            has_ss_gate = ss_key in files_set
+            if has_ss_gate:
                 ss_gate = np.nan_to_num(
                     np.asarray(npz[ss_key], dtype=np.float32), nan=1.0, posinf=1.0, neginf=0.0
                 )
                 ss_gate = np.clip(ss_gate, 0.0, 1.0)
             else:
-                ss_gate = np.ones(len(rate_pf), dtype=np.float32)
+                ss_gate = np.full(len(rate_pf), -1.0, dtype=np.float32)
 
             t_min = min(len(rate_pf), len(amask), len(ss_gate))
             if t_min <= 0:
@@ -921,11 +929,13 @@ def load_jgt_distill_npz(npz_path, dataset_dir, tier1_boost=1.35):
             if s0_prob < 0.50:
                 clip_w *= 0.50
 
-            canon = Path(stem).stem
+            canon = normalize_video_stem(stem)
             out[canon] = {
                 'rate': rate_pf[:t_min].astype(np.float32),
                 'amask': amask[:t_min].astype(np.float32),
                 'ss_gate': ss_gate[:t_min].astype(np.float32),
+                'has_amask': bool(has_amask),
+                'has_ss_gate': bool(has_ss_gate),
                 'weight': float(clip_w),
                 'stage0_prob': float(s0_prob),
                 'gt_count': int(round(gt_cnt)),
@@ -950,9 +960,11 @@ def align_jgt_teacher_to_record(jgt_entry, target_len):
             np.ones(t_dst, dtype=np.float32),
             np.ones(t_dst, dtype=np.float32),
         )
+    has_amask = bool(jgt_entry.get('has_amask', True)) and (float(amask_src[:t_src].min()) >= 0.0)
+    has_ss_gate = bool(jgt_entry.get('has_ss_gate', True)) and (float(ss_src[:t_src].min()) >= 0.0)
     rate_src = np.clip(rate_src[:t_src], 0.0, None)
-    amask_src = np.clip(amask_src[:t_src], 0.0, 1.0)
-    ss_src = np.clip(ss_src[:t_src], 0.0, 1.0)
+    amask_src = np.clip(amask_src[:t_src], 0.0, 1.0) if has_amask else np.full(t_src, -1.0, dtype=np.float32)
+    ss_src = np.clip(ss_src[:t_src], 0.0, 1.0) if has_ss_gate else np.full(t_src, -1.0, dtype=np.float32)
     if t_src == t_dst:
         return rate_src.copy(), amask_src.copy(), ss_src.copy()
     if t_src == 1:
@@ -965,8 +977,14 @@ def align_jgt_teacher_to_record(jgt_entry, target_len):
     x_src = np.linspace(0.0, 1.0, t_src, dtype=np.float64)
     x_dst = np.linspace(0.0, 1.0, t_dst, dtype=np.float64)
     rate_dst = np.interp(x_dst, x_src, rate_src).astype(np.float32)
-    amask_dst = np.clip(np.interp(x_dst, x_src, amask_src), 0.0, 1.0).astype(np.float32)
-    ss_dst = np.clip(np.interp(x_dst, x_src, ss_src), 0.0, 1.0).astype(np.float32)
+    amask_dst = (
+        np.clip(np.interp(x_dst, x_src, amask_src), 0.0, 1.0).astype(np.float32)
+        if has_amask else np.full(t_dst, -1.0, dtype=np.float32)
+    )
+    ss_dst = (
+        np.clip(np.interp(x_dst, x_src, ss_src), 0.0, 1.0).astype(np.float32)
+        if has_ss_gate else np.full(t_dst, -1.0, dtype=np.float32)
+    )
     # Conserve jump integral mass across FPS / length differences (e.g. 30Hz Teacher -> 60Hz video)
     src_mass = float(rate_src.sum())
     dst_mass = float(rate_dst.sum())
@@ -1070,27 +1088,33 @@ def jgt_30hz_distillation_loss(
         if scale_terms:
             total_loss = total_loss + rw * (sum(scale_terms) / float(len(scale_terms)))
 
-    # 2. Active-session (ch3) & pause (amask==0) supervision
+    # 2. Active-session (ch3) & pause (amask==0) supervision (strictly guarded when amask is absent: sentinel < 0)
     aw = max(0.0, float(amask_weight))
     if aw > 0.0:
-        amask = torch.nan_to_num(jt[..., 1], nan=1.0, posinf=1.0, neginf=0.0).clamp(0.0, 1.0)
-        am_loss = _zero_loss(student_logits)
-        if ch >= 4:
-            am_tgt = amask * 0.90 + 0.05
-            ch3_bce = F.binary_cross_entropy_with_logits(safe_logits[..., 3], am_tgt, reduction='none')
-            am_loss = am_loss + (ch3_bce * jgt_w).sum() / jgt_w.sum().clamp(min=1e-6)
-        pause_w = jgt_w * (amask < 0.25).to(jgt_w.dtype)
-        if float(pause_w.sum().item()) > 1e-6:
-            pause_ev = F.relu(ev_max_p - 0.08).pow(2)
-            am_loss = am_loss + 1.5 * ((pause_ev * pause_w).sum() / pause_w.sum().clamp(min=1e-6))
-        total_loss = total_loss + aw * am_loss
+        amask_raw = jt[..., 1]
+        amask_present = torch.isfinite(amask_raw) & (amask_raw >= 0.0)
+        am_w = jgt_w * amask_present.to(jgt_w.dtype)
+        if float(am_w.sum().item()) > 1e-6:
+            amask = torch.nan_to_num(amask_raw, nan=1.0, posinf=1.0, neginf=0.0).clamp(0.0, 1.0)
+            am_loss = _zero_loss(student_logits)
+            if ch >= 4:
+                am_tgt = amask * 0.90 + 0.05
+                ch3_bce = F.binary_cross_entropy_with_logits(safe_logits[..., 3], am_tgt, reduction='none')
+                am_loss = am_loss + (ch3_bce * am_w).sum() / am_w.sum().clamp(min=1e-6)
+            pause_w = am_w * (amask < 0.25).to(jgt_w.dtype)
+            if float(pause_w.sum().item()) > 1e-6:
+                pause_ev = F.relu(ev_max_p - 0.08).pow(2)
+                am_loss = am_loss + 1.5 * ((pause_ev * pause_w).sum() / pause_w.sum().clamp(min=1e-6))
+            total_loss = total_loss + aw * am_loss
 
-    # 3. Planted-foot side-swing zero-gate supervision (ch0..2 peak suppression only; keeps ch3 intact)
+    # 3. Planted-foot side-swing zero-gate supervision (strictly guarded when ss_gate is absent: sentinel < 0)
     sw = max(0.0, float(ss_veto_weight))
     if sw > 0.0:
-        ss_gate = torch.nan_to_num(jt[..., 2], nan=1.0, posinf=1.0, neginf=0.0).clamp(0.0, 1.0)
+        ss_raw = jt[..., 2]
+        ss_present = torch.isfinite(ss_raw) & (ss_raw >= 0.0)
+        ss_gate = torch.nan_to_num(ss_raw, nan=1.0, posinf=1.0, neginf=0.0).clamp(0.0, 1.0)
         ss_pen = (1.0 - ss_gate).clamp(0.0, 1.0)
-        ss_w = jgt_w * (ss_gate < 0.70).to(jgt_w.dtype) * ss_pen
+        ss_w = jgt_w * ss_present.to(jgt_w.dtype) * (ss_gate < 0.70).to(jgt_w.dtype) * ss_pen
         if float(ss_w.sum().item()) > 1e-6:
             ss_ev = F.relu(ev_max_p - 0.10).pow(2)
             ss_loss = (ss_ev * ss_w).sum() / ss_w.sum().clamp(min=1e-6)
@@ -1220,7 +1244,7 @@ def make_windows(records, length=192, stride=96, neg_intervals=None,
         # Strictly zero-contaminated JGT Teacher lookup: never attach Teacher targets to negative videos
         jgt_rec = None
         if jgt_distill_map and (not is_zero_gt):
-            jgt_entry = jgt_distill_map.get(Path(base_name).stem)
+            jgt_entry = jgt_distill_map.get(normalize_video_stem(base_name))
             if jgt_entry is None:
                 jgt_entry = jgt_distill_map.get(base_name)
             if jgt_entry is not None:

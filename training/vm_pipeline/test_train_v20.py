@@ -1523,5 +1523,79 @@ class TrainV20Tests(unittest.TestCase):
             self.assertEqual(float(cfg['training']['p_ch19_drop']), 0.0)
 
 
+    def test_exp056_dot_stem_normalization_absent_amask_guard_and_vectorized_lse(self):
+        # 1. Bug #1: dot-containing stems (SnapVideo.app_*, SaveInta.com_*) must NOT collide
+        self.assertEqual(
+            v20.normalize_video_stem('SnapVideo.app_AQMYu4Zhs2.mp4'),
+            'SnapVideo.app_AQMYu4Zhs2',
+        )
+        self.assertEqual(
+            v20.normalize_video_stem('SnapVideo.app_AQMqPW4-gO'),
+            'SnapVideo.app_AQMqPW4-gO',
+        )
+        self.assertNotEqual(
+            v20.normalize_video_stem('SnapVideo.app_A'),
+            v20.normalize_video_stem('SnapVideo.app_B'),
+        )
+        self.assertEqual(
+            v20.normalize_video_stem('SaveInta.com_XYZ.MOV'),
+            'SaveInta.com_XYZ',
+        )
+
+        # 2. Bug #2: NPZ without amask_*/ss_gate_* must produce sentinel < 0 and ZERO amask/ss_veto loss
+        with tempfile.TemporaryDirectory() as td:
+            npz_p = Path(td) / 'no_amask.npz'
+            t_len = 90
+            np.savez_compressed(
+                npz_p,
+                stems=np.array(['SnapVideo.app_A', 'SnapVideo.app_B']),
+                gt_counts=np.array([15, 20], dtype=np.int32),
+                pred_counts_vis=np.array([15.0, 20.0], dtype=np.float32),
+                stage0_probs=np.array([0.92, 0.90], dtype=np.float32),
+                **{
+                    'rate_SnapVideo.app_A': np.full(t_len, 15.0 / t_len, dtype=np.float16),
+                    'rate_SnapVideo.app_B': np.full(t_len, 20.0 / t_len, dtype=np.float16),
+                },
+            )
+            jgt_map = v20.load_jgt_distill_npz(npz_p, Path('training/dataset'))
+            self.assertIn('SnapVideo.app_A', jgt_map)
+            self.assertIn('SnapVideo.app_B', jgt_map)
+            self.assertFalse(jgt_map['SnapVideo.app_A']['has_amask'])
+            self.assertFalse(jgt_map['SnapVideo.app_A']['has_ss_gate'])
+            r, a, s = v20.align_jgt_teacher_to_record(jgt_map['SnapVideo.app_A'], 120)
+            self.assertTrue(np.all(a < 0.0))
+            self.assertTrue(np.all(s < 0.0))
+            logits = torch.zeros(1, 120, 4, requires_grad=True)
+            jt = torch.tensor(np.stack([r, a, s, np.ones(120, dtype=np.float32)], axis=-1)[None, ...])
+            zero_am = v20.jgt_30hz_distillation_loss(
+                logits, jt, rate_weight=0.0, amask_weight=1.0, ss_veto_weight=1.0,
+            )
+            self.assertEqual(float(zero_am.item()), 0.0)
+
+        # 3. Bug #3: Vectorized hard_negative_lse_burst_loss matches reference per-window math
+        torch.manual_seed(7)
+        logits = torch.randn(4, 60, 4, requires_grad=True)
+        hn_mask = torch.zeros(4, 60, dtype=torch.bool)
+        hn_mask[0, :20] = True
+        hn_mask[1, 10:55] = True
+        hn_mask[3, :] = True
+        loss_vec = v20.hard_negative_lse_burst_loss(
+            logits, hn_mask, beta=4.0, logit_margin=-2.45, topk_frac=0.10,
+        )
+        # Reference calculation
+        ref_terms = []
+        ev = logits[..., :3].detach()
+        for bi in (0, 1, 3):
+            z = ev[bi][hn_mask[bi]]
+            k = max(1, min(int(z.shape[0]), int(round(int(z.shape[0]) * 0.10))))
+            zt = torch.topk(z, k=k, dim=0, largest=True).values
+            zm = zt.max(dim=0, keepdim=True).values
+            lse_k = zm.squeeze(0) + torch.log(torch.exp((4.0 * (zt - zm)).clamp(-40.0, 0.0)).mean(dim=0).clamp(min=1e-8)) / 4.0
+            ref_terms.append(0.65 * (0.25 * torch.nn.functional.softplus(lse_k + 2.45).pow(2).mean()) + 0.35 * torch.nn.functional.softplus(zt).mean())
+        loss_ref = torch.stack(ref_terms).mean()
+        self.assertAlmostEqual(float(loss_vec.item()), float(loss_ref.item()), places=5)
+        loss_vec.backward()
+        self.assertTrue(torch.isfinite(logits.grad).all().item())
+
 if __name__ == '__main__':
     unittest.main()
