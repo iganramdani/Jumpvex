@@ -1,0 +1,19 @@
+{
+  "experiment_id": "jgt-v11b-shared-altharm-purelr-soft2-bypasswin",
+  "version": "JGT-v11",
+  "slot": "B",
+  "mode": "B_BRUTAL",
+  "notebook": "training/Jumpvex_Global_Teacher_v11_Kaggle.ipynb",
+  "kaggle_slug": "jumpvex-global-teacher-v11b-brutal",
+  "stage0_model": "pure_l2_logreg_c01_37ch",
+  "stage0_tau_hard": 0.21,
+  "stage0_tau_soft_hi": 0.5,
+  "stage0_soft_mode": "quadratic_plus_safety_bypassed_4s_win",
+  "shared_mp_alt_harm_to_yolo": true,
+  "align_ssm_freq_on_alt_harm": true,
+  "stage1_in_channels": 35,
+  "stage1_negs": 0,
+  "gate_bias": 3.0,
+  "target_zero_leak_pct": 92.2,
+  "target_negfp_47": 400.0
+}
