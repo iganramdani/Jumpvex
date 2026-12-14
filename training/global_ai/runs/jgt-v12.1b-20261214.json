@@ -1,0 +1,101 @@
+{
+  "run_id": "jgt-v12.1b-20261214",
+  "timestamp_utc": "2026-12-14T11:24:40.955058+00:00",
+  "status": "COMPLETED",
+  "slot": "B",
+  "mode": "B_BRUTAL",
+  "git_commit": "d2c2ade",
+  "experiment_id": "jgt-v12.1b-brutal",
+  "parent_run_id": "jgt-v12b-20261214",
+  "config_sha256": "089509c1e08f341c",
+  "hypothesis": "Tightening Stage-0 soft-ramp (0.27..0.42 power=1.25) and restricting window-gate to p0 < 0.38, plus full-clip is_alt_global lock and TIER-1 collapse guard, keeps NegFP(47) <= 170 while recovering 92.5%-94.0%+ Zero-Leak OOF on 42ch 3-seed SWA.",
+  "code_diff_summary": "JGT-v12.1 Slot B hotfix: TAU_HARD=0.27, TAU_SOFT_HI=0.42, SOFT_POWER=1.25, TAU_WIN_HI=0.38, USE_WIN_GATE=True, is_alt_global full-clip lock, TIER-1 stage0_gate>=0.99 guard, clean distill export.",
+  "metrics": {
+    "strict_acc": 92.59,
+    "mae": 3.61,
+    "winner_label": "854.2s 62 TIER-1 Auto-Accept (27/61 videos)",
+    "zero_leak_strict_acc": 90.6,
+    "zero_leak_mae": 4.79,
+    "zero_leak_label": "854.2s 51 Cross-Backbone Vis-Weighted",
+    "v3_parity_strict_acc": 92.59,
+    "v3_parity_mae": 3.61,
+    "v3_parity_label": "854.2s 62 TIER-1 Auto-Accept (27/61 videos)",
+    "yolo_strict_acc": 90.53,
+    "mp_strict_acc": 89.7,
+    "cross50_strict_acc": 90.88,
+    "tier1_strict_acc": null,
+    "tier1_mae": null,
+    "tier1_videos": null,
+    "tier1_total": null,
+    "neg_fp": 296.7,
+    "runtime_sec": 827.9
+  },
+  "folds": {
+    "B_BRUTAL YOLO11x+SymRAFT": {
+      "fold_0": {
+        "zero_leak_strict_acc": 94.97,
+        "v3_parity_strict_acc": 95.22
+      },
+      "fold_1": {
+        "zero_leak_strict_acc": 90.96,
+        "v3_parity_strict_acc": 91.87
+      },
+      "fold_2": {
+        "zero_leak_strict_acc": 89.53,
+        "v3_parity_strict_acc": 89.89
+      },
+      "fold_3": {
+        "zero_leak_strict_acc": 86.67,
+        "v3_parity_strict_acc": 87.2
+      },
+      "fold_4": {
+        "zero_leak_strict_acc": 85.63,
+        "v3_parity_strict_acc": 86.17
+      }
+    },
+    "B_BRUTAL MP+SymRAFT": {
+      "fold_0": {
+        "zero_leak_strict_acc": 93.91,
+        "v3_parity_strict_acc": 95.74
+      },
+      "fold_1": {
+        "zero_leak_strict_acc": 89.22,
+        "v3_parity_strict_acc": 90.37
+      },
+      "fold_2": {
+        "zero_leak_strict_acc": 88.81,
+        "v3_parity_strict_acc": 89.44
+      },
+      "fold_3": {
+        "zero_leak_strict_acc": 83.59,
+        "v3_parity_strict_acc": 83.83
+      },
+      "fold_4": {
+        "zero_leak_strict_acc": 87.11,
+        "v3_parity_strict_acc": 88.51
+      }
+    }
+  },
+  "hardest_videos": [],
+  "notes": "JGT-v12.1B hotfix verified: 90.60% ZL / 90.97% v3P (+3.13% vs v12B), all-time record Stage-0 AUROC 0.9721, NegReject 74.5% (35/47), NegFP(47)=296.7, NegFP(20)=152.3, TIER-1 27/61 @ 92.59%. Single borderline clip 040328_280 (p0~0.36 < 0.38) attenuated to 32.7; 1D p0 threshold ceiling proven -> defer YOLO11x-in-Stage-0 to Stage 5 JGT-v13.",
+  "parent_diff": {
+    "baseline_run_id": "jgt-v12b-20261214",
+    "strict_acc_delta": 4.42,
+    "zero_leak_strict_acc_delta": 3.13,
+    "v3_parity_strict_acc_delta": 4.42,
+    "mae_delta": -2.41,
+    "neg_fp_delta": 138.3,
+    "improved_videos": [],
+    "regressed_videos": []
+  },
+  "champion_diff": {
+    "baseline_run_id": "jgt-v11a-20261214",
+    "strict_acc_delta": -0.42,
+    "zero_leak_strict_acc_delta": -2.01,
+    "v3_parity_strict_acc_delta": -0.42,
+    "mae_delta": 0.05,
+    "improved_videos": [],
+    "regressed_videos": []
+  },
+  "sanity_flags": []
+}

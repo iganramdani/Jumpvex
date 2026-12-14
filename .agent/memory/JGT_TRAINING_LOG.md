@@ -31,6 +31,8 @@
 | 2026-12-14 07:16 | `jgt-v11b-20261214` | `B/B_BRUTAL` | `COMPLETED` | `22d1781` | **92.92%** / 92.52% | 3.60 | 92.2% (20/61) | -0.09% | 055205_353:16, 052613_168:16 | Shared MP heel/toe is_alt_harm to YOLO11x + ssm_freq align + Pure L2-LogReg Stage-0 (Hard@0.21 + Safety + Soft2 + Safety-Bypass... |
 | 2026-12-14 10:29 | `jgt-v12a-20261214` | `A/A_MURNI` | `COMPLETED` | `6f8c98c` | **89.76%** / 88.91% | 5.21 | 91.1% (27/61) | -3.25% | 040328_280:74, 040449_013:24 | Fusing symmetric BP-RAFT and fold-local DINOv2 into zero-leakage Stage-0 with missing-file fallback, windowed is_alt_harm(t), v... |
 | 2026-12-14 10:29 | `jgt-v12b-20261214` | `B/B_BRUTAL` | `COMPLETED` | `6f8c98c` | **88.17%** / 87.47% | 6.02 | 84.7% (33/61) | -4.84% | 040328_280:89, 055703_487:26 | Aggressive JGT-v12 challenger combining stronger sym108 Stage-0 weighting (alpha=0.72, quadratic soft gate, 0.54 window bypass)... |
+| 2026-12-14 11:24 | `jgt-v12.1a-20261214` | `A/A_MURNI` | `COMPLETED` | `d2c2ade` | **92.91%** / 92.30% | 4.09 | - | -0.10% | - | Decoupling Stage-0 soft-ramp (0.24..0.36 linear, no stacked window-gate), restoring v11 full-clip is_alt_global lock, guarding ... |
+| 2026-12-14 11:24 | `jgt-v12.1b-20261214` | `B/B_BRUTAL` | `COMPLETED` | `d2c2ade` | **92.59%** / 90.60% | 3.61 | - | -0.42% | - | Tightening Stage-0 soft-ramp (0.27..0.42 power=1.25) and restricting window-gate to p0 < 0.38, plus full-clip is_alt_global loc... |
 
 ## Cross-Backbone Matrix (YOLO11x-Pose vs MediaPipe)
 
@@ -52,6 +54,8 @@
 | `jgt-v11b-20261214` | `B_BRUTAL` | 92.05% | 91.84% | **92.92%** | 337s |
 | `jgt-v12a-20261214` | `A_MURNI` | 89.27% | 88.81% | **89.70%** | 633s |
 | `jgt-v12b-20261214` | `B_BRUTAL` | 87.47% | 87.12% | **88.16%** | 748s |
+| `jgt-v12.1a-20261214` | `A_MURNI` | 92.44% | 91.38% | **92.54%** | 611s |
+| `jgt-v12.1b-20261214` | `B_BRUTAL` | 90.53% | 89.70% | **90.88%** | 828s |
 
 ## Recurring Hardest-Video Watchlist
 

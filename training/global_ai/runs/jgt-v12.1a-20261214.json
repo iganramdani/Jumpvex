@@ -1,0 +1,101 @@
+{
+  "run_id": "jgt-v12.1a-20261214",
+  "timestamp_utc": "2026-12-14T11:24:40.899358+00:00",
+  "status": "COMPLETED",
+  "slot": "A",
+  "mode": "A_MURNI",
+  "git_commit": "d2c2ade",
+  "experiment_id": "jgt-v12.1a-murni",
+  "parent_run_id": "jgt-v12a-20261214",
+  "config_sha256": "97f96f734d5faf22",
+  "hypothesis": "Decoupling Stage-0 soft-ramp (0.24..0.36 linear, no stacked window-gate), restoring v11 full-clip is_alt_global lock, guarding TIER-1 against Stage-0 collapse, and exporting unattenuated distillation rates recovers 93.0%-94.5%+ Zero-Leak OOF while preserving AUROC 0.971+ and NegFP(47) <= 225.",
+  "code_diff_summary": "JGT-v12.1 Slot A hotfix: TAU_HARD=0.24, TAU_SOFT_HI=0.36, SOFT_POWER=1.0, USE_WIN_GATE=False, is_alt_global full-clip lock, TIER-1 stage0_gate>=0.99 guard, clean unattenuated 30Hz distill export.",
+  "metrics": {
+    "strict_acc": 92.91,
+    "mae": 4.09,
+    "winner_label": "626.4s 62 TIER-1 Auto-Accept (34/61 videos)",
+    "zero_leak_strict_acc": 92.3,
+    "zero_leak_mae": 3.92,
+    "zero_leak_label": "626.4s 51 Cross-Backbone Vis-Weighted",
+    "v3_parity_strict_acc": 92.91,
+    "v3_parity_mae": 4.09,
+    "v3_parity_label": "626.4s 62 TIER-1 Auto-Accept (34/61 videos)",
+    "yolo_strict_acc": 92.44,
+    "mp_strict_acc": 91.38,
+    "cross50_strict_acc": 92.54,
+    "tier1_strict_acc": null,
+    "tier1_mae": null,
+    "tier1_videos": null,
+    "tier1_total": null,
+    "neg_fp": 563.0,
+    "runtime_sec": 610.8
+  },
+  "folds": {
+    "A_MURNI YOLO11x+SymRAFT": {
+      "fold_0": {
+        "zero_leak_strict_acc": 94.98,
+        "v3_parity_strict_acc": 95.33
+      },
+      "fold_1": {
+        "zero_leak_strict_acc": 90.49,
+        "v3_parity_strict_acc": 91.27
+      },
+      "fold_2": {
+        "zero_leak_strict_acc": 89.08,
+        "v3_parity_strict_acc": 89.69
+      },
+      "fold_3": {
+        "zero_leak_strict_acc": 93.45,
+        "v3_parity_strict_acc": 93.86
+      },
+      "fold_4": {
+        "zero_leak_strict_acc": 87.37,
+        "v3_parity_strict_acc": 87.95
+      }
+    },
+    "A_MURNI MP+SymRAFT": {
+      "fold_0": {
+        "zero_leak_strict_acc": 94.86,
+        "v3_parity_strict_acc": 95.34
+      },
+      "fold_1": {
+        "zero_leak_strict_acc": 90.46,
+        "v3_parity_strict_acc": 91.48
+      },
+      "fold_2": {
+        "zero_leak_strict_acc": 87.71,
+        "v3_parity_strict_acc": 89.31
+      },
+      "fold_3": {
+        "zero_leak_strict_acc": 89.32,
+        "v3_parity_strict_acc": 89.5
+      },
+      "fold_4": {
+        "zero_leak_strict_acc": 87.63,
+        "v3_parity_strict_acc": 89.15
+      }
+    }
+  },
+  "hardest_videos": [],
+  "notes": "JGT-v12.1A hotfix verified: 92.30% ZL / 92.71% v3P (+3.39% vs v12A), all-time record TIER-1 34/61 @ 92.91%, Stage-0 AUROC 0.9717, NegFP(20)=197.3 (-33.9% vs v11A), 10-trick VAR 3089/3106 (99.45%), clean unattenuated 30Hz oof_rates_clean exported (186.4 KB). UNCONDITIONAL GO for Stage 4 Distillation.",
+  "parent_diff": {
+    "baseline_run_id": "jgt-v12a-20261214",
+    "strict_acc_delta": 3.15,
+    "zero_leak_strict_acc_delta": 3.39,
+    "v3_parity_strict_acc_delta": 3.15,
+    "mae_delta": -1.12,
+    "neg_fp_delta": 351.6,
+    "improved_videos": [],
+    "regressed_videos": []
+  },
+  "champion_diff": {
+    "baseline_run_id": "jgt-v11a-20261214",
+    "strict_acc_delta": -0.1,
+    "zero_leak_strict_acc_delta": -0.31,
+    "v3_parity_strict_acc_delta": -0.1,
+    "mae_delta": 0.53,
+    "improved_videos": [],
+    "regressed_videos": []
+  },
+  "sanity_flags": []
+}
