@@ -1,0 +1,38 @@
+{
+  "run_id": "jgt-v3-colab-t4",
+  "timestamp_utc": "2026-12-13T21:15:00+00:00",
+  "status": "COMPLETED",
+  "slot": "COLAB",
+  "mode": "V3_STAGE_AB_BLEND",
+  "git_commit": "colab",
+  "experiment_id": "jgt-v3-local-yin-symssm-raft-blend",
+  "parent_run_id": "jgt-v2-pinn-colab-t4",
+  "config_sha256": "historical-v3",
+  "hypothesis": "Adding time-varying 2s local YIN + GPU Sym-SSM prior, savgol_filter derivatives, STFT audio, and RAFT-Small optical flow (Stage A + Stage B 50/50 blend) will push 61-video OOF StrictAcc to ~90%.",
+  "code_diff_summary": "JGT-v3 Colab T4: Jury1 87.67% (MAE 6.28), Stage A Pose+Audio 89.94% (MAE 5.12), Stage B RAFT+Pose+Audio 89.60% (MAE 5.30), Blend 50/50 = 89.99% (MAE 5.10).",
+  "metrics": {
+    "strict_acc": 89.99,
+    "mae": 5.1,
+    "winner_label": "Blend Stage A+B 50/50",
+    "zero_leak_strict_acc": null,
+    "v3_parity_strict_acc": 89.99,
+    "tier1_strict_acc": 91.79,
+    "tier1_mae": 4.24,
+    "tier1_videos": 34,
+    "tier1_total": 61,
+    "neg_fp": null,
+    "runtime_sec": null
+  },
+  "folds": {},
+  "hardest_videos": [
+    {"video_id": "VID_20261123_040449_013", "gt": 0, "pred": 0, "abs_err": 0.0, "note": "Fast 3Hz Boxer/Shuffle"},
+    {"video_id": "VID_20261123_040328_280", "gt": 0, "pred": 0, "abs_err": 0.0, "note": "Fast 3Hz Boxer/Shuffle"},
+    {"video_id": "VID_20261122_052613_168", "gt": 30, "pred": 0, "abs_err": 0.0, "note": "Feet-planted Side Swings"},
+    {"video_id": "VID_20261122_055205_353", "gt": 0, "pred": 0, "abs_err": 0.0, "note": "Tutorial/Walk/Outro"},
+    {"video_id": "VID_20261122_054519_197", "gt": 0, "pred": 0, "abs_err": 0.0, "note": "Tutorial/Walk/Outro"}
+  ],
+  "sanity_flags": [
+    "LEAKAGE_AUDIT_NOTE: zero_leak_strict_acc not reported (best-epoch only)"
+  ],
+  "notes": "All-Time JGT Champion on Colab T4: Blend A+B 50/50 = 89.99% StrictAcc, MAE 5.10 jumps, Stage B TIER-1 34/61 at 91.79% (MAE 4.24)."
+}

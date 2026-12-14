@@ -1,0 +1,32 @@
+{
+  "run_id": "jgt-v4-2-kaggle-t4x2",
+  "timestamp_utc": "2026-12-13T23:05:00+00:00",
+  "status": "FAILED",
+  "slot": "A",
+  "mode": "V4_2_CACHE_EXTRACT",
+  "git_commit": "caee1be",
+  "experiment_id": "jgt-v4.2-yolo11x-cache-extract",
+  "parent_run_id": "jgt-v3-colab-t4",
+  "config_sha256": "historical-v4-2",
+  "hypothesis": "Migrating to Kaggle GPU T4 x2 with Pure PyTorch CUDA 13 FP16 YOLO11x-Pose will permanently cache 61/61 poses and improve over MediaPipe.",
+  "code_diff_summary": "Extracted 61/61 YOLO11x-Pose .npz caches in 710s permanently to iganramdani/jumpvex-global-teacher-v4; training head collapsed due to F.softplus(0)=0.6931 floor bug.",
+  "metrics": {
+    "strict_acc": 0.0,
+    "mae": 496.0,
+    "winner_label": "Collapsed (F.softplus floor)",
+    "zero_leak_strict_acc": null,
+    "v3_parity_strict_acc": 0.0,
+    "tier1_strict_acc": null,
+    "tier1_mae": null,
+    "tier1_videos": 0,
+    "tier1_total": 61,
+    "neg_fp": null,
+    "runtime_sec": 710.0
+  },
+  "folds": {},
+  "hardest_videos": [],
+  "sanity_flags": [
+    "COLLAPSE_ALERT: MAE=496.0 (>100 jumps, check softplus/floor bug)"
+  ],
+  "notes": "Cache extraction SUCCEEDED (61/61 YOLO11x-Pose in 710s, mounted via kernelDataSources in v5/v6). Training collapsed due to F.softplus(0)=0.6931."
+}

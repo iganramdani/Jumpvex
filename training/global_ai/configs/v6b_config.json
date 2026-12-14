@@ -1,0 +1,36 @@
+{
+  "experiment_id": "jgt-v6b-brutal-3arch-convnext-raftyin-neg20",
+  "parent_run_id": "jgt-v3-colab-t4",
+  "slot": "B",
+  "mode": "B_BRUTAL",
+  "author": "agent",
+  "hypothesis": "Adding a 3rd Zero-Init ConvNeXt-1D temporal head, RAFT-fused local 2s YIN prior, and 20 repository hard-negative (GT=0) clips for Activity Gate calibration on top of the exact JGT-v3 physics core will suppress false positives on side swings, walks, and outros while pushing StrictAcc above 90.5%.",
+  "code_diff_summary": "JGT-v6 Slot B (Brutal): 3-Arch ensemble (TCN + BiGRU + Zero-Init ConvNeXt-1D) + RAFT-fused local YIN + 20 repo Hard Negatives Activity Gate calibration on 2x T4 parallel.",
+  "architecture": {
+    "backbones": ["YOLO11x-Pose-FP16", "MediaPipe-24ch"],
+    "optical_flow": "RAFT-Small-Bandpass-1.2-4.8Hz",
+    "temporal_models": ["TCN-Residual", "BiGRU-Residual", "ZeroInit-ConvNeXt-1D"],
+    "head_init": "zero_init_exp_delta"
+  },
+  "physics_prior": {
+    "local_yin_window_sec": 2.0,
+    "raft_fused_local_yin": true,
+    "sym_ssm_gpu": true,
+    "savgol_derivatives": true,
+    "audio_stft_band_hz": [2500, 7500]
+  },
+  "training": {
+    "cv_folds": 5,
+    "lr": 0.0008,
+    "delta_l2_anchor": 0.08,
+    "hard_negatives_count": 20,
+    "machine_shape": "Gpu",
+    "parallel_gpus": 2
+  },
+  "data": {
+    "benchmark_positives": 61,
+    "benchmark_total_gt": 3106,
+    "kaggle_dataset": "iganramdani/jumpvex-global-mp4-v4",
+    "pose_cache_kernel": "iganramdani/jumpvex-global-teacher-v4"
+  }
+}

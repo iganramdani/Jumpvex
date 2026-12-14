@@ -1,0 +1,35 @@
+{
+  "experiment_id": "jgt-v6a-murni-exact-v3-yolo11x-bpraft",
+  "parent_run_id": "jgt-v3-colab-t4",
+  "slot": "A",
+  "mode": "A_MURNI",
+  "author": "agent",
+  "hypothesis": "Restoring 100% verbatim JGT-v3 local 2s YIN + GPU Sym-SSM prior, savgol_filter kinematics, STFT audio, zero-init residual heads, and lr=8e-4 onto cached YOLO11x-Pose + MediaPipe + Bandpass RAFT (1.2-4.8 Hz) in 2x T4 parallel will beat the 89.99% JGT-v3 all-time champion.",
+  "code_diff_summary": "JGT-v6 Slot A (Murni): Exact JGT-v3 physics core ported onto dual-backbone 2x T4 parallel (YOLO11x-Pose on GPU-0, MediaPipe on GPU-1) + Bandpass RAFT + dual Zero-Leakage and v3-Parity reporting.",
+  "architecture": {
+    "backbones": ["YOLO11x-Pose-FP16", "MediaPipe-24ch"],
+    "optical_flow": "RAFT-Small-Bandpass-1.2-4.8Hz",
+    "temporal_models": ["TCN-Residual", "BiGRU-Residual"],
+    "head_init": "zero_init_exp_delta"
+  },
+  "physics_prior": {
+    "local_yin_window_sec": 2.0,
+    "sym_ssm_gpu": true,
+    "savgol_derivatives": true,
+    "audio_stft_band_hz": [2500, 7500]
+  },
+  "training": {
+    "cv_folds": 5,
+    "lr": 0.0008,
+    "delta_l2_anchor": 0.08,
+    "hard_negatives_count": 0,
+    "machine_shape": "Gpu",
+    "parallel_gpus": 2
+  },
+  "data": {
+    "benchmark_positives": 61,
+    "benchmark_total_gt": 3106,
+    "kaggle_dataset": "iganramdani/jumpvex-global-mp4-v4",
+    "pose_cache_kernel": "iganramdani/jumpvex-global-teacher-v4"
+  }
+}

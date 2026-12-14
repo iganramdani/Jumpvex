@@ -1,0 +1,32 @@
+{
+  "run_id": "jgt-v1-colab-t4",
+  "timestamp_utc": "2026-12-13T18:30:00+00:00",
+  "status": "COMPLETED",
+  "slot": "COLAB",
+  "mode": "V1_BASELINE",
+  "git_commit": "colab",
+  "experiment_id": "jgt-v1-initial-prototype",
+  "parent_run_id": "",
+  "config_sha256": "historical-v1",
+  "hypothesis": "Initial offline GPU teacher prototype on Colab T4 establishing the 61-video Pure Freestyle benchmark (Total GT=3106).",
+  "code_diff_summary": "JGT-v1 prototype on Colab T4.",
+  "metrics": {
+    "strict_acc": 16.83,
+    "mae": null,
+    "winner_label": "JGT-v1 Prototype",
+    "zero_leak_strict_acc": null,
+    "v3_parity_strict_acc": 16.83,
+    "tier1_strict_acc": null,
+    "tier1_mae": null,
+    "tier1_videos": null,
+    "tier1_total": 61,
+    "neg_fp": null,
+    "runtime_sec": null
+  },
+  "folds": {},
+  "hardest_videos": [],
+  "sanity_flags": [
+    "LEAKAGE_AUDIT_NOTE: zero_leak_strict_acc not reported (best-epoch only)"
+  ],
+  "notes": "Historical Colab T4 baseline before PINN physics prior."
+}

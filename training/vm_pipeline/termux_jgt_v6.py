@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Dual-Slot Termux launcher for Jumpvex Global Teacher v6 (Slot A: v6a Murni vs Slot B: v6b Brutal).
 
-Strict slug == kebab(newTitle) parity to avoid Kaggle 409 Conflict, 15s live polling, and clean log output.
+Features:
+- Strict slug == kebab(newTitle) parity to avoid Kaggle 409 Conflict.
+- 15s live polling with single auto-heal repush if stuck in queued.
+- Automatic raw log archival + Zero-Trust JGT Flight Recorder sync + run_digest.json generation on completion.
 """
 
 from __future__ import annotations
@@ -9,9 +12,11 @@ from __future__ import annotations
 import base64
 import json
 import pathlib
+import subprocess
 import sys
 import time
 import urllib.request
+from datetime import datetime, timezone
 
 NOTEBOOK_REL = "training/Jumpvex_Global_Teacher_v6_Kaggle.ipynb"
 DATASET_NAME = "jumpvex-global-mp4-v4"
@@ -72,6 +77,36 @@ def fetch_clean_log(username: str, api_key: str, slug: str) -> str:
     return raw
 
 
+def _record_flight_log(repo_root: pathlib.Path, slot_key: str, slot: dict, status_str: str, log_txt: str) -> None:
+    """Save clean raw log and auto-sync into training/global_ai/runs/ + JGT_TRAINING_LOG.md."""
+    try:
+        ts = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+        raw_dir = repo_root / "training" / "global_ai" / "raw_logs"
+        raw_dir.mkdir(parents=True, exist_ok=True)
+        run_id = f"jgt-v6{slot_key.lower()}-{ts}"
+        raw_path = raw_dir / f"{run_id}.log"
+        digest_path = raw_dir / f"{run_id}_digest.json"
+        raw_path.write_text(log_txt, encoding="utf-8")
+
+        rec_status = "COMPLETED" if "complete" in status_str else ("ABORTED" if "cancel" in status_str else "FAILED")
+        fr_script = repo_root / "training" / "global_ai" / "flight_recorder_jgt.py"
+        if fr_script.exists():
+            cmd = [
+                sys.executable,
+                str(fr_script),
+                "--run-id", run_id,
+                "--status", rec_status,
+                "--slot", slot_key,
+                "--mode", slot["mode"],
+                "--config", str(repo_root / slot["config_rel"]),
+                "--raw-log", str(raw_path),
+                "--digest-out", str(digest_path),
+            ]
+            subprocess.run(cmd, cwd=str(repo_root), check=False)
+    except Exception as exc:
+        print(f"[JGT FlightRecorder] Non-fatal auto-record error: {exc}", flush=True)
+
+
 def main() -> int:
     cred_path = pathlib.Path.home() / ".kaggle" / "kaggle.json"
     if not cred_path.exists():
@@ -89,6 +124,8 @@ def main() -> int:
         "A": {
             "slug": "jumpvex-global-teacher-v6a-murni",
             "title": "Jumpvex Global Teacher v6a Murni",
+            "mode": "A_MURNI",
+            "config_rel": "training/global_ai/configs/active_config.json",
             "nb": nb_tmpl.replace("__JGT_MODE__", "A_MURNI"),
             "done": False,
             "repushed": False,
@@ -96,6 +133,8 @@ def main() -> int:
         "B": {
             "slug": "jumpvex-global-teacher-v6b-brutal",
             "title": "Jumpvex Global Teacher v6b Brutal",
+            "mode": "B_BRUTAL",
+            "config_rel": "training/global_ai/configs/v6b_config.json",
             "nb": nb_tmpl.replace("__JGT_MODE__", "B_BRUTAL"),
             "done": False,
             "repushed": False,
@@ -134,6 +173,7 @@ def main() -> int:
                 log_txt = fetch_clean_log(username, api_key, s["slug"])
                 lines = [ln for ln in log_txt.splitlines() if ln.strip()]
                 print("\n".join(lines[-55:]))
+                _record_flight_log(repo_root, k, s, st, log_txt)
         print(f"[{elapsed:4d}s] " + " | ".join(parts), flush=True)
     return 0
 

@@ -1,0 +1,33 @@
+{
+  "run_id": "jgt-v2-pinn-colab-t4",
+  "timestamp_utc": "2026-12-13T19:45:00+00:00",
+  "status": "COMPLETED",
+  "slot": "COLAB",
+  "mode": "V2_PINN",
+  "git_commit": "colab",
+  "experiment_id": "jgt-v2-pinn-physics-prior",
+  "parent_run_id": "jgt-v1-colab-t4",
+  "config_sha256": "historical-v2",
+  "hypothesis": "Introducing Physics-Informed Neural Network (PINN) cadence prior and zero-init residual scaling on Colab T4 will jump StrictAcc above 85%.",
+  "code_diff_summary": "JGT-v2 PINN on Colab T4; blind unseen VID_20261207_061714_835_41jump hit exact 41/41 TIER1_AUTO.",
+  "metrics": {
+    "strict_acc": 86.73,
+    "mae": 6.76,
+    "winner_label": "JGT-v2 PINN",
+    "zero_leak_strict_acc": null,
+    "v3_parity_strict_acc": 86.73,
+    "tier1_strict_acc": 91.12,
+    "tier1_mae": null,
+    "tier1_videos": 7,
+    "tier1_total": 61,
+    "neg_fp": null,
+    "runtime_sec": null
+  },
+  "folds": {},
+  "hardest_videos": [],
+  "sanity_flags": [
+    "LEAKAGE_AUDIT_NOTE: zero_leak_strict_acc not reported (best-epoch only)",
+    "LOW_TIER1_COVERAGE: 7/61 (<25%)"
+  ],
+  "notes": "Blind unseen VID_20261207_061714_835 hit exact 41/41 (TIER1_AUTO)."
+}
