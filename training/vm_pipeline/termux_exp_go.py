@@ -27,6 +27,7 @@ NOTEBOOK_REL = "training/Jumpvex_v20_Kaggle_GPU_Retrain.ipynb"
 DEFAULT_CONFIG_REL = "training/configs/active_config.json"
 DEFAULT_MACHINE_SHAPE = "Gpu"
 T4_MACHINE_SHAPE = "NvidiaTeslaT4"
+DEFAULT_KERNEL_DATA_SOURCES = ("iganramdani/jumpvex-global-teacher-v12a-murni",)
 
 
 def resolve_machine_shape(gpu_mode: str) -> str:
@@ -78,8 +79,14 @@ def build_kaggle_push_payload(
     title: str,
     notebook_text: str,
     machine_shape: str = DEFAULT_MACHINE_SHAPE,
+    kernel_data_sources: Optional[tuple[str, ...] | list[str]] = DEFAULT_KERNEL_DATA_SOURCES,
 ) -> bytes:
-    """Build Kaggle kernels/push JSON payload (defaults to machineShape='Gpu' for fastest pool)."""
+    """Build Kaggle kernels/push JSON payload (locked to machineShape='Gpu' and JGT-v12.1A Teacher mount)."""
+    k_sources = [
+        str(ks) if "/" in str(ks) else f"{username}/{ks}"
+        for ks in (kernel_data_sources or ())
+        if str(ks).strip()
+    ]
     return json.dumps({
         "slug": f"{username}/{slug_suffix}",
         "newTitle": title,
@@ -93,7 +100,7 @@ def build_kaggle_push_payload(
         "machineShape": machine_shape or DEFAULT_MACHINE_SHAPE,
         "datasetDataSources": [],
         "competitionDataSources": [],
-        "kernelDataSources": [],
+        "kernelDataSources": k_sources,
         "modelDataSources": [],
     }).encode("utf-8")
 

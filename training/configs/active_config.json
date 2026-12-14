@@ -1,9 +1,9 @@
 {
-  "experiment_id": "exp-053a-v21-24ch-h48-freestyle-163vid-hn28",
+  "experiment_id": "exp-054a-v21-24ch-h48-pf163-jgt121-distill",
   "parent_run_id": "kaggle-gpu-20261213-144355",
   "author": "agent",
-  "hypothesis": "Lowering hard_neg_mult from 3.5 to 2.8 on the expanded 163-video Pure Freestyle dataset restores the exact exp-050A effective hard-negative:positive frame ratio (~2.92x vs 3.00x), reversing the +21.7% negative flooding that collapsed VID_20261130_065845_547 (86->0/140) in Wave 18 while preserving the clean rejection of the 11 new hard-negative videos, recovering VolAcc >= 91.5% and StrictAcc >= 72.5%.",
-  "code_diff_summary": "Wave 19 Slot A: 163 PF dataset with rebalanced hard_neg_mult=2.8 (matching exp-050A 3.00x ratio) + merged 7 P0 / 10 P1 parity/Zero-GC/Rust audit fixes.",
+  "hypothesis": "Adding conservative physics-aligned 30Hz Global Teacher distillation (JGT-v12.1A: jgt_distill_weight=0.35, amask_weight=0.25, ss_veto_weight=0.30, tier1_boost=1.35) strictly on positive non-forbidden Pure Freestyle frames (zero Teacher mask on negatives) aligns local jump density, silences walk-up/pause and planted-foot side-swing spans, and improves OOF StrictAcc >= 76.0% while cutting negative false positives below exp-050A (284 NegFP).",
+  "code_diff_summary": "Stage 4 Slot A (Murni Control + JGT-v12.1A 30Hz Distill): physics-aligned multi-scale windowed jump-rate, amask pause, and ss_gate side-swing distillation in train_v20.py (zero-contamination on negatives, fail-fast holdout guard), Kaggle Teacher mount in termux_exp_go.py/termux_kaggle_watch.py, and auto-discovery in Jumpvex_v20_Kaggle_GPU_Retrain.ipynb.",
   "model": {
     "studio_arch": "v20",
     "studio_hidden": 48,
@@ -50,6 +50,16 @@
     "ssl_pretrain_epochs": 25,
     "ssl_mask_ratio": 0.3,
     "distill_alpha": 0.3,
-    "distill_temp": 2.0
+    "distill_temp": 2.0,
+    "jgt_distill_weight": 0.35,
+    "jgt_distill_amask_weight": 0.25,
+    "jgt_distill_ss_veto_weight": 0.3,
+    "jgt_tier1_boost": 1.35,
+    "jgt_window_sec": 2.0,
+    "neg_lse_weight": 0.0,
+    "neg_lse_beta": 4.0,
+    "neg_lse_margin": -2.45,
+    "neg_lse_topk_frac": 0.1,
+    "shuf_fp_boost": 0.0
   }
 }

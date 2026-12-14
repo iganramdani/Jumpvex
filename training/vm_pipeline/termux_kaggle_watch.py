@@ -23,6 +23,7 @@ DEFAULT_NOTEBOOK_REL = "training/Jumpvex_v20_Kaggle_GPU_Retrain.ipynb"
 DEFAULT_CONFIG_REL = "training/configs/active_config.json"
 DEFAULT_MACHINE_SHAPE = "Gpu"
 T4_MACHINE_SHAPE = "NvidiaTeslaT4"
+DEFAULT_KERNEL_DATA_SOURCES = ("iganramdani/jumpvex-global-teacher-v12a-murni",)
 
 
 def resolve_machine_shape(gpu_mode: str) -> str:
@@ -298,6 +299,7 @@ def _repush_single_slot(
     repo: Path,
     config_rel: str | None,
     machine_shape: str = DEFAULT_MACHINE_SHAPE,
+    kernel_data_sources: tuple[str, ...] | list[str] | None = DEFAULT_KERNEL_DATA_SOURCES,
 ) -> str:
     nb_path = repo / DEFAULT_NOTEBOOK_REL
     if not nb_path.is_file():
@@ -306,6 +308,11 @@ def _repush_single_slot(
     if config_rel:
         nb_text = nb_text.replace(DEFAULT_CONFIG_REL, config_rel)
 
+    k_sources = [
+        str(ks) if "/" in str(ks) else f"{username}/{ks}"
+        for ks in (kernel_data_sources or ())
+        if str(ks).strip()
+    ]
     payload = json.dumps({
         "slug": f"{username}/{slug}",
         "newTitle": title,
@@ -319,7 +326,7 @@ def _repush_single_slot(
         "machineShape": machine_shape or DEFAULT_MACHINE_SHAPE,
         "datasetDataSources": [],
         "competitionDataSources": [],
-        "kernelDataSources": [],
+        "kernelDataSources": k_sources,
         "modelDataSources": [],
     }).encode("utf-8")
     auth = base64.b64encode(f"{username}:{api_key}".encode("utf-8")).decode("ascii")

@@ -1255,6 +1255,271 @@ class TrainV20Tests(unittest.TestCase):
             self.assertTrue(bool(cfg['training']['exclude_ijrc']))
             self.assertGreaterEqual(len(str(cfg.get('hypothesis', ''))), 25)
 
+    def test_stage4_jgt_npz_loading_resampling_and_holdout_guard(self):
+        dataset_dir = Path('training/dataset')
+        holdout_lines = [
+            ln.strip() for ln in (dataset_dir / 'manifest_holdout20.tsv').read_text(encoding='utf-8').splitlines()
+            if ln.strip()
+        ]
+        holdout_stem = Path(holdout_lines[0].split('\t')[0]).stem
+
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            # 1. Valid synthetic JGT-v12.1A archive testing both jumps/frame and jumps/sec auto-detection
+            t_len = 300
+            rate_pf = np.full(t_len, 30.0 / t_len, dtype=np.float16)     # sum ~= 30.0 (jumps/frame)
+            rate_ps = np.full(t_len, 20.0 * 30.0 / t_len, dtype=np.float16)  # sum/30 ~= 20.0 (jumps/sec)
+            amask = np.ones(t_len, dtype=np.uint8)
+            amask[:30] = 0
+            ss_gate = np.ones(t_len, dtype=np.float16)
+            ss_gate[60:90] = np.float16(0.15)
+            good_npz = td_p / 'jgt_v12_oof_30hz_distill.npz'
+            np.savez_compressed(
+                good_npz,
+                stems=np.array(['SYNTH_POS_A', 'SYNTH_POS_B']),
+                gt_counts=np.array([30, 20], dtype=np.int32),
+                pred_counts_vis=np.array([30.2, 20.1], dtype=np.float32),
+                pred_counts_5050=np.array([29.8, 19.9], dtype=np.float32),
+                stage0_probs=np.array([0.96, 0.72], dtype=np.float32),
+                vis_weight_yl=np.array([0.55, 0.50], dtype=np.float32),
+                trick_names=np.array([f'TRICK_{i}' for i in range(10)]),
+                rate_SYNTH_POS_A=rate_pf,
+                amask_SYNTH_POS_A=amask,
+                trick_id_SYNTH_POS_A=np.zeros(t_len, dtype=np.int8),
+                trick_conf_SYNTH_POS_A=np.full(t_len, 0.9, dtype=np.float16),
+                alt_harm_SYNTH_POS_A=np.zeros(t_len, dtype=np.float16),
+                ss_gate_SYNTH_POS_A=ss_gate,
+                rate_SYNTH_POS_B=rate_ps,
+                amask_SYNTH_POS_B=np.ones(t_len, dtype=np.uint8),
+                ss_gate_SYNTH_POS_B=np.ones(t_len, dtype=np.float16),
+            )
+
+            jgt_map = v20.load_jgt_distill_npz(good_npz, dataset_dir, tier1_boost=1.35)
+            self.assertIn('SYNTH_POS_A', jgt_map)
+            self.assertIn('SYNTH_POS_B', jgt_map)
+            self.assertAlmostEqual(jgt_map['SYNTH_POS_A']['weight'], 1.35, places=5)
+            self.assertAlmostEqual(jgt_map['SYNTH_POS_B']['weight'], 1.00, places=5)
+            self.assertAlmostEqual(float(jgt_map['SYNTH_POS_A']['rate'].sum()), 30.0, delta=0.25)
+            self.assertAlmostEqual(float(jgt_map['SYNTH_POS_B']['rate'].sum()), 20.0, delta=0.25)
+
+            # Resampling 300 -> 600 frames must conserve total jump integral mass
+            r_600, a_600, s_600 = v20.align_jgt_teacher_to_record(jgt_map['SYNTH_POS_A'], 600)
+            self.assertEqual(r_600.shape, (600,))
+            self.assertEqual(a_600.shape, (600,))
+            self.assertEqual(s_600.shape, (600,))
+            self.assertAlmostEqual(float(r_600.sum()), float(jgt_map['SYNTH_POS_A']['rate'].sum()), places=3)
+            self.assertLess(float(a_600[:40].mean()), 0.25)
+            self.assertLess(float(s_600[130:170].mean()), 0.30)
+
+            # 2. Hold-out stem overlap guard MUST raise ValueError immediately
+            leak_npz = td_p / 'leak_teacher.npz'
+            np.savez_compressed(
+                leak_npz,
+                stems=np.array(['SYNTH_POS_A', holdout_stem]),
+                **{f'rate_{holdout_stem}': np.zeros(60, dtype=np.float16)},
+                rate_SYNTH_POS_A=rate_pf,
+            )
+            with self.assertRaises(ValueError):
+                v20.load_jgt_distill_npz(leak_npz, dataset_dir)
+
+    def test_stage4_jgt_zero_contamination_on_negatives_and_forbidden_spans(self):
+        t_len = 192
+        ts = np.arange(t_len, dtype=np.int64) * 33
+        feats = np.zeros((t_len, v20.NUM_CHANNELS), dtype=np.float32)
+        feats[:, 0] = 0.08 * np.sin(np.linspace(0, 12 * np.pi, t_len))
+        rec_pos = {'name': 'SYNTH_POS_A.mp4', 'gt_jumps': 12, 'is_ijrc': 0, 'ts': ts, 'feats': feats.copy()}
+        rec_pos_ml = {'name': 'SYNTH_POS_A.mp4#mlkit', 'gt_jumps': 12, 'is_ijrc': 0, 'ts': ts, 'feats': feats.copy()}
+        rec_neg = {'name': 'SYNTH_HARD_NEG.mp4', 'gt_jumps': 0, 'is_ijrc': 0, 'ts': ts, 'feats': feats.copy()}
+
+        # Deliberately include the negative stem in jgt_map to verify strict zero-contamination guard
+        jgt_map = {
+            'SYNTH_POS_A': {
+                'rate': np.full(t_len, 12.0 / t_len, dtype=np.float32),
+                'amask': np.ones(t_len, dtype=np.float32),
+                'ss_gate': np.ones(t_len, dtype=np.float32),
+                'weight': 1.35,
+            },
+            'SYNTH_HARD_NEG': {
+                'rate': np.full(t_len, 0.20, dtype=np.float32),
+                'amask': np.ones(t_len, dtype=np.float32),
+                'ss_gate': np.ones(t_len, dtype=np.float32),
+                'weight': 1.50,
+            },
+        }
+        neg_intervals = {'SYNTH_POS_A.mp4': [(0, 1000)]}
+        res = v20.make_windows(
+            [rec_pos, rec_pos_ml, rec_neg], length=192, stride=192,
+            neg_intervals=neg_intervals, return_hard_neg=True, return_neg_frame_mask=True,
+            jgt_distill_map=jgt_map, return_jgt_targets=True,
+        )
+        jgt_targets = res[-1]
+        self.assertEqual(jgt_targets.shape, (3, 192, 4))
+        # Positive record: forbidden frames [0..30] have jgt_weight == 0; remaining active frames == 1.35
+        forb_mask = ts < 1000
+        self.assertEqual(float(jgt_targets[0, forb_mask, 3].abs().max().item()), 0.0)
+        self.assertAlmostEqual(float(jgt_targets[0, ~forb_mask, 3].mean().item()), 1.35, places=5)
+        # Dual-backbone #mlkit twin also inherits aligned positive Teacher targets
+        self.assertAlmostEqual(float(jgt_targets[1, ~forb_mask, 3].mean().item()), 1.35, places=5)
+        # Negative video MUST strictly have teacher_mask == 0 across ALL frames
+        self.assertEqual(float(jgt_targets[2, :, 3].abs().max().item()), 0.0)
+
+        # Defense-in-depth inside jgt_30hz_distillation_loss when frame_hn is True everywhere
+        logits = torch.randn(2, 64, 4, requires_grad=True)
+        jt_full = torch.ones(2, 64, 4)
+        hn_all = torch.ones(2, 64, 1, dtype=torch.bool)
+        zero_l = v20.jgt_30hz_distillation_loss(logits, jt_full, frame_hn=hn_all)
+        self.assertEqual(float(zero_l.item()), 0.0)
+
+    def test_stage4_jgt_and_neg_lse_losses_gradients_and_edge_cases(self):
+        # 1. JGT 30Hz distillation loss: finite & non-zero gradients across rate, amask, and ss_gate
+        logits = torch.zeros(2, 96, 4, requires_grad=True)
+        jt = torch.zeros(2, 96, 4)
+        jt[:, :, 0] = 0.08          # teacher jump rate (~2.4 jumps/sec)
+        jt[:, :, 1] = 1.0           # active
+        jt[:, :24, 1] = 0.0         # walk-up pause (amask==0)
+        jt[:, :, 2] = 1.0           # normal jump
+        jt[:, 48:72, 2] = 0.10      # planted-foot side-swing (ss_gate < 0.70)
+        jt[:, :, 3] = 1.35          # teacher weight
+        loss = v20.jgt_30hz_distillation_loss(logits, jt, mask=torch.ones(2, 96, 1))
+        self.assertTrue(torch.isfinite(loss).item())
+        self.assertGreater(float(loss.item()), 0.0)
+        loss.backward()
+        self.assertTrue(torch.isfinite(logits.grad).all().item())
+        self.assertGreater(float(logits.grad[..., 0].abs().sum().item()), 0.0)
+        self.assertGreater(float(logits.grad[..., 3].abs().sum().item()), 0.0)
+
+        # Edge cases: T=0, short clip T=4, all-zero amask, NaN/Inf inputs
+        for shape, amask_val in [((2, 0, 4), 1.0), ((2, 4, 4), 1.0), ((2, 32, 4), 0.0)]:
+            lg = torch.zeros(shape, requires_grad=True)
+            j_edge = torch.ones(shape)
+            if shape[1] > 0:
+                j_edge[..., 0] = 0.05
+                j_edge[..., 1] = amask_val
+                j_edge[..., 2] = 0.5
+            l_edge = v20.jgt_30hz_distillation_loss(lg, j_edge)
+            self.assertTrue(torch.isfinite(l_edge).item())
+            l_edge.backward()
+            self.assertTrue(torch.isfinite(lg.grad).all().item())
+
+        lg_nan = torch.zeros(1, 32, 4, requires_grad=True)
+        j_nan = torch.ones(1, 32, 4)
+        j_nan[0, 5, 0] = float('nan')
+        l_nan = v20.jgt_30hz_distillation_loss(lg_nan, j_nan)
+        self.assertTrue(torch.isfinite(l_nan).item())
+        l_nan.backward()
+        self.assertTrue(torch.isfinite(lg_nan.grad).all().item())
+
+        # 2. Pillar 2 hard_negative_lse_burst_loss: non-vanishing gradient on saturated spikes & ch3 untouched
+        z_sat_lse = torch.full((2, 64, 4), -3.0)
+        z_sat_lse[:, 10:16, 0] = 4.0  # confident saturated false-positive burst
+        z_sat_lse.requires_grad_(True)
+        hn_mask = torch.ones(2, 64, 1, dtype=torch.bool)
+        lse_val = v20.hard_negative_lse_burst_loss(z_sat_lse, hn_mask, channels=3)
+        self.assertTrue(torch.isfinite(lse_val).item())
+        self.assertGreater(float(lse_val.item()), 0.5)
+        lse_val.backward()
+        self.assertTrue(torch.isfinite(z_sat_lse.grad).all().item())
+        self.assertEqual(float(z_sat_lse.grad[..., 3].abs().max().item()), 0.0)
+        lse_spike_grad = float(z_sat_lse.grad[:, 10:16, 0].abs().mean().item())
+
+        z_sat_mse = z_sat_lse.detach().clone().requires_grad_(True)
+        mse_val = v20.hard_negative_margin_loss(z_sat_mse, hn_mask, channels=3)
+        mse_val.backward()
+        mse_spike_grad = float(z_sat_mse.grad[:, 10:16, 0].abs().mean().item())
+        self.assertGreater(lse_spike_grad, 10.0 * mse_spike_grad)
+
+        # Edge case T=0
+        z_empty = torch.zeros(2, 0, 4, requires_grad=True)
+        lse_empty = v20.hard_negative_lse_burst_loss(z_empty, torch.ones(2, 0, 1, dtype=torch.bool))
+        self.assertEqual(float(lse_empty.item()), 0.0)
+
+    def test_stage4_end_to_end_train_export_and_kaggle_wiring(self):
+        import json
+        import export_and_verify as ev
+        import termux_exp_go as ego
+        import termux_kaggle_watch as tkw
+
+        rng = np.random.default_rng(7)
+        t_len = 192
+        ts = np.arange(t_len, dtype=np.int64) * 33
+        pos_feats = rng.normal(0.0, 0.25, size=(t_len, v20.NUM_CHANNELS)).astype(np.float32)
+        pos_feats[:, 0] = 0.09 * np.sin(np.linspace(0, 16 * np.pi, t_len))
+        neg_feats = rng.normal(0.0, 0.25, size=(t_len, v20.NUM_CHANNELS)).astype(np.float32)
+        rec_pos = {'name': 'SYNTH_POS_A.mp4', 'gt_jumps': 10, 'is_ijrc': 0, 'ts': ts, 'feats': pos_feats}
+        rec_neg = {'name': 'SYNTH_NEG_A.mp4', 'gt_jumps': 0, 'is_ijrc': 0, 'ts': ts, 'feats': neg_feats}
+        jgt_map = {
+            'SYNTH_POS_A': {
+                'rate': np.full(t_len, 10.0 / t_len, dtype=np.float32),
+                'amask': np.ones(t_len, dtype=np.float32),
+                'ss_gate': np.ones(t_len, dtype=np.float32),
+                'weight': 1.35,
+            },
+        }
+        live, studio, mean, std = v20.train(
+            [rec_pos, rec_neg], epochs=2, batch_size=2, device='cpu',
+            studio_hidden=16, p_ch19_drop=0.0, global_gatekeeper=True, gate_bias_scale=0.0,
+            jgt_distill_map=jgt_map, jgt_distill_weight=0.5,
+            jgt_distill_amask_weight=0.35, jgt_distill_ss_veto_weight=0.45,
+            neg_lse_weight=0.30, shuf_fp_boost=4.0, p_time_stretch=0.5,
+        )
+        self.assertIsNotNone(live)
+        self.assertIsNotNone(studio)
+
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            v20.export_jvx9(live, mean, std, td_p / 'live_causal_v20.jvxmodel')
+            import inspect
+            _onnx_kw = {'dynamo': False} if 'dynamo' in inspect.signature(torch.onnx.export).parameters else {}
+            torch.onnx.export(
+                studio, torch.zeros(1, 64, v20.NUM_CHANNELS), str(td_p / 'studio_temporal_v20.onnx'),
+                input_names=['features'], output_names=['logits'],
+                dynamic_axes={'features': {1: 'seq_len'}, 'logits': {1: 'seq_len'}}, opset_version=17, **_onnx_kw
+            )
+            sample_f = pos_feats[:64]
+            with torch.no_grad():
+                g_logits = studio(torch.from_numpy(sample_f[None, :, :]))[0].numpy().astype(np.float32)
+                g_probs = 1.0 / (1.0 + np.exp(-np.clip(g_logits, -16.0, 16.0)))
+            golden_p = td_p / 'golden_vectors_v20.json'
+            golden_p.write_text(
+                json.dumps({'source_video': 'SYNTH_POS_A.mp4', 'raw_features': sample_f.tolist(), 'studio_onnx_probs': g_probs.tolist()}),
+                encoding='utf-8',
+            )
+            ev.verify_v20(td_p, golden_p)
+
+        # Verify every code cell of Jumpvex_v20_Kaggle_GPU_Retrain.ipynb compiles & mounts JGT Teacher
+        nb_path = Path('training/Jumpvex_v20_Kaggle_GPU_Retrain.ipynb')
+        nb = json.loads(nb_path.read_text(encoding='utf-8'))
+        all_code = []
+        for idx, cell in enumerate(nb['cells']):
+            src = ''.join(cell['source'])
+            self.assertTrue(all(ord(ch) < 128 for ch in src), f'Non-ASCII character in notebook cell {idx}')
+            if cell['cell_type'] == 'code':
+                compile(src, f'<cell_{idx}>', 'exec')
+                all_code.append(src)
+        joined_nb = '\n'.join(all_code)
+        self.assertIn('--jgt-distill-npz', joined_nb)
+        self.assertIn('jgt_v12_oof_30hz_distill.npz', joined_nb)
+
+        # Verify Kaggle launchers mount JGT-v12.1A kernelDataSources and lock machineShape='Gpu'
+        payload = json.loads(ego.build_kaggle_push_payload('iganramdani', 'slot-a', 'Title A', '{}').decode('utf-8'))
+        self.assertEqual(payload['machineShape'], 'Gpu')
+        self.assertIn('iganramdani/jumpvex-global-teacher-v12a-murni', payload['kernelDataSources'])
+        self.assertIn('iganramdani/jumpvex-global-teacher-v12a-murni', tkw.DEFAULT_KERNEL_DATA_SOURCES)
+
+        # Verify Stage 4 Dual-Slot configs (Slot A control + Slot B challenger)
+        cfg_a = json.loads(Path('training/configs/active_config.json').read_text(encoding='utf-8'))
+        cfg_b = json.loads(Path('training/configs/exp054b_config.json').read_text(encoding='utf-8'))
+        self.assertGreater(float(cfg_a['training']['jgt_distill_weight']), 0.0)
+        self.assertEqual(float(cfg_a['training']['neg_lse_weight']), 0.0)
+        self.assertGreater(float(cfg_b['training']['jgt_distill_weight']), 0.0)
+        self.assertGreater(float(cfg_b['training']['neg_lse_weight']), 0.0)
+        self.assertGreater(float(cfg_b['training']['shuf_fp_boost']), 0.0)
+        for cfg in (cfg_a, cfg_b):
+            self.assertEqual(cfg['model']['studio_arch'], 'v20')
+            self.assertEqual(float(cfg['model']['gate_bias_scale']), 0.0)
+            self.assertEqual(int(cfg['training']['soup_top_k']), 1)
+            self.assertEqual(float(cfg['training']['p_ch19_drop']), 0.0)
+
 
 if __name__ == '__main__':
     unittest.main()
