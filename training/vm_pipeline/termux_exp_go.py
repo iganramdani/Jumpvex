@@ -167,6 +167,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument("--slot-b-config", default="", help="Optional explicit Slot B config path relative to repo")
     parser.add_argument("--slot-a-only", action="store_true", help="Push and watch only Slot A")
     parser.add_argument("--slot-b-only", action="store_true", help="Push and watch only Slot B")
+    parser.add_argument("--dual-arm", action="store_true", help="1-Slot Dual-Arm mode (GPU 0=Arm A Murni, GPU 1=Arm B Eksperimen; leaves Kaggle Slot 2 free for Tab 2 Teacher)")
     parser.add_argument("--gpu", choices=["auto", "t4"], default="auto", help="Initial Kaggle GPU pool: 'auto' (Gpu, default) or 't4' (NvidiaTeslaT4)")
     parser.add_argument("--stagger-sec", type=int, default=0, help="Seconds to wait between Slot A and Slot B push (default 0s = immediate)")
     parser.add_argument("--ghost-timeout", type=int, default=10, help="Ghost-queue auto-repush timeout in seconds (default 10s)")
@@ -204,7 +205,28 @@ def main(argv: Optional[list[str]] = None) -> int:
     pushed_a = False
     pushed_b = False
 
-    if not args.slot_b_only:
+    if args.dual_arm:
+        if not (repo / slot_b_rel).exists():
+            print(f"[GO] ERROR: --dual-arm requires Slot B config at {slot_b_rel}", file=sys.stderr)
+            return 2
+        nb_dual = nb_text.replace("JUMPVEX_DUAL_ARM_DEFAULT = False", "JUMPVEX_DUAL_ARM_DEFAULT = True")
+        nb_dual = nb_dual.replace("JUMPVEX_CONFIG_B_DEFAULT = ''", f"JUMPVEX_CONFIG_B_DEFAULT = '{slot_b_rel}'")
+        payload_a = build_kaggle_push_payload(
+            username=username,
+            slug_suffix=slot_a_slug,
+            title="Jumpvex v20 Kaggle GPU Retrain",
+            notebook_text=nb_dual,
+            machine_shape=machine_shape,
+        )
+        print(f"[GO] Pushing 1-Slot Dual-Arm Student (GPU 0=Murni, GPU 1={slot_b_rel}, machineShape={machine_shape})...")
+        resp_a = push_kaggle_kernel(username, api_key, payload_a)
+        print(resp_a)
+        ok_a, _, err_a = parse_kaggle_push_response(resp_a)
+        if ok_a:
+            pushed_a = True
+        else:
+            print(f"[GO] ERROR: Kaggle rejected Dual-Arm push: {err_a}", file=sys.stderr)
+    elif not args.slot_b_only:
         payload_a = build_kaggle_push_payload(
             username=username,
             slug_suffix=slot_a_slug,
@@ -221,7 +243,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         else:
             print(f"[GO] ERROR: Kaggle rejected Slot A push: {err_a}", file=sys.stderr)
 
-    if not args.slot_a_only:
+    if (not args.slot_a_only) and (not args.dual_arm):
         if (repo / slot_b_rel).exists():
             if pushed_a and args.stagger_sec > 0:
                 wait_stagger_before_slot_b(username, api_key, slot_a_slug, args.stagger_sec)

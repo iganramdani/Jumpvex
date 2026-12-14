@@ -28,6 +28,7 @@ import urllib.request
 from datetime import datetime, timezone
 
 NOTEBOOK_REL = "training/Jumpvex_Global_Teacher_v12_Kaggle.ipynb"
+DUAL_NOTEBOOK_REL = "training/Jumpvex_Global_Teacher_v12_DualArm_Kaggle.ipynb"
 DATASET_SOURCES = (
     "jumpvex-global-mp4-v4",
     "jumpvex-global-sym108-cache",
@@ -232,15 +233,32 @@ def get_slot_definitions(nb_tmpl: str) -> dict[str, dict]:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="Dual-Slot Kaggle GPU T4 x2 launcher for JGT-v12.")
-    ap.add_argument("--slot", choices=("A", "B", "AB"), default="AB", help="Which slot(s) to push.")
+    ap.add_argument("--slot", choices=("A", "B", "AB", "DUAL"), default="AB", help="Which slot(s) to push (DUAL = 1-Slot GPU 0 A_MURNI + GPU 1 B_BRUTAL for Tab 2).")
     ap.add_argument("--dry-run", action="store_true", help="Validate payloads and exit without pushing.")
     args = ap.parse_args()
 
     repo_root = pathlib.Path(__file__).resolve().parents[2]
     nb_tmpl = (repo_root / NOTEBOOK_REL).read_text(encoding="utf-8")
     all_slots = get_slot_definitions(nb_tmpl)
-    active_keys = ["A", "B"] if args.slot == "AB" else [args.slot]
-    slots = {k: all_slots[k] for k in active_keys}
+    if args.slot == "DUAL":
+        dual_nb = (repo_root / DUAL_NOTEBOOK_REL).read_text(encoding="utf-8")
+        slots = {
+            "DUAL": {
+                "slug": "jumpvex-global-teacher-v12-dual",
+                "title": "Jumpvex Global Teacher v12 Dual",
+                "mode": "DUAL_AB",
+                "config_rel": "training/global_ai/configs/active_config.json",
+                "dataset_sources": list(DATASET_SOURCES),
+                "kernel_sources": list(KERNEL_SOURCES),
+                "nb": dual_nb,
+                "done": False,
+                "repushed": False,
+                "saw_active": False,
+            }
+        }
+    else:
+        active_keys = ["A", "B"] if args.slot == "AB" else [args.slot]
+        slots = {k: all_slots[k] for k in active_keys}
 
     if args.dry_run:
         for k, s in slots.items():
