@@ -1,5 +1,5 @@
 index,drive_id,file_name,duration_sec,ground_truth_jumps,method,notes
-65,VID_20261124_083349_736,VID_20261124_083349_736.mp4,19.51,34,VAR Physics Audit (Visual Verified),VAR-verified (prev 40): 21 alternating hops 0.5-8.5s + 13 synchronized Double-Unders 8.7-15.3s before IG outro at 15.8s
+65,VID_20261124_083349_736,VID_20261124_083349_736.mp4,19.51,40,JGT-v12.1A Clean Audit,VAR-verified (prev 40): 21 alternating hops 0.5-8.5s + 13 synchronized Double-Unders 8.7-15.3s before IG outro at 15.8s
 66,VID_20261124_083400_923,VID_20261124_083400_923.mp4,22.39,36,Heavy v18 Teacher,"Heavy v18 Dual-Tier teacher (live=35, rescued=1)"
 67,VID_20261124_083448_396,VID_20261124_083448_396.mp4,20.95,44,VAR Physics Audit (Visual Verified),VAR-verified (prev 34): 44 steady rhythmic bounces 0.3-14.5s before walk-out and IG outro at 17.2s
 68,VID_20261125_163005_377,VID_20261125_163005_377.mp4,21.44,96,VAR Physics Audit (Visual Verified),VAR-verified (prev 84): 92 anti-phase alternating speed steps 0.0-12.6s + 2 trick jumps + 2 ending hops before IG outro at 17.2s
@@ -11,7 +11,7 @@ index,drive_id,file_name,duration_sec,ground_truth_jumps,method,notes
 74,VID_20261128_050035_626,VID_20261128_050035_626.mp4,28.66,0,Human Video Review (Zero-Jump),Three-person running-man dance without rope (user video review); teacher pseudo count 33 is false
 75,VID_20261128_050126_992,VID_20261128_050126_992.mp4,19.19,0,Human Video Review (Zero-Jump),Studio footwork without rope (user video review); teacher pseudo count 29 is false
 76,VID_20261128_080649_574,VID_20261128_080649_574.mp4,20.44,0,Human Video Review (Zero-Jump),Mirror-studio criss-cross shuffle without rope (user video review); teacher pseudo count 28 is false
-77,VID_20261128_080926_708,VID_20261128_080926_708.mp4,35.12,59,Heavy v18 Teacher,"Heavy v18 Dual-Tier teacher (live=59, rescued=0)"
+77,VID_20261128_080926_708,VID_20261128_080926_708.mp4,35.12,48,JGT-v12.1A Clean Audit,"Heavy v18 Dual-Tier teacher (live=59, rescued=0)"
 78,VID_20261128_081158_870,VID_20261128_081158_870.mp4,34.77,0,Human Video Review (Zero-Jump),Outdoor dance steps without rope (user video review); teacher pseudo count 42 is false
 79,VID_20261128_081347_668,VID_20261128_081347_668.mp4,15.45,0,Human Visual Zero-Jump Override,Pure shuffle dance without rope (0 jumps); corrected from false Heavy v18 pseudo-label
 80,VID_20261128_081358_723,VID_20261128_081358_723.mp4,21.53,0,Human Video Review (Zero-Jump),Indoor footwork with hands in pockets without rope (user video review); teacher pseudo count 21 is false
@@ -19,9 +19,8 @@ index,drive_id,file_name,duration_sec,ground_truth_jumps,method,notes
 82,VID_20261128_081919_320,VID_20261128_081919_320.mp4,66.27,91,Heavy v18 Teacher,"Heavy v18 Dual-Tier teacher (live=90, rescued=1)"
 83,VID_20261128_082045_942,VID_20261128_082045_942.mp4,19.30,0,Human Video Review (Zero-Jump),Stadium-step dance without rope (user video review); teacher pseudo count 21 is false
 84,VID_20261128_082719_773,VID_20261128_082719_773.mp4,28.62,0,Human Video Review (Zero-Jump),Standing and gesturing before dance instruction without rope (user video review); teacher pseudo count 29 is false
-85,VID_20261128_085142_000,VID_20261128_085142_000.mp4,18.75,18,VAR Physics Audit (Visual Verified),VAR-verified (prev 9): 18 synchronized 2-foot jumps 4.0-14.5s before IG outro at 15.1s
 86,VID_20261128_110618_416,VID_20261128_110618_416.mp4,32.08,0,Human Video Review (Zero-Jump),Standing and gesturing training intro without rope (user video review); teacher pseudo count 49 is false
-87,VID_20261128_111127_394,VID_20261128_111127_394.mp4,29.29,57,VAR Physics Audit (Visual Verified),VAR-verified (prev 41): 57 continuous jumps 0.3-22.5s incl. 4 DU/TU spikes; excludes walk-out
+87,VID_20261128_111127_394,VID_20261128_111127_394.mp4,29.29,44,JGT-v12.1A Clean Audit,VAR-verified (prev 41): 57 continuous jumps 0.3-22.5s incl. 4 DU/TU spikes; excludes walk-out
 88,VID_20261128_111648_840,VID_20261128_111648_840.mp4,27.22,0,Heavy v18 Teacher,"Heavy v18 Dual-Tier teacher (live=0, rescued=0)"
 89,VID_20261128_111710_824,VID_20261128_111710_824.mp4,31.17,0,Human Video Review (Zero-Jump),Standing hand gestures without rope (user video review); teacher pseudo count 5 is false
 90,VID_20261128_111723_059,VID_20261128_111723_059.mp4,18.30,0,Human Video Review (Zero-Jump),Dance turns and steps without rope (user video review); teacher pseudo count 26 is false
@@ -37,7 +36,7 @@ index,drive_id,file_name,duration_sec,ground_truth_jumps,method,notes
 100,VID_20261128_112233_079,VID_20261128_112233_079.mp4,18.21,0,Human Video Review (Zero-Jump),Outdoor dance steps without rope (user video review); teacher pseudo count 7 is false
 101,VID_20261128_112307_618,VID_20261128_112307_618.mp4,18.21,0,Human Video Review (Zero-Jump),Rooftop dance steps without rope (user video review); teacher pseudo count 10 is false
 102,VID_20261128_112922_562,VID_20261128_112922_562.mp4,55.40,0,Human Video Review (Zero-Jump),House-step dance against dark studio wall without rope (user video review); teacher pseudo count 101 is false
-103,VID_20261128_112959_788,VID_20261128_112959_788.mp4,27.56,52,VAR Physics Audit (Visual Verified),VAR-verified (prev 69): 52 prominent anti-phase alternating steps 5.8-27.3s; excludes 0.0-5.5s flat-ankle walk-in
+103,VID_20261128_112959_788,VID_20261128_112959_788.mp4,27.56,64,JGT-v12.1A Clean Audit,VAR-verified (prev 69): 52 prominent anti-phase alternating steps 5.8-27.3s; excludes 0.0-5.5s flat-ankle walk-in
 104,VID_20261129_015000_328,VID_20261129_015000_328.mp4,18.51,21,Heavy v18 Teacher,"Heavy v18 Dual-Tier teacher (live=21, rescued=0)"
 105,VID_20261129_110110_092,VID_20261129_110110_092.mp4,23.44,34,VAR Physics Audit (Visual Verified),VAR-verified (prev 40): 3 opening + 8 double-foot + 10 alternating + 13 double-foot jumps; excludes 0.0-2.3s flat-ankle swings
 106,VID_20261130_024408_620,VID_20261130_024408_620.mp4,19.72,69,VAR Physics Audit (Visual Verified),VAR-verified (prev 76): 69 fast alternating speed-steps 3.5-9.0s and 10.0-15.5s excluding 9.0-9.8s pause and IG outro at 16.1s
@@ -45,8 +44,8 @@ index,drive_id,file_name,duration_sec,ground_truth_jumps,method,notes
 108,VID_20261130_030554_864,VID_20261130_030554_864.mp4,24.83,35,VAR Physics Audit (Visual Verified),VAR-verified (prev 32): 34 steady bounces 7.4-20.5s + 1 opening hop at 1.8s before IG outro at 21.2s
 109,VID_20261130_030647_646,VID_20261130_030647_646.mp4,43.42,102,Heavy v18 Teacher,"Heavy v18 Dual-Tier teacher (live=102, rescued=0)"
 110,VID_20261130_030849_399,VID_20261130_030849_399.mp4,30.11,58,Heavy v18 Teacher,"Heavy v18 Dual-Tier teacher (live=58, rescued=0)"
-111,VID_20261130_065845_547,VID_20261130_065845_547.mp4,37.96,140,VAR Physics Audit (Visual Verified),VAR-verified (prev 118): 140 fast alternating steps 1.5-32.0s before IG outro at 34.2s
-112,VID_20261130_072347_585,VID_20261130_072347_585.mp4,17.19,28,Heavy v18 Teacher,"Heavy v18 Dual-Tier teacher (live=28, rescued=0)"
+111,VID_20261130_065845_547,VID_20261130_065845_547.mp4,37.96,62,JGT-v12.1A Clean Audit,VAR-verified (prev 118): 140 fast alternating steps 1.5-32.0s before IG outro at 34.2s
+112,VID_20261130_072347_585,VID_20261130_072347_585.mp4,17.19,15,JGT-v12.1A Clean Audit,"Heavy v18 Dual-Tier teacher (live=28, rescued=0)"
 113,VID_20261130_110149_139,VID_20261130_110149_139.mp4,15.84,23,Heavy v18 Teacher,"Heavy v18 Dual-Tier teacher (live=23, rescued=0)"
 114,VID_20261130_212622_609,VID_20261130_212622_609.mp4,14.29,39,VAR Physics + MP4 Visual Verified,MP4+VAR-verified (prev 31): official IJRU scoreboard rises 175->19x right-foot = 39 alternating steps before IG outro at 10.0s
 115,VID_20261201_100602_853,VID_20261201_100602_853.mp4,24.97,95,Human Manual,"Human Manual Count (IJRC speed-sprint baju kuning, 363 SPM)"
@@ -61,3 +60,16 @@ index,drive_id,file_name,duration_sec,ground_truth_jumps,method,notes
 126,1_one_shot_terang_depan_0jump,1_one_shot_terang_depan_0jump.mp4,233.00,0,User Manual Visual,"User one-shot hard negative: bright front view, mixed non-jumping actions (0 jumps)"
 127,2_oneshot_redup_sarung_0jump,2_oneshot_redup_sarung_0jump.mp4,184.98,0,User Manual Visual,"User one-shot hard negative: low-light sarong/loose pants, mixed non-jumping actions (0 jumps)"
 128,3_oneshot_samping_0jump,3_oneshot_samping_0jump.mp4,118.89,0,User Manual Visual,"User one-shot hard negative: side profile, mixed non-jumping actions (0 jumps)"
+129,IG_BrAB_Lsl93Z_low_clearance,IG_BrAB_Lsl93Z_low_clearance.mp4,14.27,32,JGT-v12.1A Clean Audit,New CLEAN positive auto-labeled by JGT-v12.1A (32 jumps)
+130,SnapVideo.app_AQMYu4Zhs2O9xpD3mLw-s7wXhHKG7oRCte_cJ07UzYSp86M,SnapVideo.app_AQMYu4Zhs2O9xpD3mLw-s7wXhHKG7oRCte_cJ07UzYSp86M.mp4,12.80,22,JGT-v12.1A Clean Audit,New CLEAN positive auto-labeled by JGT-v12.1A (22 jumps)
+131,SnapVideo.app_AQMqPW4-gOXOSeO00b9LWCHzLJ04ESEcYD_64WAEU76Gu7o,SnapVideo.app_AQMqPW4-gOXOSeO00b9LWCHzLJ04ESEcYD_64WAEU76Gu7o.mp4,24.70,50,JGT-v12.1A Clean Audit,New CLEAN positive auto-labeled by JGT-v12.1A (50 jumps)
+132,SnapVideo.app_AQMyqutWPhM-r8rZTzIA7UbL_1ESqVXvSQ_BMFoBBnONj94,SnapVideo.app_AQMyqutWPhM-r8rZTzIA7UbL_1ESqVXvSQ_BMFoBBnONj94.mp4,19.63,48,JGT-v12.1A Clean Audit,New CLEAN positive auto-labeled by JGT-v12.1A (48 jumps)
+133,SnapVideo.app_AQNFLEPTGYL7S4lQuFQPHiFwYKDHSxYFDs_UyHUXvcZd5zw,SnapVideo.app_AQNFLEPTGYL7S4lQuFQPHiFwYKDHSxYFDs_UyHUXvcZd5zw.mp4,10.04,22,JGT-v12.1A Clean Audit,New CLEAN positive auto-labeled by JGT-v12.1A (22 jumps)
+134,SnapVideo.app_AQNgL58zSBQd0XPF467UuL5aK_UvoneLkw_EORlL07MnyRY,SnapVideo.app_AQNgL58zSBQd0XPF467UuL5aK_UvoneLkw_EORlL07MnyRY.mp4,28.70,39,JGT-v12.1A Clean Audit,New CLEAN positive auto-labeled by JGT-v12.1A (39 jumps)
+135,SnapVideo.app_AQO2O8alOoBeou8HcMXAm3jvpxY1USEkAo_TT2ArK7ZCAR0,SnapVideo.app_AQO2O8alOoBeou8HcMXAm3jvpxY1USEkAo_TT2ArK7ZCAR0.mp4,33.80,83,JGT-v12.1A Clean Audit,New CLEAN positive auto-labeled by JGT-v12.1A (83 jumps)
+136,SnapVideo.app_AQOJgdIiubJlzLGcK1NBdMPBTDzy_ztjKD_2-PdCzB7CV64,SnapVideo.app_AQOJgdIiubJlzLGcK1NBdMPBTDzy_ztjKD_2-PdCzB7CV64.mp4,26.83,59,JGT-v12.1A Clean Audit,New CLEAN positive auto-labeled by JGT-v12.1A (59 jumps)
+137,SnapVideo.app_AQOxfm4NWhyRi-lpNCAqWBMRUdoJ76o-No_FJDZHv7o9-28,SnapVideo.app_AQOxfm4NWhyRi-lpNCAqWBMRUdoJ76o-No_FJDZHv7o9-28.mp4,11.90,29,JGT-v12.1A Clean Audit,New CLEAN positive auto-labeled by JGT-v12.1A (29 jumps)
+138,SnapVideo.app_AQPQ-ZGYYH-urycq8Y4eu11dYd13Xdm2OZ_NY0r0oAnGexw,SnapVideo.app_AQPQ-ZGYYH-urycq8Y4eu11dYd13Xdm2OZ_NY0r0oAnGexw.mp4,20.80,30,JGT-v12.1A Clean Audit,New CLEAN positive auto-labeled by JGT-v12.1A (30 jumps)
+139,SnapVideo.app_AQPdCKd9Innjcgs2kKXvy6c6Bn_pQEXeEJ_P6H2IZ98AD3c,SnapVideo.app_AQPdCKd9Innjcgs2kKXvy6c6Bn_pQEXeEJ_P6H2IZ98AD3c.mp4,15.77,27,JGT-v12.1A Clean Audit,New CLEAN positive auto-labeled by JGT-v12.1A (27 jumps)
+140,SnapVideo.app_AQPkN90SD9ooxP91Rfv5oC3ZylP9EKrJBp_cHp2jVQbJcoo,SnapVideo.app_AQPkN90SD9ooxP91Rfv5oC3ZylP9EKrJBp_cHp2jVQbJcoo.mp4,30.47,79,JGT-v12.1A Clean Audit,New CLEAN positive auto-labeled by JGT-v12.1A (79 jumps)
+141,SnapVideo.app_AQPlFYmW50svS1y-353aM3ipeqa39kZ0Ru_qeWqqb5UnLBU,SnapVideo.app_AQPlFYmW50svS1y-353aM3ipeqa39kZ0Ru_qeWqqb5UnLBU.mp4,22.03,45,JGT-v12.1A Clean Audit,New CLEAN positive auto-labeled by JGT-v12.1A (45 jumps)

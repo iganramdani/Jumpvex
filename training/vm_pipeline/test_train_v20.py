@@ -1515,7 +1515,7 @@ class TrainV20Tests(unittest.TestCase):
         self.assertEqual(float(cfg_a['training']['neg_lse_weight']), 0.0)
         self.assertGreater(float(cfg_b['training']['jgt_distill_weight']), 0.0)
         self.assertGreater(float(cfg_b['training']['neg_lse_weight']), 0.0)
-        self.assertGreater(float(cfg_b['training']['shuf_fp_boost']), 0.0)
+        self.assertEqual(float(cfg_b['training']['shuf_fp_boost']), 0.0)
         for cfg in (cfg_a, cfg_b):
             self.assertEqual(cfg['model']['studio_arch'], 'v20')
             self.assertEqual(float(cfg['model']['gate_bias_scale']), 0.0)

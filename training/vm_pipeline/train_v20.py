@@ -811,7 +811,7 @@ def distillation_loss(student_logits, teacher_probs, mask=None, temperature=2.0,
     return (kl * elem_w).sum() / elem_w.sum().clamp(min=1e-6)
 
 
-JGT_PEAK_MASS = 3.10  # Matches Student natural pos_weight=4.2 peak+shoulder mass so val_agg80 stays >= 0.80
+JGT_PEAK_MASS = 2.60  # Forensic-calibrated peak+shoulder mass (exp-055) for sharper JGT-v12.1A density alignment
 
 
 def load_jgt_distill_npz(npz_path, dataset_dir, tier1_boost=1.35):
@@ -2216,7 +2216,11 @@ def main():
     args.distill_alpha = float(_pick(args.distill_alpha, cfg_train, 'distill_alpha', 0.0))
     args.distill_temp = float(_pick(args.distill_temp, cfg_train, 'distill_temp', 2.0))
     jgt_npz_cfg = _pick(args.jgt_distill_npz, cfg_train, 'jgt_distill_npz', None)
-    args.jgt_distill_npz = Path(jgt_npz_cfg) if jgt_npz_cfg else None
+    if jgt_npz_cfg:
+        args.jgt_distill_npz = Path(jgt_npz_cfg)
+    else:
+        default_jgt_npz = Path(args.dataset_dir) / 'jgt_v12_full_30hz_distill.npz'
+        args.jgt_distill_npz = default_jgt_npz if default_jgt_npz.is_file() else None
     args.jgt_distill_weight = float(_pick(args.jgt_distill_weight, cfg_train, 'jgt_distill_weight', 0.0))
     args.jgt_distill_amask_weight = float(_pick(args.jgt_distill_amask_weight, cfg_train, 'jgt_distill_amask_weight', 0.35))
     args.jgt_distill_ss_veto_weight = float(_pick(args.jgt_distill_ss_veto_weight, cfg_train, 'jgt_distill_ss_veto_weight', 0.40))
@@ -2319,18 +2323,16 @@ def main():
 
     oof_scores = {}
     if args.oof_epochs > 0 and args.mode != 'refit-final':
-        for fold_idx, (tr_idx, va_idx) in enumerate(folds):
-            if args.fold_index is not None and args.fold_index != fold_idx:
-                continue
+        def _run_oof_fold(fold_idx, tr_idx, va_idx, fold_device):
             hp_log = {**hp, 'exclude_ijrc': args.exclude_ijrc}
-            print(f"[v20] OOF fold {fold_idx + 1}/{len(folds)} ({len(tr_idx)} train, {len(va_idx)} val) hp={hp_log}", flush=True)
+            print(f"[v20] OOF fold {fold_idx + 1}/{len(folds)} on {fold_device} ({len(tr_idx)} train, {len(va_idx)} val) hp={hp_log}", flush=True)
             _, fold_studio, _, _ = train(
                 [records[i] for i in tr_idx], epochs=args.oof_epochs, seed=42 + fold_idx,
-                device=device, val_records=[records[i] for i in va_idx], neg_intervals=neg_intervals,
+                device=fold_device, val_records=[records[i] for i in va_idx], neg_intervals=neg_intervals,
                 batch_size=args.batch_size, studio_only=args.studio_only, groups_map=groups_map,
                 jgt_distill_map=jgt_distill_map, **hp
             )
-            fold_studio.eval()
+            fold_studio = fold_studio.eval().cpu()
             fold_ckpt_path = args.out_dir / f'studio_fold{fold_idx}.pt'
             fold_model_cfg = {
                 'in_ch': NUM_CHANNELS,
@@ -2356,6 +2358,7 @@ def main():
                 fold_ckpt_path,
             )
             print(f"[v20] Saved fold Studio checkpoint to {fold_ckpt_path}", flush=True)
+            local_scores = {}
             with torch.no_grad():
                 for i in va_idx:
                     rec = records[i]
@@ -2368,7 +2371,32 @@ def main():
                         if hi - lo < 3:
                             continue
                         logits[lo:hi] = fold_studio(torch.from_numpy(feats[None, lo:hi, :]))[0].numpy().astype(np.float32)
-                    oof_scores[name] = logits
+                    local_scores[name] = logits
+            return local_scores
+
+        selected_folds = [
+            (fold_idx, tr_idx, va_idx)
+            for fold_idx, (tr_idx, va_idx) in enumerate(folds)
+            if args.fold_index is None or args.fold_index == fold_idx
+        ]
+        if args.fold_index is None and str(device).startswith('cuda') and torch.cuda.device_count() >= 2 and len(selected_folds) > 1:
+            from concurrent.futures import ThreadPoolExecutor
+            gpu0_folds = [f for f in selected_folds if f[0] % 2 == 0]
+            gpu1_folds = [f for f in selected_folds if f[0] % 2 == 1]
+            print(f"[v20] 2-GPU parallel OOF mode: cuda:0 folds={[f[0] for f in gpu0_folds]}, cuda:1 folds={[f[0] for f in gpu1_folds]}", flush=True)
+            def _run_gpu_queue(queue, gpu_dev):
+                merged = {}
+                for fi, tri, vai in queue:
+                    merged.update(_run_oof_fold(fi, tri, vai, gpu_dev))
+                return merged
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                fut0 = pool.submit(_run_gpu_queue, gpu0_folds, 'cuda:0')
+                fut1 = pool.submit(_run_gpu_queue, gpu1_folds, 'cuda:1')
+                oof_scores.update(fut0.result())
+                oof_scores.update(fut1.result())
+        else:
+            for fold_idx, tr_idx, va_idx in selected_folds:
+                oof_scores.update(_run_oof_fold(fold_idx, tr_idx, va_idx, device))
         if args.mode == 'oof-fold':
             np.savez_compressed(args.out_dir / f'oof_fold_{args.fold_index}.npz', **oof_scores)
             return
