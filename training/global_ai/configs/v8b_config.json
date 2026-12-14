@@ -1,0 +1,47 @@
+{
+  "experiment_id": "jgt-v8b-brutal-invariant-dino-latefusion-var6tricks",
+  "parent_run_id": "jgt-v7a-20261214-004821",
+  "slot": "B",
+  "mode": "B_BRUTAL",
+  "author": "agent",
+  "hypothesis": "Mounting v7b's permanent 61/61 DINOv2-Small cache and converting it into 7 scene-invariant temporal dynamics channels fed through a zero-init late-fusion gate adapter (keeping base stem untouched at 35 ch) will eliminate static background overfitting while improving pause/outro/side-swing gating, plus export 30Hz VAR timestamps, 6-trick telemetry, and soft labels for Mobile AI distillation.",
+  "code_diff_summary": "JGT-v8 Slot B (Brutal): Exact v8a core + 7 scene-invariant DINOv2 temporal dynamics channels via zero-init late-fusion gate adapter (zero re-extraction via v7b cache mount) + Stage 4 30Hz VAR 6-trick telemetry & soft-label export.",
+  "architecture": {
+    "backbones": ["YOLO11x-Pose-FP16", "MediaPipe-24ch"],
+    "optical_flow": "RAFT-Small-Bandpass-1.2-4.8Hz",
+    "visual_var_camera": "DINOv2-Small-7ch-Invariant-Temporal-LateFusion-GateAdapter",
+    "temporal_models": ["TCN-Residual", "BiGRU-Residual", "ZeroInit-ConvNeXt-1D"],
+    "head_init": "zero_init_exp_delta_gate_bias_2.0_zero_init_dino_adapter"
+  },
+  "physics_prior": {
+    "local_yin_window_sec": 2.0,
+    "raft_fused_local_yin": true,
+    "foot_dominant_harmonic_unlock": true,
+    "yin_min_lag_frames": 6,
+    "yin_octave_ratio_raft": 0.55,
+    "yin_octave_ratio_foot": 0.48,
+    "jury1_peak_density_blend": 0.80,
+    "airborne_side_swing_prior_mod": true,
+    "sym_ssm_raft_dedup_yolo": true
+  },
+  "training": {
+    "cv_folds": 5,
+    "epochs": 45,
+    "grad_accum_batch_size": 4,
+    "lr": 0.0005,
+    "swa_last_epochs": 10,
+    "loss": "smooth_l1_beta2_plus_gate_only_neg_bce",
+    "neg_gate_bce_weight": 0.15,
+    "delta_l2_anchor": 0.08,
+    "machine_shape": "Gpu",
+    "parallel_gpus": 2
+  },
+  "data": {
+    "benchmark_positives": 61,
+    "benchmark_total_gt": 3106,
+    "verified_negatives": 20,
+    "kaggle_dataset": "iganramdani/jumpvex-global-mp4-v4",
+    "pose_cache_kernel": "iganramdani/jumpvex-global-teacher-v4",
+    "dino_cache_kernel": "iganramdani/jumpvex-global-teacher-v7b-brutal"
+  }
+}

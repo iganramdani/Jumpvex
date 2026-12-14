@@ -1,23 +1,27 @@
 {
-  "experiment_id": "jgt-v7a-murni-path1-5fixes-swa-j1prior",
-  "parent_run_id": "jgt-v6b-20261214-002404",
+  "experiment_id": "jgt-v8a-murni-foot-harmonic-airprior-gatenegs",
+  "parent_run_id": "jgt-v7a-20261214-004821",
   "slot": "A",
   "mode": "A_MURNI",
   "author": "agent",
-  "hypothesis": "Applying all 5 forensic Path-1 fixes (gate bias 3.0, Jury-1 peak-density prior + RAFT-fused de-duplicated Sym-SSM, fair Huber jump loss, bs=4/45ep + 10-ep SWA, and RAFT-aware octave_ratio=0.55) will make YOLO11x neural strictly beat Jury 1 (90.05%) and push Zero-Leakage OOF above 91.5%.",
-  "code_diff_summary": "JGT-v7 Slot A (Murni): Pure Path-1 forensic fixes on 3-Arch (TCN+BiGRU+ConvNeXt-1D) 2x T4 parallel without new feature extraction.",
+  "hypothesis": "Adding foot-dominant harmonic unlock (lags down to 6 = 5Hz), airborne and side-swing-aware prior_rate (80/20 j1_dens blend), and 20 verified zero-jump negatives with gate-only detached BCE loss (gate_bias=2.0) will eliminate both Mode A boxer under-counting and Mode B pause/side-swing over-counting, pushing Zero-Leakage OOF above 91.5%.",
+  "code_diff_summary": "JGT-v8 Slot A (Murni): Foot-dominant harmonic unlock + airborne/side-swing prior attenuation + 20 verified zero-jump negatives with gate-only BCE loss on 35-ch 3-Arch 2x T4 parallel.",
   "architecture": {
     "backbones": ["YOLO11x-Pose-FP16", "MediaPipe-24ch"],
     "optical_flow": "RAFT-Small-Bandpass-1.2-4.8Hz",
     "visual_var_camera": "none",
     "temporal_models": ["TCN-Residual", "BiGRU-Residual", "ZeroInit-ConvNeXt-1D"],
-    "head_init": "zero_init_exp_delta_gate_bias_3.0"
+    "head_init": "zero_init_exp_delta_gate_bias_2.0"
   },
   "physics_prior": {
     "local_yin_window_sec": 2.0,
     "raft_fused_local_yin": true,
+    "foot_dominant_harmonic_unlock": true,
+    "yin_min_lag_frames": 6,
     "yin_octave_ratio_raft": 0.55,
-    "jury1_peak_density_blend": 0.65,
+    "yin_octave_ratio_foot": 0.48,
+    "jury1_peak_density_blend": 0.80,
+    "airborne_side_swing_prior_mod": true,
     "sym_ssm_raft_dedup_yolo": true
   },
   "training": {
@@ -26,7 +30,8 @@
     "grad_accum_batch_size": 4,
     "lr": 0.0005,
     "swa_last_epochs": 10,
-    "loss": "smooth_l1_beta2",
+    "loss": "smooth_l1_beta2_plus_gate_only_neg_bce",
+    "neg_gate_bce_weight": 0.15,
     "delta_l2_anchor": 0.08,
     "machine_shape": "Gpu",
     "parallel_gpus": 2
@@ -34,6 +39,7 @@
   "data": {
     "benchmark_positives": 61,
     "benchmark_total_gt": 3106,
+    "verified_negatives": 20,
     "kaggle_dataset": "iganramdani/jumpvex-global-mp4-v4",
     "pose_cache_kernel": "iganramdani/jumpvex-global-teacher-v4"
   }
