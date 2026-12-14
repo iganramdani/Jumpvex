@@ -9,6 +9,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.PorterDuff
 import android.media.MediaExtractor
@@ -499,8 +500,13 @@ object VideoWatermarkExporter {
         private val cornerInnerRect = RectF()
         private val bracketIndices = IntArray(2)
         private val pipRectCoords = FloatArray(SkeletonCoordinateMapper.PIP_RECT_ARRAY_SIZE)
+        private val cornerClipPath = Path()
+        private val cornerBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(224, 6, 10, 19)
+            style = Paint.Style.FILL
+        }
         private val cornerBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(140, 32, 224, 200)
+            color = Color.argb(184, 32, 224, 200)
             style = Paint.Style.STROKE
         }
         private var overlaySettings: OverlaySettings = OverlaySettings.Builder()
@@ -597,14 +603,15 @@ object VideoWatermarkExporter {
                                     val bottom = pipRectCoords[SkeletonCoordinateMapper.PIP_BOTTOM]
                                     cornerPipRect.set(left, top, right, bottom)
                                     val cornerR = (w * 0.018f).coerceIn(8f, 24f)
-                                    cornerBorderPaint.strokeWidth = (w * 0.0022f).coerceIn(1.2f, 3.2f)
-                                    cornerBorderPaint.alpha = (140f * poseFadeAlpha).toInt().coerceIn(0, 140)
-                                    canvas.drawRoundRect(cornerPipRect, cornerR, cornerR, cornerBorderPaint)
-                                    val pad = (right - left) * 0.05f
+                                    cornerBgPaint.alpha = (224f * poseFadeAlpha).toInt().coerceIn(0, 224)
+                                    canvas.drawRoundRect(cornerPipRect, cornerR, cornerR, cornerBgPaint)
+                                    val pad = (right - left) * 0.06f
                                     cornerInnerRect.set(left + pad, top + pad, right - pad, bottom - pad)
+                                    cornerClipPath.rewind()
+                                    cornerClipPath.addRoundRect(cornerPipRect, cornerR, cornerR, Path.Direction.CW)
                                     val pipClipSave = canvas.save()
                                     try {
-                                        canvas.clipRect(cornerPipRect)
+                                        canvas.clipPath(cornerClipPath)
                                         skeletonRenderer.drawInterpolated(
                                             canvas = canvas,
                                             frameA = frameA,
@@ -623,6 +630,9 @@ object VideoWatermarkExporter {
                                     } finally {
                                         canvas.restoreToCount(pipClipSave)
                                     }
+                                    cornerBorderPaint.strokeWidth = (w * 0.0022f).coerceIn(1.2f, 3.0f)
+                                    cornerBorderPaint.alpha = (184f * poseFadeAlpha).toInt().coerceIn(0, 184)
+                                    canvas.drawRoundRect(cornerPipRect, cornerR, cornerR, cornerBorderPaint)
                                 }
                             }
                             ExportVisualMode.VIDEO_CLEAN -> Unit

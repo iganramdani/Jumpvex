@@ -648,10 +648,10 @@ fun StudioVideoPlayer(
                                 color = DeepMidnight.copy(alpha = 0.92f),
                                 border = BorderStroke(1.2.dp, IceMint.copy(alpha = 0.72f)),
                                 modifier = Modifier
-                                    .align(Alignment.BottomEnd)
+                                    .align(Alignment.TopEnd)
                                     .padding(8.dp)
-                                    .fillMaxWidth(0.34f)
-                                    .aspectRatio(9f / 16f)
+                                    .fillMaxWidth(0.26f)
+                                    .aspectRatio(1f / 1.40f)
                             ) {
                                 Box(modifier = Modifier.fillMaxSize()) {
                                     poseCanvasContent(Modifier.fillMaxSize())

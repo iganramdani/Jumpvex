@@ -4,29 +4,31 @@
 
 ## All-Time Global Teacher Champion
 
-- **Champion Run:** `jgt-v10a-20261214` (`jgt-v10a-murni-zero-false-zero-altharm-var6`, commit `d6c1edf`)
-- **Benchmark (61 PF Videos, GT=3106):** StrictAcc = **91.90%** | MAE = **4.13 jumps** | TIER-1 = **93.16% (18/61)**
+- **Champion Run:** `jgt-v11a-20261214` (`jgt-v11a-shared-altharm-purelr-softlin`, commit `22d1781`)
+- **Benchmark (61 PF Videos, GT=3106):** StrictAcc = **93.01%** | MAE = **3.56 jumps** | TIER-1 = **92.28% (21/61)**
 
 ## Experiment Ledger
 
 | UTC Date | Run ID | Slot / Mode | Status | Commit | StrictAcc (v3-Par / ZeroLeak) | MAE | TIER-1 | Delta vs Champ | Top Hardest (err) | Hypothesis / Notes |
 |---|---|---|---|---|---|---|---|---|---|---|
-| 2026-12-13 18:30 | `jgt-v1-colab-t4` | `COLAB/V1_BASELINE` | `COMPLETED` | `colab` | **16.83%** / - | - | - | -75.07% | - | Initial offline GPU teacher prototype on Colab T4 establishing the 61-video Pure Freestyle benchmark (Total GT=3106). |
-| 2026-12-13 19:45 | `jgt-v2-pinn-colab-t4` | `COLAB/V2_PINN` | `COMPLETED` | `colab` | **86.73%** / - | 6.76 | 91.1% (7/61) | -5.17% | - | Introducing Physics-Informed Neural Network (PINN) cadence prior and zero-init residual scaling on Colab T4 will jump StrictAcc... |
-| 2026-12-13 21:15 | `jgt-v3-colab-t4` | `COLAB/V3_STAGE_AB_BLEND` | `COMPLETED` | `colab` | **89.99%** / - | 5.10 | 91.8% (34/61) | -1.91% | 040449_013:0, 040328_280:0 | Adding time-varying 2s local YIN + GPU Sym-SSM prior, savgol_filter derivatives, STFT audio, and RAFT-Small optical flow (Stage... |
-| 2026-12-13 23:05 | `jgt-v4-2-kaggle-t4x2` | `A/V4_2_CACHE_EXTRACT` | `FAILED` | `caee1be` | **0.00%** / - | 496.00 | - | -91.90% | - | Migrating to Kaggle GPU T4 x2 with Pure PyTorch CUDA 13 FP16 YOLO11x-Pose will permanently cache 61/61 poses and improve over M... |
-| 2026-12-13 23:45 | `jgt-v5a-murni-kaggle-t4x2` | `A/A_MURNI` | `COMPLETED` | `80bba03` | **75.95%** / - | 12.25 | 76.3% (31/61) | -15.95% | 052613_168:66 | Replacing F.softplus with multiplicative residual scaling and running YOLO11x-Pose (GPU-0) + MediaPipe (GPU-1) in 2x T4 paralle... |
-| 2026-12-14 00:07 | `jgt-v5b-brutal-kaggle-t4x2` | `B/B_BRUTAL` | `COMPLETED` | `80bba03` | **76.78%** / - | 11.82 | 76.3% (22/61) | -15.12% | 052613_168:66, 054403_520:38 | Adding 3rd architecture (ConvNeXt-1D) on YOLO11x+BP-RAFT and 25 repo hard negatives on MP+BP-RAFT in 2x T4 parallel will improv... |
-| 2026-12-14 00:30 | `jgt-v6a-20261214-002048` | `A/A_MURNI` | `COMPLETED` | `9142bbb` | **90.00%** / 89.31% | 5.09 | 90.6% (23/61) | -1.90% | 040449_013:30, 055205_353:26 | Restoring 100% verbatim JGT-v3 local 2s YIN + GPU Sym-SSM prior, savgol_filter kinematics, STFT audio, zero-init residual heads... |
-| 2026-12-14 00:30 | `jgt-v6b-20261214-002404` | `B/B_BRUTAL` | `COMPLETED` | `9142bbb` | **90.10%** / 88.53% | 5.04 | 93.5% (16/61) | -1.80% | 040449_013:32, 055205_353:21 | Adding a 3rd Zero-Init ConvNeXt-1D temporal head, RAFT-fused local 2s YIN prior, and 20 repository hard-negative (GT=0) clips f... |
-| 2026-12-14 00:54 | `jgt-v7a-20261214-004821` | `A/A_MURNI` | `COMPLETED` | `4f33d82` | **90.77%** / 90.05% | 4.70 | 89.4% (18/61) | -1.13% | 040449_013:35, 055205_353:23 | Applying all 5 forensic Path-1 fixes (gate bias 3.0, Jury-1 peak-density prior + RAFT-fused de-duplicated Sym-SSM, fair Huber j... |
-| 2026-12-14 00:54 | `jgt-v7b-20261214-005313` | `B/B_BRUTAL` | `COMPLETED` | `4f33d82` | **90.22%** / 88.06% | 4.98 | 90.0% (10/61) | -1.68% | 040449_013:43, 055205_353:27 | Layering 5 FPS DINOv2-Small (vit_small_patch14_dinov2) visual VAR camera embeddings with strictly zero-leakage fold-local PCA-1... |
-| 2026-12-14 05:34 | `jgt-v8b-20261214-053400` | `B/B_BRUTAL` | `COMPLETED` | `7742dbc` | **90.34%** / 89.96% | 4.92 | 88.1% (15/61) | -1.56% | 040449_013:35, 055205_353:20 | Mounting v7b's permanent 61/61 DINOv2-Small cache and converting it into 7 scene-invariant temporal dynamics channels fed throu... |
-| 2026-12-14 05:39 | `jgt-v8a-20261214-053743` | `A/A_MURNI` | `COMPLETED` | `7742dbc` | **90.59%** / 90.10% | 4.79 | 88.9% (13/61) | -1.31% | 040449_013:36, 055205_353:20 | Adding foot-dominant harmonic unlock (lags down to 6 = 5Hz), airborne and side-swing-aware prior_rate (80/20 j1_dens blend), an... |
-| 2026-12-14 06:09 | `jgt-v9a-20261214-060520` | `A/A_MURNI` | `COMPLETED` | `ba5ba09` | **89.71%** / 89.32% | 5.24 | 86.9% (18/61) | -2.19% | 040633_539:61, 040449_013:36 | Decoupling Stage-0 Dedicated Jump-Rope Presence Gate (61 Pos + 47 Verified Negs, pose+STFT audio, tau_zero=0.25) from Stage-1 P... |
-| 2026-12-14 06:09 | `jgt-v9b-20261214-060308` | `B/B_BRUTAL` | `COMPLETED` | `ba5ba09` | **89.14%** / 88.40% | 5.53 | 83.7% (20/61) | -2.76% | 040633_539:61, 040449_013:36 | Adding explicit pure-bfe_f peak-density as channel 36 (in_ch=36) and applying a 4-second sliding-window Stage-0 presence gate (... |
-| 2026-12-14 06:40 | `jgt-v10a-20261214` | `A/A_MURNI` | `COMPLETED` | `d6c1edf` | **91.90%** / 91.41% | 4.13 | 93.2% (18/61) | CHAMP | 040449_013:22, 055205_353:20 | Decoupled 37ch Stage-0 (TAU_HARD=0.12 + peak-floor safety, 100% recall) + Alt-Harmonic Unlock + 35ch Murni |
-| 2026-12-14 06:40 | `jgt-v10b-20261214` | `B/B_BRUTAL` | `COMPLETED` | `d6c1edf` | **91.39%** / 90.84% | 4.38 | 91.0% (18/61) | -0.51% | 040633_539:29, 040449_013:23 | Decoupled 37ch Stage-0 + Alt-Harmonic Unlock + 36ch Brutal + Conditional 4s Window Gate (full_p0 < 0.45) |
+| 2026-12-13 18:30 | `jgt-v1-colab-t4` | `COLAB/V1_BASELINE` | `COMPLETED` | `colab` | **16.83%** / - | - | - | -76.18% | - | Initial offline GPU teacher prototype on Colab T4 establishing the 61-video Pure Freestyle benchmark (Total GT=3106). |
+| 2026-12-13 19:45 | `jgt-v2-pinn-colab-t4` | `COLAB/V2_PINN` | `COMPLETED` | `colab` | **86.73%** / - | 6.76 | 91.1% (7/61) | -6.28% | - | Introducing Physics-Informed Neural Network (PINN) cadence prior and zero-init residual scaling on Colab T4 will jump StrictAcc... |
+| 2026-12-13 21:15 | `jgt-v3-colab-t4` | `COLAB/V3_STAGE_AB_BLEND` | `COMPLETED` | `colab` | **89.99%** / - | 5.10 | 91.8% (34/61) | -3.02% | 040449_013:0, 040328_280:0 | Adding time-varying 2s local YIN + GPU Sym-SSM prior, savgol_filter derivatives, STFT audio, and RAFT-Small optical flow (Stage... |
+| 2026-12-13 23:05 | `jgt-v4-2-kaggle-t4x2` | `A/V4_2_CACHE_EXTRACT` | `FAILED` | `caee1be` | **0.00%** / - | 496.00 | - | -93.01% | - | Migrating to Kaggle GPU T4 x2 with Pure PyTorch CUDA 13 FP16 YOLO11x-Pose will permanently cache 61/61 poses and improve over M... |
+| 2026-12-13 23:45 | `jgt-v5a-murni-kaggle-t4x2` | `A/A_MURNI` | `COMPLETED` | `80bba03` | **75.95%** / - | 12.25 | 76.3% (31/61) | -17.06% | 052613_168:66 | Replacing F.softplus with multiplicative residual scaling and running YOLO11x-Pose (GPU-0) + MediaPipe (GPU-1) in 2x T4 paralle... |
+| 2026-12-14 00:07 | `jgt-v5b-brutal-kaggle-t4x2` | `B/B_BRUTAL` | `COMPLETED` | `80bba03` | **76.78%** / - | 11.82 | 76.3% (22/61) | -16.23% | 052613_168:66, 054403_520:38 | Adding 3rd architecture (ConvNeXt-1D) on YOLO11x+BP-RAFT and 25 repo hard negatives on MP+BP-RAFT in 2x T4 parallel will improv... |
+| 2026-12-14 00:30 | `jgt-v6a-20261214-002048` | `A/A_MURNI` | `COMPLETED` | `9142bbb` | **90.00%** / 89.31% | 5.09 | 90.6% (23/61) | -3.01% | 040449_013:30, 055205_353:26 | Restoring 100% verbatim JGT-v3 local 2s YIN + GPU Sym-SSM prior, savgol_filter kinematics, STFT audio, zero-init residual heads... |
+| 2026-12-14 00:30 | `jgt-v6b-20261214-002404` | `B/B_BRUTAL` | `COMPLETED` | `9142bbb` | **90.10%** / 88.53% | 5.04 | 93.5% (16/61) | -2.91% | 040449_013:32, 055205_353:21 | Adding a 3rd Zero-Init ConvNeXt-1D temporal head, RAFT-fused local 2s YIN prior, and 20 repository hard-negative (GT=0) clips f... |
+| 2026-12-14 00:54 | `jgt-v7a-20261214-004821` | `A/A_MURNI` | `COMPLETED` | `4f33d82` | **90.77%** / 90.05% | 4.70 | 89.4% (18/61) | -2.24% | 040449_013:35, 055205_353:23 | Applying all 5 forensic Path-1 fixes (gate bias 3.0, Jury-1 peak-density prior + RAFT-fused de-duplicated Sym-SSM, fair Huber j... |
+| 2026-12-14 00:54 | `jgt-v7b-20261214-005313` | `B/B_BRUTAL` | `COMPLETED` | `4f33d82` | **90.22%** / 88.06% | 4.98 | 90.0% (10/61) | -2.79% | 040449_013:43, 055205_353:27 | Layering 5 FPS DINOv2-Small (vit_small_patch14_dinov2) visual VAR camera embeddings with strictly zero-leakage fold-local PCA-1... |
+| 2026-12-14 05:34 | `jgt-v8b-20261214-053400` | `B/B_BRUTAL` | `COMPLETED` | `7742dbc` | **90.34%** / 89.96% | 4.92 | 88.1% (15/61) | -2.67% | 040449_013:35, 055205_353:20 | Mounting v7b's permanent 61/61 DINOv2-Small cache and converting it into 7 scene-invariant temporal dynamics channels fed throu... |
+| 2026-12-14 05:39 | `jgt-v8a-20261214-053743` | `A/A_MURNI` | `COMPLETED` | `7742dbc` | **90.59%** / 90.10% | 4.79 | 88.9% (13/61) | -2.42% | 040449_013:36, 055205_353:20 | Adding foot-dominant harmonic unlock (lags down to 6 = 5Hz), airborne and side-swing-aware prior_rate (80/20 j1_dens blend), an... |
+| 2026-12-14 06:09 | `jgt-v9a-20261214-060520` | `A/A_MURNI` | `COMPLETED` | `ba5ba09` | **89.71%** / 89.32% | 5.24 | 86.9% (18/61) | -3.30% | 040633_539:61, 040449_013:36 | Decoupling Stage-0 Dedicated Jump-Rope Presence Gate (61 Pos + 47 Verified Negs, pose+STFT audio, tau_zero=0.25) from Stage-1 P... |
+| 2026-12-14 06:09 | `jgt-v9b-20261214-060308` | `B/B_BRUTAL` | `COMPLETED` | `ba5ba09` | **89.14%** / 88.40% | 5.53 | 83.7% (20/61) | -3.87% | 040633_539:61, 040449_013:36 | Adding explicit pure-bfe_f peak-density as channel 36 (in_ch=36) and applying a 4-second sliding-window Stage-0 presence gate (... |
+| 2026-12-14 06:40 | `jgt-v10a-20261214` | `A/A_MURNI` | `COMPLETED` | `d6c1edf` | **91.90%** / 91.41% | 4.13 | 93.2% (18/61) | -1.11% | 040449_013:22, 055205_353:20 | Decoupled 37ch Stage-0 (TAU_HARD=0.12 + peak-floor safety, 100% recall) + Alt-Harmonic Unlock + 35ch Murni |
+| 2026-12-14 06:40 | `jgt-v10b-20261214` | `B/B_BRUTAL` | `COMPLETED` | `d6c1edf` | **91.39%** / 90.84% | 4.38 | 91.0% (18/61) | -1.62% | 040633_539:29, 040449_013:23 | Decoupled 37ch Stage-0 + Alt-Harmonic Unlock + 36ch Brutal + Conditional 4s Window Gate (full_p0 < 0.45) |
+| 2026-12-14 07:16 | `jgt-v11a-20261214` | `A/A_MURNI` | `COMPLETED` | `22d1781` | **93.01%** / 92.61% | 3.56 | 92.3% (21/61) | CHAMP | 055205_353:19, 052613_168:16 | Shared MP heel/toe is_alt_harm to YOLO11x + ssm_freq align + Pure L2-LogReg Stage-0 (Hard@0.21 + Safety + SoftLinear) |
+| 2026-12-14 07:16 | `jgt-v11b-20261214` | `B/B_BRUTAL` | `COMPLETED` | `22d1781` | **92.92%** / 92.52% | 3.60 | 92.2% (20/61) | -0.09% | 055205_353:16, 052613_168:16 | Shared MP heel/toe is_alt_harm to YOLO11x + ssm_freq align + Pure L2-LogReg Stage-0 (Hard@0.21 + Safety + Soft2 + Safety-Bypass... |
 
 ## Cross-Backbone Matrix (YOLO11x-Pose vs MediaPipe)
 
@@ -44,18 +46,20 @@
 | `jgt-v9b-20261214-060308` | `B_BRUTAL` | 88.38% | 88.15% | **89.13%** | 352s |
 | `jgt-v10a-20261214` | `A_MURNI` | 90.22% | 91.17% | **91.77%** | 366s |
 | `jgt-v10b-20261214` | `B_BRUTAL` | 89.59% | 90.69% | **91.30%** | 345s |
+| `jgt-v11a-20261214` | `A_MURNI` | 92.21% | 91.72% | **92.94%** | 359s |
+| `jgt-v11b-20261214` | `B_BRUTAL` | 92.05% | 91.84% | **92.92%** | 337s |
 
 ## Recurring Hardest-Video Watchlist
 
 | Video ID | Appearances in Top-6 | Latest GT | Latest Pred | Latest AbsErr |
 |---|---|---|---|---|
-| `VID_20261122_052613_168` | 13 | 30 | 45.1 | 15.1 |
-| `VID_20261123_040449_013` | 11 | 108 | 84.9 | 23.1 |
-| `VID_20261122_055205_353` | 11 | 41 | 62.2 | 21.2 |
+| `VID_20261122_052613_168` | 15 | 30 | 45.6 | 15.6 |
+| `VID_20261123_040449_013` | 13 | 108 | 96.5 | 11.5 |
+| `VID_20261122_055205_353` | 13 | 41 | 57.0 | 16.0 |
+| `VID_20261123_040631_603` | 9 | 139 | 150.1 | 11.1 |
 | `VID_20261122_054519_197` | 8 | 10 | 24.7 | 14.7 |
-| `VID_20261123_040631_603` | 7 | 139 | 152.8 | 13.8 |
-| `VID_20261123_040633_539` | 4 | 61 | 32.1 | 28.9 |
+| `VID_20261123_040633_539` | 6 | 61 | 48.1 | 12.9 |
+| `VID_20261211_115858_235` | 4 | 38 | 49.8 | 11.8 |
 | `VID_20261123_040328_280` | 3 | 92 | 76.2 | 15.8 |
 | `VID_20261123_040730_979` | 3 | 108 | 89.4 | 18.6 |
 | `VID_20261123_080907_287` | 3 | 51 | 38.3 | 12.7 |
-| `VID_20261211_115858_235` | 2 | 38 | 50.0 | 12.0 |
