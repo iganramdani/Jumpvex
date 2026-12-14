@@ -89,6 +89,20 @@ def build_push_payload(
     }
 
 
+def parse_push_response(resp: dict) -> tuple[int, str]:
+    """Validate Kaggle HTTP 200 push JSON; returns (version_number, error_message)."""
+    has_err = bool(resp.get("hasError") or resp.get("hasErrorNullable"))
+    err_msg = str(resp.get("error") or resp.get("errorNullable") or "").strip()
+    ver_raw = resp.get("versionNumber") or resp.get("versionNumberNullable") or 0
+    try:
+        ver = int(ver_raw)
+    except Exception:
+        ver = 0
+    if has_err or err_msg or ver <= 0:
+        return ver, err_msg or f"Kaggle rejected push (hasError={has_err}, versionNumber={ver})"
+    return ver, ""
+
+
 def push_slot(
     username: str,
     api_key: str,
@@ -195,6 +209,7 @@ def get_slot_definitions(nb_tmpl: str) -> dict[str, dict]:
             "nb": nb_tmpl.replace("__JGT_MODE__", "A_MURNI"),
             "done": False,
             "repushed": False,
+            "saw_active": False,
         },
         "B": {
             "slug": "jumpvex-global-teacher-v12b-brutal",
@@ -206,6 +221,7 @@ def get_slot_definitions(nb_tmpl: str) -> dict[str, dict]:
             "nb": nb_tmpl.replace("__JGT_MODE__", "B_BRUTAL"),
             "done": False,
             "repushed": False,
+            "saw_active": False,
         },
     }
     for k, s in slots.items():
@@ -261,7 +277,10 @@ def main() -> int:
             dataset_sources=s["dataset_sources"],
             kernel_sources=s["kernel_sources"],
         )
-        ver = resp.get("versionNumber") or resp.get("versionNumberNullable") or "?"
+        ver, push_err = parse_push_response(resp)
+        if push_err:
+            print(f"[Slot {k}] ERROR push rejected: {push_err}", file=sys.stderr, flush=True)
+            return 2
         print(
             f"[Slot {k}] Pushed {username}/{s['slug']} v{ver} | machineShape={MACHINE_SHAPE} | "
             f"datasets={s['dataset_sources']} | kernels={s['kernel_sources']}",
@@ -287,6 +306,8 @@ def main() -> int:
             except Exception as e:
                 parts.append(f"{k}=err({e})")
                 continue
+            if any(tok in st for tok in ("queued", "running")):
+                s["saw_active"] = True
             parts.append(f"{k}={st}")
             if st == "queued" and elapsed >= GHOST_QUEUE_TIMEOUT_SEC and not s["repushed"]:
                 s["repushed"] = True
@@ -294,7 +315,7 @@ def main() -> int:
                     f"[auto-heal] Slot {k} still queued at {elapsed}s (>= {GHOST_QUEUE_TIMEOUT_SEC}s) -> repushing once...",
                     flush=True,
                 )
-                push_slot(
+                r_resp = push_slot(
                     username=username,
                     api_key=api_key,
                     nb_text=s["nb"],
@@ -303,7 +324,13 @@ def main() -> int:
                     dataset_sources=s["dataset_sources"],
                     kernel_sources=s["kernel_sources"],
                 )
+                _, r_err = parse_push_response(r_resp)
+                if r_err:
+                    print(f"[auto-heal] Slot {k} repush rejected: {r_err}", file=sys.stderr, flush=True)
             if any(tok in st for tok in ("complete", "error", "cancel")):
+                if ("complete" in st) and (not s["saw_active"]) and (elapsed < 25):
+                    parts[-1] = f"{k}=stale_complete_wait"
+                    continue
                 s["done"] = True
                 print(f"\n================ SLOT {k} ({s['title']}) [{st}] ================")
                 log_txt = fetch_clean_log(username, api_key, s["slug"])
