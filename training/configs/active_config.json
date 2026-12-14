@@ -1,9 +1,9 @@
 {
-  "experiment_id": "exp-054a2-v21-24ch-h48-pf163-jgt121-warm12",
+  "experiment_id": "exp-054a3-v21-24ch-h48-pf163-jgt121-mass31",
   "parent_run_id": "kaggle-gpu-20261213-144355",
   "author": "agent",
   "hypothesis": "Adding conservative physics-aligned 30Hz Global Teacher distillation (JGT-v12.1A: jgt_distill_weight=0.35, amask_weight=0.25, ss_veto_weight=0.30, tier1_boost=1.35) strictly on positive non-forbidden Pure Freestyle frames (zero Teacher mask on negatives) aligns local jump density, silences walk-up/pause and planted-foot side-swing spans, and improves OOF StrictAcc >= 76.0% while cutting negative false positives below exp-050A (284 NegFP).",
-  "code_diff_summary": "Stage 4 Slot A (Warmup Hotfix): add 12-epoch linear warmup ramp for JGT 30Hz distillation (0.0 on epochs 1..12 -> 0.25 by epoch 22) so Student forms crisp positive jump peaks cleanly before Teacher density/amask/ss_gate refinement.",
+  "code_diff_summary": "Stage 4 Slot A (Peak-Mass + Post-Ramp Ckpt Fix): JGT_PEAK_MASS=3.10 preserves val_agg80 peaks and ckpt_min_epoch=22 prevents pre-distill epoch-12 checkpoint freeze.",
   "model": {
     "studio_arch": "v20",
     "studio_hidden": 48,

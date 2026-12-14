@@ -280,6 +280,8 @@ class TrainV20Tests(unittest.TestCase):
         self.assertEqual(v20.min_checkpoint_epoch(1, 5), 1)
         self.assertEqual(v20.min_checkpoint_epoch(5, 5), 5)
         self.assertEqual(v20.min_checkpoint_epoch(60, 0), 6)
+        self.assertEqual(v20.min_checkpoint_epoch(55, 5, 12), 22)
+        self.assertEqual(v20.min_checkpoint_epoch(10, 5, 12), 10)
         studio = v20.StudioMultiScaleGru(hidden=16)
         self.assertTrue(any(isinstance(m, torch.nn.Dropout) for m in studio.shuffle_head.modules()))
 

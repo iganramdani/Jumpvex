@@ -811,7 +811,7 @@ def distillation_loss(student_logits, teacher_probs, mask=None, temperature=2.0,
     return (kl * elem_w).sum() / elem_w.sum().clamp(min=1e-6)
 
 
-JGT_PEAK_MASS = 1.90  # Integral of build_count_calibrated_targets [-1,0,+1] = 0.45 + 1.0 + 0.45 per jump
+JGT_PEAK_MASS = 3.10  # Matches Student natural pos_weight=4.2 peak+shoulder mass so val_agg80 stays >= 0.80
 
 
 def load_jgt_distill_npz(npz_path, dataset_dir, tier1_boost=1.35):
@@ -1305,11 +1305,15 @@ def epoch_window_indices(positive, hard_neg, seed=42, hard_neg_mult=2.0):
     return draw
 
 
-def min_checkpoint_epoch(epochs: int, warmup_epochs: int) -> int:
+def min_checkpoint_epoch(epochs: int, warmup_epochs: int, jgt_warmup_epochs: int = 0) -> int:
     """Return 1-indexed minimum epoch eligible for best-val checkpointing."""
     ep = max(1, int(epochs))
     warm = min(max(0, int(warmup_epochs)), max(1, ep - 1))
-    return min(ep, max(1, warm + 6))
+    base_min = min(ep, max(1, warm + 6))
+    jw = max(0, int(jgt_warmup_epochs))
+    if jw > 0 and ep >= jw + 10:
+        return max(base_min, min(ep, jw + 10))
+    return base_min
 
 
 
@@ -1583,7 +1587,7 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
     swa_start_epoch = max(1, int(round(epochs * float(swa_start_frac)))) if use_swa else (epochs + 1)
     soup_k = max(0, int(soup_top_k))
     top_k_studio = []  # list of (ckpt_score, epoch_1based, state_dict)
-    ckpt_min_epoch = min_checkpoint_epoch(epochs, warmup_epochs)
+    ckpt_min_epoch = min_checkpoint_epoch(epochs, warmup_epochs, jgt_warmup_epochs if (use_jgt or float(neg_lse_weight) > 0.0) else 0)
     eff_min_agg80 = float(ckpt_min_agg80) if epochs >= 25 else 0.0
 
     def _run_validation():
