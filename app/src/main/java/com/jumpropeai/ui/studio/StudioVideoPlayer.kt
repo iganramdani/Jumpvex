@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -64,7 +65,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
@@ -195,6 +195,7 @@ fun StudioVideoPlayer(
     var playbackSpeed by remember { mutableFloatStateOf(0.5f) }
     var speedMenuExpanded by remember { mutableStateOf(false) }
     var isExpandedPlayer by remember { mutableStateOf(false) }
+    var isPipCornerMode by remember { mutableStateOf(false) }
 
     var lastAvatarStyle by remember {
         mutableStateOf(
@@ -546,57 +547,41 @@ fun StudioVideoPlayer(
                     }
 
                     if (showPoseLayer) {
-                        val avatarOpacity = if (poseRenderMode == StudioPoseRenderMode.SKELETON_ONLY) {
+                        val useCornerPip = (poseRenderMode == StudioPoseRenderMode.VIDEO_AND_POSE && isPipCornerMode)
+                        val avatarOpacity = if (poseRenderMode == StudioPoseRenderMode.SKELETON_ONLY || useCornerPip) {
                             1.0f
                         } else {
                             SkeletonCoordinateMapper.HOLOGRAM_AVATAR_OPACITY
                         }
-                        Canvas(modifier = Modifier.fillMaxSize()) {
-                            val tMs = displayTimeMs
-                            val nearMarker = findNearestMarker(timelineMarkers, tMs, maxDeltaMs = 140L)
-                            val nearEvent = findNearestEvent(result?.telemetryEvents, tMs, maxDeltaMs = 120L)
-                            val nearRopePass = hasPassNearMs(result?.visualPassTimestampsMs, tMs, windowMs = 85L)
-                            val isTripAlert = nearMarker?.type == TimelineMarkerType.TRIP
-                            val isAirborneNow = nearEvent != null || nearRopePass
-                            val poseFadeAlpha = resolveBracketingPoseFrames(
-                                poseFrames = poseFrames,
-                                timestampMs = tMs,
-                                outIndices = poseBracketIndices
-                            )
-                            if (poseFadeAlpha <= 0.01f || poseBracketIndices[0] < 0 || poseBracketIndices[1] < 0) {
-                                skeletonRenderer.reset()
-                                return@Canvas
-                            }
-                            val frameA = poseFrames[poseBracketIndices[0]]
-                            val frameB = poseFrames[poseBracketIndices[1]]
-                            poseDestRect.set(0f, 0f, size.width, size.height)
-
-                            drawIntoCanvas { composeCanvas ->
-                                val nativeCanvas = composeCanvas.nativeCanvas
-                                skeletonRenderer.drawInterpolated(
-                                    canvas = nativeCanvas,
-                                    frameA = frameA,
-                                    frameB = frameB,
+                        val poseCanvasContent: @Composable (Modifier) -> Unit = { canvasMod ->
+                            Canvas(modifier = canvasMod) {
+                                val tMs = displayTimeMs
+                                val nearMarker = findNearestMarker(timelineMarkers, tMs, maxDeltaMs = 140L)
+                                val nearEvent = findNearestEvent(result?.telemetryEvents, tMs, maxDeltaMs = 120L)
+                                val nearRopePass = hasPassNearMs(result?.visualPassTimestampsMs, tMs, windowMs = 85L)
+                                val isTripAlert = nearMarker?.type == TimelineMarkerType.TRIP
+                                val isAirborneNow = nearEvent != null || nearRopePass
+                                val poseFadeAlpha = resolveBracketingPoseFrames(
+                                    poseFrames = poseFrames,
                                     timestampMs = tMs,
-                                    destRect = poseDestRect,
-                                    style = selectedSkeletonStyle,
-                                    isAirborne = isAirborneNow,
-                                    fitCenter = true,
-                                    isLiveFrontCamera = false,
-                                    isAsymmetryOrTripAlert = isTripAlert,
-                                    hologramOpacity = avatarOpacity,
-                                    signatureGender = selectedSignatureGender,
-                                    fadeAlpha = poseFadeAlpha
+                                    outIndices = poseBracketIndices
                                 )
+                                if (poseFadeAlpha <= 0.01f || poseBracketIndices[0] < 0 || poseBracketIndices[1] < 0) {
+                                    skeletonRenderer.reset()
+                                    return@Canvas
+                                }
+                                val frameA = poseFrames[poseBracketIndices[0]]
+                                val frameB = poseFrames[poseBracketIndices[1]]
+                                poseDestRect.set(0f, 0f, size.width, size.height)
 
-                                // Wire 3D catenary rope phase arc for live VAR parity (Zero-GC)
                                 val cadenceRpm = resolveCadenceRpm(
                                     events = result?.telemetryEvents,
                                     timestampMs = tMs,
                                     fallbackAvgRpm = result?.averageRpm ?: 0
                                 )
-                                if (cadenceRpm > 0f || isAirborneNow) {
-                                    val thetaRad = if (isPlaying && ropePhaseSolver.omegaRadPerSec > 0.1f) {
+                                val drawRope = cadenceRpm > 0f || isAirborneNow
+                                val thetaRad = if (drawRope) {
+                                    if (isPlaying && ropePhaseSolver.omegaRadPerSec > 0.1f) {
                                         ropePhaseSolver.thetaRad
                                     } else {
                                         computeDeterministicRopeThetaRad(
@@ -606,18 +591,85 @@ fun StudioVideoPlayer(
                                             events = result?.telemetryEvents
                                         )
                                     }
-                                    skeletonRenderer.drawRopePhaseArc(
+                                } else {
+                                    0f
+                                }
+
+                                drawIntoCanvas { composeCanvas ->
+                                    val nativeCanvas = composeCanvas.nativeCanvas
+                                    if (drawRope) {
+                                        skeletonRenderer.drawRopePhaseArc(
+                                            canvas = nativeCanvas,
+                                            width = size.width,
+                                            height = size.height,
+                                            frame = frameA,
+                                            thetaRad = thetaRad,
+                                            projection = RopeArcProjection.FRONT,
+                                            mirrorX = false,
+                                            fitCenter = true,
+                                            depthPass = -1
+                                        )
+                                    }
+                                    skeletonRenderer.drawInterpolated(
                                         canvas = nativeCanvas,
-                                        width = size.width,
-                                        height = size.height,
-                                        frame = frameA,
-                                        thetaRad = thetaRad,
-                                        projection = RopeArcProjection.FRONT,
-                                        mirrorX = false,
-                                        fitCenter = true
+                                        frameA = frameA,
+                                        frameB = frameB,
+                                        timestampMs = tMs,
+                                        destRect = poseDestRect,
+                                        style = selectedSkeletonStyle,
+                                        isAirborne = isAirborneNow,
+                                        fitCenter = true,
+                                        isLiveFrontCamera = false,
+                                        isAsymmetryOrTripAlert = isTripAlert,
+                                        hologramOpacity = avatarOpacity,
+                                        signatureGender = selectedSignatureGender,
+                                        fadeAlpha = poseFadeAlpha
+                                    )
+                                    if (drawRope) {
+                                        skeletonRenderer.drawRopePhaseArc(
+                                            canvas = nativeCanvas,
+                                            width = size.width,
+                                            height = size.height,
+                                            frame = frameA,
+                                            thetaRad = thetaRad,
+                                            projection = RopeArcProjection.FRONT,
+                                            mirrorX = false,
+                                            fitCenter = true,
+                                            depthPass = 1
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        if (useCornerPip) {
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = DeepMidnight.copy(alpha = 0.92f),
+                                border = BorderStroke(1.2.dp, IceMint.copy(alpha = 0.72f)),
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .padding(8.dp)
+                                    .fillMaxWidth(0.34f)
+                                    .aspectRatio(9f / 16f)
+                            ) {
+                                Box(modifier = Modifier.fillMaxSize()) {
+                                    poseCanvasContent(Modifier.fillMaxSize())
+                                    Text(
+                                        text = selectedSkeletonStyle.label.uppercase(Locale.US),
+                                        color = IceMint.copy(alpha = 0.85f),
+                                        fontSize = 8.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        modifier = Modifier
+                                            .align(Alignment.TopStart)
+                                            .padding(horizontal = 6.dp, vertical = 4.dp)
                                     )
                                 }
                             }
+                        } else {
+                            poseCanvasContent(Modifier.fillMaxSize())
                         }
                     }
                 }
@@ -1235,6 +1287,47 @@ fun StudioVideoPlayer(
                         )
                     }
                 }
+
+                // Corner PiP Toggle (active in Both mode, zero impact on StudioPoseRenderMode contract)
+                val pipEnabled = poseRenderMode == StudioPoseRenderMode.VIDEO_AND_POSE
+                Surface(
+                    onClick = {
+                        if (pipEnabled) {
+                            triggerTickHaptic()
+                            isPipCornerMode = !isPipCornerMode
+                        }
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    color = when {
+                        !pipEnabled -> DeepMidnight
+                        isPipCornerMode -> IceMintSoft
+                        else -> MidnightElevated
+                    },
+                    border = BorderStroke(
+                        1.dp,
+                        when {
+                            !pipEnabled -> MidnightBorder.copy(alpha = 0.5f)
+                            isPipCornerMode -> IceMint
+                            else -> MidnightBorder
+                        }
+                    ),
+                    modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
+                        Text(
+                            text = "PiP",
+                            color = when {
+                                !pipEnabled -> TextSecondary.copy(alpha = 0.45f)
+                                isPipCornerMode -> IceMint
+                                else -> TextPrimary
+                            },
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
             }
 
             // Row 3: Avatar Skin Bar — Hidden by default; reveals only when Bot & pose layer are active
@@ -1451,13 +1544,8 @@ private fun StudioTimestampAndBadgeOverlay(
     modifier: Modifier = Modifier
 ) {
     val currentTimeMs = displayTimeMsProvider()
-    val nearEvent = findNearestEvent(result?.telemetryEvents, currentTimeMs, maxDeltaMs = 220L)
-    val nearMarker = findNearestMarker(timelineMarkers, currentTimeMs, maxDeltaMs = 360L)
-    val liveRpm = if (result != null) {
-        resolveCadenceRpm(result.telemetryEvents, currentTimeMs, result.averageRpm).toInt()
-    } else {
-        0
-    }
+    val nearEvent = findNearestEvent(result?.telemetryEvents, currentTimeMs, maxDeltaMs = 120L)
+    val nearMarker = findNearestMarker(timelineMarkers, currentTimeMs, maxDeltaMs = 140L)
     val pillColor = when (nearMarker?.type) {
         TimelineMarkerType.TRIP -> TripMarkerCoral
         TimelineMarkerType.TRICK -> TrickMarkerGold
@@ -1470,86 +1558,46 @@ private fun StudioTimestampAndBadgeOverlay(
             append(nearMarker.label)
         }
     }
-    val popElapsedMs = when {
-        nearEvent != null -> (currentTimeMs - nearEvent.timestampMs).coerceAtLeast(0L)
-        nearMarker != null -> (currentTimeMs - nearMarker.timestampMs).coerceAtLeast(0L)
-        else -> SkeletonStyleRenderer.BROADCAST_POP_DURATION_MS
-    }
-    val popScale = SkeletonStyleRenderer.computeBroadcastPopScale(popElapsedMs)
-
     Column(
-        verticalArrangement = Arrangement.spacedBy(5.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
         modifier = modifier
     ) {
-        // Broadcast VAR Timecode + Live RPM Scorebug
         Surface(
             shape = CircleShape,
-            color = DeepMidnight.copy(alpha = 0.86f),
-            border = BorderStroke(1.dp, IceMint.copy(alpha = 0.55f))
+            color = DeepMidnight.copy(alpha = 0.82f),
+            border = BorderStroke(1.dp, IceMint.copy(alpha = 0.5f))
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(6.dp)
-                        .background(
-                            color = if (nearMarker?.type == TimelineMarkerType.TRIP) TripMarkerCoral else IceMint,
-                            shape = CircleShape
-                        )
-                )
-                Text(
-                    text = String.format(
-                        Locale.US,
-                        "%05.2fs / %.1fs",
-                        currentTimeMs / 1000.0,
-                        durationMs / 1000.0
-                    ),
-                    color = IceMint,
-                    style = TextStyle(
-                        fontFamily = FontFamily.Monospace,
-                        fontFeatureSettings = "tnum",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold
-                    ),
-                    maxLines = 1,
-                    softWrap = false
-                )
-                if (liveRpm > 0) {
-                    Text(
-                        text = "$liveRpm RPM",
-                        color = Color.White.copy(alpha = 0.92f),
-                        style = TextStyle(
-                            fontFamily = FontFamily.Monospace,
-                            fontFeatureSettings = "tnum",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold
-                        ),
-                        maxLines = 1,
-                        softWrap = false
-                    )
-                }
-            }
+            Text(
+                text = String.format(
+                    Locale.US,
+                    "%05.2fs / %.1fs",
+                    currentTimeMs / 1000.0,
+                    durationMs / 1000.0
+                ),
+                color = IceMint,
+                style = TextStyle(
+                    fontFamily = FontFamily.Monospace,
+                    fontFeatureSettings = "tnum",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold
+                ),
+                maxLines = 1,
+                softWrap = false,
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+            )
         }
-        // Deterministic Broadcast Spring-Pop Jump & Trick Pill
         if (badgeText.isNotEmpty()) {
             Surface(
                 shape = CircleShape,
-                color = DeepMidnight.copy(alpha = 0.90f),
+                color = DeepMidnight.copy(alpha = 0.82f),
                 border = BorderStroke(
-                    1.2.dp,
+                    1.dp,
                     when (nearMarker?.type) {
-                        TimelineMarkerType.TRIP -> TripMarkerCoral.copy(alpha = 0.9f)
-                        TimelineMarkerType.TRICK -> TrickMarkerGold.copy(alpha = 0.9f)
-                        null -> IceMint.copy(alpha = 0.65f)
+                        TimelineMarkerType.TRIP -> TripMarkerCoral.copy(alpha = 0.8f)
+                        TimelineMarkerType.TRICK -> TrickMarkerGold.copy(alpha = 0.8f)
+                        null -> IceMint.copy(alpha = 0.5f)
                     }
-                ),
-                modifier = Modifier.graphicsLayer {
-                    scaleX = popScale
-                    scaleY = popScale
-                }
+                )
             ) {
                 Text(
                     text = badgeText,
@@ -1557,12 +1605,12 @@ private fun StudioTimestampAndBadgeOverlay(
                     style = TextStyle(
                         fontFeatureSettings = "tnum",
                         fontSize = 12.sp,
-                        fontWeight = FontWeight.ExtraBold
+                        fontWeight = FontWeight.Bold
                     ),
                     maxLines = 1,
                     softWrap = false,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                 )
             }
         }

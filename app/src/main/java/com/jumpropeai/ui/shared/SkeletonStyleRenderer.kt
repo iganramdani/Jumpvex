@@ -350,7 +350,7 @@ class SkeletonStyleRenderer {
         }
 
         const val WRIST_RIBBON_LEN = 6
-        const val LANDING_WAVE_DURATION_MS = 380L
+        const val LANDING_WAVE_DURATION_MS = 520L
         const val BROADCAST_POP_DURATION_MS = 220L
 
         /**
@@ -551,34 +551,59 @@ class SkeletonStyleRenderer {
         rightAccent: Int
     ) {
         if (landingWaveStartTsMs == Long.MIN_VALUE) return
-        val progress = computeLandingShockwaveProgress(timestampMs - landingWaveStartTsMs)
-        if (progress < 0f) return
+        val elapsedMs = timestampMs - landingWaveStartTsMs
+        val globalProgress = computeLandingShockwaveProgress(elapsedMs)
+        if (globalProgress < 0f) return
 
-        val fade = (1f - progress) * (1f - progress)
-        if (fade <= 0.02f) return
-
-        val rx = (12f + 36f * progress) * landingWaveUnit
-        val ry = rx * 0.36f
         val ringColor = lerpArgb(leftAccent, rightAccent, 0.5f)
+        val poolFade = (1f - globalProgress) * (1f - globalProgress)
+        if (poolFade > 0.02f) {
+            val poolRx = (18f + 16f * globalProgress) * landingWaveUnit
+            val poolRy = poolRx * 0.30f
+            scratchRect.set(landingWaveX - poolRx, landingWaveY - poolRy, landingWaveX + poolRx, landingWaveY + poolRy)
+            fillPaint.color = withAlpha(ringColor, (34f * poolFade).toInt())
+            canvas.drawOval(scratchRect, fillPaint)
+        }
 
-        // Outer soft broadcast glow ring
-        scratchRect.set(landingWaveX - rx, landingWaveY - ry, landingWaveX + rx, landingWaveY + ry)
-        glowPaint.strokeWidth = (4.2f * landingWaveUnit * (1f - 0.45f * progress)).coerceAtLeast(1.2f)
-        glowPaint.color = withAlpha(ringColor, (125f * fade).toInt())
-        canvas.drawOval(scratchRect, glowPaint)
+        // 4 staggered concentric water ripple rings with subtle sinusoidal liquid modulation (Zero-GC)
+        val ringCount = 4
+        val ringDelayMs = 75L
+        val ringDurMs = 300f
+        val segs = 28
+        val stepRad = (2.0 * PI / segs).toFloat()
+        for (rIdx in 0 until ringCount) {
+            val localElapsed = elapsedMs - rIdx * ringDelayMs
+            if (localElapsed < 0L || localElapsed > 300L) continue
+            val t = (localElapsed.toFloat() / ringDurMs).coerceIn(0f, 1f)
+            val inv = 1f - t
+            val p = 1f - inv * inv * inv
+            val fade = inv * inv * (1f - 0.14f * rIdx)
+            if (fade <= 0.02f) continue
 
-        // Crisp inner core ring
-        val innerRx = rx * 0.72f
-        val innerRy = ry * 0.72f
-        scratchRect.set(
-            landingWaveX - innerRx,
-            landingWaveY - innerRy,
-            landingWaveX + innerRx,
-            landingWaveY + innerRy
-        )
-        accentStrokePaint.strokeWidth = (2.0f * landingWaveUnit * (1f - 0.35f * progress)).coerceAtLeast(1.0f)
-        accentStrokePaint.color = withAlpha(ICE_WHITE, (185f * fade).toInt())
-        canvas.drawOval(scratchRect, accentStrokePaint)
+            val baseRx = (9f + 36f * p) * landingWaveUnit
+            val baseRy = baseRx * 0.30f
+            val phase = rIdx * 1.15f + t * 4.2f
+
+            scratchPath.reset()
+            for (sIdx in 0..segs) {
+                val ang = sIdx * stepRad
+                val mod = 1f + 0.032f * sin(6f * ang + phase)
+                val x = landingWaveX + cos(ang) * baseRx * mod
+                val y = landingWaveY + sin(ang) * baseRy * mod
+                if (sIdx == 0) scratchPath.moveTo(x, y) else scratchPath.lineTo(x, y)
+            }
+            scratchPath.close()
+
+            // Soft outer cyan water glow
+            glowPaint.strokeWidth = ((3.4f - 0.5f * rIdx) * landingWaveUnit * (1f - 0.35f * p)).coerceAtLeast(1.1f)
+            glowPaint.color = withAlpha(ringColor, (95f * fade).toInt())
+            canvas.drawPath(scratchPath, glowPaint)
+
+            // Crisp specular water crest
+            accentStrokePaint.strokeWidth = ((1.7f - 0.25f * rIdx) * landingWaveUnit * (1f - 0.25f * p)).coerceAtLeast(0.85f)
+            accentStrokePaint.color = withAlpha(lerpArgb(ringColor, ICE_WHITE, 0.70f), (175f * fade).toInt())
+            canvas.drawPath(scratchPath, accentStrokePaint)
+        }
     }
 
     private fun drawSingleWristRibbon(
@@ -1672,7 +1697,8 @@ class SkeletonStyleRenderer {
         thetaRad: Float,
         projection: RopeArcProjection = RopeArcProjection.FRONT,
         mirrorX: Boolean = false,
-        fitCenter: Boolean = true
+        fitCenter: Boolean = true,
+        depthPass: Int = 0
     ) {
         if (frame.imageWidth <= 0 || frame.imageHeight <= 0 || width <= 1f || height <= 1f) return
         val lw = frame.landmarks[BodyLandmark.LEFT_WRIST] ?: return
@@ -1696,10 +1722,27 @@ class SkeletonStyleRenderer {
         val invH = 1f / frame.imageHeight.toFloat()
         val rawLwNx = lw.x * invW
         val rawRwNx = rw.x * invW
-        val lwX = if (mirrorX) 1f - rawLwNx else rawLwNx
-        val rwX = if (mirrorX) 1f - rawRwNx else rawRwNx
-        val lwY = lw.y * invH
-        val rwY = rw.y * invH
+        var lwX = if (mirrorX) 1f - rawLwNx else rawLwNx
+        var rwX = if (mirrorX) 1f - rawRwNx else rawRwNx
+        var lwY = lw.y * invH
+        var rwY = rw.y * invH
+
+        // Anchor rope endpoints slightly outward along elbow->wrist handle tip so rope stays physically grounded
+        val le = frame.landmarks[BodyLandmark.LEFT_ELBOW]
+        if (le != null && le.confidence >= 0.2f && le.x.isFinite() && le.y.isFinite()) {
+            val leX = if (mirrorX) 1f - le.x * invW else le.x * invW
+            val leY = le.y * invH
+            lwX += (lwX - leX) * 0.12f
+            lwY += (lwY - leY) * 0.12f
+        }
+        val re = frame.landmarks[BodyLandmark.RIGHT_ELBOW]
+        if (re != null && re.confidence >= 0.2f && re.x.isFinite() && re.y.isFinite()) {
+            val reX = if (mirrorX) 1f - re.x * invW else re.x * invW
+            val reY = re.y * invH
+            rwX += (rwX - reX) * 0.12f
+            rwY += (rwY - reY) * 0.12f
+        }
+
         val leftAnkle = frame.landmarks[BodyLandmark.LEFT_ANKLE]
         val rightAnkle = frame.landmarks[BodyLandmark.RIGHT_ANKLE]
         val ankleY = when {
@@ -1723,6 +1766,11 @@ class SkeletonStyleRenderer {
             outZ = ropeArcZ
         )
 
+        val midZ = ropeArcZ[ROPE_ARC_SEGMENTS / 2]
+        val isFront = midZ >= 0f
+        if (depthPass < 0 && isFront) return
+        if (depthPass > 0 && !isFront) return
+
         val scaledW = fitTransform[SkeletonCoordinateMapper.IDX_SCALED_WIDTH]
         val scaledH = fitTransform[SkeletonCoordinateMapper.IDX_SCALED_HEIGHT]
         val offsetX = fitTransform[SkeletonCoordinateMapper.IDX_OFFSET_X]
@@ -1734,20 +1782,18 @@ class SkeletonStyleRenderer {
             ropeArcPath.lineTo(ropeArcX[i] * scaledW + offsetX, ropeArcY[i] * scaledH + offsetY)
         }
 
-        val midZ = ropeArcZ[ROPE_ARC_SEGMENTS / 2]
-        val isFront = midZ >= 0f
-        val baseStroke = (min(width, height) * 0.0065f).coerceIn(2.5f, 7f)
-        val coreStroke = if (isFront) baseStroke * 1.25f else baseStroke * 0.8f
-        val arcTint = if (isFront) lerpArgb(CHROMA_SAFE_MINT, ICE_WHITE, 0.28f) else CHROMA_SAFE_MINT
+        val baseStroke = (min(width, height) * 0.0038f).coerceIn(1.6f, 4.2f)
+        val coreStroke = if (isFront) baseStroke * 1.15f else baseStroke * 0.78f
+        val arcTint = if (isFront) lerpArgb(CHROMA_SAFE_MINT, ICE_WHITE, 0.35f) else CHROMA_SAFE_MINT
 
-        // Outer broadcast glow pass (Zero-GC reuse of ropeArcPaint)
-        ropeArcPaint.strokeWidth = coreStroke * 2.35f
-        ropeArcPaint.color = withAlpha(CHROMA_SAFE_MINT, if (isFront) 78 else 36)
+        // Soft outer broadcast glow pass (Zero-GC reuse of ropeArcPaint)
+        ropeArcPaint.strokeWidth = coreStroke * 2.1f
+        ropeArcPaint.color = withAlpha(CHROMA_SAFE_MINT, if (isFront) 68 else 26)
         canvas.drawPath(ropeArcPath, ropeArcPaint)
 
-        // Crisp inner core pass
+        // Slender natural core pass
         ropeArcPaint.strokeWidth = coreStroke
-        ropeArcPaint.color = withAlpha(arcTint, if (isFront) 232 else 118)
+        ropeArcPaint.color = withAlpha(arcTint, if (isFront) 228 else 92)
         canvas.drawPath(ropeArcPath, ropeArcPaint)
     }
 
