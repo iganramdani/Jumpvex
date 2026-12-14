@@ -20,3 +20,8 @@
 - **Fast 3 Hz / Mixed-Cadence Boxer & Shuffle Footwork:** `VID_20261123_040449_013`, `VID_20261123_040328_280` (solved via windowed `is_alt_harm(t)` + visibility-weighted cross-backbone fusion).
 - **Feet-Planted Side Swings:** `VID_20261122_052613_168`, `VID_20261122_054519_197` (solved via side-view-immune, boxer-protected Planted-Foot Side-Swing Zero-Gate).
 - **Tutorial / Walk / Outro Segments:** `VID_20261122_055205_353` (solved via tightened `amask` wrist-idle & edge walk-up trim).
+
+## 4. JGT-v12 Forensic Proof & JGT-v12.1 Decoupling Rules (2026-12-14)
+- **Sym108 Stage-0 Breakthrough Verified:** Adding symmetric BP-RAFT + DINOv2 lifted 5-fold OOF AUROC from `0.9477` to **`0.9710` (A) / `0.9714` (B)** and slashed `NegFP(47)` by 62%-65% (`598.9 -> 211.4` A; `417.7 -> 158.4` B) with `61/61` PosRecall and `0/8` SaveInta fallback leakage. Tightened `amask` delivered `+0.22%` net gain (`055205_353` error `18.6 -> 9.7`), and Vis-Weighted fusion beat 60/40 and 50/50 across all metrics.
+- **Never Double-Stack Stage-0 Soft-Ramp x Window-Gate:** Wide/steep soft-ramp (`TAU_SOFT_HI=0.55/0.60`, `power=1.5/2.0`) stacked with `stage0_win` crushed low-`p0` positives (`VID_20261123_040328_280`: `92 -> 17.5` A / `3.1` B, costing `-7.75%/-9.45%` on Fold 3). Keep Slot A linear `[0.24, 0.36]` without window-gate stacking and Slot B `[0.27, 0.42]` (`power=1.25`) with window-gate only below `0.38`.
+- **Protect TIER-1 & Distillation Targets:** Require `stage0_gate_pos >= 0.99` for `TIER-1` auto-accept (preventing Goodhart spread collapse on attenuated clips), restore full-clip `alt_t=1.0` lock when `is_alt_global == True` (recovers `+11.1` jumps on `040449_013`), and always export unattenuated `oof_rates_clean` into `jgt_v12_oof_30hz_distill.npz`.

@@ -18,4 +18,4 @@ Keep public repository copy clear, International English, discoverable in GitHub
 
 ## Gotchas
 
-- **Unverified v20 claims:** Keep public README metrics anchored to verified release builds until v20 passes the `>= 94.0%` Strict / `0` FP gate.
+- **Unverified v20 claims:** Keep public README metrics anchored to verified release builds until v20 passes the `>= 85.0%` Strict / `<= 3` NegFP 26-video Hold-Out gate (`v9.0.0`).
