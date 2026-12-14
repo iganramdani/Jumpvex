@@ -1,35 +1,17 @@
 ---
 name: jumpvex-mlops
-description: Enforce Jumpvex Zero-Trust MLOps governance across TRAINING_LOG.md, active_config.json, immutable AI-08 evaluators, ONNX head connectivity, per-channel OOF X-Ray diagnostics, and golden-vector parity. Use whenever planning experiments, editing training configs or train_v20.py, diagnosing failed runs, or checking release governance locks.
+description: Enforce Jumpvex Zero-Trust MLOps governance across TRAINING_LOG.md, active_config.json, immutable AI-08 evaluators, Teacher-Student 30 Hz distillation, ONNX/JVX9 parity, per-channel OOF X-Ray diagnostics, and v9.0.0 release gates.
 ---
 # Jumpvex Zero-Trust MLOps Governance
 
-Prevent silent hyperparameter drift, metric gaming, and repeated architectural failures across every training iteration.
-
-## When to Use
-
-- Before any training code edit, config update, or cloud training dispatch (Kaggle GPU T4 or GitHub Actions).
-- Reviewing experiment logs (`TRAINING_LOG.md`, `training/experiments/runs/*.json`, `run_digest.json`, `xray_oof_report.json`) or verifying governance locks.
+Prevent silent hyperparameter drift, metric gaming, and repeated architectural failures across every Mobile AI training iteration targeting **Public Release `v9.0.0` (`versionCode = 52`, `JVX9` 24-ch + Fused 5-fold Studio ONNX)**.
 
 ## Steps
 
-1. **Read Before Write:** Inspect `.agent/STATE.md`, `.agent/memory/TRAINING_LOG.md`, and `training/configs/active_config.json` first so failed patterns (disconnected ONNX heads, audio bypassing bilateral symmetry, `ch19` train/eval mismatch) are never replayed.
-2. **Kaggle Flight Recorder Sync + Auto Metric-Diff:** Whenever a completed Kaggle GPU log is received, immediately run `python3 training/vm_pipeline/flight_recorder.py` (with `--digest-out` for compact ~3 KB `run_digest.json` + automatic delta vs `parent_run_id`) to write `training/experiments/runs/<run_id>.json` and rebuild `.agent/memory/TRAINING_LOG.md` before starting the next experiment.
-3. **Per-Channel OOF X-Ray (`xray_oof.py`):** Inspect `xray_oof.py` output (run automatically in Kaggle Cell 6) on Top Error Videos and Top Offending Negatives to separate `p3_suppressed`, `p12_starved_p0_ok`, `low_peak_prob`, and kinematic-gate issues before designing the next experiment.
-4. **Single Source of Truth Config:** Store all hyperparameters in `training/configs/active_config.json` (and optional Slot B duel config), incrementing `experiment_id`, updating `parent_run_id`, and writing a falsifiable `hypothesis` (>= 25 chars) and accurate `code_diff_summary`.
-5. **Respect Immutable Evaluators:** Never edit `calibrate_ai08.py`, `eval_holdout.py`, `verify_governance_lock.py`, `manifest_holdout20.tsv`, or `ground_truth_holdout20.csv` without explicit user approval and `[ALLOW-EVAL-EDIT]` in the commit message.
-6. **Fix False Positives at the Source:** Suppress false positives via training objectives, sampling, and kinematic features (`train_v20.py`), never by inflating thresholds on hold-out.
-7. **Verify Locks:** Run `python3 training/vm_pipeline/verify_governance_lock.py --base origin/main` before committing.
-
-## Gotchas
-
-- **ONNX dead-code elimination (DCE):** Any auxiliary head not mathematically connected to exported `logits` in `eval()` is silently stripped on export.
-- **Auxiliary loss hijacking checkpoints:** Never let noisy auxiliary BCE (such as raw `val_shuf`) dominate checkpoint selection; use `checkpoint_selection_score(val_mean, agg80, val_neg_max, neg_fp50)` past `min_checkpoint_epoch`.
-- **Channel 3 (`active_session`) collapse:** Keep `hard_negative_margin_loss` on `channels=3` (`ch 0..2` only); penalizing `ch 3` with large `margin_weight` collapses `p3 -> 0` on unseen athletes and multiplies `agg` by `0.30-0.35`.
-- **Shuffle veto & Dice floor:** Pool 1s local temporal context (`avg_pool1d` 31-frame) before `shuffle_head`, apply `1.0x` veto on `ch 0` + `0.6x` secondary veto on `ch 1..2` (leaving `ch 3` clean), and gate `count_calibration_loss` to strong peak targets (`target_max >= 0.8`) so `0.5` soft targets on standard `ch 1/2` do not create a `0.50` Dice loss floor.
-
-## Promoted Fixes
-- [MLOps] Boot sequence: read TRAINING_LOG.md and active_config.json before any train-bound edit or cloud dispatch.
-- [MLOps] Never weaken hold-out gates or edit locked evaluators to suppress neg FP; fix in train objective and features.
-- [MLOps] Embed `channel_mask` buffer in ONNX when `p_ch19_drop >= 1.0` and use local 31-frame temporal SE pooling (`avg_pool1d`) for train-vs-session parity.
-- [MLOps] Always inspect `xray_oof.py` per-channel diagnostics (`p0`, `p12`, `p3`) and `flight_recorder.py` Auto Metric-Diff before tuning hyperparameters.
+1. **Read Before Write & Full-Skill Audit:** Inspect `.agent/STATE.md`, `.agent/memory/TRAINING_LOG.md`, `.agent/memory/AI_LESSONS_LEARNED.md`, and `training/configs/active_config.json` before edits. Delegate every completed Kaggle/GHA training log audit to a dedicated Full-Skill Subagent before tuning hyperparameters.
+2. **Flight Recorder Sync & OOF X-Ray:** Immediately sync completed Kaggle logs via `training/vm_pipeline/flight_recorder.py` (`--digest-out` + Auto Metric-Diff) and inspect `xray_oof.py` per-channel diagnostics (`p0`, `p12`, `p3`). Keep Global AI runs strictly isolated in `training/global_ai/runs/`.
+3. **Preserve Proven Winners & Avoid Dead Ends:**
+   - Keep: `exclude_ijrc: true`, `gate_bias_scale: 0.0`, shift-invariant z-space `wrist_at_hip`, `soup_top_k=1`, `ckpt_min_epoch=11`, `refit=40`, Lens #21 `opt_rope_leg_diff` (`avg31(z_ch19 - z_ch18)`), `shuffle_veto=5.5@0.35`, `hard_negative_margin_loss` on `channels=3` (`ch 0..2`), Fused 5-fold `studio_ensemble_v20.onnx`, and Stage 4 30 Hz distillation from `JGT-v12`.
+   - Retired (never replay): sub-foot Radon `ch19` backfill, 4 audio lenses, `v21_glu`, `soup_top_k=3`, `gate_bias_scale > 0`, raw-zero `p_ch19_drop > 0`, removing Lens #21, softening `shuffle_veto`.
+4. **Immutable Evaluators & `v9.0.0` Release Gates:** Never edit `calibrate_ai08.py`, `eval_holdout.py`, `verify_governance_lock.py`, `manifest_holdout20.tsv`, or `ground_truth_holdout20.csv` without `[ALLOW-EVAL-EDIT]`. Current tagged `v8.3.2` (`versionCode = 51`) ships `JVX8` 20-ch; promoting `JVX9` 24-ch (`2586920bb8dbc29e`) to `v9.0.0` requires OOF `StrictAcc >= 80.0%` (`NegFP <= 5`), 26-video Hold-Out `StrictAcc >= 85.0%` (`NegFP <= 3`, `thresh <= 0.85`), and Helio G85 Live `<= 0.80x`.
+5. **Verify Locks:** Run `python3 training/vm_pipeline/verify_governance_lock.py --base origin/main`, `eval_holdout.py --check-only`, and `verify_schema_parity.py` before committing.
