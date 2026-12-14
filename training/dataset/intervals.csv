@@ -43,7 +43,6 @@ VID_20261122_055036_328.mp4,5000,5500,active,codex-frame-review-2026-12-07
 VID_20261122_055036_328.mp4,14000,15500,negative,codex-frame-review-2026-12-07
 VID_20261122_055036_328.mp4,25000,25500,negative,codex-frame-review-2026-12-07
 VID_20261122_054403_520.mp4,12000,12500,active,codex-frame-review-2026-12-07
-VID_20261122_054519_197.mp4,2000,2500,active,codex-frame-review-2026-12-07
 VID_20261122_055318_178.mp4,2000,2500,active,codex-frame-review-2026-12-07
 VID_20261122_055324_085.mp4,2000,2500,active,codex-frame-review-2026-12-07
 VID_20261122_055354_868.mp4,2000,2500,active,codex-frame-review-2026-12-07
@@ -61,8 +60,6 @@ VID_20261123_035446_000.mp4,2000,2500,negative,codex-frame-review-2026-12-07
 VID_20261123_035703_026.mp4,2000,2500,active,codex-frame-review-2026-12-07
 VID_20261123_040113_716.mp4,2000,2500,negative,codex-frame-review-2026-12-07
 VID_20261123_040339_484.mp4,2000,2500,negative,codex-frame-review-2026-12-07
-VID_20261123_040449_013.mp4,2000,2500,active,codex-frame-review-2026-12-07
-VID_20261123_040633_539.mp4,2000,2500,negative,codex-frame-review-2026-12-07
 VID_20261123_040730_979.mp4,2000,2500,negative,codex-frame-review-2026-12-07
 VID_20261123_040824_167.mp4,2000,2500,negative,codex-frame-review-2026-12-07
 VID_20261122_055703_487.mp4,2000,2500,active,codex-frame-review-2026-12-07
@@ -95,7 +92,6 @@ VID_20261128_081358_723.mp4,0,21530,negative,user-video-review-2026-12-11
 VID_20261128_081546_748.mp4,2000,2500,active,codex-frame-review-2026-12-07
 VID_20261128_082045_942.mp4,0,19300,negative,user-video-review-2026-12-11
 VID_20261128_082719_773.mp4,0,28620,negative,user-video-review-2026-12-11
-VID_20261128_085142_000.mp4,2000,2500,negative,codex-frame-review-2026-12-07
 VID_20261128_110618_416.mp4,0,32080,negative,user-video-review-2026-12-11
 VID_20261128_111127_394.mp4,2000,2500,active,codex-frame-review-2026-12-07
 VID_20261128_111710_824.mp4,0,31170,negative,user-video-review-2026-12-11
@@ -162,10 +158,8 @@ VID_20261128_045755_315.mp4,0,17540,negative,user-audit-2026-12-11
 VID_20261128_081347_668.mp4,0,15450,negative,user-audit-2026-12-11
 VID_20261128_112129_393.mp4,0,24970,negative,user-audit-2026-12-11
 VID_20261123_040935_458.mp4,0,18370,negative,user-audit-2026-12-11
-VID_20261123_040943_357.mp4,0,17530,negative,user-audit-2026-12-11
 VID_20261123_041057_815.mp4,0,17330,negative,user-audit-2026-12-11
 VID_20261123_041108_722.mp4,0,45630,negative,user-audit-2026-12-11
-VID_20261123_041415_375.mp4,0,35900,negative,user-audit-2026-12-11
 VID_20261211_105416_745.mp4,0,34233,negative,boxing-neg-batch-2026-12-12
 VID_20261211_105456_950.mp4,0,59733,negative,boxing-neg-batch-2026-12-12
 VID_20261211_115532_244.mp4,0,55600,negative,boxing-neg-batch-2026-12-12

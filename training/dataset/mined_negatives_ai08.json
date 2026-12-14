@@ -167,12 +167,6 @@
       "cached_frames": 15
     },
     {
-      "filename": "VID_20261123_040633_539.mp4",
-      "interval_start_ms": 2000.0,
-      "interval_end_ms": 2500.0,
-      "cached_frames": 15
-    },
-    {
       "filename": "VID_20261123_040730_979.mp4",
       "interval_start_ms": 2000.0,
       "interval_end_ms": 2500.0,
@@ -191,12 +185,6 @@
       "cached_frames": 15
     },
     {
-      "filename": "VID_20261123_040943_357.mp4",
-      "interval_start_ms": 2000.0,
-      "interval_end_ms": 2500.0,
-      "cached_frames": 15
-    },
-    {
       "filename": "VID_20261123_041057_815.mp4",
       "interval_start_ms": 2000.0,
       "interval_end_ms": 2500.0,
@@ -204,12 +192,6 @@
     },
     {
       "filename": "VID_20261123_041108_722.mp4",
-      "interval_start_ms": 2000.0,
-      "interval_end_ms": 2500.0,
-      "cached_frames": 15
-    },
-    {
-      "filename": "VID_20261123_041415_375.mp4",
       "interval_start_ms": 2000.0,
       "interval_end_ms": 2500.0,
       "cached_frames": 15
@@ -318,12 +300,6 @@
     },
     {
       "filename": "VID_20261128_082719_773.mp4",
-      "interval_start_ms": 2000.0,
-      "interval_end_ms": 2500.0,
-      "cached_frames": 15
-    },
-    {
-      "filename": "VID_20261128_085142_000.mp4",
       "interval_start_ms": 2000.0,
       "interval_end_ms": 2500.0,
       "cached_frames": 15
@@ -737,32 +713,12 @@
       "interval_end_ms": 2500.0
     },
     {
-      "filename": "VID_20261123_040633_539.mp4",
-      "source_group": "source-adelele",
-      "baseline_gate_pass": true,
-      "frame_index": 70,
-      "timestamp_ms": 2333,
-      "score": 0.7192289233207703,
-      "interval_start_ms": 2000.0,
-      "interval_end_ms": 2500.0
-    },
-    {
       "filename": "VID_20261123_040730_979.mp4",
       "source_group": "source-alwaysghadi",
       "baseline_gate_pass": true,
       "frame_index": 61,
       "timestamp_ms": 2033,
       "score": 0.8994483947753906,
-      "interval_start_ms": 2000.0,
-      "interval_end_ms": 2500.0
-    },
-    {
-      "filename": "VID_20261123_040943_357.mp4",
-      "source_group": "source-boxernaghiyev",
-      "baseline_gate_pass": true,
-      "frame_index": 65,
-      "timestamp_ms": 2167,
-      "score": 0.9580860733985901,
       "interval_start_ms": 2000.0,
       "interval_end_ms": 2500.0
     },

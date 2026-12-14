@@ -1,5 +1,5 @@
 index,drive_id,file_name,duration_sec,ground_truth_jumps,method,notes
-65,VID_20261124_083349_736,VID_20261124_083349_736.mp4,19.51,40,JGT-v12.1A Clean Audit,VAR-verified (prev 40): 21 alternating hops 0.5-8.5s + 13 synchronized Double-Unders 8.7-15.3s before IG outro at 15.8s
+65,VID_20261124_083349_736,VID_20261124_083349_736.mp4,19.51,34,VAR Physics Audit (Visual Verified),VAR-verified (prev 40): 21 alternating hops 0.5-8.5s + 13 synchronized Double-Unders 8.7-15.3s before IG outro at 15.8s
 66,VID_20261124_083400_923,VID_20261124_083400_923.mp4,22.39,36,Heavy v18 Teacher,"Heavy v18 Dual-Tier teacher (live=35, rescued=1)"
 67,VID_20261124_083448_396,VID_20261124_083448_396.mp4,20.95,44,VAR Physics Audit (Visual Verified),VAR-verified (prev 34): 44 steady rhythmic bounces 0.3-14.5s before walk-out and IG outro at 17.2s
 68,VID_20261125_163005_377,VID_20261125_163005_377.mp4,21.44,96,VAR Physics Audit (Visual Verified),VAR-verified (prev 84): 92 anti-phase alternating speed steps 0.0-12.6s + 2 trick jumps + 2 ending hops before IG outro at 17.2s
@@ -20,7 +20,7 @@ index,drive_id,file_name,duration_sec,ground_truth_jumps,method,notes
 83,VID_20261128_082045_942,VID_20261128_082045_942.mp4,19.30,0,Human Video Review (Zero-Jump),Stadium-step dance without rope (user video review); teacher pseudo count 21 is false
 84,VID_20261128_082719_773,VID_20261128_082719_773.mp4,28.62,0,Human Video Review (Zero-Jump),Standing and gesturing before dance instruction without rope (user video review); teacher pseudo count 29 is false
 86,VID_20261128_110618_416,VID_20261128_110618_416.mp4,32.08,0,Human Video Review (Zero-Jump),Standing and gesturing training intro without rope (user video review); teacher pseudo count 49 is false
-87,VID_20261128_111127_394,VID_20261128_111127_394.mp4,29.29,44,JGT-v12.1A Clean Audit,VAR-verified (prev 41): 57 continuous jumps 0.3-22.5s incl. 4 DU/TU spikes; excludes walk-out
+87,VID_20261128_111127_394,VID_20261128_111127_394.mp4,29.29,57,VAR Physics Audit (Visual Verified),VAR-verified (prev 41): 57 continuous jumps 0.3-22.5s incl. 4 DU/TU spikes; excludes walk-out
 88,VID_20261128_111648_840,VID_20261128_111648_840.mp4,27.22,0,Heavy v18 Teacher,"Heavy v18 Dual-Tier teacher (live=0, rescued=0)"
 89,VID_20261128_111710_824,VID_20261128_111710_824.mp4,31.17,0,Human Video Review (Zero-Jump),Standing hand gestures without rope (user video review); teacher pseudo count 5 is false
 90,VID_20261128_111723_059,VID_20261128_111723_059.mp4,18.30,0,Human Video Review (Zero-Jump),Dance turns and steps without rope (user video review); teacher pseudo count 26 is false
@@ -36,7 +36,7 @@ index,drive_id,file_name,duration_sec,ground_truth_jumps,method,notes
 100,VID_20261128_112233_079,VID_20261128_112233_079.mp4,18.21,0,Human Video Review (Zero-Jump),Outdoor dance steps without rope (user video review); teacher pseudo count 7 is false
 101,VID_20261128_112307_618,VID_20261128_112307_618.mp4,18.21,0,Human Video Review (Zero-Jump),Rooftop dance steps without rope (user video review); teacher pseudo count 10 is false
 102,VID_20261128_112922_562,VID_20261128_112922_562.mp4,55.40,0,Human Video Review (Zero-Jump),House-step dance against dark studio wall without rope (user video review); teacher pseudo count 101 is false
-103,VID_20261128_112959_788,VID_20261128_112959_788.mp4,27.56,64,JGT-v12.1A Clean Audit,VAR-verified (prev 69): 52 prominent anti-phase alternating steps 5.8-27.3s; excludes 0.0-5.5s flat-ankle walk-in
+103,VID_20261128_112959_788,VID_20261128_112959_788.mp4,27.56,52,VAR Physics Audit (Visual Verified),VAR-verified (prev 69): 52 prominent anti-phase alternating steps 5.8-27.3s; excludes 0.0-5.5s flat-ankle walk-in
 104,VID_20261129_015000_328,VID_20261129_015000_328.mp4,18.51,21,Heavy v18 Teacher,"Heavy v18 Dual-Tier teacher (live=21, rescued=0)"
 105,VID_20261129_110110_092,VID_20261129_110110_092.mp4,23.44,34,VAR Physics Audit (Visual Verified),VAR-verified (prev 40): 3 opening + 8 double-foot + 10 alternating + 13 double-foot jumps; excludes 0.0-2.3s flat-ankle swings
 106,VID_20261130_024408_620,VID_20261130_024408_620.mp4,19.72,69,VAR Physics Audit (Visual Verified),VAR-verified (prev 76): 69 fast alternating speed-steps 3.5-9.0s and 10.0-15.5s excluding 9.0-9.8s pause and IG outro at 16.1s

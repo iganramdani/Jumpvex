@@ -2,8 +2,8 @@
   "experiment_id": "exp-055b-v21-24ch-h48-pf172-clean-jgt121-neglse12",
   "parent_run_id": "kaggle-gpu-20261213-175632",
   "author": "agent",
-  "hypothesis": "On the JGT-v12.1A-cleaned 178-video dataset with 172-stem 30Hz distillation (JGT_PEAK_MASS=2.60, jgt_warmup_epochs=5), increasing non-saturating logit-space top-K LSE hard-negative burst suppression (neg_lse_weight=1.20, ch0..2 only) while disabling VolAcc-damaging shuf_fp_boost (0.0) and raising hard_neg_mult=3.5 will crush remaining negative false positives toward the OOF promotion gate (NegFP <= 5, StrictAcc >= 80.0%).",
-  "code_diff_summary": "exp-055b Clean Audit + Neg-LSE 1.2: clean 172-stem JGT archive, JGT_PEAK_MASS=2.60, jgt_warmup_epochs=5, hard_neg_mult=3.5, neg_lse_weight=1.20, shuf_fp_boost=0.0.",
+  "hypothesis": "On the JGT-v12.1A-cleaned 178-video dataset (6 PF quarantined across all metadata, human/VAR labels protected, 13 new CLEAN positives, 172-stem 30Hz distillation, JGT_PEAK_MASS=2.60, jgt_warmup_epochs=5), increasing logit-space top-K LSE hard-negative burst suppression (neg_lse_weight=1.20, ch0..2 only) with shuf_fp_boost=0.0 and hard_neg_mult=3.5 will crush remaining negative false positives toward the OOF promotion gate (NegFP <= 5).",
+  "code_diff_summary": "exp-055b Clean Audit Hardened + Neg-LSE 1.2: clean 172-stem JGT archive, human/VAR labels protected, JGT_PEAK_MASS=2.60, jgt_warmup_epochs=5, hard_neg_mult=3.5, neg_lse_weight=1.20, shuf_fp_boost=0.0.",
   "model": {
     "studio_arch": "v20",
     "studio_hidden": 48,

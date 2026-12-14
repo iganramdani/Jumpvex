@@ -2379,24 +2379,8 @@ def main():
             for fold_idx, (tr_idx, va_idx) in enumerate(folds)
             if args.fold_index is None or args.fold_index == fold_idx
         ]
-        if args.fold_index is None and str(device).startswith('cuda') and torch.cuda.device_count() >= 2 and len(selected_folds) > 1:
-            from concurrent.futures import ThreadPoolExecutor
-            gpu0_folds = [f for f in selected_folds if f[0] % 2 == 0]
-            gpu1_folds = [f for f in selected_folds if f[0] % 2 == 1]
-            print(f"[v20] 2-GPU parallel OOF mode: cuda:0 folds={[f[0] for f in gpu0_folds]}, cuda:1 folds={[f[0] for f in gpu1_folds]}", flush=True)
-            def _run_gpu_queue(queue, gpu_dev):
-                merged = {}
-                for fi, tri, vai in queue:
-                    merged.update(_run_oof_fold(fi, tri, vai, gpu_dev))
-                return merged
-            with ThreadPoolExecutor(max_workers=2) as pool:
-                fut0 = pool.submit(_run_gpu_queue, gpu0_folds, 'cuda:0')
-                fut1 = pool.submit(_run_gpu_queue, gpu1_folds, 'cuda:1')
-                oof_scores.update(fut0.result())
-                oof_scores.update(fut1.result())
-        else:
-            for fold_idx, tr_idx, va_idx in selected_folds:
-                oof_scores.update(_run_oof_fold(fold_idx, tr_idx, va_idx, device))
+        for fold_idx, tr_idx, va_idx in selected_folds:
+            oof_scores.update(_run_oof_fold(fold_idx, tr_idx, va_idx, device))
         if args.mode == 'oof-fold':
             np.savez_compressed(args.out_dir / f'oof_fold_{args.fold_index}.npz', **oof_scores)
             return
