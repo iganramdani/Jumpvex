@@ -25,7 +25,7 @@ import zipfile
 from pathlib import Path
 from typing import Optional
 
-CHANNEL_SCHEMA_SHA256_PREFIX = "7e1d7ae103b71088"
+CHANNEL_SCHEMA_SHA256_PREFIX = "2586920bb8dbc29e"
 ASSETS_REL = Path("app/src/main/assets/models")
 ONNX_NAME = "studio_temporal_v20.onnx"
 JVX9_NAME = "live_causal_v20.jvxmodel"

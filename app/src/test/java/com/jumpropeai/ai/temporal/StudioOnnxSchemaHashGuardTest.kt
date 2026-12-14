@@ -28,7 +28,7 @@ class StudioOnnxSchemaHashGuardTest {
         assertEquals(20, FeatureFrame.LEGACY_V18_NUM_CHANNELS)
         assertEquals(16, StudioOnnxTemporalCore.CANONICAL_SCHEMA_HASH_HEX.length)
         assertEquals(16, StudioOnnxTemporalCore.LEGACY_V18_SCHEMA_HASH_HEX.length)
-        assertEquals("7e1d7ae103b71088", StudioOnnxTemporalCore.CANONICAL_SCHEMA_HASH_HEX)
+        assertEquals("2586920bb8dbc29e", StudioOnnxTemporalCore.CANONICAL_SCHEMA_HASH_HEX)
         assertEquals("44a6b638f45a76bf", StudioOnnxTemporalCore.LEGACY_V18_SCHEMA_HASH_HEX)
     }
 

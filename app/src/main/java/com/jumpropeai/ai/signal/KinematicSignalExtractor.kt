@@ -68,10 +68,34 @@ data class FeatureFrame(
             md.digest().copyOf(8)
         }
 
+        /** Frozen legacy 20-channel v18 contract (ch19 was opticalSubFootRopeEnergy before Wave 15). */
+        val LEGACY_V18_CHANNEL_NAMES: Array<String> = arrayOf(
+            "hipMidYNorm",            // 0
+            "shoulderMidYNorm",       // 1
+            "leftAnkleYNorm",         // 2
+            "rightAnkleYNorm",        // 3
+            "ankleDiffYNorm",         // 4
+            "leftKneeFlexRad",        // 5
+            "rightKneeFlexRad",       // 6
+            "kneeDiffYNorm",          // 7
+            "leftFootPitch",          // 8
+            "rightFootPitch",         // 9
+            "wristSpanNorm",          // 10
+            "wristCrossXNorm",        // 11
+            "wristDiffZNorm",         // 12
+            "cameraYawRatio",         // 13
+            "torsoScaleRatio",        // 14
+            "meanDistalConf",         // 15
+            "audioHpssWhipFlux",      // 16
+            "audioLocalMadZ",         // 17
+            "opticalKneeAnkleEnergy", // 18
+            "opticalSubFootRopeEnergy"// 19
+        )
+
         /** 8-byte SHA-256 prefix of the legacy 20-channel v18 contract for bundled v18 model compatibility. */
         val LEGACY_V18_CHANNEL_SCHEMA_SHA256_PREFIX: ByteArray by lazy {
             val md = MessageDigest.getInstance("SHA-256")
-            md.update(CHANNEL_NAMES.sliceArray(0 until LEGACY_V18_NUM_CHANNELS).joinToString(",").toByteArray(Charsets.UTF_8))
+            md.update(LEGACY_V18_CHANNEL_NAMES.joinToString(",").toByteArray(Charsets.UTF_8))
             md.digest().copyOf(8)
         }
     }
