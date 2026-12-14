@@ -1,25 +1,28 @@
 ---
-description: Delegate disjoint tasks or read-only audits to any external AI worker (Codex, Claude Code, Cursor, Gemini CLI, etc.) via isolated Git branches, then verify and merge cleanly into main.
+description: Delegate disjoint tasks or read-only audits to external AI workers (Antigravity Gemini 4 Neon Extra High, Carbon Extra, Codex, Claude Code) via isolated branches or mobile-friendly zip deliveries, then verify and merge cleanly into main.
 ---
 
 # `/jumpvex-worker` — Universal External AI Worker Delegation
 
-Works with any external AI coding agent (Codex, Claude Code, Cursor, Windsurf, Copilot, Gemini CLI, etc.).
+Works with Antigravity workers (**Gemini 4 Neon Extra High**, **Carbon Extra**) as well as Codex, Claude Code, Cursor, or Gemini CLI.
 
 Accepts `{{args}}`:
-- `brief <task>` — Generate a 1-click copyable **Technical English** prompt box for an external AI worker on an isolated branch `worker/<slug>`.
-- `audit <scope>` — Generate a 1-click copyable **READ-ONLY** audit prompt box (zero edits/commits).
-- `cek [branch]` — Fetch, inspect disjoint scope, verify gates, merge `origin/worker/<slug>` (or `origin/codex/<slug>`) into `main`, and deliver to `origin/main`.
+- `brief <task>` — Generate a downloadable **Technical English `.txt` prompt** (mobile-friendly, no phone copy-paste walls) for a major cross-layer audit or breakthrough ML/physics task.
+- `audit <scope>` — Generate a downloadable **READ-ONLY** audit prompt (zero edits/commits).
+- `cek [branch|zip]` — Inspect disjoint scope or delivered `.zip` (`.patch` + `.txt` report), perform line-by-line audit, verify gates, merge into `main`, and deliver via Termux `git bundle`.
 
 ## Rules (Coordinator vs External Worker)
-1. **Coordinator owns:** `.agent/*` (`STATE.md`, `MEMORY.md`, `skills/*/SKILL.md`), `docs/Quick_Wins.md`, branch merging, publishing to `main`, and `evolve_engine.py` promotions.
-2. **External AI Worker owns:** Only the assigned disjoint file scope on `worker/<slug>`. Workers never edit `.agent/*` or `docs/Quick_Wins.md`, and pass `--swarm-worker` to `verify_gradle.sh`.
-3. **Sync First:** Before inspecting or editing, workers sync from `origin/main` (`git remote set-branches origin '*' && git fetch origin --prune && git checkout -B worker/<slug> origin/main`).
+1. **Budget Discipline:** Reserve high-tier Antigravity shots (~8-9/week) strictly for major cross-layer audits or breakthrough ML/physics architecture (e.g., `JGT-v12`, Stage 4 Distillation -> `v9.0.0`), never routine tasks.
+2. **Coordinator owns:** `.agent/*` (`STATE.md`, `MEMORY.md`, `skills/*/SKILL.md`), `docs/Quick_Wins.md`, branch merging, publishing to `main`, and `evolve_engine.py` promotions.
+3. **External AI Worker owns:** Only the assigned disjoint file scope. Workers never edit `.agent/*`, `docs/Quick_Wins.md`, `WorkoutCardRenderer.kt`, or locked eval files.
+4. **Mobile-Friendly Bootstrap & Delivery Protocol:**
+   - Include auto `git clone https://github.com/iganramdani/Jumpvex.git` in the prompt (worker may lack local repo or push auth).
+   - If the worker cannot push directly, require a clean `.patch` + concise `.txt` verification report packed into **ONE single `.zip` file**, and cap worker chat replies to **max 5 lines**.
 
 ## Steps
-- **`brief <task>`:** Read `.agent/STATE.md` and `git rev-parse --short HEAD`, pick a clean `worker/<slug>` branch and disjoint scope, and output a copyable Technical English prompt box with acceptance criteria, guardrails (`Zero-GC`, `RUST_PANIC_SAFE`, `Quick_Wins.md` Rejected/Excluded), and `git push -u origin worker/<slug>`.
-- **`audit <scope>`:** Output a copyable Technical English `READ-ONLY` prompt box synced to `origin/main` with exact files/pillars to inspect.
-- **`cek [branch]`:** Fetch the worker branch, verify disjoint scope (`git diff --stat main..origin/<branch>`), merge cleanly, run applicable verification checks (`check_zero_gc.py`, `verify_schema_parity.py`, unit tests), and deliver via direct `git push origin main` (or Termux `git bundle` if push is restricted). Promote reusable invariants via `evolve_engine.py` when warranted.
+- **`brief <task>`:** Read `.agent/STATE.md` and `git rev-parse --short HEAD`, define disjoint scope + verification gates, and output a downloadable `.txt` prompt file.
+- **`audit <scope>`:** Output a downloadable `READ-ONLY` audit `.txt` prompt synced to `origin/main`.
+- **`cek [branch|zip]`:** Extract/fetch worker output, audit every hunk line by line (`jumpvex-code-audit`), run all available verification gates (`compile`, `py_compile`, `verify_governance_lock.py`, `eval_holdout.py --check-only`, `verify_schema_parity.py`, `check_zero_gc.py`), harden any subtle flaws, and deliver ONE verified Termux `git bundle`.
 
 ## Handover
 End every work response with the **3-Line Handover Status** (`Selesai`, `Tertahan / Menunggu`, `Langkah Berikutnya`) in Bahasa Indonesia.
