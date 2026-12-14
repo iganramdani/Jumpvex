@@ -23,6 +23,8 @@
 | 2026-12-14 00:54 | `jgt-v7b-20261214-005313` | `B/B_BRUTAL` | `COMPLETED` | `4f33d82` | **90.22%** / 88.06% | 4.98 | 90.0% (10/61) | -0.55% | 040449_013:43, 055205_353:27 | Layering 5 FPS DINOv2-Small (vit_small_patch14_dinov2) visual VAR camera embeddings with strictly zero-leakage fold-local PCA-1... |
 | 2026-12-14 05:34 | `jgt-v8b-20261214-053400` | `B/B_BRUTAL` | `COMPLETED` | `7742dbc` | **90.34%** / 89.96% | 4.92 | 88.1% (15/61) | -0.43% | 040449_013:35, 055205_353:20 | Mounting v7b's permanent 61/61 DINOv2-Small cache and converting it into 7 scene-invariant temporal dynamics channels fed throu... |
 | 2026-12-14 05:39 | `jgt-v8a-20261214-053743` | `A/A_MURNI` | `COMPLETED` | `7742dbc` | **90.59%** / 90.10% | 4.79 | 88.9% (13/61) | -0.18% | 040449_013:36, 055205_353:20 | Adding foot-dominant harmonic unlock (lags down to 6 = 5Hz), airborne and side-swing-aware prior_rate (80/20 j1_dens blend), an... |
+| 2026-12-14 06:09 | `jgt-v9a-20261214-060520` | `A/A_MURNI` | `COMPLETED` | `ba5ba09` | **89.71%** / 89.32% | 5.24 | 86.9% (18/61) | -1.06% | 040633_539:61, 040449_013:36 | Decoupling Stage-0 Dedicated Jump-Rope Presence Gate (61 Pos + 47 Verified Negs, pose+STFT audio, tau_zero=0.25) from Stage-1 P... |
+| 2026-12-14 06:09 | `jgt-v9b-20261214-060308` | `B/B_BRUTAL` | `COMPLETED` | `ba5ba09` | **89.14%** / 88.40% | 5.53 | 83.7% (20/61) | -1.63% | 040633_539:61, 040449_013:36 | Adding explicit pure-bfe_f peak-density as channel 36 (in_ch=36) and applying a 4-second sliding-window Stage-0 presence gate (... |
 
 ## Cross-Backbone Matrix (YOLO11x-Pose vs MediaPipe)
 
@@ -36,18 +38,20 @@
 | `jgt-v7b-20261214-005313` | `B_BRUTAL` | 90.06% | 86.76% | **89.80%** | 684s |
 | `jgt-v8b-20261214-053400` | `B_BRUTAL` | 89.03% | 90.29% | **90.23%** | 422s |
 | `jgt-v8a-20261214-053743` | `A_MURNI` | 89.59% | 90.22% | **90.57%** | 385s |
+| `jgt-v9a-20261214-060520` | `A_MURNI` | 89.14% | 88.25% | **89.60%** | 367s |
+| `jgt-v9b-20261214-060308` | `B_BRUTAL` | 88.38% | 88.15% | **89.13%** | 352s |
 
 ## Recurring Hardest-Video Watchlist
 
 | Video ID | Appearances in Top-6 | Latest GT | Latest Pred | Latest AbsErr |
 |---|---|---|---|---|
-| `VID_20261122_052613_168` | 9 | 30 | 41.9 | 11.9 |
-| `VID_20261123_040449_013` | 7 | 108 | 72.3 | 35.7 |
-| `VID_20261122_055205_353` | 7 | 41 | 61.0 | 20.0 |
+| `VID_20261122_052613_168` | 11 | 30 | 44.5 | 14.5 |
+| `VID_20261123_040449_013` | 9 | 108 | 72.1 | 35.9 |
+| `VID_20261122_055205_353` | 9 | 41 | 59.1 | 18.1 |
 | `VID_20261122_054519_197` | 7 | 10 | 21.6 | 11.6 |
+| `VID_20261123_040631_603` | 5 | 139 | 154.8 | 15.8 |
 | `VID_20261123_040328_280` | 3 | 92 | 76.2 | 15.8 |
+| `VID_20261123_040730_979` | 3 | 108 | 89.4 | 18.6 |
 | `VID_20261123_080907_287` | 3 | 51 | 38.3 | 12.7 |
-| `VID_20261123_040631_603` | 3 | 139 | 157.7 | 18.7 |
-| `VID_20261123_040730_979` | 2 | 108 | 95.0 | 13.0 |
+| `VID_20261123_040633_539` | 2 | 61 | 0.0 | 61.0 |
 | `VID_20261122_054403_520` | 1 | 144 | 105.9 | 38.1 |
-| `VID_20261211_115602_230` | 1 | 43 | 75.2 | 32.2 |

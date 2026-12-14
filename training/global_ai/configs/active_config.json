@@ -1,13 +1,13 @@
 {
-  "experiment_id": "jgt-v9a-murni-decoupled-stage0-bfef-var6",
-  "parent_run_id": "jgt-v8a-20261214-053743",
+  "experiment_id": "jgt-v10a-murni-zero-false-zero-altharm-var6",
+  "parent_run_id": "jgt-v9a-20261214-060520",
   "slot": "A",
   "mode": "A_MURNI",
   "author": "agent",
-  "hypothesis": "Decoupling Stage-0 Dedicated Jump-Rope Presence Gate (61 Pos + 47 Verified Negs, pose+STFT audio, tau_zero=0.25) from Stage-1 Pure Positive Counter (negs=0, gate_bias=3.0, 70/30 gentler air/ss prior) and fixing pure-bfe_f Boxer peak unlock will recover Fold 1 (+5%), solve 040449_013, push Zero-Leakage OOF above 92.0%, and slash OOF NegFP from 866 to <= 20.",
-  "code_diff_summary": "JGT-v9 Slot A (Murni): Decoupled Stage-0 presence gate (LogReg+HGB on 26 pose + 6 audio features) + Stage-1 pure positive counter (negs=0, gate_bias=3.0) + pure-bfe_f peak unlock + calibrated 6-Trick VAR.",
+  "hypothesis": "Upgrading Stage-0 to 37ch lag-tolerant/spectral features (dropping has_wav/noisy raw audio, TAU_HARD=0.12 + peak-floor safety override for 61/61 PosRecall) recovers +1.59% lost to v9's 2 false zeroings (90.91% ZL), and adding the empirically proven Alternating-Harmonic Lock (+0.94% Jury-1, unlocking 040449_013 from 68->101) will push Zero-Leakage OOF to ~91.8-92.1%.",
+  "code_diff_summary": "JGT-v10 Slot A (Murni): 37ch symmetric MP Stage-0 Zero-False-Zero gate (TAU_HARD=0.12 + safety override) + Stage-1 pure positive counter (35ch, negs=0, gate_bias=3.0) + Jury-1 v10 Alternating-Harmonic Lock + calibrated 6-Trick VAR.",
   "architecture": {
-    "stage0_presence_gate": "L2-LogReg + HistGradientBoosting (26 pose + 6 STFT audio features, tau_zero=0.25)",
+    "stage0_presence_gate": "0.60 L2-LogReg(C=0.1) + 0.40 HistGB (37ch symmetric MP pose + lag-tolerant coupling + clean audio, TAU_HARD=0.12 + peak-floor safety)",
     "backbones": ["YOLO11x-Pose-FP16", "MediaPipe-24ch"],
     "optical_flow": "RAFT-Small-Bandpass-1.2-4.8Hz",
     "visual_var_camera": "none",
@@ -17,10 +17,10 @@
   "physics_prior": {
     "local_yin_window_sec": 2.0,
     "raft_fused_local_yin": true,
+    "alternating_harmonic_lock": true,
     "pure_bfe_harmonic_unlock": true,
-    "bfe_unlock_ratio": 1.45,
     "jury1_default_distance": 6,
-    "jury1_unlock_distance": 5,
+    "jury1_alt_harm_distance": 5,
     "jury1_peak_density_blend": 0.70,
     "airborne_side_swing_prior_mod": "gentle_50_50"
   },

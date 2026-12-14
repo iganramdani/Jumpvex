@@ -1,0 +1,277 @@
+{
+  "run_id": "jgt-v9a-20261214-060520",
+  "timestamp_utc": "2026-12-14T06:09:03.821660+00:00",
+  "status": "COMPLETED",
+  "slot": "A",
+  "mode": "A_MURNI",
+  "git_commit": "ba5ba09",
+  "experiment_id": "jgt-v9a-murni-decoupled-stage0-bfef-var6",
+  "parent_run_id": "jgt-v8a-20261214-053743",
+  "config_sha256": "c875fd1b69e0d1c4",
+  "hypothesis": "Decoupling Stage-0 Dedicated Jump-Rope Presence Gate (61 Pos + 47 Verified Negs, pose+STFT audio, tau_zero=0.25) from Stage-1 Pure Positive Counter (negs=0, gate_bias=3.0, 70/30 gentler air/ss prior) and fixing pure-bfe_f Boxer peak unlock will recover Fold 1 (+5%), solve 040449_013, push Zero-Leakage OOF above 92.0%, and slash OOF NegFP from 866 to <= 20.",
+  "code_diff_summary": "JGT-v9 Slot A (Murni): Decoupled Stage-0 presence gate (LogReg+HGB on 26 pose + 6 audio features) + Stage-1 pure positive counter (negs=0, gate_bias=3.0) + pure-bfe_f peak unlock + calibrated 6-Trick VAR.",
+  "metrics": {
+    "strict_acc": 89.71,
+    "mae": 5.24,
+    "winner_label": "Cross-Backbone 60% YL / 40% MP",
+    "zero_leak_strict_acc": 89.32,
+    "zero_leak_mae": 5.44,
+    "zero_leak_label": "Cross-Backbone 60% YL / 40% MP",
+    "v3_parity_strict_acc": 89.71,
+    "v3_parity_mae": 5.24,
+    "v3_parity_label": "Cross-Backbone 60% YL / 40% MP",
+    "yolo_strict_acc": 89.14,
+    "mp_strict_acc": 88.25,
+    "cross50_strict_acc": 89.6,
+    "tier1_strict_acc": 86.93,
+    "tier1_mae": 6.85,
+    "tier1_videos": 18,
+    "tier1_total": 61,
+    "neg_fp": null,
+    "runtime_sec": 366.9
+  },
+  "folds": {
+    "A_MURNI YOLO11x+BP-RAFT": {
+      "fold_0": {
+        "zero_leak_strict_acc": 92.42,
+        "v3_parity_strict_acc": 93.79
+      },
+      "fold_1": {
+        "zero_leak_strict_acc": 87.76,
+        "v3_parity_strict_acc": 88.24
+      },
+      "fold_2": {
+        "zero_leak_strict_acc": 83.84,
+        "v3_parity_strict_acc": 83.88
+      },
+      "fold_3": {
+        "zero_leak_strict_acc": 92.99,
+        "v3_parity_strict_acc": 93.92
+      },
+      "fold_4": {
+        "zero_leak_strict_acc": 74.61,
+        "v3_parity_strict_acc": 75.83
+      }
+    },
+    "A_MURNI MP+BP-RAFT": {
+      "fold_0": {
+        "zero_leak_strict_acc": 92.21,
+        "v3_parity_strict_acc": 93.32
+      },
+      "fold_1": {
+        "zero_leak_strict_acc": 85.5,
+        "v3_parity_strict_acc": 87.91
+      },
+      "fold_2": {
+        "zero_leak_strict_acc": 84.79,
+        "v3_parity_strict_acc": 85.36
+      },
+      "fold_3": {
+        "zero_leak_strict_acc": 90.75,
+        "v3_parity_strict_acc": 91.01
+      },
+      "fold_4": {
+        "zero_leak_strict_acc": 71.86,
+        "v3_parity_strict_acc": 74.56
+      }
+    }
+  },
+  "hardest_videos": [
+    {
+      "video_id": "VID_20261123_040633_539",
+      "gt": 61,
+      "pred": 0.0,
+      "yolo_pred": 0.0,
+      "mp_pred": 0.0,
+      "abs_err": 61.0
+    },
+    {
+      "video_id": "VID_20261123_040449_013",
+      "gt": 108,
+      "pred": 71.6,
+      "yolo_pred": 73.4,
+      "mp_pred": 69.7,
+      "abs_err": 36.4
+    },
+    {
+      "video_id": "VID_20261122_055205_353",
+      "gt": 41,
+      "pred": 61.7,
+      "yolo_pred": 61.0,
+      "mp_pred": 62.3,
+      "abs_err": 20.7
+    },
+    {
+      "video_id": "VID_20261122_052613_168",
+      "gt": 30,
+      "pred": 45.2,
+      "yolo_pred": 47.8,
+      "mp_pred": 42.6,
+      "abs_err": 15.2
+    },
+    {
+      "video_id": "VID_20261123_040631_603",
+      "gt": 139,
+      "pred": 154.1,
+      "yolo_pred": 152.9,
+      "mp_pred": 155.4,
+      "abs_err": 15.1
+    },
+    {
+      "video_id": "VID_20261211_115858_235",
+      "gt": 38,
+      "pred": 51.0,
+      "yolo_pred": 53.0,
+      "mp_pred": 49.1,
+      "abs_err": 13.0
+    },
+    {
+      "video_id": "VID_20261123_080907_287",
+      "gt": 51,
+      "pred": 39.0,
+      "yolo_pred": 31.5,
+      "mp_pred": 46.4,
+      "abs_err": 12.0
+    },
+    {
+      "video_id": "VID_20261122_111720_184",
+      "gt": 41,
+      "pred": 51.5,
+      "yolo_pred": 46.4,
+      "mp_pred": 56.7,
+      "abs_err": 10.5
+    },
+    {
+      "video_id": "VID_20261123_040730_979",
+      "gt": 108,
+      "pred": 97.8,
+      "yolo_pred": 97.9,
+      "mp_pred": 97.8,
+      "abs_err": 10.2
+    },
+    {
+      "video_id": "VID_20261122_054519_197",
+      "gt": 10,
+      "pred": 0.0,
+      "yolo_pred": 0.0,
+      "mp_pred": 0.0,
+      "abs_err": 10.0
+    },
+    {
+      "video_id": "VID_20261122_054403_520",
+      "gt": 144,
+      "pred": 135.4,
+      "yolo_pred": 138.3,
+      "mp_pred": 132.4,
+      "abs_err": 8.6
+    },
+    {
+      "video_id": "VID_20261123_035306_912",
+      "gt": 59,
+      "pred": 51.2,
+      "yolo_pred": 52.9,
+      "mp_pred": 49.6,
+      "abs_err": 7.8
+    }
+  ],
+  "notes": "",
+  "parent_diff": {
+    "baseline_run_id": "jgt-v8a-20261214-053743",
+    "strict_acc_delta": -0.88,
+    "zero_leak_strict_acc_delta": -0.78,
+    "v3_parity_strict_acc_delta": -0.88,
+    "mae_delta": 0.45,
+    "tier1_strict_acc_delta": -1.93,
+    "improved_videos": [
+      {
+        "video_id": "VID_20261123_040631_603",
+        "baseline_err": 18.7,
+        "current_err": 15.1,
+        "delta_err": -3.6
+      },
+      {
+        "video_id": "VID_20261122_054403_520",
+        "baseline_err": 10.6,
+        "current_err": 8.6,
+        "delta_err": -2.0
+      },
+      {
+        "video_id": "VID_20261122_054519_197",
+        "baseline_err": 11.6,
+        "current_err": 10.0,
+        "delta_err": -1.6
+      }
+    ],
+    "regressed_videos": [
+      {
+        "video_id": "VID_20261123_040633_539",
+        "baseline_err": 9.9,
+        "current_err": 61.0,
+        "delta_err": 51.1
+      },
+      {
+        "video_id": "VID_20261122_052613_168",
+        "baseline_err": 11.9,
+        "current_err": 15.2,
+        "delta_err": 3.3
+      }
+    ]
+  },
+  "champion_diff": {
+    "baseline_run_id": "jgt-v7a-20261214-004821",
+    "strict_acc_delta": -1.06,
+    "zero_leak_strict_acc_delta": -0.73,
+    "v3_parity_strict_acc_delta": -1.06,
+    "mae_delta": 0.54,
+    "tier1_strict_acc_delta": -2.45,
+    "improved_videos": [
+      {
+        "video_id": "VID_20261122_054519_197",
+        "baseline_err": 15.3,
+        "current_err": 10.0,
+        "delta_err": -5.3
+      },
+      {
+        "video_id": "VID_20261122_055205_353",
+        "baseline_err": 23.3,
+        "current_err": 20.7,
+        "delta_err": -2.6
+      },
+      {
+        "video_id": "VID_20261122_052613_168",
+        "baseline_err": 16.7,
+        "current_err": 15.2,
+        "delta_err": -1.5
+      }
+    ],
+    "regressed_videos": [
+      {
+        "video_id": "VID_20261123_040633_539",
+        "baseline_err": 9.2,
+        "current_err": 61.0,
+        "delta_err": 51.8
+      },
+      {
+        "video_id": "VID_20261123_040631_603",
+        "baseline_err": 12.9,
+        "current_err": 15.1,
+        "delta_err": 2.2
+      },
+      {
+        "video_id": "VID_20261123_040449_013",
+        "baseline_err": 34.9,
+        "current_err": 36.4,
+        "delta_err": 1.5
+      },
+      {
+        "video_id": "VID_20261123_080907_287",
+        "baseline_err": 10.9,
+        "current_err": 12.0,
+        "delta_err": 1.1
+      }
+    ]
+  },
+  "sanity_flags": [
+    "REGRESSION_VS_CHAMPION: -1.06% vs jgt-v7a-20261214-004821"
+  ]
+}

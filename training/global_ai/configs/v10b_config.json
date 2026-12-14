@@ -1,0 +1,46 @@
+{
+  "experiment_id": "jgt-v10b-brutal-36ch-bfedens-cond-win-stage0-var6",
+  "parent_run_id": "jgt-v9b-20261214-060308",
+  "slot": "B",
+  "mode": "B_BRUTAL",
+  "author": "agent",
+  "hypothesis": "Isolating the 36th bfe_dens channel on top of v10a while restricting 4s sliding-window Stage-0 suppression STRICTLY to uncertain videos (full-video p0 < 0.45) eliminates v9b's 5.02% active-frame attenuation on confident positives while still suppressing uncertain negatives, targeting >= 92.2% Zero-Leakage OOF with cleaner NegFP.",
+  "code_diff_summary": "JGT-v10 Slot B (Brutal): Exact v10a Zero-False-Zero Stage-0 + Alt-Harmonic Unlock core + isolated 36th channel bfe_dens + conditional 4s window Stage-0 ONLY when full-video p0 < 0.45 + calibrated 6-Trick VAR & 30Hz soft-label export.",
+  "architecture": {
+    "stage0_presence_gate": "0.65 L2-LogReg(C=0.1) + 0.35 HistGB (37ch symmetric MP, TAU_HARD=0.12 + safety, conditional 4s window ONLY if full p0 < 0.45)",
+    "backbones": ["YOLO11x-Pose-FP16", "MediaPipe-24ch"],
+    "optical_flow": "RAFT-Small-Bandpass-1.2-4.8Hz",
+    "visual_var_camera": "none",
+    "temporal_models": ["TCN-Residual", "BiGRU-Residual", "ZeroInit-ConvNeXt-1D"],
+    "head_init": "zero_init_exp_delta_gate_bias_3.0"
+  },
+  "physics_prior": {
+    "local_yin_window_sec": 2.0,
+    "raft_fused_local_yin": true,
+    "alternating_harmonic_lock": true,
+    "pure_bfe_harmonic_unlock": true,
+    "explicit_bfe_dens_channel": true,
+    "jury1_default_distance": 6,
+    "jury1_alt_harm_distance": 5,
+    "jury1_peak_density_blend": 0.70,
+    "airborne_side_swing_prior_mod": "gentle_50_50"
+  },
+  "training": {
+    "cv_folds": 5,
+    "epochs": 45,
+    "grad_accum_batch_size": 4,
+    "lr": 0.0005,
+    "swa_last_epochs": 10,
+    "loss": "smooth_l1_beta2_positive_only",
+    "delta_l2_anchor": 0.08,
+    "machine_shape": "Gpu",
+    "parallel_gpus": 2
+  },
+  "data": {
+    "benchmark_positives": 61,
+    "benchmark_total_gt": 3106,
+    "stage0_verified_negatives": 47,
+    "kaggle_dataset": "iganramdani/jumpvex-global-mp4-v4",
+    "pose_cache_kernel": "iganramdani/jumpvex-global-teacher-v4"
+  }
+}
