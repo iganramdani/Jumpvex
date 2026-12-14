@@ -1,28 +1,28 @@
 {
-  "experiment_id": "jgt-v8a-murni-foot-harmonic-airprior-gatenegs",
-  "parent_run_id": "jgt-v7a-20261214-004821",
+  "experiment_id": "jgt-v9a-murni-decoupled-stage0-bfef-var6",
+  "parent_run_id": "jgt-v8a-20261214-053743",
   "slot": "A",
   "mode": "A_MURNI",
   "author": "agent",
-  "hypothesis": "Adding foot-dominant harmonic unlock (lags down to 6 = 5Hz), airborne and side-swing-aware prior_rate (80/20 j1_dens blend), and 20 verified zero-jump negatives with gate-only detached BCE loss (gate_bias=2.0) will eliminate both Mode A boxer under-counting and Mode B pause/side-swing over-counting, pushing Zero-Leakage OOF above 91.5%.",
-  "code_diff_summary": "JGT-v8 Slot A (Murni): Foot-dominant harmonic unlock + airborne/side-swing prior attenuation + 20 verified zero-jump negatives with gate-only BCE loss on 35-ch 3-Arch 2x T4 parallel.",
+  "hypothesis": "Decoupling Stage-0 Dedicated Jump-Rope Presence Gate (61 Pos + 47 Verified Negs, pose+STFT audio, tau_zero=0.25) from Stage-1 Pure Positive Counter (negs=0, gate_bias=3.0, 70/30 gentler air/ss prior) and fixing pure-bfe_f Boxer peak unlock will recover Fold 1 (+5%), solve 040449_013, push Zero-Leakage OOF above 92.0%, and slash OOF NegFP from 866 to <= 20.",
+  "code_diff_summary": "JGT-v9 Slot A (Murni): Decoupled Stage-0 presence gate (LogReg+HGB on 26 pose + 6 audio features) + Stage-1 pure positive counter (negs=0, gate_bias=3.0) + pure-bfe_f peak unlock + calibrated 6-Trick VAR.",
   "architecture": {
+    "stage0_presence_gate": "L2-LogReg + HistGradientBoosting (26 pose + 6 STFT audio features, tau_zero=0.25)",
     "backbones": ["YOLO11x-Pose-FP16", "MediaPipe-24ch"],
     "optical_flow": "RAFT-Small-Bandpass-1.2-4.8Hz",
     "visual_var_camera": "none",
     "temporal_models": ["TCN-Residual", "BiGRU-Residual", "ZeroInit-ConvNeXt-1D"],
-    "head_init": "zero_init_exp_delta_gate_bias_2.0"
+    "head_init": "zero_init_exp_delta_gate_bias_3.0"
   },
   "physics_prior": {
     "local_yin_window_sec": 2.0,
     "raft_fused_local_yin": true,
-    "foot_dominant_harmonic_unlock": true,
-    "yin_min_lag_frames": 6,
-    "yin_octave_ratio_raft": 0.55,
-    "yin_octave_ratio_foot": 0.48,
-    "jury1_peak_density_blend": 0.80,
-    "airborne_side_swing_prior_mod": true,
-    "sym_ssm_raft_dedup_yolo": true
+    "pure_bfe_harmonic_unlock": true,
+    "bfe_unlock_ratio": 1.45,
+    "jury1_default_distance": 6,
+    "jury1_unlock_distance": 5,
+    "jury1_peak_density_blend": 0.70,
+    "airborne_side_swing_prior_mod": "gentle_50_50"
   },
   "training": {
     "cv_folds": 5,
@@ -30,8 +30,7 @@
     "grad_accum_batch_size": 4,
     "lr": 0.0005,
     "swa_last_epochs": 10,
-    "loss": "smooth_l1_beta2_plus_gate_only_neg_bce",
-    "neg_gate_bce_weight": 0.15,
+    "loss": "smooth_l1_beta2_positive_only",
     "delta_l2_anchor": 0.08,
     "machine_shape": "Gpu",
     "parallel_gpus": 2
@@ -39,7 +38,7 @@
   "data": {
     "benchmark_positives": 61,
     "benchmark_total_gt": 3106,
-    "verified_negatives": 20,
+    "stage0_verified_negatives": 47,
     "kaggle_dataset": "iganramdani/jumpvex-global-mp4-v4",
     "pose_cache_kernel": "iganramdani/jumpvex-global-teacher-v4"
   }

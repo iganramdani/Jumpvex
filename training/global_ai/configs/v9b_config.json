@@ -1,0 +1,46 @@
+{
+  "experiment_id": "jgt-v9b-brutal-36ch-bfedens-window-stage0-var6",
+  "parent_run_id": "jgt-v8a-20261214-053743",
+  "slot": "B",
+  "mode": "B_BRUTAL",
+  "author": "agent",
+  "hypothesis": "Adding explicit pure-bfe_f peak-density as channel 36 (in_ch=36) and applying a 4-second sliding-window Stage-0 presence gate (suppressing non-jumping tutorial pauses/outros inside positive videos and full negative videos) on top of v9a will push Zero-Leakage OOF toward 92.5-93.5% and OOF NegFP <= 10.",
+  "code_diff_summary": "JGT-v9 Slot B (Brutal): Exact v9a decoupled Stage-0+Stage-1 core + 36th channel bfe_dens + 4-second sliding-window Stage-0 presence attenuation + calibrated 6-Trick VAR & 30Hz soft-label export.",
+  "architecture": {
+    "stage0_presence_gate": "Video + 4s Sliding-Window L2-LogReg + HistGradientBoosting (26 pose + 6 STFT audio features)",
+    "backbones": ["YOLO11x-Pose-FP16", "MediaPipe-24ch"],
+    "optical_flow": "RAFT-Small-Bandpass-1.2-4.8Hz",
+    "visual_var_camera": "none",
+    "temporal_models": ["TCN-Residual", "BiGRU-Residual", "ZeroInit-ConvNeXt-1D"],
+    "head_init": "zero_init_exp_delta_gate_bias_3.0"
+  },
+  "physics_prior": {
+    "local_yin_window_sec": 2.0,
+    "raft_fused_local_yin": true,
+    "pure_bfe_harmonic_unlock": true,
+    "bfe_unlock_ratio": 1.45,
+    "explicit_bfe_dens_channel": true,
+    "jury1_default_distance": 6,
+    "jury1_unlock_distance": 5,
+    "jury1_peak_density_blend": 0.70,
+    "airborne_side_swing_prior_mod": "gentle_50_50"
+  },
+  "training": {
+    "cv_folds": 5,
+    "epochs": 45,
+    "grad_accum_batch_size": 4,
+    "lr": 0.0005,
+    "swa_last_epochs": 10,
+    "loss": "smooth_l1_beta2_positive_only",
+    "delta_l2_anchor": 0.08,
+    "machine_shape": "Gpu",
+    "parallel_gpus": 2
+  },
+  "data": {
+    "benchmark_positives": 61,
+    "benchmark_total_gt": 3106,
+    "stage0_verified_negatives": 47,
+    "kaggle_dataset": "iganramdani/jumpvex-global-mp4-v4",
+    "pose_cache_kernel": "iganramdani/jumpvex-global-teacher-v4"
+  }
+}
