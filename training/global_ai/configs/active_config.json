@@ -1,20 +1,24 @@
 {
-  "experiment_id": "jgt-v12a-murni-sym108-winalt-visfusion-ssgate-2xswa",
-  "version": "JGT-v12",
+  "experiment_id": "jgt-v12.1a-murni-stage0-decouple-altlock",
+  "version": "JGT-v12.1",
   "slot": "A",
   "mode": "A_MURNI",
-  "parent_run_id": "jgt-v11a-20261214",
+  "parent_run_id": "jgt-v12a-20261214",
   "notebook": "training/Jumpvex_Global_Teacher_v12_Kaggle.ipynb",
   "kaggle_slug": "jumpvex-global-teacher-v12a-murni",
   "kaggle_title": "Jumpvex Global Teacher v12a Murni",
   "machineShape": "Gpu",
-  "hypothesis": "Fusing symmetric BP-RAFT and fold-local DINOv2 into zero-leakage Stage-0 with missing-file fallback, windowed is_alt_harm(t), visibility-weighted cross-backbone fusion, planted-foot side-swing zero-gate, tightened amask, and 2-seed SWA beats JGT-v11A (92.61%) to 94.5%+ OOF while cutting NegFP(47) below 200 with 61/61 PosRecall.",
-  "code_diff_summary": "Stage 3 JGT-v12 Slot A (A_MURNI): all 6 pillars with conservative zero-leakage defaults, 38ch Stage-1, 2-seed 42ep last-8 SWA, 10-trick Freestyle VAR and Stage-4 distillation export.",
+  "hypothesis": "Decoupling Stage-0 soft-ramp (0.24..0.36 linear, no stacked window-gate), restoring v11 full-clip is_alt_global lock, guarding TIER-1 against Stage-0 collapse, and exporting unattenuated distillation rates recovers 93.0%-94.5%+ Zero-Leak OOF while preserving AUROC 0.971+ and NegFP(47) <= 225.",
+  "code_diff_summary": "JGT-v12.1 Slot A hotfix: TAU_HARD=0.24, TAU_SOFT_HI=0.36, SOFT_POWER=1.0, USE_WIN_GATE=False, is_alt_global full-clip lock, TIER-1 stage0_gate>=0.99 guard, clean unattenuated 30Hz distill export.",
   "architecture": {
     "stage0_model": "dual_l2_logreg_pose37_plus_sym108_raft14_dino9_pca8",
     "stage0_missing_sym108_fallback": "pose37_stft_only_zero_leakage",
     "stage0_prior_odds_calibration": true,
-    "stage1_teachers": ["JGTv12TCNTeacher", "JGTv12GRUTeacher", "JGTv12ConvNeXtTeacher"],
+    "stage1_teachers": [
+      "JGTv12TCNTeacher",
+      "JGTv12GRUTeacher",
+      "JGTv12ConvNeXtTeacher"
+    ],
     "stage1_hidden": 48,
     "stage1_in_channels": 38,
     "stage1_density_head": "zero_init_multiplicative_prior_gate_exp_delta",
@@ -38,20 +42,24 @@
     "cv_folds": 5,
     "cv_strategy": "GroupKFold_athlete_group",
     "stage1_negs": 0,
-    "seeds": [200, 307],
+    "seeds": [
+      200,
+      307
+    ],
     "epochs": 42,
     "swa_last_k_epochs": 8,
     "lr": 0.0005,
-    "lr_min": 0.00005,
+    "lr_min": 5e-05,
     "weight_decay": 0.03,
     "accum_batch_size": 4,
     "stage0_c_pose": 0.1,
     "stage0_c_sym": 0.08,
     "stage0_alpha_sym": 0.65,
-    "stage0_tau_hard_base": 0.25,
-    "stage0_tau_soft_hi": 0.55,
-    "stage0_soft_power": 1.5,
-    "stage0_tau_win_hi": 0.45
+    "stage0_tau_hard_base": 0.24,
+    "stage0_tau_soft_hi": 0.36,
+    "stage0_soft_power": 1.0,
+    "stage0_tau_win_hi": 0.36,
+    "stage0_use_win_gate": false
   },
   "data": {
     "datasetDataSources": [

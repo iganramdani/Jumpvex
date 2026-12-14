@@ -1,20 +1,24 @@
 {
-  "experiment_id": "jgt-v12b-brutal-sym108-42ch-strictss-3xswa",
-  "version": "JGT-v12",
+  "experiment_id": "jgt-v12.1b-brutal-stage0-decouple-altlock",
+  "version": "JGT-v12.1",
   "slot": "B",
   "mode": "B_BRUTAL",
-  "parent_run_id": "jgt-v11b-20261214",
+  "parent_run_id": "jgt-v12b-20261214",
   "notebook": "training/Jumpvex_Global_Teacher_v12_Kaggle.ipynb",
   "kaggle_slug": "jumpvex-global-teacher-v12b-brutal",
   "kaggle_title": "Jumpvex Global Teacher v12b Brutal",
   "machineShape": "Gpu",
-  "hypothesis": "Aggressive JGT-v12 challenger combining stronger sym108 Stage-0 weighting (alpha=0.72, quadratic soft gate, 0.54 window bypass), stricter planted-foot side-swing zero-gate (1.35x) and amask, 42ch Stage-1 with sym-RAFT injection, and 3-seed SWA pushes OOF StrictAcc toward 95%+ and crushes NegFP(47) well below 150.",
-  "code_diff_summary": "Stage 3 JGT-v12 Slot B (B_BRUTAL): stronger sym108 Stage-0 gating, strict side-swing zero-gate and amask, 42ch Stage-1 with bfe_dens + 3 sym-RAFT extras, 3-seed 36ep last-8 SWA.",
+  "hypothesis": "Tightening Stage-0 soft-ramp (0.27..0.42 power=1.25) and restricting window-gate to p0 < 0.38, plus full-clip is_alt_global lock and TIER-1 collapse guard, keeps NegFP(47) <= 170 while recovering 92.5%-94.0%+ Zero-Leak OOF on 42ch 3-seed SWA.",
+  "code_diff_summary": "JGT-v12.1 Slot B hotfix: TAU_HARD=0.27, TAU_SOFT_HI=0.42, SOFT_POWER=1.25, TAU_WIN_HI=0.38, USE_WIN_GATE=True, is_alt_global full-clip lock, TIER-1 stage0_gate>=0.99 guard, clean distill export.",
   "architecture": {
     "stage0_model": "dual_l2_logreg_pose37_plus_sym108_raft14_dino9_pca8",
     "stage0_missing_sym108_fallback": "pose37_stft_only_zero_leakage",
     "stage0_prior_odds_calibration": true,
-    "stage1_teachers": ["JGTv12TCNTeacher", "JGTv12GRUTeacher", "JGTv12ConvNeXtTeacher"],
+    "stage1_teachers": [
+      "JGTv12TCNTeacher",
+      "JGTv12GRUTeacher",
+      "JGTv12ConvNeXtTeacher"
+    ],
     "stage1_hidden": 48,
     "stage1_in_channels": 42,
     "stage1_density_head": "zero_init_multiplicative_prior_gate_exp_delta",
@@ -38,20 +42,25 @@
     "cv_folds": 5,
     "cv_strategy": "GroupKFold_athlete_group",
     "stage1_negs": 0,
-    "seeds": [200, 307, 521],
+    "seeds": [
+      200,
+      307,
+      521
+    ],
     "epochs": 36,
     "swa_last_k_epochs": 8,
     "lr": 0.0005,
-    "lr_min": 0.00005,
+    "lr_min": 5e-05,
     "weight_decay": 0.03,
     "accum_batch_size": 4,
     "stage0_c_pose": 0.1,
     "stage0_c_sym": 0.1,
     "stage0_alpha_sym": 0.72,
-    "stage0_tau_hard_base": 0.28,
-    "stage0_tau_soft_hi": 0.6,
-    "stage0_soft_power": 2.0,
-    "stage0_tau_win_hi": 0.54
+    "stage0_tau_hard_base": 0.27,
+    "stage0_tau_soft_hi": 0.42,
+    "stage0_soft_power": 1.25,
+    "stage0_tau_win_hi": 0.38,
+    "stage0_use_win_gate": true
   },
   "data": {
     "datasetDataSources": [

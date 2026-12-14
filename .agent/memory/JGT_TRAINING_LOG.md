@@ -29,6 +29,8 @@
 | 2026-12-14 06:40 | `jgt-v10b-20261214` | `B/B_BRUTAL` | `COMPLETED` | `d6c1edf` | **91.39%** / 90.84% | 4.38 | 91.0% (18/61) | -1.62% | 040633_539:29, 040449_013:23 | Decoupled 37ch Stage-0 + Alt-Harmonic Unlock + 36ch Brutal + Conditional 4s Window Gate (full_p0 < 0.45) |
 | 2026-12-14 07:16 | `jgt-v11a-20261214` | `A/A_MURNI` | `COMPLETED` | `22d1781` | **93.01%** / 92.61% | 3.56 | 92.3% (21/61) | CHAMP | 055205_353:19, 052613_168:16 | Shared MP heel/toe is_alt_harm to YOLO11x + ssm_freq align + Pure L2-LogReg Stage-0 (Hard@0.21 + Safety + SoftLinear) |
 | 2026-12-14 07:16 | `jgt-v11b-20261214` | `B/B_BRUTAL` | `COMPLETED` | `22d1781` | **92.92%** / 92.52% | 3.60 | 92.2% (20/61) | -0.09% | 055205_353:16, 052613_168:16 | Shared MP heel/toe is_alt_harm to YOLO11x + ssm_freq align + Pure L2-LogReg Stage-0 (Hard@0.21 + Safety + Soft2 + Safety-Bypass... |
+| 2026-12-14 10:29 | `jgt-v12a-20261214` | `A/A_MURNI` | `COMPLETED` | `6f8c98c` | **89.76%** / 88.91% | 5.21 | 91.1% (27/61) | -3.25% | 040328_280:74, 040449_013:24 | Fusing symmetric BP-RAFT and fold-local DINOv2 into zero-leakage Stage-0 with missing-file fallback, windowed is_alt_harm(t), v... |
+| 2026-12-14 10:29 | `jgt-v12b-20261214` | `B/B_BRUTAL` | `COMPLETED` | `6f8c98c` | **88.17%** / 87.47% | 6.02 | 84.7% (33/61) | -4.84% | 040328_280:89, 055703_487:26 | Aggressive JGT-v12 challenger combining stronger sym108 Stage-0 weighting (alpha=0.72, quadratic soft gate, 0.54 window bypass)... |
 
 ## Cross-Backbone Matrix (YOLO11x-Pose vs MediaPipe)
 
@@ -48,18 +50,20 @@
 | `jgt-v10b-20261214` | `B_BRUTAL` | 89.59% | 90.69% | **91.30%** | 345s |
 | `jgt-v11a-20261214` | `A_MURNI` | 92.21% | 91.72% | **92.94%** | 359s |
 | `jgt-v11b-20261214` | `B_BRUTAL` | 92.05% | 91.84% | **92.92%** | 337s |
+| `jgt-v12a-20261214` | `A_MURNI` | 89.27% | 88.81% | **89.70%** | 633s |
+| `jgt-v12b-20261214` | `B_BRUTAL` | 87.47% | 87.12% | **88.16%** | 748s |
 
 ## Recurring Hardest-Video Watchlist
 
 | Video ID | Appearances in Top-6 | Latest GT | Latest Pred | Latest AbsErr |
 |---|---|---|---|---|
-| `VID_20261122_052613_168` | 15 | 30 | 45.6 | 15.6 |
-| `VID_20261123_040449_013` | 13 | 108 | 96.5 | 11.5 |
+| `VID_20261122_052613_168` | 17 | 30 | 49.7 | 19.7 |
+| `VID_20261123_040449_013` | 15 | 108 | 83.9 | 24.1 |
 | `VID_20261122_055205_353` | 13 | 41 | 57.0 | 16.0 |
+| `VID_20261122_054519_197` | 9 | 10 | 21.1 | 11.1 |
 | `VID_20261123_040631_603` | 9 | 139 | 150.1 | 11.1 |
-| `VID_20261122_054519_197` | 8 | 10 | 24.7 | 14.7 |
-| `VID_20261123_040633_539` | 6 | 61 | 48.1 | 12.9 |
-| `VID_20261211_115858_235` | 4 | 38 | 49.8 | 11.8 |
-| `VID_20261123_040328_280` | 3 | 92 | 76.2 | 15.8 |
+| `VID_20261123_040633_539` | 8 | 61 | 42.3 | 18.7 |
+| `VID_20261123_040328_280` | 5 | 92 | 3.1 | 88.9 |
+| `VID_20261211_115858_235` | 5 | 38 | 52.4 | 14.4 |
 | `VID_20261123_040730_979` | 3 | 108 | 89.4 | 18.6 |
 | `VID_20261123_080907_287` | 3 | 51 | 38.3 | 12.7 |

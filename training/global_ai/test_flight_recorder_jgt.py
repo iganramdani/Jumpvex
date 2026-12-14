@@ -134,5 +134,27 @@ class TestJgtFlightRecorder(unittest.TestCase):
             self.assertIn("Recurring Hardest-Video Watchlist", md_text)
 
 
+
+    def test_parse_v12_neg_fp(self) -> None:
+        v12_log = """
+==============================================================================
+JGT-v12.1 [B_BRUTAL] (SYM108 DECOUPLED STAGE-0) SCOREBOARD
+==============================================================================
+--- Zero-Leakage Final-Epoch OOF (Strictest Multi-Seed SWA) ---
+  Cross-Backbone Vis-Weighted              : StrictAcc = 93.80% | MAE = 3.15 jumps
+--- v3-Parity Best-Epoch OOF (Apples-to-Apples vs JGT-v11A 93.01%) ---
+  Cross-Backbone Vis-Weighted              : StrictAcc = 94.10% | MAE = 3.00 jumps
+TIER-1 Auto-Accept (34/61 videos)         : StrictAcc = 96.20% | MAE = 1.85 jumps
+OOF Hard Negatives (47 zero-jump videos) : Total NegFP = 158.4 (50/50=158.9) | Mean = 3.37 jumps/video
+Total runtime: 712.4s
+"""
+        parsed = fr.parse_jgt_raw_log(v12_log)
+        self.assertEqual(parsed["detected_version"], "v12.1")
+        self.assertAlmostEqual(parsed["neg_fp"], 158.4)
+        m = fr.extract_headline_metrics(parsed)
+        self.assertAlmostEqual(m["neg_fp"], 158.4)
+        self.assertAlmostEqual(m["zero_leak_strict_acc"], 93.80)
+
+
 if __name__ == "__main__":
     unittest.main()

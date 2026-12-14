@@ -76,6 +76,7 @@ def parse_jgt_raw_log(raw_text: str) -> dict[str, Any]:
         "runtime_sec": None,
         "negatives_count": None,
         "positives_count": None,
+        "neg_fp": None,
     }
 
     m_hdr = re.search(r"JGT-(v[0-9]+(?:\.[0-9]+)?)\s*\[([A-Z0-9_]+)\]", text)
@@ -174,6 +175,13 @@ def parse_jgt_raw_log(raw_text: str) -> dict[str, Any]:
             "abs_err": float(m.group(6)),
         })
 
+    m_negfp = re.search(
+        r"OOF Hard Negatives\s*\(\s*\d+\s+zero-jump videos\)\s*:\s*Total NegFP\s*=\s*([0-9.]+)",
+        text,
+    )
+    if m_negfp:
+        out["neg_fp"] = float(m_negfp.group(1))
+
     m_rt = re.search(r"Total runtime:\s*([0-9.]+)s", text)
     if m_rt:
         out["runtime_sec"] = float(m_rt.group(1))
@@ -231,7 +239,7 @@ def extract_headline_metrics(parsed: dict[str, Any]) -> dict[str, Any]:
         "tier1_mae": t1.get("mae"),
         "tier1_videos": t1.get("accepted_videos"),
         "tier1_total": t1.get("total_videos"),
-        "neg_fp": None,
+        "neg_fp": parsed.get("neg_fp"),
         "runtime_sec": parsed.get("runtime_sec"),
     }
 
