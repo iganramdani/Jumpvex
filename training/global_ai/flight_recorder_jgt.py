@@ -161,7 +161,7 @@ def parse_jgt_raw_log(raw_text: str) -> dict[str, Any]:
 
     # Top hardest videos (supports v5 and v6 formats)
     for m in re.finditer(
-        r"^\s*([A-Za-z0-9_\-]+)\s*\|\s*GT=\s*(\d+)\s*\|\s*v[0-9]+=\s*([0-9.]+)\s*\|\s*YL=\s*([0-9.]+)\s*\|\s*MP=\s*([0-9.]+)\s*\|\s*err=\s*([0-9.]+)",
+        r"^\s*([A-Za-z0-9_\-]+)\s*\|\s*GT=\s*(\d+)\s*\|\s*v[0-9]+=\s*([0-9.]+)\s*\|\s*(?:YL|YOLO)=\s*([0-9.]+)\s*\|\s*MP=\s*([0-9.]+)\s*\|\s*err=\s*([0-9.]+)",
         text,
         re.MULTILINE,
     ):

@@ -1,0 +1,197 @@
+{
+  "run_id": "jgt-v5b-brutal-kaggle-t4x2",
+  "timestamp_utc": "2026-12-14T00:07:21.059991+00:00",
+  "status": "COMPLETED",
+  "slot": "B",
+  "mode": "B_BRUTAL",
+  "git_commit": "80bba03",
+  "experiment_id": "jgt-v5b-brutal-3arch-mpneg25",
+  "parent_run_id": "jgt-v5a-murni-kaggle-t4x2",
+  "config_sha256": "deed4a2bbe0ed25a",
+  "hypothesis": "Adding 3rd architecture (ConvNeXt-1D) on YOLO11x+BP-RAFT and 25 repo hard negatives on MP+BP-RAFT in 2x T4 parallel will improve counting accuracy over v5A.",
+  "code_diff_summary": "JGT-v6 Slot A (Murni): Exact JGT-v3 physics core ported onto dual-backbone 2x T4 parallel (YOLO11x-Pose on GPU-0, MediaPipe on GPU-1) + Bandpass RAFT + dual Zero-Leakage and v3-Parity reporting.",
+  "metrics": {
+    "strict_acc": 76.78,
+    "mae": 11.82,
+    "winner_label": "JGT-v5 YOLO11x-Pose + Bandpass RAFT",
+    "zero_leak_strict_acc": null,
+    "zero_leak_mae": null,
+    "zero_leak_label": null,
+    "v3_parity_strict_acc": 76.78,
+    "v3_parity_mae": 11.82,
+    "v3_parity_label": "JGT-v5 YOLO11x-Pose + Bandpass RAFT",
+    "yolo_strict_acc": 76.78,
+    "mp_strict_acc": 71.8,
+    "cross50_strict_acc": 75.98,
+    "tier1_strict_acc": 76.34,
+    "tier1_mae": 14.69,
+    "tier1_videos": 22,
+    "tier1_total": 61,
+    "neg_fp": null,
+    "runtime_sec": 1210.4
+  },
+  "folds": {
+    "B_BRUTAL YOLO11x+BP-RAFT": {
+      "fold_0": {
+        "v3_parity_strict_acc": 77.64
+      },
+      "fold_1": {
+        "v3_parity_strict_acc": 65.18
+      },
+      "fold_2": {
+        "v3_parity_strict_acc": 81.12
+      },
+      "fold_3": {
+        "v3_parity_strict_acc": 79.93
+      },
+      "fold_4": {
+        "v3_parity_strict_acc": 78.79
+      }
+    },
+    "B_BRUTAL MP+BP-RAFT": {
+      "fold_0": {
+        "v3_parity_strict_acc": 78.11
+      },
+      "fold_1": {
+        "v3_parity_strict_acc": 66.09
+      },
+      "fold_2": {
+        "v3_parity_strict_acc": 68.37
+      },
+      "fold_3": {
+        "v3_parity_strict_acc": 73.9
+      },
+      "fold_4": {
+        "v3_parity_strict_acc": 65.43
+      }
+    }
+  },
+  "hardest_videos": [
+    {
+      "video_id": "VID_20261122_052613_168",
+      "gt": 30,
+      "pred": 95.6,
+      "yolo_pred": 95.6,
+      "mp_pred": 91.6,
+      "abs_err": 65.6
+    },
+    {
+      "video_id": "VID_20261122_054403_520",
+      "gt": 144,
+      "pred": 105.9,
+      "yolo_pred": 105.9,
+      "mp_pred": 97.3,
+      "abs_err": 38.1
+    },
+    {
+      "video_id": "VID_20261211_115602_230",
+      "gt": 43,
+      "pred": 75.2,
+      "yolo_pred": 75.2,
+      "mp_pred": 74.8,
+      "abs_err": 32.2
+    },
+    {
+      "video_id": "VID_20261123_041650_213",
+      "gt": 92,
+      "pred": 62.0,
+      "yolo_pred": 62.0,
+      "mp_pred": 72.9,
+      "abs_err": 30.0
+    },
+    {
+      "video_id": "VID_20261123_040730_979",
+      "gt": 108,
+      "pred": 135.1,
+      "yolo_pred": 135.1,
+      "mp_pred": 132.8,
+      "abs_err": 27.1
+    },
+    {
+      "video_id": "VID_20261123_041533_326",
+      "gt": 105,
+      "pred": 78.9,
+      "yolo_pred": 78.9,
+      "mp_pred": 87.4,
+      "abs_err": 26.1
+    },
+    {
+      "video_id": "VID_20261122_052607_947",
+      "gt": 41,
+      "pred": 66.9,
+      "yolo_pred": 66.9,
+      "mp_pred": 37.1,
+      "abs_err": 25.9
+    },
+    {
+      "video_id": "VID_20261122_052646_683",
+      "gt": 40,
+      "pred": 62.9,
+      "yolo_pred": 62.9,
+      "mp_pred": 33.0,
+      "abs_err": 22.9
+    },
+    {
+      "video_id": "VID_20261123_041635_192",
+      "gt": 83,
+      "pred": 60.1,
+      "yolo_pred": 60.1,
+      "mp_pred": 64.7,
+      "abs_err": 22.9
+    },
+    {
+      "video_id": "VID_20261123_041631_919",
+      "gt": 96,
+      "pred": 74.7,
+      "yolo_pred": 74.7,
+      "mp_pred": 78.4,
+      "abs_err": 21.3
+    },
+    {
+      "video_id": "VID_20261123_040631_603",
+      "gt": 139,
+      "pred": 157.1,
+      "yolo_pred": 157.1,
+      "mp_pred": 181.8,
+      "abs_err": 18.1
+    },
+    {
+      "video_id": "VID_20261122_054122_000",
+      "gt": 98,
+      "pred": 80.4,
+      "yolo_pred": 80.4,
+      "mp_pred": 88.2,
+      "abs_err": 17.6
+    }
+  ],
+  "notes": "3-Arch ConvNeXt-1D lifted YOLO11x +1.46% (75.32->76.78%, MAE 11.82); unisolated negs=25 pulled MP -3.03% (74.83->71.80%).",
+  "parent_diff": {
+    "baseline_run_id": "jgt-v5a-murni-kaggle-t4x2",
+    "strict_acc_delta": 0.83,
+    "v3_parity_strict_acc_delta": 0.83,
+    "mae_delta": -0.43,
+    "tier1_strict_acc_delta": 0.02,
+    "improved_videos": [],
+    "regressed_videos": []
+  },
+  "champion_diff": {
+    "baseline_run_id": "jgt-v3-colab-t4",
+    "strict_acc_delta": -13.21,
+    "v3_parity_strict_acc_delta": -13.21,
+    "mae_delta": 6.72,
+    "tier1_strict_acc_delta": -15.45,
+    "improved_videos": [],
+    "regressed_videos": [
+      {
+        "video_id": "VID_20261122_052613_168",
+        "baseline_err": 0.0,
+        "current_err": 65.6,
+        "delta_err": 65.6
+      }
+    ]
+  },
+  "sanity_flags": [
+    "LEAKAGE_AUDIT_NOTE: zero_leak_strict_acc not reported (best-epoch only)",
+    "REGRESSION_VS_CHAMPION: -13.21% vs jgt-v3-colab-t4"
+  ]
+}
