@@ -1,0 +1,75 @@
+{
+  "experiment_id": "jgt-v12b-brutal-sym108-42ch-strictss-3xswa",
+  "version": "JGT-v12",
+  "slot": "B",
+  "mode": "B_BRUTAL",
+  "parent_run_id": "jgt-v11b-20261214",
+  "notebook": "training/Jumpvex_Global_Teacher_v12_Kaggle.ipynb",
+  "kaggle_slug": "jumpvex-global-teacher-v12b-brutal",
+  "kaggle_title": "Jumpvex Global Teacher v12b Brutal",
+  "machineShape": "Gpu",
+  "hypothesis": "Aggressive JGT-v12 challenger combining stronger sym108 Stage-0 weighting (alpha=0.72, quadratic soft gate, 0.54 window bypass), stricter planted-foot side-swing zero-gate (1.35x) and amask, 42ch Stage-1 with sym-RAFT injection, and 3-seed SWA pushes OOF StrictAcc toward 95%+ and crushes NegFP(47) well below 150.",
+  "code_diff_summary": "Stage 3 JGT-v12 Slot B (B_BRUTAL): stronger sym108 Stage-0 gating, strict side-swing zero-gate and amask, 42ch Stage-1 with bfe_dens + 3 sym-RAFT extras, 3-seed 36ep last-8 SWA.",
+  "architecture": {
+    "stage0_model": "dual_l2_logreg_pose37_plus_sym108_raft14_dino9_pca8",
+    "stage0_missing_sym108_fallback": "pose37_stft_only_zero_leakage",
+    "stage0_prior_odds_calibration": true,
+    "stage1_teachers": ["JGTv12TCNTeacher", "JGTv12GRUTeacher", "JGTv12ConvNeXtTeacher"],
+    "stage1_hidden": 48,
+    "stage1_in_channels": 42,
+    "stage1_density_head": "zero_init_multiplicative_prior_gate_exp_delta",
+    "gate_bias": 3.0,
+    "sym_raft_stage1_injection": true,
+    "cross_backbone_fusion": "visibility_stability_weighted_plus_fixed_baselines",
+    "var_engine_classes": 10
+  },
+  "physics_prior": {
+    "local_yin_window_sec": 2.0,
+    "gpu_sym_ssm": true,
+    "windowed_alt_harm_sec": 2.5,
+    "shared_mp_alt_harm_to_yolo": true,
+    "local_ssm_freq_align": true,
+    "planted_side_swing_zero_gate": true,
+    "ss_strictness": 1.35,
+    "tightened_amask": true,
+    "strict_amask": true
+  },
+  "training": {
+    "cv_folds": 5,
+    "cv_strategy": "GroupKFold_athlete_group",
+    "stage1_negs": 0,
+    "seeds": [200, 307, 521],
+    "epochs": 36,
+    "swa_last_k_epochs": 8,
+    "lr": 0.0005,
+    "lr_min": 0.00005,
+    "weight_decay": 0.03,
+    "accum_batch_size": 4,
+    "stage0_c_pose": 0.1,
+    "stage0_c_sym": 0.1,
+    "stage0_alpha_sym": 0.72,
+    "stage0_tau_hard_base": 0.28,
+    "stage0_tau_soft_hi": 0.6,
+    "stage0_soft_power": 2.0,
+    "stage0_tau_win_hi": 0.54
+  },
+  "data": {
+    "datasetDataSources": [
+      "iganramdani/jumpvex-global-mp4-v4",
+      "iganramdani/jumpvex-global-sym108-cache"
+    ],
+    "kernelDataSources": [
+      "iganramdani/jumpvex-global-teacher-v4"
+    ],
+    "positives": 61,
+    "total_gt_jumps": 3106,
+    "hard_negatives": 47,
+    "sym108_neg_missing_expected": 8
+  },
+  "targets": {
+    "zero_leak_strict_acc_pct": 95.0,
+    "negfp_47_max": 150.0,
+    "pos_recall_required": 1.0,
+    "max_runtime_min": 15.0
+  }
+}
