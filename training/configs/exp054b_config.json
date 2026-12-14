@@ -1,9 +1,9 @@
 {
-  "experiment_id": "exp-054b-v21-24ch-h48-pf163-jgt121-neglse-shuffp",
+  "experiment_id": "exp-054b2-v21-24ch-h48-pf163-jgt121-neglse-warm12",
   "parent_run_id": "kaggle-gpu-20261213-144355",
   "author": "agent",
   "hypothesis": "Combining full JGT-v12.1A 30Hz distillation (jgt_distill_weight=0.50, amask=0.35, ss_veto=0.45, tier1_boost=1.40) with non-saturating logit-space top-K LSE hard-negative burst suppression (neg_lse_weight=0.30, ch0..2 only) and error-focused shuffle_head weighting (shuf_fp_boost=4.0) eliminates saturated boxing/jacks false-positive spikes without changing the 24-ch JVF8/ONNX schema, targeting OOF promotion gate (StrictAcc >= 80.0%, NegFP <= 5, thresh <= 0.85) and Hold-Out release gate (StrictAcc >= 85.0%, NegFP <= 3).",
-  "code_diff_summary": "Stage 4 Slot B (Challenger Breakthrough): full JGT-v12.1A 30Hz distillation + hard_negative_lse_burst_loss (ch0..2 only, zero-schema/Zero-GC) + shuf_fp_boost residual false-positive focus on shuffle_head.",
+  "code_diff_summary": "Stage 4 Slot B (Warmup Hotfix): add 12-epoch linear warmup ramp for JGT 30Hz distillation (0.0 -> 0.35) and hard-negative LSE burst suppressor (0.0 -> 0.30) preventing cold-start epoch-20 positive-ratio suppression while preserving full late-epoch NegFP suppression.",
   "model": {
     "studio_arch": "v20",
     "studio_hidden": 48,
@@ -51,7 +51,7 @@
     "ssl_mask_ratio": 0.3,
     "distill_alpha": 0.3,
     "distill_temp": 2.0,
-    "jgt_distill_weight": 0.5,
+    "jgt_distill_weight": 0.35,
     "jgt_distill_amask_weight": 0.35,
     "jgt_distill_ss_veto_weight": 0.45,
     "jgt_tier1_boost": 1.4,
@@ -60,6 +60,7 @@
     "neg_lse_beta": 4.0,
     "neg_lse_margin": -2.45,
     "neg_lse_topk_frac": 0.1,
-    "shuf_fp_boost": 4.0
+    "shuf_fp_boost": 4.0,
+    "jgt_warmup_epochs": 12
   }
 }

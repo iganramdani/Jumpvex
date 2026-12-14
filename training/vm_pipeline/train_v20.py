@@ -1471,6 +1471,7 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
           distill_alpha=0.0, distill_temp=2.0, teacher_probs_map=None,
           jgt_distill_map=None, jgt_distill_weight=0.0,
           jgt_distill_amask_weight=0.35, jgt_distill_ss_veto_weight=0.40, jgt_window_sec=2.0,
+          jgt_warmup_epochs=0,
           neg_lse_weight=0.0, neg_lse_beta=4.0, neg_lse_margin=-2.45, neg_lse_topk_frac=0.10,
           shuf_fp_boost=0.0):
     if studio_only and live_only:
@@ -1729,6 +1730,10 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
             loss = torch.tensor(0.0, device=device)
             ep_focal = ep_count = ep_margin = ep_shuf = ep_sc = ep_ec = ep_gate = ep_distill = ep_jgt = ep_nlse = 0.0
             d_alpha = min(max(float(distill_alpha), 0.0), 1.0) if use_distill else 0.0
+            _jw = max(0, int(jgt_warmup_epochs))
+            _jgt_ramp = 1.0 if _jw <= 0 else min(1.0, max(0.0, float(epoch + 1 - _jw) / 10.0))
+            eff_jgt_w = float(jgt_distill_weight) * _jgt_ramp
+            eff_nlse_w = float(neg_lse_weight) * _jgt_ramp
             if studio is not None:
                 use_supcon = float(supcon_weight) > 0.0 and hasattr(studio, 'forward_with_shuffle')
                 use_dro = float(group_dro_eta) > 0.0
@@ -1788,22 +1793,22 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                     studio_out, frame_hn, mask=mb_aug, channels=3, ohem_top_frac=float(ohem_top_frac),
                 )
                 nlse_loss = (
-                    float(neg_lse_weight) * hard_negative_lse_burst_loss(
+                    eff_nlse_w * hard_negative_lse_burst_loss(
                         studio_out, frame_hn, mask=mb_aug, channels=3,
                         beta=float(neg_lse_beta), logit_margin=float(neg_lse_margin),
                         topk_frac=float(neg_lse_topk_frac),
                     )
-                    if float(neg_lse_weight) > 0.0
+                    if eff_nlse_w > 0.0
                     else torch.tensor(0.0, device=device)
                 )
                 jgt_loss = (
-                    float(jgt_distill_weight) * jgt_30hz_distillation_loss(
+                    eff_jgt_w * jgt_30hz_distillation_loss(
                         studio_out, jgt_b, mask=mb_aug, frame_hn=frame_hn,
                         rate_weight=1.0, amask_weight=float(jgt_distill_amask_weight),
                         ss_veto_weight=float(jgt_distill_ss_veto_weight),
                         window_sec=float(jgt_window_sec),
                     )
-                    if (use_jgt and jgt_b is not None)
+                    if (use_jgt and jgt_b is not None and eff_jgt_w > 0.0)
                     else torch.tensor(0.0, device=device)
                 )
                 gate_loss = torch.tensor(0.0, device=device)
@@ -1850,22 +1855,22 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                     live_out, frame_hn, mask=mb_aug, channels=3, ohem_top_frac=float(ohem_top_frac),
                 )
                 lnlse_loss = (
-                    float(neg_lse_weight) * hard_negative_lse_burst_loss(
+                    eff_nlse_w * hard_negative_lse_burst_loss(
                         live_out, frame_hn, mask=mb_aug, channels=3,
                         beta=float(neg_lse_beta), logit_margin=float(neg_lse_margin),
                         topk_frac=float(neg_lse_topk_frac),
                     )
-                    if float(neg_lse_weight) > 0.0
+                    if eff_nlse_w > 0.0
                     else torch.tensor(0.0, device=device)
                 )
                 ljgt_loss = (
-                    float(jgt_distill_weight) * jgt_30hz_distillation_loss(
+                    eff_jgt_w * jgt_30hz_distillation_loss(
                         live_out, jgt_b, mask=mb_aug, frame_hn=frame_hn,
                         rate_weight=1.0, amask_weight=float(jgt_distill_amask_weight),
                         ss_veto_weight=float(jgt_distill_ss_veto_weight),
                         window_sec=float(jgt_window_sec),
                     )
-                    if (use_jgt and jgt_b is not None)
+                    if (use_jgt and jgt_b is not None and eff_jgt_w > 0.0)
                     else torch.tensor(0.0, device=device)
                 )
                 live_sup = lf_loss + lc_loss + lec_loss + lm_loss + lnlse_loss + ljgt_loss
@@ -2146,6 +2151,7 @@ def main():
     p.add_argument('--jgt-distill-ss-veto-weight', type=float, default=None)
     p.add_argument('--jgt-tier1-boost', type=float, default=None)
     p.add_argument('--jgt-window-sec', type=float, default=None)
+    p.add_argument('--jgt-warmup-epochs', type=int, default=None)
     p.add_argument('--neg-lse-weight', type=float, default=None)
     p.add_argument('--neg-lse-beta', type=float, default=None)
     p.add_argument('--neg-lse-margin', type=float, default=None)
@@ -2212,6 +2218,7 @@ def main():
     args.jgt_distill_ss_veto_weight = float(_pick(args.jgt_distill_ss_veto_weight, cfg_train, 'jgt_distill_ss_veto_weight', 0.40))
     args.jgt_tier1_boost = float(_pick(args.jgt_tier1_boost, cfg_train, 'jgt_tier1_boost', 1.35))
     args.jgt_window_sec = float(_pick(args.jgt_window_sec, cfg_train, 'jgt_window_sec', 2.0))
+    args.jgt_warmup_epochs = int(_pick(args.jgt_warmup_epochs, cfg_train, 'jgt_warmup_epochs', 0))
     args.neg_lse_weight = float(_pick(args.neg_lse_weight, cfg_train, 'neg_lse_weight', 0.0))
     args.neg_lse_beta = float(_pick(args.neg_lse_beta, cfg_train, 'neg_lse_beta', 4.0))
     args.neg_lse_margin = float(_pick(args.neg_lse_margin, cfg_train, 'neg_lse_margin', -2.45))
@@ -2299,6 +2306,7 @@ def main():
               jgt_distill_amask_weight=args.jgt_distill_amask_weight,
               jgt_distill_ss_veto_weight=args.jgt_distill_ss_veto_weight,
               jgt_window_sec=args.jgt_window_sec,
+              jgt_warmup_epochs=args.jgt_warmup_epochs,
               neg_lse_weight=args.neg_lse_weight,
               neg_lse_beta=args.neg_lse_beta,
               neg_lse_margin=args.neg_lse_margin,
