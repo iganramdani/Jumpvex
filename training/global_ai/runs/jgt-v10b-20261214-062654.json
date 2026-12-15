@@ -1,0 +1,47 @@
+{
+  "run_id": "jgt-v10b-20261214-062654",
+  "timestamp_utc": "2026-12-14T06:26:55.170429+00:00",
+  "status": "ABORTED",
+  "slot": "B",
+  "mode": "B_BRUTAL",
+  "git_commit": "d6c1edf",
+  "experiment_id": "jgt-v10b-brutal-36ch-bfedens-cond-win-stage0-var6",
+  "parent_run_id": "jgt-v9b-20261214-060308",
+  "config_sha256": "92ef658dbb7cfd9a",
+  "hypothesis": "Isolating the 36th bfe_dens channel on top of v10a while restricting 4s sliding-window Stage-0 suppression STRICTLY to uncertain videos (full-video p0 < 0.45) eliminates v9b's 5.02% active-frame attenuation on confident positives while still suppressing uncertain negatives, targeting >= 92.2% Zero-Leakage OOF with cleaner NegFP.",
+  "code_diff_summary": "JGT-v10 Slot B (Brutal): Exact v10a Zero-False-Zero Stage-0 + Alt-Harmonic Unlock core + isolated 36th channel bfe_dens + conditional 4s window Stage-0 ONLY when full-video p0 < 0.45 + calibrated 6-Trick VAR & 30Hz soft-label export.",
+  "metrics": {
+    "strict_acc": null,
+    "mae": null,
+    "winner_label": null,
+    "zero_leak_strict_acc": null,
+    "zero_leak_mae": null,
+    "zero_leak_label": null,
+    "v3_parity_strict_acc": null,
+    "v3_parity_mae": null,
+    "v3_parity_label": null,
+    "yolo_strict_acc": null,
+    "mp_strict_acc": null,
+    "cross50_strict_acc": null,
+    "tier1_strict_acc": null,
+    "tier1_mae": null,
+    "tier1_videos": null,
+    "tier1_total": null,
+    "neg_fp": null,
+    "runtime_sec": null
+  },
+  "folds": {},
+  "hardest_videos": [],
+  "notes": "",
+  "parent_diff": {
+    "baseline_run_id": "jgt-v9b-20261214-060308",
+    "improved_videos": [],
+    "regressed_videos": []
+  },
+  "champion_diff": {
+    "baseline_run_id": "jgt-v8b-20261214-053216",
+    "improved_videos": [],
+    "regressed_videos": []
+  },
+  "sanity_flags": []
+}

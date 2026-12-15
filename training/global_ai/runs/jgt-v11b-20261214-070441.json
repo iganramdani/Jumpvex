@@ -1,0 +1,45 @@
+{
+  "run_id": "jgt-v11b-20261214-070441",
+  "timestamp_utc": "2026-12-14T07:04:41.922921+00:00",
+  "status": "ABORTED",
+  "slot": "B",
+  "mode": "B_BRUTAL",
+  "git_commit": "22d1781",
+  "experiment_id": "jgt-v11b-shared-altharm-purelr-soft2-bypasswin",
+  "parent_run_id": "",
+  "config_sha256": "c0843fa108a7979b",
+  "hypothesis": "",
+  "code_diff_summary": "",
+  "metrics": {
+    "strict_acc": null,
+    "mae": null,
+    "winner_label": null,
+    "zero_leak_strict_acc": null,
+    "zero_leak_mae": null,
+    "zero_leak_label": null,
+    "v3_parity_strict_acc": null,
+    "v3_parity_mae": null,
+    "v3_parity_label": null,
+    "yolo_strict_acc": null,
+    "mp_strict_acc": null,
+    "cross50_strict_acc": null,
+    "tier1_strict_acc": null,
+    "tier1_mae": null,
+    "tier1_videos": null,
+    "tier1_total": null,
+    "neg_fp": null,
+    "runtime_sec": null
+  },
+  "folds": {},
+  "hardest_videos": [],
+  "notes": "",
+  "parent_diff": {},
+  "champion_diff": {
+    "baseline_run_id": "jgt-v10a-20261214",
+    "improved_videos": [],
+    "regressed_videos": []
+  },
+  "sanity_flags": [
+    "WEAK_HYPOTHESIS: hypothesis < 25 chars"
+  ]
+}

@@ -1,6 +1,6 @@
 {
-  "run_id": "jgt-v8b-20261214-053400",
-  "timestamp_utc": "2026-12-14T05:34:55.050937+00:00",
+  "run_id": "jgt-v8b-20261214-053216",
+  "timestamp_utc": "2026-12-14T05:32:17.106543+00:00",
   "status": "COMPLETED",
   "slot": "B",
   "mode": "B_BRUTAL",
@@ -175,103 +175,75 @@
     }
   ],
   "notes": "",
-  "parent_diff": {
-    "baseline_run_id": "jgt-v7a-20261214-004821",
-    "strict_acc_delta": -0.43,
-    "zero_leak_strict_acc_delta": -0.09,
-    "v3_parity_strict_acc_delta": -0.43,
-    "mae_delta": 0.22,
-    "tier1_strict_acc_delta": -1.27,
-    "improved_videos": [
-      {
-        "video_id": "VID_20261122_052613_168",
-        "baseline_err": 16.7,
-        "current_err": 12.3,
-        "delta_err": -4.4
-      },
-      {
-        "video_id": "VID_20261122_055205_353",
-        "baseline_err": 23.3,
-        "current_err": 19.5,
-        "delta_err": -3.8
-      },
-      {
-        "video_id": "VID_20261122_054519_197",
-        "baseline_err": 15.3,
-        "current_err": 11.8,
-        "delta_err": -3.5
-      },
-      {
-        "video_id": "VID_20261123_041423_990",
-        "baseline_err": 12.4,
-        "current_err": 10.2,
-        "delta_err": -2.2
-      }
-    ],
-    "regressed_videos": [
-      {
-        "video_id": "VID_20261123_040631_603",
-        "baseline_err": 12.9,
-        "current_err": 19.2,
-        "delta_err": 6.3
-      },
-      {
-        "video_id": "VID_20261123_080907_287",
-        "baseline_err": 10.9,
-        "current_err": 13.3,
-        "delta_err": 2.4
-      }
-    ]
-  },
+  "parent_diff": {},
   "champion_diff": {
-    "baseline_run_id": "jgt-v7a-20261214-004821",
-    "strict_acc_delta": -0.43,
-    "zero_leak_strict_acc_delta": -0.09,
-    "v3_parity_strict_acc_delta": -0.43,
-    "mae_delta": 0.22,
-    "tier1_strict_acc_delta": -1.27,
+    "baseline_run_id": "jgt-v6b-20261214-002404",
+    "strict_acc_delta": 0.24,
+    "zero_leak_strict_acc_delta": 1.43,
+    "v3_parity_strict_acc_delta": 0.24,
+    "mae_delta": -0.12,
+    "tier1_strict_acc_delta": -5.36,
     "improved_videos": [
       {
+        "video_id": "VID_20261123_040730_979",
+        "baseline_err": 13.0,
+        "current_err": 8.8,
+        "delta_err": -4.2
+      },
+      {
         "video_id": "VID_20261122_052613_168",
-        "baseline_err": 16.7,
+        "baseline_err": 15.6,
         "current_err": 12.3,
-        "delta_err": -4.4
+        "delta_err": -3.3
+      },
+      {
+        "video_id": "VID_20261123_040633_539",
+        "baseline_err": 11.6,
+        "current_err": 9.3,
+        "delta_err": -2.3
       },
       {
         "video_id": "VID_20261122_055205_353",
-        "baseline_err": 23.3,
+        "baseline_err": 21.3,
         "current_err": 19.5,
-        "delta_err": -3.8
+        "delta_err": -1.8
       },
       {
         "video_id": "VID_20261122_054519_197",
-        "baseline_err": 15.3,
+        "baseline_err": 13.2,
         "current_err": 11.8,
-        "delta_err": -3.5
-      },
-      {
-        "video_id": "VID_20261123_041423_990",
-        "baseline_err": 12.4,
-        "current_err": 10.2,
-        "delta_err": -2.2
+        "delta_err": -1.4
       }
     ],
     "regressed_videos": [
       {
-        "video_id": "VID_20261123_040631_603",
-        "baseline_err": 12.9,
-        "current_err": 19.2,
-        "delta_err": 6.3
+        "video_id": "VID_20261123_040449_013",
+        "baseline_err": 32.1,
+        "current_err": 35.0,
+        "delta_err": 2.9
       },
       {
         "video_id": "VID_20261123_080907_287",
-        "baseline_err": 10.9,
+        "baseline_err": 10.7,
         "current_err": 13.3,
-        "delta_err": 2.4
+        "delta_err": 2.6
+      },
+      {
+        "video_id": "VID_20261122_054403_520",
+        "baseline_err": 9.3,
+        "current_err": 10.9,
+        "delta_err": 1.6
+      },
+      {
+        "video_id": "VID_20261123_041423_990",
+        "baseline_err": 8.6,
+        "current_err": 10.2,
+        "delta_err": 1.6
       }
     ]
   },
   "sanity_flags": [
+    "NEW_CHAMPION: +0.24% over jgt-v6b-20261214-002404",
     "LOW_TIER1_COVERAGE: 15/61 (<25%)"
   ]
 }

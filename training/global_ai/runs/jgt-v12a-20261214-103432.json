@@ -1,0 +1,47 @@
+{
+  "run_id": "jgt-v12a-20261214-103432",
+  "timestamp_utc": "2026-12-14T10:34:33.768931+00:00",
+  "status": "ABORTED",
+  "slot": "A",
+  "mode": "A_MURNI",
+  "git_commit": "d2c2ade",
+  "experiment_id": "jgt-v12.1a-murni-stage0-decouple-altlock",
+  "parent_run_id": "jgt-v12a-20261214",
+  "config_sha256": "97f96f734d5faf22",
+  "hypothesis": "Decoupling Stage-0 soft-ramp (0.24..0.36 linear, no stacked window-gate), restoring v11 full-clip is_alt_global lock, guarding TIER-1 against Stage-0 collapse, and exporting unattenuated distillation rates recovers 93.0%-94.5%+ Zero-Leak OOF while preserving AUROC 0.971+ and NegFP(47) <= 225.",
+  "code_diff_summary": "JGT-v12.1 Slot A hotfix: TAU_HARD=0.24, TAU_SOFT_HI=0.36, SOFT_POWER=1.0, USE_WIN_GATE=False, is_alt_global full-clip lock, TIER-1 stage0_gate>=0.99 guard, clean unattenuated 30Hz distill export.",
+  "metrics": {
+    "strict_acc": null,
+    "mae": null,
+    "winner_label": null,
+    "zero_leak_strict_acc": null,
+    "zero_leak_mae": null,
+    "zero_leak_label": null,
+    "v3_parity_strict_acc": null,
+    "v3_parity_mae": null,
+    "v3_parity_label": null,
+    "yolo_strict_acc": null,
+    "mp_strict_acc": null,
+    "cross50_strict_acc": null,
+    "tier1_strict_acc": null,
+    "tier1_mae": null,
+    "tier1_videos": null,
+    "tier1_total": null,
+    "neg_fp": null,
+    "runtime_sec": null
+  },
+  "folds": {},
+  "hardest_videos": [],
+  "notes": "",
+  "parent_diff": {
+    "baseline_run_id": "jgt-v12a-20261214",
+    "improved_videos": [],
+    "regressed_videos": []
+  },
+  "champion_diff": {
+    "baseline_run_id": "jgt-v11a-20261214",
+    "improved_videos": [],
+    "regressed_videos": []
+  },
+  "sanity_flags": []
+}
