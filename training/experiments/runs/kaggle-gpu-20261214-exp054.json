@@ -1,0 +1,17 @@
+{
+  "run_id": "kaggle-gpu-20261214-exp054",
+  "timestamp_utc": "2026-12-14T13:31:29+00:00",
+  "status": "SUPERSEDED",
+  "git_commit": "60250f8",
+  "experiment_id": "exp-054a-b-stage4-jgt121a-30hz-distill-nlse",
+  "parent_run_id": "kaggle-gpu-20261213-exp053",
+  "hypothesis": "Wiring JGT-v12.1A 30Hz teacher distillation (JGT_PEAK_MASS=3.10, 12-epoch warmup ramp) and hard-negative LSE burst suppression into train_v20.py lifts Pure Freestyle OOF StrictAcc while cutting NegFP.",
+  "code_diff_summary": "Commits f3cc97f, c9e87f7, 60250f8: wired JGT-v12.1A 30Hz distillation, 12-ep warmup ramp, JGT_PEAK_MASS=3.10, ckpt_min_epoch gated past warmup, and hard-neg LSE burst loss.",
+  "metrics": {
+    "strict_acc": null,
+    "vol_acc": null,
+    "negative_fp": null,
+    "promotion_status": "superseded_by_exp055"
+  },
+  "notes": "Stage 4 Shot #2 infrastructure commits (f3cc97f..60250f8); superseded by exp-055 after integrating 13 new positives and clean JGT-v12.1A audit."
+}

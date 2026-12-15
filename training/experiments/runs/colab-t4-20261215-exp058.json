@@ -1,0 +1,93 @@
+{
+  "code_diff_summary": "Colab T4 Full Arsenal run: 170 Core Pure Freestyle + 2,824 Extra Train (Bounce-305 + JGT-v13 Quarantine Rescue 273 Pos / 623 Clean Neg, 800/epoch, neg_ratio=0.65) on proven v20/h48 backbone with gate_bias_scale=0.0 and neg_lse=0.15.",
+  "config": {
+    "model": {
+      "clip_gate_weight": 0.35,
+      "gate_bias_scale": 0.0,
+      "global_gatekeeper": true,
+      "head_dropout": 0.45,
+      "margin_weight": 3.5,
+      "shuffle_loss_weight": 0.75,
+      "shuffle_veto_scale": 5.5,
+      "shuffle_veto_thresh": 0.35,
+      "studio_arch": "v20",
+      "studio_hidden": 48
+    },
+    "training": {
+      "batch_size": 64,
+      "ckpt_min_epoch": 11,
+      "exclude_ijrc": true,
+      "extra_train_clips": 2824,
+      "extra_train_neg_ratio": 0.65,
+      "extra_train_per_epoch": 800,
+      "hard_neg_mult": 2.8,
+      "neg_lse_weight": 0.15,
+      "oof_epochs": 55,
+      "p_ch19_drop": 0.0,
+      "refit_epochs": 40,
+      "soup_top_k": 1
+    }
+  },
+  "data_fingerprint": {
+    "features": "ef1b4e5525d95680",
+    "groups": "ac35ad49ff11e699",
+    "intervals": "d49258a4e5663deb",
+    "oof_scores": "bf2aa943687fc980"
+  },
+  "experiment_id": "exp-058-v21-24ch-fullarsenal-bounce305-jgt13rescue",
+  "git_commit": "3330faf",
+  "holdout_metrics": {},
+  "hypothesis": "Scaling Extra Train to 2,824 clips (including 305 rhythmic-bounce hard negatives and JGT-v13 quarantine-rescued clips) on the proven v20/h48 backbone with gate_bias_scale=0.0 will slash OOF NegFP while preserving Pure Freestyle recall.",
+  "log_dir": "training/experiments/logs/exp-058",
+  "metric_diff": {
+    "improved_offenders": [
+      "VID_20261123_041415_375.mp4",
+      "VID_20261128_112031_395.mp4"
+    ],
+    "parent_run_id": "exp-055a",
+    "regressed_offenders": [
+      "VID_20261128_112922_562.mp4",
+      "VID_20261213_071856_406.mp4"
+    ]
+  },
+  "metrics": {
+    "fp_le_5_strict_acc": 20.9855,
+    "fp_le_5_threshold": 0.85,
+    "negative_fp": 106,
+    "promotion_status": "no_eligible_candidate",
+    "strict_acc": 76.9406,
+    "threshold": 0.45,
+    "total_abs_err": 1212,
+    "total_gt": 5256,
+    "total_pred": 4332,
+    "vol_acc": 82.4201,
+    "zero_fp_strict_acc": 0.0,
+    "zero_fp_threshold": 0.95
+  },
+  "model_sha256": "db6f6aca7b2265e1",
+  "notes": "Colab T4 (62.18 min, 170 Core PF + 2,824 Extra Train): New Pure Freestyle 170-vid record UB Strict 76.9406% (+0.32% vs exp-055a), Vol 82.4201%, NegFP 106 (-178 vs exp-055a 284), AbsErr 1212 @ thr=0.45. FP<=5 Strict 20.99% @ thr=0.85; 0-FP Strict 0.00% @ thr=0.95. Promotion status: no_eligible_candidate.",
+  "parent_run_id": "exp-055a",
+  "run_id": "colab-t4-20261215-exp058",
+  "status": "COMPLETED",
+  "timestamp_utc": "2026-12-15T16:55:00+00:00",
+  "top_offenders": [
+    {
+      "filename": "VID_20261128_112922_562.mp4",
+      "false_peaks": 37,
+      "start_ms": 0,
+      "end_ms": 55400
+    },
+    {
+      "filename": "VID_20261123_041057_815.mp4",
+      "false_peaks": 13,
+      "start_ms": 0,
+      "end_ms": 17330
+    },
+    {
+      "filename": "VID_20261213_071856_406.mp4",
+      "false_peaks": 13,
+      "start_ms": 0,
+      "end_ms": 59570
+    }
+  ]
+}

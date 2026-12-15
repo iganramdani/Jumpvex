@@ -1,0 +1,19 @@
+{
+  "run_id": "kaggle-gpu-20261215-exp057b",
+  "timestamp_utc": "2026-12-15T12:00:00+00:00",
+  "status": "COMPLETED",
+  "git_commit": "3330faf",
+  "experiment_id": "exp-057b-v21-24ch-3tier1623-nlse15",
+  "parent_run_id": "kaggle-gpu-20261214-exp055a",
+  "hypothesis": "Mounting 1,623 pre-extracted 0%-GPU 3-Tier Extra Train clips (188 JumpScore Gold + 137 2-Referee Silver + 1,298 Pure Hard Neg) with extra_neg_ratio=0.65 and neg_lse=0.15 will slash OOF NegFP by >50% without collapsing Pure Freestyle recall.",
+  "code_diff_summary": "3-Tier Extra Train integration (1,623 clips from iganramdani/jumpvex-preextract-3tier-jvf8-cpu, extra_neg_ratio=0.65, neg_lse=0.15) on v20/h48.",
+  "metrics": {
+    "strict_acc": 76.4269,
+    "vol_acc": 83.086,
+    "negative_fp": 135,
+    "threshold": 0.45,
+    "zero_fp_strict_acc": 1.8265,
+    "promotion_status": "no_eligible_candidate"
+  },
+  "notes": "Breakthrough FP reduction: UB Strict 76.4269%, Vol 83.086%, NegFP 135 (-52.5% vs exp-055a 284 FP), 0-FP Strict 1.8265%. Forensic analysis showed 8 rhythmic-bounce look-alike villains caused 113/135 (83.7%) of remaining NegFP, directly motivating the 5-shard Bounce-305 harvest and JGT-v13 Quarantine Rescue for exp-058."
+}

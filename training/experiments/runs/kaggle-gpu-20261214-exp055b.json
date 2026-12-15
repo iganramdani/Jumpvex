@@ -1,0 +1,18 @@
+{
+  "run_id": "kaggle-gpu-20261214-exp055b",
+  "timestamp_utc": "2026-12-14T15:16:55+00:00",
+  "status": "COMPLETED",
+  "git_commit": "94b4e6d",
+  "experiment_id": "exp-055b-v21-24ch-h48-core170-jgt121a-armb",
+  "parent_run_id": "kaggle-gpu-20261214-exp055a",
+  "hypothesis": "Dual-Arm B variant on 170-vid Core Pure Freestyle reduces NegFP below exp-055a (284 FP) while holding StrictAcc.",
+  "code_diff_summary": "Commits 5e118bb + 94b4e6d Dual-Arm B on 170-vid Core Pure Freestyle.",
+  "metrics": {
+    "strict_acc": 76.58,
+    "vol_acc": null,
+    "negative_fp": 249,
+    "threshold": 0.45,
+    "promotion_status": "no_eligible_candidate"
+  },
+  "notes": "Pre-3-Tier Core-170 Arm B (v20/h48): UB Strict 76.58% (-0.04% vs 055a), NegFP 249 (-35 FP vs 055a)."
+}

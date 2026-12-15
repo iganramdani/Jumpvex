@@ -1,0 +1,19 @@
+{
+  "run_id": "jgt-v13-core170-20261215",
+  "timestamp_utc": "2026-12-15T14:33:10+00:00",
+  "status": "COMPLETED",
+  "mode": "REFEREE_1_CORE170_PILOT",
+  "git_commit": "3330faf",
+  "experiment_id": "jgt-v13-referee1-core170-pilot-colab-t4",
+  "parent_run_id": "jgt-v12.1a-20261214",
+  "hypothesis": "Pilot validation of JGT-v13 Referee 1 (37-ch Pose & Body Rhythm with uniform 5-10s random window cropping) on 170 Core Pure Freestyle clips before scaling to full 1,656 clips.",
+  "metrics": {
+    "oof_auroc": 0.9771,
+    "oof_mae": 15.626,
+    "oof_neg_fp_gt1": 4,
+    "n_pos": 99,
+    "n_neg": 71,
+    "elapsed_min": 8.1
+  },
+  "notes": "Colab T4 pilot completed cleanly in 8.1 min (AUROC 0.9771, NegFP(>1)=4/71). Validated pipeline before scaling to full 1,656 clips."
+}

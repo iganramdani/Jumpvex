@@ -71,3 +71,10 @@
 | `VID_20261211_115858_235` | 5 | 38 | 52.4 | 14.4 |
 | `VID_20261123_040730_979` | 3 | 108 | 89.4 | 18.6 |
 | `VID_20261123_080907_287` | 3 | 51 | 38.3 | 12.7 |
+
+## Stage 5 Referee 1 (`JGT-v13` 37-ch Pose & Body Rhythm, Colab T4, 2026-12-15)
+
+| Run ID | Dataset Scope | OOF AUROC | Pos MAE | NegFP (>1) | Runtime | Notes |
+|---|---|---|---|---|---|---|
+| `jgt-v13-core170-20261215` | 170 Core PF (`99` Pos / `71` Neg) | **0.9771** | 15.626 | 4 / 71 | 8.1 min | Pilot run validating uniform 5-10s random window cropping. |
+| `jgt-v13-full1656-20261215` | 1,656 Clips (`287` Pos / `1,369` Neg) | **0.9971** | **5.044** | **22 / 1,369** (98.39% clean) | 31.91 min | 5-Fold OOF (F0 MAE=4.75/FP=2, F1 6.58/4, F2 4.26/6, F3 5.73/2, F4 3.87/8). Quarantine Rescue (4.93 min, `1,090` clips): `273` Pos (`213` High `w=0.80`, `60` Med `w=0.60`) + `623` Clean Neg (`<0.35`, `w=0.80`) + `194` Rejected. Core-170 30Hz distill `PosMAE=5.15`; crushed all Top-6 negative villains (`0.00-6.46`). |

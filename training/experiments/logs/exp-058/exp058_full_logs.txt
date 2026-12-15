@@ -1,0 +1,1409 @@
+=== EXPERIMENT (ARM_A, GPU 0): exp-058-v21-24ch-fullarsenal-bounce305-jgt13rescue ===
+=== CONFIG JSON ===
+{
+  "experiment_id": "exp-058-v21-24ch-fullarsenal-bounce305-jgt13rescue",
+  "parent_run_id": "exp-057b-v21-24ch-3tier1623-nlse15",
+  "author": "agent",
+  "hypothesis": "Combining 1,623 3-Tier + 896 JGT-v13 rescued quarantine + 305 rhythmic-bounce hard negatives (5.57h GT=0, w=1.25) with extra_max_windows=800, extra_neg_ratio=0.65, neg_lse_weight=0.15 will crush NegFP <=5 and lift OOF StrictAcc >=80.0%.",
+  "code_diff_summary": "exp-058 Full Arsenal (2,824 clips, extra_max_windows=800, extra_neg_ratio=0.65, neg_lse_weight=0.15) with atomic per-fold Drive Auto-Resume.",
+  "model": {
+    "studio_arch": "v20",
+    "studio_hidden": 48,
+    "shuffle_veto_scale": 5.5,
+    "shuffle_veto_thresh": 0.35,
+    "margin_weight": 3.5,
+    "shuffle_loss_weight": 0.75,
+    "head_dropout": 0.45,
+    "global_gatekeeper": true,
+    "clip_gate_weight": 0.35,
+    "gate_bias_scale": 0.0
+  },
+  "training": {
+    "epochs": 40,
+    "oof_epochs": 55,
+    "batch_size": 64,
+    "lr": 0.0008,
+    "weight_decay": 0.03,
+    "warmup_epochs": 5,
+    "pos_weight": 4.2,
+    "focal_gamma": 0.25,
+    "count_loss_weight": 0.35,
+    "expected_count_weight": 0.0,
+    "hard_neg_mult": 3.5,
+    "p_audio_dropout": 0.35,
+    "p_ch19_drop": 0.0,
+    "p_wrist_y_drop": 0.0,
+    "p_extra24_drop": 0.25,
+    "p_low_lift_aug": 0.35,
+    "low_lift_scale_min": 0.4,
+    "p_time_stretch": 0.0,
+    "valley_weight": 0.0,
+    "ohem_top_frac": 0.0,
+    "ckpt_min_agg80": 0.25,
+    "swa_start_frac": 0.0,
+    "soup_top_k": 1,
+    "supcon_weight": 0.025,
+    "supcon_temp": 0.1,
+    "supcon_proj_dim": 32,
+    "group_dro_eta": 0.0,
+    "feature_noise_std": 0.06,
+    "time_mask_prob": 0.1,
+    "exclude_ijrc": true,
+    "ssl_pretrain_epochs": 25,
+    "ssl_mask_ratio": 0.3,
+    "distill_alpha": 0.3,
+    "distill_temp": 2.0,
+    "jgt_distill_weight": 0.25,
+    "jgt_distill_amask_weight": 0.0,
+    "jgt_distill_ss_veto_weight": 0.0,
+    "jgt_tier1_boost": 1.35,
+    "jgt_window_sec": 2.0,
+    "neg_lse_weight": 0.15,
+    "neg_lse_beta": 4.0,
+    "neg_lse_margin": -2.45,
+    "neg_lse_topk_frac": 0.1,
+    "shuf_fp_boost": 0.0,
+    "jgt_warmup_epochs": 5,
+    "extra_max_windows": 800,
+    "extra_neg_ratio": 0.65
+  }
+}
+
+=== AI08 SUMMARY JSON ===
+{
+  "best": {
+    "aggregate": {
+      "negative_fp": 0,
+      "negative_intervals": 109,
+      "negative_intervals_without_frames": 0,
+      "strict_acc": 0.0,
+      "total_abs_err": 5256,
+      "total_gt": 5256,
+      "total_pred": 0,
+      "videos": 170,
+      "vol_acc": 0.0
+    },
+    "folds": [
+      {
+        "negative_fp": 0,
+        "negative_intervals": 16,
+        "negative_intervals_without_frames": 0,
+        "offending_intervals": [],
+        "strict_acc": 0.0,
+        "total_abs_err": 1547,
+        "total_gt": 1547,
+        "total_pred": 0,
+        "train_groups": 100,
+        "train_videos": 136,
+        "val_groups": [
+          "newneg_jj_showdown_20261213",
+          "newpos_SnapVideo.app_AQMqPW4-gOXOSeO00b9LWCHzLJ04ESEcYD_64WAEU76Gu7o",
+          "newpos_SnapVideo.app_AQOJgdIiubJlzLGcK1NBdMPBTDzy_ztjKD_2-PdCzB7CV64",
+          "newpos_SnapVideo.app_AQPlFYmW50svS1y-353aM3ipeqa39kZ0Ru_qeWqqb5UnLBU",
+          "newpos_VID_20261211_120030_402",
+          "shuffle_neg_1CNr82T_FK",
+          "shuffle_neg_1Sz_Q_TVhx",
+          "shuffle_neg_1_S5aGSS4C",
+          "shuffle_neg_1hel31os0Q",
+          "shuffle_neg_1wZ14Savf6",
+          "source-alwaysghadi",
+          "source-arinaluisa",
+          "source-buzz-rental",
+          "source-dnevniknastii",
+          "source-gdrive-20261207-lowlift-3",
+          "source-gdrive-20261207-lowlift-8",
+          "source-house-step-dark-wall",
+          "source-kk-16707",
+          "source-mathiasthetics",
+          "source-sebastiaogiebt1962",
+          "source-svenkristoper"
+        ],
+        "val_videos": 34,
+        "video_errors": [
+          {
+            "abs_err": 54,
+            "filename": "VID_20261122_111157_360.mp4",
+            "gt": 54,
+            "pred": 0
+          },
+          {
+            "abs_err": 22,
+            "filename": "VID_20261122_111219_148.mp4",
+            "gt": 22,
+            "pred": 0
+          },
+          {
+            "abs_err": 92,
+            "filename": "VID_20261123_040328_280.mp4",
+            "gt": 92,
+            "pred": 0
+          },
+          {
+            "abs_err": 76,
+            "filename": "VID_20261123_040453_610.mp4",
+            "gt": 76,
+            "pred": 0
+          },
+          {
+            "abs_err": 139,
+            "filename": "VID_20261123_040631_603.mp4",
+            "gt": 139,
+            "pred": 0
+          },
+          {
+            "abs_err": 108,
+            "filename": "VID_20261123_040730_979.mp4",
+            "gt": 108,
+            "pred": 0
+          },
+          {
+            "abs_err": 43,
+            "filename": "VID_20261123_040824_167.mp4",
+            "gt": 43,
+            "pred": 0
+          },
+          {
+            "abs_err": 26,
+            "filename": "VID_20261123_041309_140.mp4",
+            "gt": 26,
+            "pred": 0
+          },
+          {
+            "abs_err": 90,
+            "filename": "VID_20261123_041423_990.mp4",
+            "gt": 90,
+            "pred": 0
+          },
+          {
+            "abs_err": 105,
+            "filename": "VID_20261123_041533_326.mp4",
+            "gt": 105,
+            "pred": 0
+          },
+          {
+            "abs_err": 96,
+            "filename": "VID_20261123_041631_919.mp4",
+            "gt": 96,
+            "pred": 0
+          },
+          {
+            "abs_err": 83,
+            "filename": "VID_20261123_041635_192.mp4",
+            "gt": 83,
+            "pred": 0
+          },
+          {
+            "abs_err": 92,
+            "filename": "VID_20261123_041650_213.mp4",
+            "gt": 92,
+            "pred": 0
+          },
+          {
+            "abs_err": 32,
+            "filename": "VID_20261123_041653_767.mp4",
+            "gt": 32,
+            "pred": 0
+          },
+          {
+            "abs_err": 26,
+            "filename": "VID_20261123_041828_251.mp4",
+            "gt": 26,
+            "pred": 0
+          },
+          {
+            "abs_err": 86,
+            "filename": "VID_20261128_045635_193.mp4",
+            "gt": 86,
+            "pred": 0
+          },
+          {
+            "abs_err": 57,
+            "filename": "VID_20261128_111127_394.mp4",
+            "gt": 57,
+            "pred": 0
+          },
+          {
+            "abs_err": 23,
+            "filename": "VID_20261130_110149_139.mp4",
+            "gt": 23,
+            "pred": 0
+          },
+          {
+            "abs_err": 47,
+            "filename": "VID_20261207_062447_115_47jump.mp4",
+            "gt": 47,
+            "pred": 0
+          },
+          {
+            "abs_err": 68,
+            "filename": "VID_20261207_063323_389_68Jump.mp4",
+            "gt": 68,
+            "pred": 0
+          },
+          {
+            "abs_err": 28,
+            "filename": "VID_20261211_120030_402.mp4",
+            "gt": 28,
+            "pred": 0
+          },
+          {
+            "abs_err": 50,
+            "filename": "SnapVideo.app_AQMqPW4-gOXOSeO00b9LWCHzLJ04ESEcYD_64WAEU76Gu7o.mp4",
+            "gt": 50,
+            "pred": 0
+          },
+          {
+            "abs_err": 59,
+            "filename": "SnapVideo.app_AQOJgdIiubJlzLGcK1NBdMPBTDzy_ztjKD_2-PdCzB7CV64.mp4",
+            "gt": 59,
+            "pred": 0
+          },
+          {
+            "abs_err": 45,
+            "filename": "SnapVideo.app_AQPlFYmW50svS1y-353aM3ipeqa39kZ0Ru_qeWqqb5UnLBU.mp4",
+            "gt": 45,
+            "pred": 0
+          }
+        ],
+        "videos": 34,
+        "vol_acc": 0.0
+      },
+      {
+        "negative_fp": 0,
+        "negative_intervals": 26,
+        "negative_intervals_without_frames": 0,
+        "offending_intervals": [],
+        "strict_acc": 0.0,
+        "total_abs_err": 1178,
+        "total_gt": 1178,
+        "total_pred": 0,
+        "train_groups": 97,
+        "train_videos": 136,
+        "val_groups": [
+          "newneg_warmup_beat_20261213",
+          "newpos_SnapVideo.app_AQMyqutWPhM-r8rZTzIA7UbL_1ESqVXvSQ_BMFoBBnONj94",
+          "newpos_SnapVideo.app_AQOxfm4NWhyRi-lpNCAqWBMRUdoJ76o-No_FJDZHv7o9-28",
+          "newpos_VID_20261211_115602_230",
+          "newpos_VID_20261211_120310_327",
+          "shuffle_neg_1Jr56FXdvC",
+          "shuffle_neg_1UHU3ruMh2",
+          "shuffle_neg_1b3XO4p8L0",
+          "shuffle_neg_1kDIPJmr-u",
+          "shuffle_neg_1xR_45FCj5",
+          "source-arthur-jumps",
+          "source-carolinna-stg",
+          "source-courtyard-green-door",
+          "source-farxod-coach-boxing",
+          "source-gautam-sharmaz",
+          "source-gdrive-20261207-lowlift-4",
+          "source-gdrive-20261207-oneshot-1",
+          "source-igor-ivanchenko",
+          "source-liahsto",
+          "source-moejumps",
+          "source-padmajlive",
+          "source-shufflesavvy",
+          "source-ta-alieva",
+          "source-vicutza-777"
+        ],
+        "val_videos": 34,
+        "video_errors": [
+          {
+            "abs_err": 41,
+            "filename": "VID_20261122_052607_947.mp4",
+            "gt": 41,
+            "pred": 0
+          },
+          {
+            "abs_err": 30,
+            "filename": "VID_20261122_052613_168.mp4",
+            "gt": 30,
+            "pred": 0
+          },
+          {
+            "abs_err": 36,
+            "filename": "VID_20261122_052624_470.mp4",
+            "gt": 36,
+            "pred": 0
+          },
+          {
+            "abs_err": 13,
+            "filename": "VID_20261122_052629_070.mp4",
+            "gt": 13,
+            "pred": 0
+          },
+          {
+            "abs_err": 40,
+            "filename": "VID_20261122_052646_683.mp4",
+            "gt": 40,
+            "pred": 0
+          },
+          {
+            "abs_err": 36,
+            "filename": "VID_20261122_052648_939.mp4",
+            "gt": 36,
+            "pred": 0
+          },
+          {
+            "abs_err": 25,
+            "filename": "VID_20261122_054258_297.mp4",
+            "gt": 25,
+            "pred": 0
+          },
+          {
+            "abs_err": 28,
+            "filename": "VID_20261122_054959_748.mp4",
+            "gt": 28,
+            "pred": 0
+          },
+          {
+            "abs_err": 71,
+            "filename": "VID_20261122_055036_328.mp4",
+            "gt": 71,
+            "pred": 0
+          },
+          {
+            "abs_err": 23,
+            "filename": "VID_20261122_055038_529.mp4",
+            "gt": 23,
+            "pred": 0
+          },
+          {
+            "abs_err": 41,
+            "filename": "VID_20261122_055205_353.mp4",
+            "gt": 41,
+            "pred": 0
+          },
+          {
+            "abs_err": 38,
+            "filename": "VID_20261122_111819_109.mp4",
+            "gt": 38,
+            "pred": 0
+          },
+          {
+            "abs_err": 20,
+            "filename": "VID_20261123_034742_675.mp4",
+            "gt": 20,
+            "pred": 0
+          },
+          {
+            "abs_err": 39,
+            "filename": "VID_20261123_040134_878.mp4",
+            "gt": 39,
+            "pred": 0
+          },
+          {
+            "abs_err": 95,
+            "filename": "VID_20261123_040339_484.mp4",
+            "gt": 95,
+            "pred": 0
+          },
+          {
+            "abs_err": 32,
+            "filename": "VID_20261128_042808_887.mp4",
+            "gt": 32,
+            "pred": 0
+          },
+          {
+            "abs_err": 91,
+            "filename": "VID_20261128_081919_320.mp4",
+            "gt": 91,
+            "pred": 0
+          },
+          {
+            "abs_err": 102,
+            "filename": "VID_20261130_030647_646.mp4",
+            "gt": 102,
+            "pred": 0
+          },
+          {
+            "abs_err": 58,
+            "filename": "VID_20261130_030849_399.mp4",
+            "gt": 58,
+            "pred": 0
+          },
+          {
+            "abs_err": 143,
+            "filename": "VID_20261207_062541_025_143jump.mp4",
+            "gt": 143,
+            "pred": 0
+          },
+          {
+            "abs_err": 43,
+            "filename": "VID_20261211_115602_230.mp4",
+            "gt": 43,
+            "pred": 0
+          },
+          {
+            "abs_err": 56,
+            "filename": "VID_20261211_120310_327.mp4",
+            "gt": 56,
+            "pred": 0
+          },
+          {
+            "abs_err": 48,
+            "filename": "SnapVideo.app_AQMyqutWPhM-r8rZTzIA7UbL_1ESqVXvSQ_BMFoBBnONj94.mp4",
+            "gt": 48,
+            "pred": 0
+          },
+          {
+            "abs_err": 29,
+            "filename": "SnapVideo.app_AQOxfm4NWhyRi-lpNCAqWBMRUdoJ76o-No_FJDZHv7o9-28.mp4",
+            "gt": 29,
+            "pred": 0
+          }
+        ],
+        "videos": 34,
+        "vol_acc": 0.0
+      },
+      {
+        "negative_fp": 0,
+        "negative_intervals": 20,
+        "negative_intervals_without_frames": 0,
+        "offending_intervals": [],
+        "strict_acc": 0.0,
+        "total_abs_err": 950,
+        "total_gt": 950,
+        "total_pred": 0,
+        "train_groups": 96,
+        "train_videos": 136,
+        "val_groups": [
+          "newneg_gym_jj_vars_20261213",
+          "newneg_widejack2p_20261213",
+          "newpos_SnapVideo.app_AQNFLEPTGYL7S4lQuFQPHiFwYKDHSxYFDs_UyHUXvcZd5zw",
+          "newpos_SnapVideo.app_AQPQ-ZGYYH-urycq8Y4eu11dYd13Xdm2OZ_NY0r0oAnGexw",
+          "newpos_VID_20261211_115858_235",
+          "shuffle_neg_15Bqqkhc3p",
+          "shuffle_neg_1R3WSZP1ee",
+          "shuffle_neg_1V8X6kTXfh",
+          "shuffle_neg_1cNfQay48r",
+          "shuffle_neg_1lNwmUCGpy",
+          "source-abdumalik-khalokov",
+          "source-barbin-ili",
+          "source-dailydefaultdancson",
+          "source-eldionballabani",
+          "source-fknjakey",
+          "source-gdrive-20261207-lowlift-5",
+          "source-gdrive-20261207-oneshot-2",
+          "source-isa-strengthx",
+          "source-lianddd",
+          "source-mackantg",
+          "source-mariya-khalikova",
+          "source-oj-dosantos",
+          "source-shuffleflowstudio",
+          "source-staminabuilder",
+          "source-theropecoach"
+        ],
+        "val_videos": 34,
+        "video_errors": [
+          {
+            "abs_err": 98,
+            "filename": "VID_20261122_054122_000.mp4",
+            "gt": 98,
+            "pred": 0
+          },
+          {
+            "abs_err": 39,
+            "filename": "VID_20261122_054319_730.mp4",
+            "gt": 39,
+            "pred": 0
+          },
+          {
+            "abs_err": 144,
+            "filename": "VID_20261122_054403_520.mp4",
+            "gt": 144,
+            "pred": 0
+          },
+          {
+            "abs_err": 37,
+            "filename": "VID_20261122_055318_178.mp4",
+            "gt": 37,
+            "pred": 0
+          },
+          {
+            "abs_err": 28,
+            "filename": "VID_20261122_055324_085.mp4",
+            "gt": 28,
+            "pred": 0
+          },
+          {
+            "abs_err": 19,
+            "filename": "VID_20261122_055328_443.mp4",
+            "gt": 19,
+            "pred": 0
+          },
+          {
+            "abs_err": 26,
+            "filename": "VID_20261122_055354_868.mp4",
+            "gt": 26,
+            "pred": 0
+          },
+          {
+            "abs_err": 37,
+            "filename": "VID_20261122_055415_506.mp4",
+            "gt": 37,
+            "pred": 0
+          },
+          {
+            "abs_err": 46,
+            "filename": "VID_20261122_055429_412.mp4",
+            "gt": 46,
+            "pred": 0
+          },
+          {
+            "abs_err": 26,
+            "filename": "VID_20261122_055507_107.mp4",
+            "gt": 26,
+            "pred": 0
+          },
+          {
+            "abs_err": 27,
+            "filename": "VID_20261122_055532_306.mp4",
+            "gt": 27,
+            "pred": 0
+          },
+          {
+            "abs_err": 34,
+            "filename": "VID_20261124_083349_736.mp4",
+            "gt": 34,
+            "pred": 0
+          },
+          {
+            "abs_err": 36,
+            "filename": "VID_20261124_083400_923.mp4",
+            "gt": 36,
+            "pred": 0
+          },
+          {
+            "abs_err": 61,
+            "filename": "VID_20261128_043248_944.mp4",
+            "gt": 61,
+            "pred": 0
+          },
+          {
+            "abs_err": 48,
+            "filename": "VID_20261128_080926_708.mp4",
+            "gt": 48,
+            "pred": 0
+          },
+          {
+            "abs_err": 154,
+            "filename": "VID_20261207_063122_323_154Jump.mp4",
+            "gt": 154,
+            "pred": 0
+          },
+          {
+            "abs_err": 38,
+            "filename": "VID_20261211_115858_235.mp4",
+            "gt": 38,
+            "pred": 0
+          },
+          {
+            "abs_err": 22,
+            "filename": "SnapVideo.app_AQNFLEPTGYL7S4lQuFQPHiFwYKDHSxYFDs_UyHUXvcZd5zw.mp4",
+            "gt": 22,
+            "pred": 0
+          },
+          {
+            "abs_err": 30,
+            "filename": "SnapVideo.app_AQPQ-ZGYYH-urycq8Y4eu11dYd13Xdm2OZ_NY0r0oAnGexw.mp4",
+            "gt": 30,
+            "pred": 0
+          }
+        ],
+        "videos": 34,
+        "vol_acc": 0.0
+      },
+      {
+        "negative_fp": 0,
+        "negative_intervals": 22,
+        "negative_intervals_without_frames": 0,
+        "offending_intervals": [],
+        "strict_acc": 0.0,
+        "total_abs_err": 699,
+        "total_gt": 699,
+        "total_pred": 0,
+        "train_groups": 96,
+        "train_videos": 136,
+        "val_groups": [
+          "newneg_warmup_carousel_20261213",
+          "newpos_IG_BrAB_Lsl93Z_low_clearance",
+          "newpos_SnapVideo.app_AQNgL58zSBQd0XPF467UuL5aK_UvoneLkw_EORlL07MnyRY",
+          "newpos_SnapVideo.app_AQPdCKd9Innjcgs2kKXvy6c6Bn_pQEXeEJ_P6H2IZ98AD3c",
+          "newpos_VID_20261211_115939_831",
+          "shuffle_neg_15eT0x0fDO",
+          "shuffle_neg_1SJCrlElWV",
+          "shuffle_neg_1XjcCxqsUz",
+          "shuffle_neg_1fx1QPnfEu",
+          "shuffle_neg_1tkg_Ht6cm",
+          "source-adelele",
+          "source-big-shaggy-benz",
+          "source-charleymcgee",
+          "source-danijumps",
+          "source-dark-wall-hand-dance-111648",
+          "source-gdrive-20261207-lowlift-1",
+          "source-gdrive-20261207-lowlift-6",
+          "source-gdrive-20261207-oneshot-3",
+          "source-jennyjustjump",
+          "source-lukas-ncj",
+          "source-maestroworkout",
+          "source-pulei-seque",
+          "source-rhythm-training",
+          "source-stevens-jumpness",
+          "source-victoriart-17"
+        ],
+        "val_videos": 34,
+        "video_errors": [
+          {
+            "abs_err": 26,
+            "filename": "VID_20261122_060059_822.mp4",
+            "gt": 26,
+            "pred": 0
+          },
+          {
+            "abs_err": 41,
+            "filename": "VID_20261122_111720_184.mp4",
+            "gt": 41,
+            "pred": 0
+          },
+          {
+            "abs_err": 26,
+            "filename": "VID_20261123_035446_000.mp4",
+            "gt": 26,
+            "pred": 0
+          },
+          {
+            "abs_err": 38,
+            "filename": "VID_20261123_035703_026.mp4",
+            "gt": 38,
+            "pred": 0
+          },
+          {
+            "abs_err": 51,
+            "filename": "VID_20261123_080907_287.mp4",
+            "gt": 51,
+            "pred": 0
+          },
+          {
+            "abs_err": 44,
+            "filename": "VID_20261124_083448_396.mp4",
+            "gt": 44,
+            "pred": 0
+          },
+          {
+            "abs_err": 25,
+            "filename": "VID_20261128_081546_748.mp4",
+            "gt": 25,
+            "pred": 0
+          },
+          {
+            "abs_err": 21,
+            "filename": "VID_20261129_015000_328.mp4",
+            "gt": 21,
+            "pred": 0
+          },
+          {
+            "abs_err": 34,
+            "filename": "VID_20261129_110110_092.mp4",
+            "gt": 34,
+            "pred": 0
+          },
+          {
+            "abs_err": 35,
+            "filename": "VID_20261130_030554_864.mp4",
+            "gt": 35,
+            "pred": 0
+          },
+          {
+            "abs_err": 15,
+            "filename": "VID_20261130_072347_585.mp4",
+            "gt": 15,
+            "pred": 0
+          },
+          {
+            "abs_err": 39,
+            "filename": "VID_20261130_212622_609.mp4",
+            "gt": 39,
+            "pred": 0
+          },
+          {
+            "abs_err": 41,
+            "filename": "VID_20261207_061714_835_41jump.mp4",
+            "gt": 41,
+            "pred": 0
+          },
+          {
+            "abs_err": 139,
+            "filename": "VID_20261207_063152_314_139Jump.mp4",
+            "gt": 139,
+            "pred": 0
+          },
+          {
+            "abs_err": 26,
+            "filename": "VID_20261211_115939_831.mp4",
+            "gt": 26,
+            "pred": 0
+          },
+          {
+            "abs_err": 32,
+            "filename": "IG_BrAB_Lsl93Z_low_clearance.mp4",
+            "gt": 32,
+            "pred": 0
+          },
+          {
+            "abs_err": 39,
+            "filename": "SnapVideo.app_AQNgL58zSBQd0XPF467UuL5aK_UvoneLkw_EORlL07MnyRY.mp4",
+            "gt": 39,
+            "pred": 0
+          },
+          {
+            "abs_err": 27,
+            "filename": "SnapVideo.app_AQPdCKd9Innjcgs2kKXvy6c6Bn_pQEXeEJ_P6H2IZ98AD3c.mp4",
+            "gt": 27,
+            "pred": 0
+          }
+        ],
+        "videos": 34,
+        "vol_acc": 0.0
+      },
+      {
+        "negative_fp": 0,
+        "negative_intervals": 25,
+        "negative_intervals_without_frames": 0,
+        "offending_intervals": [],
+        "strict_acc": 0.0,
+        "total_abs_err": 882,
+        "total_gt": 882,
+        "total_pred": 0,
+        "train_groups": 95,
+        "train_videos": 136,
+        "val_groups": [
+          "boxing_neg_almaskhanboxing",
+          "newneg_crisscross_jacks_20261213",
+          "newneg_gym_warmup2p_20261213",
+          "newpos_SnapVideo.app_AQMYu4Zhs2O9xpD3mLw-s7wXhHKG7oRCte_cJ07UzYSp86M",
+          "newpos_SnapVideo.app_AQO2O8alOoBeou8HcMXAm3jvpxY1USEkAo_TT2ArK7ZCAR0",
+          "newpos_SnapVideo.app_AQPkN90SD9ooxP91Rfv5oC3ZylP9EKrJBp_cHp2jVQbJcoo",
+          "newpos_VID_20261211_120020_072",
+          "shuffle_neg_19LOR-fDbS",
+          "shuffle_neg_1SQzmRPtzw",
+          "shuffle_neg_1YGrJS84oz",
+          "shuffle_neg_1g90KINABW",
+          "shuffle_neg_1vIxufCrBs",
+          "source-ann-fit",
+          "source-britt-jumps",
+          "source-derfascia",
+          "source-gdrive-20261207-lowlift-2",
+          "source-gdrive-20261207-lowlift-7",
+          "source-gym-side-profile",
+          "source-jumpropesisters",
+          "source-magda-wronka",
+          "source-maggiecallahan-rethinkbeauty",
+          "source-milareyeslife",
+          "source-robinklaver-nl",
+          "source-studio-pink-rope",
+          "source-violetta-komarevtseva",
+          "source-vivienne-hartley"
+        ],
+        "val_videos": 34,
+        "video_errors": [
+          {
+            "abs_err": 42,
+            "filename": "VID_20261122_055703_487.mp4",
+            "gt": 42,
+            "pred": 0
+          },
+          {
+            "abs_err": 42,
+            "filename": "VID_20261122_112203_489.mp4",
+            "gt": 42,
+            "pred": 0
+          },
+          {
+            "abs_err": 72,
+            "filename": "VID_20261123_034736_786.mp4",
+            "gt": 72,
+            "pred": 0
+          },
+          {
+            "abs_err": 37,
+            "filename": "VID_20261123_034752_989.mp4",
+            "gt": 37,
+            "pred": 0
+          },
+          {
+            "abs_err": 59,
+            "filename": "VID_20261123_035306_912.mp4",
+            "gt": 59,
+            "pred": 0
+          },
+          {
+            "abs_err": 58,
+            "filename": "VID_20261123_040113_716.mp4",
+            "gt": 58,
+            "pred": 0
+          },
+          {
+            "abs_err": 52,
+            "filename": "VID_20261128_112959_788.mp4",
+            "gt": 52,
+            "pred": 0
+          },
+          {
+            "abs_err": 62,
+            "filename": "VID_20261130_065845_547.mp4",
+            "gt": 62,
+            "pred": 0
+          },
+          {
+            "abs_err": 77,
+            "filename": "VID_20261207_062200_956_77jump.mp4",
+            "gt": 77,
+            "pred": 0
+          },
+          {
+            "abs_err": 140,
+            "filename": "VID_20261207_063303_988_140jump.mp4",
+            "gt": 140,
+            "pred": 0
+          },
+          {
+            "abs_err": 57,
+            "filename": "VID_20261211_120020_072.mp4",
+            "gt": 57,
+            "pred": 0
+          },
+          {
+            "abs_err": 22,
+            "filename": "SnapVideo.app_AQMYu4Zhs2O9xpD3mLw-s7wXhHKG7oRCte_cJ07UzYSp86M.mp4",
+            "gt": 22,
+            "pred": 0
+          },
+          {
+            "abs_err": 83,
+            "filename": "SnapVideo.app_AQO2O8alOoBeou8HcMXAm3jvpxY1USEkAo_TT2ArK7ZCAR0.mp4",
+            "gt": 83,
+            "pred": 0
+          },
+          {
+            "abs_err": 79,
+            "filename": "SnapVideo.app_AQPkN90SD9ooxP91Rfv5oC3ZylP9EKrJBp_cHp2jVQbJcoo.mp4",
+            "gt": 79,
+            "pred": 0
+          }
+        ],
+        "videos": 34,
+        "vol_acc": 0.0
+      }
+    ],
+    "parameters": {
+      "min_distal_conf": 0.4,
+      "min_hip_lift": 0.012,
+      "min_kinematic_lift": 0.03,
+      "min_wrist_activity": 0.0,
+      "threshold": 0.95
+    }
+  },
+  "best_strict_by_fp_budget": {
+    "0": {
+      "aggregate": {
+        "negative_fp": 0,
+        "negative_intervals": 109,
+        "negative_intervals_without_frames": 0,
+        "strict_acc": 0.0,
+        "total_abs_err": 5256,
+        "total_gt": 5256,
+        "total_pred": 0,
+        "videos": 170,
+        "vol_acc": 0.0
+      },
+      "parameters": {
+        "min_distal_conf": 0.4,
+        "min_hip_lift": 0.012,
+        "min_kinematic_lift": 0.03,
+        "min_wrist_activity": 0.0,
+        "threshold": 0.95
+      },
+      "top_offending_intervals": []
+    },
+    "1": {
+      "aggregate": {
+        "negative_fp": 1,
+        "negative_intervals": 109,
+        "negative_intervals_without_frames": 0,
+        "strict_acc": 2.7778,
+        "total_abs_err": 5110,
+        "total_gt": 5256,
+        "total_pred": 146,
+        "videos": 170,
+        "vol_acc": 2.7778
+      },
+      "parameters": {
+        "min_distal_conf": 0.4,
+        "min_hip_lift": 0.012,
+        "min_kinematic_lift": 0.03,
+        "min_wrist_activity": 0.0,
+        "threshold": 0.9
+      },
+      "top_offending_intervals": [
+        {
+          "end_ms": 2800,
+          "false_peaks": 1,
+          "filename": "VID_20261122_054122_000.mp4",
+          "start_ms": 0
+        }
+      ]
+    },
+    "3": {
+      "aggregate": {
+        "negative_fp": 3,
+        "negative_intervals": 109,
+        "negative_intervals_without_frames": 0,
+        "strict_acc": 17.3326,
+        "total_abs_err": 4345,
+        "total_gt": 5256,
+        "total_pred": 913,
+        "videos": 170,
+        "vol_acc": 17.3706
+      },
+      "parameters": {
+        "min_distal_conf": 0.4,
+        "min_hip_lift": 0.012,
+        "min_kinematic_lift": 0.05,
+        "min_wrist_activity": 0.02,
+        "threshold": 0.85
+      },
+      "top_offending_intervals": [
+        {
+          "end_ms": 2800,
+          "false_peaks": 2,
+          "filename": "VID_20261122_054122_000.mp4",
+          "start_ms": 0
+        },
+        {
+          "end_ms": 59570,
+          "false_peaks": 1,
+          "filename": "VID_20261213_071856_406.mp4",
+          "start_ms": 0
+        }
+      ]
+    },
+    "5": {
+      "aggregate": {
+        "negative_fp": 5,
+        "negative_intervals": 109,
+        "negative_intervals_without_frames": 0,
+        "strict_acc": 20.9855,
+        "total_abs_err": 4153,
+        "total_gt": 5256,
+        "total_pred": 1107,
+        "videos": 170,
+        "vol_acc": 21.0616
+      },
+      "parameters": {
+        "min_distal_conf": 0.4,
+        "min_hip_lift": 0.012,
+        "min_kinematic_lift": 0.03,
+        "min_wrist_activity": 0.02,
+        "threshold": 0.85
+      },
+      "top_offending_intervals": [
+        {
+          "end_ms": 2800,
+          "false_peaks": 3,
+          "filename": "VID_20261122_054122_000.mp4",
+          "start_ms": 0
+        },
+        {
+          "end_ms": 59570,
+          "false_peaks": 2,
+          "filename": "VID_20261213_071856_406.mp4",
+          "start_ms": 0
+        }
+      ]
+    }
+  },
+  "candidate_count": 768,
+  "eligible_for_promotion": false,
+  "evaluation_mode": "true_out_of_fold",
+  "groups": 121,
+  "input_sha256": {
+    "features": "ef1b4e5525d956804b0792584367f9f201bf964d1854ab0d1edbb76fe4e73c6a",
+    "groups": "ac35ad49ff11e69925308e3ee34019b9e8307f7d05d33bcd3aaffded64a90dce",
+    "intervals": "d49258a4e5663deb14f9442a29838030a1fc1a5744d23ba435a967cd80f89e83",
+    "model": "db6f6aca7b2265e17e798615b0a7d8d024971ebbf114e6d4a0a7c01643c30f91",
+    "oof_scores": "bf2aa943687fc980ce4efe8dd2b6dce7cd8a535f89ec93e83dbd73b9a82fcfea",
+    "reviewed_zero_jump": "7cf8a4c0bf37fec7ed63d4ba89b53630e5e954f848f30c11f0fdaf2795da5621"
+  },
+  "label_note": "Cached video counts include pseudo labels; reviewed negatives label only the listed intervals.",
+  "method": "grouped_5fold_true_out_of_fold_session_consensus",
+  "promoted": null,
+  "promotion_floor_strict_acc": 80.0,
+  "promotion_max_neg_fp": 5,
+  "promotion_status": "no_eligible_candidate",
+  "release_note": "No eligible candidate met <= 5 FP, full negative-interval coverage, threshold <= 0.85, and >= 80.0% grouped-CV strict accuracy; diagnostic best is not release-ready.",
+  "selection": "minimum reviewed-negative FP, maximum strict, maximum volume, ascending parameters",
+  "unconstrained_best": {
+    "aggregate": {
+      "negative_fp": 106,
+      "negative_intervals": 109,
+      "negative_intervals_without_frames": 0,
+      "strict_acc": 76.9406,
+      "total_abs_err": 1212,
+      "total_gt": 5256,
+      "total_pred": 4332,
+      "videos": 170,
+      "vol_acc": 82.4201
+    },
+    "parameters": {
+      "min_distal_conf": 0.3,
+      "min_hip_lift": 0.008,
+      "min_kinematic_lift": 0.012,
+      "min_wrist_activity": 0.0,
+      "threshold": 0.45
+    },
+    "top_error_videos": [
+      {
+        "abs_err": 86,
+        "filename": "VID_20261128_045635_193.mp4",
+        "gt": 86,
+        "pred": 0
+      },
+      {
+        "abs_err": 62,
+        "filename": "VID_20261130_065845_547.mp4",
+        "gt": 62,
+        "pred": 0
+      },
+      {
+        "abs_err": 39,
+        "filename": "VID_20261207_063152_314_139Jump.mp4",
+        "gt": 139,
+        "pred": 100
+      },
+      {
+        "abs_err": 37,
+        "filename": "VID_20261128_112922_562.mp4",
+        "gt": 0,
+        "pred": 37
+      },
+      {
+        "abs_err": 37,
+        "filename": "VID_20261130_030647_646.mp4",
+        "gt": 102,
+        "pred": 65
+      },
+      {
+        "abs_err": 32,
+        "filename": "VID_20261130_030554_864.mp4",
+        "gt": 35,
+        "pred": 3
+      },
+      {
+        "abs_err": 31,
+        "filename": "VID_20261123_040730_979.mp4",
+        "gt": 108,
+        "pred": 77
+      },
+      {
+        "abs_err": 28,
+        "filename": "VID_20261123_040328_280.mp4",
+        "gt": 92,
+        "pred": 64
+      },
+      {
+        "abs_err": 26,
+        "filename": "VID_20261128_111127_394.mp4",
+        "gt": 57,
+        "pred": 31
+      },
+      {
+        "abs_err": 24,
+        "filename": "VID_20261123_040631_603.mp4",
+        "gt": 139,
+        "pred": 115
+      }
+    ],
+    "top_offending_intervals": [
+      {
+        "end_ms": 55400,
+        "false_peaks": 37,
+        "filename": "VID_20261128_112922_562.mp4",
+        "start_ms": 0
+      },
+      {
+        "end_ms": 17330,
+        "false_peaks": 13,
+        "filename": "VID_20261123_041057_815.mp4",
+        "start_ms": 0
+      },
+      {
+        "end_ms": 59570,
+        "false_peaks": 13,
+        "filename": "VID_20261213_071856_406.mp4",
+        "start_ms": 0
+      },
+      {
+        "end_ms": 19210,
+        "false_peaks": 8,
+        "filename": "VID_20261128_112142_780.mp4",
+        "start_ms": 0
+      },
+      {
+        "end_ms": 32080,
+        "false_peaks": 7,
+        "filename": "VID_20261128_110618_416.mp4",
+        "start_ms": 0
+      },
+      {
+        "end_ms": 31170,
+        "false_peaks": 5,
+        "filename": "VID_20261128_111710_824.mp4",
+        "start_ms": 0
+      },
+      {
+        "end_ms": 22400,
+        "false_peaks": 4,
+        "filename": "VID_20261122_055205_353.mp4",
+        "start_ms": 20000
+      },
+      {
+        "end_ms": 2800,
+        "false_peaks": 4,
+        "filename": "VID_20261122_054122_000.mp4",
+        "start_ms": 0
+      },
+      {
+        "end_ms": 2500,
+        "false_peaks": 2,
+        "filename": "VID_20261123_040339_484.mp4",
+        "start_ms": 2000
+      },
+      {
+        "end_ms": 2500,
+        "false_peaks": 1,
+        "filename": "VID_20261122_111157_360.mp4",
+        "start_ms": 2000
+      }
+    ]
+  },
+  "uncovered_negative_intervals": []
+}
+
+=== HOLDOUT RELEASE GATE LOG ===
+HOLD-OUT SKIPPED: No OOF candidate met promotion gate (no_eligible_candidate)
+
+=== SUBPROCESS LOGS ===
+--- arm_a_calibrate_ai08.log ---
+[ai08] Excluded 8 IJRC videos (is_ijrc==1); evaluating 170 Pure Freestyle videos
+Reviewed zero-jump overrides: VID_20261123_040935_458.mp4, VID_20261123_041057_815.mp4, VID_20261123_041108_722.mp4, VID_20261128_045742_748.mp4, VID_20261128_045755_315.mp4, VID_20261128_050035_626.mp4, VID_20261128_050126_992.mp4, VID_20261128_080649_574.mp4, VID_20261128_081158_870.mp4, VID_20261128_081347_668.mp4, VID_20261128_081358_723.mp4, VID_20261128_082045_942.mp4, VID_20261128_082719_773.mp4, VID_20261128_110618_416.mp4, VID_20261128_111710_824.mp4, VID_20261128_111723_059.mp4, VID_20261128_111750_386.mp4, VID_20261128_111820_876.mp4, VID_20261128_111908_653.mp4, VID_20261128_111930_145.mp4, VID_20261128_112005_510.mp4, VID_20261128_112031_395.mp4, VID_20261128_112129_393.mp4, VID_20261128_112142_780.mp4, VID_20261128_112219_679.mp4, VID_20261128_112233_079.mp4, VID_20261128_112307_618.mp4, VID_20261128_112922_562.mp4, 1_one_shot_terang_depan_0jump.mp4, 2_oneshot_redup_sarung_0jump.mp4, 3_oneshot_samping_0jump.mp4, VID_20261211_105416_745.mp4, VID_20261211_105456_950.mp4, VID_20261211_115532_244.mp4, SaveInta.com_AQM4MHwEUcHo4bZMhy6WOMme0OCIXsVYeZK_UHWYfdLUZFSA.mp4, SaveInta.com_AQMf76G1ACQ5Cgta2XcAL_f7_j_9suWhb6T_yvE0Og9_zWB4.mp4, SaveInta.com_AQNQ_-CPyXrhDKRineYX5XfWoqqEFtX7C76_fSU61dqN9hIw.mp4, SaveInta.com_AQNu0o67Y14aWMK8Xac4ZeppgCZSPivZKkA_12MF_bIooxLw.mp4, SaveInta.com_AQO0Vaq9yc66m-B4mB8RmKeCD0kaLhbIssr_HaPkyP7p9KRo.mp4, SaveInta.com_AQPT0tJASUuL5TyK_byFZV27IPGS5AQaltH_u32MAffTbfF0.mp4, SaveInta.com_AQPcMyuu9sEkYPMZEk5wmtpWrDIxa54A8GX_imX8MWM6ZdeE.mp4, SaveInta.com_AQPtWX675E7M_gQzo13BIQ5Y-4SCvwDqDa7_9KkmaCVorjOo.mp4, VID_20261213_071856_406.mp4, batch_process.mp4, batch_process_2.mp4
+GROUPED CV no_eligible_candidate: 768 candidates, 121 groups, {'videos': 170, 'total_gt': 5256, 'total_pred': 0, 'total_abs_err': 5256, 'strict_acc': 0.0, 'vol_acc': 0.0, 'negative_fp': 0, 'negative_intervals': 109, 'negative_intervals_without_frames': 0}
+Summary: /content/drive/MyDrive/Jumpvex_exp058_Out/models/ai08_grouped_cv_summary_v20.json
+
+--- arm_a_ensemble.log ---
+/content/Jumpvex/training/vm_pipeline/export_studio_ensemble.py:647: DeprecationWarning: You are using the legacy TorchScript-based ONNX export. Starting in PyTorch 2.9, the new torch.export-based ONNX exporter has become the default. Learn more about the new export logic: https://docs.pytorch.org/docs/stable/onnx_export.html. For exporting control flow: https://pytorch.org/tutorials/beginner/onnx/export_control_flow_model_to_onnx_tutorial.html
+  torch.onnx.export(
+/content/Jumpvex/training/vm_pipeline/train_v20.py:277: TracerWarning: Converting a tensor to a Python boolean might cause the trace to be incorrect. We can't record the data flow of Python values, so this value will be treated as a constant in the future. This means that the trace might not generalize to other inputs!
+  if normed.shape[-1] >= 22:
+/content/Jumpvex/training/vm_pipeline/train_v20.py:343: TracerWarning: Converting a tensor to a Python boolean might cause the trace to be incorrect. We can't record the data flow of Python values, so this value will be treated as a constant in the future. This means that the trace might not generalize to other inputs!
+  if normed.shape[-1] >= 22:
+/content/Jumpvex/training/vm_pipeline/train_v20.py:348: TracerWarning: Converting a tensor to a Python boolean might cause the trace to be incorrect. We can't record the data flow of Python values, so this value will be treated as a constant in the future. This means that the trace might not generalize to other inputs!
+  if normed.shape[-1] >= 24:
+/content/Jumpvex/training/vm_pipeline/train_v20.py:364: TracerWarning: Converting a tensor to a Python boolean might cause the trace to be incorrect. We can't record the data flow of Python values, so this value will be treated as a constant in the future. This means that the trace might not generalize to other inputs!
+  if normed.shape[-1] >= 20:
+/content/Jumpvex/training/vm_pipeline/train_v20.py:408: TracerWarning: Converting a tensor to a Python boolean might cause the trace to be incorrect. We can't record the data flow of Python values, so this value will be treated as a constant in the future. This means that the trace might not generalize to other inputs!
+  if normed.shape[-1] >= 20:
+/content/Jumpvex/training/vm_pipeline/train_v20.py:416: TracerWarning: Converting a tensor to a Python boolean might cause the trace to be incorrect. We can't record the data flow of Python values, so this value will be treated as a constant in the future. This means that the trace might not generalize to other inputs!
+  if normed.shape[-1] >= 22:
+/usr/local/lib/python3.13/dist-packages/torch/onnx/_internal/torchscript_exporter/jit_utils.py:308: UserWarning: Constant folding - Only steps=1 can be constant folded for opset >= 10 onnx::Slice op. Constant folding not applied. (Triggered internally at /__w/pytorch/pytorch/torch/csrc/jit/passes/onnx/constant_fold.cpp:178.)
+  _C._jit_pass_onnx_node_shape_type_inference(node, params_dict, opset_version)
+/usr/local/lib/python3.13/dist-packages/torch/onnx/_internal/torchscript_exporter/symbolic_opset9.py:4604: UserWarning: Exporting a model to ONNX with a batch_size other than 1, with a variable length with GRU can cause an error when running the ONNX model with a different batch size. Make sure to save the model with a batch size of 1, or define the initial states (h0/c0) as inputs of the model. 
+  return _generic_rnn(
+/usr/local/lib/python3.13/dist-packages/torch/onnx/_internal/torchscript_exporter/utils.py:712: UserWarning: Constant folding - Only steps=1 can be constant folded for opset >= 10 onnx::Slice op. Constant folding not applied. (Triggered internally at /__w/pytorch/pytorch/torch/csrc/jit/passes/onnx/constant_fold.cpp:178.)
+  _C._jit_pass_onnx_graph_shape_type_inference(
+/usr/local/lib/python3.13/dist-packages/torch/onnx/_internal/torchscript_exporter/utils.py:1185: UserWarning: Constant folding - Only steps=1 can be constant folded for opset >= 10 onnx::Slice op. Constant folding not applied. (Triggered internally at /__w/pytorch/pytorch/torch/csrc/jit/passes/onnx/constant_fold.cpp:178.)
+  _C._jit_pass_onnx_graph_shape_type_inference(
+[ensemble] Exported fused ONNX (5 folds, mode=logit_avg, opset=17): /content/drive/MyDrive/Jumpvex_exp058_Out/models/studio_ensemble_v20.onnx (1.598 MB, max_abs_diff=5.72e-06)
+
+--- arm_a_export_verify.log ---
+VERIFIED OK: JVX9(v1, in=24, out=19, blk=5, h=32) | ONNX v20 diff=1.79e-07
+
+--- arm_a_flight_recorder.log ---
+Flight Recorder: wrote training/experiments/runs/kaggle-dualarm-a-20261215-165445.json and rebuilt .agent/memory/TRAINING_LOG.md (71 runs)
+
+--- arm_a_merge_oof.log ---
+[merge_oof] Excluded 16 IJRC records (is_ijrc==1); 340 records remaining
+
+--- arm_a_oof_fold_0.log ---
+[v20] Excluded 16 IJRC videos (is_ijrc==1); 340 records remaining
+[v20] Loaded JGT-v12 30Hz Teacher archive training/dataset/jgt_v12_full_30hz_distill.npz: 172 teacher stems, 99 matched positive videos (jgt_w=0.25, amask_w=0.00, ss_w=0.00, tier1_boost=1.35, win_s=2.0)
+[v20] Loaded Full Arsenal Extra Train: 2824 clips | tiers={'tier_3a_gold_human': 188, 'tier_3b_silver_teacher': 410, 'tier_3c_pure_hard_neg': 2226} | extra_jgt_targets=598
+[v20] OOF fold 1/5 on cuda (272 train, 68 val) hp={'lr': 0.0008, 'warmup_epochs': 5, 'pos_weight': 4.2, 'focal_gamma': 0.25, 'count_loss_weight': 0.35, 'studio_arch': 'v20', 'use_ema': True, 'hard_neg_mult': 3.5, 'margin_weight': 3.5, 'shuffle_loss_weight': 0.75, 'shuffle_veto_scale': 5.5, 'shuffle_veto_thresh': 0.35, 'weight_decay': 0.03, 'p_audio_dropout': 0.35, 'p_ch19_drop': 0.0, 'head_dropout': 0.45, 'studio_hidden': 48, 'feature_noise_std': 0.06, 'time_mask_prob': 0.1, 'p_wrist_y_drop': 0.0, 'p_extra24_drop': 0.25, 'p_low_lift_aug': 0.35, 'ckpt_min_agg80': 0.25, 'p_time_stretch': 0.0, 'valley_weight': 0.0, 'ohem_top_frac': 0.0, 'supcon_weight': 0.025, 'supcon_temp': 0.1, 'supcon_proj_dim': 32, 'group_dro_eta': 0.0, 'swa_start_frac': 0.0, 'soup_top_k': 1, 'low_lift_scale_min': 0.4, 'expected_count_weight': 0.0, 'global_gatekeeper': True, 'clip_gate_weight': 0.35, 'gate_bias_scale': 0.0, 'ssl_pretrain_epochs': 25, 'ssl_mask_ratio': 0.3, 'distill_alpha': 0.3, 'distill_temp': 2.0, 'jgt_distill_weight': 0.25, 'jgt_distill_amask_weight': 0.0, 'jgt_distill_ss_veto_weight': 0.0, 'jgt_window_sec': 2.0, 'jgt_warmup_epochs': 5, 'neg_lse_weight': 0.15, 'neg_lse_beta': 4.0, 'neg_lse_margin': -2.45, 'neg_lse_topk_frac': 0.1, 'shuf_fp_boost': 0.0, 'exclude_ijrc': True}
+Reviewed zero-jump overrides: VID_20261123_040935_458.mp4, VID_20261123_040935_458.mp4#mlkit, VID_20261123_041057_815.mp4, VID_20261123_041057_815.mp4#mlkit, VID_20261123_041108_722.mp4, VID_20261123_041108_722.mp4#mlkit, VID_20261128_045742_748.mp4, VID_20261128_045742_748.mp4#mlkit, VID_20261128_045755_315.mp4, VID_20261128_045755_315.mp4#mlkit, VID_20261128_050126_992.mp4, VID_20261128_050126_992.mp4#mlkit, VID_20261128_080649_574.mp4, VID_20261128_080649_574.mp4#mlkit, VID_20261128_081347_668.mp4, VID_20261128_081347_668.mp4#mlkit, VID_20261128_081358_723.mp4, VID_20261128_081358_723.mp4#mlkit, VID_20261128_082045_942.mp4, VID_20261128_082045_942.mp4#mlkit, VID_20261128_082719_773.mp4, VID_20261128_082719_773.mp4#mlkit, VID_20261128_110618_416.mp4, VID_20261128_110618_416.mp4#mlkit, VID_20261128_111710_824.mp4, VID_20261128_111710_824.mp4#mlkit, VID_20261128_111723_059.mp4, VID_20261128_111723_059.mp4#mlkit, VID_20261128_111750_386.mp4, VID_20261128_111750_386.mp4#mlkit, VID_20261128_111820_876.mp4, VID_20261128_111820_876.mp4#mlkit, VID_20261128_111908_653.mp4, VID_20261128_111908_653.mp4#mlkit, VID_20261128_111930_145.mp4, VID_20261128_111930_145.mp4#mlkit, VID_20261128_112031_395.mp4, VID_20261128_112031_395.mp4#mlkit, VID_20261128_112129_393.mp4, VID_20261128_112129_393.mp4#mlkit, VID_20261128_112142_780.mp4, VID_20261128_112142_780.mp4#mlkit, VID_20261128_112219_679.mp4, VID_20261128_112219_679.mp4#mlkit, VID_20261128_112233_079.mp4, VID_20261128_112233_079.mp4#mlkit, VID_20261128_112307_618.mp4, VID_20261128_112307_618.mp4#mlkit, 1_one_shot_terang_depan_0jump.mp4, 1_one_shot_terang_depan_0jump.mp4#mlkit, 2_oneshot_redup_sarung_0jump.mp4, 2_oneshot_redup_sarung_0jump.mp4#mlkit, 3_oneshot_samping_0jump.mp4, 3_oneshot_samping_0jump.mp4#mlkit, VID_20261211_105416_745.mp4, VID_20261211_105416_745.mp4#mlkit, VID_20261211_105456_950.mp4, VID_20261211_105456_950.mp4#mlkit, VID_20261211_115532_244.mp4, VID_20261211_115532_244.mp4#mlkit, SaveInta.com_AQM4MHwEUcHo4bZMhy6WOMme0OCIXsVYeZK_UHWYfdLUZFSA.mp4, SaveInta.com_AQM4MHwEUcHo4bZMhy6WOMme0OCIXsVYeZK_UHWYfdLUZFSA.mp4#mlkit, SaveInta.com_AQMf76G1ACQ5Cgta2XcAL_f7_j_9suWhb6T_yvE0Og9_zWB4.mp4, SaveInta.com_AQMf76G1ACQ5Cgta2XcAL_f7_j_9suWhb6T_yvE0Og9_zWB4.mp4#mlkit, SaveInta.com_AQNQ_-CPyXrhDKRineYX5XfWoqqEFtX7C76_fSU61dqN9hIw.mp4, SaveInta.com_AQNQ_-CPyXrhDKRineYX5XfWoqqEFtX7C76_fSU61dqN9hIw.mp4#mlkit, SaveInta.com_AQO0Vaq9yc66m-B4mB8RmKeCD0kaLhbIssr_HaPkyP7p9KRo.mp4, SaveInta.com_AQO0Vaq9yc66m-B4mB8RmKeCD0kaLhbIssr_HaPkyP7p9KRo.mp4#mlkit, SaveInta.com_AQPT0tJASUuL5TyK_byFZV27IPGS5AQaltH_u32MAffTbfF0.mp4, SaveInta.com_AQPT0tJASUuL5TyK_byFZV27IPGS5AQaltH_u32MAffTbfF0.mp4#mlkit, SaveInta.com_AQPcMyuu9sEkYPMZEk5wmtpWrDIxa54A8GX_imX8MWM6ZdeE.mp4, SaveInta.com_AQPcMyuu9sEkYPMZEk5wmtpWrDIxa54A8GX_imX8MWM6ZdeE.mp4#mlkit, SaveInta.com_AQPtWX675E7M_gQzo13BIQ5Y-4SCvwDqDa7_9KkmaCVorjOo.mp4, SaveInta.com_AQPtWX675E7M_gQzo13BIQ5Y-4SCvwDqDa7_9KkmaCVorjOo.mp4#mlkit, VID_20261213_071856_406.mp4, VID_20261213_071856_406.mp4#mlkit, batch_process.mp4, batch_process.mp4#mlkit, batch_process_2.mp4, batch_process_2.mp4#mlkit
+[v20] Extra Train attached: 2824 clips -> 19726 windows | draw=800/epoch neg_ratio=0.65
+[v20] SSL pretrain epoch=1/25 mask_ratio=0.30 mse=1.9437
+[v20] SSL pretrain epoch=10/25 mask_ratio=0.30 mse=0.6301
+[v20] SSL pretrain epoch=20/25 mask_ratio=0.30 mse=0.5246
+[v20] SSL pretrain epoch=25/25 mask_ratio=0.30 mse=0.4939
+Reviewed zero-jump overrides: VID_20261128_050035_626.mp4, VID_20261128_050035_626.mp4#mlkit, VID_20261128_081158_870.mp4, VID_20261128_081158_870.mp4#mlkit, VID_20261128_112005_510.mp4, VID_20261128_112005_510.mp4#mlkit, VID_20261128_112922_562.mp4, VID_20261128_112922_562.mp4#mlkit, SaveInta.com_AQNu0o67Y14aWMK8Xac4ZeppgCZSPivZKkA_12MF_bIooxLw.mp4, SaveInta.com_AQNu0o67Y14aWMK8Xac4ZeppgCZSPivZKkA_12MF_bIooxLw.mp4#mlkit
+[v20] epoch=1/55 lr=2.67e-04 train=2.5684 (focal=0.4500 count=0.2977 margin=1.0442 shuf=0.4099 sc=0.1047 gate=0.2620 jgt=0.0000 nlse=0.0000) val=1.1474 val_shuf=0.7269 val_max_p=0.349 val_pos_ratio=0.00 val_agg80=0.00 val_neg_max=0.196 val_neg_fp50=0.0000 ckpt_score=-0.7458
+[v20] epoch=10/55 lr=7.81e-04 train=0.7559 (focal=0.0986 count=0.2307 margin=0.0105 shuf=0.1883 sc=0.0947 gate=0.0823 jgt=0.0488 nlse=0.0021) val=1.1350 val_shuf=0.2729 val_max_p=0.822 val_pos_ratio=2.63 val_agg80=0.00 val_neg_max=0.636 val_neg_fp50=0.0126 ckpt_score=-0.8383
+[v20] epoch=20/55 lr=6.40e-04 train=0.6948 (focal=0.0830 count=0.1928 margin=0.0106 shuf=0.1741 sc=0.0934 gate=0.0783 jgt=0.0585 nlse=0.0040) val=1.2324 val_shuf=0.2512 val_max_p=0.968 val_pos_ratio=2.54 val_agg80=0.21 val_neg_max=0.813 val_neg_fp50=0.0161 ckpt_score=-0.8699
+[v20] epoch=30/55 lr=4.12e-04 train=0.6757 (focal=0.0809 count=0.1872 margin=0.0095 shuf=0.1707 sc=0.0931 gate=0.0776 jgt=0.0529 nlse=0.0037) val=1.2486 val_shuf=0.2623 val_max_p=0.984 val_pos_ratio=2.46 val_agg80=0.39 val_neg_max=0.860 val_neg_fp50=0.0151 ckpt_score=-0.7959
+[v20] epoch=40/55 lr=1.84e-04 train=0.6540 (focal=0.0781 count=0.1823 margin=0.0080 shuf=0.1656 sc=0.0924 gate=0.0762 jgt=0.0483 nlse=0.0031) val=1.2840 val_shuf=0.2847 val_max_p=0.988 val_pos_ratio=2.41 val_agg80=0.44 val_neg_max=0.885 val_neg_fp50=0.0161 ckpt_score=-0.8106
+[v20] epoch=50/55 lr=4.30e-05 train=0.6529 (focal=0.0773 count=0.1835 margin=0.0072 shuf=0.1657 sc=0.0924 gate=0.0759 jgt=0.0478 nlse=0.0030) val=1.3032 val_shuf=0.2918 val_max_p=0.988 val_pos_ratio=2.39 val_agg80=0.45 val_neg_max=0.890 val_neg_fp50=0.0169 ckpt_score=-0.8290
+[v20] epoch=55/55 lr=2.40e-05 train=0.6413 (focal=0.0748 count=0.1809 margin=0.0058 shuf=0.1637 sc=0.0921 gate=0.0755 jgt=0.0461 nlse=0.0023) val=1.3015 val_shuf=0.2907 val_max_p=0.988 val_pos_ratio=2.40 val_agg80=0.45 val_neg_max=0.892 val_neg_fp50=0.0172 ckpt_score=-0.8285
+[v20] selected best_epoch=32/55 (ckpt_min_epoch=15) best_score=-0.7835 best_val=1.2401 best_agg80=0.41 best_neg_max=0.868 best_neg_fp50=0.0150
+[v20] Saved fold Studio checkpoint to /content/drive/MyDrive/Jumpvex_exp058_Out/models/studio_fold0.pt
+
+--- arm_a_oof_fold_1.log ---
+[v20] Excluded 16 IJRC videos (is_ijrc==1); 340 records remaining
+[v20] Loaded JGT-v12 30Hz Teacher archive training/dataset/jgt_v12_full_30hz_distill.npz: 172 teacher stems, 99 matched positive videos (jgt_w=0.25, amask_w=0.00, ss_w=0.00, tier1_boost=1.35, win_s=2.0)
+[v20] Loaded Full Arsenal Extra Train: 2824 clips | tiers={'tier_3a_gold_human': 188, 'tier_3b_silver_teacher': 410, 'tier_3c_pure_hard_neg': 2226} | extra_jgt_targets=598
+[v20] OOF fold 2/5 on cuda (272 train, 68 val) hp={'lr': 0.0008, 'warmup_epochs': 5, 'pos_weight': 4.2, 'focal_gamma': 0.25, 'count_loss_weight': 0.35, 'studio_arch': 'v20', 'use_ema': True, 'hard_neg_mult': 3.5, 'margin_weight': 3.5, 'shuffle_loss_weight': 0.75, 'shuffle_veto_scale': 5.5, 'shuffle_veto_thresh': 0.35, 'weight_decay': 0.03, 'p_audio_dropout': 0.35, 'p_ch19_drop': 0.0, 'head_dropout': 0.45, 'studio_hidden': 48, 'feature_noise_std': 0.06, 'time_mask_prob': 0.1, 'p_wrist_y_drop': 0.0, 'p_extra24_drop': 0.25, 'p_low_lift_aug': 0.35, 'ckpt_min_agg80': 0.25, 'p_time_stretch': 0.0, 'valley_weight': 0.0, 'ohem_top_frac': 0.0, 'supcon_weight': 0.025, 'supcon_temp': 0.1, 'supcon_proj_dim': 32, 'group_dro_eta': 0.0, 'swa_start_frac': 0.0, 'soup_top_k': 1, 'low_lift_scale_min': 0.4, 'expected_count_weight': 0.0, 'global_gatekeeper': True, 'clip_gate_weight': 0.35, 'gate_bias_scale': 0.0, 'ssl_pretrain_epochs': 25, 'ssl_mask_ratio': 0.3, 'distill_alpha': 0.3, 'distill_temp': 2.0, 'jgt_distill_weight': 0.25, 'jgt_distill_amask_weight': 0.0, 'jgt_distill_ss_veto_weight': 0.0, 'jgt_window_sec': 2.0, 'jgt_warmup_epochs': 5, 'neg_lse_weight': 0.15, 'neg_lse_beta': 4.0, 'neg_lse_margin': -2.45, 'neg_lse_topk_frac': 0.1, 'shuf_fp_boost': 0.0, 'exclude_ijrc': True}
+Reviewed zero-jump overrides: VID_20261123_040935_458.mp4, VID_20261123_040935_458.mp4#mlkit, VID_20261128_045742_748.mp4, VID_20261128_045742_748.mp4#mlkit, VID_20261128_045755_315.mp4, VID_20261128_045755_315.mp4#mlkit, VID_20261128_050035_626.mp4, VID_20261128_050035_626.mp4#mlkit, VID_20261128_050126_992.mp4, VID_20261128_050126_992.mp4#mlkit, VID_20261128_080649_574.mp4, VID_20261128_080649_574.mp4#mlkit, VID_20261128_081158_870.mp4, VID_20261128_081158_870.mp4#mlkit, VID_20261128_081347_668.mp4, VID_20261128_081347_668.mp4#mlkit, VID_20261128_081358_723.mp4, VID_20261128_081358_723.mp4#mlkit, VID_20261128_082045_942.mp4, VID_20261128_082045_942.mp4#mlkit, VID_20261128_082719_773.mp4, VID_20261128_082719_773.mp4#mlkit, VID_20261128_110618_416.mp4, VID_20261128_110618_416.mp4#mlkit, VID_20261128_111710_824.mp4, VID_20261128_111710_824.mp4#mlkit, VID_20261128_111723_059.mp4, VID_20261128_111723_059.mp4#mlkit, VID_20261128_111750_386.mp4, VID_20261128_111750_386.mp4#mlkit, VID_20261128_111820_876.mp4, VID_20261128_111820_876.mp4#mlkit, VID_20261128_111908_653.mp4, VID_20261128_111908_653.mp4#mlkit, VID_20261128_111930_145.mp4, VID_20261128_111930_145.mp4#mlkit, VID_20261128_112005_510.mp4, VID_20261128_112005_510.mp4#mlkit, VID_20261128_112031_395.mp4, VID_20261128_112031_395.mp4#mlkit, VID_20261128_112142_780.mp4, VID_20261128_112142_780.mp4#mlkit, VID_20261128_112219_679.mp4, VID_20261128_112219_679.mp4#mlkit, VID_20261128_112233_079.mp4, VID_20261128_112233_079.mp4#mlkit, VID_20261128_112307_618.mp4, VID_20261128_112307_618.mp4#mlkit, VID_20261128_112922_562.mp4, VID_20261128_112922_562.mp4#mlkit, 2_oneshot_redup_sarung_0jump.mp4, 2_oneshot_redup_sarung_0jump.mp4#mlkit, 3_oneshot_samping_0jump.mp4, 3_oneshot_samping_0jump.mp4#mlkit, VID_20261211_105416_745.mp4, VID_20261211_105416_745.mp4#mlkit, VID_20261211_105456_950.mp4, VID_20261211_105456_950.mp4#mlkit, VID_20261211_115532_244.mp4, VID_20261211_115532_244.mp4#mlkit, SaveInta.com_AQM4MHwEUcHo4bZMhy6WOMme0OCIXsVYeZK_UHWYfdLUZFSA.mp4, SaveInta.com_AQM4MHwEUcHo4bZMhy6WOMme0OCIXsVYeZK_UHWYfdLUZFSA.mp4#mlkit, SaveInta.com_AQMf76G1ACQ5Cgta2XcAL_f7_j_9suWhb6T_yvE0Og9_zWB4.mp4, SaveInta.com_AQMf76G1ACQ5Cgta2XcAL_f7_j_9suWhb6T_yvE0Og9_zWB4.mp4#mlkit, SaveInta.com_AQNQ_-CPyXrhDKRineYX5XfWoqqEFtX7C76_fSU61dqN9hIw.mp4, SaveInta.com_AQNQ_-CPyXrhDKRineYX5XfWoqqEFtX7C76_fSU61dqN9hIw.mp4#mlkit, SaveInta.com_AQNu0o67Y14aWMK8Xac4ZeppgCZSPivZKkA_12MF_bIooxLw.mp4, SaveInta.com_AQNu0o67Y14aWMK8Xac4ZeppgCZSPivZKkA_12MF_bIooxLw.mp4#mlkit, SaveInta.com_AQO0Vaq9yc66m-B4mB8RmKeCD0kaLhbIssr_HaPkyP7p9KRo.mp4, SaveInta.com_AQO0Vaq9yc66m-B4mB8RmKeCD0kaLhbIssr_HaPkyP7p9KRo.mp4#mlkit, SaveInta.com_AQPT0tJASUuL5TyK_byFZV27IPGS5AQaltH_u32MAffTbfF0.mp4, SaveInta.com_AQPT0tJASUuL5TyK_byFZV27IPGS5AQaltH_u32MAffTbfF0.mp4#mlkit, SaveInta.com_AQPcMyuu9sEkYPMZEk5wmtpWrDIxa54A8GX_imX8MWM6ZdeE.mp4, SaveInta.com_AQPcMyuu9sEkYPMZEk5wmtpWrDIxa54A8GX_imX8MWM6ZdeE.mp4#mlkit, SaveInta.com_AQPtWX675E7M_gQzo13BIQ5Y-4SCvwDqDa7_9KkmaCVorjOo.mp4, SaveInta.com_AQPtWX675E7M_gQzo13BIQ5Y-4SCvwDqDa7_9KkmaCVorjOo.mp4#mlkit, batch_process.mp4, batch_process.mp4#mlkit, batch_process_2.mp4, batch_process_2.mp4#mlkit
+[v20] Extra Train attached: 2824 clips -> 19726 windows | draw=800/epoch neg_ratio=0.65
+[v20] SSL pretrain epoch=1/25 mask_ratio=0.30 mse=1.8700
+[v20] SSL pretrain epoch=10/25 mask_ratio=0.30 mse=0.6287
+[v20] SSL pretrain epoch=20/25 mask_ratio=0.30 mse=0.5294
+[v20] SSL pretrain epoch=25/25 mask_ratio=0.30 mse=0.5019
+Reviewed zero-jump overrides: VID_20261123_041057_815.mp4, VID_20261123_041057_815.mp4#mlkit, VID_20261123_041108_722.mp4, VID_20261123_041108_722.mp4#mlkit, VID_20261128_112129_393.mp4, VID_20261128_112129_393.mp4#mlkit, 1_one_shot_terang_depan_0jump.mp4, 1_one_shot_terang_depan_0jump.mp4#mlkit, VID_20261213_071856_406.mp4, VID_20261213_071856_406.mp4#mlkit
+[v20] epoch=1/55 lr=2.67e-04 train=2.6405 (focal=0.4782 count=0.3015 margin=1.1199 shuf=0.4368 sc=0.1044 gate=0.1997 jgt=0.0000 nlse=0.0000) val=0.9924 val_shuf=0.5661 val_max_p=0.355 val_pos_ratio=0.00 val_agg80=0.00 val_neg_max=0.198 val_neg_fp50=0.0000 ckpt_score=-0.6451
+[v20] epoch=10/55 lr=7.81e-04 train=0.7849 (focal=0.1159 count=0.2359 margin=0.0136 shuf=0.1927 sc=0.0943 gate=0.0847 jgt=0.0451 nlse=0.0028) val=0.6316 val_shuf=0.2559 val_max_p=0.793 val_pos_ratio=1.64 val_agg80=0.00 val_neg_max=0.710 val_neg_fp50=0.0107 ckpt_score=-0.5027
+[v20] epoch=20/55 lr=6.40e-04 train=0.7333 (focal=0.1010 count=0.2076 margin=0.0098 shuf=0.1781 sc=0.0930 gate=0.0798 jgt=0.0603 nlse=0.0039) val=0.6620 val_shuf=0.2202 val_max_p=0.897 val_pos_ratio=2.60 val_agg80=0.13 val_neg_max=0.840 val_neg_fp50=0.0123 ckpt_score=-0.5373
+[v20] epoch=30/55 lr=4.12e-04 train=0.7007 (focal=0.0948 count=0.1973 margin=0.0087 shuf=0.1727 sc=0.0925 gate=0.0778 jgt=0.0540 nlse=0.0031) val=0.7130 val_shuf=0.2309 val_max_p=0.951 val_pos_ratio=2.57 val_agg80=0.34 val_neg_max=0.877 val_neg_fp50=0.0122 ckpt_score=-0.4613
+[v20] epoch=40/55 lr=1.84e-04 train=0.6729 (focal=0.0888 count=0.1931 margin=0.0073 shuf=0.1649 sc=0.0915 gate=0.0760 jgt=0.0485 nlse=0.0028) val=0.7538 val_shuf=0.2468 val_max_p=0.964 val_pos_ratio=2.53 val_agg80=0.41 val_neg_max=0.889 val_neg_fp50=0.0129 ckpt_score=-0.4595
+[v20] epoch=50/55 lr=4.30e-05 train=0.6669 (focal=0.0889 count=0.1903 margin=0.0068 shuf=0.1637 sc=0.0913 gate=0.0757 jgt=0.0478 nlse=0.0026) val=0.7668 val_shuf=0.2510 val_max_p=0.969 val_pos_ratio=2.52 val_agg80=0.44 val_neg_max=0.895 val_neg_fp50=0.0125 ckpt_score=-0.4526
+[v20] epoch=55/55 lr=2.40e-05 train=0.6668 (focal=0.0895 count=0.1914 margin=0.0048 shuf=0.1648 sc=0.0915 gate=0.0758 jgt=0.0469 nlse=0.0021) val=0.7700 val_shuf=0.2550 val_max_p=0.969 val_pos_ratio=2.52 val_agg80=0.44 val_neg_max=0.897 val_neg_fp50=0.0126 ckpt_score=-0.4545
+[v20] selected best_epoch=49/55 (ckpt_min_epoch=15) best_score=-0.4516 best_val=0.7681 best_agg80=0.44 best_neg_max=0.894 best_neg_fp50=0.0125
+[v20] Saved fold Studio checkpoint to /content/drive/MyDrive/Jumpvex_exp058_Out/models/studio_fold1.pt
+
+--- arm_a_oof_fold_2.log ---
+[v20] Excluded 16 IJRC videos (is_ijrc==1); 340 records remaining
+[v20] Loaded JGT-v12 30Hz Teacher archive training/dataset/jgt_v12_full_30hz_distill.npz: 172 teacher stems, 99 matched positive videos (jgt_w=0.25, amask_w=0.00, ss_w=0.00, tier1_boost=1.35, win_s=2.0)
+[v20] Loaded Full Arsenal Extra Train: 2824 clips | tiers={'tier_3a_gold_human': 188, 'tier_3b_silver_teacher': 410, 'tier_3c_pure_hard_neg': 2226} | extra_jgt_targets=598
+[v20] OOF fold 3/5 on cuda (272 train, 68 val) hp={'lr': 0.0008, 'warmup_epochs': 5, 'pos_weight': 4.2, 'focal_gamma': 0.25, 'count_loss_weight': 0.35, 'studio_arch': 'v20', 'use_ema': True, 'hard_neg_mult': 3.5, 'margin_weight': 3.5, 'shuffle_loss_weight': 0.75, 'shuffle_veto_scale': 5.5, 'shuffle_veto_thresh': 0.35, 'weight_decay': 0.03, 'p_audio_dropout': 0.35, 'p_ch19_drop': 0.0, 'head_dropout': 0.45, 'studio_hidden': 48, 'feature_noise_std': 0.06, 'time_mask_prob': 0.1, 'p_wrist_y_drop': 0.0, 'p_extra24_drop': 0.25, 'p_low_lift_aug': 0.35, 'ckpt_min_agg80': 0.25, 'p_time_stretch': 0.0, 'valley_weight': 0.0, 'ohem_top_frac': 0.0, 'supcon_weight': 0.025, 'supcon_temp': 0.1, 'supcon_proj_dim': 32, 'group_dro_eta': 0.0, 'swa_start_frac': 0.0, 'soup_top_k': 1, 'low_lift_scale_min': 0.4, 'expected_count_weight': 0.0, 'global_gatekeeper': True, 'clip_gate_weight': 0.35, 'gate_bias_scale': 0.0, 'ssl_pretrain_epochs': 25, 'ssl_mask_ratio': 0.3, 'distill_alpha': 0.3, 'distill_temp': 2.0, 'jgt_distill_weight': 0.25, 'jgt_distill_amask_weight': 0.0, 'jgt_distill_ss_veto_weight': 0.0, 'jgt_window_sec': 2.0, 'jgt_warmup_epochs': 5, 'neg_lse_weight': 0.15, 'neg_lse_beta': 4.0, 'neg_lse_margin': -2.45, 'neg_lse_topk_frac': 0.1, 'shuf_fp_boost': 0.0, 'exclude_ijrc': True}
+Reviewed zero-jump overrides: VID_20261123_041057_815.mp4, VID_20261123_041057_815.mp4#mlkit, VID_20261123_041108_722.mp4, VID_20261123_041108_722.mp4#mlkit, VID_20261128_050035_626.mp4, VID_20261128_050035_626.mp4#mlkit, VID_20261128_050126_992.mp4, VID_20261128_050126_992.mp4#mlkit, VID_20261128_080649_574.mp4, VID_20261128_080649_574.mp4#mlkit, VID_20261128_081158_870.mp4, VID_20261128_081158_870.mp4#mlkit, VID_20261128_082045_942.mp4, VID_20261128_082045_942.mp4#mlkit, VID_20261128_082719_773.mp4, VID_20261128_082719_773.mp4#mlkit, VID_20261128_110618_416.mp4, VID_20261128_110618_416.mp4#mlkit, VID_20261128_111723_059.mp4, VID_20261128_111723_059.mp4#mlkit, VID_20261128_111750_386.mp4, VID_20261128_111750_386.mp4#mlkit, VID_20261128_111820_876.mp4, VID_20261128_111820_876.mp4#mlkit, VID_20261128_111908_653.mp4, VID_20261128_111908_653.mp4#mlkit, VID_20261128_112005_510.mp4, VID_20261128_112005_510.mp4#mlkit, VID_20261128_112031_395.mp4, VID_20261128_112031_395.mp4#mlkit, VID_20261128_112129_393.mp4, VID_20261128_112129_393.mp4#mlkit, VID_20261128_112142_780.mp4, VID_20261128_112142_780.mp4#mlkit, VID_20261128_112219_679.mp4, VID_20261128_112219_679.mp4#mlkit, VID_20261128_112233_079.mp4, VID_20261128_112233_079.mp4#mlkit, VID_20261128_112307_618.mp4, VID_20261128_112307_618.mp4#mlkit, VID_20261128_112922_562.mp4, VID_20261128_112922_562.mp4#mlkit, 1_one_shot_terang_depan_0jump.mp4, 1_one_shot_terang_depan_0jump.mp4#mlkit, 3_oneshot_samping_0jump.mp4, 3_oneshot_samping_0jump.mp4#mlkit, VID_20261211_105416_745.mp4, VID_20261211_105416_745.mp4#mlkit, VID_20261211_105456_950.mp4, VID_20261211_105456_950.mp4#mlkit, VID_20261211_115532_244.mp4, VID_20261211_115532_244.mp4#mlkit, SaveInta.com_AQM4MHwEUcHo4bZMhy6WOMme0OCIXsVYeZK_UHWYfdLUZFSA.mp4, SaveInta.com_AQM4MHwEUcHo4bZMhy6WOMme0OCIXsVYeZK_UHWYfdLUZFSA.mp4#mlkit, SaveInta.com_AQMf76G1ACQ5Cgta2XcAL_f7_j_9suWhb6T_yvE0Og9_zWB4.mp4, SaveInta.com_AQMf76G1ACQ5Cgta2XcAL_f7_j_9suWhb6T_yvE0Og9_zWB4.mp4#mlkit, SaveInta.com_AQNu0o67Y14aWMK8Xac4ZeppgCZSPivZKkA_12MF_bIooxLw.mp4, SaveInta.com_AQNu0o67Y14aWMK8Xac4ZeppgCZSPivZKkA_12MF_bIooxLw.mp4#mlkit, SaveInta.com_AQO0Vaq9yc66m-B4mB8RmKeCD0kaLhbIssr_HaPkyP7p9KRo.mp4, SaveInta.com_AQO0Vaq9yc66m-B4mB8RmKeCD0kaLhbIssr_HaPkyP7p9KRo.mp4#mlkit, SaveInta.com_AQPT0tJASUuL5TyK_byFZV27IPGS5AQaltH_u32MAffTbfF0.mp4, SaveInta.com_AQPT0tJASUuL5TyK_byFZV27IPGS5AQaltH_u32MAffTbfF0.mp4#mlkit, SaveInta.com_AQPcMyuu9sEkYPMZEk5wmtpWrDIxa54A8GX_imX8MWM6ZdeE.mp4, SaveInta.com_AQPcMyuu9sEkYPMZEk5wmtpWrDIxa54A8GX_imX8MWM6ZdeE.mp4#mlkit, SaveInta.com_AQPtWX675E7M_gQzo13BIQ5Y-4SCvwDqDa7_9KkmaCVorjOo.mp4, SaveInta.com_AQPtWX675E7M_gQzo13BIQ5Y-4SCvwDqDa7_9KkmaCVorjOo.mp4#mlkit, VID_20261213_071856_406.mp4, VID_20261213_071856_406.mp4#mlkit, batch_process.mp4, batch_process.mp4#mlkit
+[v20] Extra Train attached: 2824 clips -> 19726 windows | draw=800/epoch neg_ratio=0.65
+[v20] SSL pretrain epoch=1/25 mask_ratio=0.30 mse=1.9733
+[v20] SSL pretrain epoch=10/25 mask_ratio=0.30 mse=0.6437
+[v20] SSL pretrain epoch=20/25 mask_ratio=0.30 mse=0.5217
+[v20] SSL pretrain epoch=25/25 mask_ratio=0.30 mse=0.5014
+Reviewed zero-jump overrides: VID_20261123_040935_458.mp4, VID_20261123_040935_458.mp4#mlkit, VID_20261128_045742_748.mp4, VID_20261128_045742_748.mp4#mlkit, VID_20261128_045755_315.mp4, VID_20261128_045755_315.mp4#mlkit, VID_20261128_081347_668.mp4, VID_20261128_081347_668.mp4#mlkit, VID_20261128_081358_723.mp4, VID_20261128_081358_723.mp4#mlkit, VID_20261128_111710_824.mp4, VID_20261128_111710_824.mp4#mlkit, VID_20261128_111930_145.mp4, VID_20261128_111930_145.mp4#mlkit, 2_oneshot_redup_sarung_0jump.mp4, 2_oneshot_redup_sarung_0jump.mp4#mlkit, SaveInta.com_AQNQ_-CPyXrhDKRineYX5XfWoqqEFtX7C76_fSU61dqN9hIw.mp4, SaveInta.com_AQNQ_-CPyXrhDKRineYX5XfWoqqEFtX7C76_fSU61dqN9hIw.mp4#mlkit, batch_process_2.mp4, batch_process_2.mp4#mlkit
+[v20] epoch=1/55 lr=2.67e-04 train=2.8110 (focal=0.5597 count=0.2953 margin=1.2410 shuf=0.4402 sc=0.1051 gate=0.1697 jgt=0.0000 nlse=0.0000) val=0.8623 val_shuf=0.5029 val_max_p=0.417 val_pos_ratio=0.00 val_agg80=0.00 val_neg_max=0.203 val_neg_fp50=0.0000 ckpt_score=-0.5605
+[v20] epoch=10/55 lr=7.81e-04 train=0.8131 (focal=0.1227 count=0.2447 margin=0.0125 shuf=0.1989 sc=0.0946 gate=0.0865 jgt=0.0500 nlse=0.0032) val=0.5836 val_shuf=0.2095 val_max_p=0.683 val_pos_ratio=1.32 val_agg80=0.00 val_neg_max=0.567 val_neg_fp50=0.0003 ckpt_score=-0.3814
+[v20] epoch=20/55 lr=6.40e-04 train=0.7485 (focal=0.1055 count=0.2134 margin=0.0112 shuf=0.1785 sc=0.0926 gate=0.0802 jgt=0.0628 nlse=0.0042) val=0.5621 val_shuf=0.1741 val_max_p=0.880 val_pos_ratio=2.40 val_agg80=0.02 val_neg_max=0.807 val_neg_fp50=0.0013 ckpt_score=-0.4269
+[v20] epoch=30/55 lr=4.12e-04 train=0.7036 (focal=0.0957 count=0.2004 margin=0.0100 shuf=0.1694 sc=0.0914 gate=0.0777 jgt=0.0552 nlse=0.0038) val=0.6088 val_shuf=0.1773 val_max_p=0.930 val_pos_ratio=2.68 val_agg80=0.29 val_neg_max=0.880 val_neg_fp50=0.0023 ckpt_score=-0.3490
+[v20] epoch=40/55 lr=1.84e-04 train=0.6880 (focal=0.0932 count=0.1971 margin=0.0083 shuf=0.1677 sc=0.0913 gate=0.0770 jgt=0.0501 nlse=0.0033) val=0.6363 val_shuf=0.1872 val_max_p=0.951 val_pos_ratio=2.73 val_agg80=0.36 val_neg_max=0.900 val_neg_fp50=0.0029 ckpt_score=-0.3390
+[v20] epoch=50/55 lr=4.30e-05 train=0.6696 (focal=0.0892 count=0.1954 margin=0.0058 shuf=0.1623 sc=0.0907 gate=0.0753 jgt=0.0485 nlse=0.0024) val=0.6429 val_shuf=0.1962 val_max_p=0.956 val_pos_ratio=2.73 val_agg80=0.38 val_neg_max=0.907 val_neg_fp50=0.0032 ckpt_score=-0.3402
+[v20] epoch=55/55 lr=2.40e-05 train=0.6821 (focal=0.0945 count=0.1954 margin=0.0073 shuf=0.1653 sc=0.0909 gate=0.0760 jgt=0.0500 nlse=0.0028) val=0.6461 val_shuf=0.1976 val_max_p=0.959 val_pos_ratio=2.75 val_agg80=0.39 val_neg_max=0.909 val_neg_fp50=0.0034 ckpt_score=-0.3376
+[v20] selected best_epoch=55/55 (ckpt_min_epoch=15) best_score=-0.3376 best_val=0.6461 best_agg80=0.39 best_neg_max=0.909 best_neg_fp50=0.0034
+[v20] Saved fold Studio checkpoint to /content/drive/MyDrive/Jumpvex_exp058_Out/models/studio_fold2.pt
+
+--- arm_a_oof_fold_3.log ---
+[v20] Excluded 16 IJRC videos (is_ijrc==1); 340 records remaining
+[v20] Loaded JGT-v12 30Hz Teacher archive training/dataset/jgt_v12_full_30hz_distill.npz: 172 teacher stems, 99 matched positive videos (jgt_w=0.25, amask_w=0.00, ss_w=0.00, tier1_boost=1.35, win_s=2.0)
+[v20] Loaded Full Arsenal Extra Train: 2824 clips | tiers={'tier_3a_gold_human': 188, 'tier_3b_silver_teacher': 410, 'tier_3c_pure_hard_neg': 2226} | extra_jgt_targets=598
+[v20] OOF fold 4/5 on cuda (272 train, 68 val) hp={'lr': 0.0008, 'warmup_epochs': 5, 'pos_weight': 4.2, 'focal_gamma': 0.25, 'count_loss_weight': 0.35, 'studio_arch': 'v20', 'use_ema': True, 'hard_neg_mult': 3.5, 'margin_weight': 3.5, 'shuffle_loss_weight': 0.75, 'shuffle_veto_scale': 5.5, 'shuffle_veto_thresh': 0.35, 'weight_decay': 0.03, 'p_audio_dropout': 0.35, 'p_ch19_drop': 0.0, 'head_dropout': 0.45, 'studio_hidden': 48, 'feature_noise_std': 0.06, 'time_mask_prob': 0.1, 'p_wrist_y_drop': 0.0, 'p_extra24_drop': 0.25, 'p_low_lift_aug': 0.35, 'ckpt_min_agg80': 0.25, 'p_time_stretch': 0.0, 'valley_weight': 0.0, 'ohem_top_frac': 0.0, 'supcon_weight': 0.025, 'supcon_temp': 0.1, 'supcon_proj_dim': 32, 'group_dro_eta': 0.0, 'swa_start_frac': 0.0, 'soup_top_k': 1, 'low_lift_scale_min': 0.4, 'expected_count_weight': 0.0, 'global_gatekeeper': True, 'clip_gate_weight': 0.35, 'gate_bias_scale': 0.0, 'ssl_pretrain_epochs': 25, 'ssl_mask_ratio': 0.3, 'distill_alpha': 0.3, 'distill_temp': 2.0, 'jgt_distill_weight': 0.25, 'jgt_distill_amask_weight': 0.0, 'jgt_distill_ss_veto_weight': 0.0, 'jgt_window_sec': 2.0, 'jgt_warmup_epochs': 5, 'neg_lse_weight': 0.15, 'neg_lse_beta': 4.0, 'neg_lse_margin': -2.45, 'neg_lse_topk_frac': 0.1, 'shuf_fp_boost': 0.0, 'exclude_ijrc': True}
+Reviewed zero-jump overrides: VID_20261123_040935_458.mp4, VID_20261123_040935_458.mp4#mlkit, VID_20261123_041057_815.mp4, VID_20261123_041057_815.mp4#mlkit, VID_20261123_041108_722.mp4, VID_20261123_041108_722.mp4#mlkit, VID_20261128_045742_748.mp4, VID_20261128_045742_748.mp4#mlkit, VID_20261128_045755_315.mp4, VID_20261128_045755_315.mp4#mlkit, VID_20261128_050035_626.mp4, VID_20261128_050035_626.mp4#mlkit, VID_20261128_050126_992.mp4, VID_20261128_050126_992.mp4#mlkit, VID_20261128_080649_574.mp4, VID_20261128_080649_574.mp4#mlkit, VID_20261128_081158_870.mp4, VID_20261128_081158_870.mp4#mlkit, VID_20261128_081347_668.mp4, VID_20261128_081347_668.mp4#mlkit, VID_20261128_081358_723.mp4, VID_20261128_081358_723.mp4#mlkit, VID_20261128_111710_824.mp4, VID_20261128_111710_824.mp4#mlkit, VID_20261128_111723_059.mp4, VID_20261128_111723_059.mp4#mlkit, VID_20261128_111750_386.mp4, VID_20261128_111750_386.mp4#mlkit, VID_20261128_111908_653.mp4, VID_20261128_111908_653.mp4#mlkit, VID_20261128_111930_145.mp4, VID_20261128_111930_145.mp4#mlkit, VID_20261128_112005_510.mp4, VID_20261128_112005_510.mp4#mlkit, VID_20261128_112031_395.mp4, VID_20261128_112031_395.mp4#mlkit, VID_20261128_112129_393.mp4, VID_20261128_112129_393.mp4#mlkit, VID_20261128_112142_780.mp4, VID_20261128_112142_780.mp4#mlkit, VID_20261128_112219_679.mp4, VID_20261128_112219_679.mp4#mlkit, VID_20261128_112233_079.mp4, VID_20261128_112233_079.mp4#mlkit, VID_20261128_112307_618.mp4, VID_20261128_112307_618.mp4#mlkit, VID_20261128_112922_562.mp4, VID_20261128_112922_562.mp4#mlkit, 1_one_shot_terang_depan_0jump.mp4, 1_one_shot_terang_depan_0jump.mp4#mlkit, 2_oneshot_redup_sarung_0jump.mp4, 2_oneshot_redup_sarung_0jump.mp4#mlkit, VID_20261211_105416_745.mp4, VID_20261211_105416_745.mp4#mlkit, VID_20261211_105456_950.mp4, VID_20261211_105456_950.mp4#mlkit, VID_20261211_115532_244.mp4, VID_20261211_115532_244.mp4#mlkit, SaveInta.com_AQNQ_-CPyXrhDKRineYX5XfWoqqEFtX7C76_fSU61dqN9hIw.mp4, SaveInta.com_AQNQ_-CPyXrhDKRineYX5XfWoqqEFtX7C76_fSU61dqN9hIw.mp4#mlkit, SaveInta.com_AQNu0o67Y14aWMK8Xac4ZeppgCZSPivZKkA_12MF_bIooxLw.mp4, SaveInta.com_AQNu0o67Y14aWMK8Xac4ZeppgCZSPivZKkA_12MF_bIooxLw.mp4#mlkit, SaveInta.com_AQPT0tJASUuL5TyK_byFZV27IPGS5AQaltH_u32MAffTbfF0.mp4, SaveInta.com_AQPT0tJASUuL5TyK_byFZV27IPGS5AQaltH_u32MAffTbfF0.mp4#mlkit, VID_20261213_071856_406.mp4, VID_20261213_071856_406.mp4#mlkit, batch_process.mp4, batch_process.mp4#mlkit, batch_process_2.mp4, batch_process_2.mp4#mlkit
+[v20] Extra Train attached: 2824 clips -> 19726 windows | draw=800/epoch neg_ratio=0.65
+[v20] SSL pretrain epoch=1/25 mask_ratio=0.30 mse=1.9252
+[v20] SSL pretrain epoch=10/25 mask_ratio=0.30 mse=0.6316
+[v20] SSL pretrain epoch=20/25 mask_ratio=0.30 mse=0.5253
+[v20] SSL pretrain epoch=25/25 mask_ratio=0.30 mse=0.5038
+Reviewed zero-jump overrides: VID_20261128_082045_942.mp4, VID_20261128_082045_942.mp4#mlkit, VID_20261128_082719_773.mp4, VID_20261128_082719_773.mp4#mlkit, VID_20261128_110618_416.mp4, VID_20261128_110618_416.mp4#mlkit, VID_20261128_111820_876.mp4, VID_20261128_111820_876.mp4#mlkit, 3_oneshot_samping_0jump.mp4, 3_oneshot_samping_0jump.mp4#mlkit, SaveInta.com_AQM4MHwEUcHo4bZMhy6WOMme0OCIXsVYeZK_UHWYfdLUZFSA.mp4, SaveInta.com_AQM4MHwEUcHo4bZMhy6WOMme0OCIXsVYeZK_UHWYfdLUZFSA.mp4#mlkit, SaveInta.com_AQMf76G1ACQ5Cgta2XcAL_f7_j_9suWhb6T_yvE0Og9_zWB4.mp4, SaveInta.com_AQMf76G1ACQ5Cgta2XcAL_f7_j_9suWhb6T_yvE0Og9_zWB4.mp4#mlkit, SaveInta.com_AQO0Vaq9yc66m-B4mB8RmKeCD0kaLhbIssr_HaPkyP7p9KRo.mp4, SaveInta.com_AQO0Vaq9yc66m-B4mB8RmKeCD0kaLhbIssr_HaPkyP7p9KRo.mp4#mlkit, SaveInta.com_AQPcMyuu9sEkYPMZEk5wmtpWrDIxa54A8GX_imX8MWM6ZdeE.mp4, SaveInta.com_AQPcMyuu9sEkYPMZEk5wmtpWrDIxa54A8GX_imX8MWM6ZdeE.mp4#mlkit, SaveInta.com_AQPtWX675E7M_gQzo13BIQ5Y-4SCvwDqDa7_9KkmaCVorjOo.mp4, SaveInta.com_AQPtWX675E7M_gQzo13BIQ5Y-4SCvwDqDa7_9KkmaCVorjOo.mp4#mlkit
+[v20] epoch=1/55 lr=2.67e-04 train=2.8377 (focal=0.5228 count=0.2999 margin=1.2492 shuf=0.4491 sc=0.1042 gate=0.2124 jgt=0.0000 nlse=0.0000) val=0.8690 val_shuf=0.5802 val_max_p=0.343 val_pos_ratio=0.00 val_agg80=0.00 val_neg_max=0.222 val_neg_fp50=0.0000 ckpt_score=-0.5648
+[v20] epoch=10/55 lr=7.81e-04 train=0.7937 (focal=0.1191 count=0.2384 margin=0.0123 shuf=0.1940 sc=0.0939 gate=0.0860 jgt=0.0469 nlse=0.0030) val=0.5257 val_shuf=0.2235 val_max_p=0.812 val_pos_ratio=1.33 val_agg80=0.00 val_neg_max=0.652 val_neg_fp50=0.0010 ckpt_score=-0.3499
+[v20] epoch=20/55 lr=6.40e-04 train=0.7265 (focal=0.0999 count=0.2061 margin=0.0102 shuf=0.1753 sc=0.0923 gate=0.0796 jgt=0.0588 nlse=0.0044) val=0.5016 val_shuf=0.2099 val_max_p=0.900 val_pos_ratio=2.27 val_agg80=0.05 val_neg_max=0.822 val_neg_fp50=0.0058 ckpt_score=-0.4135
+[v20] epoch=30/55 lr=4.12e-04 train=0.6972 (focal=0.0974 count=0.1963 margin=0.0091 shuf=0.1691 sc=0.0915 gate=0.0773 jgt=0.0530 nlse=0.0036) val=0.4939 val_shuf=0.2047 val_max_p=0.935 val_pos_ratio=2.41 val_agg80=0.20 val_neg_max=0.865 val_neg_fp50=0.0078 ckpt_score=-0.3597
+[v20] epoch=40/55 lr=1.84e-04 train=0.6856 (focal=0.0937 count=0.1942 margin=0.0099 shuf=0.1669 sc=0.0912 gate=0.0765 jgt=0.0494 nlse=0.0038) val=0.4913 val_shuf=0.2124 val_max_p=0.950 val_pos_ratio=2.33 val_agg80=0.28 val_neg_max=0.879 val_neg_fp50=0.0059 ckpt_score=-0.3077
+[v20] epoch=50/55 lr=4.30e-05 train=0.6812 (focal=0.0937 count=0.1930 margin=0.0082 shuf=0.1668 sc=0.0910 gate=0.0766 jgt=0.0488 nlse=0.0032) val=0.5020 val_shuf=0.2209 val_max_p=0.955 val_pos_ratio=2.34 val_agg80=0.31 val_neg_max=0.887 val_neg_fp50=0.0063 ckpt_score=-0.3051
+[v20] epoch=55/55 lr=2.40e-05 train=0.6776 (focal=0.0933 count=0.1923 margin=0.0084 shuf=0.1656 sc=0.0909 gate=0.0767 jgt=0.0472 nlse=0.0032) val=0.5025 val_shuf=0.2199 val_max_p=0.956 val_pos_ratio=2.31 val_agg80=0.30 val_neg_max=0.887 val_neg_fp50=0.0056 ckpt_score=-0.3033
+[v20] selected best_epoch=54/55 (ckpt_min_epoch=15) best_score=-0.3023 best_val=0.5007 best_agg80=0.30 best_neg_max=0.887 best_neg_fp50=0.0056
+[v20] Saved fold Studio checkpoint to /content/drive/MyDrive/Jumpvex_exp058_Out/models/studio_fold3.pt
+
+--- arm_a_oof_fold_4.log ---
+[v20] Excluded 16 IJRC videos (is_ijrc==1); 340 records remaining
+[v20] Loaded JGT-v12 30Hz Teacher archive training/dataset/jgt_v12_full_30hz_distill.npz: 172 teacher stems, 99 matched positive videos (jgt_w=0.25, amask_w=0.00, ss_w=0.00, tier1_boost=1.35, win_s=2.0)
+[v20] Loaded Full Arsenal Extra Train: 2824 clips | tiers={'tier_3a_gold_human': 188, 'tier_3b_silver_teacher': 410, 'tier_3c_pure_hard_neg': 2226} | extra_jgt_targets=598
+[v20] OOF fold 5/5 on cuda (272 train, 68 val) hp={'lr': 0.0008, 'warmup_epochs': 5, 'pos_weight': 4.2, 'focal_gamma': 0.25, 'count_loss_weight': 0.35, 'studio_arch': 'v20', 'use_ema': True, 'hard_neg_mult': 3.5, 'margin_weight': 3.5, 'shuffle_loss_weight': 0.75, 'shuffle_veto_scale': 5.5, 'shuffle_veto_thresh': 0.35, 'weight_decay': 0.03, 'p_audio_dropout': 0.35, 'p_ch19_drop': 0.0, 'head_dropout': 0.45, 'studio_hidden': 48, 'feature_noise_std': 0.06, 'time_mask_prob': 0.1, 'p_wrist_y_drop': 0.0, 'p_extra24_drop': 0.25, 'p_low_lift_aug': 0.35, 'ckpt_min_agg80': 0.25, 'p_time_stretch': 0.0, 'valley_weight': 0.0, 'ohem_top_frac': 0.0, 'supcon_weight': 0.025, 'supcon_temp': 0.1, 'supcon_proj_dim': 32, 'group_dro_eta': 0.0, 'swa_start_frac': 0.0, 'soup_top_k': 1, 'low_lift_scale_min': 0.4, 'expected_count_weight': 0.0, 'global_gatekeeper': True, 'clip_gate_weight': 0.35, 'gate_bias_scale': 0.0, 'ssl_pretrain_epochs': 25, 'ssl_mask_ratio': 0.3, 'distill_alpha': 0.3, 'distill_temp': 2.0, 'jgt_distill_weight': 0.25, 'jgt_distill_amask_weight': 0.0, 'jgt_distill_ss_veto_weight': 0.0, 'jgt_window_sec': 2.0, 'jgt_warmup_epochs': 5, 'neg_lse_weight': 0.15, 'neg_lse_beta': 4.0, 'neg_lse_margin': -2.45, 'neg_lse_topk_frac': 0.1, 'shuf_fp_boost': 0.0, 'exclude_ijrc': True}
+Reviewed zero-jump overrides: VID_20261123_040935_458.mp4, VID_20261123_040935_458.mp4#mlkit, VID_20261123_041057_815.mp4, VID_20261123_041057_815.mp4#mlkit, VID_20261123_041108_722.mp4, VID_20261123_041108_722.mp4#mlkit, VID_20261128_045742_748.mp4, VID_20261128_045742_748.mp4#mlkit, VID_20261128_045755_315.mp4, VID_20261128_045755_315.mp4#mlkit, VID_20261128_050035_626.mp4, VID_20261128_050035_626.mp4#mlkit, VID_20261128_081158_870.mp4, VID_20261128_081158_870.mp4#mlkit, VID_20261128_081347_668.mp4, VID_20261128_081347_668.mp4#mlkit, VID_20261128_081358_723.mp4, VID_20261128_081358_723.mp4#mlkit, VID_20261128_082045_942.mp4, VID_20261128_082045_942.mp4#mlkit, VID_20261128_082719_773.mp4, VID_20261128_082719_773.mp4#mlkit, VID_20261128_110618_416.mp4, VID_20261128_110618_416.mp4#mlkit, VID_20261128_111710_824.mp4, VID_20261128_111710_824.mp4#mlkit, VID_20261128_111820_876.mp4, VID_20261128_111820_876.mp4#mlkit, VID_20261128_111930_145.mp4, VID_20261128_111930_145.mp4#mlkit, VID_20261128_112005_510.mp4, VID_20261128_112005_510.mp4#mlkit, VID_20261128_112129_393.mp4, VID_20261128_112129_393.mp4#mlkit, VID_20261128_112922_562.mp4, VID_20261128_112922_562.mp4#mlkit, 1_one_shot_terang_depan_0jump.mp4, 1_one_shot_terang_depan_0jump.mp4#mlkit, 2_oneshot_redup_sarung_0jump.mp4, 2_oneshot_redup_sarung_0jump.mp4#mlkit, 3_oneshot_samping_0jump.mp4, 3_oneshot_samping_0jump.mp4#mlkit, SaveInta.com_AQM4MHwEUcHo4bZMhy6WOMme0OCIXsVYeZK_UHWYfdLUZFSA.mp4, SaveInta.com_AQM4MHwEUcHo4bZMhy6WOMme0OCIXsVYeZK_UHWYfdLUZFSA.mp4#mlkit, SaveInta.com_AQMf76G1ACQ5Cgta2XcAL_f7_j_9suWhb6T_yvE0Og9_zWB4.mp4, SaveInta.com_AQMf76G1ACQ5Cgta2XcAL_f7_j_9suWhb6T_yvE0Og9_zWB4.mp4#mlkit, SaveInta.com_AQNQ_-CPyXrhDKRineYX5XfWoqqEFtX7C76_fSU61dqN9hIw.mp4, SaveInta.com_AQNQ_-CPyXrhDKRineYX5XfWoqqEFtX7C76_fSU61dqN9hIw.mp4#mlkit, SaveInta.com_AQNu0o67Y14aWMK8Xac4ZeppgCZSPivZKkA_12MF_bIooxLw.mp4, SaveInta.com_AQNu0o67Y14aWMK8Xac4ZeppgCZSPivZKkA_12MF_bIooxLw.mp4#mlkit, SaveInta.com_AQO0Vaq9yc66m-B4mB8RmKeCD0kaLhbIssr_HaPkyP7p9KRo.mp4, SaveInta.com_AQO0Vaq9yc66m-B4mB8RmKeCD0kaLhbIssr_HaPkyP7p9KRo.mp4#mlkit, SaveInta.com_AQPcMyuu9sEkYPMZEk5wmtpWrDIxa54A8GX_imX8MWM6ZdeE.mp4, SaveInta.com_AQPcMyuu9sEkYPMZEk5wmtpWrDIxa54A8GX_imX8MWM6ZdeE.mp4#mlkit, SaveInta.com_AQPtWX675E7M_gQzo13BIQ5Y-4SCvwDqDa7_9KkmaCVorjOo.mp4, SaveInta.com_AQPtWX675E7M_gQzo13BIQ5Y-4SCvwDqDa7_9KkmaCVorjOo.mp4#mlkit, VID_20261213_071856_406.mp4, VID_20261213_071856_406.mp4#mlkit, batch_process_2.mp4, batch_process_2.mp4#mlkit
+[v20] Extra Train attached: 2824 clips -> 19726 windows | draw=800/epoch neg_ratio=0.65
+[v20] SSL pretrain epoch=1/25 mask_ratio=0.30 mse=1.9333
+[v20] SSL pretrain epoch=10/25 mask_ratio=0.30 mse=0.6434
+[v20] SSL pretrain epoch=20/25 mask_ratio=0.30 mse=0.5332
+[v20] SSL pretrain epoch=25/25 mask_ratio=0.30 mse=0.5068
+Reviewed zero-jump overrides: VID_20261128_050126_992.mp4, VID_20261128_050126_992.mp4#mlkit, VID_20261128_080649_574.mp4, VID_20261128_080649_574.mp4#mlkit, VID_20261128_111723_059.mp4, VID_20261128_111723_059.mp4#mlkit, VID_20261128_111750_386.mp4, VID_20261128_111750_386.mp4#mlkit, VID_20261128_111908_653.mp4, VID_20261128_111908_653.mp4#mlkit, VID_20261128_112031_395.mp4, VID_20261128_112031_395.mp4#mlkit, VID_20261128_112142_780.mp4, VID_20261128_112142_780.mp4#mlkit, VID_20261128_112219_679.mp4, VID_20261128_112219_679.mp4#mlkit, VID_20261128_112233_079.mp4, VID_20261128_112233_079.mp4#mlkit, VID_20261128_112307_618.mp4, VID_20261128_112307_618.mp4#mlkit, VID_20261211_105416_745.mp4, VID_20261211_105416_745.mp4#mlkit, VID_20261211_105456_950.mp4, VID_20261211_105456_950.mp4#mlkit, VID_20261211_115532_244.mp4, VID_20261211_115532_244.mp4#mlkit, SaveInta.com_AQPT0tJASUuL5TyK_byFZV27IPGS5AQaltH_u32MAffTbfF0.mp4, SaveInta.com_AQPT0tJASUuL5TyK_byFZV27IPGS5AQaltH_u32MAffTbfF0.mp4#mlkit, batch_process.mp4, batch_process.mp4#mlkit
+[v20] epoch=1/55 lr=2.67e-04 train=3.0678 (focal=0.5731 count=0.2903 margin=1.3895 shuf=0.4708 sc=0.1076 gate=0.2363 jgt=0.0000 nlse=0.0000) val=0.9405 val_shuf=0.4957 val_max_p=0.546 val_pos_ratio=0.00 val_agg80=0.00 val_neg_max=0.283 val_neg_fp50=0.0000 ckpt_score=-0.6113
+[v20] epoch=10/55 lr=7.81e-04 train=0.7817 (focal=0.1192 count=0.2308 margin=0.0135 shuf=0.1936 sc=0.0936 gate=0.0848 jgt=0.0429 nlse=0.0033) val=0.5259 val_shuf=0.1669 val_max_p=0.882 val_pos_ratio=2.23 val_agg80=0.00 val_neg_max=0.724 val_neg_fp50=0.0033 ckpt_score=-0.3801
+[v20] epoch=20/55 lr=6.40e-04 train=0.7357 (focal=0.1058 count=0.2030 margin=0.0121 shuf=0.1793 sc=0.0922 gate=0.0804 jgt=0.0578 nlse=0.0050) val=0.5690 val_shuf=0.1780 val_max_p=0.954 val_pos_ratio=2.34 val_agg80=0.27 val_neg_max=0.838 val_neg_fp50=0.0042 ckpt_score=-0.3275
+[v20] epoch=30/55 lr=4.12e-04 train=0.7091 (focal=0.1012 count=0.1968 margin=0.0098 shuf=0.1727 sc=0.0916 gate=0.0793 jgt=0.0535 nlse=0.0043) val=0.6195 val_shuf=0.2129 val_max_p=0.974 val_pos_ratio=2.32 val_agg80=0.36 val_neg_max=0.870 val_neg_fp50=0.0045 ckpt_score=-0.3260
+[v20] epoch=40/55 lr=1.84e-04 train=0.6823 (focal=0.0950 count=0.1929 margin=0.0074 shuf=0.1664 sc=0.0909 gate=0.0774 jgt=0.0494 nlse=0.0030) val=0.6413 val_shuf=0.2215 val_max_p=0.980 val_pos_ratio=2.32 val_agg80=0.38 val_neg_max=0.877 val_neg_fp50=0.0046 ckpt_score=-0.3295
+[v20] epoch=50/55 lr=4.30e-05 train=0.6805 (focal=0.0946 count=0.1918 margin=0.0073 shuf=0.1660 sc=0.0908 gate=0.0769 jgt=0.0500 nlse=0.0032) val=0.6672 val_shuf=0.2283 val_max_p=0.982 val_pos_ratio=2.38 val_agg80=0.40 val_neg_max=0.891 val_neg_fp50=0.0058 ckpt_score=-0.3520
+[v20] epoch=55/55 lr=2.40e-05 train=0.6784 (focal=0.0936 count=0.1927 margin=0.0077 shuf=0.1654 sc=0.0906 gate=0.0768 jgt=0.0482 nlse=0.0034) val=0.6646 val_shuf=0.2270 val_max_p=0.982 val_pos_ratio=2.35 val_agg80=0.41 val_neg_max=0.891 val_neg_fp50=0.0055 ckpt_score=-0.3470
+[v20] selected best_epoch=25/55 (ckpt_min_epoch=15) best_score=-0.2921 best_val=0.5643 best_agg80=0.32 best_neg_max=0.854 best_neg_fp50=0.0033
+[v20] Saved fold Studio checkpoint to /content/drive/MyDrive/Jumpvex_exp058_Out/models/studio_fold4.pt
+
+--- arm_a_refit_final.log ---
+[v20] Excluded 16 IJRC videos (is_ijrc==1); 340 records remaining
+[v20] Loaded JGT-v12 30Hz Teacher archive training/dataset/jgt_v12_full_30hz_distill.npz: 172 teacher stems, 99 matched positive videos (jgt_w=0.25, amask_w=0.00, ss_w=0.00, tier1_boost=1.35, win_s=2.0)
+[v20] Loaded Full Arsenal Extra Train: 2824 clips | tiers={'tier_3a_gold_human': 188, 'tier_3b_silver_teacher': 410, 'tier_3c_pure_hard_neg': 2226} | extra_jgt_targets=598
+[v20] Enabled OOF Teacher-Student distillation for 170 videos (alpha=0.30, temp=2.00)
+Reviewed zero-jump overrides: VID_20261123_040935_458.mp4, VID_20261123_040935_458.mp4#mlkit, VID_20261123_041057_815.mp4, VID_20261123_041057_815.mp4#mlkit, VID_20261123_041108_722.mp4, VID_20261123_041108_722.mp4#mlkit, VID_20261128_045742_748.mp4, VID_20261128_045742_748.mp4#mlkit, VID_20261128_045755_315.mp4, VID_20261128_045755_315.mp4#mlkit, VID_20261128_050035_626.mp4, VID_20261128_050035_626.mp4#mlkit, VID_20261128_050126_992.mp4, VID_20261128_050126_992.mp4#mlkit, VID_20261128_080649_574.mp4, VID_20261128_080649_574.mp4#mlkit, VID_20261128_081158_870.mp4, VID_20261128_081158_870.mp4#mlkit, VID_20261128_081347_668.mp4, VID_20261128_081347_668.mp4#mlkit, VID_20261128_081358_723.mp4, VID_20261128_081358_723.mp4#mlkit, VID_20261128_082045_942.mp4, VID_20261128_082045_942.mp4#mlkit, VID_20261128_082719_773.mp4, VID_20261128_082719_773.mp4#mlkit, VID_20261128_110618_416.mp4, VID_20261128_110618_416.mp4#mlkit, VID_20261128_111710_824.mp4, VID_20261128_111710_824.mp4#mlkit, VID_20261128_111723_059.mp4, VID_20261128_111723_059.mp4#mlkit, VID_20261128_111750_386.mp4, VID_20261128_111750_386.mp4#mlkit, VID_20261128_111820_876.mp4, VID_20261128_111820_876.mp4#mlkit, VID_20261128_111908_653.mp4, VID_20261128_111908_653.mp4#mlkit, VID_20261128_111930_145.mp4, VID_20261128_111930_145.mp4#mlkit, VID_20261128_112005_510.mp4, VID_20261128_112005_510.mp4#mlkit, VID_20261128_112031_395.mp4, VID_20261128_112031_395.mp4#mlkit, VID_20261128_112129_393.mp4, VID_20261128_112129_393.mp4#mlkit, VID_20261128_112142_780.mp4, VID_20261128_112142_780.mp4#mlkit, VID_20261128_112219_679.mp4, VID_20261128_112219_679.mp4#mlkit, VID_20261128_112233_079.mp4, VID_20261128_112233_079.mp4#mlkit, VID_20261128_112307_618.mp4, VID_20261128_112307_618.mp4#mlkit, VID_20261128_112922_562.mp4, VID_20261128_112922_562.mp4#mlkit, 1_one_shot_terang_depan_0jump.mp4, 1_one_shot_terang_depan_0jump.mp4#mlkit, 2_oneshot_redup_sarung_0jump.mp4, 2_oneshot_redup_sarung_0jump.mp4#mlkit, 3_oneshot_samping_0jump.mp4, 3_oneshot_samping_0jump.mp4#mlkit, VID_20261211_105416_745.mp4, VID_20261211_105416_745.mp4#mlkit, VID_20261211_105456_950.mp4, VID_20261211_105456_950.mp4#mlkit, VID_20261211_115532_244.mp4, VID_20261211_115532_244.mp4#mlkit, SaveInta.com_AQM4MHwEUcHo4bZMhy6WOMme0OCIXsVYeZK_UHWYfdLUZFSA.mp4, SaveInta.com_AQM4MHwEUcHo4bZMhy6WOMme0OCIXsVYeZK_UHWYfdLUZFSA.mp4#mlkit, SaveInta.com_AQMf76G1ACQ5Cgta2XcAL_f7_j_9suWhb6T_yvE0Og9_zWB4.mp4, SaveInta.com_AQMf76G1ACQ5Cgta2XcAL_f7_j_9suWhb6T_yvE0Og9_zWB4.mp4#mlkit, SaveInta.com_AQNQ_-CPyXrhDKRineYX5XfWoqqEFtX7C76_fSU61dqN9hIw.mp4, SaveInta.com_AQNQ_-CPyXrhDKRineYX5XfWoqqEFtX7C76_fSU61dqN9hIw.mp4#mlkit, SaveInta.com_AQNu0o67Y14aWMK8Xac4ZeppgCZSPivZKkA_12MF_bIooxLw.mp4, SaveInta.com_AQNu0o67Y14aWMK8Xac4ZeppgCZSPivZKkA_12MF_bIooxLw.mp4#mlkit, SaveInta.com_AQO0Vaq9yc66m-B4mB8RmKeCD0kaLhbIssr_HaPkyP7p9KRo.mp4, SaveInta.com_AQO0Vaq9yc66m-B4mB8RmKeCD0kaLhbIssr_HaPkyP7p9KRo.mp4#mlkit, SaveInta.com_AQPT0tJASUuL5TyK_byFZV27IPGS5AQaltH_u32MAffTbfF0.mp4, SaveInta.com_AQPT0tJASUuL5TyK_byFZV27IPGS5AQaltH_u32MAffTbfF0.mp4#mlkit, SaveInta.com_AQPcMyuu9sEkYPMZEk5wmtpWrDIxa54A8GX_imX8MWM6ZdeE.mp4, SaveInta.com_AQPcMyuu9sEkYPMZEk5wmtpWrDIxa54A8GX_imX8MWM6ZdeE.mp4#mlkit, SaveInta.com_AQPtWX675E7M_gQzo13BIQ5Y-4SCvwDqDa7_9KkmaCVorjOo.mp4, SaveInta.com_AQPtWX675E7M_gQzo13BIQ5Y-4SCvwDqDa7_9KkmaCVorjOo.mp4#mlkit, VID_20261213_071856_406.mp4, VID_20261213_071856_406.mp4#mlkit, batch_process.mp4, batch_process.mp4#mlkit, batch_process_2.mp4, batch_process_2.mp4#mlkit
+[v20] Extra Train attached: 2824 clips -> 19726 windows | draw=800/epoch neg_ratio=0.65
+[v20] SSL pretrain epoch=1/25 mask_ratio=0.30 mse=1.7223
+[v20] SSL pretrain epoch=10/25 mask_ratio=0.30 mse=0.5981
+[v20] SSL pretrain epoch=20/25 mask_ratio=0.30 mse=0.4949
+[v20] SSL pretrain epoch=25/25 mask_ratio=0.30 mse=0.4646
+[v20] refit epoch=1/40 lr=2.67e-04 train=3.1853 (focal=0.4585 count=0.3155 margin=0.6190 shuf=0.4244 sc=0.1047 gate=0.1708 distill=1.1865 jgt=0.0000 nlse=0.0000)
+[v20] refit epoch=10/40 lr=7.62e-04 train=1.0023 (focal=0.1084 count=0.2246 margin=0.0134 shuf=0.1904 sc=0.0939 gate=0.0833 distill=0.1734 jgt=0.0409 nlse=0.0026)
+[v20] refit epoch=20/40 lr=4.98e-04 train=0.9516 (focal=0.0939 count=0.2027 margin=0.0087 shuf=0.1743 sc=0.0923 gate=0.0779 distill=0.1498 jgt=0.0561 nlse=0.0037)
+[v20] refit epoch=30/40 lr=1.70e-04 train=0.9204 (focal=0.0915 count=0.1996 margin=0.0086 shuf=0.1705 sc=0.0919 gate=0.0772 distill=0.1340 jgt=0.0546 nlse=0.0036)
+[v20] refit epoch=40/40 lr=2.40e-05 train=0.9045 (focal=0.0890 count=0.1966 margin=0.0075 shuf=0.1667 sc=0.0912 gate=0.0758 distill=0.1402 jgt=0.0510 nlse=0.0034)
+/content/Jumpvex/training/vm_pipeline/train_v20.py:2585: DeprecationWarning: You are using the legacy TorchScript-based ONNX export. Starting in PyTorch 2.9, the new torch.export-based ONNX exporter has become the default. Learn more about the new export logic: https://docs.pytorch.org/docs/stable/onnx_export.html. For exporting control flow: https://pytorch.org/tutorials/beginner/onnx/export_control_flow_model_to_onnx_tutorial.html
+  torch.onnx.export(studio, torch.zeros(1, 64, NUM_CHANNELS), str(args.out_dir / 'studio_temporal_v20.onnx'),
+/content/Jumpvex/training/vm_pipeline/train_v20.py:277: TracerWarning: Converting a tensor to a Python boolean might cause the trace to be incorrect. We can't record the data flow of Python values, so this value will be treated as a constant in the future. This means that the trace might not generalize to other inputs!
+  if normed.shape[-1] >= 22:
+/content/Jumpvex/training/vm_pipeline/train_v20.py:343: TracerWarning: Converting a tensor to a Python boolean might cause the trace to be incorrect. We can't record the data flow of Python values, so this value will be treated as a constant in the future. This means that the trace might not generalize to other inputs!
+  if normed.shape[-1] >= 22:
+/content/Jumpvex/training/vm_pipeline/train_v20.py:348: TracerWarning: Converting a tensor to a Python boolean might cause the trace to be incorrect. We can't record the data flow of Python values, so this value will be treated as a constant in the future. This means that the trace might not generalize to other inputs!
+  if normed.shape[-1] >= 24:
+/content/Jumpvex/training/vm_pipeline/train_v20.py:364: TracerWarning: Converting a tensor to a Python boolean might cause the trace to be incorrect. We can't record the data flow of Python values, so this value will be treated as a constant in the future. This means that the trace might not generalize to other inputs!
+  if normed.shape[-1] >= 20:
+/content/Jumpvex/training/vm_pipeline/train_v20.py:408: TracerWarning: Converting a tensor to a Python boolean might cause the trace to be incorrect. We can't record the data flow of Python values, so this value will be treated as a constant in the future. This means that the trace might not generalize to other inputs!
+  if normed.shape[-1] >= 20:
+/content/Jumpvex/training/vm_pipeline/train_v20.py:416: TracerWarning: Converting a tensor to a Python boolean might cause the trace to be incorrect. We can't record the data flow of Python values, so this value will be treated as a constant in the future. This means that the trace might not generalize to other inputs!
+  if normed.shape[-1] >= 22:
+/usr/local/lib/python3.13/dist-packages/torch/onnx/_internal/torchscript_exporter/jit_utils.py:308: UserWarning: Constant folding - Only steps=1 can be constant folded for opset >= 10 onnx::Slice op. Constant folding not applied. (Triggered internally at /__w/pytorch/pytorch/torch/csrc/jit/passes/onnx/constant_fold.cpp:178.)
+  _C._jit_pass_onnx_node_shape_type_inference(node, params_dict, opset_version)
+/usr/local/lib/python3.13/dist-packages/torch/onnx/_internal/torchscript_exporter/symbolic_opset9.py:4604: UserWarning: Exporting a model to ONNX with a batch_size other than 1, with a variable length with GRU can cause an error when running the ONNX model with a different batch size. Make sure to save the model with a batch size of 1, or define the initial states (h0/c0) as inputs of the model. 
+  return _generic_rnn(
+/usr/local/lib/python3.13/dist-packages/torch/onnx/_internal/torchscript_exporter/utils.py:712: UserWarning: Constant folding - Only steps=1 can be constant folded for opset >= 10 onnx::Slice op. Constant folding not applied. (Triggered internally at /__w/pytorch/pytorch/torch/csrc/jit/passes/onnx/constant_fold.cpp:178.)
+  _C._jit_pass_onnx_graph_shape_type_inference(
+/usr/local/lib/python3.13/dist-packages/torch/onnx/_internal/torchscript_exporter/utils.py:1185: UserWarning: Constant folding - Only steps=1 can be constant folded for opset >= 10 onnx::Slice op. Constant folding not applied. (Triggered internally at /__w/pytorch/pytorch/torch/csrc/jit/passes/onnx/constant_fold.cpp:178.)
+  _C._jit_pass_onnx_graph_shape_type_inference(
+
+--- arm_a_xray_oof.log ---
+=== X-RAY PER-CHANNEL OOF DIAGNOSTICS (threshold=0.45) ===
+-- TOP ERROR VIDEOS --
+filename                             gt pred ij | p0_95 p12_95 p3_mu ag_95 n>=th | diagnosis
+VID_20261128_045635_193.mp4          86    0  0 |  0.00   0.00  0.00  0.00     0 | low_peak_prob
+VID_20261130_065845_547.mp4          62    0  0 |  0.01   0.01  0.03  0.00     0 | low_peak_prob
+VID_20261207_063152_314_139Jump.mp  139  100  0 |  0.85   0.89  0.81  0.81   299 | above_thresh_gate_or_count
+VID_20261128_112922_562.mp4           0   37  0 |  0.58   0.50  0.38  0.51    96 | above_thresh_gate_or_count
+VID_20261130_030647_646.mp4         102   65  0 |  0.82   0.89  0.77  0.79   176 | above_thresh_gate_or_count
+VID_20261130_030554_864.mp4          35    3  0 |  0.26   0.26  0.33  0.21     3 | low_peak_prob
+VID_20261123_040730_979.mp4         108   77  0 |  0.90   0.94  0.92  0.81   252 | above_thresh_gate_or_count
+VID_20261123_040328_280.mp4          92   64  0 |  0.84   0.85  0.84  0.77   178 | above_thresh_gate_or_count
+VID_20261128_111127_394.mp4          57   31  0 |  0.87   0.90  0.79  0.79   103 | above_thresh_gate_or_count
+VID_20261123_040631_603.mp4         139  115  0 |  0.93   0.96  0.92  0.85   393 | above_thresh_gate_or_count
+-- TOP OFFENDING NEGATIVES --
+filename                             fp ij | p0_95 p12_95 p3_mu ag_95 n>=th | diagnosis
+VID_20261128_112922_562.mp4          37  0 |  0.58   0.50  0.38  0.51    96 | above_thresh_gate_or_count
+VID_20261123_041057_815.mp4          13  0 |  0.51   0.46  0.73  0.46    28 | above_thresh_gate_or_count
+VID_20261213_071856_406.mp4          13  0 |  0.72   0.78  0.41  0.67   130 | above_thresh_gate_or_count
+VID_20261128_112142_780.mp4           8  0 |  0.42   0.45  0.71  0.40    20 | low_peak_prob
+VID_20261128_110618_416.mp4           7  0 |  0.32   0.24  0.62  0.28    23 | low_peak_prob
+VID_20261128_111710_824.mp4           5  0 |  0.35   0.40  0.51  0.33    22 | low_peak_prob
+VID_20261122_055205_353.mp4           4  0 |  0.81   0.88  0.91  0.77   120 | above_thresh_gate_or_count
+VID_20261122_054122_000.mp4           4  0 |  0.91   0.96  0.96  0.88   285 | above_thresh_gate_or_count
+

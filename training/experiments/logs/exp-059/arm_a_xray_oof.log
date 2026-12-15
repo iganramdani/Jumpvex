@@ -1,0 +1,23 @@
+=== X-RAY PER-CHANNEL OOF DIAGNOSTICS (threshold=0.45) ===
+-- TOP ERROR VIDEOS --
+filename                             gt pred ij | p0_95 p12_95 p3_mu ag_95 n>=th | diagnosis
+VID_20261128_045635_193.mp4          86    0  0 |  0.00   0.00  0.00  0.00     0 | low_peak_prob
+VID_20261130_065845_547.mp4          62    0  0 |  0.00   0.00  0.00  0.00     0 | low_peak_prob
+VID_20261130_030647_646.mp4         102   66  0 |  0.84   0.91  0.82  0.74   181 | above_thresh_gate_or_count
+VID_20261123_040328_280.mp4          92   59  0 |  0.85   0.93  0.92  0.72   168 | above_thresh_gate_or_count
+VID_20261123_040730_979.mp4         108   77  0 |  0.87   0.94  0.92  0.68   214 | above_thresh_gate_or_count
+VID_20261213_071856_406.mp4           0   27  0 |  0.54   0.57  0.41  0.47    92 | above_thresh_gate_or_count
+VID_20261123_040631_603.mp4         139  114  0 |  0.91   0.95  0.90  0.79   358 | above_thresh_gate_or_count
+VID_20261207_062541_025_143jump.mp  143  118  0 |  0.93   0.96  0.90  0.80   376 | above_thresh_gate_or_count
+VID_20261128_081546_748.mp4          25    0  0 |  0.00   0.00  0.03  0.00     0 | low_peak_prob
+VID_20261207_062200_956_77jump.mp4   77   52  0 |  0.87   0.91  0.90  0.74   146 | above_thresh_gate_or_count
+-- TOP OFFENDING NEGATIVES --
+filename                             fp ij | p0_95 p12_95 p3_mu ag_95 n>=th | diagnosis
+VID_20261213_071856_406.mp4          27  0 |  0.54   0.57  0.41  0.47    92 | above_thresh_gate_or_count
+VID_20261128_112922_562.mp4          21  0 |  0.25   0.31  0.38  0.22    40 | low_peak_prob
+VID_20261123_041057_815.mp4          14  0 |  0.48   0.50  0.63  0.42    22 | p3_suppressed
+batch_process.mp4                    14  0 |  0.16   0.18  0.21  0.13    26 | low_peak_prob
+VID_20261211_105456_950.mp4          10  0 |  0.24   0.28  0.24  0.19    33 | low_peak_prob
+VID_20261128_111710_824.mp4           8  0 |  0.47   0.62  0.73  0.41    35 | p3_suppressed
+VID_20261122_055205_353.mp4           4  0 |  0.73   0.88  0.86  0.60   109 | above_thresh_gate_or_count
+VID_20261122_054122_000.mp4           3  0 |  0.92   0.97  0.92  0.72   232 | above_thresh_gate_or_count

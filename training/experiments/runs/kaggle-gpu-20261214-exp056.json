@@ -1,0 +1,17 @@
+{
+  "run_id": "kaggle-gpu-20261214-exp056",
+  "timestamp_utc": "2026-12-14T17:22:44+00:00",
+  "status": "SUPERSEDED",
+  "git_commit": "8180ed0",
+  "experiment_id": "exp-056-dotstem-jgt99-amask-guard-vec-nlse",
+  "parent_run_id": "kaggle-gpu-20261214-exp055b",
+  "hypothesis": "Fixing dot-stem JGT filename matching (99/99 coverage), adding absent-amask sentinel guard, and vectorizing neg-LSE stabilizes 1-slot Dual-Arm Student distillation.",
+  "code_diff_summary": "Commit 8180ed0: dot-stem JGT matching (99/99), absent amask sentinel guard, vectorized neg-LSE, Dual-Arm configs, unit tests in test_train_v20.py.",
+  "metrics": {
+    "strict_acc": null,
+    "vol_acc": null,
+    "negative_fp": null,
+    "promotion_status": "superseded_by_exp057"
+  },
+  "notes": "Engineering fix commit 8180ed0 verified by unit tests; carried directly into 3-Tier Extra Train run exp-057b."
+}

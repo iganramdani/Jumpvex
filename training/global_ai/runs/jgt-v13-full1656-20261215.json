@@ -1,0 +1,62 @@
+{
+  "run_id": "jgt-v13-full1656-20261215",
+  "timestamp_utc": "2026-12-15T15:17:34+00:00",
+  "status": "COMPLETED",
+  "mode": "REFEREE_1_FULL1656",
+  "git_commit": "3330faf",
+  "experiment_id": "jgt-v13-referee1-full1656-win5to10s-colab-t4",
+  "parent_run_id": "jgt-v13-core170-20261215",
+  "hypothesis": "Training JGT-v13 Referee 1 (37-ch Pose & Body Rhythm) on 1,656 clips (287 Pos + 1,369 Neg) with uniform 5-10s (150-300f) random window cropping eliminates the short-clip domain shortcut and enables high-precision quarantine rescue and 30Hz distillation.",
+  "metrics": {
+    "oof_auroc": 0.9971,
+    "oof_mae": 5.044,
+    "oof_neg_fp_gt1": 22,
+    "neg_clean_pct": 98.39,
+    "n_pos": 287,
+    "n_neg": 1369,
+    "elapsed_min": 31.91,
+    "core170_distill_pos_mae": 5.15
+  },
+  "folds": {
+    "fold_0": {
+      "best_ep": 32,
+      "pos_mae": 4.75,
+      "neg_fp": 2,
+      "runtime_sec": 340.5
+    },
+    "fold_1": {
+      "best_ep": 40,
+      "pos_mae": 6.58,
+      "neg_fp": 4,
+      "runtime_sec": 323.5
+    },
+    "fold_2": {
+      "best_ep": 28,
+      "pos_mae": 4.26,
+      "neg_fp": 6,
+      "runtime_sec": 308.2
+    },
+    "fold_3": {
+      "best_ep": 36,
+      "pos_mae": 5.73,
+      "neg_fp": 2,
+      "runtime_sec": 317.3
+    },
+    "fold_4": {
+      "best_ep": 39,
+      "pos_mae": 3.87,
+      "neg_fp": 8,
+      "runtime_sec": 308.1
+    }
+  },
+  "quarantine_rescue": {
+    "total_judged": 1090,
+    "rescued_pos_total": 273,
+    "rescued_pos_high_conf_w080": 213,
+    "rescued_pos_med_conf_w060": 60,
+    "rescued_clean_neg_w080": 623,
+    "rejected": 194,
+    "elapsed_min": 4.93
+  },
+  "notes": "Colab T4 5-fold GroupKFold OOF complete: AUROC 0.9971, PosMAE 5.044, NegFP(>1)=22/1,369 (98.39% clean). Re-judged 1,090 quarantined Tier-3B clips in 4.93 min (273 Rescued Pos + 623 Clean Neg merged into 2,824 Full Arsenal Extra Train). Core-170 30Hz distill PosMAE=5.15; crushed all Top-6 negative villains (0.00-6.46)."
+}

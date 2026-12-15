@@ -1,0 +1,18 @@
+{
+  "run_id": "kaggle-gpu-20261214-exp055a",
+  "timestamp_utc": "2026-12-14T15:16:55+00:00",
+  "status": "COMPLETED",
+  "git_commit": "94b4e6d",
+  "experiment_id": "exp-055a-v21-24ch-h48-core170-jgt121a",
+  "parent_run_id": "kaggle-gpu-20261214-exp054",
+  "hypothesis": "Integrating 13 verified new Pure Freestyle positives (170 Core PF videos), cleaned intervals/mined negatives, and JGT-v12.1A 30Hz distillation on v20/h48 will break the 72.91% 152-vid ceiling.",
+  "code_diff_summary": "Commits 5e118bb + 94b4e6d: 170-vid Core Pure Freestyle dataset, JGT-v12.1A clean audit, protected VAR labels, 2-GPU OOF.",
+  "metrics": {
+    "strict_acc": 76.62,
+    "vol_acc": null,
+    "negative_fp": 284,
+    "threshold": 0.45,
+    "promotion_status": "no_eligible_candidate"
+  },
+  "notes": "Pre-3-Tier Core-170 Pure Freestyle benchmark (v20/h48): UB Strict 76.62%, NegFP 284 @ thr=0.45. Served as baseline before 3-Tier Extra Train scaling."
+}

@@ -1,0 +1,113 @@
+{
+  "code_diff_summary": "Colab T4 run testing v21_glu/h96 + gate_bias_scale=0.85 + clip_gate_weight=0.55 + neg_lse=0.25 + Pure JGT-v13 Core 30Hz distillation (170 clips, PosMAE=5.15) + 2,824 Extra Train (900/ep, neg_ratio=0.55).",
+  "config": {
+    "model": {
+      "clip_gate_weight": 0.55,
+      "gate_bias_scale": 0.85,
+      "global_gatekeeper": true,
+      "head_dropout": 0.45,
+      "margin_weight": 3.5,
+      "shuffle_loss_weight": 0.75,
+      "shuffle_veto_scale": 5.5,
+      "shuffle_veto_thresh": 0.35,
+      "studio_arch": "v21_glu",
+      "studio_hidden": 96
+    },
+    "training": {
+      "batch_size": 64,
+      "ckpt_min_epoch": 11,
+      "exclude_ijrc": true,
+      "extra_train_clips": 2824,
+      "extra_train_neg_ratio": 0.55,
+      "extra_train_per_epoch": 900,
+      "hard_neg_mult": 2.8,
+      "jgt_30hz_distill": true,
+      "jgt_distill_amask_weight": 0.0,
+      "neg_lse_weight": 0.25,
+      "oof_epochs": 65,
+      "p_ch19_drop": 0.0,
+      "refit_epochs": 40,
+      "soup_top_k": 1
+    }
+  },
+  "data_fingerprint": {
+    "features": "ef1b4e5525d95680",
+    "groups": "ac35ad49ff11e699",
+    "intervals": "d49258a4e5663deb",
+    "oof_scores": "0a795b9a0e4b3832"
+  },
+  "experiment_id": "exp-059-v21glu-h96-gate085-purejgt13-fullarsenal",
+  "git_commit": "3330faf",
+  "holdout_metrics": {},
+  "hypothesis": "Pairing Pure JGT-v13 Core 30Hz distillation with higher capacity v21_glu/h96 and active gate_bias_scale=0.85 will reduce NegFP and lift high-threshold StrictAcc.",
+  "log_dir": "training/experiments/logs/exp-059",
+  "metric_diff": {
+    "improved_offenders": [
+      "VID_20261128_112922_562.mp4"
+    ],
+    "parent_run_id": "colab-t4-20261215-exp058",
+    "regressed_offenders": [
+      "VID_20261213_071856_406.mp4",
+      "batch_process.mp4",
+      "VID_20261211_105456_950.mp4"
+    ]
+  },
+  "metrics": {
+    "fp_le_5_strict_acc": 9.6842,
+    "fp_le_5_threshold": 0.8,
+    "negative_fp": 120,
+    "promotion_status": "no_eligible_candidate",
+    "strict_acc": 75.6469,
+    "threshold": 0.45,
+    "total_abs_err": 1280,
+    "total_gt": 5256,
+    "total_pred": 4214,
+    "vol_acc": 80.175,
+    "zero_fp_strict_acc": 9.6842,
+    "zero_fp_threshold": 0.8
+  },
+  "model_sha256": "1b27932cde08380c",
+  "notes": "Colab T4 (5 folds + refit + export_verify PASS: JVX9 v1 in=24 out=19 blk=5 h=32, ONNX diff=1.79e-07): UB Strict 75.6469% (-1.29% vs exp-058), Vol 80.175%, NegFP 120 (+14), 0-FP Strict 9.6842% @ thr=0.80. Full-skill forensic audit proved 4-link root cause: (1) NUCLEAR BUG train_v20.py:1055-1056 missing p3.detach() in jgt_30hz_distillation_loss carved -4.5 logit dip into p3 at jump peaks (r(p0,p3)=-0.8633), crushing agg>=0.80 from 71.04% to 11.11% (counterfactual raw_p0 @ 0.80 = 57.76%, +48.08%); (2) fallback selector train_v20.py:1977-1988 triggered 5/5 folds and ignored val_loss/val_neg_fp50, picking terminal epochs 64,44,61,56,65/65; (3) gate_bias_scale=0.85 + global softmax T=192 vs T=1666 mismatch + retired v21_glu/h96 overfit; (4) Top-6 villains (94/120 FP = 78.3%) are strongly separable on 24-ch (L21 AUROC=0.9798, ch19_stanceW_mu AUROC=0.9512). RETIRE v21_glu/h96 and gate_bias_scale>0 permanently.",
+  "parent_run_id": "colab-t4-20261215-exp058",
+  "run_id": "colab-t4-20261215-exp059",
+  "status": "COMPLETED",
+  "timestamp_utc": "2026-12-15T18:19:00+00:00",
+  "top_offenders": [
+    {
+      "filename": "VID_20261213_071856_406.mp4",
+      "false_peaks": 27,
+      "start_ms": 0,
+      "end_ms": 59570
+    },
+    {
+      "filename": "VID_20261128_112922_562.mp4",
+      "false_peaks": 21,
+      "start_ms": 0,
+      "end_ms": 55400
+    },
+    {
+      "filename": "VID_20261123_041057_815.mp4",
+      "false_peaks": 14,
+      "start_ms": 0,
+      "end_ms": 17330
+    },
+    {
+      "filename": "batch_process.mp4",
+      "false_peaks": 14,
+      "start_ms": 0,
+      "end_ms": 54230
+    },
+    {
+      "filename": "VID_20261211_105456_950.mp4",
+      "false_peaks": 10,
+      "start_ms": 0,
+      "end_ms": 59733
+    },
+    {
+      "filename": "VID_20261128_111710_824.mp4",
+      "false_peaks": 8,
+      "start_ms": 0,
+      "end_ms": 31170
+    }
+  ]
+}

@@ -1,0 +1,1085 @@
+{
+  "best": {
+    "aggregate": {
+      "negative_fp": 0,
+      "negative_intervals": 109,
+      "negative_intervals_without_frames": 0,
+      "strict_acc": 9.6842,
+      "total_abs_err": 4747,
+      "total_gt": 5256,
+      "total_pred": 509,
+      "videos": 170,
+      "vol_acc": 9.6842
+    },
+    "folds": [
+      {
+        "negative_fp": 0,
+        "negative_intervals": 16,
+        "negative_intervals_without_frames": 0,
+        "offending_intervals": [],
+        "strict_acc": 10.9244,
+        "total_abs_err": 1378,
+        "total_gt": 1547,
+        "total_pred": 169,
+        "train_groups": 100,
+        "train_videos": 136,
+        "val_groups": [
+          "newneg_jj_showdown_20261213",
+          "newpos_SnapVideo.app_AQMqPW4-gOXOSeO00b9LWCHzLJ04ESEcYD_64WAEU76Gu7o",
+          "newpos_SnapVideo.app_AQOJgdIiubJlzLGcK1NBdMPBTDzy_ztjKD_2-PdCzB7CV64",
+          "newpos_SnapVideo.app_AQPlFYmW50svS1y-353aM3ipeqa39kZ0Ru_qeWqqb5UnLBU",
+          "newpos_VID_20261211_120030_402",
+          "shuffle_neg_1CNr82T_FK",
+          "shuffle_neg_1Sz_Q_TVhx",
+          "shuffle_neg_1_S5aGSS4C",
+          "shuffle_neg_1hel31os0Q",
+          "shuffle_neg_1wZ14Savf6",
+          "source-alwaysghadi",
+          "source-arinaluisa",
+          "source-buzz-rental",
+          "source-dnevniknastii",
+          "source-gdrive-20261207-lowlift-3",
+          "source-gdrive-20261207-lowlift-8",
+          "source-house-step-dark-wall",
+          "source-kk-16707",
+          "source-mathiasthetics",
+          "source-sebastiaogiebt1962",
+          "source-svenkristoper"
+        ],
+        "val_videos": 34,
+        "video_errors": [
+          {
+            "abs_err": 54,
+            "filename": "VID_20261122_111157_360.mp4",
+            "gt": 54,
+            "pred": 0
+          },
+          {
+            "abs_err": 20,
+            "filename": "VID_20261122_111219_148.mp4",
+            "gt": 22,
+            "pred": 2
+          },
+          {
+            "abs_err": 87,
+            "filename": "VID_20261123_040328_280.mp4",
+            "gt": 92,
+            "pred": 5
+          },
+          {
+            "abs_err": 76,
+            "filename": "VID_20261123_040453_610.mp4",
+            "gt": 76,
+            "pred": 0
+          },
+          {
+            "abs_err": 91,
+            "filename": "VID_20261123_040631_603.mp4",
+            "gt": 139,
+            "pred": 48
+          },
+          {
+            "abs_err": 106,
+            "filename": "VID_20261123_040730_979.mp4",
+            "gt": 108,
+            "pred": 2
+          },
+          {
+            "abs_err": 39,
+            "filename": "VID_20261123_040824_167.mp4",
+            "gt": 43,
+            "pred": 4
+          },
+          {
+            "abs_err": 26,
+            "filename": "VID_20261123_041309_140.mp4",
+            "gt": 26,
+            "pred": 0
+          },
+          {
+            "abs_err": 51,
+            "filename": "VID_20261123_041423_990.mp4",
+            "gt": 90,
+            "pred": 39
+          },
+          {
+            "abs_err": 97,
+            "filename": "VID_20261123_041533_326.mp4",
+            "gt": 105,
+            "pred": 8
+          },
+          {
+            "abs_err": 91,
+            "filename": "VID_20261123_041631_919.mp4",
+            "gt": 96,
+            "pred": 5
+          },
+          {
+            "abs_err": 76,
+            "filename": "VID_20261123_041635_192.mp4",
+            "gt": 83,
+            "pred": 7
+          },
+          {
+            "abs_err": 77,
+            "filename": "VID_20261123_041650_213.mp4",
+            "gt": 92,
+            "pred": 15
+          },
+          {
+            "abs_err": 32,
+            "filename": "VID_20261123_041653_767.mp4",
+            "gt": 32,
+            "pred": 0
+          },
+          {
+            "abs_err": 24,
+            "filename": "VID_20261123_041828_251.mp4",
+            "gt": 26,
+            "pred": 2
+          },
+          {
+            "abs_err": 86,
+            "filename": "VID_20261128_045635_193.mp4",
+            "gt": 86,
+            "pred": 0
+          },
+          {
+            "abs_err": 57,
+            "filename": "VID_20261128_111127_394.mp4",
+            "gt": 57,
+            "pred": 0
+          },
+          {
+            "abs_err": 23,
+            "filename": "VID_20261130_110149_139.mp4",
+            "gt": 23,
+            "pred": 0
+          },
+          {
+            "abs_err": 46,
+            "filename": "VID_20261207_062447_115_47jump.mp4",
+            "gt": 47,
+            "pred": 1
+          },
+          {
+            "abs_err": 58,
+            "filename": "VID_20261207_063323_389_68Jump.mp4",
+            "gt": 68,
+            "pred": 10
+          },
+          {
+            "abs_err": 28,
+            "filename": "VID_20261211_120030_402.mp4",
+            "gt": 28,
+            "pred": 0
+          },
+          {
+            "abs_err": 48,
+            "filename": "SnapVideo.app_AQMqPW4-gOXOSeO00b9LWCHzLJ04ESEcYD_64WAEU76Gu7o.mp4",
+            "gt": 50,
+            "pred": 2
+          },
+          {
+            "abs_err": 43,
+            "filename": "SnapVideo.app_AQOJgdIiubJlzLGcK1NBdMPBTDzy_ztjKD_2-PdCzB7CV64.mp4",
+            "gt": 59,
+            "pred": 16
+          },
+          {
+            "abs_err": 42,
+            "filename": "SnapVideo.app_AQPlFYmW50svS1y-353aM3ipeqa39kZ0Ru_qeWqqb5UnLBU.mp4",
+            "gt": 45,
+            "pred": 3
+          }
+        ],
+        "videos": 34,
+        "vol_acc": 10.9244
+      },
+      {
+        "negative_fp": 0,
+        "negative_intervals": 26,
+        "negative_intervals_without_frames": 0,
+        "offending_intervals": [],
+        "strict_acc": 14.4312,
+        "total_abs_err": 1008,
+        "total_gt": 1178,
+        "total_pred": 170,
+        "train_groups": 97,
+        "train_videos": 136,
+        "val_groups": [
+          "newneg_warmup_beat_20261213",
+          "newpos_SnapVideo.app_AQMyqutWPhM-r8rZTzIA7UbL_1ESqVXvSQ_BMFoBBnONj94",
+          "newpos_SnapVideo.app_AQOxfm4NWhyRi-lpNCAqWBMRUdoJ76o-No_FJDZHv7o9-28",
+          "newpos_VID_20261211_115602_230",
+          "newpos_VID_20261211_120310_327",
+          "shuffle_neg_1Jr56FXdvC",
+          "shuffle_neg_1UHU3ruMh2",
+          "shuffle_neg_1b3XO4p8L0",
+          "shuffle_neg_1kDIPJmr-u",
+          "shuffle_neg_1xR_45FCj5",
+          "source-arthur-jumps",
+          "source-carolinna-stg",
+          "source-courtyard-green-door",
+          "source-farxod-coach-boxing",
+          "source-gautam-sharmaz",
+          "source-gdrive-20261207-lowlift-4",
+          "source-gdrive-20261207-oneshot-1",
+          "source-igor-ivanchenko",
+          "source-liahsto",
+          "source-moejumps",
+          "source-padmajlive",
+          "source-shufflesavvy",
+          "source-ta-alieva",
+          "source-vicutza-777"
+        ],
+        "val_videos": 34,
+        "video_errors": [
+          {
+            "abs_err": 41,
+            "filename": "VID_20261122_052607_947.mp4",
+            "gt": 41,
+            "pred": 0
+          },
+          {
+            "abs_err": 30,
+            "filename": "VID_20261122_052613_168.mp4",
+            "gt": 30,
+            "pred": 0
+          },
+          {
+            "abs_err": 21,
+            "filename": "VID_20261122_052624_470.mp4",
+            "gt": 36,
+            "pred": 15
+          },
+          {
+            "abs_err": 8,
+            "filename": "VID_20261122_052629_070.mp4",
+            "gt": 13,
+            "pred": 5
+          },
+          {
+            "abs_err": 38,
+            "filename": "VID_20261122_052646_683.mp4",
+            "gt": 40,
+            "pred": 2
+          },
+          {
+            "abs_err": 12,
+            "filename": "VID_20261122_052648_939.mp4",
+            "gt": 36,
+            "pred": 24
+          },
+          {
+            "abs_err": 25,
+            "filename": "VID_20261122_054258_297.mp4",
+            "gt": 25,
+            "pred": 0
+          },
+          {
+            "abs_err": 27,
+            "filename": "VID_20261122_054959_748.mp4",
+            "gt": 28,
+            "pred": 1
+          },
+          {
+            "abs_err": 70,
+            "filename": "VID_20261122_055036_328.mp4",
+            "gt": 71,
+            "pred": 1
+          },
+          {
+            "abs_err": 23,
+            "filename": "VID_20261122_055038_529.mp4",
+            "gt": 23,
+            "pred": 0
+          },
+          {
+            "abs_err": 39,
+            "filename": "VID_20261122_055205_353.mp4",
+            "gt": 41,
+            "pred": 2
+          },
+          {
+            "abs_err": 38,
+            "filename": "VID_20261122_111819_109.mp4",
+            "gt": 38,
+            "pred": 0
+          },
+          {
+            "abs_err": 20,
+            "filename": "VID_20261123_034742_675.mp4",
+            "gt": 20,
+            "pred": 0
+          },
+          {
+            "abs_err": 39,
+            "filename": "VID_20261123_040134_878.mp4",
+            "gt": 39,
+            "pred": 0
+          },
+          {
+            "abs_err": 95,
+            "filename": "VID_20261123_040339_484.mp4",
+            "gt": 95,
+            "pred": 0
+          },
+          {
+            "abs_err": 31,
+            "filename": "VID_20261128_042808_887.mp4",
+            "gt": 32,
+            "pred": 1
+          },
+          {
+            "abs_err": 66,
+            "filename": "VID_20261128_081919_320.mp4",
+            "gt": 91,
+            "pred": 25
+          },
+          {
+            "abs_err": 87,
+            "filename": "VID_20261130_030647_646.mp4",
+            "gt": 102,
+            "pred": 15
+          },
+          {
+            "abs_err": 52,
+            "filename": "VID_20261130_030849_399.mp4",
+            "gt": 58,
+            "pred": 6
+          },
+          {
+            "abs_err": 88,
+            "filename": "VID_20261207_062541_025_143jump.mp4",
+            "gt": 143,
+            "pred": 55
+          },
+          {
+            "abs_err": 27,
+            "filename": "VID_20261211_115602_230.mp4",
+            "gt": 43,
+            "pred": 16
+          },
+          {
+            "abs_err": 56,
+            "filename": "VID_20261211_120310_327.mp4",
+            "gt": 56,
+            "pred": 0
+          },
+          {
+            "abs_err": 46,
+            "filename": "SnapVideo.app_AQMyqutWPhM-r8rZTzIA7UbL_1ESqVXvSQ_BMFoBBnONj94.mp4",
+            "gt": 48,
+            "pred": 2
+          },
+          {
+            "abs_err": 29,
+            "filename": "SnapVideo.app_AQOxfm4NWhyRi-lpNCAqWBMRUdoJ76o-No_FJDZHv7o9-28.mp4",
+            "gt": 29,
+            "pred": 0
+          }
+        ],
+        "videos": 34,
+        "vol_acc": 14.4312
+      },
+      {
+        "negative_fp": 0,
+        "negative_intervals": 20,
+        "negative_intervals_without_frames": 0,
+        "offending_intervals": [],
+        "strict_acc": 4.7368,
+        "total_abs_err": 905,
+        "total_gt": 950,
+        "total_pred": 45,
+        "train_groups": 96,
+        "train_videos": 136,
+        "val_groups": [
+          "newneg_gym_jj_vars_20261213",
+          "newneg_widejack2p_20261213",
+          "newpos_SnapVideo.app_AQNFLEPTGYL7S4lQuFQPHiFwYKDHSxYFDs_UyHUXvcZd5zw",
+          "newpos_SnapVideo.app_AQPQ-ZGYYH-urycq8Y4eu11dYd13Xdm2OZ_NY0r0oAnGexw",
+          "newpos_VID_20261211_115858_235",
+          "shuffle_neg_15Bqqkhc3p",
+          "shuffle_neg_1R3WSZP1ee",
+          "shuffle_neg_1V8X6kTXfh",
+          "shuffle_neg_1cNfQay48r",
+          "shuffle_neg_1lNwmUCGpy",
+          "source-abdumalik-khalokov",
+          "source-barbin-ili",
+          "source-dailydefaultdancson",
+          "source-eldionballabani",
+          "source-fknjakey",
+          "source-gdrive-20261207-lowlift-5",
+          "source-gdrive-20261207-oneshot-2",
+          "source-isa-strengthx",
+          "source-lianddd",
+          "source-mackantg",
+          "source-mariya-khalikova",
+          "source-oj-dosantos",
+          "source-shuffleflowstudio",
+          "source-staminabuilder",
+          "source-theropecoach"
+        ],
+        "val_videos": 34,
+        "video_errors": [
+          {
+            "abs_err": 97,
+            "filename": "VID_20261122_054122_000.mp4",
+            "gt": 98,
+            "pred": 1
+          },
+          {
+            "abs_err": 38,
+            "filename": "VID_20261122_054319_730.mp4",
+            "gt": 39,
+            "pred": 1
+          },
+          {
+            "abs_err": 142,
+            "filename": "VID_20261122_054403_520.mp4",
+            "gt": 144,
+            "pred": 2
+          },
+          {
+            "abs_err": 37,
+            "filename": "VID_20261122_055318_178.mp4",
+            "gt": 37,
+            "pred": 0
+          },
+          {
+            "abs_err": 28,
+            "filename": "VID_20261122_055324_085.mp4",
+            "gt": 28,
+            "pred": 0
+          },
+          {
+            "abs_err": 19,
+            "filename": "VID_20261122_055328_443.mp4",
+            "gt": 19,
+            "pred": 0
+          },
+          {
+            "abs_err": 26,
+            "filename": "VID_20261122_055354_868.mp4",
+            "gt": 26,
+            "pred": 0
+          },
+          {
+            "abs_err": 37,
+            "filename": "VID_20261122_055415_506.mp4",
+            "gt": 37,
+            "pred": 0
+          },
+          {
+            "abs_err": 46,
+            "filename": "VID_20261122_055429_412.mp4",
+            "gt": 46,
+            "pred": 0
+          },
+          {
+            "abs_err": 26,
+            "filename": "VID_20261122_055507_107.mp4",
+            "gt": 26,
+            "pred": 0
+          },
+          {
+            "abs_err": 27,
+            "filename": "VID_20261122_055532_306.mp4",
+            "gt": 27,
+            "pred": 0
+          },
+          {
+            "abs_err": 34,
+            "filename": "VID_20261124_083349_736.mp4",
+            "gt": 34,
+            "pred": 0
+          },
+          {
+            "abs_err": 34,
+            "filename": "VID_20261124_083400_923.mp4",
+            "gt": 36,
+            "pred": 2
+          },
+          {
+            "abs_err": 61,
+            "filename": "VID_20261128_043248_944.mp4",
+            "gt": 61,
+            "pred": 0
+          },
+          {
+            "abs_err": 48,
+            "filename": "VID_20261128_080926_708.mp4",
+            "gt": 48,
+            "pred": 0
+          },
+          {
+            "abs_err": 115,
+            "filename": "VID_20261207_063122_323_154Jump.mp4",
+            "gt": 154,
+            "pred": 39
+          },
+          {
+            "abs_err": 38,
+            "filename": "VID_20261211_115858_235.mp4",
+            "gt": 38,
+            "pred": 0
+          },
+          {
+            "abs_err": 22,
+            "filename": "SnapVideo.app_AQNFLEPTGYL7S4lQuFQPHiFwYKDHSxYFDs_UyHUXvcZd5zw.mp4",
+            "gt": 22,
+            "pred": 0
+          },
+          {
+            "abs_err": 30,
+            "filename": "SnapVideo.app_AQPQ-ZGYYH-urycq8Y4eu11dYd13Xdm2OZ_NY0r0oAnGexw.mp4",
+            "gt": 30,
+            "pred": 0
+          }
+        ],
+        "videos": 34,
+        "vol_acc": 4.7368
+      },
+      {
+        "negative_fp": 0,
+        "negative_intervals": 22,
+        "negative_intervals_without_frames": 0,
+        "offending_intervals": [],
+        "strict_acc": 9.7282,
+        "total_abs_err": 631,
+        "total_gt": 699,
+        "total_pred": 68,
+        "train_groups": 96,
+        "train_videos": 136,
+        "val_groups": [
+          "newneg_warmup_carousel_20261213",
+          "newpos_IG_BrAB_Lsl93Z_low_clearance",
+          "newpos_SnapVideo.app_AQNgL58zSBQd0XPF467UuL5aK_UvoneLkw_EORlL07MnyRY",
+          "newpos_SnapVideo.app_AQPdCKd9Innjcgs2kKXvy6c6Bn_pQEXeEJ_P6H2IZ98AD3c",
+          "newpos_VID_20261211_115939_831",
+          "shuffle_neg_15eT0x0fDO",
+          "shuffle_neg_1SJCrlElWV",
+          "shuffle_neg_1XjcCxqsUz",
+          "shuffle_neg_1fx1QPnfEu",
+          "shuffle_neg_1tkg_Ht6cm",
+          "source-adelele",
+          "source-big-shaggy-benz",
+          "source-charleymcgee",
+          "source-danijumps",
+          "source-dark-wall-hand-dance-111648",
+          "source-gdrive-20261207-lowlift-1",
+          "source-gdrive-20261207-lowlift-6",
+          "source-gdrive-20261207-oneshot-3",
+          "source-jennyjustjump",
+          "source-lukas-ncj",
+          "source-maestroworkout",
+          "source-pulei-seque",
+          "source-rhythm-training",
+          "source-stevens-jumpness",
+          "source-victoriart-17"
+        ],
+        "val_videos": 34,
+        "video_errors": [
+          {
+            "abs_err": 25,
+            "filename": "VID_20261122_060059_822.mp4",
+            "gt": 26,
+            "pred": 1
+          },
+          {
+            "abs_err": 41,
+            "filename": "VID_20261122_111720_184.mp4",
+            "gt": 41,
+            "pred": 0
+          },
+          {
+            "abs_err": 19,
+            "filename": "VID_20261123_035446_000.mp4",
+            "gt": 26,
+            "pred": 7
+          },
+          {
+            "abs_err": 28,
+            "filename": "VID_20261123_035703_026.mp4",
+            "gt": 38,
+            "pred": 10
+          },
+          {
+            "abs_err": 51,
+            "filename": "VID_20261123_080907_287.mp4",
+            "gt": 51,
+            "pred": 0
+          },
+          {
+            "abs_err": 44,
+            "filename": "VID_20261124_083448_396.mp4",
+            "gt": 44,
+            "pred": 0
+          },
+          {
+            "abs_err": 25,
+            "filename": "VID_20261128_081546_748.mp4",
+            "gt": 25,
+            "pred": 0
+          },
+          {
+            "abs_err": 21,
+            "filename": "VID_20261129_015000_328.mp4",
+            "gt": 21,
+            "pred": 0
+          },
+          {
+            "abs_err": 33,
+            "filename": "VID_20261129_110110_092.mp4",
+            "gt": 34,
+            "pred": 1
+          },
+          {
+            "abs_err": 35,
+            "filename": "VID_20261130_030554_864.mp4",
+            "gt": 35,
+            "pred": 0
+          },
+          {
+            "abs_err": 13,
+            "filename": "VID_20261130_072347_585.mp4",
+            "gt": 15,
+            "pred": 2
+          },
+          {
+            "abs_err": 39,
+            "filename": "VID_20261130_212622_609.mp4",
+            "gt": 39,
+            "pred": 0
+          },
+          {
+            "abs_err": 35,
+            "filename": "VID_20261207_061714_835_41jump.mp4",
+            "gt": 41,
+            "pred": 6
+          },
+          {
+            "abs_err": 121,
+            "filename": "VID_20261207_063152_314_139Jump.mp4",
+            "gt": 139,
+            "pred": 18
+          },
+          {
+            "abs_err": 21,
+            "filename": "VID_20261211_115939_831.mp4",
+            "gt": 26,
+            "pred": 5
+          },
+          {
+            "abs_err": 14,
+            "filename": "IG_BrAB_Lsl93Z_low_clearance.mp4",
+            "gt": 32,
+            "pred": 18
+          },
+          {
+            "abs_err": 39,
+            "filename": "SnapVideo.app_AQNgL58zSBQd0XPF467UuL5aK_UvoneLkw_EORlL07MnyRY.mp4",
+            "gt": 39,
+            "pred": 0
+          },
+          {
+            "abs_err": 27,
+            "filename": "SnapVideo.app_AQPdCKd9Innjcgs2kKXvy6c6Bn_pQEXeEJ_P6H2IZ98AD3c.mp4",
+            "gt": 27,
+            "pred": 0
+          }
+        ],
+        "videos": 34,
+        "vol_acc": 9.7282
+      },
+      {
+        "negative_fp": 0,
+        "negative_intervals": 25,
+        "negative_intervals_without_frames": 0,
+        "offending_intervals": [],
+        "strict_acc": 6.4626,
+        "total_abs_err": 825,
+        "total_gt": 882,
+        "total_pred": 57,
+        "train_groups": 95,
+        "train_videos": 136,
+        "val_groups": [
+          "boxing_neg_almaskhanboxing",
+          "newneg_crisscross_jacks_20261213",
+          "newneg_gym_warmup2p_20261213",
+          "newpos_SnapVideo.app_AQMYu4Zhs2O9xpD3mLw-s7wXhHKG7oRCte_cJ07UzYSp86M",
+          "newpos_SnapVideo.app_AQO2O8alOoBeou8HcMXAm3jvpxY1USEkAo_TT2ArK7ZCAR0",
+          "newpos_SnapVideo.app_AQPkN90SD9ooxP91Rfv5oC3ZylP9EKrJBp_cHp2jVQbJcoo",
+          "newpos_VID_20261211_120020_072",
+          "shuffle_neg_19LOR-fDbS",
+          "shuffle_neg_1SQzmRPtzw",
+          "shuffle_neg_1YGrJS84oz",
+          "shuffle_neg_1g90KINABW",
+          "shuffle_neg_1vIxufCrBs",
+          "source-ann-fit",
+          "source-britt-jumps",
+          "source-derfascia",
+          "source-gdrive-20261207-lowlift-2",
+          "source-gdrive-20261207-lowlift-7",
+          "source-gym-side-profile",
+          "source-jumpropesisters",
+          "source-magda-wronka",
+          "source-maggiecallahan-rethinkbeauty",
+          "source-milareyeslife",
+          "source-robinklaver-nl",
+          "source-studio-pink-rope",
+          "source-violetta-komarevtseva",
+          "source-vivienne-hartley"
+        ],
+        "val_videos": 34,
+        "video_errors": [
+          {
+            "abs_err": 42,
+            "filename": "VID_20261122_055703_487.mp4",
+            "gt": 42,
+            "pred": 0
+          },
+          {
+            "abs_err": 42,
+            "filename": "VID_20261122_112203_489.mp4",
+            "gt": 42,
+            "pred": 0
+          },
+          {
+            "abs_err": 66,
+            "filename": "VID_20261123_034736_786.mp4",
+            "gt": 72,
+            "pred": 6
+          },
+          {
+            "abs_err": 36,
+            "filename": "VID_20261123_034752_989.mp4",
+            "gt": 37,
+            "pred": 1
+          },
+          {
+            "abs_err": 59,
+            "filename": "VID_20261123_035306_912.mp4",
+            "gt": 59,
+            "pred": 0
+          },
+          {
+            "abs_err": 58,
+            "filename": "VID_20261123_040113_716.mp4",
+            "gt": 58,
+            "pred": 0
+          },
+          {
+            "abs_err": 51,
+            "filename": "VID_20261128_112959_788.mp4",
+            "gt": 52,
+            "pred": 1
+          },
+          {
+            "abs_err": 62,
+            "filename": "VID_20261130_065845_547.mp4",
+            "gt": 62,
+            "pred": 0
+          },
+          {
+            "abs_err": 74,
+            "filename": "VID_20261207_062200_956_77jump.mp4",
+            "gt": 77,
+            "pred": 3
+          },
+          {
+            "abs_err": 96,
+            "filename": "VID_20261207_063303_988_140jump.mp4",
+            "gt": 140,
+            "pred": 44
+          },
+          {
+            "abs_err": 57,
+            "filename": "VID_20261211_120020_072.mp4",
+            "gt": 57,
+            "pred": 0
+          },
+          {
+            "abs_err": 22,
+            "filename": "SnapVideo.app_AQMYu4Zhs2O9xpD3mLw-s7wXhHKG7oRCte_cJ07UzYSp86M.mp4",
+            "gt": 22,
+            "pred": 0
+          },
+          {
+            "abs_err": 81,
+            "filename": "SnapVideo.app_AQO2O8alOoBeou8HcMXAm3jvpxY1USEkAo_TT2ArK7ZCAR0.mp4",
+            "gt": 83,
+            "pred": 2
+          },
+          {
+            "abs_err": 79,
+            "filename": "SnapVideo.app_AQPkN90SD9ooxP91Rfv5oC3ZylP9EKrJBp_cHp2jVQbJcoo.mp4",
+            "gt": 79,
+            "pred": 0
+          }
+        ],
+        "videos": 34,
+        "vol_acc": 6.4626
+      }
+    ],
+    "parameters": {
+      "min_distal_conf": 0.3,
+      "min_hip_lift": 0.008,
+      "min_kinematic_lift": 0.012,
+      "min_wrist_activity": 0.0,
+      "threshold": 0.8
+    }
+  },
+  "best_strict_by_fp_budget": {
+    "0": {
+      "aggregate": {
+        "negative_fp": 0,
+        "negative_intervals": 109,
+        "negative_intervals_without_frames": 0,
+        "strict_acc": 9.6842,
+        "total_abs_err": 4747,
+        "total_gt": 5256,
+        "total_pred": 509,
+        "videos": 170,
+        "vol_acc": 9.6842
+      },
+      "parameters": {
+        "min_distal_conf": 0.3,
+        "min_hip_lift": 0.008,
+        "min_kinematic_lift": 0.012,
+        "min_wrist_activity": 0.0,
+        "threshold": 0.8
+      },
+      "top_offending_intervals": []
+    },
+    "1": {
+      "aggregate": {
+        "negative_fp": 0,
+        "negative_intervals": 109,
+        "negative_intervals_without_frames": 0,
+        "strict_acc": 9.6842,
+        "total_abs_err": 4747,
+        "total_gt": 5256,
+        "total_pred": 509,
+        "videos": 170,
+        "vol_acc": 9.6842
+      },
+      "parameters": {
+        "min_distal_conf": 0.3,
+        "min_hip_lift": 0.008,
+        "min_kinematic_lift": 0.012,
+        "min_wrist_activity": 0.0,
+        "threshold": 0.8
+      },
+      "top_offending_intervals": []
+    },
+    "3": {
+      "aggregate": {
+        "negative_fp": 0,
+        "negative_intervals": 109,
+        "negative_intervals_without_frames": 0,
+        "strict_acc": 9.6842,
+        "total_abs_err": 4747,
+        "total_gt": 5256,
+        "total_pred": 509,
+        "videos": 170,
+        "vol_acc": 9.6842
+      },
+      "parameters": {
+        "min_distal_conf": 0.3,
+        "min_hip_lift": 0.008,
+        "min_kinematic_lift": 0.012,
+        "min_wrist_activity": 0.0,
+        "threshold": 0.8
+      },
+      "top_offending_intervals": []
+    },
+    "5": {
+      "aggregate": {
+        "negative_fp": 0,
+        "negative_intervals": 109,
+        "negative_intervals_without_frames": 0,
+        "strict_acc": 9.6842,
+        "total_abs_err": 4747,
+        "total_gt": 5256,
+        "total_pred": 509,
+        "videos": 170,
+        "vol_acc": 9.6842
+      },
+      "parameters": {
+        "min_distal_conf": 0.3,
+        "min_hip_lift": 0.008,
+        "min_kinematic_lift": 0.012,
+        "min_wrist_activity": 0.0,
+        "threshold": 0.8
+      },
+      "top_offending_intervals": []
+    }
+  },
+  "candidate_count": 768,
+  "eligible_for_promotion": false,
+  "evaluation_mode": "true_out_of_fold",
+  "groups": 121,
+  "input_sha256": {
+    "features": "ef1b4e5525d956804b0792584367f9f201bf964d1854ab0d1edbb76fe4e73c6a",
+    "groups": "ac35ad49ff11e69925308e3ee34019b9e8307f7d05d33bcd3aaffded64a90dce",
+    "intervals": "d49258a4e5663deb14f9442a29838030a1fc1a5744d23ba435a967cd80f89e83",
+    "model": "1b27932cde08380c63e45f8fbaad1b00509ad0792048d4b57819a94dec4c94ba",
+    "oof_scores": "0a795b9a0e4b3832beba71aac42bedeed17a65cc7e97a522b6bb99935ddf1b81",
+    "reviewed_zero_jump": "7cf8a4c0bf37fec7ed63d4ba89b53630e5e954f848f30c11f0fdaf2795da5621"
+  },
+  "label_note": "Cached video counts include pseudo labels; reviewed negatives label only the listed intervals.",
+  "method": "grouped_5fold_true_out_of_fold_session_consensus",
+  "promoted": null,
+  "promotion_floor_strict_acc": 80.0,
+  "promotion_max_neg_fp": 5,
+  "promotion_status": "no_eligible_candidate",
+  "release_note": "No eligible candidate met <= 5 FP, full negative-interval coverage, threshold <= 0.85, and >= 80.0% grouped-CV strict accuracy; diagnostic best is not release-ready.",
+  "selection": "minimum reviewed-negative FP, maximum strict, maximum volume, ascending parameters",
+  "unconstrained_best": {
+    "aggregate": {
+      "negative_fp": 120,
+      "negative_intervals": 109,
+      "negative_intervals_without_frames": 0,
+      "strict_acc": 75.6469,
+      "total_abs_err": 1280,
+      "total_gt": 5256,
+      "total_pred": 4214,
+      "videos": 170,
+      "vol_acc": 80.175
+    },
+    "parameters": {
+      "min_distal_conf": 0.3,
+      "min_hip_lift": 0.008,
+      "min_kinematic_lift": 0.012,
+      "min_wrist_activity": 0.0,
+      "threshold": 0.45
+    },
+    "top_error_videos": [
+      {
+        "abs_err": 86,
+        "filename": "VID_20261128_045635_193.mp4",
+        "gt": 86,
+        "pred": 0
+      },
+      {
+        "abs_err": 62,
+        "filename": "VID_20261130_065845_547.mp4",
+        "gt": 62,
+        "pred": 0
+      },
+      {
+        "abs_err": 36,
+        "filename": "VID_20261130_030647_646.mp4",
+        "gt": 102,
+        "pred": 66
+      },
+      {
+        "abs_err": 33,
+        "filename": "VID_20261123_040328_280.mp4",
+        "gt": 92,
+        "pred": 59
+      },
+      {
+        "abs_err": 31,
+        "filename": "VID_20261123_040730_979.mp4",
+        "gt": 108,
+        "pred": 77
+      },
+      {
+        "abs_err": 27,
+        "filename": "VID_20261213_071856_406.mp4",
+        "gt": 0,
+        "pred": 27
+      },
+      {
+        "abs_err": 25,
+        "filename": "VID_20261123_040631_603.mp4",
+        "gt": 139,
+        "pred": 114
+      },
+      {
+        "abs_err": 25,
+        "filename": "VID_20261207_062541_025_143jump.mp4",
+        "gt": 143,
+        "pred": 118
+      },
+      {
+        "abs_err": 25,
+        "filename": "VID_20261128_081546_748.mp4",
+        "gt": 25,
+        "pred": 0
+      },
+      {
+        "abs_err": 25,
+        "filename": "VID_20261207_062200_956_77jump.mp4",
+        "gt": 77,
+        "pred": 52
+      }
+    ],
+    "top_offending_intervals": [
+      {
+        "end_ms": 59570,
+        "false_peaks": 27,
+        "filename": "VID_20261213_071856_406.mp4",
+        "start_ms": 0
+      },
+      {
+        "end_ms": 55400,
+        "false_peaks": 21,
+        "filename": "VID_20261128_112922_562.mp4",
+        "start_ms": 0
+      },
+      {
+        "end_ms": 17330,
+        "false_peaks": 14,
+        "filename": "VID_20261123_041057_815.mp4",
+        "start_ms": 0
+      },
+      {
+        "end_ms": 54230,
+        "false_peaks": 14,
+        "filename": "batch_process.mp4",
+        "start_ms": 0
+      },
+      {
+        "end_ms": 59733,
+        "false_peaks": 10,
+        "filename": "VID_20261211_105456_950.mp4",
+        "start_ms": 0
+      },
+      {
+        "end_ms": 31170,
+        "false_peaks": 8,
+        "filename": "VID_20261128_111710_824.mp4",
+        "start_ms": 0
+      },
+      {
+        "end_ms": 22400,
+        "false_peaks": 4,
+        "filename": "VID_20261122_055205_353.mp4",
+        "start_ms": 20000
+      },
+      {
+        "end_ms": 2800,
+        "false_peaks": 3,
+        "filename": "VID_20261122_054122_000.mp4",
+        "start_ms": 0
+      },
+      {
+        "end_ms": 2500,
+        "false_peaks": 2,
+        "filename": "VID_20261123_040730_979.mp4",
+        "start_ms": 2000
+      },
+      {
+        "end_ms": 2500,
+        "false_peaks": 2,
+        "filename": "VID_20261123_040339_484.mp4",
+        "start_ms": 2000
+      }
+    ]
+  },
+  "uncovered_negative_intervals": []
+}

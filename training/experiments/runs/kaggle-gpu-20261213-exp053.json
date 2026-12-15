@@ -1,0 +1,17 @@
+{
+  "run_id": "kaggle-gpu-20261213-exp053",
+  "timestamp_utc": "2026-12-13T18:29:47+00:00",
+  "status": "SUPERSEDED",
+  "git_commit": "45afd40",
+  "experiment_id": "exp-053a-b-v21-24ch-h48-freestyle-163vid-hn28-gdro005",
+  "parent_run_id": "kaggle-gpu-20261213-175632",
+  "hypothesis": "Wave 19 163-video Pure Freestyle config restoring Lens #21 opt_rope_leg_diff, lowering hard_neg_mult to 2.8 (retiring hn=4.5), and testing GroupDRO 0.05 on Slot B.",
+  "code_diff_summary": "Wave 19 active_config.json + exp053b_config.json (hard_neg_mult=2.8, ckpt_min_epoch=11, refit=40, gdro=0.05); superseded by Stage 4 JGT-v12.1A 30Hz distillation.",
+  "metrics": {
+    "strict_acc": null,
+    "vol_acc": null,
+    "negative_fp": null,
+    "promotion_status": "superseded_by_stage4"
+  },
+  "notes": "Config committed in 45afd40; raw Kaggle metrics not archived before pivot to Stage 4 JGT-v12.1A distillation (exp-054)."
+}
