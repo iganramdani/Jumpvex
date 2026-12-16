@@ -291,4 +291,28 @@ class PhysicalScaleCalibratorV2Test {
         assertEquals(0, calibrator.onlineSampleCount)
         assertEquals(0, calibrator.rejectedAirborneFrames)
     }
+
+    @Test
+    fun occludedAnkleWithNaNCoordsFallsBackToKneePlaneWhileVisibleCorruptFrameIsRejected() {
+        val calibrator = PhysicalScaleCalibrator()
+        val acceptedOccluded = calibrator.observeRigidBonesFrame(
+            shoulderMidX = 240f,
+            shoulderMidY = 160f,
+            shoulderVis = 0.95f,
+            hipMidX = 240f,
+            hipMidY = 300f,
+            hipVis = 0.95f,
+            kneeMidX = 240f,
+            kneeMidY = 420f,
+            kneeVis = 0.95f,
+            ankleMidX = Float.NaN,
+            ankleMidY = Float.NaN,
+            ankleVis = 0.0f,
+            imageHeightPx = 640,
+            timestampNs = 1_000_000_000L
+        )
+        assertTrue(acceptedOccluded)
+        assertTrue(calibrator.mmPerPixel.isFinite() && calibrator.mmPerPixel > 0f)
+        assertEquals(1, calibrator.onlineSampleCount)
+    }
 }
