@@ -17,7 +17,9 @@ import re
 import shutil
 import sys
 import time
+import subprocess
 import urllib.error
+import urllib.parse
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -200,12 +202,33 @@ def fetch_kaggle_dataset_zip(dataset_slug: str, dest_dir: Path) -> Path:
 
 
 def fetch_kaggle_kernel_file(kernel_slug: str, filename: str, dest_path: Path) -> Path:
+    if dest_path.exists():
+        return dest_path
     headers = _kaggle_auth_header()
     owner, slug = kernel_slug.split("/", 1)
-    url = f"https://www.kaggle.com/api/v1/kernels/output/download/{owner}/{slug}/{filename}"
-    if not dest_path.exists():
-        print(f"[swarm] Downloading Kaggle kernel output {kernel_slug}/{filename}", flush=True)
-        _download_url(url, dest_path, headers)
+    by_name: dict[str, str] = {}
+    page_token = ""
+    for _ in range(25):
+        params = {"userName": owner, "kernelSlug": slug}
+        if page_token:
+            params["pageToken"] = page_token
+        qs = urllib.parse.urlencode(params)
+        url = f"https://www.kaggle.com/api/v1/kernels/output?{qs}"
+        req = urllib.request.Request(url, headers=headers)
+        with urllib.request.urlopen(req, timeout=45) as resp:
+            meta = json.loads(resp.read().decode("utf-8"))
+        batch = meta.get("files") or []
+        for f_entry in batch:
+            by_name[str(f_entry["fileName"])] = str(f_entry["url"])
+        page_token = str(meta.get("nextPageToken") or "").strip()
+        if not page_token or not batch:
+            break
+    if filename not in by_name:
+        raise FileNotFoundError(
+            f"Missing {filename} in Kaggle kernel {kernel_slug} (found: {sorted(by_name)[:10]})"
+        )
+    print(f"[swarm] Downloading Kaggle kernel output {kernel_slug}/{filename}", flush=True)
+    _download_url(by_name[filename], dest_path, headers)
     return dest_path
 
 
@@ -392,9 +415,36 @@ def _cmd_worker(args: argparse.Namespace) -> int:
             c for c in sorted(core_extract.rglob("*.jvxbin"))
             if _is_valid_24ch_jvxbin(c)
         ]
-        if not candidates:
-            raise FileNotFoundError(f"No valid 24-ch JVF8 .jvxbin found inside {core_zip}")
-        features_path = candidates[0]
+        if candidates:
+            features_path = candidates[0]
+        else:
+            poses_dirs = [d for d in core_extract.rglob("poses") if d.is_dir()]
+            if not poses_dirs:
+                raise FileNotFoundError(f"No 24-ch .jvxbin or poses/ found inside {core_zip}")
+            core_ds_root = poses_dirs[0].parent
+            for csv_f in dataset_dir.glob("*"):
+                if csv_f.is_file() and csv_f.suffix in (".csv", ".tsv", ".json"):
+                    dst_meta = core_ds_root / csv_f.name
+                    if not dst_meta.exists():
+                        shutil.copy2(csv_f, dst_meta)
+            built_bin = tmp_dir / "features_v19_core_24ch.jvxbin"
+            print(f"[swarm] Building 24-ch Core JVF8 from {core_ds_root} -> {built_bin}", flush=True)
+            subprocess.run(
+                [
+                    sys.executable,
+                    str(PIPELINE_DIR / "extract_poses.py"),
+                    "--dataset-dir", str(core_ds_root),
+                    "--gt-csv", str(dataset_dir / "ground_truth_all_videos.csv"),
+                    "--extra-gt-csv", str(dataset_dir / "ground_truth_new51_pseudo.csv"),
+                    "--verified-groups", str(dataset_dir / "verified_groups.csv"),
+                    "--out-bin", str(built_bin),
+                    "--out-manifest", str(tmp_dir / "manifest_v19_core.tsv"),
+                ],
+                check=True,
+            )
+            if not _is_valid_24ch_jvxbin(built_bin):
+                raise RuntimeError(f"extract_poses.py did not produce valid 24-ch JVF8: {built_bin}")
+            features_path = built_bin
 
     print(
         f"[swarm-worker] arm={arm_id} fold={fold_idx} threads={n_threads} "
