@@ -23,7 +23,6 @@ import zipfile
 from pathlib import Path
 from typing import Any
 
-import numpy as np
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 PIPELINE_DIR = Path(__file__).resolve().parent
@@ -246,6 +245,7 @@ def _load_extra_3618(
     holdout_stems: set[str],
     holdout_ytids: set[str],
 ) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]], list[int], list[float], dict[str, int]]:
+    import numpy as np
     from train_v20 import load_features_v18, normalize_video_stem
 
     bin_files = list(extra_dir.rglob("extra_train_3618_jvf8_24ch.jvxbin"))
@@ -324,6 +324,7 @@ def _load_extra_3618(
 
 
 def _cmd_worker(args: argparse.Namespace) -> int:
+    import numpy as np
     import torch
     import train_v20 as tv
 
@@ -607,6 +608,7 @@ def _cmd_worker(args: argparse.Namespace) -> int:
 
 
 def _cmd_aggregate(args: argparse.Namespace) -> int:
+    import numpy as np
     in_root = Path(args.input_dir)
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
