@@ -1735,9 +1735,9 @@ class TrainV20Tests(unittest.TestCase):
         )
         self.assertEqual(clean_alerts, [])
 
-        # 6. exp-061a and exp-061b config invariants
+        # 6. exp-062a and exp-062b config invariants
         cfg_a = json.loads(Path('training/configs/active_config.json').read_text(encoding='utf-8'))
-        cfg_b = json.loads(Path('training/configs/exp061b_config.json').read_text(encoding='utf-8'))
+        cfg_b = json.loads(Path('training/configs/exp062b_config.json').read_text(encoding='utf-8'))
         for cfg in (cfg_a, cfg_b):
             self.assertEqual(cfg['model']['studio_arch'], 'v20')
             self.assertEqual(int(cfg['model']['studio_hidden']), 48)
@@ -1745,18 +1745,18 @@ class TrainV20Tests(unittest.TestCase):
             self.assertTrue(bool(cfg['model']['global_gatekeeper']))
             self.assertAlmostEqual(float(cfg['model']['clip_gate_weight']), 0.35, places=6)
             self.assertTrue(bool(cfg['training']['exclude_ijrc']))
-            self.assertAlmostEqual(float(cfg['training']['jgt_peak_mass']), 3.40, places=6)
             self.assertEqual(float(cfg['training']['jgt_distill_amask_weight']), 0.0)
+            self.assertEqual(float(cfg['training']['pause_boundary_weight']), 0.0)
+            self.assertTrue(bool(cfg['training']['extra_loss_weighting']))
+            self.assertAlmostEqual(float(cfg['training']['shuf_fp_boost']), 1.5, places=6)
+            self.assertEqual(cfg['parent_run_id'], 'colab-t4-20261216-exp061b')
             self.assertGreaterEqual(len(str(cfg['hypothesis'])), 25)
-        self.assertEqual(cfg_a['parent_run_id'], 'colab-t4-20261216-exp060a')
-        self.assertEqual(cfg_b['parent_run_id'], 'colab-t4-20261216-exp060b')
-        self.assertEqual(float(cfg_a['training']['pause_boundary_weight']), 0.0)
-        self.assertFalse(bool(cfg_a['training']['extra_loss_weighting']))
-        self.assertAlmostEqual(float(cfg_b['training']['pause_boundary_weight']), 0.05, places=6)
-        self.assertTrue(bool(cfg_b['training']['extra_loss_weighting']))
-        self.assertAlmostEqual(float(cfg_b['training']['shuf_fp_boost']), 1.5, places=6)
-        self.assertAlmostEqual(float(cfg_b['training']['neg_lse_weight']), 0.25, places=6)
-        self.assertAlmostEqual(float(cfg_b['training']['neg_lse_margin']), -2.75, places=6)
+        self.assertAlmostEqual(float(cfg_a['training']['jgt_peak_mass']), 3.40, places=6)
+        self.assertAlmostEqual(float(cfg_a['training']['neg_lse_weight']), 0.25, places=6)
+        self.assertAlmostEqual(float(cfg_a['training']['neg_lse_margin']), -2.75, places=6)
+        self.assertAlmostEqual(float(cfg_b['training']['jgt_peak_mass']), 3.65, places=6)
+        self.assertAlmostEqual(float(cfg_b['training']['neg_lse_weight']), 0.55, places=6)
+        self.assertAlmostEqual(float(cfg_b['training']['neg_lse_margin']), -3.20, places=6)
 
 
 if __name__ == '__main__':

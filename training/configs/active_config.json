@@ -1,9 +1,9 @@
 {
-  "experiment_id": "exp-061a-v20-24ch-h48-p3detach-pm340-ctrl",
-  "parent_run_id": "colab-t4-20261216-exp060a",
+  "experiment_id": "exp-062a-v20-24ch-h48-pm340-fpcrush-nopause",
+  "parent_run_id": "colab-t4-20261216-exp061b",
   "author": "agent",
-  "hypothesis": "Raising JGT_PEAK_MASS from 2.60 to 3.40 (configurable via jgt_peak_mass) on top of exp-060a (p3.detach() + composite fallback selector + v20/h48 + gate_bias_scale=0.0) removes the exact ep5->ep6 peak-height compression cliff exposed once p3_peak recovered to 0.9866, restoring p0 peak headroom (~0.92-0.96), lifting val_agg80 above 0.55 and 2-fold FP<=2 StrictAcc above 74%.",
-  "code_diff_summary": "exp-061a Peak-Mass Control: JGT_PEAK_MASS 2.60->3.40 (wired as configurable jgt_peak_mass for both Studio and Live AI) on top of exp-060a clean baseline (pause=0.0, amask=0.0, ex_w=false, shuf_fp_boost=0.0, neg_lse=0.15 @ -2.45).",
+  "hypothesis": "Retiring pause_boundary_weight (0.05->0.0) as a single isolated variable on top of exp-061b (jgt_peak_mass=3.40, shuf_fp_boost=1.5, neg_lse=0.25 @ -2.75, extra_loss_weighting=true) eliminates BiGRU p3 bleed (recovering p3_peak from 0.936 to >=0.980 and shrinking the raw_p0-agg gap at thr=0.85 from +10.75% to <=+2.5%), unlocking exp-061b raw_p0 gains (~76% UB, ~45% @0.85).",
+  "code_diff_summary": "exp-062a Zero-p3-Drag Control: pure-config single-variable drop of pause_boundary_weight (0.05->0.0) on top of exp-061b villain-crusher base.",
   "model": {
     "studio_arch": "v20",
     "studio_hidden": 48,
@@ -57,15 +57,15 @@
     "jgt_tier1_boost": 1.35,
     "jgt_window_sec": 2.0,
     "jgt_warmup_epochs": 5,
-    "neg_lse_weight": 0.15,
+    "neg_lse_weight": 0.25,
     "neg_lse_beta": 4.0,
-    "neg_lse_margin": -2.45,
+    "neg_lse_margin": -2.75,
     "neg_lse_topk_frac": 0.1,
-    "shuf_fp_boost": 0.0,
+    "shuf_fp_boost": 1.5,
     "pause_boundary_weight": 0.0,
     "extra_max_windows": 800,
     "extra_neg_ratio": 0.65,
-    "extra_loss_weighting": false,
+    "extra_loss_weighting": true,
     "jgt_peak_mass": 3.4
   }
 }
