@@ -1,0 +1,89 @@
+name: Jumpvex 20-Job CPU Swarm (80 vCPU)
+
+on:
+  workflow_dispatch:
+    inputs:
+      duration_sec:
+        description: "Compute duration per worker in seconds (5 to 60)"
+        required: false
+        default: "20"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  swarm:
+    name: CPU Worker ${{ matrix.worker }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix:
+        worker: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
+    steps:
+      - name: Sparse checkout swarm runner script
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            training/vm_pipeline/gha_cpu_swarm_bench.py
+          sparse-checkout-cone-mode: false
+
+      - name: Setup Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install NumPy
+        run: python3 -m pip install --quiet numpy
+
+      - name: Run 4-vCPU max-throughput Jumpvex DSP + STFT benchmark
+        run: |
+          mkdir -p /tmp/swarm_out
+          python3 training/vm_pipeline/gha_cpu_swarm_bench.py \
+            --worker-id "${{ matrix.worker }}" \
+            --duration-sec "${{ inputs.duration_sec || '20' }}" \
+            --out "/tmp/swarm_out/worker_${{ matrix.worker }}.json"
+
+      - name: Upload worker telemetry JSON
+        uses: actions/upload-artifact@v4
+        with:
+          name: cpu-swarm-worker-${{ matrix.worker }}
+          path: /tmp/swarm_out/worker_${{ matrix.worker }}.json
+          retention-days: 1
+
+  summarize:
+    name: Aggregate 80-vCPU Swarm Report
+    runs-on: ubuntu-24.04
+    needs: swarm
+    if: always()
+    timeout-minutes: 5
+    steps:
+      - name: Sparse checkout aggregator script
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            training/vm_pipeline/gha_cpu_swarm_bench.py
+          sparse-checkout-cone-mode: false
+
+      - name: Setup Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install NumPy
+        run: python3 -m pip install --quiet numpy
+
+      - name: Download all 20 worker telemetry artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: cpu-swarm-worker-*
+          path: /tmp/all_workers
+          merge-multiple: true
+
+      - name: Build 80-vCPU Swarm Summary Table
+        run: |
+          python3 training/vm_pipeline/gha_cpu_swarm_bench.py \
+            --summarize /tmp/all_workers \
+            --github-step-summary "$GITHUB_STEP_SUMMARY"
