@@ -1,9 +1,9 @@
 {
-  "experiment_id": "exp-063b-v20-24ch-h48-pm365-nlse110-evpause-ex1400-cap50",
+  "experiment_id": "exp-063b-v20-24ch-h48-tslib-nlse110-evpause-ex1400-cap50",
   "parent_run_id": "colab-t4-20261216-exp062b",
   "author": "agent",
-  "hypothesis": "Scaling Extra Train per-epoch hard-negative coverage (+75% via extra_max_windows=1400, extra_neg_ratio=0.68) and doubling hard_negative_lse_burst_loss (neg_lse_weight 0.55->1.10 @ -3.20) on top of exp-063a (ch3-safe pause=0.25, ckpt_max_epoch=50) will crush the 3 rhythmic-bounce villains (41 -> <=15 FP), lift UB StrictAcc >=76.5%, and unlock fp_le_2_best != null (Gate E).",
-  "code_diff_summary": "exp-063b High-Coverage Burst Crusher + Ch3-Safe Pause: exp-063a + neg_lse_weight=1.10 @ -3.20 + extra_max_windows=1400 (neg_ratio=0.68).",
+  "hypothesis": "Adding the full ONNX-safe TSLib upgrade suite (Studio TslibStudioEnhancer: RevIN + KAN-AD periodic bank + iTransformer/MSGNet 24x24 channel graph + fixed-period 2D fold + TSMixer, Live causal TimeMixer/SCINet self-distillation at 0.15, and magnitude_warp=0.25 + window_warp=0.15) together with extra_max_windows=1400 (neg_ratio=0.68) and neg_lse_weight=1.10 on top of exp-063a will crush the 3 rhythmic-bounce villains (41 -> <=15 FP), lift UB StrictAcc >=76.5%, and unlock fp_le_2_best != null (Gate E).",
+  "code_diff_summary": "exp-063b Full TSLib Studio+Live Arsenal + High-Coverage Burst Crusher: exp-063a + studio_tslib_enhance=true + p_mag_warp=0.25 + p_win_warp=0.15 + live_tslib_aux_weight=0.15 + neg_lse_weight=1.10 + extra_max_windows=1400.",
   "model": {
     "studio_arch": "v20",
     "studio_hidden": 48,
@@ -14,7 +14,8 @@
     "head_dropout": 0.45,
     "global_gatekeeper": true,
     "clip_gate_weight": 0.35,
-    "gate_bias_scale": 0.0
+    "gate_bias_scale": 0.0,
+    "studio_tslib_enhance": true
   },
   "training": {
     "epochs": 40,
@@ -68,6 +69,9 @@
     "extra_loss_weighting": true,
     "jgt_peak_mass": 3.65,
     "pause_suppress_ch3": false,
-    "ckpt_max_epoch": 50
+    "ckpt_max_epoch": 50,
+    "p_mag_warp": 0.25,
+    "p_win_warp": 0.15,
+    "live_tslib_aux_weight": 0.15
   }
 }

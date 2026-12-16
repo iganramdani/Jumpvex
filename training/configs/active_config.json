@@ -14,7 +14,8 @@
     "head_dropout": 0.45,
     "global_gatekeeper": true,
     "clip_gate_weight": 0.35,
-    "gate_bias_scale": 0.0
+    "gate_bias_scale": 0.0,
+    "studio_tslib_enhance": false
   },
   "training": {
     "epochs": 40,
@@ -68,6 +69,9 @@
     "extra_loss_weighting": true,
     "jgt_peak_mass": 3.65,
     "pause_suppress_ch3": false,
-    "ckpt_max_epoch": 50
+    "ckpt_max_epoch": 50,
+    "p_mag_warp": 0.0,
+    "p_win_warp": 0.0,
+    "live_tslib_aux_weight": 0.0
   }
 }

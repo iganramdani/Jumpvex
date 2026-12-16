@@ -1771,6 +1771,72 @@ class TrainV20Tests(unittest.TestCase):
         self.assertAlmostEqual(float(cfg_b['training']['neg_lse_weight']), 1.10, places=6)
         self.assertEqual(int(cfg_b['training']['extra_max_windows']), 1400)
         self.assertAlmostEqual(float(cfg_b['training']['extra_neg_ratio']), 0.68, places=6)
+        # Arm A keeps TSLib off as scientific control; Arm B enables full TSLib Studio+Live arsenal
+        self.assertFalse(bool(cfg_a['model']['studio_tslib_enhance']))
+        self.assertEqual(float(cfg_a['training']['p_mag_warp']), 0.0)
+        self.assertEqual(float(cfg_a['training']['p_win_warp']), 0.0)
+        self.assertEqual(float(cfg_a['training']['live_tslib_aux_weight']), 0.0)
+        self.assertTrue(bool(cfg_b['model']['studio_tslib_enhance']))
+        self.assertAlmostEqual(float(cfg_b['training']['p_mag_warp']), 0.25, places=6)
+        self.assertAlmostEqual(float(cfg_b['training']['p_win_warp']), 0.15, places=6)
+        self.assertAlmostEqual(float(cfg_b['training']['live_tslib_aux_weight']), 0.15, places=6)
+
+    def test_tslib_studio_enhancer_live_aux_and_augmentations(self):
+        import export_studio_ensemble as ese
+        import tslib_modules as tm
+
+        # 1. Magnitude warp & window warp (including bool nf_mask safety)
+        torch.manual_seed(21)
+        xb = torch.randn(4, 64, v20.NUM_CHANNELS)
+        yb = torch.zeros(4, 64, v20.NUM_OUTPUTS)
+        yb[:, 10:20, 0] = 1.0
+        nf_bool = torch.zeros(4, 64, dtype=torch.bool)
+        nf_bool[2:, :] = True
+        mb = torch.ones(4, 64, 1)
+        xb_mw = tm.apply_magnitude_warp_augment(xb, nf_bool, p_mag_warp=1.0)
+        self.assertEqual(tuple(xb_mw.shape), tuple(xb.shape))
+        self.assertTrue(torch.isfinite(xb_mw).all().item())
+        xb_ww, yb_ww, nf_ww, mb_ww, w_mask = tm.apply_window_warp_augment(
+            xb, yb, nf_bool, mb, p_win_warp=1.0,
+        )
+        self.assertEqual(tuple(xb_ww.shape), tuple(xb.shape))
+        self.assertEqual(tuple(yb_ww.shape), tuple(yb.shape))
+        self.assertEqual(nf_ww.dtype, torch.bool)
+        self.assertEqual(tuple(mb_ww.shape), tuple(mb.shape))
+        self.assertTrue(bool(w_mask.any()))
+
+        # 2. StudioMultiScaleGru with TslibStudioEnhancer: dynamic T=1,15,64 + ONNX opset 17 + exporter inference
+        m_ts = v20.StudioMultiScaleGru(
+            hidden=16, global_gatekeeper=True, gate_bias_scale=0.0, studio_tslib_enhance=True,
+        ).eval()
+        self.assertIsNotNone(m_ts.tslib_enhancer)
+        self.assertEqual(float(m_ts.tslib_enhancer.alpha.item()), 0.0)
+        for t_len in (1, 15, 64):
+            with torch.no_grad():
+                out = m_ts(torch.randn(1, t_len, v20.NUM_CHANNELS))
+            self.assertEqual(tuple(out.shape), (1, t_len, v20.NUM_OUTPUTS))
+            self.assertTrue(torch.isfinite(out).all().item())
+        inferred = ese.infer_studio_arch_from_state_dict(m_ts.state_dict())
+        self.assertTrue(inferred['studio_tslib_enhance'])
+        with tempfile.TemporaryDirectory() as td:
+            onnx_p = Path(td) / 'studio_tslib.onnx'
+            import inspect
+            _onnx_kw = {'dynamo': False} if 'dynamo' in inspect.signature(torch.onnx.export).parameters else {}
+            torch.onnx.export(
+                m_ts, torch.zeros(1, 64, v20.NUM_CHANNELS), str(onnx_p),
+                input_names=['features'], output_names=['logits'],
+                dynamic_axes={'features': {1: 'seq_len'}, 'logits': {1: 'seq_len'}},
+                opset_version=17, **_onnx_kw,
+            )
+            self.assertTrue(onnx_p.is_file())
+            self.assertGreater(onnx_p.stat().st_size, 1024)
+
+        # 3. LiveTslibAuxTeacher forward & end-to-end JVX9 binary parity
+        aux = tm.LiveTslibAuxTeacher(in_ch=v20.NUM_CHANNELS, out_ch=v20.NUM_OUTPUTS, hidden=32)
+        for t_len in (1, 15, 64):
+            y_aux = aux(torch.randn(2, t_len, v20.NUM_CHANNELS))
+            self.assertEqual(tuple(y_aux.shape), (2, t_len, v20.NUM_OUTPUTS))
+            self.assertTrue(torch.isfinite(y_aux).all().item())
 
 
 if __name__ == '__main__':

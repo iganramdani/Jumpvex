@@ -270,6 +270,12 @@ def infer_studio_arch_from_state_dict(
     global_gatekeeper = bool(
         cfg.get("global_gatekeeper", "clip_gate_attn.weight" in state_dict)
     )
+    studio_tslib_enhance = bool(
+        cfg.get(
+            "studio_tslib_enhance",
+            any(k.startswith("tslib_enhancer.") for k in state_dict),
+        )
+    )
 
     ch_mask = state_dict.get("channel_mask")
     mask_ch19 = bool(cfg.get("mask_ch19", False))
@@ -299,6 +305,7 @@ def infer_studio_arch_from_state_dict(
         # Default to auxiliary-only gatekeeper (gate_bias_scale=0.0) per Wave 15-18 active_config.json
         # so checkpoints omitting gate_bias_scale do not silently apply a -3.5 logit veto at export.
         "gate_bias_scale": float(cfg.get("gate_bias_scale", 0.0)),
+        "studio_tslib_enhance": studio_tslib_enhance,
     }
 
 

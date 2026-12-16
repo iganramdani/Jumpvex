@@ -21,6 +21,12 @@ from eval_holdout import (
 )
 from train_v18 import (NUM_OUTPUTS, StudioBiGruTcn, apply_biomechanical_augment,
                        apply_reviewed_zero_jump_overrides, build_count_calibrated_targets, load_features_v18)
+from tslib_modules import (
+    LiveTslibAuxTeacher,
+    TslibStudioEnhancer,
+    apply_magnitude_warp_augment,
+    apply_window_warp_augment,
+)
 
 
 def filter_ijrc_records(records, exclude_ijrc: bool = False):
@@ -227,7 +233,8 @@ class StudioMultiScaleGru(nn.Module):
     def __init__(self, in_ch=NUM_CHANNELS, out_ch=NUM_OUTPUTS, hidden=48,
                  shuffle_veto_scale=3.0, shuffle_veto_thresh=0.50, head_dropout=0.25,
                  mask_ch19=False, mask_wrist_y=False, mask_extra24=False,
-                 dilated_glu_tcn=False, global_gatekeeper=False, gate_bias_scale=1.0):
+                 dilated_glu_tcn=False, global_gatekeeper=False, gate_bias_scale=1.0,
+                 studio_tslib_enhance=False):
         super().__init__()
         self.register_buffer('norm_mean', torch.zeros(in_ch))
         self.register_buffer('norm_std', torch.ones(in_ch))
@@ -246,6 +253,7 @@ class StudioMultiScaleGru(nn.Module):
         self.dilated_glu_tcn = bool(dilated_glu_tcn)
         self.global_gatekeeper = bool(global_gatekeeper)
         self.gate_bias_scale = float(gate_bias_scale)
+        self.studio_tslib_enhance = bool(studio_tslib_enhance)
         self._last_clip_gate_logit = None
         self.stem = nn.Linear(in_ch + 30, hidden)
         self.gru = nn.GRU(hidden, hidden // 2, num_layers=2, batch_first=True, bidirectional=True, dropout=0.25)
@@ -281,6 +289,12 @@ class StudioMultiScaleGru(nn.Module):
         else:
             self.clip_gate_attn = None
             self.clip_gate_head = None
+        if self.studio_tslib_enhance:
+            self.tslib_enhancer = TslibStudioEnhancer(
+                in_ch=in_ch, hidden=hidden, dropout=min(0.30, float(head_dropout)),
+            )
+        else:
+            self.tslib_enhancer = None
 
     @staticmethod
     def _kinematic_coupling(normed: torch.Tensor, extended_lags: bool = False) -> torch.Tensor:
@@ -505,7 +519,10 @@ class StudioMultiScaleGru(nn.Module):
         # Local ~1s temporal SE pooling keeps train (T=192) and full-session eval (T=600..3500) identical
         se_ctx = F.avg_pool1d(c_ms, kernel_size=31, stride=1, padding=15)
         se_scale = self.se(se_ctx)
-        return h + (c_ms * se_scale).transpose(1, 2)
+        h_fused = h + (c_ms * se_scale).transpose(1, 2)
+        if self.tslib_enhancer is not None:
+            h_fused = self.tslib_enhancer(normed, h_fused)
+        return h_fused
 
     def forward_with_shuffle(self, features: torch.Tensor, return_embed: bool = False):
         h_fused = self.encode_sequence(features)
@@ -1831,6 +1848,7 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
           neg_lse_weight=0.0, neg_lse_beta=4.0, neg_lse_margin=-2.45, neg_lse_topk_frac=0.10,
           shuf_fp_boost=0.0, pause_boundary_weight=0.0, pause_suppress_ch3=True, sample_win_weights=None,
           extra_loss_weighting=False, ckpt_max_epoch=0,
+          studio_tslib_enhance=False, p_mag_warp=0.0, p_win_warp=0.0, live_tslib_aux_weight=0.0,
           telemetry_dir=None, fold_index=None, win_tier_ids=None, win_tier_weights=None):
     if studio_only and live_only:
         raise ValueError('Cannot set both studio_only and live_only')
@@ -1890,6 +1908,7 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
             dilated_glu_tcn=(studio_arch == 'v21_glu'),
             global_gatekeeper=bool(global_gatekeeper),
             gate_bias_scale=float(gate_bias_scale),
+            studio_tslib_enhance=bool(studio_tslib_enhance),
         ).to(device)
         studio.norm_mean.copy_(mean_d)
         studio.norm_std.copy_(std_d)
@@ -1908,8 +1927,12 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
     supcon_proj = None
     if studio is not None and float(supcon_weight) > 0.0 and hasattr(studio, 'forward_with_shuffle'):
         supcon_proj = SupConProjectionHead(int(studio_hidden), proj_dim=int(supcon_proj_dim)).to(device)
+    live_aux = None
+    if live is not None and float(live_tslib_aux_weight) > 0.0:
+        live_aux = LiveTslibAuxTeacher(in_ch=NUM_CHANNELS, out_ch=NUM_OUTPUTS, hidden=32).to(device)
     params = (
         (list(live.parameters()) if live is not None else [])
+        + (list(live_aux.parameters()) if live_aux is not None else [])
         + (list(studio.parameters()) if studio is not None else [])
         + (list(supcon_proj.parameters()) if supcon_proj is not None else [])
     )
@@ -2101,6 +2124,21 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                                 tm_b[b_i].zero_()
                             if jgt_b is not None:
                                 jgt_b[b_i, :, 3].zero_()
+            if float(p_win_warp) > 0.0:
+                xb_aug, yb_aug, nf_aug, mb_aug, _ww_mask = apply_window_warp_augment(
+                    xb_aug, yb_aug, nf_aug, mb_aug, p_win_warp=float(p_win_warp),
+                )
+                if bool(_ww_mask.any()) and (tm_b is not None or jgt_b is not None):
+                    if tm_b is not None:
+                        tm_b = tm_b.clone()
+                        tm_b[_ww_mask] = 0.0
+                    if jgt_b is not None:
+                        jgt_b = jgt_b.clone()
+                        jgt_b[_ww_mask, :, 3] = 0.0
+            if float(p_mag_warp) > 0.0:
+                xb_aug = apply_magnitude_warp_augment(
+                    xb_aug, nf_aug, p_mag_warp=float(p_mag_warp),
+                )
             if float(p_low_lift_aug) > 0.0:
                 xb_aug = apply_low_lift_positive_augment(
                     xb_aug, nf_aug, p_low_lift_aug=float(p_low_lift_aug),
@@ -2319,7 +2357,28 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                     if float(pause_boundary_weight) > 0.0
                     else torch.tensor(0.0, device=device)
                 )
-                live_sup = lf_loss + lc_loss + lec_loss + lm_loss + lnlse_loss + ljgt_loss + lpb_loss
+                laux_loss = torch.tensor(0.0, device=device)
+                if live_aux is not None and float(live_tslib_aux_weight) > 0.0:
+                    aux_out = live_aux(((xb_aug - mean_d) / std_d).clamp(-8.0, 8.0))
+                    aux_sup = (
+                        event_peak_focal_loss(
+                            aux_out, yb_aug, gamma=focal_gamma, mask=mb_aug,
+                            pos_weight=pos_weight, valley_weight=float(valley_weight),
+                            sample_weights=wb,
+                        )
+                        + float(count_loss_weight) * count_calibration_loss(
+                            aux_out, yb_aug, mask=mb_aug, sample_weights=wb,
+                        )
+                        + float(margin_weight) * hard_negative_margin_loss(
+                            aux_out, frame_hn, mask=mb_aug, channels=3,
+                            ohem_top_frac=float(ohem_top_frac), sample_weights=wb,
+                        )
+                    )
+                    aux_kd = distillation_loss(
+                        live_out, torch.sigmoid(aux_out.detach()), mask=mb_aug, temperature=float(distill_temp),
+                    )
+                    laux_loss = 0.5 * aux_sup + float(live_tslib_aux_weight) * aux_kd
+                live_sup = lf_loss + lc_loss + lec_loss + lm_loss + lnlse_loss + ljgt_loss + lpb_loss + laux_loss
                 if d_alpha > 0.0 and tp_b is not None and tm_b is not None and bool((tm_b > 0.5).any()):
                     ld_loss = distillation_loss(
                         live_out, tp_b, mask=mb_aug, temperature=float(distill_temp), teacher_mask=tm_b,
@@ -2686,6 +2745,10 @@ def main():
     p.add_argument('--pause-suppress-ch3', action=argparse.BooleanOptionalAction, default=None)
     p.add_argument('--ckpt-max-epoch', type=int, default=None)
     p.add_argument('--extra-loss-weighting', action=argparse.BooleanOptionalAction, default=None)
+    p.add_argument('--studio-tslib-enhance', action=argparse.BooleanOptionalAction, default=None)
+    p.add_argument('--p-mag-warp', type=float, default=None)
+    p.add_argument('--p-win-warp', type=float, default=None)
+    p.add_argument('--live-tslib-aux-weight', type=float, default=None)
     args = p.parse_args()
     cfg_model, cfg_train = {}, {}
     if args.config is not None:
@@ -2762,6 +2825,10 @@ def main():
     args.pause_suppress_ch3 = bool(_pick(args.pause_suppress_ch3, cfg_train, 'pause_suppress_ch3', True))
     args.ckpt_max_epoch = int(_pick(args.ckpt_max_epoch, cfg_train, 'ckpt_max_epoch', 0))
     args.extra_loss_weighting = bool(_pick(args.extra_loss_weighting, cfg_train, 'extra_loss_weighting', False))
+    args.studio_tslib_enhance = bool(_pick(args.studio_tslib_enhance, cfg_model, 'studio_tslib_enhance', cfg_train.get('studio_tslib_enhance', False)))
+    args.p_mag_warp = float(_pick(args.p_mag_warp, cfg_train, 'p_mag_warp', 0.0))
+    args.p_win_warp = float(_pick(args.p_win_warp, cfg_train, 'p_win_warp', 0.0))
+    args.live_tslib_aux_weight = float(_pick(args.live_tslib_aux_weight, cfg_train, 'live_tslib_aux_weight', 0.0))
     if args.batch_size < 1 or (args.num_threads is not None and args.num_threads < 1):
         p.error('batch size and thread count must be positive')
     if (args.mode == 'oof-fold') != (args.fold_index is not None):
@@ -2854,7 +2921,11 @@ def main():
               pause_boundary_weight=args.pause_boundary_weight,
               pause_suppress_ch3=args.pause_suppress_ch3,
               ckpt_max_epoch=args.ckpt_max_epoch,
-              extra_loss_weighting=args.extra_loss_weighting)
+              extra_loss_weighting=args.extra_loss_weighting,
+              studio_tslib_enhance=args.studio_tslib_enhance,
+              p_mag_warp=args.p_mag_warp,
+              p_win_warp=args.p_win_warp,
+              live_tslib_aux_weight=args.live_tslib_aux_weight)
 
     oof_scores = {}
     if args.oof_epochs > 0 and args.mode != 'refit-final':
