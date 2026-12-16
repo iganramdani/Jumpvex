@@ -1749,7 +1749,7 @@ class TrainV20Tests(unittest.TestCase):
         self.assertEqual(float(ev_logits.grad[..., 3].abs().max().item()), 0.0)
         self.assertGreater(float(ev_logits.grad[..., :3].abs().max().item()), 0.0)
 
-        # 7. exp-066a and exp-066b config invariants (Zero-Double-Hit LSE + Bug-Fix Control vs 5-Shard HN Expansion)
+        # 7. exp-066a and exp-066b config invariants (Bug-Fixed Control vs Logit-Separation Calibration Challenger)
         cfg_a = json.loads(Path('training/configs/active_config.json').read_text(encoding='utf-8'))
         cfg_b = json.loads(Path('training/configs/exp066b_config.json').read_text(encoding='utf-8'))
         for cfg in (cfg_a, cfg_b):
@@ -1761,32 +1761,36 @@ class TrainV20Tests(unittest.TestCase):
             self.assertTrue(bool(cfg['model']['studio_tslib_enhance']))
             self.assertTrue(bool(cfg['training']['exclude_ijrc']))
             self.assertEqual(float(cfg['training']['jgt_distill_amask_weight']), 0.0)
-            self.assertAlmostEqual(float(cfg['training']['pause_boundary_weight']), 0.25, places=6)
+            self.assertAlmostEqual(float(cfg['training']['pause_boundary_weight']), 0.45, places=6)
             self.assertFalse(bool(cfg['training']['pause_suppress_ch3']))
             self.assertEqual(int(cfg['training']['ckpt_max_epoch']), 50)
             self.assertTrue(bool(cfg['training']['extra_loss_weighting']))
             self.assertAlmostEqual(float(cfg['training']['shuf_fp_boost']), 1.5, places=6)
             self.assertAlmostEqual(float(cfg['training']['jgt_peak_mass']), 3.95, places=6)
             self.assertAlmostEqual(float(cfg['training']['neg_lse_weight']), 0.0, places=6)
-            self.assertAlmostEqual(float(cfg['training']['preveto_nlse_weight']), 0.75, places=6)
             self.assertAlmostEqual(float(cfg['training']['neg_lse_margin']), -3.20, places=6)
             self.assertAlmostEqual(float(cfg['training']['p_mag_warp']), 0.25, places=6)
             self.assertAlmostEqual(float(cfg['training']['p_win_warp']), 0.0, places=6)
             self.assertAlmostEqual(float(cfg['training']['live_tslib_aux_weight']), 0.15, places=6)
             self.assertAlmostEqual(float(cfg['training']['ema_margin_weight']), 0.15, places=6)
-            self.assertAlmostEqual(float(cfg['training']['ema_margin_gap']), 1.20, places=6)
             self.assertAlmostEqual(float(cfg['training']['ema_margin_momentum']), 0.95, places=6)
             self.assertAlmostEqual(float(cfg['training']['ckpt_val_weight']), 0.45, places=6)
             self.assertAlmostEqual(float(cfg['training']['ckpt_agg80_weight']), 0.85, places=6)
             self.assertAlmostEqual(float(cfg['training']['ckpt_agg80_cap']), 0.65, places=6)
+            self.assertAlmostEqual(float(cfg['training']['ckpt_neg_max_weight']), 1.5, places=6)
+            self.assertAlmostEqual(float(cfg['training']['ckpt_neg_max_thresh']), 0.65, places=6)
             self.assertAlmostEqual(float(cfg['training']['focal_gamma_pos']), 0.0, places=6)
+            self.assertEqual(int(cfg['training']['extra_max_windows']), 1400)
+            self.assertAlmostEqual(float(cfg['training']['extra_neg_ratio']), 0.58, places=6)
             self.assertGreaterEqual(len(str(cfg['hypothesis'])), 25)
         self.assertEqual(cfg_a['experiment_id'], 'exp-066a')
         self.assertEqual(cfg_b['experiment_id'], 'exp-066b')
-        self.assertEqual(int(cfg_a['training']['extra_max_windows']), 1400)
-        self.assertAlmostEqual(float(cfg_a['training']['extra_neg_ratio']), 0.58, places=6)
-        self.assertEqual(int(cfg_b['training']['extra_max_windows']), 1600)
-        self.assertAlmostEqual(float(cfg_b['training']['extra_neg_ratio']), 0.60, places=6)
+        self.assertAlmostEqual(float(cfg_a['training']['pos_weight']), 4.2, places=6)
+        self.assertAlmostEqual(float(cfg_b['training']['pos_weight']), 2.8, places=6)
+        self.assertAlmostEqual(float(cfg_a['training']['preveto_nlse_weight']), 0.75, places=6)
+        self.assertAlmostEqual(float(cfg_b['training']['preveto_nlse_weight']), 0.90, places=6)
+        self.assertAlmostEqual(float(cfg_a['training']['ema_margin_gap']), 1.20, places=6)
+        self.assertAlmostEqual(float(cfg_b['training']['ema_margin_gap']), 1.60, places=6)
 
     def test_tslib_studio_enhancer_live_aux_and_augmentations(self):
         import export_studio_ensemble as ese
@@ -2054,6 +2058,50 @@ class TrainV20Tests(unittest.TestCase):
         self.assertIn('extra_neg_ratio', tr_params)
         self.assertEqual(tr_params['extra_max_windows'].default, 0)
         self.assertAlmostEqual(tr_params['extra_neg_ratio'].default, 0.60, places=6)
+
+    def test_exp066_raw_emam_tight_ckpt_and_live_nlse_fallback(self):
+        # 1. Raw-logit neg_logits unblinds ema_anchored_distributional_margin_loss on vetoed hard negatives while keeping ch3 grad=0
+        post_veto = torch.full((2, 32, 4), -6.0, requires_grad=True)
+        raw_logits = torch.full((2, 32, 4), 1.5, requires_grad=True)
+        targets = torch.zeros((2, 32, 4), dtype=torch.float32)
+        targets[0, 10:14, 0] = 1.0
+        hn_mask = torch.zeros((2, 32), dtype=torch.bool)
+        hn_mask[1, :] = True
+        state = {'pos': 2.0, 'neg': 0.5}
+        loss_raw = v20.ema_anchored_distributional_margin_loss(
+            post_veto, targets, hn_mask, state, channels=3, target_gap=1.6, neg_logits=raw_logits,
+        )
+        loss_raw.backward()
+        self.assertGreater(float(loss_raw.item()), 0.0)
+        self.assertGreater(float(raw_logits.grad[1, :, :3].abs().max().item()), 0.0)
+        self.assertEqual(float(raw_logits.grad[..., 3].abs().max().item()), 0.0)
+        self.assertEqual(float(post_veto.grad[..., 3].abs().max().item()), 0.0)
+
+        # 2. Tightened checkpoint_selection_score (neg_max_weight=1.5, neg_max_thresh=0.65) rejects late overfit val_neg_max=0.92
+        mid_clean = v20.checkpoint_selection_score(
+            val_mean=0.64, agg80=0.49, val_neg_max=0.68, val_neg_over50=0.012,
+            val_weight=0.45, agg80_weight=0.85, agg80_cap=0.65,
+            neg_max_weight=1.5, neg_max_thresh=0.65,
+        )
+        late_overfit = v20.checkpoint_selection_score(
+            val_mean=0.82, agg80=0.55, val_neg_max=0.92, val_neg_over50=0.010,
+            val_weight=0.45, agg80_weight=0.85, agg80_cap=0.65,
+            neg_max_weight=1.5, neg_max_thresh=0.65,
+        )
+        self.assertGreater(mid_clean, late_overfit)
+
+        # 3. train() signature accepts ckpt_neg_max_weight / ckpt_neg_max_thresh with backward-compatible defaults
+        import inspect
+        tr_params = inspect.signature(v20.train).parameters
+        self.assertIn('ckpt_neg_max_weight', tr_params)
+        self.assertIn('ckpt_neg_max_thresh', tr_params)
+        self.assertAlmostEqual(float(tr_params['ckpt_neg_max_weight'].default), 0.60, places=6)
+        self.assertAlmostEqual(float(tr_params['ckpt_neg_max_thresh'].default), 0.70, places=6)
+
+        # 4. Live branch falls back to max(eff_nlse_w, eff_preveto_nlse_w) when neg_lse_weight=0.0
+        train_src = inspect.getsource(v20.train)
+        self.assertIn('eff_live_nlse_w = max(eff_nlse_w, eff_preveto_nlse_w)', train_src)
+
 
 if __name__ == '__main__':
     unittest.main()

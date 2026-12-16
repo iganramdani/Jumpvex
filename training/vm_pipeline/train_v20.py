@@ -241,6 +241,7 @@ def ema_anchored_distributional_margin_loss(
     neg_topk_frac=0.10,
     pos_thresh=0.50,
     sample_weights=None,
+    neg_logits=None,
 ):
     """Small-batch-safe EMA-anchored distributional logit-margin loss on jump channels (ch0..2 only).
 
@@ -281,9 +282,15 @@ def ema_anchored_distributional_margin_loss(
 
     z_pos = ev_logits[..., 0][pos_mask] if has_pos else None
 
+    neg_ev_logits = (
+        torch.nan_to_num(neg_logits[..., :ch], nan=0.0, posinf=30.0, neginf=-30.0).clamp(-30.0, 30.0)
+        if (neg_logits is not None and neg_logits.ndim == 3 and neg_logits.shape[:2] == logits.shape[:2])
+        else ev_logits
+    )
+
     z_hn_lse = None
     if has_hn:
-        sel_max_z = ev_logits[has_hn_win].max(dim=-1).values  # [B_hn, T]
+        sel_max_z = neg_ev_logits[has_hn_win].max(dim=-1).values  # [B_hn, T]
         sel_hn = frame_hn[has_hn_win]                         # [B_hn, T]
         t_dim = sel_max_z.shape[1]
         b_val = max(0.5, float(neg_beta))
@@ -1642,11 +1649,13 @@ def checkpoint_selection_score(
     val_weight: float = 0.65,
     agg80_weight: float = 0.60,
     agg80_cap: float = 0.55,
+    neg_max_weight: float = 0.60,
+    neg_max_thresh: float = 0.70,
 ) -> float:
     """Higher-is-better OOF checkpoint score balancing capped peak readiness against negative leakage and val_loss."""
-    neg_spike = max(0.0, float(val_neg_max) - 0.70)
+    neg_spike = max(0.0, float(val_neg_max) - float(neg_max_thresh))
     ready = float(agg80_weight) * min(float(agg80), float(agg80_cap))
-    return ready - 0.60 * neg_spike - 8.0 * float(val_neg_over50) - float(val_weight) * float(val_mean)
+    return ready - float(neg_max_weight) * neg_spike - 8.0 * float(val_neg_over50) - float(val_weight) * float(val_mean)
 
 
 def fallback_checkpoint_score(
@@ -1658,11 +1667,14 @@ def fallback_checkpoint_score(
     val_weight: float = 0.65,
     agg80_weight: float = 0.60,
     agg80_cap: float = 0.55,
+    neg_max_weight: float = 0.60,
+    neg_max_thresh: float = 0.70,
 ) -> float:
     """Composite fallback score when agg80 < eff_min_agg80: preserves val_loss/neg_fp50 ranking with smooth shortfall penalty."""
     base = checkpoint_selection_score(
         val_mean, agg80, val_neg_max, val_neg_over50,
         val_weight=val_weight, agg80_weight=agg80_weight, agg80_cap=agg80_cap,
+        neg_max_weight=neg_max_weight, neg_max_thresh=neg_max_thresh,
     )
     shortfall = max(0.0, float(min_agg80) - float(agg80))
     return base - 0.80 * shortfall
@@ -1995,6 +2007,7 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
           studio_tslib_enhance=False, p_mag_warp=0.0, p_win_warp=0.0, live_tslib_aux_weight=0.0,
           focal_gamma_pos=None, ema_margin_weight=0.0, ema_margin_gap=1.20, ema_margin_momentum=0.95,
           ckpt_val_weight=0.65, ckpt_agg80_weight=0.60, ckpt_agg80_cap=0.55,
+          ckpt_neg_max_weight=0.60, ckpt_neg_max_thresh=0.70,
           telemetry_dir=None, fold_index=None, win_tier_ids=None, win_tier_weights=None):
     if studio_only and live_only:
         raise ValueError('Cannot set both studio_only and live_only')
@@ -2210,6 +2223,7 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
         ckpt_score = checkpoint_selection_score(
             val_mean, agg80, val_neg_max, neg_fp50,
             val_weight=float(ckpt_val_weight), agg80_weight=float(ckpt_agg80_weight), agg80_cap=float(ckpt_agg80_cap),
+            neg_max_weight=float(ckpt_neg_max_weight), neg_max_thresh=float(ckpt_neg_max_thresh),
         )
         p0_cat = np.concatenate(val_pos_p0) if val_pos_p0 else np.empty(0, np.float32)
         p3_cat = np.concatenate(val_pos_p3) if val_pos_p3 else np.empty(0, np.float32)
@@ -2476,6 +2490,7 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                         mask=mb_aug, channels=3, target_gap=float(ema_margin_gap),
                         ema_momentum=float(ema_margin_momentum), neg_beta=float(neg_lse_beta),
                         neg_topk_frac=float(neg_lse_topk_frac), sample_weights=wb,
+                        neg_logits=raw_logits_out,
                     )
                     if eff_emam_w > 0.0
                     else torch.tensor(0.0, device=device)
@@ -2515,13 +2530,14 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                     live_out, frame_hn, mask=mb_aug, channels=3, ohem_top_frac=float(ohem_top_frac),
                     sample_weights=wb,
                 )
+                eff_live_nlse_w = max(eff_nlse_w, eff_preveto_nlse_w)
                 lnlse_loss = (
-                    eff_nlse_w * hard_negative_lse_burst_loss(
+                    eff_live_nlse_w * hard_negative_lse_burst_loss(
                         live_out, frame_hn, mask=mb_aug, channels=3,
                         beta=float(neg_lse_beta), logit_margin=float(neg_lse_margin),
                         topk_frac=float(neg_lse_topk_frac), sample_weights=wb,
                     )
-                    if eff_nlse_w > 0.0
+                    if eff_live_nlse_w > 0.0
                     else torch.tensor(0.0, device=device)
                 )
                 ljgt_loss = (
@@ -2668,6 +2684,7 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                             fb_score = fallback_checkpoint_score(
                                 val_mean, agg80, val_neg_max, neg_fp50, min_agg80=eff_min_agg80,
                                 val_weight=float(ckpt_val_weight), agg80_weight=float(ckpt_agg80_weight), agg80_cap=float(ckpt_agg80_cap),
+                                neg_max_weight=float(ckpt_neg_max_weight), neg_max_thresh=float(ckpt_neg_max_thresh),
                             )
                             if fb_score > best_fb_score:
                                 best_fb_score = fb_score
@@ -2977,6 +2994,8 @@ def main():
     p.add_argument('--ckpt-val-weight', type=float, default=None)
     p.add_argument('--ckpt-agg80-weight', type=float, default=None)
     p.add_argument('--ckpt-agg80-cap', type=float, default=None)
+    p.add_argument('--ckpt-neg-max-weight', type=float, default=None)
+    p.add_argument('--ckpt-neg-max-thresh', type=float, default=None)
     args = p.parse_args()
     cfg_model, cfg_train = {}, {}
     if args.config is not None:
@@ -3068,6 +3087,8 @@ def main():
     args.ckpt_val_weight = float(_pick(args.ckpt_val_weight, cfg_train, 'ckpt_val_weight', 0.65))
     args.ckpt_agg80_weight = float(_pick(args.ckpt_agg80_weight, cfg_train, 'ckpt_agg80_weight', 0.60))
     args.ckpt_agg80_cap = float(_pick(args.ckpt_agg80_cap, cfg_train, 'ckpt_agg80_cap', 0.55))
+    args.ckpt_neg_max_weight = float(_pick(args.ckpt_neg_max_weight, cfg_train, 'ckpt_neg_max_weight', 0.60))
+    args.ckpt_neg_max_thresh = float(_pick(args.ckpt_neg_max_thresh, cfg_train, 'ckpt_neg_max_thresh', 0.70))
     if args.extra_max_windows < 0:
         p.error('--extra-max-windows must be >= 0')
     if not (0.0 <= args.extra_neg_ratio <= 1.0):
@@ -3178,7 +3199,9 @@ def main():
               ema_margin_momentum=args.ema_margin_momentum,
               ckpt_val_weight=args.ckpt_val_weight,
               ckpt_agg80_weight=args.ckpt_agg80_weight,
-              ckpt_agg80_cap=args.ckpt_agg80_cap)
+              ckpt_agg80_cap=args.ckpt_agg80_cap,
+              ckpt_neg_max_weight=args.ckpt_neg_max_weight,
+              ckpt_neg_max_thresh=args.ckpt_neg_max_thresh)
 
     oof_scores = {}
     if args.oof_epochs > 0 and args.mode != 'refit-final':
