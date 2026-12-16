@@ -1,0 +1,160 @@
+name: Jumpvex 20-Job Training Swarm (80 vCPU)
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Execution mode: pilot_1fold (1 job), sweep_20x_2fold (10 Arm x 2 Fold), or full_20x_5fold (4 Arm x 5 Fold)"
+        required: true
+        default: "pilot_1fold"
+        type: choice
+        options:
+          - pilot_1fold
+          - sweep_20x_2fold
+          - full_20x_5fold
+      oof_epochs:
+        description: "OOF epochs per fold (default 55; use 2 for quick smoke test)"
+        required: false
+        default: "55"
+        type: string
+      ssl_epochs:
+        description: "Masked Motion SSL pretrain epochs (default 25; use 0 for quick smoke test)"
+        required: false
+        default: "25"
+        type: string
+      extra_dataset_slug:
+        description: "Private Kaggle dataset slug holding extra_train_3618_jvf8_24ch.jvxbin"
+        required: false
+        default: "iganramdani/jumpvex-extratrain-3618-jvf8"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    name: Plan Swarm Matrix (${{ inputs.mode }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.emit.outputs.matrix }}
+      job_count: ${{ steps.emit.outputs.job_count }}
+    steps:
+      - name: Checkout planner script
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            training/vm_pipeline/gha_train_swarm_worker.py
+          sparse-checkout-cone-mode: false
+
+      - name: Setup Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Emit dynamic matrix JSON
+        id: emit
+        run: |
+          python3 training/vm_pipeline/gha_train_swarm_worker.py plan \
+            --mode "${{ inputs.mode }}" \
+            --github-output "$GITHUB_OUTPUT"
+
+  train:
+    name: "${{ matrix.arm_id }} | Fold ${{ matrix.fold_index }}"
+    runs-on: ubuntu-24.04
+    needs: plan
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix: ${{ fromJson(needs.plan.outputs.matrix) }}
+    steps:
+      - name: Checkout Jumpvex training pipeline
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            training/configs
+            training/dataset
+            training/vm_pipeline
+          sparse-checkout-cone-mode: false
+
+      - name: Setup Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+          cache-dependency-path: training/vm_pipeline/requirements.txt
+
+      - name: Install CPU-only PyTorch and ML dependencies
+        run: |
+          python3 -m pip install --upgrade pip --quiet
+          python3 -m pip install --quiet \
+            --index-url https://download.pytorch.org/whl/cpu \
+            torch
+          python3 -m pip install --quiet numpy scipy scikit-learn
+
+      - name: Run 1-Fold Studio Training Worker
+        env:
+          KAGGLE_USERNAME: ${{ secrets.KAGGLE_USERNAME }}
+          KAGGLE_KEY: ${{ secrets.KAGGLE_KEY }}
+          OMP_NUM_THREADS: "4"
+          MKL_NUM_THREADS: "4"
+        run: |
+          mkdir -p /tmp/swarm_fold_out
+          python3 training/vm_pipeline/gha_train_swarm_worker.py worker \
+            --arm-index "${{ matrix.arm_index }}" \
+            --fold-index "${{ matrix.fold_index }}" \
+            --oof-epochs "${{ inputs.oof_epochs || '55' }}" \
+            --ssl-epochs "${{ inputs.ssl_epochs || '25' }}" \
+            --num-threads 4 \
+            --extra-dataset-slug "${{ inputs.extra_dataset_slug }}" \
+            --out-dir /tmp/swarm_fold_out
+
+      - name: Upload fold checkpoint, OOF logits, and Flight Recorder telemetry
+        uses: actions/upload-artifact@v4
+        with:
+          name: train-swarm-${{ matrix.arm_id }}-f${{ matrix.fold_index }}
+          path: /tmp/swarm_fold_out
+          retention-days: 7
+
+  summarize:
+    name: Aggregate Swarm Leaderboard
+    runs-on: ubuntu-24.04
+    needs: train
+    if: always()
+    timeout-minutes: 10
+    steps:
+      - name: Checkout aggregator script
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            training/vm_pipeline/gha_train_swarm_worker.py
+          sparse-checkout-cone-mode: false
+
+      - name: Setup Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install NumPy
+        run: python3 -m pip install --quiet numpy
+
+      - name: Download all worker fold artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: train-swarm-*
+          path: /tmp/all_folds
+
+      - name: Build Swarm Leaderboard
+        run: |
+          mkdir -p /tmp/leaderboard_out
+          python3 training/vm_pipeline/gha_train_swarm_worker.py aggregate \
+            --input-dir /tmp/all_folds \
+            --out-dir /tmp/leaderboard_out
+
+      - name: Upload Swarm Leaderboard JSON
+        uses: actions/upload-artifact@v4
+        with:
+          name: train-swarm-leaderboard
+          path: /tmp/leaderboard_out/swarm_leaderboard.json
+          retention-days: 14
