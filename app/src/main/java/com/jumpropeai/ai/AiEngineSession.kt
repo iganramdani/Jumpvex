@@ -164,7 +164,9 @@ class AiEngineSession(
             while (idx < n && features[idx].timestampMs <= hiTs) {
                 val ch = features[idx].channels
                 val audioHigh = ch.size > 16 && ch[16].isFinite() && ch[16] >= 0.6f
-                val optHigh = ch.size > 19 && ch[19].isFinite() && ch[19] >= 0.6f
+                // Under 24-ch JVF8, ch[19] is ankleStanceWidthNorm (not opticalSubFootRopeEnergy).
+                val optHigh = ch.size == FeatureFrame.LEGACY_V18_NUM_CHANNELS &&
+                    ch[19].isFinite() && ch[19] >= 0.6f
                 if (audioHigh && !prevAudioHigh) audioBursts++
                 if (optHigh && !prevOptHigh) visualPasses++
                 prevAudioHigh = audioHigh

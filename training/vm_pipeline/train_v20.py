@@ -3,6 +3,7 @@
 import argparse
 import copy
 import json
+import os
 import re
 import struct
 from pathlib import Path
@@ -14,7 +15,10 @@ from torch.nn import functional as F
 
 from extract_poses import CHANNEL_SCHEMA_SHA256_PREFIX, NUM_CHANNELS
 from ai08_calibration import build_grouped_kfold_splits, load_negative_intervals_map, load_verified_groups_map
-from eval_holdout import studio_session_ranges
+from eval_holdout import (
+    aggregate_jump_scores, decode_session_peaks, passes_peak_consensus_gate,
+    standard_peak_candidates, studio_session_ranges,
+)
 from train_v18 import (NUM_OUTPUTS, StudioBiGruTcn, apply_biomechanical_augment,
                        apply_reviewed_zero_jump_overrides, build_count_calibrated_targets, load_features_v18)
 
@@ -93,7 +97,8 @@ def _zero_loss(logits: torch.Tensor) -> torch.Tensor:
     return (torch.nan_to_num(logits, nan=0.0, posinf=0.0, neginf=0.0) * 0.0).sum()
 
 
-def hard_negative_margin_loss(logits, hard_neg_mask, mask=None, margin=0.08, channels=3, ohem_top_frac=0.0):
+def hard_negative_margin_loss(logits, hard_neg_mask, mask=None, margin=0.08, channels=3, ohem_top_frac=0.0,
+                              sample_weights=None):
     """Suppress jump-peak (and optional active_session) probabilities on hard-negative frames."""
     if logits.numel() == 0 or hard_neg_mask is None:
         return _zero_loss(logits)
@@ -120,13 +125,26 @@ def hard_negative_margin_loss(logits, hard_neg_mask, mask=None, margin=0.08, cha
     excess = F.relu(max_p - float(margin))
     masked_excess = torch.where(frame_hn, excess, torch.zeros_like(excess))
     has_hn = frame_hn.any(dim=1)
-    win_max_sq = masked_excess.max(dim=1).values[has_hn].pow(2).mean()
+    win_max_sq_v = masked_excess.max(dim=1).values[has_hn].pow(2)
+    if sample_weights is not None:
+        sw = torch.nan_to_num(
+            sample_weights.to(device=logits.device, dtype=win_max_sq_v.dtype).reshape(-1),
+            nan=0.0, posinf=0.0, neginf=0.0,
+        ).clamp(min=0.0)
+        sw_hn = sw[has_hn]
+        win_max_sq = (win_max_sq_v * sw_hn).sum() / sw_hn.sum().clamp(min=1e-6)
+    else:
+        sw = None
+        win_max_sq = win_max_sq_v.mean()
     hn_excess_sq = excess[frame_hn].pow(2)
     top_frac = float(ohem_top_frac)
     if 0.0 < top_frac < 1.0:
         n_hn = int(hn_excess_sq.numel())
         k = max(1, min(n_hn, int(round(n_hn * top_frac))))
         mean_sq = torch.topk(hn_excess_sq, k=k, largest=True, sorted=False).values.mean()
+    elif sw is not None:
+        sw_f = sw.view(-1, 1).expand_as(frame_hn)[frame_hn]
+        mean_sq = (hn_excess_sq * sw_f).sum() / sw_f.sum().clamp(min=1e-6)
     else:
         mean_sq = hn_excess_sq.mean()
     return 0.7 * win_max_sq + 0.3 * mean_sq
@@ -140,6 +158,7 @@ def hard_negative_lse_burst_loss(
     beta=4.0,
     logit_margin=-2.45,
     topk_frac=0.10,
+    sample_weights=None,
 ):
     """Non-saturating logit-space top-K LogSumExp burst suppressor on hard-negative jump channels (ch0..2 only).
 
@@ -193,7 +212,14 @@ def hard_negative_lse_burst_loss(
     # Scale by 0.25 so loss magnitude aligns cleanly with existing focal/margin terms
     lse_pen = 0.25 * F.softplus(lse_k - z_m).pow(2).mean(dim=1)
     bce_pen = ((F.softplus(z_top) * k_mask).sum(dim=1) / k_cnt).mean(dim=1)
-    return (0.65 * lse_pen + 0.35 * bce_pen).mean()
+    win_loss = 0.65 * lse_pen + 0.35 * bce_pen
+    if sample_weights is not None:
+        sw = torch.nan_to_num(
+            sample_weights.to(device=logits.device, dtype=win_loss.dtype).reshape(-1),
+            nan=0.0, posinf=0.0, neginf=0.0,
+        ).clamp(min=0.0)[has_hn]
+        return (win_loss * sw).sum() / sw.sum().clamp(min=1e-6)
+    return win_loss.mean()
 
 
 class StudioMultiScaleGru(nn.Module):
@@ -524,6 +550,41 @@ class StudioMultiScaleGru(nn.Module):
         logits, _ = self.forward_with_shuffle(features)
         return logits
 
+    @torch.no_grad()
+    def forward_diagnostics(self, features: torch.Tensor) -> dict:
+        """Eval-only decomposition returning pre/post shuffle_veto & gate_bias tensors (zero ONNX impact)."""
+        h_fused = self.encode_sequence(features)
+        raw_logits = self.head(self.head_drop(h_fused))
+        shuf_ctx = F.avg_pool1d(h_fused.transpose(1, 2), kernel_size=31, stride=1, padding=15).transpose(1, 2)
+        shuffle_logits = self.shuffle_head(shuf_ctx)
+        shuffle_prob = torch.sigmoid(shuffle_logits)
+        if self.shuffle_veto_scale > 0.0:
+            veto = self.shuffle_veto_scale * F.relu(shuffle_prob - self.shuffle_veto_thresh)
+            post_veto = torch.cat(
+                [raw_logits[..., :1] - veto, raw_logits[..., 1:3] - 0.6 * veto, raw_logits[..., 3:]], dim=-1
+            )
+        else:
+            veto = torch.zeros_like(shuffle_prob)
+            post_veto = raw_logits
+        clip_gate_logit, gate_prob = None, None
+        gate_bias = torch.zeros((raw_logits.shape[0], 1, 1), device=raw_logits.device, dtype=raw_logits.dtype)
+        final_logits = post_veto
+        if self.global_gatekeeper and self.clip_gate_attn is not None and self.clip_gate_head is not None:
+            attn_w = torch.softmax(self.clip_gate_attn(h_fused), dim=1)
+            clip_gate_logit = self.clip_gate_head((h_fused * attn_w).sum(dim=1))
+            gate_prob = torch.sigmoid(clip_gate_logit)
+            if self.gate_bias_scale > 0.0:
+                gate_bias = (
+                    self.gate_bias_scale
+                    * (-F.softplus(-clip_gate_logit.clamp(-3.5, 3.5)).clamp(max=3.5)).unsqueeze(1)
+                )
+                final_logits = torch.cat([post_veto[..., :3] + gate_bias, post_veto[..., 3:]], dim=-1)
+        return {
+            'raw_logits': raw_logits, 'post_veto_logits': post_veto, 'final_logits': final_logits,
+            'shuffle_logits': shuffle_logits, 'shuffle_prob': shuffle_prob, 'veto': veto,
+            'clip_gate_logit': clip_gate_logit, 'gate_prob': gate_prob, 'gate_bias': gate_bias,
+        }
+
 
 def event_peak_focal_loss(logits, targets, gamma=1.5, mask=None, pos_weight=3.0, valley_weight=0.0,
                           sample_weights=None, return_per_sample=False):
@@ -723,7 +784,7 @@ def export_jvx9(model, norm_mean, norm_std, out_path):
             f.write(b.tobytes())
 
 
-def count_calibration_loss(logits, targets, mask=None):
+def count_calibration_loss(logits, targets, mask=None, sample_weights=None):
     """Soft Dice loss on jump-event channels (0..2) over positive windows only.
     Excludes all-zero negative windows to prevent eps/(S+eps)^2 gradient explosion near S->0
     and vanishing gradients on false positives.
@@ -746,6 +807,12 @@ def count_calibration_loss(logits, targets, mask=None):
     inter = (probs * safe_targets * v).sum(dim=1)
     denom = (probs * v).sum(dim=1) + target_sum + 1e-4
     dice_loss = 1.0 - (2.0 * inter + 1e-4) / denom
+    if sample_weights is not None:
+        sw = torch.nan_to_num(
+            sample_weights.to(device=logits.device, dtype=dice_loss.dtype).reshape(-1),
+            nan=0.0, posinf=0.0, neginf=0.0,
+        ).clamp(min=0.0).view(-1, 1).expand_as(dice_loss)
+        return (dice_loss[pos_pair] * sw[pos_pair]).sum() / sw[pos_pair].sum().clamp(min=1e-6)
     return dice_loss[pos_pair].mean()
 
 
@@ -1053,7 +1120,8 @@ def jgt_30hz_distillation_loss(
     rw = max(0.0, float(rate_weight))
     if rw > 0.0:
         pm = max(0.5, float(peak_mass))
-        s_rate = (p0 * (0.35 + 0.65 * p3)) / pm
+        # Detach p3 so rate-integral alignment never carves a negative logit notch into ch3 at jump peaks
+        s_rate = (p0 * (0.35 + 0.65 * p3.detach())) / pm
         t_rate = torch.nan_to_num(jt[..., 0], nan=0.0, posinf=0.0, neginf=0.0).clamp(0.0, 2.0)
 
         scale_terms = []
@@ -1121,6 +1189,48 @@ def jgt_30hz_distillation_loss(
             total_loss = total_loss + sw * ss_loss
 
     return total_loss
+
+
+def pause_boundary_suppression_loss(logits, targets, frame_hn=None, mask=None, sample_weights=None):
+    """Suppress ch3 active_session and ch0..2 false peaks strictly on idle/pause frames inside positive windows."""
+    if (
+        logits.numel() == 0 or logits.ndim != 3 or logits.shape[-1] < 4
+        or targets is None or targets.ndim != 3 or targets.shape[-1] < 4
+    ):
+        return _zero_loss(logits)
+    safe_logits = torch.nan_to_num(logits, nan=0.0, posinf=30.0, neginf=-30.0).clamp(-30.0, 30.0)
+    tgt = torch.nan_to_num(targets.to(logits.device), nan=0.0, posinf=1.0, neginf=0.0)
+    if mask is not None:
+        m_t = mask.to(logits.device)
+        m_2d = m_t.squeeze(-1) if m_t.ndim == 3 else m_t
+        valid = torch.isfinite(m_2d) & (m_2d > 0)
+    else:
+        valid = torch.ones(logits.shape[:2], dtype=torch.bool, device=logits.device)
+    has_pos_win = ((tgt[..., 0] >= 0.5) & valid).any(dim=1, keepdim=True)
+    is_idle = tgt[..., 3] < 0.1
+    if frame_hn is not None:
+        hn_2d = frame_hn.squeeze(-1) if frame_hn.ndim == 3 else frame_hn
+        hn_bool = (hn_2d > 0.5) if hn_2d.dtype != torch.bool else hn_2d
+        is_idle = is_idle | hn_bool.to(logits.device)
+    pause_m = has_pos_win & is_idle & valid
+    if not bool(pause_m.any()):
+        return _zero_loss(logits)
+    pw = pause_m.to(safe_logits.dtype)
+    if sample_weights is not None:
+        sw = torch.nan_to_num(
+            sample_weights.to(device=logits.device, dtype=safe_logits.dtype).reshape(-1),
+            nan=0.0, posinf=0.0, neginf=0.0,
+        ).clamp(min=0.0).view(-1, 1)
+        pw = pw * sw
+        if not bool((pw > 0.0).any()):
+            return _zero_loss(logits)
+    denom = pw.sum().clamp(min=1e-6)
+    ch3_bce = F.binary_cross_entropy_with_logits(
+        safe_logits[..., 3], torch.full_like(safe_logits[..., 3], 0.05), reduction='none'
+    )
+    ev_max_p = torch.sigmoid(safe_logits[..., :3]).max(dim=-1).values
+    pause_ev = F.relu(ev_max_p - 0.08).pow(2)
+    return ((ch3_bce + 1.5 * pause_ev) * pw).sum() / denom
 
 
 def run_masked_motion_ssl_pretrain(model, loader, device, epochs, mask_ratio, lr, weight_decay, mask_ch19=False):
@@ -1383,6 +1493,19 @@ def checkpoint_selection_score(
     return ready - 0.60 * neg_spike - 8.0 * float(val_neg_over50) - 0.65 * float(val_mean)
 
 
+def fallback_checkpoint_score(
+    val_mean: float,
+    agg80: float,
+    val_neg_max: float,
+    val_neg_over50: float = 0.0,
+    min_agg80: float = 0.25,
+) -> float:
+    """Composite fallback score when agg80 < eff_min_agg80: preserves val_loss/neg_fp50 ranking with smooth shortfall penalty."""
+    base = checkpoint_selection_score(val_mean, agg80, val_neg_max, val_neg_over50)
+    shortfall = max(0.0, float(min_agg80) - float(agg80))
+    return base - 0.80 * shortfall
+
+
 def apply_low_lift_positive_augment(
     xb: torch.Tensor,
     nf_mask: torch.Tensor,
@@ -1482,6 +1605,209 @@ def apply_time_stretch_positive_augment(
     return x_out, y_out, m_out, nf_out
 
 
+FR_PARETO_THRESHOLDS = (0.45, 0.60, 0.70, 0.75, 0.80)
+FR_TIER_NAMES = ('core_170', 'tier_3a_gold', 'tier_3b_silver', 'tier_3c_hard_neg')
+
+
+def _fr_quantiles(arr: np.ndarray, include_mean: bool = False) -> dict:
+    flat = np.asarray(arr, dtype=np.float64).reshape(-1)
+    flat = flat[np.isfinite(flat)]
+    if flat.size == 0:
+        return {'p50': 0.0, 'p95': 0.0, 'max': 0.0, **({'mean': 0.0} if include_mean else {})}
+    out = {
+        'p50': round(float(np.percentile(flat, 50)), 4),
+        'p95': round(float(np.percentile(flat, 95)), 4),
+        'max': round(float(np.max(flat)), 4),
+    }
+    if include_mean:
+        out['mean'] = round(float(np.mean(flat)), 4)
+    return out
+
+
+def _fr_pearson_corr(a: np.ndarray, b: np.ndarray) -> float | None:
+    x, y = np.asarray(a, dtype=np.float64).reshape(-1), np.asarray(b, dtype=np.float64).reshape(-1)
+    ok = np.isfinite(x) & np.isfinite(y)
+    if int(ok.sum()) < 8 or float(np.std(x[ok])) < 1e-4 or float(np.std(y[ok])) < 1e-4:
+        return None
+    return round(float(np.corrcoef(x[ok], y[ok])[0, 1]), 4)
+
+
+def _fr_atomic_jsonl_append(path: Path | None, payload: dict) -> None:
+    if path is None:
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open('a', encoding='utf-8') as fh:
+        fh.write(json.dumps(payload, sort_keys=True) + '\n')
+        fh.flush()
+        os.fsync(fh.fileno())
+
+
+def _fr_atomic_json_write(path: Path, payload: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.with_name(path.name + '.tmp')
+    with tmp_path.open('w', encoding='utf-8') as fh:
+        fh.write(json.dumps(payload, indent=2, sort_keys=True) + '\n')
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(tmp_path, path)
+
+
+def _fr_eval_val_pareto_and_gate(studio, val_records, neg_intervals, device, thresholds=FR_PARETO_THRESHOLDS) -> dict:
+    """Periodic full-session Pareto probe (including thr=0.75) + train-serve gate_prob check."""
+    if studio is None or not val_records or not hasattr(studio, 'forward_diagnostics'):
+        return {'evaluated': False}
+    clean_recs = [r for r in apply_reviewed_zero_jump_overrides(val_records) if not str(r.get('name', '')).endswith('#mlkit')]
+    if not clean_recs:
+        return {'evaluated': False}
+    per_rec, pos_g, neg_g, g_bias = [], [], [], []
+    with torch.no_grad():
+        for rec in clean_recs:
+            feats = np.nan_to_num(np.asarray(rec['feats'], dtype=np.float32), nan=0.0, posinf=8.0, neginf=-8.0)
+            ts, gt, is_ijrc = rec['ts'], int(rec.get('gt_jumps', 0)), bool(rec.get('is_ijrc', 0))
+            base = str(rec['name']).removesuffix('#mlkit')
+            s_agg, s_p0 = [], []
+            for lo, hi in studio_session_ranges(ts, features=feats):
+                if hi - lo < 3:
+                    continue
+                d = studio.forward_diagnostics(torch.from_numpy(feats[None, lo:hi, :]).to(device))
+                fin = d['final_logits'][0].detach().cpu().numpy().astype(np.float32)
+                s_agg.append((lo, hi, aggregate_jump_scores(fin, is_ijrc)))
+                s_p0.append((lo, hi, 1.0 / (1.0 + np.exp(-np.clip(fin[:, 0], -16.0, 16.0)))))
+                if d['gate_prob'] is not None:
+                    (pos_g if gt > 0 else neg_g).append(float(d['gate_prob'].mean().item()))
+                g_bias.append(float(d['gate_bias'].abs().mean().item()))
+            per_rec.append((base, gt, is_ijrc, ts, feats, s_agg, s_p0))
+
+    def _score_grid(use_raw_p0: bool, thrs) -> dict:
+        out = {}
+        for thr in thrs:
+            tot_gt = tot_pred = tot_abs = neg_fp = dead_pos = 0
+            for base, gt, is_ijrc, ts, feats, s_agg, s_p0 in per_rec:
+                peaks = []
+                for lo, hi, sc in (s_p0 if use_raw_p0 else s_agg):
+                    acc, _ = decode_session_peaks(
+                        sc, feats, ts, lo, hi, is_ijrc=is_ijrc, threshold=thr,
+                        min_kinematic_lift=0.012, min_hip_lift=0.008, min_distal_conf=0.30,
+                        min_wrist_activity=0.0, session_consensus=True,
+                        candidate_peaks=standard_peak_candidates(sc, thr), consensus_fn=passes_peak_consensus_gate,
+                    )
+                    peaks.extend(acc)
+                pred = len(peaks)
+                tot_gt += gt; tot_pred += pred; tot_abs += abs(pred - gt)
+                if gt >= 20 and pred == 0:
+                    dead_pos += 1
+                wins = (neg_intervals or {}).get(base, [])
+                neg_fp += sum(1 for pk in peaks if any(s <= int(ts[pk]) < e for s, e in wins))
+            strict = max(0.0, 100.0 * (1.0 - tot_abs / tot_gt)) if tot_gt else 100.0
+            vol = max(0.0, 100.0 * (1.0 - abs(tot_pred - tot_gt) / tot_gt)) if tot_gt else 100.0
+            out[f'{thr:.2f}'] = {'strict_acc': round(strict, 2), 'vol_acc': round(vol, 2), 'neg_fp': int(neg_fp), 'dead_pos_gt20': int(dead_pos)}
+        return out
+
+    return {
+        'evaluated': True,
+        'thresholds': _score_grid(False, thresholds),
+        'raw_p0_counterfactual': _score_grid(True, (0.75, 0.80)),
+        'gate_prob_full_session_pos_p50': round(float(np.median(pos_g)), 4) if pos_g else None,
+        'gate_prob_full_session_neg_p50': round(float(np.median(neg_g)), 4) if neg_g else None,
+        'gate_bias_full_p95': round(float(np.percentile(g_bias, 95)), 4) if g_bias else 0.0,
+    }
+
+
+def _fr_build_alerts(*, scope: str, val_corr_p0_p3: float | None, val_p3_notch_delta: float | None,
+                     val_p0_80: float, val_agg80: float, has_eligible_ckpt: bool, best_val: float,
+                     min_val_seen: float, gate_bias_scale: float, gate_shift_abs: float | None,
+                     gate_bias_shift_p95: float | None, dead_pos_count: int = 0, tier_weight_noop: bool = False) -> list[dict]:
+    alerts = []
+    if val_corr_p0_p3 is not None and val_corr_p0_p3 < -0.25:
+        alerts.append({'code': 'PEAK_NOTCH_P3_ANTICOUPLED', 'severity': 'CRITICAL', 'scope': scope,
+                       'metric': 'corr_p0_p3', 'value': round(float(val_corr_p0_p3), 4), 'threshold': -0.25,
+                       'detail': f'p3_notch_delta={val_p3_notch_delta}, p0_80={val_p0_80:.3f} vs agg80={val_agg80:.3f}'})
+    elif val_p3_notch_delta is not None and val_p3_notch_delta < -0.15 and (val_p0_80 - val_agg80) > 0.20:
+        alerts.append({'code': 'PEAK_NOTCH_P3_ANTICOUPLED', 'severity': 'CRITICAL', 'scope': scope,
+                       'metric': 'p3_notch_delta', 'value': round(float(val_p3_notch_delta), 4), 'threshold': -0.15,
+                       'detail': f'p0_80={val_p0_80:.3f} vs agg80={val_agg80:.3f}'})
+    drift = 100.0 * (best_val - min_val_seen) / max(min_val_seen, 1e-6) if (np.isfinite(best_val) and np.isfinite(min_val_seen) and min_val_seen > 0) else 0.0
+    if (not has_eligible_ckpt) or drift > 15.0:
+        alerts.append({'code': 'GOODHART_FALLBACK_SELECTOR', 'severity': 'CRITICAL' if (not has_eligible_ckpt) else 'WARN',
+                       'scope': scope, 'metric': 'val_drift_pct', 'value': round(float(drift), 2), 'threshold': 15.0,
+                       'detail': f'has_eligible_ckpt={has_eligible_ckpt}, best_val={best_val:.4f}, min_val={min_val_seen:.4f}'})
+    if gate_shift_abs is not None and gate_shift_abs > 0.10:
+        alerts.append({'code': 'GATE_TRAIN_SERVE_SHIFT', 'severity': 'CRITICAL' if gate_bias_scale > 0.0 else 'WARN',
+                       'scope': scope, 'metric': 'gate_prob_train_serve_shift_abs', 'value': round(float(gate_shift_abs), 4),
+                       'threshold': 0.10, 'detail': f'gate_bias_scale={gate_bias_scale:.2f}, gate_bias_p95={gate_bias_shift_p95}'})
+    if dead_pos_count > 0:
+        alerts.append({'code': 'DEAD_POSITIVE_COLLAPSE', 'severity': 'CRITICAL', 'scope': scope,
+                       'metric': 'dead_pos_gt20', 'value': float(dead_pos_count), 'threshold': 0.0,
+                       'detail': f'{dead_pos_count} positive videos (GT>=20) predicted 0 jumps at thr=0.45'})
+    if tier_weight_noop:
+        alerts.append({'code': 'EX_WEIGHTS_NOOP', 'severity': 'WARN', 'scope': scope,
+                       'metric': 'observed_w_std', 'value': 0.0, 'threshold': 0.0001,
+                       'detail': 'Configured multi-tier weights are not reflected in batch sample weights'})
+    return alerts
+
+
+def summarize_oof_video_diag(studio, rec: dict, neg_intervals: dict | None, fold_index: int) -> dict:
+    """Extract pre/post veto & gate quantiles split by Pos-Active vs Neg-Video vs Pause-in-Pos."""
+    feats = np.nan_to_num(np.asarray(rec['feats'], dtype=np.float32), nan=0.0, posinf=8.0, neginf=-8.0)
+    ts, n = np.asarray(rec['ts'], dtype=np.float64), len(feats)
+    gt, is_ijrc = int(rec.get('gt_jumps', 0)), bool(rec.get('is_ijrc', 0))
+    base = str(rec['name']).removesuffix('#mlkit')
+    raw_z = np.full((n, NUM_OUTPUTS), -16.0, dtype=np.float32)
+    pv_z = np.full((n, NUM_OUTPUTS), -16.0, dtype=np.float32)
+    fin_z = np.full((n, NUM_OUTPUTS), -16.0, dtype=np.float32)
+    shuf_p, veto_m, gate_p, gate_b = np.zeros(n, np.float32), np.zeros(n, np.float32), np.full(n, np.nan, np.float32), np.zeros(n, np.float32)
+    try:
+        model_dev = next(studio.parameters()).device
+    except StopIteration:
+        model_dev = torch.device('cpu')
+    with torch.no_grad():
+        for lo, hi in studio_session_ranges(ts, features=feats):
+            if hi - lo < 3:
+                continue
+            d = studio.forward_diagnostics(torch.from_numpy(feats[None, lo:hi, :]).to(model_dev))
+            raw_z[lo:hi] = d['raw_logits'][0].detach().cpu().numpy()
+            pv_z[lo:hi] = d['post_veto_logits'][0].detach().cpu().numpy()
+            fin_z[lo:hi] = d['final_logits'][0].detach().cpu().numpy()
+            shuf_p[lo:hi] = d['shuffle_prob'][0, :, 0].detach().cpu().numpy()
+            veto_m[lo:hi] = d['veto'][0, :, 0].detach().cpu().numpy()
+            if d['gate_prob'] is not None:
+                gate_p[lo:hi] = float(d['gate_prob'].mean().item())
+            gate_b[lo:hi] = float(d['gate_bias'].abs().mean().item())
+    sig = lambda z: 1.0 / (1.0 + np.exp(-np.clip(z.astype(np.float64), -16.0, 16.0)))
+    p0_raw, p0_pv, p0_fin = sig(raw_z[:, 0]), sig(pv_z[:, 0]), sig(fin_z[:, 0])
+    p12_raw, p12_fin = np.maximum(sig(raw_z[:, 1]), sig(raw_z[:, 2])), np.maximum(sig(fin_z[:, 1]), sig(fin_z[:, 2]))
+    p3 = sig(fin_z[:, 3])
+    agg = p12_fin * (0.30 + 0.70 * p3) if is_ijrc else p0_fin * (0.35 + 0.65 * p3)
+    forb = np.zeros(n, dtype=bool)
+    for s_ms, e_ms in (neg_intervals or {}).get(base, []):
+        forb |= (ts >= float(s_ms)) & (ts < float(e_ms))
+
+    def _sl(mask_b: np.ndarray) -> dict:
+        idx = np.flatnonzero(mask_b)
+        if idx.size == 0:
+            return {'n_frames': 0}
+        p0s, p3s = p0_fin[idx], p3[idx]
+        pk, vl = p0s >= 0.50, p0s < 0.15
+        p3_pk = round(float(np.median(p3s[pk])), 4) if pk.any() else None
+        p3_vl = round(float(np.median(p3s[vl])), 4) if vl.any() else None
+        return {
+            'n_frames': int(idx.size), 'p0_raw': _fr_quantiles(p0_raw[idx]), 'p0_post_veto': _fr_quantiles(p0_pv[idx]),
+            'p0': _fr_quantiles(p0s), 'p12_raw': _fr_quantiles(p12_raw[idx]), 'p12': _fr_quantiles(p12_fin[idx]),
+            'p3': _fr_quantiles(p3s, include_mean=True), 'agg': _fr_quantiles(agg[idx]),
+            'shuffle_prob': _fr_quantiles(shuf_p[idx], include_mean=True), 'veto_mag': _fr_quantiles(veto_m[idx]),
+            'gate_prob': _fr_quantiles(gate_p[idx], include_mean=True), 'gate_bias_mag': _fr_quantiles(gate_b[idx]),
+            'corr_p0_p3': _fr_pearson_corr(p0s, p3s), 'p3_at_peak_p50': p3_pk, 'p3_at_valley_p50': p3_vl,
+            'p3_notch_delta': round(p3_pk - p3_vl, 4) if (p3_pk is not None and p3_vl is not None) else None,
+        }
+
+    if gt == 0:
+        slices, vcls = {'neg_video': _sl(np.ones(n, dtype=bool))}, 'neg_video'
+    else:
+        slices = {'pos_active': _sl(~forb), **({'pause_in_pos': _sl(forb)} if forb.any() else {})}
+        vcls = 'pos_with_pause' if forb.any() else 'pos_only'
+    return {'filename': base, 'fold_index': int(fold_index), 'gt': gt, 'is_ijrc': is_ijrc, 'video_class': vcls, 'frames': n, 'slices': slices}
+
+
 def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=None,
           count_loss_weight=0.15, neg_intervals=None, studio_only=False, live_only=False,
           lr=8e-4, pos_weight=3.0, focal_gamma=1.5,
@@ -1501,7 +1827,9 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
           jgt_distill_amask_weight=0.35, jgt_distill_ss_veto_weight=0.40, jgt_window_sec=2.0,
           jgt_warmup_epochs=0,
           neg_lse_weight=0.0, neg_lse_beta=4.0, neg_lse_margin=-2.45, neg_lse_topk_frac=0.10,
-          shuf_fp_boost=0.0):
+          shuf_fp_boost=0.0, pause_boundary_weight=0.0, sample_win_weights=None,
+          extra_loss_weighting=False,
+          telemetry_dir=None, fold_index=None, win_tier_ids=None, win_tier_weights=None):
     if studio_only and live_only:
         raise ValueError('Cannot set both studio_only and live_only')
     torch.manual_seed(seed)
@@ -1526,6 +1854,12 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
         teacher_probs, teacher_mask = None, None
     jgt_targets = mw_res[_mw_idx] if use_jgt else None
     win_group_ids_t = torch.from_numpy(win_group_ids).long()
+    _raw_win_w = sample_win_weights if sample_win_weights is not None else win_tier_weights
+    win_weights_t = (
+        torch.as_tensor(_raw_win_w, dtype=torch.float32)
+        if (bool(extra_loss_weighting) and _raw_win_w is not None and len(_raw_win_w) == len(x_raw))
+        else None
+    )
     num_dro_groups = max(1, int(win_group_ids.max()) + 1) if len(win_group_ids) else 1
     dro_q = torch.ones(num_dro_groups, device=device, dtype=torch.float32) / float(num_dro_groups)
     if len(x_raw) == 0:
@@ -1602,7 +1936,17 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
     best_epoch, best_agg80, best_neg_max, best_neg_fp50 = 0, 0.0, 0.0, 0.0
     best_live = best_studio = None
     has_eligible_ckpt = False
-    best_fb_key = (-1.0, -float('inf'))
+    best_fb_score = -float('inf')
+    min_val_seen, min_val_epoch = float('inf'), 0
+    last_val_diag, best_val_diag, last_pareto_probe = {}, {}, {'evaluated': False}
+    tier_ids_t = torch.as_tensor(win_tier_ids, dtype=torch.long) if win_tier_ids is not None else torch.zeros(len(x_raw), dtype=torch.long)
+    tier_w_t = torch.as_tensor(win_tier_weights, dtype=torch.float32) if win_tier_weights is not None else torch.ones(len(x_raw), dtype=torch.float32)
+    telem_jsonl = (
+        Path(telemetry_dir) / f"fold_{'refit' if fold_index is None else int(fold_index)}_telemetry.jsonl"
+        if telemetry_dir is not None else None
+    )
+    if telem_jsonl is not None and telem_jsonl.exists():
+        telem_jsonl.unlink()
     ema_studio = None
     ema_start = max(1, epochs // 4)
     swa_studio = None
@@ -1617,8 +1961,9 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
     def _run_validation():
         val_losses, val_shuf_losses = [], []
         val_max_p, val_pred_pos, val_gt_pos = 0.0, 0.0, 0.0
-        val_agg80_hit, val_agg80_tot, val_neg_max = 0.0, 0.0, 0.0
+        val_p0_80_hit, val_agg80_hit, val_agg80_tot, val_neg_max = 0.0, 0.0, 0.0, 0.0
         val_neg_over50_hit, val_neg_over50_tot = 0.0, 0.0
+        val_pos_p0, val_pos_p3, val_gate_pos, val_gate_neg = [], [], [], []
         with torch.no_grad():
             for start in range(0, len(vx_raw), batch_size):
                 vxb = vx_raw[start:start + batch_size].to(device)
@@ -1666,21 +2011,44 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                     val_gt_pos += float((vyb[..., 0][valid_m] >= 0.5).sum().item())
                     gt_pk = vyb[..., 0][valid_m] >= 0.9
                     if gt_pk.any():
+                        val_p0_80_hit += float((p0[gt_pk] >= 0.80).sum().item())
                         val_agg80_hit += float((agg[gt_pk] >= 0.80).sum().item())
                         val_agg80_tot += float(gt_pk.sum().item())
                     neg_v = vnf_b.squeeze(-1)[valid_m]
+                    if (~neg_v).any():
+                        val_pos_p0.append(p0[~neg_v].detach().cpu().numpy())
+                        val_pos_p3.append(p3[~neg_v].detach().cpu().numpy())
                     if neg_v.any():
                         val_neg_max = max(val_neg_max, float(agg[neg_v].max().item()))
                         val_neg_over50_hit += float((agg[neg_v] >= 0.50).sum().item())
                         val_neg_over50_tot += float(neg_v.sum().item())
+                    g_log = getattr(studio, '_last_clip_gate_logit', None) if studio is not None else None
+                    if g_log is not None:
+                        gp_b = torch.sigmoid(g_log.detach()).squeeze(-1).cpu().numpy()
+                        for gp_val, is_p in zip(gp_b, (vyb[..., 0].max(dim=1).values >= 0.5).cpu().numpy()):
+                            (val_gate_pos if is_p else val_gate_neg).append(float(gp_val))
         if not val_losses:
             return None
         val_mean = sum(val_losses) / len(val_losses)
         val_shuf_mean = sum(val_shuf_losses) / max(1, len(val_shuf_losses))
         ratio = val_pred_pos / max(1.0, val_gt_pos)
         agg80 = val_agg80_hit / max(1.0, val_agg80_tot)
+        p0_80 = val_p0_80_hit / max(1.0, val_agg80_tot)
         neg_fp50 = val_neg_over50_hit / max(1.0, val_neg_over50_tot)
         ckpt_score = checkpoint_selection_score(val_mean, agg80, val_neg_max, neg_fp50)
+        p0_cat = np.concatenate(val_pos_p0) if val_pos_p0 else np.empty(0, np.float32)
+        p3_cat = np.concatenate(val_pos_p3) if val_pos_p3 else np.empty(0, np.float32)
+        pk_m, vl_m = p0_cat >= 0.50, p0_cat < 0.15
+        p3_pk = round(float(np.median(p3_cat[pk_m])), 4) if pk_m.any() else None
+        p3_vl = round(float(np.median(p3_cat[vl_m])), 4) if vl_m.any() else None
+        last_val_diag.clear()
+        last_val_diag.update({
+            'val_p0_80': round(float(p0_80), 4), 'val_p3_at_peak_p50': p3_pk, 'val_p3_at_valley_p50': p3_vl,
+            'val_p3_notch_delta': round(p3_pk - p3_vl, 4) if (p3_pk is not None and p3_vl is not None) else None,
+            'val_corr_p0_p3': _fr_pearson_corr(p0_cat, p3_cat),
+            'val_gate_prob_win192_pos_p50': round(float(np.median(val_gate_pos)), 4) if val_gate_pos else None,
+            'val_gate_prob_win192_neg_p50': round(float(np.median(val_gate_neg)), 4) if val_gate_neg else None,
+        })
         return (val_mean, val_shuf_mean, val_max_p, ratio, agg80, val_neg_max, neg_fp50, ckpt_score, val_gt_pos)
 
     for epoch in range(epochs):
@@ -1691,6 +2059,8 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
         if live is not None:
             live.train()
         train_losses, focal_losses, count_losses, margin_losses, shuffle_losses, sc_losses, ec_losses, gate_losses, distill_losses, jgt_losses, nlse_losses = [], [], [], [], [], [], [], [], [], [], []
+        tier_acc = {tid: {'n': 0, 'w_sum': 0.0, 'f_sum': 0.0} for tid in range(len(FR_TIER_NAMES))}
+        obs_w_vals = []
         ep_idx = epoch_window_indices(positive, hard_neg, seed=seed + epoch, hard_neg_mult=hard_neg_mult)
         for ids in np.array_split(ep_idx, max(1, (len(ep_idx) + batch_size - 1) // batch_size)):
             if not len(ids):
@@ -1698,6 +2068,7 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
             xb_raw, yb, mb = x_raw[ids].to(device), y[ids].to(device), m[ids].to(device)
             nf_b = neg_frames[ids].to(device)
             gb = win_group_ids_t[ids].to(device)
+            wb = win_weights_t[ids].to(device) if win_weights_t is not None else None
             tp_b = teacher_probs[ids].to(device) if use_distill and teacher_probs is not None else None
             tm_b = teacher_mask[ids].to(device) if use_distill and teacher_mask is not None else None
             jgt_b = jgt_targets[ids].to(device) if use_jgt and jgt_targets is not None else None
@@ -1785,33 +2156,52 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                     shuf_bce = F.binary_cross_entropy_with_logits(
                         shuffle_logits.clamp(-30.0, 30.0), shuf_target, reduction='none'
                     )
+                    comb_wb = (dro_wb * wb) if (use_dro and wb is not None) else (dro_wb if use_dro else wb)
                     if use_dro:
                         shuf_per_sample = (
                             float(shuffle_loss_weight)
                             * (shuf_bce * valid_m).sum(dim=(1, 2))
                             / valid_m.sum(dim=(1, 2)).clamp(min=1.0)
                         ).detach()
-                        shuf_w = valid_m * dro_wb.view(-1, 1, 1)
-                        shuf_loss = float(shuffle_loss_weight) * (shuf_bce * shuf_w).sum() / shuf_w.sum().clamp(min=1.0)
+                        shuf_w = valid_m * comb_wb.view(-1, 1, 1)
+                        shuf_loss = float(shuffle_loss_weight) * (shuf_bce * shuf_w).sum() / shuf_w.sum().clamp(min=1e-6 if wb is not None else 1.0)
                     else:
-                        shuf_loss = float(shuffle_loss_weight) * (shuf_bce * valid_m).sum() / valid_m.sum().clamp(min=1.0)
+                        shuf_w = valid_m * wb.view(-1, 1, 1) if wb is not None else valid_m
+                        shuf_loss = float(shuffle_loss_weight) * (shuf_bce * shuf_w).sum() / shuf_w.sum().clamp(min=1e-6 if wb is not None else 1.0)
                 else:
+                    comb_wb = (dro_wb * wb) if (use_dro and wb is not None) else (dro_wb if use_dro else wb)
                     studio_out = studio(xb_aug)
                     shuf_loss = torch.tensor(0.0, device=device)
                 if use_dro:
                     f_loss, f_per_sample = event_peak_focal_loss(
                         studio_out, yb_aug, gamma=focal_gamma, mask=mb_aug,
                         pos_weight=pos_weight, valley_weight=float(valley_weight),
-                        sample_weights=dro_wb, return_per_sample=True,
+                        sample_weights=comb_wb, return_per_sample=True,
                     )
+                    if comb_wb is not None:
+                        obs_w_vals.append(comb_wb.detach().cpu().numpy())
                     dro_sample_loss = f_per_sample + (shuf_per_sample if shuf_per_sample is not None else 0.0)
                     update_group_dro_weights(dro_q, gb, dro_sample_loss, eta=float(group_dro_eta))
                 else:
-                    f_loss = event_peak_focal_loss(
+                    f_loss, f_per_sample = event_peak_focal_loss(
                         studio_out, yb_aug, gamma=focal_gamma, mask=mb_aug,
                         pos_weight=pos_weight, valley_weight=float(valley_weight),
+                        sample_weights=wb, return_per_sample=True,
                     )
-                c_loss = float(count_loss_weight) * count_calibration_loss(studio_out, yb_aug, mask=mb_aug)
+                    if wb is not None:
+                        obs_w_vals.append(wb.detach().cpu().numpy())
+                if telem_jsonl is not None and len(ids) and int(np.max(ids)) < len(tier_ids_t):
+                    tb_ids, tb_wv, f_ps = tier_ids_t[ids].numpy(), tier_w_t[ids].numpy(), f_per_sample.detach().cpu().numpy()
+                    for tid in np.unique(tb_ids):
+                        ti = int(tid)
+                        if ti in tier_acc:
+                            msk = tb_ids == ti
+                            tier_acc[ti]['n'] += int(msk.sum())
+                            tier_acc[ti]['w_sum'] += float(tb_wv[msk].sum())
+                            tier_acc[ti]['f_sum'] += float(f_ps[msk].sum())
+                c_loss = float(count_loss_weight) * count_calibration_loss(
+                    studio_out, yb_aug, mask=mb_aug, sample_weights=wb,
+                )
                 ec_loss = (
                     float(expected_count_weight) * expected_count_loss(studio_out, yb_aug, mask=mb_aug)
                     if float(expected_count_weight) > 0.0
@@ -1819,12 +2209,13 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                 )
                 m_loss = float(margin_weight) * hard_negative_margin_loss(
                     studio_out, frame_hn, mask=mb_aug, channels=3, ohem_top_frac=float(ohem_top_frac),
+                    sample_weights=wb,
                 )
                 nlse_loss = (
                     eff_nlse_w * hard_negative_lse_burst_loss(
                         studio_out, frame_hn, mask=mb_aug, channels=3,
                         beta=float(neg_lse_beta), logit_margin=float(neg_lse_margin),
-                        topk_frac=float(neg_lse_topk_frac),
+                        topk_frac=float(neg_lse_topk_frac), sample_weights=wb,
                     )
                     if eff_nlse_w > 0.0
                     else torch.tensor(0.0, device=device)
@@ -1839,6 +2230,13 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                     if (use_jgt and jgt_b is not None and eff_jgt_w > 0.0)
                     else torch.tensor(0.0, device=device)
                 )
+                pb_loss = (
+                    float(pause_boundary_weight) * pause_boundary_suppression_loss(
+                        studio_out, yb_aug, frame_hn=frame_hn, mask=mb_aug, sample_weights=wb,
+                    )
+                    if float(pause_boundary_weight) > 0.0
+                    else torch.tensor(0.0, device=device)
+                )
                 gate_loss = torch.tensor(0.0, device=device)
                 gate_logit = getattr(studio, '_last_clip_gate_logit', None)
                 if bool(global_gatekeeper) and float(clip_gate_weight) > 0.0 and gate_logit is not None:
@@ -1848,11 +2246,13 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                     clip_target = clip_active * 0.90 + 0.05
                     win_is_hn = frame_hn.squeeze(-1).any(dim=1, keepdim=True) if frame_hn.ndim == 3 else frame_hn.any(dim=1, keepdim=True)
                     gate_w = torch.where(win_is_hn & (clip_active < 0.5), torch.full_like(clip_active, 2.0), torch.ones_like(clip_active))
+                    if wb is not None:
+                        gate_w = gate_w * wb.view(-1, 1)
                     gate_bce = F.binary_cross_entropy_with_logits(
                         gate_logit.clamp(-30.0, 30.0), clip_target, reduction='none'
                     )
-                    gate_loss = float(clip_gate_weight) * (gate_bce * gate_w).sum() / gate_w.sum().clamp(min=1.0)
-                studio_sup = f_loss + c_loss + ec_loss + m_loss + nlse_loss + jgt_loss + shuf_loss + sc_loss + gate_loss
+                    gate_loss = float(clip_gate_weight) * (gate_bce * gate_w).sum() / gate_w.sum().clamp(min=1e-6 if wb is not None else 1.0)
+                studio_sup = f_loss + c_loss + ec_loss + m_loss + nlse_loss + jgt_loss + pb_loss + shuf_loss + sc_loss + gate_loss
                 if d_alpha > 0.0 and tp_b is not None and tm_b is not None and bool((tm_b > 0.5).any()):
                     sd_loss = distillation_loss(
                         studio_out, tp_b, mask=mb_aug, temperature=float(distill_temp), teacher_mask=tm_b,
@@ -1872,8 +2272,11 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                 lf_loss = event_peak_focal_loss(
                     live_out, yb_aug, gamma=focal_gamma, mask=mb_aug,
                     pos_weight=pos_weight, valley_weight=float(valley_weight),
+                    sample_weights=wb,
                 )
-                lc_loss = float(count_loss_weight) * count_calibration_loss(live_out, yb_aug, mask=mb_aug)
+                lc_loss = float(count_loss_weight) * count_calibration_loss(
+                    live_out, yb_aug, mask=mb_aug, sample_weights=wb,
+                )
                 lec_loss = (
                     float(expected_count_weight) * expected_count_loss(live_out, yb_aug, mask=mb_aug)
                     if float(expected_count_weight) > 0.0
@@ -1881,12 +2284,13 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                 )
                 lm_loss = float(margin_weight) * hard_negative_margin_loss(
                     live_out, frame_hn, mask=mb_aug, channels=3, ohem_top_frac=float(ohem_top_frac),
+                    sample_weights=wb,
                 )
                 lnlse_loss = (
                     eff_nlse_w * hard_negative_lse_burst_loss(
                         live_out, frame_hn, mask=mb_aug, channels=3,
                         beta=float(neg_lse_beta), logit_margin=float(neg_lse_margin),
-                        topk_frac=float(neg_lse_topk_frac),
+                        topk_frac=float(neg_lse_topk_frac), sample_weights=wb,
                     )
                     if eff_nlse_w > 0.0
                     else torch.tensor(0.0, device=device)
@@ -1901,7 +2305,14 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                     if (use_jgt and jgt_b is not None and eff_jgt_w > 0.0)
                     else torch.tensor(0.0, device=device)
                 )
-                live_sup = lf_loss + lc_loss + lec_loss + lm_loss + lnlse_loss + ljgt_loss
+                lpb_loss = (
+                    float(pause_boundary_weight) * pause_boundary_suppression_loss(
+                        live_out, yb_aug, frame_hn=frame_hn, mask=mb_aug, sample_weights=wb,
+                    )
+                    if float(pause_boundary_weight) > 0.0
+                    else torch.tensor(0.0, device=device)
+                )
+                live_sup = lf_loss + lc_loss + lec_loss + lm_loss + lnlse_loss + ljgt_loss + lpb_loss
                 if d_alpha > 0.0 and tp_b is not None and tm_b is not None and bool((tm_b > 0.5).any()):
                     ld_loss = distillation_loss(
                         live_out, tp_b, mask=mb_aug, temperature=float(distill_temp), teacher_mask=tm_b,
@@ -1974,17 +2385,21 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
             val_res = _run_validation()
             if val_res is not None:
                 val_mean, val_shuf_mean, val_max_p, ratio, agg80, val_neg_max, neg_fp50, ckpt_score, val_gt_pos = val_res
+                if val_mean < min_val_seen:
+                    min_val_seen, min_val_epoch = val_mean, epoch + 1
+                is_eligible = agg80 >= eff_min_agg80
                 if (epoch + 1) >= ckpt_min_epoch:
-                    is_eligible = agg80 >= eff_min_agg80
                     take_ckpt = False
                     if is_eligible:
                         if (not has_eligible_ckpt) or (ckpt_score > best_score):
                             has_eligible_ckpt = True
                             take_ckpt = True
                     elif not has_eligible_ckpt:
-                        fb_key = (agg80, ckpt_score)
-                        if fb_key > best_fb_key:
-                            best_fb_key = fb_key
+                        fb_score = fallback_checkpoint_score(
+                            val_mean, agg80, val_neg_max, neg_fp50, min_agg80=eff_min_agg80,
+                        )
+                        if fb_score > best_fb_score:
+                            best_fb_score = fb_score
                             take_ckpt = True
                     if take_ckpt:
                         best_score = ckpt_score
@@ -1993,6 +2408,7 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                         best_agg80 = agg80
                         best_neg_max = val_neg_max
                         best_neg_fp50 = neg_fp50
+                        best_val_diag = dict(last_val_diag)
                         if live is not None:
                             best_live = copy.deepcopy(live.state_dict())
                         if studio is not None:
@@ -2004,12 +2420,62 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                             top_k_studio.sort(key=lambda item: item[0], reverse=True)
                             if len(top_k_studio) > soup_k:
                                 top_k_studio.pop()
-                if epoch == 0 or (epoch + 1) % 10 == 0 or epoch + 1 == epochs:
+                is_probe_ep = (epoch == 0 or (epoch + 1) % 10 == 0 or epoch + 1 == epochs)
+                ep_pareto, gate_shift_abs = {'evaluated': False}, None
+                if is_probe_ep and val_records and studio is not None:
+                    ep_pareto = _fr_eval_val_pareto_and_gate(studio, val_records, neg_intervals, device)
+                    last_pareto_probe = ep_pareto
+                    g_win, g_full = last_val_diag.get('val_gate_prob_win192_pos_p50'), ep_pareto.get('gate_prob_full_session_pos_p50')
+                    if g_win is not None and g_full is not None:
+                        gate_shift_abs = round(abs(float(g_full) - float(g_win)), 4)
+                        ep_pareto['gate_prob_train_serve_shift_abs'] = gate_shift_abs
+                tier_summary = {
+                    FR_TIER_NAMES[ti]: {'n_win': st['n'], 'w_mean': round(st['w_sum'] / st['n'], 4), 'focal': round(st['f_sum'] / st['n'], 5)}
+                    for ti, st in tier_acc.items() if st['n'] > 0
+                }
+                obs_w_std = float(np.std(np.concatenate(obs_w_vals))) if obs_w_vals else 0.0
+                cfg_w_span = float(tier_w_t.max().item() - tier_w_t.min().item()) if len(tier_w_t) else 0.0
+                tier_noop = (cfg_w_span > 0.05) and (obs_w_std < 1e-4)
+                val_drift_ep = 100.0 * (val_mean - min_val_seen) / max(min_val_seen, 1e-6)
+                ep_alerts = _fr_build_alerts(
+                    scope=f"fold_{fold_index}_ep_{epoch+1}", val_corr_p0_p3=last_val_diag.get('val_corr_p0_p3'),
+                    val_p3_notch_delta=last_val_diag.get('val_p3_notch_delta'), val_p0_80=float(last_val_diag.get('val_p0_80', 0.0)),
+                    val_agg80=float(agg80), has_eligible_ckpt=(has_eligible_ckpt or (epoch + 1) < ckpt_min_epoch),
+                    best_val=float(val_mean), min_val_seen=float(min_val_seen), gate_bias_scale=float(gate_bias_scale),
+                    gate_shift_abs=gate_shift_abs, gate_bias_shift_p95=ep_pareto.get('gate_bias_full_p95'),
+                    dead_pos_count=int((ep_pareto.get('thresholds') or {}).get('0.45', {}).get('dead_pos_gt20', 0)),
+                    tier_weight_noop=tier_noop,
+                )
+                _fr_atomic_jsonl_append(telem_jsonl, {
+                    'schema_version': 'fr_v2.0', 'fold_index': fold_index, 'epoch': epoch + 1, 'epochs_total': epochs,
+                    'lr': round(cur_lr, 8),
+                    'train': {'total': round(train_mean, 5), 'focal': round(f_mean, 5), 'count': round(c_mean, 5),
+                              'margin': round(m_mean, 5), 'shuf': round(s_mean, 5), 'sc': round(sc_mean, 5),
+                              'ec': round(ec_mean, 5), 'gate': round(g_mean, 5), 'distill': round(d_mean, 5),
+                              'jgt': round(jgt_mean, 5), 'nlse': round(nlse_mean, 5)},
+                    'tier_losses': {**tier_summary, 'weight_applied_check': {'observed_w_std': round(obs_w_std, 5), 'is_noop': tier_noop}},
+                    'val': {'val_loss': round(val_mean, 5), 'val_shuf': round(val_shuf_mean, 5), 'val_max_p': round(val_max_p, 4),
+                            'val_pos_ratio': round(ratio, 3), 'val_agg80': round(agg80, 4), 'val_neg_max': round(val_neg_max, 4),
+                            'val_neg_fp50': round(neg_fp50, 5), 'ckpt_score': round(ckpt_score, 5),
+                            'is_eligible': bool(is_eligible), 'has_eligible_ckpt': bool(has_eligible_ckpt),
+                            'min_val_so_far': round(min_val_seen, 5), 'min_val_epoch': int(min_val_epoch),
+                            'val_drift_pct': round(val_drift_ep, 2), **last_val_diag},
+                    'pareto_probe': ep_pareto, 'alerts': ep_alerts,
+                })
+                if is_probe_ep:
+                    r_p0p3 = last_val_diag.get('val_corr_p0_p3')
+                    r_tag = f" r_p0p3={r_p0p3:+.3f}" if r_p0p3 is not None else ""
+                    p080_tag = f" p0_80={last_val_diag.get('val_p0_80', 0.0):.2f}"
+                    p75 = (ep_pareto.get('thresholds') or {}).get('0.75')
+                    p75_tag = f" val@0.75={p75['strict_acc']:.1f}%/{p75['neg_fp']}FP" if p75 else ""
                     print(f"[v20] epoch={epoch+1}/{epochs} lr={cur_lr:.2e} train={train_mean:.4f} "
                           f"(focal={f_mean:.4f} count={c_mean:.4f} margin={m_mean:.4f} shuf={s_mean:.4f}{sc_tag}{ec_tag}{gate_tag}{distill_tag}{jgt_tag}{nlse_tag}) "
                           f"val={val_mean:.4f} val_shuf={val_shuf_mean:.4f} val_max_p={val_max_p:.3f} "
-                          f"val_pos_ratio={ratio:.2f} val_agg80={agg80:.2f} val_neg_max={val_neg_max:.3f} "
-                          f"val_neg_fp50={neg_fp50:.4f} ckpt_score={ckpt_score:.4f}", flush=True)
+                          f"val_pos_ratio={ratio:.2f}{p080_tag} val_agg80={agg80:.2f}{r_tag} val_neg_max={val_neg_max:.3f} "
+                          f"val_neg_fp50={neg_fp50:.4f} ckpt_score={ckpt_score:.4f}{p75_tag}", flush=True)
+                    for al in ep_alerts:
+                        if al['severity'] == 'CRITICAL':
+                            print(f"[v20][ALERT:{al['code']}] {al['detail']}", flush=True)
                 if epochs >= 20 and epoch + 1 == 20 and val_gt_pos > 0:
                     if val_max_p < 0.35 or ratio < 0.15 or ratio > 8.0:
                         raise RuntimeError(
@@ -2085,12 +2551,35 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                 print(f"[v20] SWA ADOPTED (n={swa_n}) over single-epoch checkpoint!", flush=True)
 
     if best_epoch > 0:
+        val_drift_best = 100.0 * (best_val - min_val_seen) / max(min_val_seen, 1e-6) if (np.isfinite(min_val_seen) and min_val_seen > 0) else 0.0
         print(
             f"[v20] selected best_epoch={best_epoch}/{epochs} "
-            f"(ckpt_min_epoch={ckpt_min_epoch}) best_score={best_score:.4f} best_val={best_val:.4f} "
+            f"(ckpt_min_epoch={ckpt_min_epoch}, eligible={has_eligible_ckpt}, min_val={min_val_seen:.4f}@ep{min_val_epoch}, drift={val_drift_best:+.1f}%) "
+            f"best_score={best_score:.4f} best_val={best_val:.4f} "
             f"best_agg80={best_agg80:.2f} best_neg_max={best_neg_max:.3f} best_neg_fp50={best_neg_fp50:.4f}",
             flush=True,
         )
+        if telemetry_dir is not None and fold_index is not None:
+            sel_diag = best_val_diag if best_val_diag else last_val_diag
+            fold_alerts = _fr_build_alerts(
+                scope=f"oof_fold_{int(fold_index)}", val_corr_p0_p3=sel_diag.get('val_corr_p0_p3'),
+                val_p3_notch_delta=sel_diag.get('val_p3_notch_delta'), val_p0_80=float(sel_diag.get('val_p0_80', 0.0)),
+                val_agg80=float(best_agg80), has_eligible_ckpt=bool(has_eligible_ckpt),
+                best_val=float(best_val), min_val_seen=float(min_val_seen), gate_bias_scale=float(gate_bias_scale),
+                gate_shift_abs=last_pareto_probe.get('gate_prob_train_serve_shift_abs'),
+                gate_bias_shift_p95=last_pareto_probe.get('gate_bias_full_p95'),
+                dead_pos_count=int((last_pareto_probe.get('thresholds') or {}).get('0.45', {}).get('dead_pos_gt20', 0)),
+            )
+            sum_path = Path(telemetry_dir) / f"fold_{int(fold_index)}_summary.json"
+            _fr_atomic_json_write(sum_path, {
+                'schema_version': 'fr_v2.0', 'fold_index': int(fold_index), 'selected_best_epoch': int(best_epoch),
+                'epochs_total': int(epochs), 'ckpt_min_epoch': int(ckpt_min_epoch), 'has_eligible_ckpt': bool(has_eligible_ckpt),
+                'min_val_seen': round(float(min_val_seen), 5), 'min_val_epoch': int(min_val_epoch),
+                'best_val': round(float(best_val), 5), 'val_drift_pct': round(float(val_drift_best), 2),
+                'best_score': round(float(best_score), 5), 'best_agg80': round(float(best_agg80), 4),
+                'best_neg_max': round(float(best_neg_max), 4), 'best_neg_fp50': round(float(best_neg_fp50), 5),
+                'val_diag': dict(sel_diag), 'pareto_probe': last_pareto_probe, 'alerts': fold_alerts,
+            })
     if live is not None and best_live is not None:
         live.load_state_dict(best_live)
     if studio is not None:
@@ -2185,6 +2674,8 @@ def main():
     p.add_argument('--neg-lse-margin', type=float, default=None)
     p.add_argument('--neg-lse-topk-frac', type=float, default=None)
     p.add_argument('--shuf-fp-boost', type=float, default=None)
+    p.add_argument('--pause-boundary-weight', type=float, default=None)
+    p.add_argument('--extra-loss-weighting', action=argparse.BooleanOptionalAction, default=None)
     args = p.parse_args()
     cfg_model, cfg_train = {}, {}
     if args.config is not None:
@@ -2256,6 +2747,8 @@ def main():
     args.neg_lse_margin = float(_pick(args.neg_lse_margin, cfg_train, 'neg_lse_margin', -2.45))
     args.neg_lse_topk_frac = float(_pick(args.neg_lse_topk_frac, cfg_train, 'neg_lse_topk_frac', 0.10))
     args.shuf_fp_boost = float(_pick(args.shuf_fp_boost, cfg_train, 'shuf_fp_boost', 0.0))
+    args.pause_boundary_weight = float(_pick(args.pause_boundary_weight, cfg_train, 'pause_boundary_weight', 0.0))
+    args.extra_loss_weighting = bool(_pick(args.extra_loss_weighting, cfg_train, 'extra_loss_weighting', False))
     if args.batch_size < 1 or (args.num_threads is not None and args.num_threads < 1):
         p.error('batch size and thread count must be positive')
     if (args.mode == 'oof-fold') != (args.fold_index is not None):
@@ -2283,10 +2776,10 @@ def main():
             args.jgt_distill_npz, args.dataset_dir, tier1_boost=args.jgt_tier1_boost,
         )
         matched_jgt = sorted({
-            Path(str(r.get('name', '')).removesuffix('#mlkit')).stem
+            normalize_video_stem(str(r.get('name', '')).removesuffix('#mlkit'))
             for r in records
             if int(r.get('gt_jumps', 0)) > 0
-            and Path(str(r.get('name', '')).removesuffix('#mlkit')).stem in jgt_distill_map
+            and normalize_video_stem(str(r.get('name', '')).removesuffix('#mlkit')) in jgt_distill_map
         })
         print(
             f"[v20] Loaded JGT-v12 30Hz Teacher archive {args.jgt_distill_npz}: "
@@ -2343,7 +2836,9 @@ def main():
               neg_lse_beta=args.neg_lse_beta,
               neg_lse_margin=args.neg_lse_margin,
               neg_lse_topk_frac=args.neg_lse_topk_frac,
-              shuf_fp_boost=args.shuf_fp_boost)
+              shuf_fp_boost=args.shuf_fp_boost,
+              pause_boundary_weight=args.pause_boundary_weight,
+              extra_loss_weighting=args.extra_loss_weighting)
 
     oof_scores = {}
     if args.oof_epochs > 0 and args.mode != 'refit-final':
@@ -2354,7 +2849,7 @@ def main():
                 [records[i] for i in tr_idx], epochs=args.oof_epochs, seed=42 + fold_idx,
                 device=fold_device, val_records=[records[i] for i in va_idx], neg_intervals=neg_intervals,
                 batch_size=args.batch_size, studio_only=args.studio_only, groups_map=groups_map,
-                jgt_distill_map=jgt_distill_map, **hp
+                jgt_distill_map=jgt_distill_map, telemetry_dir=args.out_dir, fold_index=fold_idx, **hp
             )
             fold_studio = fold_studio.eval().cpu()
             fold_ckpt_path = args.out_dir / f'studio_fold{fold_idx}.pt'
@@ -2382,7 +2877,7 @@ def main():
                 fold_ckpt_path,
             )
             print(f"[v20] Saved fold Studio checkpoint to {fold_ckpt_path}", flush=True)
-            local_scores = {}
+            local_scores, local_diag = {}, {}
             with torch.no_grad():
                 for i in va_idx:
                     rec = records[i]
@@ -2396,6 +2891,13 @@ def main():
                             continue
                         logits[lo:hi] = fold_studio(torch.from_numpy(feats[None, lo:hi, :]))[0].numpy().astype(np.float32)
                     local_scores[name] = logits
+                    if hasattr(fold_studio, 'forward_diagnostics'):
+                        local_diag[name] = summarize_oof_video_diag(fold_studio, rec, neg_intervals, fold_idx)
+            if local_diag:
+                _fr_atomic_json_write(
+                    args.out_dir / f'oof_diag_fold_{fold_idx}.json',
+                    {'schema_version': 'fr_v2.0', 'fold_index': int(fold_idx), 'videos': local_diag},
+                )
             return local_scores
 
         selected_folds = [

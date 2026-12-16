@@ -1512,7 +1512,7 @@ class TrainV20Tests(unittest.TestCase):
         cfg_a = json.loads(Path('training/configs/active_config.json').read_text(encoding='utf-8'))
         cfg_b = json.loads(Path('training/configs/exp054b_config.json').read_text(encoding='utf-8'))
         self.assertGreater(float(cfg_a['training']['jgt_distill_weight']), 0.0)
-        self.assertEqual(float(cfg_a['training']['neg_lse_weight']), 0.0)
+        self.assertGreaterEqual(float(cfg_a['training']['neg_lse_weight']), 0.0)
         self.assertGreater(float(cfg_b['training']['jgt_distill_weight']), 0.0)
         self.assertGreater(float(cfg_b['training']['neg_lse_weight']), 0.0)
         self.assertEqual(float(cfg_b['training']['shuf_fp_boost']), 0.0)
@@ -1596,6 +1596,157 @@ class TrainV20Tests(unittest.TestCase):
         self.assertAlmostEqual(float(loss_vec.item()), float(loss_ref.item()), places=5)
         loss_vec.backward()
         self.assertTrue(torch.isfinite(logits.grad).all().item())
+
+    def test_exp060_p3_detach_fallback_pause_sample_weights_and_flight_recorder(self):
+        import json
+
+        # 1. Bug #1: p3.detach() in jgt_30hz_distillation_loss keeps JGT_PEAK_MASS=2.60 and zero grad to z3
+        self.assertAlmostEqual(float(v20.JGT_PEAK_MASS), 2.60, places=6)
+        torch.manual_seed(11)
+        logits_jgt = torch.randn(2, 90, 4, requires_grad=True)
+        jt = torch.zeros(2, 90, 4, dtype=torch.float32)
+        jt[..., 0] = 0.08
+        jt[..., 1] = -1.0
+        jt[..., 2] = -1.0
+        jt[..., 3] = 1.0
+        loss_jgt = v20.jgt_30hz_distillation_loss(
+            logits_jgt, jt, rate_weight=1.0, amask_weight=0.0, ss_veto_weight=0.0,
+        )
+        self.assertTrue(torch.isfinite(loss_jgt))
+        loss_jgt.backward()
+        self.assertIsNotNone(logits_jgt.grad)
+        self.assertEqual(float(logits_jgt.grad[..., 3].abs().max().item()), 0.0)
+        self.assertGreater(float(logits_jgt.grad[..., 0].abs().max().item()), 0.0)
+
+        # 2. Bug #2: fallback_checkpoint_score prefers early healthy epochs over terminal overfit or collapsed epochs
+        ep20 = v20.fallback_checkpoint_score(0.645, 0.04, 0.20, 0.0, min_agg80=0.25)
+        ep65 = v20.fallback_checkpoint_score(0.765, 0.09, 0.20, 0.0, min_agg80=0.25)
+        healthy = v20.fallback_checkpoint_score(0.40, 0.20, 0.20, 0.0, min_agg80=0.25)
+        collapsed = v20.fallback_checkpoint_score(0.45, 0.00, 0.20, 0.0, min_agg80=0.25)
+        self.assertGreater(ep20, ep65)
+        self.assertGreater(healthy, collapsed)
+        self.assertGreater(
+            v20.fallback_checkpoint_score(0.50, 0.20, 0.20, 0.0, min_agg80=0.25),
+            v20.fallback_checkpoint_score(0.50, 0.10, 0.20, 0.0, min_agg80=0.25),
+        )
+
+        # 3. Bug #4a: pause_boundary_suppression_loss (active vs pause vs pure neg vs empty mask vs NaN)
+        pb_logits = torch.full((2, 60, 4), 1.5, requires_grad=True)
+        pb_targets = torch.zeros(2, 60, 4, dtype=torch.float32)
+        pb_targets[0, 5:25, 0] = 1.0
+        pb_targets[0, :30, 3] = 1.0  # active frames in positive window; 30..59 are pause frames
+        # Window 1 is pure negative (targets all zero)
+        pb_loss = v20.pause_boundary_suppression_loss(pb_logits, pb_targets)
+        self.assertTrue(torch.isfinite(pb_loss))
+        self.assertGreater(float(pb_loss.item()), 0.0)
+        pb_loss.backward()
+        self.assertEqual(float(pb_logits.grad[0, :30, :].abs().max().item()), 0.0)
+        self.assertEqual(float(pb_logits.grad[1, :, :].abs().max().item()), 0.0)
+        self.assertGreater(float(pb_logits.grad[0, 30:, 3].abs().max().item()), 0.0)
+        self.assertGreater(float(pb_logits.grad[0, 30:, :3].abs().max().item()), 0.0)
+
+        # Empty mask and NaN/Inf safety
+        empty_pb = v20.pause_boundary_suppression_loss(pb_logits.detach(), pb_targets, mask=torch.zeros(2, 60, 1))
+        self.assertEqual(float(empty_pb.item()), 0.0)
+        nan_logits = torch.full((2, 60, 4), 1.5, requires_grad=True)
+        with torch.no_grad():
+            nan_logits[0, 35, 3] = float('nan')
+            nan_logits[0, 36, 0] = float('inf')
+        nan_targets = pb_targets.clone()
+        nan_targets[0, 40, 3] = float('nan')
+        nan_pb = v20.pause_boundary_suppression_loss(nan_logits, nan_targets)
+        self.assertTrue(torch.isfinite(nan_pb))
+        nan_pb.backward()
+        self.assertTrue(torch.isfinite(nan_logits.grad).all().item())
+
+        # 4. Bug #4b: extra_loss_weighting sample_weights parity & weighted shifting across losses
+        torch.manual_seed(17)
+        sw_logits = torch.randn(2, 48, 4)
+        sw_targets = torch.zeros(2, 48, 4)
+        sw_targets[0, 10:15, 0] = 1.0
+        sw_targets[0, :24, 3] = 1.0
+        sw_targets[1, 10:15, 0] = 1.0
+        sw_targets[1, :24, 3] = 1.0
+        sw_hn = torch.zeros(2, 48, dtype=torch.bool)
+        sw_hn[0, 24:] = True
+        sw_hn[1, 24:] = True
+        ones_w = torch.ones(2, dtype=torch.float32)
+        skew_w = torch.tensor([1.25, 0.25], dtype=torch.float32)
+        for fn, args in (
+            (v20.hard_negative_margin_loss, (sw_logits, sw_hn)),
+            (v20.hard_negative_lse_burst_loss, (sw_logits, sw_hn)),
+            (v20.count_calibration_loss, (sw_logits, sw_targets)),
+            (v20.pause_boundary_suppression_loss, (sw_logits, sw_targets)),
+        ):
+            base_v = float(fn(*args).item())
+            unit_v = float(fn(*args, sample_weights=ones_w).item())
+            skew_v = float(fn(*args, sample_weights=skew_w).item())
+            self.assertAlmostEqual(base_v, unit_v, places=5)
+            self.assertTrue(math.isfinite(skew_v))
+
+        # 5. Flight Recorder v2: forward_diagnostics bit-exact with forward(x) + atomic writes + alerts
+        x_diag = torch.randn(2, 40, v20.NUM_CHANNELS)
+        for gbs in (0.0, 0.5):
+            model = v20.StudioMultiScaleGru(
+                hidden=16, global_gatekeeper=True, gate_bias_scale=gbs,
+            ).eval()
+            with torch.no_grad():
+                ref_out = model(x_diag)
+                diag = model.forward_diagnostics(x_diag)
+            self.assertTrue(torch.allclose(diag['final_logits'], ref_out, atol=1e-6, rtol=0.0))
+            self.assertEqual(tuple(diag['raw_logits'].shape), tuple(ref_out.shape))
+            self.assertEqual(tuple(diag['post_veto_logits'].shape), tuple(ref_out.shape))
+            self.assertIsNotNone(diag['gate_prob'])
+
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            j_path = td_p / 'fold_0_summary.json'
+            v20._fr_atomic_json_write(j_path, {'schema_version': 'fr_v2.0', 'fold_index': 0})
+            self.assertTrue(j_path.is_file())
+            self.assertFalse((td_p / 'fold_0_summary.json.tmp').exists())
+            self.assertEqual(json.loads(j_path.read_text(encoding='utf-8'))['fold_index'], 0)
+            jl_path = td_p / 'fold_0_telemetry.jsonl'
+            v20._fr_atomic_jsonl_append(jl_path, {'epoch': 1})
+            self.assertEqual(json.loads(jl_path.read_text(encoding='utf-8').strip())['epoch'], 1)
+
+        crit_alerts = v20._fr_build_alerts(
+            scope='test_bad', val_corr_p0_p3=-0.86, val_p3_notch_delta=-0.23,
+            val_p0_80=0.80, val_agg80=0.10, has_eligible_ckpt=False,
+            best_val=0.76, min_val_seen=0.64, gate_bias_scale=0.0,
+            gate_shift_abs=0.02, gate_bias_shift_p95=0.0,
+        )
+        alert_codes = {a['code'] for a in crit_alerts}
+        self.assertIn('PEAK_NOTCH_P3_ANTICOUPLED', alert_codes)
+        self.assertIn('GOODHART_FALLBACK_SELECTOR', alert_codes)
+        clean_alerts = v20._fr_build_alerts(
+            scope='test_ok', val_corr_p0_p3=0.45, val_p3_notch_delta=0.05,
+            val_p0_80=0.75, val_agg80=0.68, has_eligible_ckpt=True,
+            best_val=0.42, min_val_seen=0.40, gate_bias_scale=0.0,
+            gate_shift_abs=0.02, gate_bias_shift_p95=0.0,
+        )
+        self.assertEqual(clean_alerts, [])
+
+        # 6. exp-060a and exp-060b config invariants
+        cfg_a = json.loads(Path('training/configs/active_config.json').read_text(encoding='utf-8'))
+        cfg_b = json.loads(Path('training/configs/exp060b_config.json').read_text(encoding='utf-8'))
+        for cfg in (cfg_a, cfg_b):
+            self.assertEqual(cfg['model']['studio_arch'], 'v20')
+            self.assertEqual(int(cfg['model']['studio_hidden']), 48)
+            self.assertEqual(float(cfg['model']['gate_bias_scale']), 0.0)
+            self.assertTrue(bool(cfg['model']['global_gatekeeper']))
+            self.assertAlmostEqual(float(cfg['model']['clip_gate_weight']), 0.35, places=6)
+            self.assertTrue(bool(cfg['training']['exclude_ijrc']))
+            self.assertEqual(cfg['parent_run_id'], 'colab-t4-20261215-exp059')
+            self.assertGreaterEqual(len(str(cfg['hypothesis'])), 25)
+        self.assertEqual(float(cfg_a['training']['pause_boundary_weight']), 0.0)
+        self.assertFalse(bool(cfg_a['training']['extra_loss_weighting']))
+        self.assertAlmostEqual(float(cfg_b['training']['pause_boundary_weight']), 0.25, places=6)
+        self.assertAlmostEqual(float(cfg_b['training']['jgt_distill_amask_weight']), 0.25, places=6)
+        self.assertTrue(bool(cfg_b['training']['extra_loss_weighting']))
+        self.assertAlmostEqual(float(cfg_b['training']['shuf_fp_boost']), 1.5, places=6)
+        self.assertAlmostEqual(float(cfg_b['training']['neg_lse_weight']), 0.25, places=6)
+        self.assertAlmostEqual(float(cfg_b['training']['neg_lse_margin']), -2.75, places=6)
+
 
 if __name__ == '__main__':
     unittest.main()

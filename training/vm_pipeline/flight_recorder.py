@@ -32,7 +32,6 @@ def sha256_file(path: Path) -> str:
     return h.hexdigest()[:16]
 
 
-
 def parse_holdout_log(path: Path | None) -> dict[str, Any]:
     """Parse Strict Hold-Out Release Gate summary metrics from eval_holdout.py output log."""
     if path is None or not path.exists():
@@ -58,13 +57,112 @@ def compute_config_sha256(cfg: dict[str, Any]) -> str:
     return hashlib.sha256(json.dumps(hp_payload, sort_keys=True).encode("utf-8")).hexdigest()[:16]
 
 
-def _parse_offenders_map(items: list[str] | None) -> dict[str, int]:
+def _format_offender_str(raw: Any) -> str:
+    if isinstance(raw, dict):
+        fn = str(raw.get("filename") or "?").strip() or "?"
+        fp = raw.get("false_peaks", raw.get("fp", "?"))
+        return f"{fn}:{fp}FP"
+    return str(raw).strip()
+
+
+def _parse_offenders_map(items: list[Any] | None) -> dict[str, int]:
     out: dict[str, int] = {}
     for raw in items or []:
+        if isinstance(raw, dict):
+            fn = str(raw.get("filename") or "").strip()
+            fp = raw.get("false_peaks", raw.get("fp"))
+            if fn and isinstance(fp, (int, float)) and not isinstance(fp, bool):
+                out[fn] = int(fp)
+            continue
         m = re.match(r"^(.+):([0-9]+)FP$", str(raw).strip())
         if m:
             out[m.group(1)] = int(m.group(2))
     return out
+
+
+def collect_forensics_v2(xray_path: Path | None, fold_telemetry_dir: Path | None) -> dict[str, Any]:
+    """Ingest Flight Recorder v2 fold summaries and X-Ray v2 alerts into a compact structured payload."""
+    if xray_path is None and fold_telemetry_dir is None:
+        return {}
+    alerts: list[dict[str, Any]] = []
+    fold_health: list[dict[str, Any]] = []
+    if fold_telemetry_dir is not None and fold_telemetry_dir.exists():
+        for k in range(5):
+            sp = fold_telemetry_dir / f"fold_{k}_summary.json"
+            if not sp.exists():
+                alerts.append({
+                    "code": "LOG_INCOMPLETE_FOLD",
+                    "severity": "CRITICAL",
+                    "scope": f"oof_fold_{k}",
+                    "metric": "summary_present",
+                    "value": 0.0,
+                    "threshold": 1.0,
+                    "detail": f"Missing {sp.name}",
+                })
+                continue
+            try:
+                fs = json.loads(sp.read_text(encoding="utf-8"))
+                if not isinstance(fs, dict):
+                    raise ValueError("fold summary root is not a JSON object")
+            except (json.JSONDecodeError, OSError, ValueError) as exc:
+                alerts.append({
+                    "code": "LOG_INCOMPLETE_FOLD",
+                    "severity": "CRITICAL",
+                    "scope": f"oof_fold_{k}",
+                    "metric": "summary_valid",
+                    "value": 0.0,
+                    "threshold": 1.0,
+                    "detail": f"Unreadable {sp.name}: {exc}",
+                })
+                continue
+            vd = fs.get("val_diag") if isinstance(fs.get("val_diag"), dict) else {}
+            if fs.get("selected_best_epoch") is None:
+                alerts.append({
+                    "code": "LOG_INCOMPLETE_FOLD",
+                    "severity": "CRITICAL",
+                    "scope": f"oof_fold_{k}",
+                    "metric": "selected_best_epoch",
+                    "value": 0.0,
+                    "threshold": 1.0,
+                    "detail": f"Missing selected_best_epoch in {sp.name}",
+                })
+            fold_health.append({
+                "fold": k,
+                "best_epoch": fs.get("selected_best_epoch"),
+                "min_val_epoch": fs.get("min_val_epoch"),
+                "val_drift_pct": fs.get("val_drift_pct"),
+                "has_eligible_ckpt": fs.get("has_eligible_ckpt"),
+                "val_corr_p0_p3": vd.get("val_corr_p0_p3"),
+                "val_p0_80": vd.get("val_p0_80"),
+                "val_agg80": fs.get("best_agg80"),
+            })
+            for a in fs.get("alerts") or []:
+                if isinstance(a, dict):
+                    alerts.append(a)
+    xray: dict[str, Any] = {}
+    if xray_path is not None and xray_path.exists():
+        try:
+            loaded = json.loads(xray_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                xray = loaded
+        except (json.JSONDecodeError, OSError):
+            xray = {}
+    for a in xray.get("alerts") or []:
+        if isinstance(a, dict):
+            alerts.append(a)
+    if not fold_health and not xray and not alerts:
+        return {}
+    return {
+        "schema_version": "fr_v2.0",
+        "alerts": alerts,
+        "alert_counts": {
+            "critical": sum(1 for a in alerts if a.get("severity") == "CRITICAL"),
+            "warn": sum(1 for a in alerts if a.get("severity") == "WARN"),
+        },
+        "fold_health": fold_health,
+        "slice_quantiles": xray.get("slice_quantiles") or {},
+        "dead_positives": xray.get("dead_positives") or [],
+    }
 
 
 def compute_metric_diff(record: dict[str, Any], runs_dir: Path) -> dict[str, Any]:
@@ -128,6 +226,7 @@ def build_run_digest(record: dict[str, Any], summary: dict[str, Any] | None, met
         "pareto_fp_budget": pareto,
         "top_offending_intervals": (unc.get("top_offending_intervals") or [])[:10],
         "top_error_videos": (unc.get("top_error_videos") or [])[:10],
+        **({"forensics_v2": record["forensics_v2"]} if record.get("forensics_v2") else {}),
     }
 
 
@@ -144,7 +243,7 @@ def rebuild_training_log(runs_dir: Path, md_out: Path) -> int:
     records.sort(key=lambda r: (str(r.get("timestamp_utc", "")), str(r.get("run_id", ""))))
 
     lines = [
-        "# Jumpvex AI Training Ledger (Auto-Generated — Do Not Edit Manually)",
+        "# Jumpvex AI Training Ledger (Auto-Generated -- Do Not Edit Manually)",
         "",
         "> **GOVERNANCE NOTICE FOR `.agent`:** Every training run (`COMPLETED` or `FAILED`) is permanently recorded here from `training/experiments/runs/*.json`. Before modifying `train_v20.py` or `training/configs/active_config.json`, inspect the latest metrics, top offending intervals, and failure modes below.",
         "",
@@ -167,7 +266,10 @@ def rebuild_training_log(runs_dir: Path, md_out: Path) -> int:
         if isinstance(hm.get("strict_acc"), (int, float)):
             h_fp = hm.get("negative_fp", "?")
             promo = f"{promo} (HO:{hm['strict_acc']:.1f}%/FP:{h_fp})"
-        offenders = ", ".join((rec.get("top_offenders") or [])[:3]) or "-"
+        fv2_cnt = (rec.get("forensics_v2") or {}).get("alert_counts") or {}
+        if fv2_cnt:
+            promo = f"{promo} [A:{fv2_cnt.get('critical', 0)}C/{fv2_cnt.get('warn', 0)}W]"
+        offenders = ", ".join(_format_offender_str(x) for x in (rec.get("top_offenders") or [])[:3]) or "-"
         hyp = str(rec.get("hypothesis") or rec.get("notes") or "-").replace("|", "/").replace("\n", " ").strip()
         if len(hyp) > 140:
             hyp = hyp[:137] + "..."
@@ -197,6 +299,8 @@ def main() -> int:
     p.add_argument("--git-commit", default="")
     p.add_argument("--notes", default="")
     p.add_argument("--digest-out", type=Path, default=None)
+    p.add_argument("--xray-json", type=Path, default=None)
+    p.add_argument("--fold-telemetry-dir", type=Path, default=None)
     args = p.parse_args()
 
     cfg: dict[str, Any] = {}
@@ -223,7 +327,7 @@ def main() -> int:
             for x in (unc.get("top_offending_intervals") or [])[:5]
         ]
 
-    record = {
+    record: dict[str, Any] = {
         "run_id": str(args.run_id),
         "timestamp_utc": datetime.now(timezone.utc).isoformat(),
         "status": args.status,
@@ -245,6 +349,9 @@ def main() -> int:
         "top_offenders": top_offenders,
         "notes": args.notes,
     }
+    forensics_v2 = collect_forensics_v2(args.xray_json, args.fold_telemetry_dir)
+    if forensics_v2:
+        record["forensics_v2"] = forensics_v2
 
     args.runs_dir.mkdir(parents=True, exist_ok=True)
     out_file = args.runs_dir / f"{args.run_id}.json"

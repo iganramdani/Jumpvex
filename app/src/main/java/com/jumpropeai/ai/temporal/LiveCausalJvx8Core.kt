@@ -194,8 +194,10 @@ class LiveCausalJvx8Core(
 
         // 1. NaN/Inf-safe standardization of input channels (matches LiveCausalJvx9Core)
         val x = feature.channels
+        val maskLegacyCh19 = cIn == FeatureFrame.LEGACY_V18_NUM_CHANNELS && x.size >= FeatureFrame.NUM_CHANNELS
         for (c in 0 until cIn) {
-            val raw = x[c]
+            // Do not leak 24-ch JVF8 ch[19] (ankleStanceWidthNorm) into legacy 20-ch opticalSubFootRopeEnergy slot.
+            val raw = if (maskLegacyCh19 && c == 19) 0f else x[c]
             normBuf[c] = when {
                 raw.isNaN() -> 0f
                 raw == Float.POSITIVE_INFINITY -> 8f

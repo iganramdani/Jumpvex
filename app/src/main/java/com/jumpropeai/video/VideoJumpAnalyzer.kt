@@ -260,9 +260,11 @@ private class TopologyAwareOnnxRunner(
             for (i in 0 until len) {
                 val src = features[start + i].channels
                 val copyLen = min(src.size, cIn)
+                val maskLegacyCh19 = cIn == FeatureFrame.LEGACY_V18_NUM_CHANNELS && src.size >= FeatureFrame.NUM_CHANNELS
                 val rowOff = i * cIn
                 for (c in 0 until copyLen) {
-                    val v = src[c]
+                    // Do not leak 24-ch JVF8 ch[19] (ankleStanceWidthNorm) into legacy 20-ch opticalSubFootRopeEnergy slot.
+                    val v = if (maskLegacyCh19 && c == 19) 0f else src[c]
                     flat[rowOff + c] = if (v.isFinite()) v else 0f
                 }
                 if (copyLen < cIn) {
@@ -366,7 +368,7 @@ class VideoJumpAnalyzer(private val context: Context) {
             existing?.let { runCatching { it.close() } }
             reusableTopologyOnnx = null
 
-            val created = listOf("studio_temporal_v20.onnx", "studio_temporal_v18.onnx").firstNotNullOfOrNull { modelName ->
+            val created = listOf("studio_ensemble_v20.onnx", "studio_temporal_v20.onnx", "studio_temporal_v18.onnx").firstNotNullOfOrNull { modelName ->
                 runCatching {
                     val bytes = context.assets.open("models/$modelName").use { it.readBytes() }
                     val env = OrtEnvironment.getEnvironment()
@@ -417,7 +419,7 @@ class VideoJumpAnalyzer(private val context: Context) {
             }
             existing?.let { runCatching { it.close() } }
             reusableOnnxCore = null
-            val created = listOf("studio_temporal_v20.onnx", "studio_temporal_v18.onnx").firstNotNullOfOrNull { modelName ->
+            val created = listOf("studio_ensemble_v20.onnx", "studio_temporal_v20.onnx", "studio_temporal_v18.onnx").firstNotNullOfOrNull { modelName ->
                 runCatching {
                     context.assets.open("models/$modelName").use { stream ->
                         StudioOnnxTemporalCore.fromStreamWithMeta(
@@ -698,6 +700,8 @@ class VideoJumpAnalyzer(private val context: Context) {
                 }
                 ensureAudioReady()
             } else {
+            // Enforce strict Helio G85 RAM mutual exclusion: close cached OrtSession before MediaPipe Full init.
+            releaseStudioSession()
             val activePoseProvider: PoseProvider = if (useHeavyVar && (proPrecisionEnabled || flipTtaEnabled)) {
                 StudioPoseProvider(
                     context = context,

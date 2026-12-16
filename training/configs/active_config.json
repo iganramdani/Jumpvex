@@ -1,9 +1,9 @@
 {
-  "experiment_id": "exp-056a-v21-24ch-h48-pf170-jgt99-amaskfix-murni",
-  "parent_run_id": "kaggle-gpu-20261214-154802",
+  "experiment_id": "exp-060a-v20-24ch-h48-p3detach-fbsel-ctrl",
+  "parent_run_id": "colab-t4-20261215-exp059",
   "author": "agent",
-  "hypothesis": "Fixing Bug #1 (video-extension-only stem normalization restoring 99/99 JGT positives / +533 SnapVideo.app jumps), Bug #2 (guarding absent amask/ss_gate so ch3 is no longer artificially forced to 0.95 on pauses/intros), and lowering ckpt_min_agg80 to 0.25 will push OOF StrictAcc above exp-055a (76.62%) and lower NegFP below 260.",
-  "code_diff_summary": "exp-056a Murni Control: normalize_video_stem (99/99 JGT), has_amask/has_ss_gate sentinel guard (amask=0, ss_veto=0), vectorized hard_negative_lse_burst_loss, ckpt_min_agg80=0.25, neg_lse_weight=0.0.",
+  "hypothesis": "Fixing Nuclear Bug #1 (p3.detach() in jgt_30hz_distillation_loss with JGT_PEAK_MASS=2.60) and Critical Bug #2 (composite fallback_checkpoint_score) on the proven exp-058 v20/h48 gate_bias=0.0 baseline with 2,824 Extra Train (800/ep, neg_ratio=0.65) will cure the p3 peak-notch collapse (r(p0,p3) from -0.86 to >+0.25), lift val_agg80 above 0.55, and raise FP<=5 StrictAcc at thr<=0.85 from 20.99% above 65%.",
+  "code_diff_summary": "exp-060a Clean Bug-Fix Control: p3.detach() in jgt_30hz_distillation_loss (train_v20.py:1056), composite fallback_checkpoint_score (train_v20.py:1985), v20/h48, gate_bias_scale=0.0, neg_lse=0.15, extra 800/ep neg_ratio=0.65.",
   "model": {
     "studio_arch": "v20",
     "studio_hidden": 48,
@@ -27,7 +27,7 @@
     "focal_gamma": 0.25,
     "count_loss_weight": 0.35,
     "expected_count_weight": 0.0,
-    "hard_neg_mult": 3.5,
+    "hard_neg_mult": 2.8,
     "p_audio_dropout": 0.35,
     "p_ch19_drop": 0.0,
     "p_wrist_y_drop": 0.0,
@@ -56,11 +56,15 @@
     "jgt_distill_ss_veto_weight": 0.0,
     "jgt_tier1_boost": 1.35,
     "jgt_window_sec": 2.0,
-    "neg_lse_weight": 0.0,
+    "jgt_warmup_epochs": 5,
+    "neg_lse_weight": 0.15,
     "neg_lse_beta": 4.0,
     "neg_lse_margin": -2.45,
     "neg_lse_topk_frac": 0.1,
     "shuf_fp_boost": 0.0,
-    "jgt_warmup_epochs": 5
+    "pause_boundary_weight": 0.0,
+    "extra_max_windows": 800,
+    "extra_neg_ratio": 0.65,
+    "extra_loss_weighting": false
   }
 }

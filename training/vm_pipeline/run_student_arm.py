@@ -128,14 +128,20 @@ def main(argv: list[str] | None = None) -> int:
         log_path=log_dir / f"{arm_tag}_calibrate_ai08.log",
         cwd=repo,
     )
+    oof_diag_files = sorted(models_dir.glob("oof_diag_fold_*.json"))
+    xray_cmd = [
+        sys.executable, "training/vm_pipeline/xray_oof.py",
+        "--oof-scores", str(oof_npz),
+        "--summary-json", str(summary_json),
+        "--manifest", "training/dataset/manifest_all.tsv",
+        "--intervals", "training/dataset/intervals.csv",
+        "--holdout-manifest", "training/dataset/manifest_holdout20.tsv",
+        "--output", str(xray_out),
+    ]
+    if oof_diag_files:
+        xray_cmd.extend(["--oof-diag", *[str(p) for p in oof_diag_files]])
     run_logged(
-        [
-            sys.executable, "training/vm_pipeline/xray_oof.py",
-            "--oof-scores", str(oof_npz),
-            "--summary-json", str(summary_json),
-            "--manifest", "training/dataset/manifest_all.tsv",
-            "--output", str(xray_out),
-        ],
+        xray_cmd,
         env=env,
         log_path=log_dir / f"{arm_tag}_xray_oof.log",
         cwd=repo,
@@ -181,17 +187,21 @@ def main(argv: list[str] | None = None) -> int:
             encoding="utf-8",
         )
     else:
-        p = promoted["parameters"]
+        p = promoted.get("parameters") or {}
+        thresh = p.get("threshold", p.get("thresh"))
+        if thresh is None:
+            raise KeyError(f"Promoted parameters missing 'threshold'/'thresh' key: {sorted(p.keys())}")
         run_logged(
             [
                 sys.executable, "training/vm_pipeline/eval_holdout.py",
-                "--model", str(studio_onnx),
-                "--features", "training/dataset/features_holdout20.jvxbin",
+                "--studio-onnx", str(studio_onnx),
+                "--features-bin", "training/dataset/features_holdout20.jvxbin",
                 "--session-consensus",
-                "--thresh", str(p["thresh"]),
+                "--thresh", str(thresh),
                 "--min-kinematic-lift", str(p["min_kinematic_lift"]),
                 "--min-hip-lift", str(p["min_hip_lift"]),
                 "--min-distal-conf", str(p["min_distal_conf"]),
+                "--min-wrist-activity", str(p.get("min_wrist_activity", 0.0)),
             ],
             env=env,
             log_path=holdout_log,
@@ -213,6 +223,8 @@ def main(argv: list[str] | None = None) -> int:
         "--notes", f"Kaggle 1-Slot Dual-Arm ({arm_tag}, GPU {args.gpu_index})",
         "--digest-out", str(digest_out),
         "--holdout-log", str(holdout_log),
+        "--xray-json", str(xray_out),
+        "--fold-telemetry-dir", str(models_dir),
     ]
     run_logged(fr_cmd, env=env, log_path=log_dir / f"{arm_tag}_flight_recorder.log", cwd=repo)
 
@@ -228,6 +240,9 @@ def main(argv: list[str] | None = None) -> int:
         src = models_dir / fname
         if src.exists():
             shutil.copy2(src, out_root / fname)
+    for extra_pat in ("fold_*_summary.json", "fold_*_telemetry.jsonl", "oof_diag_fold_*.json"):
+        for src in sorted(models_dir.glob(extra_pat)):
+            shutil.copy2(src, out_root / src.name)
 
     full_log = out_root / f"kaggle_full_logs_{arm_tag}.txt"
     with full_log.open("w", encoding="utf-8") as out:
