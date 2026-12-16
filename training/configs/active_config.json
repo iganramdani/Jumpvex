@@ -1,9 +1,9 @@
 {
-  "experiment_id": "exp-062a-v20-24ch-h48-pm340-fpcrush-nopause",
-  "parent_run_id": "colab-t4-20261216-exp061b",
+  "experiment_id": "exp-063a-v20-24ch-h48-pm365-nlse55-evpause-cap50",
+  "parent_run_id": "colab-t4-20261216-exp062b",
   "author": "agent",
-  "hypothesis": "Retiring pause_boundary_weight (0.05->0.0) as a single isolated variable on top of exp-061b (jgt_peak_mass=3.40, shuf_fp_boost=1.5, neg_lse=0.25 @ -2.75, extra_loss_weighting=true) eliminates BiGRU p3 bleed (recovering p3_peak from 0.936 to >=0.980 and shrinking the raw_p0-agg gap at thr=0.85 from +10.75% to <=+2.5%), unlocking exp-061b raw_p0 gains (~76% UB, ~45% @0.85).",
-  "code_diff_summary": "exp-062a Zero-p3-Drag Control: pure-config single-variable drop of pause_boundary_weight (0.05->0.0) on top of exp-061b villain-crusher base.",
+  "hypothesis": "Enabling ch0..2-only pause suppression (pause_boundary_weight=0.25, pause_suppress_ch3=false, strictly zero dL/dz3 gradient) and capping checkpoint selection at ckpt_max_epoch=50 on top of exp-062b (pm=3.65, nlse=0.55@-3.20) will cut the ~34 pause_in_pos FPs by >=50% while preserving Gate B (val_corr_p0_p3 >= +0.20) and locking Gate C PASS (best_epoch <= 50).",
+  "code_diff_summary": "exp-063a Ch3-Safe Event-Only Pause Suppressor + Gate-C Selector Cap: exp-062b base + pause_boundary_weight=0.25 with pause_suppress_ch3=false (zero ch3 gradient) + ckpt_max_epoch=50.",
   "model": {
     "studio_arch": "v20",
     "studio_hidden": 48,
@@ -57,15 +57,17 @@
     "jgt_tier1_boost": 1.35,
     "jgt_window_sec": 2.0,
     "jgt_warmup_epochs": 5,
-    "neg_lse_weight": 0.25,
+    "neg_lse_weight": 0.55,
     "neg_lse_beta": 4.0,
-    "neg_lse_margin": -2.75,
+    "neg_lse_margin": -3.2,
     "neg_lse_topk_frac": 0.1,
     "shuf_fp_boost": 1.5,
-    "pause_boundary_weight": 0.0,
+    "pause_boundary_weight": 0.25,
     "extra_max_windows": 800,
     "extra_neg_ratio": 0.65,
     "extra_loss_weighting": true,
-    "jgt_peak_mass": 3.4
+    "jgt_peak_mass": 3.65,
+    "pause_suppress_ch3": false,
+    "ckpt_max_epoch": 50
   }
 }

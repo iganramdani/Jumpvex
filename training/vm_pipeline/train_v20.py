@@ -1191,8 +1191,8 @@ def jgt_30hz_distillation_loss(
     return total_loss
 
 
-def pause_boundary_suppression_loss(logits, targets, frame_hn=None, mask=None, sample_weights=None):
-    """Suppress ch3 active_session and ch0..2 false peaks strictly on idle/pause frames inside positive windows."""
+def pause_boundary_suppression_loss(logits, targets, frame_hn=None, mask=None, sample_weights=None, suppress_ch3=True):
+    """Suppress ch0..2 false peaks (and optionally ch3 active_session when suppress_ch3=True) on idle/pause frames inside positive windows."""
     if (
         logits.numel() == 0 or logits.ndim != 3 or logits.shape[-1] < 4
         or targets is None or targets.ndim != 3 or targets.shape[-1] < 4
@@ -1225,12 +1225,14 @@ def pause_boundary_suppression_loss(logits, targets, frame_hn=None, mask=None, s
         if not bool((pw > 0.0).any()):
             return _zero_loss(logits)
     denom = pw.sum().clamp(min=1e-6)
-    ch3_bce = F.binary_cross_entropy_with_logits(
-        safe_logits[..., 3], torch.full_like(safe_logits[..., 3], 0.05), reduction='none'
-    )
     ev_max_p = torch.sigmoid(safe_logits[..., :3]).max(dim=-1).values
     pause_ev = F.relu(ev_max_p - 0.08).pow(2)
-    return ((ch3_bce + 1.5 * pause_ev) * pw).sum() / denom
+    if bool(suppress_ch3):
+        ch3_bce = F.binary_cross_entropy_with_logits(
+            safe_logits[..., 3], torch.full_like(safe_logits[..., 3], 0.05), reduction='none'
+        )
+        return ((ch3_bce + 1.5 * pause_ev) * pw).sum() / denom
+    return ((1.5 * pause_ev) * pw).sum() / denom
 
 
 def run_masked_motion_ssl_pretrain(model, loader, device, epochs, mask_ratio, lr, weight_decay, mask_ch19=False):
@@ -1827,8 +1829,8 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
           jgt_distill_amask_weight=0.35, jgt_distill_ss_veto_weight=0.40, jgt_window_sec=2.0,
           jgt_warmup_epochs=0, jgt_peak_mass=JGT_PEAK_MASS,
           neg_lse_weight=0.0, neg_lse_beta=4.0, neg_lse_margin=-2.45, neg_lse_topk_frac=0.10,
-          shuf_fp_boost=0.0, pause_boundary_weight=0.0, sample_win_weights=None,
-          extra_loss_weighting=False,
+          shuf_fp_boost=0.0, pause_boundary_weight=0.0, pause_suppress_ch3=True, sample_win_weights=None,
+          extra_loss_weighting=False, ckpt_max_epoch=0,
           telemetry_dir=None, fold_index=None, win_tier_ids=None, win_tier_weights=None):
     if studio_only and live_only:
         raise ValueError('Cannot set both studio_only and live_only')
@@ -1956,6 +1958,7 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
     soup_k = max(0, int(soup_top_k))
     top_k_studio = []  # list of (ckpt_score, epoch_1based, state_dict)
     ckpt_min_epoch = min_checkpoint_epoch(epochs, warmup_epochs, jgt_warmup_epochs if (use_jgt or float(neg_lse_weight) > 0.0) else 0)
+    eff_ckpt_max_epoch = max(ckpt_min_epoch, int(ckpt_max_epoch)) if int(ckpt_max_epoch) > 0 else int(epochs)
     eff_min_agg80 = float(ckpt_min_agg80) if epochs >= 25 else 0.0
 
     def _run_validation():
@@ -2234,6 +2237,7 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                 pb_loss = (
                     float(pause_boundary_weight) * pause_boundary_suppression_loss(
                         studio_out, yb_aug, frame_hn=frame_hn, mask=mb_aug, sample_weights=wb,
+                        suppress_ch3=bool(pause_suppress_ch3),
                     )
                     if float(pause_boundary_weight) > 0.0
                     else torch.tensor(0.0, device=device)
@@ -2310,6 +2314,7 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                 lpb_loss = (
                     float(pause_boundary_weight) * pause_boundary_suppression_loss(
                         live_out, yb_aug, frame_hn=frame_hn, mask=mb_aug, sample_weights=wb,
+                        suppress_ch3=bool(pause_suppress_ch3),
                     )
                     if float(pause_boundary_weight) > 0.0
                     else torch.tensor(0.0, device=device)
@@ -2390,7 +2395,7 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                 if val_mean < min_val_seen:
                     min_val_seen, min_val_epoch = val_mean, epoch + 1
                 is_eligible = agg80 >= eff_min_agg80
-                if (epoch + 1) >= ckpt_min_epoch:
+                if ckpt_min_epoch <= (epoch + 1) <= eff_ckpt_max_epoch:
                     take_ckpt = False
                     if is_eligible:
                         if (not has_eligible_ckpt) or (ckpt_score > best_score):
@@ -2556,7 +2561,7 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
         val_drift_best = 100.0 * (best_val - min_val_seen) / max(min_val_seen, 1e-6) if (np.isfinite(min_val_seen) and min_val_seen > 0) else 0.0
         print(
             f"[v20] selected best_epoch={best_epoch}/{epochs} "
-            f"(ckpt_min_epoch={ckpt_min_epoch}, eligible={has_eligible_ckpt}, min_val={min_val_seen:.4f}@ep{min_val_epoch}, drift={val_drift_best:+.1f}%) "
+            f"(ckpt_window={ckpt_min_epoch}..{eff_ckpt_max_epoch}, eligible={has_eligible_ckpt}, min_val={min_val_seen:.4f}@ep{min_val_epoch}, drift={val_drift_best:+.1f}%) "
             f"best_score={best_score:.4f} best_val={best_val:.4f} "
             f"best_agg80={best_agg80:.2f} best_neg_max={best_neg_max:.3f} best_neg_fp50={best_neg_fp50:.4f}",
             flush=True,
@@ -2575,7 +2580,7 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
             sum_path = Path(telemetry_dir) / f"fold_{int(fold_index)}_summary.json"
             _fr_atomic_json_write(sum_path, {
                 'schema_version': 'fr_v2.0', 'fold_index': int(fold_index), 'selected_best_epoch': int(best_epoch),
-                'epochs_total': int(epochs), 'ckpt_min_epoch': int(ckpt_min_epoch), 'has_eligible_ckpt': bool(has_eligible_ckpt),
+                'epochs_total': int(epochs), 'ckpt_min_epoch': int(ckpt_min_epoch), 'ckpt_max_epoch': int(eff_ckpt_max_epoch), 'has_eligible_ckpt': bool(has_eligible_ckpt),
                 'min_val_seen': round(float(min_val_seen), 5), 'min_val_epoch': int(min_val_epoch),
                 'best_val': round(float(best_val), 5), 'val_drift_pct': round(float(val_drift_best), 2),
                 'best_score': round(float(best_score), 5), 'best_agg80': round(float(best_agg80), 4),
@@ -2678,6 +2683,8 @@ def main():
     p.add_argument('--neg-lse-topk-frac', type=float, default=None)
     p.add_argument('--shuf-fp-boost', type=float, default=None)
     p.add_argument('--pause-boundary-weight', type=float, default=None)
+    p.add_argument('--pause-suppress-ch3', action=argparse.BooleanOptionalAction, default=None)
+    p.add_argument('--ckpt-max-epoch', type=int, default=None)
     p.add_argument('--extra-loss-weighting', action=argparse.BooleanOptionalAction, default=None)
     args = p.parse_args()
     cfg_model, cfg_train = {}, {}
@@ -2752,6 +2759,8 @@ def main():
     args.neg_lse_topk_frac = float(_pick(args.neg_lse_topk_frac, cfg_train, 'neg_lse_topk_frac', 0.10))
     args.shuf_fp_boost = float(_pick(args.shuf_fp_boost, cfg_train, 'shuf_fp_boost', 0.0))
     args.pause_boundary_weight = float(_pick(args.pause_boundary_weight, cfg_train, 'pause_boundary_weight', 0.0))
+    args.pause_suppress_ch3 = bool(_pick(args.pause_suppress_ch3, cfg_train, 'pause_suppress_ch3', True))
+    args.ckpt_max_epoch = int(_pick(args.ckpt_max_epoch, cfg_train, 'ckpt_max_epoch', 0))
     args.extra_loss_weighting = bool(_pick(args.extra_loss_weighting, cfg_train, 'extra_loss_weighting', False))
     if args.batch_size < 1 or (args.num_threads is not None and args.num_threads < 1):
         p.error('batch size and thread count must be positive')
@@ -2843,6 +2852,8 @@ def main():
               neg_lse_topk_frac=args.neg_lse_topk_frac,
               shuf_fp_boost=args.shuf_fp_boost,
               pause_boundary_weight=args.pause_boundary_weight,
+              pause_suppress_ch3=args.pause_suppress_ch3,
+              ckpt_max_epoch=args.ckpt_max_epoch,
               extra_loss_weighting=args.extra_loss_weighting)
 
     oof_scores = {}
