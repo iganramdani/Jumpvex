@@ -1746,15 +1746,16 @@ class TrainV20Tests(unittest.TestCase):
         self.assertEqual(float(ev_logits.grad[..., 3].abs().max().item()), 0.0)
         self.assertGreater(float(ev_logits.grad[..., :3].abs().max().item()), 0.0)
 
-        # 7. exp-063a and exp-063b config invariants
+        # 7. exp-064a and exp-064b config invariants (single-variable Asymmetric Focal A/B on exp-063b TSLib base)
         cfg_a = json.loads(Path('training/configs/active_config.json').read_text(encoding='utf-8'))
-        cfg_b = json.loads(Path('training/configs/exp063b_config.json').read_text(encoding='utf-8'))
+        cfg_b = json.loads(Path('training/configs/exp064b_config.json').read_text(encoding='utf-8'))
         for cfg in (cfg_a, cfg_b):
             self.assertEqual(cfg['model']['studio_arch'], 'v20')
             self.assertEqual(int(cfg['model']['studio_hidden']), 48)
             self.assertEqual(float(cfg['model']['gate_bias_scale']), 0.0)
             self.assertTrue(bool(cfg['model']['global_gatekeeper']))
             self.assertAlmostEqual(float(cfg['model']['clip_gate_weight']), 0.35, places=6)
+            self.assertTrue(bool(cfg['model']['studio_tslib_enhance']))
             self.assertTrue(bool(cfg['training']['exclude_ijrc']))
             self.assertEqual(float(cfg['training']['jgt_distill_amask_weight']), 0.0)
             self.assertAlmostEqual(float(cfg['training']['pause_boundary_weight']), 0.25, places=6)
@@ -1762,24 +1763,25 @@ class TrainV20Tests(unittest.TestCase):
             self.assertEqual(int(cfg['training']['ckpt_max_epoch']), 50)
             self.assertTrue(bool(cfg['training']['extra_loss_weighting']))
             self.assertAlmostEqual(float(cfg['training']['shuf_fp_boost']), 1.5, places=6)
-            self.assertAlmostEqual(float(cfg['training']['jgt_peak_mass']), 3.65, places=6)
+            self.assertAlmostEqual(float(cfg['training']['jgt_peak_mass']), 3.95, places=6)
+            self.assertAlmostEqual(float(cfg['training']['neg_lse_weight']), 0.75, places=6)
             self.assertAlmostEqual(float(cfg['training']['neg_lse_margin']), -3.20, places=6)
-            self.assertEqual(cfg['parent_run_id'], 'colab-t4-20261216-exp062b')
+            self.assertEqual(int(cfg['training']['extra_max_windows']), 1400)
+            self.assertAlmostEqual(float(cfg['training']['extra_neg_ratio']), 0.68, places=6)
+            self.assertAlmostEqual(float(cfg['training']['p_mag_warp']), 0.25, places=6)
+            self.assertAlmostEqual(float(cfg['training']['p_win_warp']), 0.15, places=6)
+            self.assertAlmostEqual(float(cfg['training']['live_tslib_aux_weight']), 0.15, places=6)
+            self.assertAlmostEqual(float(cfg['training']['ema_margin_weight']), 0.15, places=6)
+            self.assertAlmostEqual(float(cfg['training']['ema_margin_gap']), 1.20, places=6)
+            self.assertAlmostEqual(float(cfg['training']['ema_margin_momentum']), 0.95, places=6)
+            self.assertAlmostEqual(float(cfg['training']['ckpt_val_weight']), 0.45, places=6)
+            self.assertAlmostEqual(float(cfg['training']['ckpt_agg80_weight']), 0.85, places=6)
+            self.assertAlmostEqual(float(cfg['training']['ckpt_agg80_cap']), 0.65, places=6)
+            self.assertEqual(cfg['parent_run_id'], 'colab-t4-20261216-exp063b')
             self.assertGreaterEqual(len(str(cfg['hypothesis'])), 25)
-        self.assertAlmostEqual(float(cfg_a['training']['neg_lse_weight']), 0.55, places=6)
-        self.assertEqual(int(cfg_a['training']['extra_max_windows']), 800)
-        self.assertAlmostEqual(float(cfg_b['training']['neg_lse_weight']), 1.10, places=6)
-        self.assertEqual(int(cfg_b['training']['extra_max_windows']), 1400)
-        self.assertAlmostEqual(float(cfg_b['training']['extra_neg_ratio']), 0.68, places=6)
-        # Arm A keeps TSLib off as scientific control; Arm B enables full TSLib Studio+Live arsenal
-        self.assertFalse(bool(cfg_a['model']['studio_tslib_enhance']))
-        self.assertEqual(float(cfg_a['training']['p_mag_warp']), 0.0)
-        self.assertEqual(float(cfg_a['training']['p_win_warp']), 0.0)
-        self.assertEqual(float(cfg_a['training']['live_tslib_aux_weight']), 0.0)
-        self.assertTrue(bool(cfg_b['model']['studio_tslib_enhance']))
-        self.assertAlmostEqual(float(cfg_b['training']['p_mag_warp']), 0.25, places=6)
-        self.assertAlmostEqual(float(cfg_b['training']['p_win_warp']), 0.15, places=6)
-        self.assertAlmostEqual(float(cfg_b['training']['live_tslib_aux_weight']), 0.15, places=6)
+        # Single isolated A/B variable: focal_gamma_pos (0.25 symmetric control vs 0.0 asymmetric focal)
+        self.assertAlmostEqual(float(cfg_a['training']['focal_gamma_pos']), 0.25, places=6)
+        self.assertAlmostEqual(float(cfg_b['training']['focal_gamma_pos']), 0.0, places=6)
 
     def test_tslib_studio_enhancer_live_aux_and_augmentations(self):
         import export_studio_ensemble as ese
@@ -1838,6 +1840,66 @@ class TrainV20Tests(unittest.TestCase):
             self.assertEqual(tuple(y_aux.shape), (2, t_len, v20.NUM_OUTPUTS))
             self.assertTrue(torch.isfinite(y_aux).all().item())
 
+
+    def test_exp064_ema_margin_asymmetric_focal_and_soft_selector(self):
+        # 1. EMA-anchored distributional margin: ch3-safe (zero dL/dz3), detached anchors, small-batch minority absence
+        anchor_state = {'pos': None, 'neg': None}
+        logits = torch.zeros(2, 32, 4, requires_grad=True)
+        targets = torch.zeros(2, 32, 4)
+        targets[0, 10:14, 0] = 1.0
+        hn_mask = torch.zeros(2, 32, dtype=torch.bool)
+        hn_mask[1, :] = True
+        loss_1 = v20.ema_anchored_distributional_margin_loss(
+            logits, targets, hn_mask, anchor_state, target_gap=1.20, ema_momentum=0.95,
+        )
+        loss_1.backward()
+        self.assertTrue(torch.isfinite(loss_1).item())
+        self.assertGreater(float(loss_1.item()), 0.0)
+        self.assertIsNotNone(anchor_state['pos'])
+        self.assertIsNotNone(anchor_state['neg'])
+        # Strict ch3 zero-gradient invariant
+        self.assertEqual(float(logits.grad[..., 3].abs().max().item()), 0.0)
+        self.assertGreater(float(logits.grad[..., 0].abs().max().item()), 0.0)
+
+        # Minority-absent batch (0 positive frames, hard-neg only) must still produce finite non-zero loss via EMA pos anchor
+        logits_neg_only = torch.full((2, 32, 4), 0.5, requires_grad=True)
+        targets_zero = torch.zeros(2, 32, 4)
+        hn_all = torch.ones(2, 32, dtype=torch.bool)
+        loss_neg_only = v20.ema_anchored_distributional_margin_loss(
+            logits_neg_only, targets_zero, hn_all, anchor_state, target_gap=1.20, ema_momentum=0.95,
+        )
+        loss_neg_only.backward()
+        self.assertTrue(torch.isfinite(loss_neg_only).item())
+        self.assertGreater(float(loss_neg_only.item()), 0.0)
+        self.assertEqual(float(logits_neg_only.grad[..., 3].abs().max().item()), 0.0)
+
+        # 2. Asymmetric Focal Loss (gamma_pos=0.0, gamma=0.25): stronger positive peak gradient, identical symmetric parity
+        lg_sym = torch.tensor([[[1.4, -2.0, -2.0, 2.0]]], requires_grad=True)
+        lg_asl = lg_sym.detach().clone().requires_grad_(True)
+        tg_pk = torch.tensor([[[1.0, 0.0, 0.0, 1.0]]])
+        l_none = v20.event_peak_focal_loss(lg_sym, tg_pk, gamma=0.25, pos_weight=4.2, gamma_pos=None)
+        l_eq = v20.event_peak_focal_loss(lg_sym, tg_pk, gamma=0.25, pos_weight=4.2, gamma_pos=0.25)
+        self.assertAlmostEqual(float(l_none.item()), float(l_eq.item()), places=6)
+        l_asl = v20.event_peak_focal_loss(lg_asl, tg_pk, gamma=0.25, pos_weight=4.2, gamma_pos=0.0)
+        l_none.backward()
+        l_asl.backward()
+        # Removing positive focal damping (gamma_pos=0.0) strictly increases positive peak loss and gradient magnitude
+        self.assertGreater(float(l_asl.item()), float(l_none.item()))
+        self.assertGreater(abs(float(lg_asl.grad[0, 0, 0].item())), abs(float(lg_sym.grad[0, 0, 0].item())))
+
+        # 3. SOFT checkpoint selector lifts mature higher-agg80/lower-fp50 epoch over early Fold-1 stop
+        cur_ep29 = v20.checkpoint_selection_score(val_mean=0.640, agg80=0.4226, val_neg_max=0.65, val_neg_over50=0.01095)
+        cur_ep48 = v20.checkpoint_selection_score(val_mean=0.735, agg80=0.4984, val_neg_max=0.65, val_neg_over50=0.00973)
+        soft_ep29 = v20.checkpoint_selection_score(
+            val_mean=0.640, agg80=0.4226, val_neg_max=0.65, val_neg_over50=0.01095,
+            val_weight=0.45, agg80_weight=0.85, agg80_cap=0.65,
+        )
+        soft_ep48 = v20.checkpoint_selection_score(
+            val_mean=0.735, agg80=0.4984, val_neg_max=0.65, val_neg_over50=0.00973,
+            val_weight=0.45, agg80_weight=0.85, agg80_cap=0.65,
+        )
+        self.assertGreater(cur_ep29, cur_ep48)
+        self.assertGreater(soft_ep48, soft_ep29)
 
 if __name__ == '__main__':
     unittest.main()

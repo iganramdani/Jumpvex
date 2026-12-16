@@ -1,0 +1,182 @@
+{
+  "schema_version": "exp063_fastfail_v1",
+  "git_head": "0947e5b",
+  "screen_folds": [
+    0,
+    1
+  ],
+  "gate_thresholds": {
+    "min_val_agg80": 0.5,
+    "min_corr_p0_p3": 0.2,
+    "max_best_epoch": 52,
+    "min_ub_strict_acc": 79.0,
+    "min_fp2_strict_acc": 74.0,
+    "max_combined_villain_fp": 6,
+    "max_thr": 0.85
+  },
+  "overall_decision": "NO_GO_INVESTIGATE",
+  "recommended_arm": "arm_b",
+  "arm_b_killed": false,
+  "path2_trigger": false,
+  "arms": {
+    "arm_a": {
+      "arm_key": "arm_a",
+      "tag": "exp063a",
+      "label": "Arm A (Clean Bug-Fix Control)",
+      "videos_scored": 68,
+      "total_gt": 2725,
+      "negative_intervals": 42,
+      "folds": {
+        "0": {
+          "fold": 0,
+          "summary_found": true,
+          "val_agg80": 0.4157,
+          "val_corr_p0_p3": 0.2707,
+          "selected_best_epoch": 36,
+          "min_val_epoch": 5,
+          "has_eligible_ckpt": true,
+          "alerts": [
+            {
+              "code": "GOODHART_FALLBACK_SELECTOR",
+              "detail": "has_eligible_ckpt=True, best_val=1.2131, min_val=0.9139",
+              "metric": "val_drift_pct",
+              "scope": "oof_fold_0",
+              "severity": "WARN",
+              "threshold": 15.0,
+              "value": 32.73
+            },
+            {
+              "code": "DEAD_POSITIVE_COLLAPSE",
+              "detail": "1 positive videos (GT>=20) predicted 0 jumps at thr=0.45",
+              "metric": "dead_pos_gt20",
+              "scope": "oof_fold_0",
+              "severity": "CRITICAL",
+              "threshold": 0.0,
+              "value": 1.0
+            }
+          ]
+        },
+        "1": {
+          "fold": 1,
+          "summary_found": true,
+          "val_agg80": 0.3713,
+          "val_corr_p0_p3": 0.2633,
+          "selected_best_epoch": 37,
+          "min_val_epoch": 9,
+          "has_eligible_ckpt": true,
+          "alerts": [
+            {
+              "code": "GOODHART_FALLBACK_SELECTOR",
+              "detail": "has_eligible_ckpt=True, best_val=0.7160, min_val=0.6062",
+              "metric": "val_drift_pct",
+              "scope": "oof_fold_1",
+              "severity": "WARN",
+              "threshold": 15.0,
+              "value": 18.1
+            }
+          ]
+        }
+      },
+      "ub_best": {
+        "strict_acc": 73.0275,
+        "vol_acc": 77.7982,
+        "negative_fp": 69,
+        "threshold": 0.45
+      },
+      "fp_le_2_best": null,
+      "villain_fp": {
+        "112922_562": 22,
+        "071856_406": 11,
+        "041057_815": 5,
+        "combined": 38
+      },
+      "gates": {
+        "A_val_agg80_ge_050": false,
+        "B_corr_p0_p3_gt_020": true,
+        "C_best_epoch_lt_52": true,
+        "D_ub_strict_ge_79": false,
+        "E_fp2_strict_ge_74": false,
+        "F_villain_fp_le_6": false
+      },
+      "sanity_pass": false,
+      "go_5fold": false
+    },
+    "arm_b": {
+      "arm_key": "arm_b",
+      "tag": "exp063b",
+      "label": "Arm B (Pause & Villain Suppressor)",
+      "videos_scored": 68,
+      "total_gt": 2725,
+      "negative_intervals": 42,
+      "folds": {
+        "0": {
+          "fold": 0,
+          "summary_found": true,
+          "val_agg80": 0.4406,
+          "val_corr_p0_p3": 0.2802,
+          "selected_best_epoch": 45,
+          "min_val_epoch": 5,
+          "has_eligible_ckpt": true,
+          "alerts": [
+            {
+              "code": "GOODHART_FALLBACK_SELECTOR",
+              "detail": "has_eligible_ckpt=True, best_val=1.1399, min_val=0.8404",
+              "metric": "val_drift_pct",
+              "scope": "oof_fold_0",
+              "severity": "WARN",
+              "threshold": 15.0,
+              "value": 35.64
+            },
+            {
+              "code": "DEAD_POSITIVE_COLLAPSE",
+              "detail": "1 positive videos (GT>=20) predicted 0 jumps at thr=0.45",
+              "metric": "dead_pos_gt20",
+              "scope": "oof_fold_0",
+              "severity": "CRITICAL",
+              "threshold": 0.0,
+              "value": 1.0
+            }
+          ]
+        },
+        "1": {
+          "fold": 1,
+          "summary_found": true,
+          "val_agg80": 0.4226,
+          "val_corr_p0_p3": 0.2843,
+          "selected_best_epoch": 29,
+          "min_val_epoch": 5,
+          "has_eligible_ckpt": true,
+          "alerts": []
+        }
+      },
+      "ub_best": {
+        "strict_acc": 77.5413,
+        "vol_acc": 81.7982,
+        "negative_fp": 64,
+        "threshold": 0.45
+      },
+      "fp_le_2_best": {
+        "strict_acc": 25.7248,
+        "vol_acc": 25.7982,
+        "negative_fp": 1,
+        "threshold": 0.85
+      },
+      "villain_fp": {
+        "112922_562": 1,
+        "071856_406": 0,
+        "041057_815": 0,
+        "combined": 1
+      },
+      "gates": {
+        "A_val_agg80_ge_050": false,
+        "B_corr_p0_p3_gt_020": true,
+        "C_best_epoch_lt_52": true,
+        "D_ub_strict_ge_79": false,
+        "E_fp2_strict_ge_74": false,
+        "F_villain_fp_le_6": true
+      },
+      "sanity_pass": false,
+      "go_5fold": false
+    }
+  }
+}
