@@ -1600,8 +1600,8 @@ class TrainV20Tests(unittest.TestCase):
     def test_exp060_p3_detach_fallback_pause_sample_weights_and_flight_recorder(self):
         import json
 
-        # 1. Bug #1: p3.detach() in jgt_30hz_distillation_loss keeps JGT_PEAK_MASS=2.60 and zero grad to z3
-        self.assertAlmostEqual(float(v20.JGT_PEAK_MASS), 2.60, places=6)
+        # 1. Bug #1 + exp-061: p3.detach() in jgt_30hz_distillation_loss uses JGT_PEAK_MASS=3.40 and zero grad to z3
+        self.assertAlmostEqual(float(v20.JGT_PEAK_MASS), 3.40, places=6)
         torch.manual_seed(11)
         logits_jgt = torch.randn(2, 90, 4, requires_grad=True)
         jt = torch.zeros(2, 90, 4, dtype=torch.float32)
@@ -1617,6 +1617,15 @@ class TrainV20Tests(unittest.TestCase):
         self.assertIsNotNone(logits_jgt.grad)
         self.assertEqual(float(logits_jgt.grad[..., 3].abs().max().item()), 0.0)
         self.assertGreater(float(logits_jgt.grad[..., 0].abs().max().item()), 0.0)
+        # Configurable peak_mass changes student rate denominator smoothly
+        loss_pm26 = v20.jgt_30hz_distillation_loss(
+            logits_jgt.detach(), jt, rate_weight=1.0, amask_weight=0.0, ss_veto_weight=0.0, peak_mass=2.60,
+        )
+        loss_pm34 = v20.jgt_30hz_distillation_loss(
+            logits_jgt.detach(), jt, rate_weight=1.0, amask_weight=0.0, ss_veto_weight=0.0, peak_mass=3.40,
+        )
+        self.assertTrue(torch.isfinite(loss_pm26) and torch.isfinite(loss_pm34))
+        self.assertNotAlmostEqual(float(loss_pm26.item()), float(loss_pm34.item()), places=5)
 
         # 2. Bug #2: fallback_checkpoint_score prefers early healthy epochs over terminal overfit or collapsed epochs
         ep20 = v20.fallback_checkpoint_score(0.645, 0.04, 0.20, 0.0, min_agg80=0.25)
@@ -1726,9 +1735,9 @@ class TrainV20Tests(unittest.TestCase):
         )
         self.assertEqual(clean_alerts, [])
 
-        # 6. exp-060a and exp-060b config invariants
+        # 6. exp-061a and exp-061b config invariants
         cfg_a = json.loads(Path('training/configs/active_config.json').read_text(encoding='utf-8'))
-        cfg_b = json.loads(Path('training/configs/exp060b_config.json').read_text(encoding='utf-8'))
+        cfg_b = json.loads(Path('training/configs/exp061b_config.json').read_text(encoding='utf-8'))
         for cfg in (cfg_a, cfg_b):
             self.assertEqual(cfg['model']['studio_arch'], 'v20')
             self.assertEqual(int(cfg['model']['studio_hidden']), 48)
@@ -1736,12 +1745,14 @@ class TrainV20Tests(unittest.TestCase):
             self.assertTrue(bool(cfg['model']['global_gatekeeper']))
             self.assertAlmostEqual(float(cfg['model']['clip_gate_weight']), 0.35, places=6)
             self.assertTrue(bool(cfg['training']['exclude_ijrc']))
-            self.assertEqual(cfg['parent_run_id'], 'colab-t4-20261215-exp059')
+            self.assertAlmostEqual(float(cfg['training']['jgt_peak_mass']), 3.40, places=6)
+            self.assertEqual(float(cfg['training']['jgt_distill_amask_weight']), 0.0)
             self.assertGreaterEqual(len(str(cfg['hypothesis'])), 25)
+        self.assertEqual(cfg_a['parent_run_id'], 'colab-t4-20261216-exp060a')
+        self.assertEqual(cfg_b['parent_run_id'], 'colab-t4-20261216-exp060b')
         self.assertEqual(float(cfg_a['training']['pause_boundary_weight']), 0.0)
         self.assertFalse(bool(cfg_a['training']['extra_loss_weighting']))
-        self.assertAlmostEqual(float(cfg_b['training']['pause_boundary_weight']), 0.25, places=6)
-        self.assertAlmostEqual(float(cfg_b['training']['jgt_distill_amask_weight']), 0.25, places=6)
+        self.assertAlmostEqual(float(cfg_b['training']['pause_boundary_weight']), 0.05, places=6)
         self.assertTrue(bool(cfg_b['training']['extra_loss_weighting']))
         self.assertAlmostEqual(float(cfg_b['training']['shuf_fp_boost']), 1.5, places=6)
         self.assertAlmostEqual(float(cfg_b['training']['neg_lse_weight']), 0.25, places=6)

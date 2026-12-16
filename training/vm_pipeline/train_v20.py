@@ -876,7 +876,7 @@ def distillation_loss(student_logits, teacher_probs, mask=None, temperature=2.0,
     return (kl * elem_w).sum() / elem_w.sum().clamp(min=1e-6)
 
 
-JGT_PEAK_MASS = 2.60  # Forensic-calibrated peak+shoulder mass (exp-055) for sharper JGT-v12.1A density alignment
+JGT_PEAK_MASS = 3.40  # Forensic-calibrated peak+shoulder mass (exp-061) after p3.detach() cured p3 notch
 
 
 _VIDEO_EXT_RE = re.compile(r'\.(?:mp4|mov|mkv|avi|webm|m4v)$', re.IGNORECASE)
@@ -1825,7 +1825,7 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
           distill_alpha=0.0, distill_temp=2.0, teacher_probs_map=None,
           jgt_distill_map=None, jgt_distill_weight=0.0,
           jgt_distill_amask_weight=0.35, jgt_distill_ss_veto_weight=0.40, jgt_window_sec=2.0,
-          jgt_warmup_epochs=0,
+          jgt_warmup_epochs=0, jgt_peak_mass=JGT_PEAK_MASS,
           neg_lse_weight=0.0, neg_lse_beta=4.0, neg_lse_margin=-2.45, neg_lse_topk_frac=0.10,
           shuf_fp_boost=0.0, pause_boundary_weight=0.0, sample_win_weights=None,
           extra_loss_weighting=False,
@@ -2226,6 +2226,7 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                         rate_weight=1.0, amask_weight=float(jgt_distill_amask_weight),
                         ss_veto_weight=float(jgt_distill_ss_veto_weight),
                         window_sec=float(jgt_window_sec),
+                        peak_mass=float(jgt_peak_mass),
                     )
                     if (use_jgt and jgt_b is not None and eff_jgt_w > 0.0)
                     else torch.tensor(0.0, device=device)
@@ -2301,6 +2302,7 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                         rate_weight=1.0, amask_weight=float(jgt_distill_amask_weight),
                         ss_veto_weight=float(jgt_distill_ss_veto_weight),
                         window_sec=float(jgt_window_sec),
+                        peak_mass=float(jgt_peak_mass),
                     )
                     if (use_jgt and jgt_b is not None and eff_jgt_w > 0.0)
                     else torch.tensor(0.0, device=device)
@@ -2669,6 +2671,7 @@ def main():
     p.add_argument('--jgt-tier1-boost', type=float, default=None)
     p.add_argument('--jgt-window-sec', type=float, default=None)
     p.add_argument('--jgt-warmup-epochs', type=int, default=None)
+    p.add_argument('--jgt-peak-mass', type=float, default=None)
     p.add_argument('--neg-lse-weight', type=float, default=None)
     p.add_argument('--neg-lse-beta', type=float, default=None)
     p.add_argument('--neg-lse-margin', type=float, default=None)
@@ -2742,6 +2745,7 @@ def main():
     args.jgt_tier1_boost = float(_pick(args.jgt_tier1_boost, cfg_train, 'jgt_tier1_boost', 1.35))
     args.jgt_window_sec = float(_pick(args.jgt_window_sec, cfg_train, 'jgt_window_sec', 2.0))
     args.jgt_warmup_epochs = int(_pick(args.jgt_warmup_epochs, cfg_train, 'jgt_warmup_epochs', 0))
+    args.jgt_peak_mass = float(_pick(args.jgt_peak_mass, cfg_train, 'jgt_peak_mass', JGT_PEAK_MASS))
     args.neg_lse_weight = float(_pick(args.neg_lse_weight, cfg_train, 'neg_lse_weight', 0.0))
     args.neg_lse_beta = float(_pick(args.neg_lse_beta, cfg_train, 'neg_lse_beta', 4.0))
     args.neg_lse_margin = float(_pick(args.neg_lse_margin, cfg_train, 'neg_lse_margin', -2.45))
@@ -2832,6 +2836,7 @@ def main():
               jgt_distill_ss_veto_weight=args.jgt_distill_ss_veto_weight,
               jgt_window_sec=args.jgt_window_sec,
               jgt_warmup_epochs=args.jgt_warmup_epochs,
+              jgt_peak_mass=args.jgt_peak_mass,
               neg_lse_weight=args.neg_lse_weight,
               neg_lse_beta=args.neg_lse_beta,
               neg_lse_margin=args.neg_lse_margin,
