@@ -1,9 +1,9 @@
 {
-  "experiment_id": "exp-065a-v20-24ch-h48-tslib-asl0-pb85-nlse115",
-  "parent_run_id": "colab-t4-20261216-exp064b",
+  "experiment_id": "exp-066a",
+  "parent_run_id": "exp-065a",
   "author": "agent",
-  "hypothesis": "Building on exp-064b (focal_gamma_pos=0.0, UB 78.72%), raising pause_boundary_weight (0.25 -> 0.85 with pause_suppress_ch3=false) and post-veto neg_lse_weight (0.75 -> 1.15) will suppress the 4 pause_in_pos leaks above 0.85 without p3 bleed and push val_agg80 >= 0.50 on both folds.",
-  "code_diff_summary": "exp-065a Control on exp-064b winner: focal_gamma_pos=0.0 + pause_boundary_weight=0.85 (pause_suppress_ch3=false) + neg_lse_weight=1.15 + preveto_nlse_weight=0.0.",
+  "hypothesis": "Replacing post-veto neg_lse (1.15 -> 0.0) with clean zero-double-hit preveto_nlse_weight=0.75, reverting pause_boundary_weight (0.85 -> 0.25, gated by _jgt_ramp, pause_suppress_ch3=false), disabling peak-flattening p_win_warp (0.15 -> 0.0), and capping extra_neg_ratio (0.68 -> 0.58) will recover exp-064b's 78.72%+ UB StrictAcc while cutting Top-3 Villain FP <= 6 and pushing val_agg80 >= 0.50 on both folds.",
+  "code_diff_summary": "exp-066a Clean Zero-Double-Hit + Bug-Fix Control: neg_lse_weight=0.0 + preveto_nlse_weight=0.75 + pause_boundary_weight=0.25 (_jgt_ramp gated, pause_suppress_ch3=false) + p_win_warp=0.0 + extra_neg_ratio=0.58 + extra_max_windows=1400 on proven exp-064b/065 winners + _kinematic_coupling ankle ch02/ch03 fix + extra_max_windows/extra_neg_ratio CLI wiring.",
   "model": {
     "studio_arch": "v20",
     "studio_hidden": 48,
@@ -58,20 +58,20 @@
     "jgt_tier1_boost": 1.35,
     "jgt_window_sec": 2.0,
     "jgt_warmup_epochs": 5,
-    "neg_lse_weight": 1.15,
+    "neg_lse_weight": 0.0,
     "neg_lse_beta": 4.0,
     "neg_lse_margin": -3.2,
     "neg_lse_topk_frac": 0.1,
     "shuf_fp_boost": 1.5,
-    "pause_boundary_weight": 0.85,
+    "pause_boundary_weight": 0.25,
     "extra_max_windows": 1400,
-    "extra_neg_ratio": 0.68,
+    "extra_neg_ratio": 0.58,
     "extra_loss_weighting": true,
     "jgt_peak_mass": 3.95,
     "pause_suppress_ch3": false,
     "ckpt_max_epoch": 50,
     "p_mag_warp": 0.25,
-    "p_win_warp": 0.15,
+    "p_win_warp": 0.0,
     "live_tslib_aux_weight": 0.15,
     "ema_margin_weight": 0.15,
     "ema_margin_gap": 1.2,
@@ -80,6 +80,6 @@
     "ckpt_agg80_weight": 0.85,
     "ckpt_agg80_cap": 0.65,
     "focal_gamma_pos": 0.0,
-    "preveto_nlse_weight": 0.0
+    "preveto_nlse_weight": 0.75
   }
 }

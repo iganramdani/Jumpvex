@@ -303,6 +303,7 @@ def apply_biomechanical_augment(
     p_audio_noise: float = 0.15,
     fw: torch.Tensor | None = None,
     hn_mask: torch.Tensor | None = None,
+    return_stretched_mask: bool = False,
 ) -> tuple:
     """
     GPU/CPU-vectorized biomechanical augmentation simulating real smartphone conditions:
@@ -502,12 +503,16 @@ def apply_biomechanical_augment(
         x_aug[mlkit_mask, :, 2:10] += torch.randn_like(x_aug[mlkit_mask, :, 2:10]) * 0.012
 
     if fw_aug is not None and hn_aug is not None:
-        return x_aug, y_aug, t_aug, fw_aug, hn_aug
-    if fw_aug is not None:
-        return x_aug, y_aug, t_aug, fw_aug
-    if hn_aug is not None:
-        return x_aug, y_aug, t_aug, hn_aug
-    return x_aug, y_aug, t_aug
+        out_tuple = (x_aug, y_aug, t_aug, fw_aug, hn_aug)
+    elif fw_aug is not None:
+        out_tuple = (x_aug, y_aug, t_aug, fw_aug)
+    elif hn_aug is not None:
+        out_tuple = (x_aug, y_aug, t_aug, hn_aug)
+    else:
+        out_tuple = (x_aug, y_aug, t_aug)
+    if return_stretched_mask:
+        return (*out_tuple, stretch_mask.to(dtype=torch.bool))
+    return out_tuple
 
 
 def train_models(

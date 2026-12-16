@@ -167,6 +167,7 @@ def main(argv: list[str] | None = None) -> int:
             [
                 sys.executable, "training/vm_pipeline/export_studio_ensemble.py",
                 "--checkpoints", *[str(p) for p in fold_ckpts],
+                "--config", str(args.config),
                 "--out", str(ens_out),
                 "--mode", "logit_avg",
                 "--max-mb", "2.5",

@@ -25,11 +25,13 @@ def apply_magnitude_warp_augment(
     p_mag_warp: float = 0.0,
     sigma: float = 0.18,
     knots: int = 4,
+    mb: torch.Tensor | None = None,
 ) -> torch.Tensor:
     """Smooth piecewise-linear magnitude warp (TSLib utils/augmentation.py:magnitude_warp).
 
-    Simulates athlete fatigue, jump-height variation, and gradual camera-distance drift across
-    a 192-frame window with zero inference cost on Android.
+    Scales deviations around each window's valid-frame mean (mu + (x - mu) * curve) so
+    non-zero physical baselines are preserved, and clamps physically bounded channels
+    (ch5..6 to [0.0, pi], ch22 to [0.0, 1.0]) with zero inference cost on Android.
     """
     prob = float(p_mag_warp)
     if prob <= 0.0 or xb.ndim != 3 or xb.shape[0] == 0 or xb.shape[1] < 4:
@@ -48,7 +50,26 @@ def apply_magnitude_warp_augment(
         return xb
     out = xb.clone()
     idx_t = torch.tensor(ch_idx, device=xb.device, dtype=torch.long)
-    out[:, :, idx_t] = (out[:, :, idx_t] * curve).clamp(-8.0, 8.0)
+    sel = out[:, :, idx_t]
+    if mb is not None:
+        m_t = mb.to(device=xb.device)
+        valid = (m_t > 0).to(dtype=xb.dtype)
+        if valid.ndim == 2:
+            valid = valid.unsqueeze(-1)
+        denom = valid.sum(dim=1, keepdim=True).clamp(min=1.0)
+        mu = (sel * valid).sum(dim=1, keepdim=True) / denom
+        warped = torch.where(valid > 0.5, mu + (sel - mu) * curve, sel)
+    else:
+        mu = sel.mean(dim=1, keepdim=True)
+        warped = mu + (sel - mu) * curve
+    out[:, :, idx_t] = warped.clamp(-8.0, 8.0)
+    am2 = apply_mask.view(bsz, 1)
+    if n_ch > 5:
+        out[:, :, 5] = torch.where(am2, out[:, :, 5].clamp(0.0, math.pi), out[:, :, 5])
+    if n_ch > 6:
+        out[:, :, 6] = torch.where(am2, out[:, :, 6].clamp(0.0, math.pi), out[:, :, 6])
+    if n_ch > 22:
+        out[:, :, 22] = torch.where(am2, out[:, :, 22].clamp(0.0, 1.0), out[:, :, 22])
     return out
 
 
@@ -86,16 +107,22 @@ def apply_window_warp_augment(
     for bi in range(bsz):
         if not bool(apply_mask[bi]):
             continue
-        win_len = int(torch.randint(max(8, seq_len // 4), max(9, (seq_len * 9) // 20), (1,)).item())
-        start = int(torch.randint(0, max(1, seq_len - win_len), (1,)).item())
+        m_1d = (mb[bi].squeeze(-1) > 0) if mb.ndim == 3 else (mb[bi] > 0)
+        valid_idx = torch.nonzero(m_1d, as_tuple=False)
+        valid_len = int(valid_idx[-1].item()) + 1 if valid_idx.numel() > 0 else 0
+        if valid_len < 32:
+            continue
+        win_len = int(torch.randint(max(8, valid_len // 4), max(9, (valid_len * 9) // 20), (1,)).item())
+        start = int(torch.randint(0, max(1, valid_len - win_len), (1,)).item())
         end = start + win_len
         scale = float(s_lo + (s_hi - s_lo) * torch.rand(1).item())
         new_win = max(6, int(round(win_len * scale)))
         if new_win == win_len:
             continue
+        merged_len = valid_len - win_len + new_win
 
         def _warp_seq(t_2d: torch.Tensor, mode: str) -> torch.Tensor:
-            # t_2d: [T, C]
+            # t_2d: [valid_len, C]
             orig_dtype = t_2d.dtype
             work = t_2d if t_2d.is_floating_point() else t_2d.float()
             seg = work[start:end].transpose(0, 1).unsqueeze(0)
@@ -106,24 +133,50 @@ def apply_window_warp_augment(
             merged = torch.cat([work[:start], seg_w.squeeze(0).transpose(0, 1), work[end:]], dim=0)
             m_3d = merged.transpose(0, 1).unsqueeze(0)
             if mode == 'linear':
-                res = F.interpolate(m_3d, size=seq_len, mode='linear', align_corners=False)
+                res = F.interpolate(m_3d, size=valid_len, mode='linear', align_corners=False)
             else:
-                res = F.interpolate(m_3d, size=seq_len, mode='nearest')
+                res = F.interpolate(m_3d, size=valid_len, mode='nearest')
             out_2d = res.squeeze(0).transpose(0, 1)
             if orig_dtype == torch.bool:
                 return out_2d > 0.5
             return out_2d.to(orig_dtype)
 
-        x_out[bi] = _warp_seq(xb[bi], 'linear')
-        y_out[bi] = _warp_seq(yb[bi], 'linear').clamp(0.0, 1.0)
+        x_warped = _warp_seq(xb[bi, :valid_len], 'linear')
+        y_src = yb[bi, :valid_len]
+        y_lin = _warp_seq(y_src, 'linear')
+        y_near = _warp_seq(y_src, 'nearest')
+        y_warped = y_lin.clone()
+        n_ev = min(3, y_warped.shape[-1])
+        if n_ev > 0:
+            y_warped[:, :n_ev] = torch.maximum(y_lin[:, :n_ev], y_near[:, :n_ev])
+            pk_coords = torch.nonzero(y_src[:, :n_ev] >= 0.80, as_tuple=False)
+            if pk_coords.numel() > 0:
+                src_t = pk_coords[:, 0].to(torch.float32)
+                ch_idx = pk_coords[:, 1]
+                in_seg = (src_t >= float(start)) & (src_t < float(end))
+                after_seg = src_t >= float(end)
+                seg_mapped = float(start) + (src_t - float(start)) * float(max(1, new_win - 1)) / float(max(1, win_len - 1))
+                merged_t = torch.where(in_seg, seg_mapped, torch.where(after_seg, src_t + float(new_win - win_len), src_t))
+                dst_t = torch.round(merged_t * float(valid_len - 1) / float(max(1, merged_len - 1))).to(torch.long)
+                dst_t = dst_t.clamp(0, valid_len - 1)
+                src_vals = y_src[pk_coords[:, 0], ch_idx]
+                y_warped[dst_t, ch_idx] = torch.maximum(y_warped[dst_t, ch_idx], src_vals)
+        y_warped = y_warped.clamp(0.0, 1.0)
+
+        x_out[bi].zero_()
+        y_out[bi].zero_()
+        nf_out[bi].zero_()
+        m_out[bi].zero_()
+        x_out[bi, :valid_len] = x_warped
+        y_out[bi, :valid_len] = y_warped
         if nf_mask.ndim == 3:
-            nf_out[bi] = _warp_seq(nf_mask[bi], 'nearest')
+            nf_out[bi, :valid_len] = _warp_seq(nf_mask[bi, :valid_len], 'nearest')
         else:
-            nf_out[bi] = _warp_seq(nf_mask[bi].unsqueeze(-1), 'nearest').squeeze(-1)
+            nf_out[bi, :valid_len] = _warp_seq(nf_mask[bi, :valid_len].unsqueeze(-1), 'nearest').squeeze(-1)
         if mb.ndim == 3:
-            m_out[bi] = _warp_seq(mb[bi], 'nearest')
+            m_out[bi, :valid_len] = _warp_seq(mb[bi, :valid_len], 'nearest')
         else:
-            m_out[bi] = _warp_seq(mb[bi].unsqueeze(-1), 'nearest').squeeze(-1)
+            m_out[bi, :valid_len] = _warp_seq(mb[bi, :valid_len].unsqueeze(-1), 'nearest').squeeze(-1)
         warped[bi] = True
 
     return x_out, y_out, nf_out, m_out, warped

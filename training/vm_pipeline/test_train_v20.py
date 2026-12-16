@@ -292,7 +292,7 @@ class TrainV20Tests(unittest.TestCase):
         frame_hn = torch.zeros((1, 16, 1))
         frame_hn[0, 8:, 0] = 1.0
         self.assertEqual(float(v20.hard_negative_margin_loss(logits, frame_hn, channels=3).item()), 0.0)
-        self.assertGreater(float(v20.hard_negative_margin_loss(logits, frame_hn, channels=4).item()), 0.5)
+        self.assertEqual(float(v20.hard_negative_margin_loss(logits, frame_hn, channels=4).item()), 0.0)
         studio = v20.StudioMultiScaleGru(hidden=16)
         self.assertIsInstance(studio.head_drop, torch.nn.Dropout)
 
@@ -1651,7 +1651,10 @@ class TrainV20Tests(unittest.TestCase):
         pb_loss.backward()
         self.assertEqual(float(pb_logits.grad[0, :30, :].abs().max().item()), 0.0)
         self.assertEqual(float(pb_logits.grad[1, :, :].abs().max().item()), 0.0)
-        self.assertGreater(float(pb_logits.grad[0, 30:, 3].abs().max().item()), 0.0)
+        self.assertEqual(float(pb_logits.grad[0, 30:, 3].abs().max().item()), 0.0)
+        pb_logits_ch3 = torch.full((2, 60, 4), 1.5, requires_grad=True)
+        v20.pause_boundary_suppression_loss(pb_logits_ch3, pb_targets, suppress_ch3=True).backward()
+        self.assertGreater(float(pb_logits_ch3.grad[0, 30:, 3].abs().max().item()), 0.0)
         self.assertGreater(float(pb_logits.grad[0, 30:, :3].abs().max().item()), 0.0)
 
         # Empty mask and NaN/Inf safety
@@ -1746,9 +1749,9 @@ class TrainV20Tests(unittest.TestCase):
         self.assertEqual(float(ev_logits.grad[..., 3].abs().max().item()), 0.0)
         self.assertGreater(float(ev_logits.grad[..., :3].abs().max().item()), 0.0)
 
-        # 7. exp-065a and exp-065b config invariants (single-variable Pre-Veto Raw-Logit Burst Crusher A/B on exp-064b base)
+        # 7. exp-066a and exp-066b config invariants (Zero-Double-Hit LSE + Bug-Fix Control vs 5-Shard HN Expansion)
         cfg_a = json.loads(Path('training/configs/active_config.json').read_text(encoding='utf-8'))
-        cfg_b = json.loads(Path('training/configs/exp065b_config.json').read_text(encoding='utf-8'))
+        cfg_b = json.loads(Path('training/configs/exp066b_config.json').read_text(encoding='utf-8'))
         for cfg in (cfg_a, cfg_b):
             self.assertEqual(cfg['model']['studio_arch'], 'v20')
             self.assertEqual(int(cfg['model']['studio_hidden']), 48)
@@ -1758,18 +1761,17 @@ class TrainV20Tests(unittest.TestCase):
             self.assertTrue(bool(cfg['model']['studio_tslib_enhance']))
             self.assertTrue(bool(cfg['training']['exclude_ijrc']))
             self.assertEqual(float(cfg['training']['jgt_distill_amask_weight']), 0.0)
-            self.assertAlmostEqual(float(cfg['training']['pause_boundary_weight']), 0.85, places=6)
+            self.assertAlmostEqual(float(cfg['training']['pause_boundary_weight']), 0.25, places=6)
             self.assertFalse(bool(cfg['training']['pause_suppress_ch3']))
             self.assertEqual(int(cfg['training']['ckpt_max_epoch']), 50)
             self.assertTrue(bool(cfg['training']['extra_loss_weighting']))
             self.assertAlmostEqual(float(cfg['training']['shuf_fp_boost']), 1.5, places=6)
             self.assertAlmostEqual(float(cfg['training']['jgt_peak_mass']), 3.95, places=6)
-            self.assertAlmostEqual(float(cfg['training']['neg_lse_weight']), 1.15, places=6)
+            self.assertAlmostEqual(float(cfg['training']['neg_lse_weight']), 0.0, places=6)
+            self.assertAlmostEqual(float(cfg['training']['preveto_nlse_weight']), 0.75, places=6)
             self.assertAlmostEqual(float(cfg['training']['neg_lse_margin']), -3.20, places=6)
-            self.assertEqual(int(cfg['training']['extra_max_windows']), 1400)
-            self.assertAlmostEqual(float(cfg['training']['extra_neg_ratio']), 0.68, places=6)
             self.assertAlmostEqual(float(cfg['training']['p_mag_warp']), 0.25, places=6)
-            self.assertAlmostEqual(float(cfg['training']['p_win_warp']), 0.15, places=6)
+            self.assertAlmostEqual(float(cfg['training']['p_win_warp']), 0.0, places=6)
             self.assertAlmostEqual(float(cfg['training']['live_tslib_aux_weight']), 0.15, places=6)
             self.assertAlmostEqual(float(cfg['training']['ema_margin_weight']), 0.15, places=6)
             self.assertAlmostEqual(float(cfg['training']['ema_margin_gap']), 1.20, places=6)
@@ -1777,13 +1779,14 @@ class TrainV20Tests(unittest.TestCase):
             self.assertAlmostEqual(float(cfg['training']['ckpt_val_weight']), 0.45, places=6)
             self.assertAlmostEqual(float(cfg['training']['ckpt_agg80_weight']), 0.85, places=6)
             self.assertAlmostEqual(float(cfg['training']['ckpt_agg80_cap']), 0.65, places=6)
-            self.assertEqual(cfg['parent_run_id'], 'colab-t4-20261216-exp064b')
+            self.assertAlmostEqual(float(cfg['training']['focal_gamma_pos']), 0.0, places=6)
             self.assertGreaterEqual(len(str(cfg['hypothesis'])), 25)
-        self.assertAlmostEqual(float(cfg_a['training']['focal_gamma_pos']), 0.0, places=6)
-        self.assertAlmostEqual(float(cfg_b['training']['focal_gamma_pos']), 0.0, places=6)
-        # Single isolated A/B variable: preveto_nlse_weight (0.0 control vs 0.75 pre-veto raw_logits burst crusher)
-        self.assertAlmostEqual(float(cfg_a['training']['preveto_nlse_weight']), 0.0, places=6)
-        self.assertAlmostEqual(float(cfg_b['training']['preveto_nlse_weight']), 0.75, places=6)
+        self.assertEqual(cfg_a['experiment_id'], 'exp-066a')
+        self.assertEqual(cfg_b['experiment_id'], 'exp-066b')
+        self.assertEqual(int(cfg_a['training']['extra_max_windows']), 1400)
+        self.assertAlmostEqual(float(cfg_a['training']['extra_neg_ratio']), 0.58, places=6)
+        self.assertEqual(int(cfg_b['training']['extra_max_windows']), 1600)
+        self.assertAlmostEqual(float(cfg_b['training']['extra_neg_ratio']), 0.60, places=6)
 
     def test_tslib_studio_enhancer_live_aux_and_augmentations(self):
         import export_studio_ensemble as ese
@@ -1942,6 +1945,115 @@ class TrainV20Tests(unittest.TestCase):
         l_pb.backward()
         self.assertGreater(float(l_pb.item()), 0.0)
         self.assertEqual(float(lg_pb.grad[..., 3].abs().max().item()), 0.0)
+
+
+    def test_exp066_audit_to_the_bone_fixes(self):
+        import math
+        import tempfile
+        import json
+        from training.vm_pipeline import tslib_modules as tsm
+        from training.vm_pipeline import train_v18 as v18
+        from training.vm_pipeline import flight_recorder as fr
+
+        # 1. apply_window_warp_augment preserves >= 0.80 jump peaks & zero-padded tails
+        torch.manual_seed(42)
+        B, T, C = 8, 192, v20.NUM_CHANNELS
+        xb = torch.randn(B, T, C)
+        yb = torch.zeros(B, T, 4)
+        mb = torch.ones(B, T, 1)
+        nf = torch.zeros(B, T, 1)
+        mb[:, 150:, :] = 0.0
+        xb[:, 150:, :] = 0.0
+        for bi in range(B):
+            for center in (20, 45, 70, 95, 120):
+                yb[bi, center - 1, 0] = 0.37
+                yb[bi, center, 0] = 1.0
+                yb[bi, center + 1, 0] = 0.37
+            yb[bi, :140, 3] = 1.0
+        xw, yw, nfw, mw, wmask = tsm.apply_window_warp_augment(xb, yb, nf, mb, p_win_warp=1.0)
+        self.assertTrue(bool(wmask.all().item()))
+        self.assertEqual(float(xw[:, 150:, :].abs().max().item()), 0.0)
+        self.assertEqual(float(yw[:, 150:, :].abs().max().item()), 0.0)
+        for bi in range(B):
+            self.assertGreaterEqual(float(yw[bi, :150, 0].max().item()), 0.95)
+
+        # 2. apply_magnitude_warp_augment scales around valid mean & enforces physical bounds
+        xb_m = torch.zeros(4, 64, C)
+        xb_m[:, :48, 22] = 0.95
+        xb_m[:, :48, 5] = 3.05
+        xb_m[:, :48, 6] = 0.05
+        mb_m = torch.zeros(4, 64, 1)
+        mb_m[:, :48, :] = 1.0
+        xm = tsm.apply_magnitude_warp_augment(xb_m, torch.zeros(4, 64, 1), p_mag_warp=1.0, mb=mb_m)
+        self.assertEqual(float(xm[:, 48:, :].abs().max().item()), 0.0)
+        self.assertLessEqual(float(xm[:, :48, 22].max().item()), 1.0 + 1e-6)
+        self.assertGreaterEqual(float(xm[:, :48, 22].min().item()), -1e-6)
+        self.assertLessEqual(float(xm[:, :48, 5:7].max().item()), math.pi + 1e-6)
+        self.assertGreaterEqual(float(xm[:, :48, 5:7].min().item()), -1e-6)
+
+        # 3. apply_biomechanical_augment return_stretched_mask=True returns boolean (B,)
+        torch.manual_seed(7)
+        xb_b = torch.randn(16, 96, C)
+        yb_b = torch.zeros(16, 96, 4)
+        fw_b = torch.ones(16, 96, 1)
+        hn_b = torch.zeros(16, 96, 1)
+        res = v18.apply_biomechanical_augment(xb_b, yb_b, False, fw=fw_b, hn_mask=hn_b, return_stretched_mask=True)
+        self.assertEqual(len(res), 6)
+        stretched_mask = res[5]
+        self.assertEqual(tuple(stretched_mask.shape), (16,))
+        self.assertEqual(stretched_mask.dtype, torch.bool)
+
+        # 4. event_peak_focal_loss sanitizes NaN sample_weights without NaN explosion
+        fl_logits = torch.randn(2, 32, 4, requires_grad=True)
+        fl_targets = torch.zeros(2, 32, 4)
+        fl_targets[0, 10, 0] = 1.0
+        fl_sw = torch.tensor([1.0, float('nan')], dtype=torch.float32)
+        fl = v20.event_peak_focal_loss(fl_logits, fl_targets, sample_weights=fl_sw, gamma_pos=0.0)
+        self.assertTrue(torch.isfinite(fl).item())
+        fl.backward()
+        self.assertTrue(torch.isfinite(fl_logits.grad).all().item())
+
+        # 5. normalize_video_stem preserves dot-containing stems (no Path.stem truncation)
+        self.assertEqual(v20.normalize_video_stem('SnapVideo.app_12345.mp4'), 'SnapVideo.app_12345')
+        self.assertEqual(v20.normalize_video_stem('SaveInta.com_XYZ'), 'SaveInta.com_XYZ')
+
+        # 6. flight_recorder.collect_forensics_v2 infers 2-fold runs without false incomplete alerts
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            for k in (0, 1):
+                (td_p / f'fold_{k}_summary.json').write_text(
+                    json.dumps({'fold': k, 'selected_best_epoch': 40, 'best_agg80': 0.55, 'alerts': []}),
+                    encoding='utf-8',
+                )
+            f2 = fr.collect_forensics_v2(None, td_p)
+            self.assertEqual(len(f2['fold_health']), 2)
+            self.assertEqual(len([a for a in f2['alerts'] if a.get('severity') == 'CRITICAL']), 0)
+
+        # 7. _kinematic_coupling uses bilateral ankles (ch02/ch03), NOT shoulder (ch01)
+        studio_k = v20.StudioMultiScaleGru(hidden=16).eval()
+        t_k = torch.arange(96, dtype=torch.float32)
+        wave_k = torch.sin(2.0 * math.pi * t_k / 15.0)
+        x_sh = torch.zeros((1, 96, v20.NUM_CHANNELS))
+        x_sh[0, :, 1] = wave_k
+        x_sh[0, :, 20] = torch.sin(2.0 * math.pi * t_k / 15.0 + 0.5)
+        c_sh = studio_k._kinematic_coupling(x_sh)
+        self.assertLess(float(c_sh[0, 48, 25]), 0.05)  # amdf_60_360 ignores shoulder-only bob
+        self.assertLess(float(c_sh[0, 48, 26]), 0.05)  # plv_wy_ank ignores shoulder-only bob
+        x_ank = torch.zeros((1, 96, v20.NUM_CHANNELS))
+        x_ank[0, :, 2] = wave_k
+        x_ank[0, :, 3] = wave_k
+        x_ank[0, :, 20] = torch.sin(2.0 * math.pi * t_k / 15.0 + 0.5)
+        c_ank = studio_k._kinematic_coupling(x_ank)
+        self.assertGreater(float(c_ank[0, 48, 25]), 0.70)  # amdf_60_360 detects bilateral ankles
+        self.assertGreater(float(c_ank[0, 48, 26]), 0.70)  # plv_wy_ank locks wrist to bilateral ankles
+
+        # 8. train_v20.train() & CLI accept extra_max_windows and extra_neg_ratio
+        import inspect
+        tr_params = inspect.signature(v20.train).parameters
+        self.assertIn('extra_max_windows', tr_params)
+        self.assertIn('extra_neg_ratio', tr_params)
+        self.assertEqual(tr_params['extra_max_windows'].default, 0)
+        self.assertAlmostEqual(tr_params['extra_neg_ratio'].default, 0.60, places=6)
 
 if __name__ == '__main__':
     unittest.main()

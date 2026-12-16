@@ -8,11 +8,36 @@ Writes an immutable per-run JSON record under `training/experiments/runs/<run_id
 import argparse
 import hashlib
 import json
+import os
 import re
 import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - non-POSIX fallback
+    fcntl = None  # type: ignore[assignment]
+
+
+def _atomic_write_text(path: Path, text: str) -> None:
+    """Atomically write UTF-8 text via PID-scoped temp file, fsync, and os.replace."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    try:
+        with tmp_path.open("w", encoding="utf-8") as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_path, path)
+    except Exception:
+        try:
+            if tmp_path.exists():
+                tmp_path.unlink()
+        except OSError:
+            pass
+        raise
 
 
 def git_rev_short() -> str:
@@ -80,14 +105,27 @@ def _parse_offenders_map(items: list[Any] | None) -> dict[str, int]:
     return out
 
 
-def collect_forensics_v2(xray_path: Path | None, fold_telemetry_dir: Path | None) -> dict[str, Any]:
+def collect_forensics_v2(
+    xray_path: Path | None,
+    fold_telemetry_dir: Path | None,
+    expected_folds: int | None = None,
+) -> dict[str, Any]:
     """Ingest Flight Recorder v2 fold summaries and X-Ray v2 alerts into a compact structured payload."""
     if xray_path is None and fold_telemetry_dir is None:
         return {}
     alerts: list[dict[str, Any]] = []
     fold_health: list[dict[str, Any]] = []
     if fold_telemetry_dir is not None and fold_telemetry_dir.exists():
-        for k in range(5):
+        if expected_folds is not None:
+            fold_indices = list(range(max(0, int(expected_folds))))
+        else:
+            found_k: list[int] = []
+            for p in fold_telemetry_dir.glob("fold_*_summary.json"):
+                m = re.match(r"^fold_(\d+)_summary\.json$", p.name)
+                if m:
+                    found_k.append(int(m.group(1)))
+            fold_indices = list(range(max(found_k) + 1)) if found_k else list(range(5))
+        for k in fold_indices:
             sp = fold_telemetry_dir / f"fold_{k}_summary.json"
             if not sp.exists():
                 alerts.append({
@@ -232,6 +270,23 @@ def build_run_digest(record: dict[str, Any], summary: dict[str, Any] | None, met
 
 def rebuild_training_log(runs_dir: Path, md_out: Path) -> int:
     """Deterministically rebuild .agent/memory/TRAINING_LOG.md from runs/*.json."""
+    md_out.parent.mkdir(parents=True, exist_ok=True)
+    lock_fh = None
+    if fcntl is not None:
+        lock_path = md_out.with_name(f".{md_out.name}.lock")
+        lock_fh = lock_path.open("a+", encoding="utf-8")
+        fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
+    try:
+        return _rebuild_training_log_unlocked(runs_dir, md_out)
+    finally:
+        if lock_fh is not None:
+            try:
+                fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
+            finally:
+                lock_fh.close()
+
+
+def _rebuild_training_log_unlocked(runs_dir: Path, md_out: Path) -> int:
     records: list[dict[str, Any]] = []
     if runs_dir.exists():
         for p in sorted(runs_dir.glob("*.json")):
@@ -278,8 +333,7 @@ def rebuild_training_log(runs_dir: Path, md_out: Path) -> int:
             f"{strict} | {vol} | {neg_fp} | `{promo}` | {offenders} | {hyp} |"
         )
 
-    md_out.parent.mkdir(parents=True, exist_ok=True)
-    md_out.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    _atomic_write_text(md_out, "\n".join(lines) + "\n")
     return len(records)
 
 
@@ -358,12 +412,11 @@ def main() -> int:
     metric_diff = compute_metric_diff(record, args.runs_dir)
     if metric_diff:
         record["metric_diff"] = metric_diff
-    out_file.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    _atomic_write_text(out_file, json.dumps(record, indent=2, sort_keys=True) + "\n")
 
     if args.digest_out is not None:
         digest = build_run_digest(record, summary, metric_diff)
-        args.digest_out.parent.mkdir(parents=True, exist_ok=True)
-        args.digest_out.write_text(json.dumps(digest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        _atomic_write_text(args.digest_out, json.dumps(digest, indent=2, sort_keys=True) + "\n")
 
     count = rebuild_training_log(args.runs_dir, args.md_out)
     print(f"Flight Recorder: wrote {out_file} and rebuilt {args.md_out} ({count} runs)")
