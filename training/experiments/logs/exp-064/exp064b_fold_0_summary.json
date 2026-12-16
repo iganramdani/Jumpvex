@@ -1,0 +1,99 @@
+{
+  "alerts": [
+    {
+      "code": "GOODHART_FALLBACK_SELECTOR",
+      "detail": "has_eligible_ckpt=True, best_val=1.1440, min_val=0.8379",
+      "metric": "val_drift_pct",
+      "scope": "oof_fold_0",
+      "severity": "WARN",
+      "threshold": 15.0,
+      "value": 36.53
+    },
+    {
+      "code": "DEAD_POSITIVE_COLLAPSE",
+      "detail": "1 positive videos (GT>=20) predicted 0 jumps at thr=0.45",
+      "metric": "dead_pos_gt20",
+      "scope": "oof_fold_0",
+      "severity": "CRITICAL",
+      "threshold": 0.0,
+      "value": 1.0
+    }
+  ],
+  "best_agg80": 0.4956,
+  "best_neg_fp50": 0.00978,
+  "best_neg_max": 0.8909,
+  "best_score": -0.28628,
+  "best_val": 1.14399,
+  "ckpt_max_epoch": 50,
+  "ckpt_min_epoch": 15,
+  "epochs_total": 55,
+  "fold_index": 0,
+  "has_eligible_ckpt": true,
+  "min_val_epoch": 5,
+  "min_val_seen": 0.83793,
+  "pareto_probe": {
+    "evaluated": true,
+    "gate_bias_full_p95": 0.0,
+    "gate_prob_full_session_neg_p50": 0.0483,
+    "gate_prob_full_session_pos_p50": 0.9596,
+    "gate_prob_train_serve_shift_abs": 0.0025,
+    "raw_p0_counterfactual": {
+      "0.75": {
+        "dead_pos_gt20": 1,
+        "neg_fp": 14,
+        "strict_acc": 59.73,
+        "vol_acc": 61.15
+      },
+      "0.80": {
+        "dead_pos_gt20": 1,
+        "neg_fp": 11,
+        "strict_acc": 53.39,
+        "vol_acc": 54.43
+      }
+    },
+    "thresholds": {
+      "0.45": {
+        "dead_pos_gt20": 1,
+        "neg_fp": 33,
+        "strict_acc": 75.63,
+        "vol_acc": 79.38
+      },
+      "0.60": {
+        "dead_pos_gt20": 1,
+        "neg_fp": 27,
+        "strict_acc": 68.65,
+        "vol_acc": 71.75
+      },
+      "0.70": {
+        "dead_pos_gt20": 1,
+        "neg_fp": 18,
+        "strict_acc": 62.64,
+        "vol_acc": 64.58
+      },
+      "0.75": {
+        "dead_pos_gt20": 1,
+        "neg_fp": 14,
+        "strict_acc": 59.08,
+        "vol_acc": 60.5
+      },
+      "0.80": {
+        "dead_pos_gt20": 1,
+        "neg_fp": 10,
+        "strict_acc": 52.36,
+        "vol_acc": 53.39
+      }
+    }
+  },
+  "schema_version": "fr_v2.0",
+  "selected_best_epoch": 43,
+  "val_diag": {
+    "val_corr_p0_p3": 0.2947,
+    "val_gate_prob_win192_neg_p50": 0.0502,
+    "val_gate_prob_win192_pos_p50": 0.9571,
+    "val_p0_80": 0.5059,
+    "val_p3_at_peak_p50": 0.9931,
+    "val_p3_at_valley_p50": 0.9885,
+    "val_p3_notch_delta": 0.0046
+  },
+  "val_drift_pct": 36.53
+}

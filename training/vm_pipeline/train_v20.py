@@ -645,6 +645,8 @@ class StudioMultiScaleGru(nn.Module):
     def forward_with_shuffle(self, features: torch.Tensor, return_embed: bool = False):
         h_fused = self.encode_sequence(features)
         raw_logits = self.head(self.head_drop(h_fused))
+        if not torch.jit.is_tracing():
+            self._last_raw_logits = raw_logits
         # Pool ~1s (31f) local temporal context before shuffle_head (ONNX-safe; matches train/eval scale)
         shuf_ctx = F.avg_pool1d(h_fused.transpose(1, 2), kernel_size=31, stride=1, padding=15).transpose(1, 2)
         shuffle_logits = self.shuffle_head(shuf_ctx)
@@ -1982,6 +1984,7 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
           jgt_distill_amask_weight=0.35, jgt_distill_ss_veto_weight=0.40, jgt_window_sec=2.0,
           jgt_warmup_epochs=0, jgt_peak_mass=JGT_PEAK_MASS,
           neg_lse_weight=0.0, neg_lse_beta=4.0, neg_lse_margin=-2.45, neg_lse_topk_frac=0.10,
+          preveto_nlse_weight=0.0,
           shuf_fp_boost=0.0, pause_boundary_weight=0.0, pause_suppress_ch3=True, sample_win_weights=None,
           extra_loss_weighting=False, ckpt_max_epoch=0,
           studio_tslib_enhance=False, p_mag_warp=0.0, p_win_warp=0.0, live_tslib_aux_weight=0.0,
@@ -2118,7 +2121,7 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
     swa_start_epoch = max(1, int(round(epochs * float(swa_start_frac)))) if use_swa else (epochs + 1)
     soup_k = max(0, int(soup_top_k))
     top_k_studio = []  # list of (ckpt_score, epoch_1based, state_dict)
-    ckpt_min_epoch = min_checkpoint_epoch(epochs, warmup_epochs, jgt_warmup_epochs if (use_jgt or float(neg_lse_weight) > 0.0) else 0)
+    ckpt_min_epoch = min_checkpoint_epoch(epochs, warmup_epochs, jgt_warmup_epochs if (use_jgt or float(neg_lse_weight) > 0.0 or float(preveto_nlse_weight) > 0.0) else 0)
     eff_ckpt_max_epoch = max(ckpt_min_epoch, int(ckpt_max_epoch)) if int(ckpt_max_epoch) > 0 else int(epochs)
     eff_min_agg80 = float(ckpt_min_agg80) if epochs >= 25 else 0.0
 
@@ -2227,7 +2230,7 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
             supcon_proj.train()
         if live is not None:
             live.train()
-        train_losses, focal_losses, count_losses, margin_losses, shuffle_losses, sc_losses, ec_losses, gate_losses, distill_losses, jgt_losses, nlse_losses, emam_losses = [], [], [], [], [], [], [], [], [], [], [], []
+        train_losses, focal_losses, count_losses, margin_losses, shuffle_losses, sc_losses, ec_losses, gate_losses, distill_losses, jgt_losses, nlse_losses, pvn_losses, emam_losses = [], [], [], [], [], [], [], [], [], [], [], [], []
         tier_acc = {tid: {'n': 0, 'w_sum': 0.0, 'f_sum': 0.0} for tid in range(len(FR_TIER_NAMES))}
         obs_w_vals = []
         ep_idx = epoch_window_indices(positive, hard_neg, seed=seed + epoch, hard_neg_mult=hard_neg_mult)
@@ -2311,12 +2314,13 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                     xb_aug[..., 23] = xb_aug[..., 23].masked_fill(ex_drop, 0.0)
             frame_hn = nf_aug > 0.5
             loss = torch.tensor(0.0, device=device)
-            ep_focal = ep_count = ep_margin = ep_shuf = ep_sc = ep_ec = ep_gate = ep_distill = ep_jgt = ep_nlse = ep_emam = 0.0
+            ep_focal = ep_count = ep_margin = ep_shuf = ep_sc = ep_ec = ep_gate = ep_distill = ep_jgt = ep_nlse = ep_pvn = ep_emam = 0.0
             d_alpha = min(max(float(distill_alpha), 0.0), 1.0) if use_distill else 0.0
             _jw = max(0, int(jgt_warmup_epochs))
             _jgt_ramp = 1.0 if _jw <= 0 else min(1.0, max(0.0, float(epoch + 1 - _jw) / 10.0))
             eff_jgt_w = float(jgt_distill_weight) * _jgt_ramp
             eff_nlse_w = float(neg_lse_weight) * _jgt_ramp
+            eff_preveto_nlse_w = float(preveto_nlse_weight) * _jgt_ramp
             eff_emam_w = float(ema_margin_weight) * _jgt_ramp
             if studio is not None:
                 use_supcon = float(supcon_weight) > 0.0 and hasattr(studio, 'forward_with_shuffle')
@@ -2405,6 +2409,16 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                     if eff_nlse_w > 0.0
                     else torch.tensor(0.0, device=device)
                 )
+                raw_logits_out = getattr(studio, '_last_raw_logits', None)
+                preveto_nlse_loss = (
+                    eff_preveto_nlse_w * hard_negative_lse_burst_loss(
+                        raw_logits_out, frame_hn, mask=mb_aug, channels=3,
+                        beta=float(neg_lse_beta), logit_margin=float(neg_lse_margin),
+                        topk_frac=float(neg_lse_topk_frac), sample_weights=wb,
+                    )
+                    if (eff_preveto_nlse_w > 0.0 and raw_logits_out is not None)
+                    else torch.tensor(0.0, device=device)
+                )
                 jgt_loss = (
                     eff_jgt_w * jgt_30hz_distillation_loss(
                         studio_out, jgt_b, mask=mb_aug, frame_hn=frame_hn,
@@ -2449,7 +2463,7 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                     if eff_emam_w > 0.0
                     else torch.tensor(0.0, device=device)
                 )
-                studio_sup = f_loss + c_loss + ec_loss + m_loss + nlse_loss + emam_loss + jgt_loss + pb_loss + shuf_loss + sc_loss + gate_loss
+                studio_sup = f_loss + c_loss + ec_loss + m_loss + nlse_loss + preveto_nlse_loss + emam_loss + jgt_loss + pb_loss + shuf_loss + sc_loss + gate_loss
                 if d_alpha > 0.0 and tp_b is not None and tm_b is not None and bool((tm_b > 0.5).any()):
                     sd_loss = distillation_loss(
                         studio_out, tp_b, mask=mb_aug, temperature=float(distill_temp), teacher_mask=tm_b,
@@ -2459,11 +2473,11 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                 else:
                     studio_total = studio_sup
                 loss = loss + studio_total
-                ep_focal, ep_count, ep_margin, ep_shuf, ep_sc, ep_ec, ep_gate, ep_jgt, ep_nlse, ep_emam = (
+                ep_focal, ep_count, ep_margin, ep_shuf, ep_sc, ep_ec, ep_gate, ep_jgt, ep_nlse, ep_pvn, ep_emam = (
                     float(f_loss.item()), float(c_loss.item()), float(m_loss.item()),
                     float(shuf_loss.item()), float(sc_loss.item()), float(ec_loss.item()),
                     float(gate_loss.item()), float(jgt_loss.item()), float(nlse_loss.item()),
-                    float(emam_loss.item()),
+                    float(preveto_nlse_loss.item()), float(emam_loss.item()),
                 )
             if live is not None:
                 live_out = live(((xb_aug - mean_d) / std_d).clamp(-8.0, 8.0))
@@ -2580,7 +2594,7 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
             margin_losses.append(ep_margin); shuffle_losses.append(ep_shuf)
             sc_losses.append(ep_sc); ec_losses.append(ep_ec)
             gate_losses.append(ep_gate); distill_losses.append(ep_distill)
-            jgt_losses.append(ep_jgt); nlse_losses.append(ep_nlse); emam_losses.append(ep_emam)
+            jgt_losses.append(ep_jgt); nlse_losses.append(ep_nlse); pvn_losses.append(ep_pvn); emam_losses.append(ep_emam)
         scheduler.step()
         if use_swa and (epoch + 1) >= swa_start_epoch:
             swa_n += 1
@@ -2597,6 +2611,7 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
         d_mean = sum(distill_losses) / max(1, len(distill_losses))
         jgt_mean = sum(jgt_losses) / max(1, len(jgt_losses))
         nlse_mean = sum(nlse_losses) / max(1, len(nlse_losses))
+        pvn_mean = sum(pvn_losses) / max(1, len(pvn_losses))
         emam_mean = sum(emam_losses) / max(1, len(emam_losses))
         sc_tag = f" sc={sc_mean:.4f}" if float(supcon_weight) > 0.0 else ""
         ec_tag = f" expcnt={ec_mean:.4f}" if float(expected_count_weight) > 0.0 else ""
@@ -2604,6 +2619,7 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
         distill_tag = f" distill={d_mean:.4f}" if use_distill else ""
         jgt_tag = f" jgt={jgt_mean:.4f}" if use_jgt else ""
         nlse_tag = f" nlse={nlse_mean:.4f}" if float(neg_lse_weight) > 0.0 else ""
+        pvn_tag = f" pvnlse={pvn_mean:.4f}" if float(preveto_nlse_weight) > 0.0 else ""
         emam_tag = f" emam={emam_mean:.4f}" if float(ema_margin_weight) > 0.0 else ""
         cur_lr = float(optimizer.param_groups[0]['lr'])
 
@@ -2704,7 +2720,7 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                     p75 = (ep_pareto.get('thresholds') or {}).get('0.75')
                     p75_tag = f" val@0.75={p75['strict_acc']:.1f}%/{p75['neg_fp']}FP" if p75 else ""
                     print(f"[v20] epoch={epoch+1}/{epochs} lr={cur_lr:.2e} train={train_mean:.4f} "
-                          f"(focal={f_mean:.4f} count={c_mean:.4f} margin={m_mean:.4f} shuf={s_mean:.4f}{sc_tag}{ec_tag}{gate_tag}{distill_tag}{jgt_tag}{nlse_tag}{emam_tag}) "
+                          f"(focal={f_mean:.4f} count={c_mean:.4f} margin={m_mean:.4f} shuf={s_mean:.4f}{sc_tag}{ec_tag}{gate_tag}{distill_tag}{jgt_tag}{nlse_tag}{pvn_tag}{emam_tag}) "
                           f"val={val_mean:.4f} val_shuf={val_shuf_mean:.4f} val_max_p={val_max_p:.3f} "
                           f"val_pos_ratio={ratio:.2f}{p080_tag} val_agg80={agg80:.2f}{r_tag} val_neg_max={val_neg_max:.3f} "
                           f"val_neg_fp50={neg_fp50:.4f} ckpt_score={ckpt_score:.4f}{p75_tag}", flush=True)
@@ -2721,7 +2737,7 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                 studio.load_state_dict(raw_studio_backup)
         elif epoch == 0 or (epoch + 1) % 10 == 0 or epoch + 1 == epochs:
             print(f"[v20] refit epoch={epoch+1}/{epochs} lr={cur_lr:.2e} train={train_mean:.4f} "
-                  f"(focal={f_mean:.4f} count={c_mean:.4f} margin={m_mean:.4f} shuf={s_mean:.4f}{sc_tag}{ec_tag}{gate_tag}{distill_tag}{jgt_tag}{nlse_tag}{emam_tag})", flush=True)
+                  f"(focal={f_mean:.4f} count={c_mean:.4f} margin={m_mean:.4f} shuf={s_mean:.4f}{sc_tag}{ec_tag}{gate_tag}{distill_tag}{jgt_tag}{nlse_tag}{pvn_tag}{emam_tag})", flush=True)
 
     # Validation-gated Top-K Checkpoint Soup (averages top-K best-val epochs from the generalization sweet spot)
     if soup_k >= 2 and len(top_k_studio) >= 2 and studio is not None and vx_raw is not None:
@@ -2918,6 +2934,7 @@ def main():
     p.add_argument('--neg-lse-beta', type=float, default=None)
     p.add_argument('--neg-lse-margin', type=float, default=None)
     p.add_argument('--neg-lse-topk-frac', type=float, default=None)
+    p.add_argument('--preveto-nlse-weight', type=float, default=None)
     p.add_argument('--shuf-fp-boost', type=float, default=None)
     p.add_argument('--pause-boundary-weight', type=float, default=None)
     p.add_argument('--pause-suppress-ch3', action=argparse.BooleanOptionalAction, default=None)
@@ -3005,6 +3022,7 @@ def main():
     args.neg_lse_beta = float(_pick(args.neg_lse_beta, cfg_train, 'neg_lse_beta', 4.0))
     args.neg_lse_margin = float(_pick(args.neg_lse_margin, cfg_train, 'neg_lse_margin', -2.45))
     args.neg_lse_topk_frac = float(_pick(args.neg_lse_topk_frac, cfg_train, 'neg_lse_topk_frac', 0.10))
+    args.preveto_nlse_weight = float(_pick(args.preveto_nlse_weight, cfg_train, 'preveto_nlse_weight', 0.0))
     args.shuf_fp_boost = float(_pick(args.shuf_fp_boost, cfg_train, 'shuf_fp_boost', 0.0))
     args.pause_boundary_weight = float(_pick(args.pause_boundary_weight, cfg_train, 'pause_boundary_weight', 0.0))
     args.pause_suppress_ch3 = bool(_pick(args.pause_suppress_ch3, cfg_train, 'pause_suppress_ch3', True))
@@ -3110,6 +3128,7 @@ def main():
               neg_lse_beta=args.neg_lse_beta,
               neg_lse_margin=args.neg_lse_margin,
               neg_lse_topk_frac=args.neg_lse_topk_frac,
+              preveto_nlse_weight=args.preveto_nlse_weight,
               shuf_fp_boost=args.shuf_fp_boost,
               pause_boundary_weight=args.pause_boundary_weight,
               pause_suppress_ch3=args.pause_suppress_ch3,

@@ -1746,9 +1746,9 @@ class TrainV20Tests(unittest.TestCase):
         self.assertEqual(float(ev_logits.grad[..., 3].abs().max().item()), 0.0)
         self.assertGreater(float(ev_logits.grad[..., :3].abs().max().item()), 0.0)
 
-        # 7. exp-064a and exp-064b config invariants (single-variable Asymmetric Focal A/B on exp-063b TSLib base)
+        # 7. exp-065a and exp-065b config invariants (single-variable Pre-Veto Raw-Logit Burst Crusher A/B on exp-064b base)
         cfg_a = json.loads(Path('training/configs/active_config.json').read_text(encoding='utf-8'))
-        cfg_b = json.loads(Path('training/configs/exp064b_config.json').read_text(encoding='utf-8'))
+        cfg_b = json.loads(Path('training/configs/exp065b_config.json').read_text(encoding='utf-8'))
         for cfg in (cfg_a, cfg_b):
             self.assertEqual(cfg['model']['studio_arch'], 'v20')
             self.assertEqual(int(cfg['model']['studio_hidden']), 48)
@@ -1758,13 +1758,13 @@ class TrainV20Tests(unittest.TestCase):
             self.assertTrue(bool(cfg['model']['studio_tslib_enhance']))
             self.assertTrue(bool(cfg['training']['exclude_ijrc']))
             self.assertEqual(float(cfg['training']['jgt_distill_amask_weight']), 0.0)
-            self.assertAlmostEqual(float(cfg['training']['pause_boundary_weight']), 0.25, places=6)
+            self.assertAlmostEqual(float(cfg['training']['pause_boundary_weight']), 0.85, places=6)
             self.assertFalse(bool(cfg['training']['pause_suppress_ch3']))
             self.assertEqual(int(cfg['training']['ckpt_max_epoch']), 50)
             self.assertTrue(bool(cfg['training']['extra_loss_weighting']))
             self.assertAlmostEqual(float(cfg['training']['shuf_fp_boost']), 1.5, places=6)
             self.assertAlmostEqual(float(cfg['training']['jgt_peak_mass']), 3.95, places=6)
-            self.assertAlmostEqual(float(cfg['training']['neg_lse_weight']), 0.75, places=6)
+            self.assertAlmostEqual(float(cfg['training']['neg_lse_weight']), 1.15, places=6)
             self.assertAlmostEqual(float(cfg['training']['neg_lse_margin']), -3.20, places=6)
             self.assertEqual(int(cfg['training']['extra_max_windows']), 1400)
             self.assertAlmostEqual(float(cfg['training']['extra_neg_ratio']), 0.68, places=6)
@@ -1777,11 +1777,13 @@ class TrainV20Tests(unittest.TestCase):
             self.assertAlmostEqual(float(cfg['training']['ckpt_val_weight']), 0.45, places=6)
             self.assertAlmostEqual(float(cfg['training']['ckpt_agg80_weight']), 0.85, places=6)
             self.assertAlmostEqual(float(cfg['training']['ckpt_agg80_cap']), 0.65, places=6)
-            self.assertEqual(cfg['parent_run_id'], 'colab-t4-20261216-exp063b')
+            self.assertEqual(cfg['parent_run_id'], 'colab-t4-20261216-exp064b')
             self.assertGreaterEqual(len(str(cfg['hypothesis'])), 25)
-        # Single isolated A/B variable: focal_gamma_pos (0.25 symmetric control vs 0.0 asymmetric focal)
-        self.assertAlmostEqual(float(cfg_a['training']['focal_gamma_pos']), 0.25, places=6)
+        self.assertAlmostEqual(float(cfg_a['training']['focal_gamma_pos']), 0.0, places=6)
         self.assertAlmostEqual(float(cfg_b['training']['focal_gamma_pos']), 0.0, places=6)
+        # Single isolated A/B variable: preveto_nlse_weight (0.0 control vs 0.75 pre-veto raw_logits burst crusher)
+        self.assertAlmostEqual(float(cfg_a['training']['preveto_nlse_weight']), 0.0, places=6)
+        self.assertAlmostEqual(float(cfg_b['training']['preveto_nlse_weight']), 0.75, places=6)
 
     def test_tslib_studio_enhancer_live_aux_and_augmentations(self):
         import export_studio_ensemble as ese
@@ -1900,6 +1902,46 @@ class TrainV20Tests(unittest.TestCase):
         )
         self.assertGreater(cur_ep29, cur_ep48)
         self.assertGreater(soft_ep48, soft_ep29)
+
+    def test_exp065_preveto_nlse_closes_veto_blinding_and_preserves_ch3(self):
+        # 1. forward_with_shuffle caches _last_raw_logits without altering returned post-veto logits
+        model = v20.StudioMultiScaleGru(
+            hidden=48, shuffle_veto_scale=5.5, shuffle_veto_thresh=0.35,
+            global_gatekeeper=True, studio_tslib_enhance=True,
+        )
+        model.train()
+        x = torch.randn(2, 64, v20.NUM_CHANNELS)
+        logits, shuf_logits = model.forward_with_shuffle(x)
+        raw_logits = getattr(model, '_last_raw_logits', None)
+        self.assertIsNotNone(raw_logits)
+        self.assertEqual(tuple(raw_logits.shape), tuple(logits.shape))
+        self.assertEqual(tuple(shuf_logits.shape), (2, 64, 1))
+
+        # 2. Pre-veto neg_lse delivers strong gradient to raw_logits even under full shuffle_veto (-3.575),
+        #    while post-veto neg_lse vanishes and both strictly preserve dL/dz3 == 0.0.
+        raw_post = torch.tensor([[[2.2, -1.0, -1.0, 2.5]] * 16], requires_grad=True)
+        raw_pre = raw_post.detach().clone().requires_grad_(True)
+        hn = torch.ones(1, 16, dtype=torch.bool)
+        # Simulate detached shuffle_veto = 5.5 * (1.0 - 0.35) = 3.575 on ch0, 0.6*3.575 on ch1..2
+        post_veto = torch.cat([raw_post[..., :1] - 3.575, raw_post[..., 1:3] - 2.145, raw_post[..., 3:]], dim=-1)
+        l_post = v20.hard_negative_lse_burst_loss(post_veto, hn, channels=3, beta=4.0, logit_margin=-3.2)
+        l_pre = v20.hard_negative_lse_burst_loss(raw_pre, hn, channels=3, beta=4.0, logit_margin=-3.2)
+        l_post.backward()
+        l_pre.backward()
+        self.assertGreater(float(l_pre.item()), float(l_post.item()) * 3.0)
+        self.assertGreater(float(raw_pre.grad[..., 0].abs().sum().item()), float(raw_post.grad[..., 0].abs().sum().item()) * 3.0)
+        self.assertEqual(float(raw_pre.grad[..., 3].abs().max().item()), 0.0)
+        self.assertEqual(float(raw_post.grad[..., 3].abs().max().item()), 0.0)
+
+        # 3. pause_boundary_suppression_loss with suppress_ch3=False preserves dL/dz3 == 0.0
+        lg_pb = torch.tensor([[[1.5, -1.0, -1.0, 2.0]] * 16], requires_grad=True)
+        tg_pb = torch.zeros(1, 16, 4)
+        tg_pb[0, :4, 0] = 1.0
+        tg_pb[0, :4, 3] = 1.0
+        l_pb = v20.pause_boundary_suppression_loss(lg_pb, tg_pb, suppress_ch3=False)
+        l_pb.backward()
+        self.assertGreater(float(l_pb.item()), 0.0)
+        self.assertEqual(float(lg_pb.grad[..., 3].abs().max().item()), 0.0)
 
 if __name__ == '__main__':
     unittest.main()
