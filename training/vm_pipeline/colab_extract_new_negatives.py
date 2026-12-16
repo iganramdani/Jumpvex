@@ -65,8 +65,12 @@ def load_known_filenames(dataset_dir: Path) -> set[str]:
             continue
         for line in p.read_text(encoding="utf-8").splitlines():
             parts = line.split("\t")
+            if len(parts) >= 1 and parts[0].strip():
+                known.add(sanitize_stem(parts[0].strip()).lower())
             if len(parts) >= 2 and parts[1].strip():
-                known.add(parts[1].strip())
+                raw_fn = parts[1].strip()
+                known.add(raw_fn.lower())
+                known.add(sanitize_stem(raw_fn).lower())
     return known
 
 
@@ -77,7 +81,7 @@ def discover_mp4s(mp4_dir: Path, known_names: set[str]) -> list[Path]:
         for fname in sorted(files):
             if not fname.lower().endswith(".mp4"):
                 continue
-            if fname in known_names:
+            if fname.lower() in known_names or sanitize_stem(fname).lower() in known_names:
                 continue
             fpath = Path(root) / fname
             real_key = os.path.realpath(str(fpath))
@@ -85,7 +89,7 @@ def discover_mp4s(mp4_dir: Path, known_names: set[str]) -> list[Path]:
                 continue
             seen_real.add(real_key)
             found.append(fpath)
-    found.sort(key=lambda p: p.name)
+    found.sort(key=lambda p: p.as_posix())
     return found
 
 
@@ -271,8 +275,25 @@ def main() -> int:
     ledger: dict[str, dict] = {}
     if args.resume and ledger_path.exists():
         try:
-            ledger = json.loads(ledger_path.read_text(encoding="utf-8"))
-        except Exception:
+            loaded = json.loads(ledger_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                ledger = loaded
+            else:
+                print(
+                    f"[WARN] Ledger {ledger_path} is not a JSON object; starting with empty ledger.",
+                    file=sys.stderr,
+                    flush=True,
+                )
+        except Exception as exc:
+            print(
+                f"[WARN] Failed to parse ledger {ledger_path}: {exc}. Backing up corrupt file and starting fresh.",
+                file=sys.stderr,
+                flush=True,
+            )
+            try:
+                shutil.copy2(str(ledger_path), str(ledger_path.with_suffix(".json.corrupt")))
+            except Exception as bak_exc:
+                print(f"[WARN] Could not back up corrupt ledger: {bak_exc}", file=sys.stderr, flush=True)
             ledger = {}
 
     known = load_known_filenames(dataset_dir)
@@ -286,14 +307,18 @@ def main() -> int:
     used_stems: set[str] = {v["safe_stem"] for v in ledger.values() if "safe_stem" in v}
 
     for idx, mp4_path in enumerate(candidates, 1):
-        key = mp4_path.name
-        if args.resume and key in ledger:
-            st = ledger[key]["safe_stem"]
+        try:
+            key = mp4_path.relative_to(mp4_dir).as_posix()
+        except ValueError:
+            key = mp4_path.name
+        existing_rec = ledger.get(key) or (ledger.get(mp4_path.name) if args.resume else None)
+        if args.resume and existing_rec is not None:
+            st = existing_rec["safe_stem"]
             if (poses_dir / f"{st}.tsv").exists() and (wavs_dir / f"{st}.wav").exists():
-                print(f"[{idx}/{len(candidates)}] [RESUME-SKIP] {key} ({ledger[key]['verdict']})", flush=True)
+                print(f"[{idx}/{len(candidates)}] [RESUME-SKIP] {key} ({existing_rec['verdict']})", flush=True)
                 continue
 
-        base_stem = sanitize_stem(key)
+        base_stem = sanitize_stem(mp4_path.name)
         safe_stem = base_stem
         suffix = 2
         while safe_stem in used_stems:
@@ -303,6 +328,7 @@ def main() -> int:
 
         print(f"[{idx}/{len(candidates)}] Extracting {key} -> {safe_stem} ...", flush=True)
         rec = extract_video(mp4_path, safe_stem, poses_dir, wavs_dir, model_path)
+        rec["rel_path"] = key
         ledger[key] = rec
         tmp_ledger = ledger_path.with_suffix(".json.tmp")
         tmp_ledger.write_text(json.dumps(ledger, indent=2, sort_keys=True) + "\n", encoding="utf-8")
@@ -314,18 +340,24 @@ def main() -> int:
             flush=True,
         )
 
-    # Write manifest_new_negatives.tsv + pack zip atomically
+    # Write manifest_new_negatives.tsv (excluding WARN verdicts) + pack zip atomically
+    excluded_verdicts = {"WARN_LOW_POSE_CONF", "WARN_MULTI_PERSON_SWITCH"}
     manifest_lines = []
     for key in sorted(ledger):
         r = ledger[key]
+        if r.get("verdict") in excluded_verdicts:
+            continue
         st = r["safe_stem"]
         manifest_lines.append(
             f"{st}\t{r['safe_filename']}\t{r['width']}\t{r['height']}\tposes/{st}.tsv\twavs/{st}.wav\t{r['duration_s']:.2f}"
         )
     manifest_out = ckpt_dir / "manifest_new_negatives.tsv"
-    manifest_out.write_text("\n".join(manifest_lines) + "\n", encoding="utf-8")
+    manifest_tmp = manifest_out.with_suffix(".tsv.tmp")
+    manifest_tmp.write_text(("\n".join(manifest_lines) + "\n") if manifest_lines else "", encoding="utf-8")
+    os.replace(str(manifest_tmp), str(manifest_out))
 
     zip_out = Path(args.zip_out)
+    zip_out.parent.mkdir(parents=True, exist_ok=True)
     zip_tmp = zip_out.with_suffix(".zip.tmp")
     with zipfile.ZipFile(str(zip_tmp), "w", compression=zipfile.ZIP_DEFLATED) as zf:
         zf.write(str(ledger_path), "extraction_audit.json")

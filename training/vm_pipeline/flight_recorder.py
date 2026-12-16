@@ -63,17 +63,22 @@ def parse_holdout_log(path: Path | None) -> dict[str, Any]:
         return {}
     text = path.read_text(encoding="utf-8", errors="ignore")
     out: dict[str, Any] = {}
-    m_strict = re.search(r"Strict[^0-9]*([0-9]+(?:\.[0-9]+)?)%", text, re.IGNORECASE)
-    m_vol = re.search(r"Vol[^0-9]*([0-9]+(?:\.[0-9]+)?)%", text, re.IGNORECASE)
-    m_fp = re.search(r"(?:neg(?:ative)?\s*FP|false\s*positives?)[^0-9]*([0-9]+)", text, re.IGNORECASE)
-    if m_strict:
-        out["strict_acc"] = float(m_strict.group(1))
-    if m_vol:
-        out["vol_acc"] = float(m_vol.group(1))
-    if m_fp:
-        out["negative_fp"] = int(m_fp.group(1))
-    if "PASS" in text.upper() and "RELEASE GATE" in text.upper():
-        out["gate_passed"] = "FAIL" not in text.upper().split("RELEASE GATE")[-1][:40]
+    strict_matches = re.findall(r"Strict[^0-9]*([0-9]+(?:\.[0-9]+)?)%", text, re.IGNORECASE)
+    vol_matches = re.findall(r"Vol[^0-9]*([0-9]+(?:\.[0-9]+)?)%", text, re.IGNORECASE)
+    fp_matches = re.findall(r"(?:neg(?:ative)?\s*FP|false\s*positives?)[^0-9]*([0-9]+)", text, re.IGNORECASE)
+    if strict_matches:
+        out["strict_acc"] = float(strict_matches[-1])
+    if vol_matches:
+        out["vol_acc"] = float(vol_matches[-1])
+    if fp_matches:
+        out["negative_fp"] = int(fp_matches[-1])
+    upper = text.upper()
+    if "RELEASE GATE" in upper:
+        tail = upper.split("RELEASE GATE")[-1][:40]
+        if "FAIL" in tail:
+            out["gate_passed"] = False
+        elif "PASS" in tail:
+            out["gate_passed"] = True
     return out
 
 

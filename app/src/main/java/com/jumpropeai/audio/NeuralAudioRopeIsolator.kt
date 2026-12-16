@@ -101,7 +101,7 @@ object NeuralAudioRopeIsolator {
         for (i in 0 until n) {
             val s = fluxSamples[i]
             impBuf.putFloat(i * 4, s.bass)
-            whoBuf.putFloat(i * 4, if (s.whooshHigh > 0f) s.whooshHigh else s.wideHigh)
+            whoBuf.putFloat(i * 4, s.whooshHigh)
         }
 
         val ok = JumpvexNativeBridge.hpssSubBandIsolateDirect(

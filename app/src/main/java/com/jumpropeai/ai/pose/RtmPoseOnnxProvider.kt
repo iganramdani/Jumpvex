@@ -365,6 +365,13 @@ class RtmPoseOnnxProvider(
     private var pixelScratch: IntArray = IntArray(0)
     private var nchwNormal: FloatArray = FloatArray(0)
     private var nchwFlipped: FloatArray = FloatArray(0)
+    private var inputShape: LongArray = longArrayOf(
+        1L, 3L, DEFAULT_INPUT_HEIGHT.toLong(), DEFAULT_INPUT_WIDTH.toLong()
+    )
+    private var normalOutXScratch: FloatArray = FloatArray(0)
+    private var normalOutYScratch: FloatArray = FloatArray(0)
+    private var flippedOutXScratch: FloatArray = FloatArray(0)
+    private var flippedOutYScratch: FloatArray = FloatArray(0)
 
     override val capabilities: PoseCapabilities
         get() = PoseCapabilities(
@@ -390,9 +397,10 @@ class RtmPoseOnnxProvider(
             loadFailureReason = "rtmpose_model_not_installed"
             return
         }
+        var ortSession: OrtSession? = null
         try {
             val ortEnv = OrtEnvironment.getEnvironment()
-            val ortSession = OrtSession.SessionOptions().use { opts ->
+            ortSession = OrtSession.SessionOptions().use { opts ->
                 opts.setIntraOpNumThreads(intraOpThreads.coerceIn(1, 4))
                 opts.setInterOpNumThreads(1)
                 opts.setMemoryPatternOptimization(true)
@@ -418,6 +426,7 @@ class RtmPoseOnnxProvider(
             if (flipTtaEnabled) {
                 nchwFlipped = FloatArray(3 * planeSize)
             }
+            inputShape = longArrayOf(1L, 3L, inputHeight.toLong(), inputWidth.toLong())
             env = ortEnv
             session = ortSession
             available = true
@@ -426,8 +435,12 @@ class RtmPoseOnnxProvider(
             Log.w(TAG, "RTMPose-m ONNX init failed; MediaPipe fallback will be used: ${t.javaClass.simpleName}: ${t.message}")
             available = false
             loadFailureReason = "rtmpose_init_failed:${t.javaClass.simpleName}"
-            runCatching { session?.close() }
+            runCatching { ortSession?.close() }
+            if (session != null && session !== ortSession) {
+                runCatching { session?.close() }
+            }
             session = null
+            env = null
         }
     }
 
@@ -452,17 +465,20 @@ class RtmPoseOnnxProvider(
         return null
     }
 
-    private fun fillNchwBuffers(bitmap: Bitmap) {
+    private fun fillNchwBuffers(bitmap: Bitmap, normRot: Int) {
         val w = inputWidth
         val h = inputHeight
         val planeSize = w * h
-        val scaled = if (bitmap.width == w && bitmap.height == h) {
+        val swapDims = normRot == 90 || normRot == 270
+        val scaledW = if (swapDims) h else w
+        val scaledH = if (swapDims) w else h
+        val scaled = if (bitmap.width == scaledW && bitmap.height == scaledH) {
             bitmap
         } else {
-            Bitmap.createScaledBitmap(bitmap, w, h, true)
+            Bitmap.createScaledBitmap(bitmap, scaledW, scaledH, true)
         }
         try {
-            scaled.getPixels(pixelScratch, 0, w, 0, 0, w, h)
+            scaled.getPixels(pixelScratch, 0, scaledW, 0, 0, scaledW, scaledH)
         } finally {
             if (scaled !== bitmap) {
                 scaled.recycle()
@@ -474,8 +490,14 @@ class RtmPoseOnnxProvider(
         for (row in 0 until h) {
             val rowBase = row * w
             for (col in 0 until w) {
+                val srcIdx = when (normRot) {
+                    90 -> (w - 1 - col) * scaledW + row
+                    180 -> (h - 1 - row) * scaledW + (w - 1 - col)
+                    270 -> col * scaledW + (h - 1 - row)
+                    else -> rowBase + col
+                }
                 val p = rowBase + col
-                val argb = pixelScratch[p]
+                val argb = pixelScratch[srcIdx]
                 val r = (((argb ushr 16) and 0xFF).toFloat() - MEAN_R) * INV_STD_R
                 val g = (((argb ushr 8) and 0xFF).toFloat() - MEAN_G) * INV_STD_G
                 val b = ((argb and 0xFF).toFloat() - MEAN_B) * INV_STD_B
@@ -495,20 +517,34 @@ class RtmPoseOnnxProvider(
     private fun runSimCcInference(
         ortEnv: OrtEnvironment,
         ortSession: OrtSession,
-        nchwData: FloatArray
+        nchwData: FloatArray,
+        isFlipped: Boolean
     ): Pair<FloatArray, FloatArray>? {
-        val shape = longArrayOf(1L, 3L, inputHeight.toLong(), inputWidth.toLong())
-        return OnnxTensor.createTensor(ortEnv, FloatBuffer.wrap(nchwData), shape).use { inputTensor ->
+        return OnnxTensor.createTensor(ortEnv, FloatBuffer.wrap(nchwData), inputShape).use { inputTensor ->
             ortSession.run(mapOf(inputName to inputTensor)).use { results ->
                 if (results.size() < 2) return null
                 val outXTensor = results[0] as? OnnxTensor ?: return null
                 val outYTensor = results[1] as? OnnxTensor ?: return null
                 val xBuf = outXTensor.floatBuffer
                 val yBuf = outYTensor.floatBuffer
-                val xArr = FloatArray(xBuf.remaining())
-                val yArr = FloatArray(yBuf.remaining())
-                xBuf.get(xArr)
-                yBuf.get(yArr)
+                val xLen = xBuf.remaining()
+                val yLen = yBuf.remaining()
+                if (xLen <= 0 || yLen <= 0) return null
+                val xArr: FloatArray
+                val yArr: FloatArray
+                if (isFlipped) {
+                    if (flippedOutXScratch.size != xLen) flippedOutXScratch = FloatArray(xLen)
+                    if (flippedOutYScratch.size != yLen) flippedOutYScratch = FloatArray(yLen)
+                    xArr = flippedOutXScratch
+                    yArr = flippedOutYScratch
+                } else {
+                    if (normalOutXScratch.size != xLen) normalOutXScratch = FloatArray(xLen)
+                    if (normalOutYScratch.size != yLen) normalOutYScratch = FloatArray(yLen)
+                    xArr = normalOutXScratch
+                    yArr = normalOutYScratch
+                }
+                xBuf.get(xArr, 0, xLen)
+                yBuf.get(yArr, 0, yLen)
                 xArr to yArr
             }
         }
@@ -528,8 +564,9 @@ class RtmPoseOnnxProvider(
                 return@synchronized PoseFrame(emptyMap(), tsMs, frame.width, frame.height, frame.isMirrored, capabilities)
             }
             try {
-                fillNchwBuffers(bmp)
-                val normPair = runSimCcInference(ortEnv, ortSession, nchwNormal)
+                val normRot = ((frame.rotationDegrees % 360) + 360) % 360
+                fillNchwBuffers(bmp, normRot)
+                val normPair = runSimCcInference(ortEnv, ortSession, nchwNormal, isFlipped = false)
                     ?: return@synchronized PoseFrame(emptyMap(), tsMs, frame.width, frame.height, frame.isMirrored, capabilities)
                 val numBinsX = normPair.first.size / NUM_COCO_KEYPOINTS
                 val numBinsY = normPair.second.size / NUM_COCO_KEYPOINTS
@@ -539,7 +576,7 @@ class RtmPoseOnnxProvider(
                 val splitRatio = numBinsX.toFloat() / max(inputWidth, 1).toFloat()
 
                 val keypoints = if (flipTtaEnabled) {
-                    val flipPair = runSimCcInference(ortEnv, ortSession, nchwFlipped)
+                    val flipPair = runSimCcInference(ortEnv, ortSession, nchwFlipped, isFlipped = true)
                     if (flipPair != null &&
                         flipPair.first.size == normPair.first.size &&
                         flipPair.second.size == normPair.second.size

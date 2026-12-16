@@ -60,6 +60,7 @@ interface PoseProvider : AutoCloseable {
  */
 object NativeRuntimeGuard {
     private val lock = ReentrantLock()
+    private val ownerStack = ArrayDeque<String>(4)
 
     @Volatile
     var activeOwner: String? = null
@@ -67,12 +68,24 @@ object NativeRuntimeGuard {
 
     fun acquire(owner: String) {
         lock.lock()
+        ownerStack.addLast(owner)
         activeOwner = owner
     }
 
     fun release(owner: String) {
         if (lock.isHeldByCurrentThread) {
-            if (activeOwner == owner) activeOwner = null
+            if (lock.holdCount <= 1) {
+                ownerStack.clear()
+                activeOwner = null
+            } else {
+                val idx = ownerStack.lastIndexOf(owner)
+                if (idx >= 0) {
+                    ownerStack.removeAt(idx)
+                } else if (ownerStack.isNotEmpty()) {
+                    ownerStack.removeLast()
+                }
+                activeOwner = ownerStack.lastOrNull()
+            }
             lock.unlock()
         }
     }

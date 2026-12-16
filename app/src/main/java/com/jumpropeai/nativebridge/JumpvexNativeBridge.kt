@@ -57,6 +57,7 @@ object JumpvexNativeBridge {
     const val SPARSE_LK_DEFAULT_MAX_ITERS = 5
     const val SPARSE_LK_MAX_WIN_RADIUS = 12
     const val SPARSE_LK_MAX_ITERS = 5
+    private const val MAX_THREAD_LOCAL_LK_BYTES = 512 * 1024
 
     private val isNativeLoaded = AtomicBoolean(false)
     private val hpssMedianScratch: ThreadLocal<FloatArray> = ThreadLocal.withInitial {
@@ -366,11 +367,11 @@ object JumpvexNativeBridge {
 
         val scratch = hpssMedianScratch.get() ?: return false
         for (k in 0 until activeHpss) {
-            scratch[k] = stateDirect.getFloat(k * 4)
+            scratch[k] = sanitizeFlux(stateDirect.getFloat(k * 4))
         }
         val impFloor = medianInPlace(scratch, activeHpss)
         for (k in 0 until activeHpss) {
-            scratch[k] = stateDirect.getFloat((HPSS_MAX_WINDOW + k) * 4)
+            scratch[k] = sanitizeFlux(stateDirect.getFloat((HPSS_MAX_WINDOW + k) * 4))
         }
         val whoFloor = medianInPlace(scratch, activeHpss)
 
@@ -389,9 +390,9 @@ object JumpvexNativeBridge {
         var recentImpactMax = 0.0f
         var recentWhooshMax = 0.0f
         for (k in 0 until activeCoinc) {
-            val iv = stateDirect.getFloat((coincBase + k) * 4)
+            val iv = sanitizeFlux(stateDirect.getFloat((coincBase + k) * 4))
             if (iv > recentImpactMax) recentImpactMax = iv
-            val wv = stateDirect.getFloat((coincBase + COINCIDENCE_MAX_WINDOW + k) * 4)
+            val wv = sanitizeFlux(stateDirect.getFloat((coincBase + COINCIDENCE_MAX_WINDOW + k) * 4))
             if (wv > recentWhooshMax) recentWhooshMax = wv
         }
 
@@ -991,8 +992,9 @@ object JumpvexNativeBridge {
             p11 = if (rawP11.isFinite() && rawP11 >= 1e-6f) rawP11 else 1.0f
         } else {
             val rpm = if (initialRpm.isFinite() && initialRpm > 0.0f) initialRpm else 120.0f
+            val omegaRaw = tau * (rpm / 60.0f)
             theta = 0.0f
-            omega = tau * (rpm / 60.0f)
+            omega = if (omegaRaw.isFinite()) omegaRaw.coerceIn(tau * 0.5f, tau * 12.0f) else tau * 12.0f
             p00 = 0.25f
             p01 = 0.0f
             p10 = 0.0f
@@ -1000,37 +1002,48 @@ object JumpvexNativeBridge {
         }
 
         if (dtSec.isFinite() && dtSec > 0.0f) {
-            theta = remEuclidTau(theta + omega * dtSec, tau)
-            val qTheta = 0.02f * dtSec
-            val qOmega = 0.50f * dtSec
-            val p00New = p00 + dtSec * (p10 + p01) + dtSec * dtSec * p11 + qTheta
-            val p01New = p01 + dtSec * p11
-            val p10New = p10 + dtSec * p11
+            val dt = dtSec.coerceAtMost(60.0f)
+            val thetaRaw = theta + omega * dt
+            theta = if (thetaRaw.isFinite()) remEuclidTau(thetaRaw, tau) else 0.0f
+            val qTheta = 0.02f * dt
+            val qOmega = 0.50f * dt
+            val p00New = p00 + dt * (p10 + p01) + dt * dt * p11 + qTheta
+            val p01New = p01 + dt * p11
+            val p10New = p10 + dt * p11
             val p11New = p11 + qOmega
-            p00 = p00New
-            p01 = p01New
-            p10 = p10New
-            p11 = p11New
+            p00 = if (p00New.isFinite()) p00New.coerceIn(1e-6f, 1e6f) else 0.25f
+            p01 = if (p01New.isFinite()) p01New.coerceIn(-1e6f, 1e6f) else 0.0f
+            p10 = if (p10New.isFinite()) p10New.coerceIn(-1e6f, 1e6f) else 0.0f
+            p11 = if (p11New.isFinite()) p11New.coerceIn(1e-6f, 1e6f) else 1.0f
         }
 
         if (hasBottomHit) {
             val rVar = if (measurementNoiseVar.isFinite() && measurementNoiseVar >= 0.0f) {
-                measurementNoiseVar
+                measurementNoiseVar.coerceAtMost(1e6f)
             } else {
                 0.05f
             }
             val innovation = wrapPi(0.0f - theta, pi, tau)
-            val s = (p00 + rVar).coerceAtLeast(1e-5f)
-            val k0 = p00 / s
-            val k1 = p10 / s
-            theta = remEuclidTau(theta + k0 * innovation, tau)
-            omega = (omega + k1 * innovation).coerceIn(tau * 0.5f, tau * 12.0f)
+            val sRaw = p00 + rVar
+            val s = if (sRaw.isFinite()) sRaw.coerceAtLeast(1e-5f) else 1.0f
+            val k0Raw = p00 / s
+            val k1Raw = p10 / s
+            val k0 = if (k0Raw.isFinite()) k0Raw.coerceIn(0.0f, 1.0f) else 0.0f
+            val k1 = if (k1Raw.isFinite()) k1Raw.coerceIn(-1e3f, 1e3f) else 0.0f
+            val thetaNext = theta + k0 * innovation
+            theta = if (thetaNext.isFinite()) remEuclidTau(thetaNext, tau) else 0.0f
+            val omegaNext = omega + k1 * innovation
+            omega = if (omegaNext.isFinite()) omegaNext.coerceIn(tau * 0.5f, tau * 12.0f) else tau * 2.0f
             val p00Old = p00
             val p01Old = p01
-            p00 = (p00 - k0 * p00Old).coerceAtLeast(1e-6f)
-            p01 -= k0 * p01Old
-            p10 -= k1 * p00Old
-            p11 = (p11 - k1 * p01Old).coerceAtLeast(1e-6f)
+            val p00Upd = p00Old - k0 * p00Old
+            val p01Upd = p01Old - k0 * p01Old
+            val p10Upd = p10 - k1 * p00Old
+            val p11Upd = p11 - k1 * p01Old
+            p00 = if (p00Upd.isFinite()) p00Upd.coerceIn(1e-6f, 1e6f) else 0.25f
+            p01 = if (p01Upd.isFinite()) p01Upd.coerceIn(-1e6f, 1e6f) else 0.0f
+            p10 = if (p10Upd.isFinite()) p10Upd.coerceIn(-1e6f, 1e6f) else 0.0f
+            p11 = if (p11Upd.isFinite()) p11Upd.coerceIn(1e-6f, 1e6f) else 1.0f
         }
 
         val currentRpm = (omega / tau) * 60.0f
@@ -1239,10 +1252,23 @@ object JumpvexNativeBridge {
             }
         }
 
-        val impOut = flushDenormal(impactSf)
-        val whoOut = flushDenormal(whooshSf)
+        val impOut = if (impactSf.isFinite()) {
+            flushDenormal(impactSf)
+        } else if (impactSf == Float.POSITIVE_INFINITY) {
+            Float.MAX_VALUE
+        } else {
+            0.0f
+        }
+        val whoOut = if (whooshSf.isFinite()) {
+            flushDenormal(whooshSf)
+        } else if (whooshSf == Float.POSITIVE_INFINITY) {
+            Float.MAX_VALUE
+        } else {
+            0.0f
+        }
         val sfmWeight = ((whooshSfm - 0.08f) / 0.22f).coerceIn(0.0f, 1.0f)
-        val gatedWho = flushDenormal(whoOut * sfmWeight)
+        val gatedRaw = whoOut * sfmWeight
+        val gatedWho = if (gatedRaw.isFinite()) flushDenormal(gatedRaw) else 0.0f
 
         outDirect.putFloat(SUPERFLUX_OUT_IMPACT_OFFSET, impOut)
         outDirect.putFloat(SUPERFLUX_OUT_WHOOSH_OFFSET, whoOut)
@@ -1255,7 +1281,13 @@ object JumpvexNativeBridge {
         var buf = holder.get()
         if (buf == null || buf.capacity() < minBytes) {
             buf = ByteBuffer.allocateDirect(minBytes).order(ByteOrder.LITTLE_ENDIAN)
-            holder.set(buf)
+            if (minBytes <= MAX_THREAD_LOCAL_LK_BYTES) {
+                holder.set(buf)
+            } else {
+                holder.remove()
+            }
+        } else if (buf.capacity() > MAX_THREAD_LOCAL_LK_BYTES) {
+            holder.remove()
         }
         return buf
     }

@@ -45,14 +45,26 @@ def alternate_machine_shape(current_shape: str) -> str:
     return T4_MACHINE_SHAPE
 
 
+def _auth_header(username: str, api_key: str) -> dict[str, str]:
+    if api_key.startswith("KGAT_"):
+        return {"Authorization": f"Bearer {api_key}"}
+    auth = base64.b64encode(f"{username}:{api_key}".encode("utf-8")).decode("ascii")
+    return {"Authorization": f"Basic {auth}"}
+
+
 def parse_kaggle_push_response(raw_text: str) -> tuple[bool, int, str]:
     try:
         obj = json.loads(raw_text)
-    except Exception:
-        return True, 0, ""
+    except Exception as exc:
+        return False, 0, f"Non-JSON push response: {exc}"
+    if not isinstance(obj, dict):
+        return False, 0, f"Unexpected push response type: {type(obj).__name__}"
     err = str(obj.get("error") or obj.get("errorNullable") or "").strip()
-    has_err = bool(obj.get("hasError")) or bool(err)
-    ver = int(obj.get("versionNumber") or obj.get("versionNumberNullable") or 0)
+    has_err = bool(obj.get("hasError")) or bool(obj.get("hasErrorNullable")) or bool(err)
+    try:
+        ver = int(obj.get("versionNumber") or obj.get("versionNumberNullable") or 0)
+    except (TypeError, ValueError):
+        ver = 0
     if has_err or ver <= 0:
         return False, ver, err or f"versionNumber={ver}"
     return True, ver, ""
@@ -106,15 +118,13 @@ def build_kaggle_push_payload(
 
 
 def push_kaggle_kernel(username: str, api_key: str, payload: bytes) -> str:
-    """Push a Kaggle kernel notebook using pure-Python stdlib HTTP Basic Auth."""
-    auth = base64.b64encode(f"{username}:{api_key}".encode("utf-8")).decode("ascii")
+    """Push a Kaggle kernel notebook using pure-Python stdlib HTTP Basic or KGAT Bearer auth."""
+    hdr = _auth_header(username, api_key)
+    hdr["Content-Type"] = "application/json"
     req = urllib.request.Request(
         "https://www.kaggle.com/api/v1/kernels/push",
         data=payload,
-        headers={
-            "Authorization": f"Basic {auth}",
-            "Content-Type": "application/json",
-        },
+        headers=hdr,
         method="POST",
     )
     with urllib.request.urlopen(req, timeout=30) as resp:
@@ -123,9 +133,8 @@ def push_kaggle_kernel(username: str, api_key: str, payload: bytes) -> str:
 
 def fetch_kaggle_status(username: str, api_key: str, slug_suffix: str) -> str:
     """Fetch lowercase status string for a Kaggle kernel slug."""
-    auth = base64.b64encode(f"{username}:{api_key}".encode("utf-8")).decode("ascii")
     url = f"https://www.kaggle.com/api/v1/kernels/status?userName={username}&kernelSlug={slug_suffix}"
-    req = urllib.request.Request(url, headers={"Authorization": f"Basic {auth}"})
+    req = urllib.request.Request(url, headers=_auth_header(username, api_key))
     with urllib.request.urlopen(req, timeout=20) as resp:
         obj = json.loads(resp.read().decode("utf-8", errors="replace"))
     return str(obj.get("status", "?")).lower()
@@ -149,8 +158,8 @@ def wait_stagger_before_slot_b(
             if st != "queued":
                 print(f"[GO] Slot A status is '{st}' -> proceeding to push Slot B.", flush=True)
                 return
-        except Exception:
-            pass
+        except Exception as exc:
+            print(f"[GO] Status poll warning for {slot_a_slug}: {exc}", file=sys.stderr, flush=True)
 
 
 def run_step(cmd: list[str], cwd: pathlib.Path) -> None:
@@ -285,8 +294,10 @@ def main(argv: Optional[list[str]] = None) -> int:
             "--ghost-timeout", str(args.ghost_timeout),
             "--repo", str(repo),
         ]
-        if args.slot_b_config.strip():
-            watch_cmd.extend(["--slot-b-config", args.slot_b_config.strip()])
+        if args.dual_arm:
+            watch_cmd.append("--dual-arm")
+        if args.slot_b_config.strip() or args.dual_arm:
+            watch_cmd.extend(["--slot-b-config", slot_b_rel])
         run_step(watch_cmd, cwd=repo)
     return 0
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Jumpvex v3.2 — Hardened Scope-Aware Zero-GC Hot-Path Linter.
+Jumpvex v3.2 -- Hardened Scope-Aware Zero-GC Hot-Path Linter.
 
 Inspects BOTH:
   - `git diff HEAD -U0 -- app/src/main/` (staged + unstaged changes)
@@ -15,6 +15,7 @@ per-frame/audio functions (`analyze`, `process*`, `extract*`, `onAudio*`, `infer
 any function preceded by `// @HotPath`, or all functions in a file marked `// @HotPathFile`.
 """
 
+import os
 import re
 import subprocess
 import sys
@@ -70,20 +71,10 @@ INTERP_RE = re.compile(r'"[^"\n]*\$[a-zA-Z_{][^"\n]*"')
 HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
 
 
-def get_changed_lines() -> dict[str, set[int]]:
-    """Return {filepath: set(1-based added/new line numbers)} for diff HEAD + untracked files."""
-    changed: dict[str, set[int]] = {}
-
-    # 1. Staged + unstaged diff against HEAD
-    proc = subprocess.run(
-        ["git", "diff", "HEAD", "-U0", "--", "app/src/main/"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+def _parse_git_diff_lines(stdout: str, changed: dict[str, set[int]]) -> None:
     cur_file = None
     cur_line = 0
-    for line in proc.stdout.splitlines():
+    for line in stdout.splitlines():
         if line.startswith("+++ b/"):
             cur_file = line[6:].strip()
             changed.setdefault(cur_file, set())
@@ -94,6 +85,21 @@ def get_changed_lines() -> dict[str, set[int]]:
         elif line.startswith("+") and not line.startswith("+++") and cur_file:
             changed[cur_file].add(cur_line)
             cur_line += 1
+
+
+def get_changed_lines() -> dict[str, set[int]]:
+    """Return {filepath: set(1-based added/new line numbers)} for diff HEAD + untracked files,
+    falling back to GITHUB_BASE_REF or HEAD~1..HEAD on clean CI checkouts."""
+    changed: dict[str, set[int]] = {}
+
+    # 1. Staged + unstaged diff against HEAD
+    proc = subprocess.run(
+        ["git", "diff", "HEAD", "-U0", "--", "app/src/main/"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    _parse_git_diff_lines(proc.stdout, changed)
 
     # 2. New untracked files under app/src/main/
     untracked = subprocess.run(
@@ -111,16 +117,72 @@ def get_changed_lines() -> dict[str, set[int]]:
             total = len(p.read_text(encoding="utf-8", errors="ignore").splitlines())
             changed[rel] = set(range(1, total + 1))
 
+    # 3. Clean working tree fallback (e.g. GitHub Actions CI on committed HEAD)
+    if not changed:
+        base_ref = os.environ.get("GITHUB_BASE_REF", "").strip()
+        fallback_specs: list[str] = []
+        if base_ref:
+            fallback_specs.extend([f"origin/{base_ref}...HEAD", f"{base_ref}...HEAD"])
+        fallback_specs.append("HEAD~1..HEAD")
+        for diff_spec in fallback_specs:
+            fb = subprocess.run(
+                ["git", "diff", diff_spec, "-U0", "--", "app/src/main/"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if fb.returncode == 0:
+                _parse_git_diff_lines(fb.stdout, changed)
+                break
+
     return changed
 
 
+def _strip_comments_and_strings_stateful(line: str, in_block_comment: bool) -> tuple[str, bool]:
+    """Strip /* ... */ block comments, // line comments, and string literals across lines."""
+    out: list[str] = []
+    i = 0
+    n = len(line)
+    while i < n:
+        if in_block_comment:
+            end_idx = line.find("*/", i)
+            if end_idx == -1:
+                return "".join(out), True
+            in_block_comment = False
+            out.append(" ")
+            i = end_idx + 2
+            continue
+        ch = line[i]
+        if ch == '"':
+            out.append('""')
+            i += 1
+            while i < n:
+                if line[i] == "\\" and i + 1 < n:
+                    i += 2
+                elif line[i] == '"':
+                    i += 1
+                    break
+                else:
+                    i += 1
+            continue
+        if ch == "/" and i + 1 < n:
+            nxt = line[i + 1]
+            if nxt == "/":
+                break
+            if nxt == "*":
+                in_block_comment = True
+                out.append(" ")
+                i += 2
+                continue
+        out.append(ch)
+        i += 1
+    return "".join(out), in_block_comment
+
+
 def strip_comments_and_strings(line: str) -> str:
-    """Strip // line comments and simple string literals for safe brace/token scanning."""
-    line = re.sub(r'"(?:\\.|[^"\\])*"', '""', line)
-    idx = line.find("//")
-    if idx != -1:
-        line = line[:idx]
-    return line
+    """Strip /* ... */ block comments, // line comments, and simple string literals."""
+    cleaned, _ = _strip_comments_and_strings_stateful(line, False)
+    return cleaned
 
 
 def has_interpolation(line: str) -> bool:
@@ -154,14 +216,16 @@ def lint_file(path: Path, target_lines: set[int]) -> list[str]:
     in_ignored_block = False
     ignored_start_depth = -1
     pending_hot_annotation = False
+    in_block_comment = False
 
     lines = text.splitlines()
     for lineno, raw_line in enumerate(lines, start=1):
         stripped = raw_line.strip()
-        if HOT_PATH_TAG_RE.search(raw_line):
+        was_in_block_comment = in_block_comment
+        if not was_in_block_comment and HOT_PATH_TAG_RE.search(raw_line):
             pending_hot_annotation = True
 
-        code = strip_comments_and_strings(raw_line)
+        code, in_block_comment = _strip_comments_and_strings_stateful(raw_line, in_block_comment)
         open_braces = code.count("{")
         close_braces = code.count("}")
 
@@ -179,9 +243,10 @@ def lint_file(path: Path, target_lines: set[int]) -> list[str]:
 
         if not in_hot_func and not in_ignored_block and not in_single_expr_hot:
             if INIT_OR_CTOR_RE.search(code):
-                in_ignored_block = True
-                ignored_start_depth = brace_depth
                 pending_hot_annotation = False
+                if open_braces > 0:
+                    in_ignored_block = True
+                    ignored_start_depth = brace_depth
             elif HOT_FUNC_RE.search(code) or ((pending_hot_annotation or has_hot_file_tag) and ANY_FUNC_RE.search(code)):
                 if open_braces == 0 and SINGLE_EXPR_RE.search(code):
                     in_single_expr_hot = True
@@ -193,7 +258,7 @@ def lint_file(path: Path, target_lines: set[int]) -> list[str]:
                 pending_hot_annotation = False
 
         if (in_hot_func or in_single_expr_hot) and not in_ignored_block and lineno in target_lines:
-            if FORBIDDEN_RE.search(code) or has_interpolation(raw_line):
+            if FORBIDDEN_RE.search(code) or (bool(code.strip()) and has_interpolation(raw_line)):
                 violations.append(f"{path.as_posix()}:{lineno}: {stripped}")
 
         brace_depth += open_braces - close_braces

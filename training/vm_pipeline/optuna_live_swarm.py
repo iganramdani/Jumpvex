@@ -39,6 +39,34 @@ def append_log(log_path: Path, msg: str) -> None:
         f.write(f"[{utc_now()}] {msg}\n")
 
 
+def _evaluate_live_bce_loss(
+    model: torch.nn.Module,
+    records: list[dict],
+    norm_mean: np.ndarray,
+    norm_std: np.ndarray,
+) -> float:
+    """Evaluate comparable positive-weighted BCE loss for a Live model across records."""
+    model.eval()
+    pos_w = torch.ones(tv18.NUM_OUTPUTS, dtype=torch.float32)
+    pos_w[0] = 3.0
+    pos_w[1] = 2.5
+    pos_w[2] = 2.5
+    safe_std = np.maximum(norm_std, 1e-4)
+    total_loss = 0.0
+    count = 0
+    with torch.no_grad():
+        for r in records:
+            x_norm = np.clip((r["feats"] - norm_mean) / safe_std, -8.0, 8.0)
+            y_np = tv18.build_count_calibrated_targets(r)
+            x_t = torch.tensor(x_norm, dtype=torch.float32).unsqueeze(0)
+            y_t = torch.tensor(y_np, dtype=torch.float32).unsqueeze(0)
+            logits = model(x_t)
+            loss = torch.nn.functional.binary_cross_entropy_with_logits(logits, y_t, pos_weight=pos_w)
+            total_loss += float(loss.item())
+            count += 1
+    return total_loss / max(count, 1)
+
+
 def precompute_teacher_and_profile(
     features_bin: Path,
     best_ckpts: Path,
@@ -123,9 +151,14 @@ def try_promote_or_soup(
             best_score = -999999.0
             if best_metrics_path.exists():
                 try:
-                    best_score = float(json.loads(best_metrics_path.read_text())["live_score"])
-                except Exception:
-                    pass
+                    best_score = float(json.loads(best_metrics_path.read_text(encoding="utf-8"))["live_score"])
+                except Exception as exc:
+                    append_log(
+                        log_path,
+                        f"WARNING: Failed to read/parse {best_metrics_path} ({type(exc).__name__}: {exc}); "
+                        f"skipping promotion for w{worker_id} trial#{trial_num} to avoid clobbering existing best metrics.",
+                    )
+                    return cand_score
 
             soup_pool_dir.mkdir(parents=True, exist_ok=True)
             promoted = False
@@ -177,14 +210,15 @@ def try_promote_or_soup(
                                 soup_sd[k] = v.clone()
                         model.load_state_dict(soup_sd)
                         sv, ss, sdet, sgt, _ = tv18.evaluate_metrics(model, records, norm_mean, norm_std, is_live=True, thresh=0.48)
-                        ssc = 0.55 * ss + 0.45 * sv - 8.0 * cand_loss
+                        soup_loss = _evaluate_live_bce_loss(model, records, norm_mean, norm_std)
+                        ssc = 0.55 * ss + 0.45 * sv - 8.0 * soup_loss
                         if ssc > best_soup_sc:
                             best_soup_sc = ssc
                             best_soup_sd = soup_sd
-                            best_soup_tuple = (sv, ss, sdet, sgt, alpha)
+                            best_soup_tuple = (sv, ss, sdet, sgt, alpha, soup_loss)
 
                     if best_soup_sd is not None and best_soup_tuple is not None:
-                        sv, ss, sdet, sgt, alpha = best_soup_tuple
+                        sv, ss, sdet, sgt, alpha, soup_loss = best_soup_tuple
                         model.load_state_dict(best_soup_sd)
                         torch.save(best_soup_sd, best_ckpts / "live_jvx8.pt")
                         tv18.export_jvx8(model, norm_mean, norm_std, best_models / "live_causal_v18.jvxmodel")
@@ -193,6 +227,7 @@ def try_promote_or_soup(
                         soup_metrics["live_vol_acc"] = round(sv, 4)
                         soup_metrics["live_strict_acc"] = round(ss, 4)
                         soup_metrics["live_det"] = sdet
+                        soup_metrics["live_loss"] = round(soup_loss, 5)
                         soup_metrics["live_score"] = round(best_soup_sc, 4)
                         best_metrics_path.write_text(json.dumps(soup_metrics, indent=2), encoding="utf-8")
                         append_log(

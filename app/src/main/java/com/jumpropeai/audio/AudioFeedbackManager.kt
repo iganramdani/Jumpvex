@@ -103,8 +103,10 @@ class AudioFeedbackManager(context: Context) {
 
     private val utteranceListener = object : UtteranceProgressListener() {
         override fun onStart(utteranceId: String?) {
-            if (!released.get() && utteranceId != null && utteranceId == activeUtteranceId) {
-                isSpeaking = true
+            synchronized(coachLock) {
+                if (!released.get() && utteranceId != null && utteranceId == activeUtteranceId) {
+                    isSpeaking = true
+                }
             }
         }
 
@@ -122,9 +124,9 @@ class AudioFeedbackManager(context: Context) {
         }
 
         override fun onStop(utteranceId: String?, interrupted: Boolean) {
-            if (!interrupted) {
-                onUtteranceFinished(utteranceId)
-            }
+            // Safe even when interrupted=true because activeUtteranceId is updated atomically
+            // under coachLock before QUEUE_FLUSH, so preempted utterances will not match.
+            onUtteranceFinished(utteranceId)
         }
     }
 
@@ -253,10 +255,10 @@ class AudioFeedbackManager(context: Context) {
     private fun speakWithPriority(text: String, priority: VoiceCuePriority) {
         if (!isTtsReady || released.get()) return
         val nowMs = SystemClock.elapsedRealtime()
-        var utteranceIdToSpeak: String? = null
+        var shouldAbandonFocus = false
 
         synchronized(coachLock) {
-            if (released.get()) return
+            if (!isTtsReady || released.get()) return
             if (!passesCooldownLocked(priority, nowMs)) return
 
             if (!isSpeaking || priority.level > activeSpeechPriority) {
@@ -268,7 +270,9 @@ class AudioFeedbackManager(context: Context) {
                 if (priority == VoiceCuePriority.SESSION_CRITICAL) {
                     clearPendingLocked()
                 }
-                utteranceIdToSpeak = id
+                if (!dispatchSpeakLocked(text, id)) {
+                    shouldAbandonFocus = true
+                }
             } else if (priority.level >= pendingPriority) {
                 pendingText = text
                 pendingPriority = priority.level
@@ -276,9 +280,8 @@ class AudioFeedbackManager(context: Context) {
             }
         }
 
-        val id = utteranceIdToSpeak
-        if (id != null) {
-            dispatchSpeak(text, id)
+        if (shouldAbandonFocus) {
+            abandonTransientDuckFocus()
         }
     }
 
@@ -312,8 +315,6 @@ class AudioFeedbackManager(context: Context) {
             return
         }
         val nowMs = SystemClock.elapsedRealtime()
-        var nextText: String? = null
-        var nextUtteranceId: String? = null
         var shouldAbandonFocus = false
 
         synchronized(coachLock) {
@@ -334,8 +335,9 @@ class AudioFeedbackManager(context: Context) {
                     isSpeaking = true
                     activeSpeechPriority = queuedPriority
                     activeUtteranceId = newId
-                    nextText = queued
-                    nextUtteranceId = newId
+                    if (!dispatchSpeakLocked(queued, newId)) {
+                        shouldAbandonFocus = true
+                    }
                 } else {
                     isSpeaking = false
                     activeSpeechPriority = 0
@@ -350,50 +352,41 @@ class AudioFeedbackManager(context: Context) {
             }
         }
 
-        val toSpeak = nextText
-        val toSpeakId = nextUtteranceId
-        if (toSpeak != null && toSpeakId != null) {
-            dispatchSpeak(toSpeak, toSpeakId)
-        } else if (shouldAbandonFocus) {
-            abandonTransientDuckFocus()
-        }
-    }
-
-    private fun clearSpeechStateIfActive(utteranceId: String) {
-        var shouldAbandonFocus = false
-        synchronized(coachLock) {
-            if (activeUtteranceId == utteranceId) {
-                isSpeaking = false
-                activeSpeechPriority = 0
-                activeUtteranceId = null
-                shouldAbandonFocus = true
-            }
-        }
         if (shouldAbandonFocus) {
             abandonTransientDuckFocus()
         }
     }
 
-    private fun dispatchSpeak(text: String, utteranceId: String) {
+    private fun clearSpeechStateLocked(utteranceId: String) {
+        if (activeUtteranceId == utteranceId) {
+            isSpeaking = false
+            activeSpeechPriority = 0
+            activeUtteranceId = null
+        }
+    }
+
+    private fun dispatchSpeakLocked(text: String, utteranceId: String): Boolean {
         if (!isTtsReady || released.get()) {
-            clearSpeechStateIfActive(utteranceId)
-            return
+            clearSpeechStateLocked(utteranceId)
+            return false
         }
         val engine = tts
         if (engine == null) {
-            clearSpeechStateIfActive(utteranceId)
-            return
+            clearSpeechStateLocked(utteranceId)
+            return false
         }
         if (activeUtteranceId != utteranceId) {
-            return
+            return false
         }
         requestTransientDuckFocus()
         val result = runCatching {
             engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
         }.getOrDefault(TextToSpeech.ERROR)
         if (result != TextToSpeech.SUCCESS) {
-            clearSpeechStateIfActive(utteranceId)
+            clearSpeechStateLocked(utteranceId)
+            return false
         }
+        return true
     }
 
     private fun requestTransientDuckFocus() {
@@ -441,14 +434,15 @@ class AudioFeedbackManager(context: Context) {
     fun release() {
         if (!released.compareAndSet(false, true)) return
         isTtsReady = false
+        val engine: TextToSpeech?
         synchronized(coachLock) {
             isSpeaking = false
             activeSpeechPriority = 0
             activeUtteranceId = null
             clearPendingLocked()
+            engine = tts
+            tts = null
         }
-        val engine = tts
-        tts = null
         runCatching { engine?.setOnUtteranceProgressListener(null) }
         runCatching { engine?.stop() }
         runCatching { engine?.shutdown() }

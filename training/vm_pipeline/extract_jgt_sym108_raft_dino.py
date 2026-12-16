@@ -125,12 +125,31 @@ def resolve_mp4(stem: str, mp4_index: dict[str, Path]) -> Path | None:
     return None
 
 
-def load_pose_boxes(tsv_path: Path) -> tuple[np.ndarray, np.ndarray] | tuple[None, None]:
+def probe_video_size(mp4_path: Path) -> tuple[int, int] | None:
+    """Return (width, height) in pixels from MP4 video header, or None if unavailable."""
+    import cv2
+
+    cap = cv2.VideoCapture(str(mp4_path))
+    if not cap.isOpened():
+        return None
+    w = int(round(float(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 0.0)))
+    h = int(round(float(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0.0)))
+    cap.release()
+    if w > 0 and h > 0:
+        return (w, h)
+    return None
+
+
+def load_pose_boxes(
+    tsv_path: Path,
+    frame_size: tuple[float, float] | None = None,
+) -> tuple[np.ndarray, np.ndarray] | tuple[None, None]:
     """Load per-frame normalized [x_min, x_max, head_y, sh_y, hip_y, ankle_y] in [0, 1]."""
     if not tsv_path.exists():
         return None, None
-    ts_list: list[float] = []
-    box_list: list[list[float]] = []
+    raw_rows: list[tuple[float, dict[str, tuple[float, float, float]]]] = []
+    max_abs_x = 0.0
+    max_abs_y = 0.0
     with open(tsv_path, "r", encoding="utf-8") as f:
         for line in f:
             parts = line.strip().split("\t")
@@ -140,7 +159,7 @@ def load_pose_boxes(tsv_path: Path) -> tuple[np.ndarray, np.ndarray] | tuple[Non
                 t_sec = float(parts[0]) / 1000.0
             except ValueError:
                 continue
-            pts: dict[str, tuple[float, float, float]] = {}
+            raw_pts: dict[str, tuple[float, float, float]] = {}
             for tok in parts[1:]:
                 if ":" not in tok:
                     continue
@@ -149,36 +168,61 @@ def load_pose_boxes(tsv_path: Path) -> tuple[np.ndarray, np.ndarray] | tuple[Non
                     vals = v.split(",")
                     if len(vals) >= 3:
                         try:
-                            x = float(vals[0]) / 1000.0
-                            y = float(vals[1]) / 1000.0
+                            rx = float(vals[0])
+                            ry = float(vals[1])
                             vis = float(vals[2])
-                            if math.isfinite(x) and math.isfinite(y) and vis >= 0.15:
-                                pts[k] = (max(0.0, min(1.0, x)), max(0.0, min(1.0, y)), vis)
+                            if math.isfinite(rx) and math.isfinite(ry) and vis >= 0.15:
+                                raw_pts[k] = (rx, ry, vis)
+                                max_abs_x = max(max_abs_x, abs(rx))
+                                max_abs_y = max(max_abs_y, abs(ry))
                         except ValueError:
                             pass
-            if len(pts) < 4:
-                continue
-            xs = [p[0] for p in pts.values()]
-            x_min = max(0.0, min(xs))
-            x_max = min(1.0, max(xs))
-            if x_max - x_min < 0.08:
-                cx = 0.5 * (x_min + x_max)
-                x_min = max(0.0, cx - 0.08)
-                x_max = min(1.0, cx + 0.08)
+            if len(raw_pts) >= 4:
+                raw_rows.append((t_sec, raw_pts))
 
-            def _avg_y(names: tuple[str, ...], fallback: float) -> float:
-                ys = [pts[n][1] for n in names if n in pts]
-                return float(sum(ys) / len(ys)) if ys else fallback
+    if len(raw_rows) < 2:
+        return None, None
 
-            sh_y = _avg_y(("LEFT_SHOULDER", "RIGHT_SHOULDER"), 0.28)
-            head_y = _avg_y(("NOSE",), max(0.05, sh_y - 0.10))
-            hip_y = _avg_y(("LEFT_HIP", "RIGHT_HIP"), min(0.75, sh_y + 0.25))
-            ankle_y = _avg_y(
-                ("LEFT_ANKLE", "RIGHT_ANKLE", "LEFT_HEEL", "RIGHT_HEEL", "LEFT_FOOT_INDEX", "RIGHT_FOOT_INDEX"),
-                min(0.95, hip_y + 0.30),
+    if max(max_abs_x, max_abs_y) <= 1.5:
+        scale_x, scale_y = 1.0, 1.0
+    elif frame_size is not None and frame_size[0] > 0 and frame_size[1] > 0:
+        scale_x, scale_y = float(frame_size[0]), float(frame_size[1])
+    else:
+        scale_x = max(1.0, max_abs_x)
+        scale_y = max(1.0, max_abs_y)
+
+    ts_list: list[float] = []
+    box_list: list[list[float]] = []
+    for t_sec, raw_pts in raw_rows:
+        pts: dict[str, tuple[float, float, float]] = {
+            k: (
+                max(0.0, min(1.0, rx / scale_x)),
+                max(0.0, min(1.0, ry / scale_y)),
+                vis,
             )
-            ts_list.append(t_sec)
-            box_list.append([x_min, x_max, head_y, sh_y, hip_y, ankle_y])
+            for k, (rx, ry, vis) in raw_pts.items()
+        }
+        xs = [p[0] for p in pts.values()]
+        x_min = max(0.0, min(xs))
+        x_max = min(1.0, max(xs))
+        if x_max - x_min < 0.08:
+            cx = 0.5 * (x_min + x_max)
+            x_min = max(0.0, cx - 0.08)
+            x_max = min(1.0, cx + 0.08)
+
+        def _avg_y(names: tuple[str, ...], fallback: float) -> float:
+            ys = [pts[n][1] for n in names if n in pts]
+            return float(sum(ys) / len(ys)) if ys else fallback
+
+        sh_y = _avg_y(("LEFT_SHOULDER", "RIGHT_SHOULDER"), 0.28)
+        head_y = _avg_y(("NOSE",), max(0.05, sh_y - 0.10))
+        hip_y = _avg_y(("LEFT_HIP", "RIGHT_HIP"), min(0.75, sh_y + 0.25))
+        ankle_y = _avg_y(
+            ("LEFT_ANKLE", "RIGHT_ANKLE", "LEFT_HEEL", "RIGHT_HEEL", "LEFT_FOOT_INDEX", "RIGHT_FOOT_INDEX"),
+            min(0.95, hip_y + 0.30),
+        )
+        ts_list.append(t_sec)
+        box_list.append([x_min, x_max, head_y, sh_y, hip_y, ankle_y])
 
     if len(ts_list) < 2:
         return None, None
@@ -506,7 +550,11 @@ def main() -> int:
             continue
 
         if need_r:
-            pose_ts, pose_boxes = load_pose_boxes(args.dataset_dir / "poses" / f"{stem}.tsv")
+            frame_size = probe_video_size(mp4_p)
+            pose_ts, pose_boxes = load_pose_boxes(
+                args.dataset_dir / "poses" / f"{stem}.tsv",
+                frame_size=frame_size,
+            )
             raft_arr = extract_raft_4ch(
                 raft_model,
                 raft_frames,

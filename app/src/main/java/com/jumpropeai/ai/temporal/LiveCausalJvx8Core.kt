@@ -55,6 +55,10 @@ class LiveCausalJvx8Core(
 
     companion object {
         const val EXPECTED_SCHEMA_VERSION = 2
+        private const val MIN_BLOCKS = 1
+        private const val MAX_BLOCKS = 16
+        private const val MIN_HIDDEN_DIM = 4
+        private const val MAX_HIDDEN_DIM = 256
 
         fun fromStream(
             stream: InputStream?,
@@ -109,23 +113,50 @@ class LiveCausalJvx8Core(
                 if (outHeads != TemporalOutput.NUM_OUTPUTS) {
                     error("JVX8 outHeads=$outHeads != TemporalOutput.NUM_OUTPUTS=${TemporalOutput.NUM_OUTPUTS}")
                 }
+                if (numBlocks !in MIN_BLOCKS..MAX_BLOCKS) {
+                    error("Unsupported JVX8 numBlocks=$numBlocks (expected $MIN_BLOCKS..$MAX_BLOCKS)")
+                }
+                if (hiddenDim !in MIN_HIDDEN_DIM..MAX_HIDDEN_DIM) {
+                    error("Unsupported JVX8 hiddenDim=$hiddenDim (expected $MIN_HIDDEN_DIM..$MAX_HIDDEN_DIM)")
+                }
 
-                fun readFloats(n: Int): FloatArray {
+                val hL = hiddenDim.toLong()
+                val expectedFloats = 2L * inChannels.toLong() +
+                    hL * inChannels.toLong() + hL +
+                    numBlocks.toLong() * (hL * 3L + hL + hL * hL + hL) +
+                    outHeads.toLong() * hL + outHeads.toLong()
+                val expectedBytes = expectedFloats * 4L
+                if (bb.remaining().toLong() < expectedBytes) {
+                    error("JVX8 payload truncated: remaining=${bb.remaining()} < expected=$expectedBytes bytes")
+                }
+
+                fun readFloats(n: Int, label: String): FloatArray {
                     val arr = FloatArray(n)
-                    for (i in 0 until n) arr[i] = bb.float
+                    for (i in 0 until n) {
+                        val v = bb.float
+                        if (!v.isFinite()) {
+                            error("Non-finite JVX8 parameter in $label[$i]")
+                        }
+                        arr[i] = v
+                    }
                     return arr
                 }
 
-                val normMean = readFloats(inChannels)
-                val normStd = readFloats(inChannels)
-                val stemW = readFloats(hiddenDim * inChannels)
-                val stemB = readFloats(hiddenDim)
-                val dw1 = Array(numBlocks) { readFloats(hiddenDim * 3) }
-                val db1 = Array(numBlocks) { readFloats(hiddenDim) }
-                val pw1 = Array(numBlocks) { readFloats(hiddenDim * hiddenDim) }
-                val pb1 = Array(numBlocks) { readFloats(hiddenDim) }
-                val headW = readFloats(outHeads * hiddenDim)
-                val headB = readFloats(outHeads)
+                val normMean = readFloats(inChannels, "normMean")
+                val normStd = readFloats(inChannels, "normStd")
+                for (c in 0 until inChannels) {
+                    if (normStd[c] <= 0f) {
+                        error("Invalid non-positive JVX8 normStd[$c]=${normStd[c]}")
+                    }
+                }
+                val stemW = readFloats(hiddenDim * inChannels, "stemW")
+                val stemB = readFloats(hiddenDim, "stemB")
+                val dw1 = Array(numBlocks) { b -> readFloats(hiddenDim * 3, "dw1[$b]") }
+                val db1 = Array(numBlocks) { b -> readFloats(hiddenDim, "db1[$b]") }
+                val pw1 = Array(numBlocks) { b -> readFloats(hiddenDim * hiddenDim, "pw1[$b]") }
+                val pb1 = Array(numBlocks) { b -> readFloats(hiddenDim, "pb1[$b]") }
+                val headW = readFloats(outHeads * hiddenDim, "headW")
+                val headB = readFloats(outHeads, "headB")
 
                 val w = Jvx8Weights(
                     inChannels, outHeads, numBlocks, hiddenDim,
@@ -197,7 +228,7 @@ class LiveCausalJvx8Core(
         val maskLegacyCh19 = cIn == FeatureFrame.LEGACY_V18_NUM_CHANNELS && x.size >= FeatureFrame.NUM_CHANNELS
         for (c in 0 until cIn) {
             // Do not leak 24-ch JVF8 ch[19] (ankleStanceWidthNorm) into legacy 20-ch opticalSubFootRopeEnergy slot.
-            val raw = if (maskLegacyCh19 && c == 19) 0f else x[c]
+            val raw = if (maskLegacyCh19 && c == 19) 0f else if (c < x.size) x[c] else 0f
             normBuf[c] = when {
                 raw.isNaN() -> 0f
                 raw == Float.POSITIVE_INFINITY -> 8f
@@ -280,14 +311,18 @@ class LiveCausalJvx8Core(
         // Pure Kotlin — zero native resources to release
     }
 
+    private fun finiteOrZero(v: Float): Float = if (v.isFinite()) v else 0f
+
     private fun deterministicFallback(f: FeatureFrame): TemporalOutput {
         val ch = f.channels
-        val hipLift = ch[0]
-        val audioZ = ch[17]
-        val optE = ch[18]
+        val hipLift = if (ch.isNotEmpty()) finiteOrZero(ch[0]) else 0f
+        val ankL = if (ch.size > 2) finiteOrZero(ch[2]) else 0f
+        val ankR = if (ch.size > 3) finiteOrZero(ch[3]) else 0f
+        val audioZ = if (ch.size > 17) finiteOrZero(ch[17]) else 0f
+        val optE = if (ch.size > 18) finiteOrZero(ch[18]) else 0f
         val jumpLogit = (hipLift * 4.5f + audioZ * 0.8f - 1.4f)
-        val leftLogit = (ch[2] * 3.5f + optE * 0.6f - 1.2f)
-        val rightLogit = (ch[3] * 3.5f + optE * 0.6f - 1.2f)
+        val leftLogit = (ankL * 3.5f + optE * 0.6f - 1.2f)
+        val rightLogit = (ankR * 3.5f + optE * 0.6f - 1.2f)
         val activeLogit = ((kotlin.math.abs(hipLift) + optE * 0.3f + audioZ * 0.3f) * 2.0f - 0.8f)
         outBuf.fill(0f)
         outBuf[0] = jumpLogit

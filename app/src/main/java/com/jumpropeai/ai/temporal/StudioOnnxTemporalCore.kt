@@ -32,7 +32,11 @@ class StudioOnnxTemporalCore private constructor(
     companion object {
         const val DEFAULT_CHUNK_FRAMES = 900  // ~30s @ 30 FPS (or 15s @ 60 FPS)
         const val DEFAULT_OVERLAP_FRAMES = 60 // ~2s overlap on each side
-        const val INTRA_OP_THREADS = 4
+        fun defaultIntraOpThreads(): Int =
+            if (Runtime.getRuntime().availableProcessors() <= 8) 2 else 4
+
+        val INTRA_OP_THREADS: Int
+            get() = defaultIntraOpThreads()
         const val SCHEMA_HASH_HEX_LENGTH = 16 // 8-byte SHA-256 prefix in hex
 
         private val HEX_16_REGEX = Regex("^[0-9a-fA-F]{16}$")
@@ -143,7 +147,7 @@ class StudioOnnxTemporalCore private constructor(
             return try {
                 val env = OrtEnvironment.getEnvironment()
                 session = OrtSession.SessionOptions().use { opts ->
-                    opts.setIntraOpNumThreads(INTRA_OP_THREADS)
+                    opts.setIntraOpNumThreads(defaultIntraOpThreads())
                     opts.setInterOpNumThreads(1)
                     opts.setMemoryPatternOptimization(true)
                     opts.setCPUArenaAllocator(false) // Minimize retained native arena RAM on 3-4 GB devices

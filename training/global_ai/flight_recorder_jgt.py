@@ -19,12 +19,38 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
 import subprocess
+import sys
 from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - non-POSIX fallback
+    fcntl = None  # type: ignore[assignment]
+
+
+def _atomic_write_text(path: Path, text: str) -> None:
+    """Atomically write UTF-8 text via PID-scoped temp file, fsync, and os.replace."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    try:
+        with tmp_path.open("w", encoding="utf-8") as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_path, path)
+    except Exception:
+        try:
+            if tmp_path.exists():
+                tmp_path.unlink()
+        except OSError:
+            pass
+        raise
 
 DEFAULT_RUNS_DIR = Path("training/global_ai/runs")
 DEFAULT_MD_OUT = Path(".agent/memory/JGT_TRAINING_LOG.md")
@@ -250,7 +276,8 @@ def load_all_runs(runs_dir: Path) -> list[dict[str, Any]]:
         for p in sorted(runs_dir.glob("*.json")):
             try:
                 records.append(json.loads(p.read_text(encoding="utf-8")))
-            except Exception:
+            except Exception as exc:
+                print(f"[JGT FlightRecorder] Skipping corrupt JSON {p}: {exc}", file=sys.stderr)
                 continue
     records.sort(key=lambda r: (str(r.get("timestamp_utc", "")), str(r.get("run_id", ""))))
     return records
@@ -359,11 +386,28 @@ def build_run_digest(
 
 def rebuild_jgt_training_log(runs_dir: Path, md_out: Path) -> int:
     """Deterministically rebuild `.agent/memory/JGT_TRAINING_LOG.md` from `runs/*.json`."""
+    md_out.parent.mkdir(parents=True, exist_ok=True)
+    lock_fh = None
+    if fcntl is not None:
+        lock_path = md_out.with_name(f".{md_out.name}.lock")
+        lock_fh = lock_path.open("a+", encoding="utf-8")
+        fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
+    try:
+        return _rebuild_jgt_training_log_unlocked(runs_dir, md_out)
+    finally:
+        if lock_fh is not None:
+            try:
+                fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
+            finally:
+                lock_fh.close()
+
+
+def _rebuild_jgt_training_log_unlocked(runs_dir: Path, md_out: Path) -> int:
     records = load_all_runs(runs_dir)
     champ = find_champion(records)
 
     lines = [
-        "# Jumpvex Global Teacher (JGT) Training Ledger (Auto-Generated — Do Not Edit Manually)",
+        "# Jumpvex Global Teacher (JGT) Training Ledger (Auto-Generated -- Do Not Edit Manually)",
         "",
         "> **ZERO-TRUST GOVERNANCE NOTICE:** Every Global AI (JGT) experiment (`COMPLETED`, `FAILED`, or `ABORTED`) is permanently archived in `training/global_ai/runs/*.json` and deterministically rendered here by `flight_recorder_jgt.py`. Strictly isolated from Mobile AI (`TRAINING_LOG.md`).",
         "",
@@ -482,8 +526,7 @@ def rebuild_jgt_training_log(runs_dir: Path, md_out: Path) -> int:
                 f"| `{vid}` | {cnt} | {hv.get('gt', '-')} | {hv.get('pred', '-')} | {hv.get('abs_err', '-')} |"
             )
 
-    md_out.parent.mkdir(parents=True, exist_ok=True)
-    md_out.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    _atomic_write_text(md_out, "\n".join(lines) + "\n")
     return len(records)
 
 
@@ -559,14 +602,13 @@ def main() -> int:
 
     args.runs_dir.mkdir(parents=True, exist_ok=True)
     out_file = args.runs_dir / f"{record['run_id']}.json"
-    out_file.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+    _atomic_write_text(out_file, json.dumps(record, indent=2) + "\n")
 
     total = rebuild_jgt_training_log(args.runs_dir, args.md_out)
 
     if args.digest_out is not None:
         digest = build_run_digest(record, parent_diff, champ_diff)
-        args.digest_out.parent.mkdir(parents=True, exist_ok=True)
-        args.digest_out.write_text(json.dumps(digest, indent=2) + "\n", encoding="utf-8")
+        _atomic_write_text(args.digest_out, json.dumps(digest, indent=2) + "\n")
 
     print(
         f"[JGT FlightRecorder] Saved {out_file} | strict={metrics.get('strict_acc')} "

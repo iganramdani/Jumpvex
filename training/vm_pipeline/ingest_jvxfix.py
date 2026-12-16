@@ -16,6 +16,7 @@ import hashlib
 import io
 import json
 import math
+import os
 import struct
 import sys
 from dataclasses import dataclass
@@ -198,7 +199,7 @@ def decode_jvxfix_bytes(
         offset += record_bytes
 
     label = LABEL_CODE_TO_NAME[label_code]
-    sample_id = f"jvxfix_{hashlib.sha256(compressed_bytes).hexdigest()[:12]}"
+    sample_id = f"jvxfix_{hashlib.sha256(raw).hexdigest()[:12]}"
     return DecodedJvxFix(
         sample_id=sample_id,
         schema_version=version,
@@ -292,10 +293,15 @@ def ingest_paths(
                 expected_schema_prefix=expected_prefix,
             )
             intervals.append(summarize_jvxfix(decoded))
-        except Exception:
+        except Exception as exc:
             if not skip_invalid:
                 raise
             rejected += 1
+            print(
+                f"[jvxfix] WARNING: skipped invalid file ({type(exc).__name__}: {exc})",
+                file=sys.stderr,
+                flush=True,
+            )
 
     hard_negatives = [r for r in intervals if r["interval_type"] == "hard_negative"]
     missed_jumps = [r for r in intervals if r["interval_type"] == "missed_jump"]
@@ -314,17 +320,42 @@ def ingest_paths(
 
 def write_summary_json(report: dict[str, Any], out_path: Path) -> Path:
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    tmp_path = out_path.with_name(f".{out_path.name}.{os.getpid()}.tmp")
+    try:
+        with tmp_path.open("w", encoding="utf-8") as fh:
+            fh.write(json.dumps(report, indent=2, sort_keys=True) + "\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_path, out_path)
+    except Exception:
+        if tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+        raise
     return out_path
 
 
 def write_summary_csv(intervals: list[dict[str, Any]], out_path: Path) -> Path:
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    with out_path.open("w", encoding="utf-8", newline="") as f:
-        writer = csv.DictWriter(f, fieldnames=list(CSV_COLUMNS), extrasaction="ignore")
-        writer.writeheader()
-        for row in intervals:
-            writer.writerow(row)
+    tmp_path = out_path.with_name(f".{out_path.name}.{os.getpid()}.tmp")
+    try:
+        with tmp_path.open("w", encoding="utf-8", newline="") as f:
+            writer = csv.DictWriter(f, fieldnames=list(CSV_COLUMNS), extrasaction="ignore")
+            writer.writeheader()
+            for row in intervals:
+                writer.writerow(row)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_path, out_path)
+    except Exception:
+        if tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+        raise
     return out_path
 
 

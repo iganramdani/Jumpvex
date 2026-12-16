@@ -290,6 +290,16 @@ def infer_studio_arch_from_state_dict(
         if mask_arr.shape[0] >= 24 and float(mask_arr[22]) == 0.0 and float(mask_arr[23]) == 0.0:
             mask_extra24 = True
 
+    if not cfg:
+        print(
+            "[ensemble] WARNING: Inferring Studio architecture from bare state_dict without "
+            "model_config/--config; using default hyperparameters "
+            "(shuffle_veto_scale=3.0, shuffle_veto_thresh=0.50, head_dropout=0.25, gate_bias_scale=0.0). "
+            "Pass --config to ensure exact training-time parity.",
+            file=sys.stderr,
+            flush=True,
+        )
+
     return {
         "in_ch": in_ch,
         "out_ch": out_ch,
@@ -345,7 +355,14 @@ def load_studio_fold_model(
 
     try:
         payload = torch.load(str(path), map_location=map_location, weights_only=True)
-    except Exception:
+    except Exception as exc:
+        print(
+            f"[ensemble] WARNING: torch.load(weights_only=True) failed for {path} "
+            f"({type(exc).__name__}: {exc}); falling back to weights_only=False. "
+            "Only load checkpoints from trusted sources.",
+            file=sys.stderr,
+            flush=True,
+        )
         payload = torch.load(str(path), map_location=map_location, weights_only=False)
 
     if isinstance(payload, torch.nn.Module):

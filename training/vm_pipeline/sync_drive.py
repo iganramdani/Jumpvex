@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Jumpvex AI Engine v18 — Google Drive Dataset Sync (`gdrive readonly`).
+Jumpvex AI Engine v18 -- Google Drive Dataset Sync (`gdrive readonly`).
 
 Pulls raw benchmark MP4s and IJRC Speed Sprint videos from Google Drive into a local
 VM cache (`training/cache/mp4s/`) and validates manifest integrity.
@@ -8,6 +8,7 @@ VM cache (`training/cache/mp4s/`) and validates manifest integrity.
 
 import argparse
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -20,9 +21,9 @@ def list_drive_folder(folder_id: str) -> list[tuple[str, str]]:
     res = subprocess.run(cmd, capture_output=True, text=True, check=True)
     items: list[tuple[str, str]] = []
     for line in res.stdout.splitlines():
-        parts = line.split()
-        if len(parts) >= 2 and parts[1].endswith(".mp4"):
-            items.append((parts[0], parts[1]))
+        m = re.match(r"^\s*(\S+)\s+(.+?\.mp4)(?:\s+.*|$)", line, re.IGNORECASE)
+        if m:
+            items.append((m.group(1), m.group(2).strip()))
     return items
 
 
@@ -30,8 +31,18 @@ def download_file(file_id: str, dest: Path) -> None:
     if dest.exists() and dest.stat().st_size > 10_000:
         return
     dest.parent.mkdir(parents=True, exist_ok=True)
-    cmd = ["gdrive", "readonly", "download", file_id, "--output", str(dest)]
-    subprocess.run(cmd, check=True)
+    tmp_dest = dest.with_name(f"{dest.name}.{os.getpid()}.part")
+    cmd = ["gdrive", "readonly", "download", file_id, "--output", str(tmp_dest)]
+    try:
+        subprocess.run(cmd, check=True)
+        os.replace(tmp_dest, dest)
+    except Exception:
+        if tmp_dest.exists():
+            try:
+                tmp_dest.unlink()
+            except OSError:
+                pass
+        raise
 
 
 def main() -> int:

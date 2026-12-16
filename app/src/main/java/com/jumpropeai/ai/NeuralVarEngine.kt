@@ -35,6 +35,12 @@ data class NeuralFramePrediction(
 object NeuralVarEngine {
 
     const val IN_CHANNELS = 16
+    private const val EXPECTED_OUT_CHANNELS = 2
+    private const val MIN_HID_CHANNELS = 4
+    private const val MAX_HID_CHANNELS = 256
+    private const val MIN_NUM_BLOCKS = 1
+    private const val MAX_NUM_BLOCKS = 16
+    private const val MAX_DILATION = 256
     private const val BI_MODEL_ASSET = "models/var_bitemporal_v7.jvxmodel"
     private const val CAUSAL_MODEL_ASSET = "models/live_causal_tcn_v7.jvxmodel"
 
@@ -89,60 +95,85 @@ object NeuralVarEngine {
         }.getOrNull()
 
         if (rawBytes == null || rawBytes.size < 32) return null
-        if (rawBytes[0] != 'J'.code.toByte() ||
-            rawBytes[1] != 'V'.code.toByte() ||
-            rawBytes[2] != 'X'.code.toByte() ||
-            rawBytes[3] != '7'.code.toByte()
-        ) {
-            return null
-        }
+        return runCatching {
+            if (rawBytes[0] != 'J'.code.toByte() ||
+                rawBytes[1] != 'V'.code.toByte() ||
+                rawBytes[2] != 'X'.code.toByte() ||
+                rawBytes[3] != '7'.code.toByte()
+            ) {
+                return@runCatching null
+            }
 
-        val bb = ByteBuffer.wrap(rawBytes, 4, rawBytes.size - 4).order(ByteOrder.LITTLE_ENDIAN)
-        val version = bb.int
-        if (version != 1) return null
-        val causal = bb.int == 1
-        val inCh = bb.int
-        val hidCh = bb.int
-        val outCh = bb.int
-        val numBlocks = bb.int
-        val dilations = IntArray(numBlocks) { bb.int }
+            val bb = ByteBuffer.wrap(rawBytes, 4, rawBytes.size - 4).order(ByteOrder.LITTLE_ENDIAN)
+            if (bb.remaining() < 24) return@runCatching null
+            val version = bb.int
+            if (version != 1) return@runCatching null
+            val causal = bb.int == 1
+            val inCh = bb.int
+            val hidCh = bb.int
+            val outCh = bb.int
+            val numBlocks = bb.int
+            if (inCh != IN_CHANNELS ||
+                outCh != EXPECTED_OUT_CHANNELS ||
+                hidCh !in MIN_HID_CHANNELS..MAX_HID_CHANNELS ||
+                numBlocks !in MIN_NUM_BLOCKS..MAX_NUM_BLOCKS
+            ) {
+                return@runCatching null
+            }
+            if (bb.remaining().toLong() < numBlocks.toLong() * 4L) return@runCatching null
+            val dilations = IntArray(numBlocks) { bb.int }
+            for (d in dilations) {
+                if (d !in 1..MAX_DILATION) return@runCatching null
+            }
 
-        fun readFloats(count: Int): FloatArray {
-            val out = FloatArray(count)
-            for (i in 0 until count) out[i] = bb.float
-            return out
-        }
+            val hidL = hidCh.toLong()
+            val expectedFloats = inCh.toLong() * hidL + hidL +
+                numBlocks.toLong() * (3L * hidL * hidL + hidL + hidL * hidL + hidL) +
+                hidL * outCh.toLong() + outCh.toLong()
+            val expectedBytes = expectedFloats * 4L
+            if (bb.remaining().toLong() < expectedBytes) return@runCatching null
 
-        val inW = readFloats(inCh * hidCh)
-        val inB = readFloats(hidCh)
-        val blockCw = Array(numBlocks) { FloatArray(0) }
-        val blockCb = Array(numBlocks) { FloatArray(0) }
-        val blockPw = Array(numBlocks) { FloatArray(0) }
-        val blockPb = Array(numBlocks) { FloatArray(0) }
-        for (b in 0 until numBlocks) {
-            blockCw[b] = readFloats(3 * hidCh * hidCh)
-            blockCb[b] = readFloats(hidCh)
-            blockPw[b] = readFloats(hidCh * hidCh)
-            blockPb[b] = readFloats(hidCh)
-        }
-        val outW = readFloats(hidCh * outCh)
-        val outB = readFloats(outCh)
+            fun readFloats(count: Int): FloatArray? {
+                val out = FloatArray(count)
+                for (i in 0 until count) {
+                    val v = bb.float
+                    if (!v.isFinite()) return null
+                    out[i] = v
+                }
+                return out
+            }
 
-        return JvxTcnWeights(
-            causal = causal,
-            inCh = inCh,
-            hidCh = hidCh,
-            outCh = outCh,
-            dilations = dilations,
-            inW = inW,
-            inB = inB,
-            blockCw = blockCw,
-            blockCb = blockCb,
-            blockPw = blockPw,
-            blockPb = blockPb,
-            outW = outW,
-            outB = outB
-        )
+            val inW = readFloats(inCh * hidCh) ?: return@runCatching null
+            val inB = readFloats(hidCh) ?: return@runCatching null
+            val blockCw = Array(numBlocks) { FloatArray(0) }
+            val blockCb = Array(numBlocks) { FloatArray(0) }
+            val blockPw = Array(numBlocks) { FloatArray(0) }
+            val blockPb = Array(numBlocks) { FloatArray(0) }
+            for (b in 0 until numBlocks) {
+                blockCw[b] = readFloats(3 * hidCh * hidCh) ?: return@runCatching null
+                blockCb[b] = readFloats(hidCh) ?: return@runCatching null
+                blockPw[b] = readFloats(hidCh * hidCh) ?: return@runCatching null
+                blockPb[b] = readFloats(hidCh) ?: return@runCatching null
+            }
+            val outW = readFloats(hidCh * outCh) ?: return@runCatching null
+            val outB = readFloats(outCh) ?: return@runCatching null
+
+            JvxTcnWeights(
+                causal = causal,
+                inCh = inCh,
+                hidCh = hidCh,
+                outCh = outCh,
+                dilations = dilations,
+                inW = inW,
+                inB = inB,
+                blockCw = blockCw,
+                blockCb = blockCb,
+                blockPw = blockPw,
+                blockPb = blockPb,
+                outW = outW,
+                outB = outB
+            )
+        }.getOrNull()
     }
 
     /**

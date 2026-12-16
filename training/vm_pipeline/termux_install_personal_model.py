@@ -15,6 +15,7 @@ import argparse
 import base64
 import hashlib
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -33,6 +34,48 @@ SUMMARY_NAME = "ai08_grouped_cv_summary_v20.json"
 META_NAME = "model_meta.json"
 
 
+def _auth_header(username: str, api_key: str) -> dict[str, str]:
+    if api_key.startswith("KGAT_"):
+        return {"Authorization": f"Bearer {api_key}"}
+    auth = base64.b64encode(f"{username}:{api_key}".encode("utf-8")).decode("ascii")
+    return {"Authorization": f"Basic {auth}"}
+
+
+def _atomic_write_text(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    try:
+        with tmp_path.open("w", encoding="utf-8") as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_path, path)
+    except Exception:
+        if tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+        raise
+
+
+def _atomic_copy_file(src: Path, dst: Path) -> None:
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = dst.with_name(f".{dst.name}.{os.getpid()}.tmp")
+    try:
+        shutil.copy2(src, tmp_path)
+        with tmp_path.open("rb") as fh:
+            os.fsync(fh.fileno())
+        os.replace(tmp_path, dst)
+    except Exception:
+        if tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+        raise
+
+
 def _extract_calibrated_meta(summary_path: Optional[Path], fallback_threshold: float, fallback_version: str) -> dict:
     threshold = float(fallback_threshold)
     model_version = fallback_version
@@ -41,16 +84,23 @@ def _extract_calibrated_meta(summary_path: Optional[Path], fallback_threshold: f
             obj = json.loads(summary_path.read_text(encoding="utf-8"))
             for key in ("unconstrained_best", "best_overall", "best_aggregate"):
                 blk = obj.get(key)
-                if isinstance(blk, dict) and "threshold" in blk:
-                    threshold = float(blk["threshold"])
-                    break
-            if "threshold" in obj and isinstance(obj["threshold"], (int, float)):
+                if isinstance(blk, dict):
+                    params = blk.get("parameters")
+                    cand = (
+                        params.get("threshold")
+                        if isinstance(params, dict) and "threshold" in params
+                        else blk.get("threshold")
+                    )
+                    if isinstance(cand, (int, float)) and not isinstance(cand, bool):
+                        threshold = float(cand)
+                        break
+            if "threshold" in obj and isinstance(obj["threshold"], (int, float)) and not isinstance(obj["threshold"], bool):
                 threshold = float(obj["threshold"])
             exp_id = str(obj.get("experiment_id") or "").strip()
             if exp_id:
                 model_version = exp_id
-        except Exception:
-            pass
+        except Exception as exc:
+            print(f"[MODEL] Warning: failed to parse summary {summary_path}: {exc}", file=sys.stderr)
     threshold = max(0.20, min(0.85, threshold))
     return {
         "threshold": round(threshold, 4),
@@ -95,16 +145,15 @@ def install_from_zip(
             raise FileNotFoundError(f"Zip {zip_path.name} must contain both {ONNX_NAME} and {JVX9_NAME}")
         _verify_model_files(found[ONNX_NAME], found[JVX9_NAME])
 
-        shutil.copy2(found[ONNX_NAME], assets_dir / ONNX_NAME)
-        shutil.copy2(found[JVX9_NAME], assets_dir / JVX9_NAME)
+        _atomic_copy_file(found[ONNX_NAME], assets_dir / ONNX_NAME)
+        _atomic_copy_file(found[JVX9_NAME], assets_dir / JVX9_NAME)
         meta = _extract_calibrated_meta(found.get(SUMMARY_NAME), fallback_threshold, fallback_version)
-        (assets_dir / META_NAME).write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
+        _atomic_write_text(assets_dir / META_NAME, json.dumps(meta, indent=2) + "\n")
         return meta
 
 
 def _download_kaggle_bundle_zip(username: str, api_key: str, slug: str, version: Optional[int], dst_zip: Path) -> Path:
-    auth = base64.b64encode(f"{username}:{api_key}".encode("utf-8")).decode("ascii")
-    hdr = {"Authorization": f"Basic {auth}"}
+    hdr = _auth_header(username, api_key)
     params = {"userName": username, "kernelSlug": slug}
     if version is not None and version > 0:
         params["kernelVersion"] = str(version)
@@ -168,19 +217,21 @@ def main(argv: Optional[list[str]] = None) -> int:
     if args.push_and_build:
         br = args.branch.strip()
         subprocess.run(["git", "checkout", "-B", br], cwd=str(repo), check=True)
-        subprocess.run(
-            ["git", "add", str(ASSETS_REL / ONNX_NAME), str(ASSETS_REL / JVX9_NAME), str(ASSETS_REL / META_NAME)],
-            cwd=str(repo),
-            check=True,
-        )
-        subprocess.run(
-            ["git", "commit", "-m", f"chore(personal): install {meta['model_version']} model for personal APK"],
-            cwd=str(repo),
-            check=True,
-        )
-        subprocess.run(["git", "push", "-f", "origin", br], cwd=str(repo), check=True)
-        subprocess.run(["gh", "workflow", "run", "release.yml", "--ref", br], cwd=str(repo), check=True)
-        subprocess.run(["git", "checkout", "main"], cwd=str(repo), check=True)
+        try:
+            subprocess.run(
+                ["git", "add", str(ASSETS_REL / ONNX_NAME), str(ASSETS_REL / JVX9_NAME), str(ASSETS_REL / META_NAME)],
+                cwd=str(repo),
+                check=True,
+            )
+            subprocess.run(
+                ["git", "commit", "-m", f"chore(personal): install {meta['model_version']} model for personal APK"],
+                cwd=str(repo),
+                check=True,
+            )
+            subprocess.run(["git", "push", "-f", "origin", br], cwd=str(repo), check=True)
+            subprocess.run(["gh", "workflow", "run", "release.yml", "--ref", br], cwd=str(repo), check=True)
+        finally:
+            subprocess.run(["git", "checkout", "main"], cwd=str(repo), check=False)
         print(f"[MODEL] Pushed branch '{br}', triggered Jumpvex Android CI & Release, and switched back to main!")
     return 0
 

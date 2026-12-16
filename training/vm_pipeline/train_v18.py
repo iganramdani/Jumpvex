@@ -437,10 +437,17 @@ def apply_biomechanical_augment(
                 raw_ep[:, 12] = 0.35 * torch.sin(phase)
                 raw_ep[:, 16] = 0.30 * torch.clamp(torch.sin(phase), min=0.0)
                 raw_ep[:, 17] = 0.80 * raw_ep[:, 16]
-                raw_ep[:, 19] = 0.50 * torch.abs(torch.cos(phase))
+                # ch19: ankleStanceWidthNorm [0..6] (steady narrow standing stance)
+                raw_ep[:, 19] = 0.32 + 0.03 * torch.sin(0.5 * phase)
                 raw_ep[:, 0] = 0.008 * torch.sin(phase)
                 raw_ep[:, 2] = 0.006 * torch.sin(phase)
                 raw_ep[:, 3] = 0.006 * torch.sin(phase)
+                if ch >= 22:
+                    raw_ep[:, 20] = 0.15 + 0.25 * torch.sin(phase)      # wristMidYRelHip [-2.5, 3.0]
+                    raw_ep[:, 21] = 0.20 * torch.cos(phase)             # wristDiffYNorm [-3.0, 3.0]
+                if ch >= 24:
+                    raw_ep[:, 22] = 0.18 + 0.06 * torch.abs(torch.sin(phase))  # comVertKeRatio [0, 1]
+                    raw_ep[:, 23] = 0.55 + 0.08 * torch.sin(phase)      # elbowRelShoulderY [-2.0, 2.5]
             elif archetype == 1:
                 # Walking / stepping in place (alternating knees/ankles, planted hips, no whip)
                 freq = float(np.random.uniform(0.8, 1.8))
@@ -455,6 +462,14 @@ def apply_biomechanical_augment(
                 raw_ep[:, 7] = 0.50 * (r_step - l_step)
                 raw_ep[:, 0] = 0.018 * torch.sin(2.0 * phase)
                 raw_ep[:, 18] = 0.40 * torch.abs(torch.cos(phase))
+                # ch19: ankleStanceWidthNorm [0..6] (oscillating walking stride width)
+                raw_ep[:, 19] = 0.25 + 0.55 * torch.abs(torch.sin(phase))
+                if ch >= 22:
+                    raw_ep[:, 20] = -0.10 + 0.18 * torch.sin(phase)     # wristMidYRelHip [-2.5, 3.0]
+                    raw_ep[:, 21] = 0.32 * torch.sin(phase)             # wristDiffYNorm [-3.0, 3.0]
+                if ch >= 24:
+                    raw_ep[:, 22] = 0.15 + 0.10 * torch.abs(torch.sin(2.0 * phase))  # comVertKeRatio [0, 1]
+                    raw_ep[:, 23] = 0.62 + 0.06 * torch.cos(phase)      # elbowRelShoulderY [-2.0, 2.5]
             else:
                 # Bending down / picking up phone or rope
                 env = 0.5 * (1.0 - torch.cos(2.0 * np.pi * torch.linspace(0.0, 1.0, t_len, dtype=xb.dtype, device=xb.device)))
@@ -464,8 +479,23 @@ def apply_biomechanical_augment(
                 raw_ep[:, 6] = 0.15 + 1.15 * env
                 raw_ep[:, 10] = 0.55
                 raw_ep[:, 12] = 0.40 * env
+                # ch19: ankleStanceWidthNorm [0..6] (stable shoulder-width stance)
+                raw_ep[:, 19] = 0.50 + 0.04 * env
+                if ch >= 22:
+                    raw_ep[:, 20] = -0.15 - 0.85 * env                  # wristMidYRelHip [-2.5, 3.0]
+                    raw_ep[:, 21] = 0.25 * env                          # wristDiffYNorm [-3.0, 3.0]
+                if ch >= 24:
+                    raw_ep[:, 22] = 0.20 + 0.55 * env                   # comVertKeRatio [0, 1]
+                    raw_ep[:, 23] = 0.60 + 0.25 * env                   # elbowRelShoulderY [-2.0, 2.5]
 
             raw_ep.add_(torch.randn_like(raw_ep) * 0.006)
+            raw_ep[:, 19].clamp_(0.0, 6.0)
+            if ch >= 22:
+                raw_ep[:, 20].clamp_(-2.5, 3.0)
+                raw_ep[:, 21].clamp_(-3.0, 3.0)
+            if ch >= 24:
+                raw_ep[:, 22].clamp_(0.0, 1.0)
+                raw_ep[:, 23].clamp_(-2.0, 2.5)
             if use_norm:
                 x_aug[b] = torch.clamp((raw_ep - safe_mean) / safe_std, -8.0, 8.0)
             else:

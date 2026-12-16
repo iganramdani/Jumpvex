@@ -27,6 +27,19 @@ def _auth_header(username: str, api_key: str) -> dict[str, str]:
     return {"Authorization": f"Basic {tok}"}
 
 
+def _response_has_error(obj: dict) -> bool:
+    if not isinstance(obj, dict):
+        return True
+    status = str(obj.get("status") or "").strip().lower()
+    if status in ("error", "failed"):
+        return True
+    if bool(obj.get("hasError")) or bool(obj.get("hasErrorNullable")):
+        return True
+    if str(obj.get("error") or obj.get("errorNullable") or "").strip():
+        return True
+    return False
+
+
 def _api_json(url: str, headers: dict[str, str], body: dict | None = None, method: str = "POST") -> tuple[int, dict]:
     data = json.dumps(body).encode("utf-8") if body is not None else None
     hdr = dict(headers)
@@ -61,7 +74,7 @@ def upload_blob(username: str, api_key: str, file_path: pathlib.Path) -> str:
         "lastModifiedEpochSeconds": mtime,
     }
     code, init_obj = _api_json(init_url, hdr, init_body, method="POST")
-    if code not in (200, 201):
+    if code not in (200, 201) or _response_has_error(init_obj):
         raise RuntimeError(f"Kaggle blob init failed ({code}): {init_obj}")
 
     token = init_obj.get("token")
@@ -69,17 +82,17 @@ def upload_blob(username: str, api_key: str, file_path: pathlib.Path) -> str:
     if not token or not create_url:
         raise RuntimeError(f"Unexpected Kaggle blob init response: {init_obj}")
 
-    # Step 2: PUT raw zip bytes to signed GCS URL
-    raw_bytes = file_path.read_bytes()
-    put_req = urllib.request.Request(
-        create_url,
-        data=raw_bytes,
-        headers={"Content-Type": "application/octet-stream", "Content-Length": str(len(raw_bytes))},
-        method="PUT",
-    )
-    with urllib.request.urlopen(put_req, timeout=300) as resp:
-        if resp.status not in (200, 201):
-            raise RuntimeError(f"GCS PUT failed with HTTP {resp.status}")
+    # Step 2: Stream-upload zip file directly to signed GCS URL without loading full file into RAM
+    with file_path.open("rb") as fh:
+        put_req = urllib.request.Request(
+            create_url,
+            data=fh,
+            headers={"Content-Type": "application/octet-stream", "Content-Length": str(size)},
+            method="PUT",
+        )
+        with urllib.request.urlopen(put_req, timeout=300) as resp:
+            if resp.status not in (200, 201):
+                raise RuntimeError(f"GCS PUT failed with HTTP {resp.status}")
     return str(token)
 
 
@@ -133,7 +146,7 @@ def main() -> int:
         "files": files_spec,
     }
     code, resp = _api_json("https://www.kaggle.com/api/v1/datasets/create/new", hdr, new_payload, method="POST")
-    if code in (200, 201) and str(resp.get("status", "")).lower() != "error":
+    if code in (200, 201) and not _response_has_error(resp):
         print(f"CREATED Kaggle dataset: https://www.kaggle.com/datasets/{username}/{args.slug}", flush=True)
         return 0
 
@@ -149,7 +162,7 @@ def main() -> int:
         ver_payload,
         method="POST",
     )
-    if code2 in (200, 201) and str(resp2.get("status", "")).lower() != "error":
+    if code2 in (200, 201) and not _response_has_error(resp2):
         print(f"UPDATED Kaggle dataset version: https://www.kaggle.com/datasets/{username}/{args.slug}", flush=True)
         return 0
 

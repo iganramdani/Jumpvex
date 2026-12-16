@@ -139,11 +139,21 @@ pub struct RopePhaseKalmanSolver {
 }
 
 impl RopePhaseKalmanSolver {
-    pub const fn new(initial_rpm: f32) -> Self {
-        let rpm = if initial_rpm > 0.0 { initial_rpm } else { 120.0 };
+    pub fn new(initial_rpm: f32) -> Self {
+        let rpm = if initial_rpm.is_finite() && initial_rpm > 0.0 {
+            initial_rpm
+        } else {
+            120.0
+        };
+        let omega_raw = TAU * (rpm / 60.0);
+        let omega = if omega_raw.is_finite() {
+            omega_raw.clamp(TAU * 0.5, TAU * 12.0)
+        } else {
+            TAU * 12.0
+        };
         Self {
             theta: 0.0,
-            omega: TAU * (rpm / 60.0),
+            omega,
             p00: 0.25,
             p01: 0.0,
             p10: 0.0,
@@ -1317,10 +1327,27 @@ pub fn compute_dual_path_superflux_sfm(
         }
     }
 
-    let impact_superflux = flush_denormal(impact_sf);
-    let whoosh_superflux = flush_denormal(whoosh_sf);
+    let impact_superflux = if impact_sf.is_finite() {
+        flush_denormal(impact_sf)
+    } else if impact_sf.is_infinite() && impact_sf.is_sign_positive() {
+        f32::MAX
+    } else {
+        0.0
+    };
+    let whoosh_superflux = if whoosh_sf.is_finite() {
+        flush_denormal(whoosh_sf)
+    } else if whoosh_sf.is_infinite() && whoosh_sf.is_sign_positive() {
+        f32::MAX
+    } else {
+        0.0
+    };
     let sfm_weight = ((whoosh_sfm - 0.08) / 0.22).clamp(0.0, 1.0);
-    let sfm_gated_whoosh = flush_denormal(whoosh_superflux * sfm_weight);
+    let gated_raw = whoosh_superflux * sfm_weight;
+    let sfm_gated_whoosh = if gated_raw.is_finite() {
+        flush_denormal(gated_raw)
+    } else {
+        0.0
+    };
 
     DualPathSuperFluxResult {
         impact_superflux,
@@ -1560,6 +1587,12 @@ pub fn sparse_lk_track_points(
 // ============================================================================
 // Android JNI Bindings (Package: com.jumpropeai.nativebridge) — Zero-Panic
 // ============================================================================
+#[cfg(any(feature = "android", test))]
+#[inline]
+fn ranges_overlap_sizes(a: usize, len_a: usize, b: usize, len_b: usize) -> bool {
+    a < b.saturating_add(len_b) && b < a.saturating_add(len_a)
+}
+
 #[cfg(feature = "android")]
 mod android_jni {
     use super::*;
@@ -1653,6 +1686,11 @@ mod android_jni {
 
         let in_addr = in_ptr as usize;
         let out_addr = out_ptr as usize;
+        let in_bytes = req_bytes;
+        let out_bytes = req_bytes;
+        if out_addr != in_addr && ranges_overlap_sizes(in_addr, in_bytes, out_addr, out_bytes) {
+            return -5;
+        }
         let res = catch_unwind(|| {
             let in_p = in_addr as *const u8;
             let out_p = out_addr as *mut u8;
@@ -1906,11 +1944,6 @@ mod android_jni {
             1
         });
         res.unwrap_or(-4)
-    }
-
-    #[inline]
-    fn ranges_overlap_sizes(a: usize, len_a: usize, b: usize, len_b: usize) -> bool {
-        a < b.saturating_add(len_b) && b < a.saturating_add(len_a)
     }
 
     /// Zero-GC, Zero-Copy NV21 Y-plane ROI temporal diff & 50/60 Hz AC flicker guard ([CAM-01]).
@@ -2563,10 +2596,27 @@ mod android_jni {
                 }
             }
 
-            let imp_out = flush_denormal(impact_sf);
-            let who_out = flush_denormal(whoosh_sf);
+            let imp_out = if impact_sf.is_finite() {
+                flush_denormal(impact_sf)
+            } else if impact_sf.is_infinite() && impact_sf.is_sign_positive() {
+                f32::MAX
+            } else {
+                0.0
+            };
+            let who_out = if whoosh_sf.is_finite() {
+                flush_denormal(whoosh_sf)
+            } else if whoosh_sf.is_infinite() && whoosh_sf.is_sign_positive() {
+                f32::MAX
+            } else {
+                0.0
+            };
             let sfm_weight = ((whoosh_sfm - 0.08) / 0.22).clamp(0.0, 1.0);
-            let gated_who = flush_denormal(who_out * sfm_weight);
+            let gated_raw = who_out * sfm_weight;
+            let gated_who = if gated_raw.is_finite() {
+                flush_denormal(gated_raw)
+            } else {
+                0.0
+            };
 
             unsafe {
                 write_le_f32(out_rw, 0, imp_out);
@@ -3552,5 +3602,61 @@ mod tests {
         assert!(sf.whoosh_superflux.is_finite());
         assert!(sf.whoosh_sfm.is_finite());
         assert!(sf.sfm_gated_whoosh.is_finite());
+    }
+
+    #[test]
+    fn test_kalman_new_sanitizes_non_finite_and_clamps_omega() {
+        let default_omega = TAU * 2.0;
+        let min_omega = TAU * 0.5;
+        let max_omega = TAU * 12.0;
+
+        for invalid in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.0, -45.0] {
+            let kf = RopePhaseKalmanSolver::new(invalid);
+            assert!(kf.omega.is_finite());
+            assert!((kf.omega - default_omega).abs() < 1e-4);
+        }
+
+        let slow = RopePhaseKalmanSolver::new(5.0);
+        assert!((slow.omega - min_omega).abs() < 1e-4);
+
+        let fast = RopePhaseKalmanSolver::new(2000.0);
+        assert!((fast.omega - max_omega).abs() < 1e-4);
+
+        let extreme = RopePhaseKalmanSolver::new(f32::MAX);
+        assert!(extreme.omega.is_finite());
+        assert!((extreme.omega - max_omega).abs() < 1e-4);
+    }
+
+    #[test]
+    fn test_superflux_sfm_overflow_guards_against_inf_times_zero_nan() {
+        let prev = [0.0f32; 8];
+        // Two f32::MAX bins overflow f32 sum to +Inf while zero bins keep SFM <= 0.08 (sfm_weight == 0.0).
+        let curr = [f32::MAX, f32::MAX, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+        let sf = compute_dual_path_superflux_sfm(&curr, &prev, 0, 8, 0, 8, 1);
+        assert!(sf.impact_superflux.is_finite());
+        assert_eq!(sf.impact_superflux, f32::MAX);
+        assert!(sf.whoosh_superflux.is_finite());
+        assert_eq!(sf.whoosh_superflux, f32::MAX);
+        assert!(sf.whoosh_sfm.is_finite());
+        assert!(sf.sfm_gated_whoosh.is_finite());
+        assert_eq!(sf.sfm_gated_whoosh, 0.0);
+    }
+
+    #[test]
+    fn test_filter_series_shifted_overlap_policy() {
+        let bytes = 64usize;
+        let reject_shifted = |in_addr: usize, out_addr: usize| {
+            out_addr != in_addr && ranges_overlap_sizes(in_addr, bytes, out_addr, bytes)
+        };
+        // Exact in-place is safe and allowed.
+        assert!(!reject_shifted(1024, 1024));
+        // Disjoint buffers are allowed.
+        assert!(!reject_shifted(1024, 1088));
+        assert!(!reject_shifted(1088, 1024));
+        // Forward and backward shifted overlaps are rejected.
+        assert!(reject_shifted(1024, 1028));
+        assert!(reject_shifted(1028, 1024));
+        assert!(reject_shifted(1024, 1084));
+        assert!(reject_shifted(1084, 1024));
     }
 }

@@ -2787,6 +2787,7 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                 best_agg80 = soup_agg80
                 best_neg_max = soup_neg_max
                 best_neg_fp50 = soup_neg_fp50
+                best_val_diag = dict(last_val_diag)
                 best_studio = copy.deepcopy(soup_state)
                 has_eligible_ckpt = True
                 print(f"[v20] Soup adopted (ckpt_score={soup_score:.4f}, epochs={soup_eps})", flush=True)
@@ -2819,6 +2820,7 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                 best_agg80 = swa_agg80
                 best_neg_max = swa_neg_max
                 best_neg_fp50 = swa_neg_fp50
+                best_val_diag = dict(last_val_diag)
                 best_studio = copy.deepcopy(swa_studio)
                 has_eligible_ckpt = has_eligible_ckpt or swa_eligible
                 print(f"[v20] SWA ADOPTED (n={swa_n}) over single-epoch checkpoint!", flush=True)

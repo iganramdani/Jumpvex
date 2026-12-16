@@ -46,13 +46,13 @@ class PlyometricAnalyzer {
         const val RING_SIZE = 32
         const val MIN_INTERP_DT_MS = 10L
         const val MAX_INTERP_DT_MS = 60L
-        const val AUDIO_SNAP_WINDOW_MS = 35f
+        const val AUDIO_SNAP_WINDOW_MS = 35.0
         const val ALTERNATING_BIAS_PRODUCT_THRESH = -0.08f
     }
 
     private var wasAirborne = false
-    private var takeoffMs = -1.0f
-    private var lastLandingMs = -1.0f
+    private var takeoffMs = -1.0
+    private var lastLandingMs = -1.0
 
     // 3-point ankle Y trajectory buffer for sub-frame parabolic velocity crossing (Zero-GC)
     private var histCount = 0
@@ -124,8 +124,8 @@ class PlyometricAnalyzer {
 
     fun reset() {
         wasAirborne = false
-        takeoffMs = -1.0f
-        lastLandingMs = -1.0f
+        takeoffMs = -1.0
+        lastLandingMs = -1.0
         histCount = 0
         histT0 = 0L
         histT1 = 0L
@@ -219,35 +219,35 @@ class PlyometricAnalyzer {
      * Sub-frame parabolic velocity zero-crossing / transition refinement when consecutive frames
      * arrive at dense camera cadence (10..60 ms). Falls back to exact [fallbackMs] on sparse steps.
      */
-    private fun refineEdgeSubFrameMs(fallbackMs: Long, isTakeoff: Boolean): Float {
+    private fun refineEdgeSubFrameMs(fallbackMs: Long, isTakeoff: Boolean): Double {
         if (histCount < 3 || !histY0.isFinite() || !histY1.isFinite() || !histY2.isFinite()) {
-            return fallbackMs.toFloat()
+            return fallbackMs.toDouble()
         }
         val dt1 = histT1 - histT0
         val dt2 = histT2 - histT1
         if (dt1 !in MIN_INTERP_DT_MS..MAX_INTERP_DT_MS || dt2 !in MIN_INTERP_DT_MS..MAX_INTERP_DT_MS) {
-            return fallbackMs.toFloat()
+            return fallbackMs.toDouble()
         }
         // Screen Y decreases upward: takeoff transitions velocity from >=0 to <0; landing from >0 to <=0
-        val v1 = (histY1 - histY0) / dt1.toFloat()
-        val v2 = (histY2 - histY1) / dt2.toFloat()
+        val v1 = (histY1 - histY0).toDouble() / dt1.toDouble()
+        val v2 = (histY2 - histY1).toDouble() / dt2.toDouble()
         val dv = v2 - v1
         val hasCrossing = if (isTakeoff) {
-            v1 >= 0f && v2 < 0f && abs(dv) > 1e-6f
+            v1 >= 0.0 && v2 < 0.0 && abs(dv) > 1e-6
         } else {
-            v1 > 0f && v2 <= 0f && abs(dv) > 1e-6f
+            v1 > 0.0 && v2 <= 0.0 && abs(dv) > 1e-6
         }
         if (!hasCrossing) {
-            return fallbackMs.toFloat()
+            return fallbackMs.toDouble()
         }
-        val tMid1 = 0.5f * (histT0 + histT1).toFloat()
-        val tMid2 = 0.5f * (histT1 + histT2).toFloat()
-        val frac = (-v1 / dv).coerceIn(0f, 1f)
+        val tMid1 = histT0.toDouble() + 0.5 * dt1.toDouble()
+        val tMid2 = histT1.toDouble() + 0.5 * dt2.toDouble()
+        val frac = (-v1 / dv).coerceIn(0.0, 1.0)
         val refined = tMid1 + frac * (tMid2 - tMid1)
         return if (refined.isFinite()) {
-            refined.coerceIn(histT1.toFloat(), histT2.toFloat())
+            refined.coerceIn(histT1.toDouble(), histT2.toDouble())
         } else {
-            fallbackMs.toFloat()
+            fallbackMs.toDouble()
         }
     }
 
@@ -371,7 +371,7 @@ class PlyometricAnalyzer {
             takeoffMs = refinedTakeoff
             flightMaxLeftLift = 0f
             flightMaxRightLift = 0f
-            if (lastLandingMs > 0f) {
+            if (lastLandingMs > 0.0) {
                 val gct = (refinedTakeoff - lastLandingMs).roundToInt()
                 if (gct in MIN_GCT_MS..MAX_GCT_MS) {
                     lastGctMs = gct
@@ -381,13 +381,13 @@ class PlyometricAnalyzer {
                     snapshotDirty = true
                 }
             }
-        } else if (!isAirborne && wasAirborne && takeoffMs > 0f) {
+        } else if (!isAirborne && wasAirborne && takeoffMs > 0.0) {
             // Landing edge with sub-frame parabolic refinement + optional 100 Hz audio-fused snap
             var refinedLanding = refineEdgeSubFrameMs(timestampMs, isTakeoff = false)
-            if (audioLandingTimestampMs > 0L && abs(audioLandingTimestampMs.toFloat() - refinedLanding) <= AUDIO_SNAP_WINDOW_MS) {
-                refinedLanding = audioLandingTimestampMs.toFloat()
+            if (audioLandingTimestampMs > 0L && abs(audioLandingTimestampMs.toDouble() - refinedLanding) <= AUDIO_SNAP_WINDOW_MS) {
+                refinedLanding = audioLandingTimestampMs.toDouble()
             }
-            val flightMs = refinedLanding - takeoffMs
+            val flightMs = (refinedLanding - takeoffMs).toFloat()
             lastLandingMs = refinedLanding
             if (flightMs >= MIN_FLIGHT_MS.toFloat() && flightMs <= MAX_FLIGHT_MS.toFloat()) {
                 val tfSec = flightMs / 1000f

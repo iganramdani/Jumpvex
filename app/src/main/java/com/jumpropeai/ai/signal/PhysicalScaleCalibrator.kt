@@ -205,11 +205,6 @@ class PhysicalScaleCalibrator {
         verticalFovRad: Float = DEFAULT_VERTICAL_FOV_RAD
     ): Boolean {
         if (imageHeightPx <= 0 || !athleteHeightMm.isFinite()) return false
-        if (!shoulderMidX.isFinite() || !shoulderMidY.isFinite() ||
-            !hipMidX.isFinite() || !hipMidY.isFinite() ||
-            !kneeMidX.isFinite() || !kneeMidY.isFinite() ||
-            !ankleMidX.isFinite() || !ankleMidY.isFinite()
-        ) return false
 
         val heightMm = max(athleteHeightMm, 500f)
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Jumpvex v3.0 — Feature Schema Parity Verifier.
+Jumpvex v3.0 -- Feature Schema Parity Verifier.
 
 Inspects feature channel indices (0..19) and tensor channel counts across:
 - Kotlin: app/src/main/java/com/jumpropeai/ai/signal/KinematicSignalExtractor.kt
@@ -37,7 +37,8 @@ def parse_kotlin_channels(path: Path) -> tuple[int, list[str]]:
 
 
 def parse_python_channels(path: Path) -> list[str]:
-    text = path.read_text(encoding="utf-8")
+    raw = path.read_text(encoding="utf-8")
+    text = re.sub(r'("(?:\\.|[^"\\])*")|#.*', lambda m: m.group(1) or "", raw)
     m_list = re.search(r"CHANNEL_NAMES\s*=\s*\[(.*?)\]", text, re.S)
     if not m_list:
         raise ValueError(f"CHANNEL_NAMES not found in {path}")

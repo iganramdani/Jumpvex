@@ -63,7 +63,12 @@ import glob, os, sys, xml.etree.ElementTree as ET
 xml_dir = sys.argv[1]
 tests = failures = errors = skipped = 0
 for p in glob.glob(os.path.join(xml_dir, "TEST-*.xml")):
-    root = ET.parse(p).getroot()
+    try:
+        root = ET.parse(p).getroot()
+    except (ET.ParseError, OSError) as exc:
+        print(f"[verify_gradle] WARNING: malformed XML {p}: {exc}", file=sys.stderr)
+        errors += 1
+        continue
     tests += int(root.attrib.get("tests", 0))
     failures += int(root.attrib.get("failures", 0))
     errors += int(root.attrib.get("errors", 0))

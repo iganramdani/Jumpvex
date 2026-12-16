@@ -170,6 +170,7 @@ def _jaccard(a, b):
 
 
 def sanitize(s, max_len=150):
+    s = re.sub(r"/data/data/com\.termux/[^\s:'\"]+", "<path>", s)
     s = re.sub(r"(/home|/Users|/root)/[^\s:'\"]+", "<path>", s)
     s = re.sub(r"[A-Za-z]:\\[^\s:'\"]+", "<path>", s)
     s = re.sub(r"(ghp_|github_pat_|sk-|AKIA)[A-Za-z0-9_\-]{8,}", "<secret>", s)
@@ -334,11 +335,30 @@ def status():
 
 
 def compact(lines):
+    lines = list(lines)
     while len(lines) > MAX:
         i = next((j for j, l in enumerate(lines) if l.startswith("## Learned")), None)
         if i is None or i + 1 >= len(lines):
             break
+        next_sec = next(
+            (j for j in range(i + 1, len(lines)) if lines[j].startswith("## ")),
+            len(lines),
+        )
+        if i + 1 >= next_sec:
+            break
         del lines[i + 1]
+    if len(lines) <= MAX:
+        return lines
+    i = next((j for j, l in enumerate(lines) if l.startswith("## Learned")), None)
+    if i is not None:
+        next_sec = next(
+            (j for j in range(i + 1, len(lines)) if lines[j].startswith("## ")),
+            len(lines),
+        )
+        if next_sec < len(lines):
+            tail = lines[next_sec:]
+            head_budget = max(0, MAX - len(tail))
+            return lines[:head_budget] + tail
     return lines[:MAX]
 
 

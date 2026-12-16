@@ -139,6 +139,7 @@ class StudioPoseProvider(
         Thread(runnable, "Jumpvex-MP-Full").apply { isDaemon = true }
     }
     private val closed = AtomicBoolean(false)
+    private val closeLock = Any()
 
     @Volatile
     private var landmarker: PoseLandmarker? = null
@@ -352,7 +353,7 @@ class StudioPoseProvider(
                 bmp, activeCrop.left, activeCrop.top, activeCrop.width, activeCrop.height
             )
             val croppedPose = try {
-                detectMediaPipeOnBitmap(frame.copy(width = activeCrop.width, height = activeCrop.height), croppedBmp, tsMs, 0, t0)
+                detectMediaPipeOnBitmap(frame.copy(width = activeCrop.width, height = activeCrop.height), croppedBmp, tsMs, rawTsMs, 0, t0)
             } finally {
                 croppedBmp.recycle()
             }
@@ -368,7 +369,7 @@ class StudioPoseProvider(
             lastTimestampMs = tsMs
         }
 
-        val fullPose = detectMediaPipeOnBitmap(frame, bmp, tsMs, normRot, t0)
+        val fullPose = detectMediaPipeOnBitmap(frame, bmp, tsMs, rawTsMs, normRot, t0)
         if (dynamicCropEnabled && normRot == 0 && fullPose.landmarks.isNotEmpty()) {
             personCropper.update(fullPose, frame.width, frame.height)
         }
@@ -395,6 +396,7 @@ class StudioPoseProvider(
         frame: FrameInput,
         bmp: android.graphics.Bitmap,
         tsMs: Long,
+        outputTsMs: Long,
         normRot: Int,
         t0: Long
     ): PoseFrame {
@@ -402,7 +404,7 @@ class StudioPoseProvider(
         val imgOpts = getRotationOptions(normRot)
 
         val currentLandmarker = landmarker
-            ?: return PoseFrame(emptyMap(), tsMs, frame.width, frame.height, frame.isMirrored, activeCapabilities)
+            ?: return PoseFrame(emptyMap(), outputTsMs, frame.width, frame.height, frame.isMirrored, activeCapabilities)
 
         val result = try {
             val res = if (imgOpts != null) {
@@ -447,7 +449,7 @@ class StudioPoseProvider(
         val dtMs = (System.nanoTime() - t0) / 1_000_000f
         return MediaPipeLandmarkMapper.mapResultToPoseFrame(
             result = result,
-            timestampMs = tsMs,
+            timestampMs = outputTsMs,
             imageWidth = frame.width,
             imageHeight = frame.height,
             isMirrored = frame.isMirrored,
@@ -457,15 +459,29 @@ class StudioPoseProvider(
         )
     }
 
+    private fun releaseResourcesOnClose() {
+        val lm: PoseLandmarker?
+        val rtm: RtmPoseOnnxProvider?
+        synchronized(closeLock) {
+            lm = landmarker
+            landmarker = null
+            rtm = rtmPoseProvider
+            rtmPoseProvider = null
+            personCropper.reset()
+        }
+        if (lm != null) {
+            runCatching { lm.close() }
+        }
+        if (rtm != null) {
+            runCatching { rtm.close() }
+        }
+    }
+
     override fun close() {
         if (closed.compareAndSet(false, true)) {
             val cleanClose = runCatching {
                 executor.submit {
-                    runCatching { landmarker?.close() }
-                    landmarker = null
-                    runCatching { rtmPoseProvider?.close() }
-                    rtmPoseProvider = null
-                    personCropper.reset()
+                    releaseResourcesOnClose()
                 }.get(3L, TimeUnit.SECONDS)
                 true
             }.getOrDefault(false)
@@ -473,6 +489,8 @@ class StudioPoseProvider(
                 runCatching { executor.shutdown() }
             } else {
                 runCatching { executor.shutdownNow() }
+                runCatching { executor.awaitTermination(500L, TimeUnit.MILLISECONDS) }
+                releaseResourcesOnClose()
             }
         }
     }

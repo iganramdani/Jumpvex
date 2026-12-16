@@ -61,6 +61,7 @@ object SidecarTelemetryCache {
 
     const val SCHEMA_VERSION = 3
     const val HEADER_BYTES = 56
+    const val MAX_FRAME_COUNT = 120_000
     const val RECORD_HEADER_BYTES = 24
     const val RECORD_BYTES = RECORD_HEADER_BYTES + FeatureFrame.NUM_CHANNELS * 4
     const val FLAG_HAS_WORLD_3D = 1 shl 0
@@ -349,7 +350,7 @@ object SidecarTelemetryCache {
                     if (numChannels != FeatureFrame.NUM_CHANNELS) return@runCatching null
 
                     val frameCount = headerBuf.getInt()
-                    if (frameCount <= 0) return@runCatching null
+                    if (frameCount <= 0 || frameCount > MAX_FRAME_COUNT) return@runCatching null
 
                     val expectedSize = HEADER_BYTES.toLong() + frameCount.toLong() * RECORD_BYTES.toLong()
                     if (expectedSize != fileLength) return@runCatching null
@@ -394,14 +395,18 @@ object SidecarTelemetryCache {
                         }
                         for (i in 0 until batchCount) {
                             val ts = chunkBuf.getLong()
-                            @Suppress("UNUSED_VARIABLE")
                             val dtMs = chunkBuf.getFloat()
                             val torsoScale = chunkBuf.getFloat()
                             val legScale = chunkBuf.getFloat()
                             val meanConf = chunkBuf.getFloat()
+                            if (!dtMs.isFinite() || !torsoScale.isFinite() || !legScale.isFinite() || !meanConf.isFinite()) {
+                                return@runCatching null
+                            }
                             val channels = FloatArray(numChannels)
                             for (c in 0 until numChannels) {
-                                channels[c] = chunkBuf.getFloat()
+                                val chVal = chunkBuf.getFloat()
+                                if (!chVal.isFinite()) return@runCatching null
+                                channels[c] = chVal
                             }
                             frames.add(
                                 FeatureFrame(

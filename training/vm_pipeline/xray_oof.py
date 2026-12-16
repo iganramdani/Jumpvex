@@ -20,11 +20,38 @@ def _sigmoid(x: np.ndarray) -> np.ndarray:
 def _is_ijrc_map(manifest_path: Path | None) -> dict[str, bool]:
     if manifest_path is None or not manifest_path.exists():
         return {}
+    lines = [ln for ln in manifest_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    if not lines:
+        return {}
     out: dict[str, bool] = {}
-    for line in manifest_path.read_text(encoding="utf-8").splitlines():
+    header_cols = [c.strip().lower() for c in lines[0].split("\t")]
+    if "is_ijrc" in header_cols:
+        ijrc_idx = header_cols.index("is_ijrc")
+        name_idx = (
+            header_cols.index("file_name")
+            if "file_name" in header_cols
+            else (header_cols.index("filename") if "filename" in header_cols else (1 if len(header_cols) > 1 else 0))
+        )
+        for line in lines[1:]:
+            cols = line.strip().split("\t")
+            if len(cols) > max(name_idx, ijrc_idx):
+                fname = cols[name_idx].strip()
+                if fname:
+                    out[fname] = cols[ijrc_idx].strip().lower() in ("1", "true", "yes")
+        return out
+
+    # Headerless 7-column manifest_all.tsv: cols[0]=stem, cols[1]=filename, cols[4]=pose_path (NOT is_ijrc).
+    for line in lines:
         cols = line.strip().split("\t")
-        if len(cols) >= 5:
-            out[cols[1].strip()] = cols[4].strip() == "1"
+        if len(cols) < 2:
+            continue
+        stem = cols[0].strip()
+        fname = cols[1].strip()
+        if not fname:
+            continue
+        stem_l = stem.lower()
+        fname_l = fname.lower()
+        out[fname] = stem_l.startswith("ijrc") or fname_l.startswith("ijrc") or "_ijrc" in fname_l
     return out
 
 

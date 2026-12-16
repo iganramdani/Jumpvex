@@ -45,11 +45,20 @@ def run(model):
     for tr, va in build_grouped_kfold_splits(raw, groups):
         train = np.isin(owner, tr) & (y >= 0)
         val = np.isin(owner, va)
+        if not np.any(train):
+            keep[val] = True
+            folds.append(int(np.sum(val & keep & (y == 0))))
+            continue
+        target = y[train]
+        class_counts = np.bincount(target, minlength=2)
+        if class_counts[0] == 0 or class_counts[1] == 0:
+            keep[val] = bool(class_counts[1] > 0)
+            folds.append(int(np.sum(val & keep & (y == 0))))
+            continue
         mean, std = x[train].mean(0), np.maximum(x[train].std(0), .001)
         z = np.column_stack([np.ones(len(y)), (x-mean)/std])
         # Balance the two interval classes in the training groups only.
-        target = y[train]
-        weights = .5 / np.bincount(target)[target]
+        weights = .5 / class_counts[target]
         def objective(beta):
             logits = z[train] @ beta
             return np.dot(weights, np.logaddexp(0, logits)-target*logits) + .05*np.dot(beta[1:], beta[1:])
@@ -62,8 +71,10 @@ def run(model):
         return dict(strict=round(100*(1-np.abs(counts-gt).sum()/gt.sum()), 4),
                     volume=round(100*(1-abs(counts.sum()-gt.sum())/gt.sum()), 4),
                     negative_fp=int(np.sum(mask & (y == 0))), active_peaks=int(np.sum(mask & (y == 1))))
+    neg_scores = x[y == 0, 0] if len(x) > 0 else np.array([], dtype=float)
+    neg_quantiles = np.quantile(neg_scores, [0, .5, .9, 1]).tolist() if neg_scores.size > 0 else []
     return dict(baseline=metrics(np.ones(len(y), bool)), cross_fit=metrics(keep),
-                fold_negative_fp=folds, negative_score_quantiles=np.quantile(x[y==0,0],[0,.5,.9,1]).tolist())
+                fold_negative_fp=folds, negative_score_quantiles=neg_quantiles)
 
 
 if __name__ == "__main__":

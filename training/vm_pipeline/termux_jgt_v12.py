@@ -286,15 +286,19 @@ def main() -> int:
     api_key = str(cred["key"]).strip()
 
     for idx_k, (k, s) in enumerate(slots.items()):
-        resp = push_slot(
-            username=username,
-            api_key=api_key,
-            nb_text=s["nb"],
-            slug=s["slug"],
-            title=s["title"],
-            dataset_sources=s["dataset_sources"],
-            kernel_sources=s["kernel_sources"],
-        )
+        try:
+            resp = push_slot(
+                username=username,
+                api_key=api_key,
+                nb_text=s["nb"],
+                slug=s["slug"],
+                title=s["title"],
+                dataset_sources=s["dataset_sources"],
+                kernel_sources=s["kernel_sources"],
+            )
+        except Exception as push_exc:
+            print(f"[Slot {k}] ERROR push request failed: {push_exc}", file=sys.stderr, flush=True)
+            return 2
         ver, push_err = parse_push_response(resp)
         if push_err:
             print(f"[Slot {k}] ERROR push rejected: {push_err}", file=sys.stderr, flush=True)
@@ -333,25 +337,32 @@ def main() -> int:
                     f"[auto-heal] Slot {k} still queued at {elapsed}s (>= {GHOST_QUEUE_TIMEOUT_SEC}s) -> repushing once...",
                     flush=True,
                 )
-                r_resp = push_slot(
-                    username=username,
-                    api_key=api_key,
-                    nb_text=s["nb"],
-                    slug=s["slug"],
-                    title=s["title"],
-                    dataset_sources=s["dataset_sources"],
-                    kernel_sources=s["kernel_sources"],
-                )
-                _, r_err = parse_push_response(r_resp)
-                if r_err:
-                    print(f"[auto-heal] Slot {k} repush rejected: {r_err}", file=sys.stderr, flush=True)
+                try:
+                    r_resp = push_slot(
+                        username=username,
+                        api_key=api_key,
+                        nb_text=s["nb"],
+                        slug=s["slug"],
+                        title=s["title"],
+                        dataset_sources=s["dataset_sources"],
+                        kernel_sources=s["kernel_sources"],
+                    )
+                    _, r_err = parse_push_response(r_resp)
+                    if r_err:
+                        print(f"[auto-heal] Slot {k} repush rejected: {r_err}", file=sys.stderr, flush=True)
+                except Exception as repush_exc:
+                    print(f"[auto-heal] Slot {k} repush request failed: {repush_exc}", file=sys.stderr, flush=True)
             if any(tok in st for tok in ("complete", "error", "cancel")):
-                if ("complete" in st) and (not s["saw_active"]) and (elapsed < 25):
-                    parts[-1] = f"{k}=stale_complete_wait"
+                if (not s["saw_active"]) and (elapsed < 45):
+                    parts[-1] = f"{k}=stale_{st}_wait"
                     continue
                 s["done"] = True
                 print(f"\n================ SLOT {k} ({s['title']}) [{st}] ================")
-                log_txt = fetch_clean_log(username, api_key, s["slug"])
+                try:
+                    log_txt = fetch_clean_log(username, api_key, s["slug"])
+                except Exception as log_exc:
+                    print(f"[Slot {k}] ERROR fetching log: {log_exc}", file=sys.stderr, flush=True)
+                    log_txt = f"ERROR fetching log: {log_exc}\n"
                 lines = [ln for ln in log_txt.splitlines() if ln.strip()]
                 print("\n".join(lines[-85:]))
                 _record_flight_log(repo_root, k, s, st, log_txt)

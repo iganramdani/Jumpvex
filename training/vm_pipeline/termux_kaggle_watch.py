@@ -81,6 +81,13 @@ class GhostQueueGuard:
         return "ok"
 
 
+def _auth_header(username: str, api_key: str) -> dict[str, str]:
+    if api_key.startswith("KGAT_"):
+        return {"Authorization": f"Bearer {api_key}"}
+    auth = base64.b64encode(f"{username}:{api_key}".encode("utf-8")).decode("ascii")
+    return {"Authorization": f"Basic {auth}"}
+
+
 def _notify_android(title: str, content: str) -> None:
     if shutil.which("termux-notification") is None:
         return
@@ -90,19 +97,24 @@ def _notify_android(title: str, content: str) -> None:
             check=False,
             timeout=10,
         )
-    except Exception:
-        pass
+    except Exception as exc:
+        print(f"[WATCH] Notification warning: {exc}", file=sys.stderr, flush=True)
 
 
 def parse_kaggle_push_response(raw_text: str) -> tuple[bool, int, str]:
     """Return (ok, version_number, error_msg) for Kaggle /kernels/push HTTP 200 JSON responses."""
     try:
         obj = json.loads(raw_text)
-    except Exception:
-        return True, 0, ""
+    except Exception as exc:
+        return False, 0, f"Non-JSON push response: {exc}"
+    if not isinstance(obj, dict):
+        return False, 0, f"Unexpected push response type: {type(obj).__name__}"
     err = str(obj.get("error") or obj.get("errorNullable") or "").strip()
-    has_err = bool(obj.get("hasError")) or bool(err)
-    ver = int(obj.get("versionNumber") or obj.get("versionNumberNullable") or 0)
+    has_err = bool(obj.get("hasError")) or bool(obj.get("hasErrorNullable")) or bool(err)
+    try:
+        ver = int(obj.get("versionNumber") or obj.get("versionNumberNullable") or 0)
+    except (TypeError, ValueError):
+        ver = 0
     if has_err or ver <= 0:
         return False, ver, err or f"versionNumber={ver}"
     return True, ver, ""
@@ -114,12 +126,13 @@ def _read_expected_experiment_id(repo: Path, config_rel: str | None) -> str:
         return ""
     try:
         return str(json.loads(cfg_path.read_text(encoding="utf-8")).get("experiment_id") or "").strip()
-    except Exception:
+    except Exception as exc:
+        print(f"[WATCH] Failed to read {cfg_path}: {exc}", file=sys.stderr, flush=True)
         return ""
 
 
 def is_stale_kaggle_log(raw_log_json: str, expected_experiment_id: str) -> bool:
-    """Detect stale logs from a previous run when Kaggle briefly returns 'complete' before flipping to 'queued'."""
+    """Detect stale logs from a previous run when Kaggle briefly returns terminal status before flipping to 'queued'."""
     if not expected_experiment_id:
         return False
     try:
@@ -127,9 +140,9 @@ def is_stale_kaggle_log(raw_log_json: str, expected_experiment_id: str) -> bool:
         text = "".join(c.get("data", "") for c in chunks)
     except Exception:
         text = raw_log_json
-    if expected_experiment_id in text:
+    if expected_experiment_id.lower() in text.lower():
         return False
-    found_ids = re.findall(r"exp-\d+[a-z]?-[a-z0-9-]+", text)
+    found_ids = re.findall(r"exp-\d+[a-z]?-[a-z0-9-]+", text, re.IGNORECASE)
     return bool(found_ids)
 
 
@@ -300,12 +313,17 @@ def _repush_single_slot(
     config_rel: str | None,
     machine_shape: str = DEFAULT_MACHINE_SHAPE,
     kernel_data_sources: tuple[str, ...] | list[str] | None = DEFAULT_KERNEL_DATA_SOURCES,
+    dual_arm: bool = False,
+    slot_b_config_rel: str | None = None,
 ) -> str:
     nb_path = repo / DEFAULT_NOTEBOOK_REL
     if not nb_path.is_file():
         raise FileNotFoundError(f"Notebook not found: {nb_path}")
     nb_text = nb_path.read_text(encoding="utf-8")
-    if config_rel:
+    if dual_arm and slot_b_config_rel:
+        nb_text = nb_text.replace("JUMPVEX_DUAL_ARM_DEFAULT = False", "JUMPVEX_DUAL_ARM_DEFAULT = True")
+        nb_text = nb_text.replace("JUMPVEX_CONFIG_B_DEFAULT = ''", f"JUMPVEX_CONFIG_B_DEFAULT = '{slot_b_config_rel}'")
+    elif config_rel:
         nb_text = nb_text.replace(DEFAULT_CONFIG_REL, config_rel)
 
     k_sources = [
@@ -329,14 +347,12 @@ def _repush_single_slot(
         "kernelDataSources": k_sources,
         "modelDataSources": [],
     }).encode("utf-8")
-    auth = base64.b64encode(f"{username}:{api_key}".encode("utf-8")).decode("ascii")
+    hdr = _auth_header(username, api_key)
+    hdr["Content-Type"] = "application/json"
     req = urllib.request.Request(
         "https://www.kaggle.com/api/v1/kernels/push",
         data=payload,
-        headers={
-            "Authorization": f"Basic {auth}",
-            "Content-Type": "application/json",
-        },
+        headers=hdr,
         method="POST",
     )
     with urllib.request.urlopen(req, timeout=30) as resp:
@@ -356,11 +372,11 @@ def main() -> int:
     parser.add_argument("--max-repush", type=int, default=2, help="Max automatic single-slot repush retries per slot")
     parser.add_argument("--repo", type=Path, default=Path.cwd(), help="Jumpvex repository root for single-slot auto-repush")
     parser.add_argument("--slot-b-config", default="", help="Optional explicit Slot B config path relative to repo")
+    parser.add_argument("--dual-arm", action="store_true", help="Preserve 1-Slot Dual-Arm notebook patching on ghost-queue auto-repush")
     args = parser.parse_args()
 
     cred = json.loads((Path.home() / ".kaggle/kaggle.json").read_text(encoding="utf-8"))
-    auth = base64.b64encode(f"{cred['username']}:{cred['key']}".encode()).decode()
-    hdr = {"Authorization": f"Basic {auth}"}
+    hdr = _auth_header(cred["username"], cred["key"])
 
     slot_b_cfg = args.slot_b_config.strip() or f"training/configs/{args.prefix}b_config.json"
     all_slots = {
@@ -403,9 +419,9 @@ def main() -> int:
                 if action == "repush":
                     attempt = guard.repush_count.get(slug, 1)
                     prev_shape = slot_shapes.get(slug, initial_shape)
-                    next_shape = prev_shape
+                    repush_shape = alternate_machine_shape(prev_shape)
                     print(
-                        f"[{ts}] GHOST QUEUE (>={args.ghost_timeout}s) on {tag} -> AUTO-REPUSH SAME GPU {next_shape} (#{attempt}/{args.max_repush}, other slot untouched)",
+                        f"[{ts}] GHOST QUEUE (>={args.ghost_timeout}s) on {tag} -> AUTO-REPUSH GPU {repush_shape} (#{attempt}/{args.max_repush}, other slot untouched)",
                         flush=True,
                     )
                     try:
@@ -416,15 +432,17 @@ def main() -> int:
                             title=title,
                             repo=args.repo,
                             config_rel=cfg_rel,
-                            machine_shape=next_shape,
+                            machine_shape=repush_shape,
+                            dual_arm=args.dual_arm,
+                            slot_b_config_rel=slot_b_cfg,
                         )
                         ok_push, ver_num, push_err = parse_kaggle_push_response(resp_txt)
                         if ok_push:
-                            slot_shapes[slug] = next_shape
-                            print(f"[{ts}] AUTO-REPUSH {tag} OK ({next_shape}, v{ver_num}): {resp_txt[:120]}", flush=True)
+                            slot_shapes[slug] = repush_shape
+                            print(f"[{ts}] AUTO-REPUSH {tag} OK ({repush_shape}, v{ver_num}): {resp_txt[:120]}", flush=True)
                             _notify_android(
                                 f"Jumpvex {tag} Auto-Repush #{attempt}",
-                                f"Repushed on {next_shape} for {slug} (v{ver_num})",
+                                f"Repushed on {repush_shape} for {slug} (v{ver_num})",
                             )
                         else:
                             print(f"[{ts}] AUTO-REPUSH {tag} REJECTED: {push_err}", flush=True)
@@ -472,17 +490,17 @@ def main() -> int:
                             fr_note = sync_or_remind_flight_recorder(args.repo, args.out_dir, tag, cfg_rel)
                             print(f"[{ts}] {fr_note}", flush=True)
                             _notify_android(f"Jumpvex {tag} DONE", summary)
-                    except Exception:
-                        pass
+                    except Exception as log_exc:
+                        print(f"[{ts}] Log fetch error for {tag}: {log_exc}", file=sys.stderr, flush=True)
                 elif status in ("error", "cancelacknowledged"):
                     saved_err_log = False
-                    stale_cancel = False
+                    stale_terminal = False
                     try:
                         log_txt = _fetch_kaggle_log(cred["username"], slug, hdr)
                         expected_exp_id = _read_expected_experiment_id(args.repo, cfg_rel)
-                        if status == "cancelacknowledged" and log_txt and is_stale_kaggle_log(log_txt, expected_exp_id):
-                            stale_cancel = True
-                            row[-1] = f"{tag}=cancel(stale-prev-run, waiting...)"
+                        if status in ("error", "cancelacknowledged") and log_txt and is_stale_kaggle_log(log_txt, expected_exp_id):
+                            stale_terminal = True
+                            row[-1] = f"{tag}={status}(stale-prev-run, waiting...)"
                         elif log_txt:
                             dst = args.out_dir / out_name
                             dst.write_text(log_txt, encoding="utf-8")
@@ -490,12 +508,13 @@ def main() -> int:
                             saved_files.append(dst)
                             saved_err_log = True
                             print(f"[{ts}] SAVED ERROR LOG {dst} ({len(log_txt)} bytes) -> {summary}", flush=True)
-                    except Exception:
-                        pass
-                    if not stale_cancel:
+                    except Exception as err_log_exc:
+                        print(f"[{ts}] Error-log fetch error for {tag}: {err_log_exc}", file=sys.stderr, flush=True)
+                    if not stale_terminal:
                         done_status[slug] = "ERR_SAVED" if saved_err_log else "ERROR"
                         _notify_android(f"Jumpvex {tag} {status.upper()}", err[:120] or "Check saved Kaggle log")
-            except Exception:
+            except Exception as poll_exc:
+                print(f"[{ts}] Poll error for {tag}: {poll_exc}", file=sys.stderr, flush=True)
                 row.append(f"{tag}=net_err")
         print(f"[{ts}] " + " | ".join(row), flush=True)
         if len(done_status) < len(slots):

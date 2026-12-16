@@ -68,7 +68,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -79,6 +81,7 @@ import java.util.Locale
 import java.util.concurrent.Callable
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -732,10 +735,10 @@ class VideoJumpAnalyzer(private val context: Context) {
                 MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible
             )
 
-            codec = MediaCodec.createDecoderByType(mime).apply {
-                configure(videoFormat, null, null, 0)
-                start()
-            }
+            val primaryCodec = MediaCodec.createDecoderByType(mime)
+            codec = primaryCodec
+            primaryCodec.configure(videoFormat, null, null, 0)
+            primaryCodec.start()
 
             val minFrameStepMs = StudioTurboPolicy.computeTargetMinFrameStepMs(studioMode)
             val effectiveInputFps = minOf(sourceFps, 1000f / minFrameStepMs.toFloat())
@@ -1075,11 +1078,10 @@ class VideoJumpAnalyzer(private val context: Context) {
                             ext.seekTo(chunks[w].first * 1000L, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
                             extraExtractors.add(ext)
                             val localMime = fmt.getString(MediaFormat.KEY_MIME) ?: mime
-                            val dec = MediaCodec.createDecoderByType(localMime).apply {
-                                configure(fmt, null, null, 0)
-                                start()
-                            }
+                            val dec = MediaCodec.createDecoderByType(localMime)
                             extraCodecs.add(dec)
+                            dec.configure(fmt, null, null, 0)
+                            dec.start()
                             extraProviders.add(
                                 StudioPoseProvider(
                                     context = context,
@@ -1143,6 +1145,7 @@ class VideoJumpAnalyzer(private val context: Context) {
                                         var nv21Buf = ByteArray(0)
                                         var argbScratch: IntArray? = null
                                         var poseBmp: Bitmap? = null
+                                        var safeToRecyclePoseBmp = true
                                         var yRowScratch: ByteArray? = null
                                         var uRowScratch: ByteArray? = null
                                         var vRowScratch: ByteArray? = null
@@ -1306,7 +1309,9 @@ class VideoJumpAnalyzer(private val context: Context) {
                                                                 rawWidth = dsW,
                                                                 rawHeight = dsH
                                                             )
+                                                            safeToRecyclePoseBmp = false
                                                             val poseFrame = workerProvider.detect(frameInput)
+                                                            safeToRecyclePoseBmp = true
                                                             localInferred++
                                                             localSumPoseMs += poseFrame.inferenceMs
                                                             inferredAtomic.incrementAndGet()
@@ -1381,7 +1386,10 @@ class VideoJumpAnalyzer(private val context: Context) {
                                                 previewBitmap = localPreviewBmp
                                             )
                                         } finally {
-                                            runCatching { poseBmp?.recycle() }
+                                            if (safeToRecyclePoseBmp && !Thread.currentThread().isInterrupted) {
+                                                runCatching { poseBmp?.recycle() }
+                                            }
+                                            poseBmp = null
                                         }
                                     }))
                                 }
@@ -1407,12 +1415,22 @@ class VideoJumpAnalyzer(private val context: Context) {
                         } finally {
                             cancelledAtomic.set(true)
                             runCatching { workerPool.shutdownNow() }
-                            for (ep in extraProviders) runCatching { ep.close() }
-                            for (ec in extraCodecs) {
-                                runCatching { ec.stop() }
-                                runCatching { ec.release() }
+                            val wasInterrupted = Thread.interrupted()
+                            val terminated = try {
+                                workerPool.awaitTermination(5L, TimeUnit.SECONDS)
+                            } catch (_: InterruptedException) {
+                                false
+                            } finally {
+                                if (wasInterrupted) Thread.currentThread().interrupt()
                             }
-                            for (ee in extraExtractors) runCatching { ee.release() }
+                            if (terminated) {
+                                for (ep in extraProviders) runCatching { ep.close() }
+                                for (ec in extraCodecs) {
+                                    runCatching { ec.stop() }
+                                    runCatching { ec.release() }
+                                }
+                                for (ee in extraExtractors) runCatching { ee.release() }
+                            }
                         }
 
                         val results = chunkResults
@@ -2908,7 +2926,7 @@ class VideoJumpAnalyzer(private val context: Context) {
      * O(1)-RAM Streaming Audio Decoder -> Anti-Aliased 100 Hz STFT Flux.
      * Supports both `ENCODING_PCM_16BIT` and `ENCODING_PCM_FLOAT` decoders without allocating full-audio arrays!
      */
-    private fun decodeVideoAudioStreamingToFlux(
+    private suspend fun decodeVideoAudioStreamingToFlux(
         uri: Uri,
         highRes200Hz: Boolean = false
     ): List<FluxSample> {
@@ -2939,10 +2957,10 @@ class VideoJumpAnalyzer(private val context: Context) {
                 AudioFormat.ENCODING_PCM_16BIT
             }
 
-            codec = MediaCodec.createDecoderByType(mime).apply {
-                configure(audioFormat, null, null, 0)
-                start()
-            }
+            val activeCodec = MediaCodec.createDecoderByType(mime)
+            codec = activeCodec
+            activeCodec.configure(audioFormat, null, null, 0)
+            activeCodec.start()
 
             val stftEngine = StftAudioEngine()
             var firstAudioPtsMs: Long? = null
@@ -2952,32 +2970,34 @@ class VideoJumpAnalyzer(private val context: Context) {
             var inputDone = false
             var outputDone = false
             var totalMonoFrames = 0L
-            val maxFramesCap = sampleRate.toLong() * 7200L // up to 2 hours safety cap
+            var maxFramesCap = sampleRate.toLong() * 7200L // up to 2 hours safety cap
 
-            while (!outputDone && totalMonoFrames < maxFramesCap) {
+            while (!outputDone && totalMonoFrames < maxFramesCap && currentCoroutineContext().isActive && !Thread.currentThread().isInterrupted) {
                 if (!inputDone) {
-                    val inIdx = codec.dequeueInputBuffer(5_000L)
+                    val inIdx = activeCodec.dequeueInputBuffer(5_000L)
                     if (inIdx >= 0) {
-                        val inBuf = codec.getInputBuffer(inIdx)
+                        val inBuf = activeCodec.getInputBuffer(inIdx)
                         val readSize = if (inBuf != null) extractor.readSampleData(inBuf, 0) else -1
                         if (readSize < 0) {
-                            codec.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                            activeCodec.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
                             inputDone = true
                         } else {
-                            codec.queueInputBuffer(inIdx, 0, readSize, extractor.sampleTime, 0)
+                            activeCodec.queueInputBuffer(inIdx, 0, readSize, extractor.sampleTime, 0)
                             extractor.advance()
                         }
                     }
                 }
 
-                val outIdx = codec.dequeueOutputBuffer(bufferInfo, 5_000L)
+                val outIdx = activeCodec.dequeueOutputBuffer(bufferInfo, 5_000L)
                 if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
-                    val newFmt = codec.outputFormat
+                    val newFmt = activeCodec.outputFormat
                     if (newFmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
                         val newSr = newFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE)
-                        if (newSr != sampleRate && totalMonoFrames == 0L) {
+                        if (newSr > 0 && newSr != sampleRate && totalMonoFrames == 0L) {
                             sampleRate = newSr
-                            streamSession = stftEngine.StreamingOfflineSession(sampleRate, highRes200Hz = highRes200Hz, startOffsetMs = firstAudioPtsMs ?: 0L)
+                            maxFramesCap = sampleRate.toLong() * 7200L
+                            // Defer session creation until first valid output buffer supplies real firstAudioPtsMs.
+                            streamSession = null
                         }
                     }
                     if (newFmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
@@ -2987,7 +3007,7 @@ class VideoJumpAnalyzer(private val context: Context) {
                         pcmEncoding = newFmt.getInteger(MediaFormat.KEY_PCM_ENCODING)
                     }
                 } else if (outIdx >= 0) {
-                    val outBuf = codec.getOutputBuffer(outIdx)
+                    val outBuf = activeCodec.getOutputBuffer(outIdx)
                     if (outBuf != null && bufferInfo.size > 0) {
                         if (firstAudioPtsMs == null) {
                             firstAudioPtsMs = (bufferInfo.presentationTimeUs / 1000L).coerceAtLeast(0L)
@@ -3033,14 +3053,16 @@ class VideoJumpAnalyzer(private val context: Context) {
                             totalMonoFrames += mLen
                         }
                     }
-                    codec.releaseOutputBuffer(outIdx, false)
+                    activeCodec.releaseOutputBuffer(outIdx, false)
                     if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
                         outputDone = true
                     }
                 }
             }
 
-            if (totalMonoFrames < 1024L) emptyList() else (streamSession?.finish() ?: emptyList())
+            if (!currentCoroutineContext().isActive || totalMonoFrames < 1024L) emptyList() else (streamSession?.finish() ?: emptyList())
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
         } catch (_: Exception) {
             emptyList()
         } finally {

@@ -14,6 +14,7 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.Arrays
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -108,8 +109,7 @@ class StftAudioEngine(
 
     private val lock = Any()
     private val ringBuffer = ArrayDeque<FluxSample>(maxHistoryFrames + 16)
-    @Volatile
-    private var echoMuteUntilMs: Long = 0L
+    private val echoMuteUntilMs = AtomicLong(0L)
 
     private val isRecording = AtomicBoolean(false)
     private var recordThread: Thread? = null
@@ -197,7 +197,14 @@ class StftAudioEngine(
      * Temporarily gates microphone frames while the app's own TTS / beep plays to prevent self-triggering.
      */
     fun notifySpeakerOutput(durationMs: Long = 200L) {
-        echoMuteUntilMs = SystemClock.elapsedRealtime() + durationMs
+        val safeDuration = durationMs.coerceAtLeast(0L)
+        val newUntil = SystemClock.elapsedRealtime() + safeDuration
+        while (true) {
+            val cur = echoMuteUntilMs.get()
+            val next = maxOf(cur, newUntil)
+            if (next == cur) return
+            if (echoMuteUntilMs.compareAndSet(cur, next)) return
+        }
     }
 
     fun updateLiveCallbacks(
@@ -311,7 +318,7 @@ class StftAudioEngine(
                                     hwValid = hwValid,
                                     fallbackElapsedNs = fallbackElapsedNs
                                 )
-                                val muted = nowMs < echoMuteUntilMs
+                                val muted = nowMs < echoMuteUntilMs.get()
 
                                 if (read < fftSize) {
                                     System.arraycopy(frameRing, read, frameRing, 0, fftSize - read)
@@ -807,6 +814,9 @@ class StftAudioEngine(
                 val dev = abs(floorSignal - noiseFloorMean)
                 noiseFloorDevEma += 0.02f * (dev - noiseFloorDevEma)
             }
+            // Flush IEEE-754 subnormals to zero to avoid denormal stalls on mobile CPUs.
+            if (abs(noiseFloorMean) < 1e-12f) noiseFloorMean = 0f
+            if (abs(noiseFloorDevEma) < 1e-12f) noiseFloorDevEma = 0f
         }
         val activeFloor = if (noiseFloorSamplesSeen == 0) 0f else (noiseFloorMean + 3.0f * noiseFloorDevEma).coerceAtLeast(0f)
         adaptiveNoiseFloorThreshold = if (abs(activeFloor) < 1e-12f) 0f else activeFloor
