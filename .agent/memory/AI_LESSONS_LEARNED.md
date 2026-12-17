@@ -181,3 +181,12 @@ Distilled from 39 controlled training runs (`exp-013` through `exp-035B`, pushin
   3. **`head_dropout=0.30` (6x ModernTCN Default `0.05`) + Premature Epoch Cap (`min_val@51-52` vs `ckpt_max=50`):** Fix in `exp-068`: lower `head_dropout=0.15`, raise `lr=0.0012`, `wd=0.015`, `oof_epochs=65`, `ckpt_max_epoch=60`.
   4. **Silent `clean4` Guardrail No-Op & Verdict Key Bugs (`a5aa95f`):** Wired `shuffle_loss` and `pause_boundary_suppression_loss` (`pause_suppress_ch3=false`) directly inside `clean4` for `exp-068b`, and fixed `val_diag` + `offending_intervals`/`false_peaks` keys in Colab Fast-Fail verdict scripts.
   5. **Tversky `delta` Sign Invariant (`train_v20.py:1112`):** Verified `train_v20.py` uses Yeung et al. convention (`delta*fn + (1-delta)*fp`), so `delta > 0.5` boosts recall (`0.60 -> 0.65` in `exp-068`; never lower `< 0.5`).
+
+## 24. Fold-0 Fast-Fail Autopsy (`exp-068a/b`): `clean4` Rebalance Breakthrough (`+13.38 pp`) & Single-Villain Tail Isolation (2026-12-17)
+- **`clean4` Gradient Rebalance Unlocked `v22_moderntcn_gru` (`a5aa95f`):** Disabling MS-TCN smoothing (`0.0`) and lowering/margining L3 (`0.12@-3.2`) lifted Fold-0 `best_agg80` from `0.3608 -> 0.5866 / 0.5890` (`+62.6%`, Gate A PASS), `UB StrictAcc` from `63.67% -> 77.05%` (`+13.38 pp`, `VolAcc=79.90%`), `FP<=5 @0.85` from `20.23% -> 44.99%` (`exp068b`), solved `CLKpw_TnrVw_0jump.mp4` (`0` FP at `thr>=0.75`), and lifted `040328_280` (`45 -> 66`) with `val_drift_pct=3.39%`.
+- **Exact Remaining Blockers (3/6 Gates `A, B, C` PASS; `D, E, F` FAIL):**
+  1. `VID_20261128_112922_562.mp4` accounts for `100%` of 0-jump FPs at `thr>=0.75` (`13/13` Arm A, `9/9` Arm B; `p0 p50=0.92..0.94`) because `clean4_hn_weight=0.12` was slightly too gentle.
+  2. `5` `Pause-in-Pos` intervals (`p0=0.92..0.98`) overpowered `pause_boundary_weight=0.25` (`0` FP cut at `0.45..0.80`).
+  3. `shuffle_veto=5.5@0.35` (`exp068b`) cut `VID_20261211_120030_402.mp4` by `-50%` (`20 -> 10`).
+  4. `VID_20261128_045635_193.mp4` (`GT=86`, `-5.56 pp`) remains an OOD camera/domain collapse (`0/86`, same as `v20` `exp064b`).
+- **`exp-069a/b` Design:** Keep `shuffle_veto=0.0` (zero collateral damage), test `clean4_hn_weight=0.28 @ -2.5` + `pause_boundary_weight=0.45` + `ckpt_neg_max_weight=2.0` (Arm A) vs Top-5% sniper `clean4_hn_weight=0.40 @ -2.8, topk_frac=0.05` + `extra_neg_ratio=0.55` + `pause_boundary_weight=0.60` (Arm B), under unified Drive root `MyDrive/Jumpvex/experiments/exp069/`.
