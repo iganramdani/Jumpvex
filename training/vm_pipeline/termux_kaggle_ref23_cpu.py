@@ -2,10 +2,11 @@
 """Termux Pure-Python Stdlib Orchestrator for 5-Session Parallel Kaggle CPU (20 vCPU, 0% GPU).
 
 Subcommands:
-  push   -> Launches 5 parallel Kaggle CPU sessions (jumpvex-ref23-cpu-f0..f4, 4 vCPU each)
-  status -> Shows live status of all 5 sessions
-  merge  -> Downloads fold_{0..4}_oof.json + ref3_audio_oof.json, computes Ref2 v2 OOF AUROC,
-            Ref3 Audio OOF AUROC, and Joint Eyes+Ears Fusion AUROC, saves verdict JSON.
+  push        -> Launches 5 parallel Kaggle CPU sessions (jumpvex-ref23-cpu-f0..f4, 4 vCPU each)
+  status      -> Shows live status of all 5 Ref2 sessions
+  merge       -> Downloads fold_{0..4}_oof.json, computes Ref2 v2 OOF AUROC & saves verdict JSON
+  ref3        -> Launches 1 fast (~1.5 min) Kaggle CPU session for Referee 3 Audio 5-fold + 242 KB ONNX
+  ref3-result -> Checks Ref3 status, downloads OOF/verdict, computes Joint Eyes+Ears Fusion AUROC
 """
 
 from __future__ import annotations
@@ -13,9 +14,7 @@ from __future__ import annotations
 import argparse
 import base64
 import json
-import math
 import pathlib
-import sys
 import urllib.error
 import urllib.request
 from typing import Any
@@ -23,6 +22,8 @@ from typing import Any
 DATASET_SLUG = "jumpvex-referee2-cache-v2"
 REPO_URL = "https://github.com/iganramdani/Jumpvex.git"
 SLUGS = [(f, f"jumpvex-ref23-cpu-f{f}", f"Jumpvex Ref23 CPU F{f}") for f in range(5)]
+REF3_SLUG = "jumpvex-ref3-audio-onnx"
+REF3_TITLE = "Jumpvex Ref3 Audio Onnx"
 
 
 def _load_creds() -> tuple[str, str]:
@@ -90,6 +91,52 @@ def _wrapper_code(fold_id: int) -> str:
     )
 
 
+def _ref3_wrapper_code() -> str:
+    return (
+        "import pathlib, subprocess, sys\n"
+        "repo = pathlib.Path('/tmp/Jumpvex')\n"
+        f"subprocess.run(['git', 'clone', '--depth', '1', '{REPO_URL}', str(repo)], check=True)\n"
+        "subprocess.run([sys.executable, '-u', str(repo / 'training/vm_pipeline/kaggle_ref3_and_onnx_export.py')], check=True)\n"
+    )
+
+
+def _download_output_file(url: str, hdr: dict[str, str]) -> bytes:
+    req = urllib.request.Request(url, headers=hdr)
+    with urllib.request.urlopen(req, timeout=120) as resp:
+        return resp.read()
+
+
+def _compute_joint_fusion(ref2_rows: list[dict[str, Any]], ref3_rows: list[dict[str, Any]]) -> dict[str, Any]:
+    r3_by_stem = {r["stem"]: r for r in ref3_rows}
+    y_j, p_eyes, p_ears, p_joint_70, p_joint_80 = [], [], [], [], []
+    for r2 in ref2_rows:
+        r3 = r3_by_stem.get(r2["stem"])
+        if r3 is None:
+            continue
+        e_p = float(r2["handle_prob"])
+        a_p = float(r3["whip_prob"])
+        a_c = float(r3.get("audio_confidence", 1.0))
+        y_j.append(int(r2["label"]))
+        p_eyes.append(e_p)
+        p_ears.append(a_p)
+        p_joint_70.append((0.70 * e_p + 0.30 * a_c * a_p) / max(1e-6, 0.70 + 0.30 * a_c))
+        p_joint_80.append((0.80 * e_p + 0.20 * a_c * a_p) / max(1e-6, 0.80 + 0.20 * a_c))
+    if len(set(y_j)) <= 1:
+        return {}
+    eyes_auc = _roc_auc_pure(y_j, p_eyes)
+    ears_auc = _roc_auc_pure(y_j, p_ears)
+    j70_auc = _roc_auc_pure(y_j, p_joint_70)
+    j80_auc = _roc_auc_pure(y_j, p_joint_80)
+    return {
+        "overlap_n_videos": len(y_j),
+        "eyes_only_auroc": round(eyes_auc, 6),
+        "ears_only_auroc": round(ears_auc, 6),
+        "eyes70_ears30_gated_auroc": round(j70_auc, 6),
+        "eyes80_ears20_gated_auroc": round(j80_auc, 6),
+        "delta_best_fusion_vs_eyes": round(max(j70_auc, j80_auc) - eyes_auc, 6),
+    }
+
+
 def cmd_push(username: str, api_key: str, dataset_slug: str) -> int:
     hdr = _auth_header(username, api_key)
     ds_ref = dataset_slug if "/" in dataset_slug else f"{username}/{dataset_slug}"
@@ -123,6 +170,84 @@ def cmd_push(username: str, api_key: str, dataset_slug: str) -> int:
     return 0 if ok == 5 else 1
 
 
+def cmd_ref3_push(username: str, api_key: str, dataset_slug: str) -> int:
+    hdr = _auth_header(username, api_key)
+    ds_ref = dataset_slug if "/" in dataset_slug else f"{username}/{dataset_slug}"
+    payload = {
+        "slug": f"{username}/{REF3_SLUG}",
+        "newTitle": REF3_TITLE,
+        "text": _ref3_wrapper_code(),
+        "language": "python",
+        "kernelType": "script",
+        "isPrivate": True,
+        "enableGpu": False,
+        "enableTpu": False,
+        "enableInternet": True,
+        "datasetDataSources": [ds_ref],
+        "competitionDataSources": [],
+        "kernelDataSources": [],
+        "modelDataSources": [],
+    }
+    code, resp = _req_json("https://www.kaggle.com/api/v1/kernels/push", hdr, payload, method="POST")
+    ver = resp.get("versionNumber") or resp.get("version_number")
+    err = resp.get("error") or resp.get("errorNullable")
+    if code in (200, 201) and not err:
+        print(f"[OK] Launched Referee 3 Audio 5-Fold + 242 KB ONNX -> {username}/{REF3_SLUG} (v{ver})", flush=True)
+        print("Wait ~1.5-2 min, then run: python3 training/vm_pipeline/termux_kaggle_ref23_cpu.py ref3-result", flush=True)
+        return 0
+    print(f"[ERR] Ref3 push failed ({code}): {resp}", flush=True)
+    return 1
+
+
+def cmd_ref3_result(username: str, api_key: str, out_dir: pathlib.Path) -> int:
+    hdr = _auth_header(username, api_key)
+    st_url = f"https://www.kaggle.com/api/v1/kernels/status?userName={username}&kernelSlug={REF3_SLUG}"
+    code, st_resp = _req_json(st_url, hdr, method="GET")
+    st = str(st_resp.get("status") or f"HTTP_{code}")
+    fail = str(st_resp.get("failureMessage") or "")
+    print(f"Ref3 ({REF3_SLUG}) status: {st}" + (f" | {fail}" if fail else ""), flush=True)
+    if "COMPLETE" not in st.upper():
+        return 0
+
+    out_url = f"https://www.kaggle.com/api/v1/kernels/output?userName={username}&kernelSlug={REF3_SLUG}"
+    code2, resp2 = _req_json(out_url, hdr, method="GET")
+    if code2 != 200:
+        print(f"[ERR] Could not fetch output list ({code2})", flush=True)
+        return 1
+    files = resp2.get("files") or []
+    by_name = {str(f.get("fileName")): str(f.get("url")) for f in files if f.get("fileName") and f.get("url")}
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    ref3_rows: list[dict[str, Any]] = []
+    ref3_verdict: dict[str, Any] = {}
+    if "ref3_audio_oof.json" in by_name:
+        raw = _download_output_file(by_name["ref3_audio_oof.json"], hdr)
+        (out_dir / "ref3_audio_oof.json").write_bytes(raw)
+        ref3_rows = json.loads(raw.decode("utf-8"))
+    if "ref3_audio_verdict.json" in by_name:
+        raw_v = _download_output_file(by_name["ref3_audio_verdict.json"], hdr)
+        (out_dir / "ref3_audio_verdict.json").write_bytes(raw_v)
+        ref3_verdict = json.loads(raw_v.decode("utf-8"))
+
+    # Load existing Ref2 v2 OOF rows from local out_dir (saved by `merge`)
+    ref2_rows: list[dict[str, Any]] = []
+    for f in range(5):
+        fp = out_dir / f"fold_{f}_oof.json"
+        if fp.is_file():
+            ref2_rows.extend(json.loads(fp.read_text(encoding="utf-8"))["val_predictions"])
+
+    fusion = _compute_joint_fusion(ref2_rows, ref3_rows) if (ref2_rows and ref3_rows) else {}
+    summary = {
+        "ref3_audio_verdict": ref3_verdict,
+        "joint_eyes_ears_fusion": fusion,
+        "onnx_available_in_kaggle": "jgt_v13_referee3_audio_whip.onnx" in by_name,
+    }
+    (out_dir / "ref3_and_fusion_verdict.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
+    print("\n=== REFEREE 3 AUDIO + JOINT EYES & EARS FUSION ===", flush=True)
+    print(json.dumps(summary, indent=2), flush=True)
+    return 0
+
+
 def cmd_status(username: str, api_key: str) -> int:
     hdr = _auth_header(username, api_key)
     all_done = True
@@ -140,19 +265,11 @@ def cmd_status(username: str, api_key: str) -> int:
     return 0
 
 
-def _download_output_file(url: str, hdr: dict[str, str]) -> bytes:
-    req = urllib.request.Request(url, headers=hdr)
-    with urllib.request.urlopen(req, timeout=120) as resp:
-        return resp.read()
-
-
 def cmd_merge(username: str, api_key: str, out_dir: pathlib.Path) -> int:
     hdr = _auth_header(username, api_key)
     out_dir.mkdir(parents=True, exist_ok=True)
     ref2_rows: list[dict[str, Any]] = []
     fold_summaries: list[dict[str, Any]] = []
-    ref3_rows: list[dict[str, Any]] = []
-    ref3_verdict: dict[str, Any] = {}
 
     for fold_id, slug, _ in SLUGS:
         url = f"https://www.kaggle.com/api/v1/kernels/output?userName={username}&kernelSlug={slug}"
@@ -176,15 +293,6 @@ def cmd_merge(username: str, api_key: str, out_dir: pathlib.Path) -> int:
             f"(ep={obj['summary']['best_epoch']}, temp={obj['summary']['temperature']:.3f})",
             flush=True,
         )
-        if fold_id == 0:
-            if "ref3_audio_oof.json" in by_name:
-                r3_raw = _download_output_file(by_name["ref3_audio_oof.json"], hdr)
-                (out_dir / "ref3_audio_oof.json").write_bytes(r3_raw)
-                ref3_rows = json.loads(r3_raw.decode("utf-8"))
-            if "ref3_audio_verdict.json" in by_name:
-                v3_raw = _download_output_file(by_name["ref3_audio_verdict.json"], hdr)
-                (out_dir / "ref3_audio_verdict.json").write_bytes(v3_raw)
-                ref3_verdict = json.loads(v3_raw.decode("utf-8"))
 
     y_ref2 = [int(r["label"]) for r in ref2_rows]
     p_ref2 = [float(r["handle_prob"]) for r in ref2_rows]
@@ -199,33 +307,7 @@ def cmd_merge(username: str, api_key: str, out_dir: pathlib.Path) -> int:
         "ref2_v2_pooled_oof_auroc": round(pooled_auc, 6),
         "ref2_v2_pooled_topk_auroc": round(pooled_topk, 6),
         "ref2_v2_folds": fold_summaries,
-        "ref3_audio_verdict": ref3_verdict,
     }
-
-    # Joint Eyes + Ears VAR Fusion OOF AUROC on overlapping stems
-    if ref3_rows:
-        r3_by_stem = {r["stem"]: r for r in ref3_rows}
-        y_j, p_eyes, p_ears, p_joint = [], [], [], []
-        for r2 in ref2_rows:
-            r3 = r3_by_stem.get(r2["stem"])
-            if r3 is None:
-                continue
-            e_p = float(r2["handle_prob"])
-            a_p = float(r3["whip_prob"])
-            a_c = float(r3.get("audio_confidence", 1.0))
-            w_e = 0.70
-            w_a = 0.30 * a_c
-            fused = (w_e * e_p + w_a * a_p) / max(1e-6, w_e + w_a)
-            y_j.append(int(r2["label"]))
-            p_eyes.append(e_p)
-            p_ears.append(a_p)
-            p_joint.append(fused)
-        if len(set(y_j)) > 1:
-            verdict["joint_eyes_ears_overlap_n"] = len(y_j)
-            verdict["joint_eyes_only_auroc"] = round(_roc_auc_pure(y_j, p_eyes), 6)
-            verdict["joint_ears_only_auroc"] = round(_roc_auc_pure(y_j, p_ears), 6)
-            verdict["joint_eyes_plus_ears_auroc"] = round(_roc_auc_pure(y_j, p_joint), 6)
-
     out_verdict = out_dir / "ref23_kaggle_cpu_verdict.json"
     out_verdict.write_text(json.dumps(verdict, indent=2), encoding="utf-8")
     print("\n=== KAGGLE 5-CPU MERGE SUMMARY ===", flush=True)
@@ -235,7 +317,7 @@ def cmd_merge(username: str, api_key: str, out_dir: pathlib.Path) -> int:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("action", choices=["push", "status", "merge"])
+    ap.add_argument("action", choices=["push", "status", "merge", "ref3", "ref3-result"])
     ap.add_argument("--dataset", default=DATASET_SLUG)
     ap.add_argument("--out-dir", type=pathlib.Path, default=pathlib.Path("training/experiments/logs/ref23_kaggle_cpu"))
     args = ap.parse_args()
@@ -244,6 +326,10 @@ def main() -> int:
         return cmd_push(username, api_key, args.dataset)
     if args.action == "status":
         return cmd_status(username, api_key)
+    if args.action == "ref3":
+        return cmd_ref3_push(username, api_key, args.dataset)
+    if args.action == "ref3-result":
+        return cmd_ref3_result(username, api_key, args.out_dir)
     return cmd_merge(username, api_key, args.out_dir)
 
 

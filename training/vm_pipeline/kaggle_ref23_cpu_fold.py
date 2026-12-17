@@ -235,6 +235,7 @@ def _run_ref3_audio_5fold(
     }
 
     _ensure_pkg("onnx", "onnx>=1.16.0")
+    _ensure_pkg("onnxruntime", "onnxruntime>=1.19.0")
     export_m = ref3.AudioWhipMILNet(hidden_dim=64, dropout=0.0, topk_frac=0.40, topk_min=2, topk_blend=0.80)
     export_m.load_state_dict(best_state_overall)
     export_m.eval()
@@ -434,6 +435,7 @@ def run_fold(
     print(f"[{time.time() - t0:5.1f}s] Saved fold_{fold_id}_oof.json (best_auroc={best_auc:.4f}, temp={temp:.3f})", flush=True)
 
     _ensure_pkg("onnx", "onnx>=1.16.0")
+    _ensure_pkg("onnxruntime", "onnxruntime>=1.19.0")
     exp_m = ref2.WristHandleMILNet(backbone=BACKBONE, pretrained=False, hidden_dim=128, dropout=0.0, topk_frac=0.35, topk_min=2, topk_blend=0.85)
     exp_m.load_state_dict(best_state)
     exp_m.eval()

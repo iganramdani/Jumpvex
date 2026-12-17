@@ -1,0 +1,37 @@
+{
+  "run_id": "kaggle-cpu-20261218-jgt-referee2-v2",
+  "date": "2026-12-18",
+  "platform": "Kaggle 5-Session Parallel CPU (5 x 4 vCPU = 20 vCPU, 0% GPU quota)",
+  "model": "JGT-v13 Stage 5 Referee 2 v2 (Wrist-Crop Handle Vision, MobileNetV3-Small + TopK/Attention MIL)",
+  "dataset": "iganramdani/jumpvex-referee2-cache-v2",
+  "n_videos": 185,
+  "n_pos": 114,
+  "n_neg": 71,
+  "excluded_holdout": 26,
+  "excluded_ijrc": 1,
+  "key_upgrades_from_v1": [
+    "Authoritative ground_truth_all_videos.csv label overrides (3 misfiled GT=0 ropeless videos + source-dark-wall-hand-dance -> 0)",
+    "IJRC/IJRU exclusion extended to athlete_group (excluded VID_20261125_163005_377)",
+    "topk_blend increased to 0.85 to eliminate idle outro probability drag",
+    "MIN_CKPT_EPOCH=10 + per-fold temperature scaling to eliminate early-epoch calibration drift",
+    "Unclamped raw_handle_px for truthful scale_confidence"
+  ],
+  "metrics": {
+    "mean_fold_auroc": 0.963456,
+    "pooled_oof_auroc": 0.956882,
+    "pooled_topk_auroc": 0.949098,
+    "mean_vs_pooled_gap": 0.006574,
+    "v1_mean_fold_auroc": 0.9349,
+    "v1_pooled_oof_auroc": 0.9176,
+    "delta_mean_fold_auroc": 0.028556,
+    "delta_pooled_oof_auroc": 0.039282
+  },
+  "folds": [
+    {"fold": 0, "best_val_auroc": 0.985119, "best_epoch": 10, "temperature": 1.7, "n_val": 38, "elapsed_sec": 558.4},
+    {"fold": 1, "best_val_auroc": 0.987578, "best_epoch": 14, "temperature": 0.9, "n_val": 37, "elapsed_sec": 535.8},
+    {"fold": 2, "best_val_auroc": 0.928571, "best_epoch": 15, "temperature": 1.65, "n_val": 37, "elapsed_sec": 573.4},
+    {"fold": 3, "best_val_auroc": 0.993651, "best_epoch": 10, "temperature": 0.9, "n_val": 36, "elapsed_sec": 516.3},
+    {"fold": 4, "best_val_auroc": 0.922360, "best_epoch": 13, "temperature": 1.2, "n_val": 37, "elapsed_sec": 517.7}
+  ],
+  "status": "GO_STRONG_IMPROVEMENT"
+}
