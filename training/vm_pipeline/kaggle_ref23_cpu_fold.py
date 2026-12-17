@@ -31,7 +31,6 @@ os.environ.setdefault("MKL_NUM_THREADS", "4")
 
 import numpy as np
 import torch
-from sklearn.metrics import roc_auc_score
 from torch.utils.data import DataLoader, Dataset
 
 REPO_URL = "https://github.com/iganramdani/Jumpvex.git"
@@ -73,16 +72,19 @@ def _find_dataset_file(filename: str) -> pathlib.Path:
     raise FileNotFoundError(f"Could not locate {filename} under /kaggle/input")
 
 
-def _run_ref3_audio_5fold(repo_dir: pathlib.Path, manifest_records: list[dict[str, Any]], out_dir: pathlib.Path, t0: float) -> None:
+def _run_ref3_audio_5fold(
+    repo_dir: pathlib.Path,
+    manifest_records: list[dict[str, Any]],
+    out_dir: pathlib.Path,
+    t0: float,
+    ref2: Any,
+) -> None:
     """Train full 5-fold Referee 3 Audio Whip & Slap on 4 vCPU (~1.5 min) from repo WAVs."""
     import jgt_referee3_audio_whip as ref3
 
     print(f"\n[{time.time() - t0:5.1f}s] === BONUS (FOLD 0): REFEREE 3 AUDIO WHIP & SLAP 5-FOLD ===", flush=True)
     wav_dir = repo_dir / "training" / "dataset" / "wavs"
-    wav_index: dict[str, pathlib.Path] = {}
-    if wav_dir.is_dir():
-        for wp in wav_dir.glob("*.wav"):
-            wav_index[ref3.strip_media_ext(wp.name)] = wp
+    wav_stems = {wp.stem for wp in wav_dir.glob("*.wav")} if wav_dir.is_dir() else set()
 
     bags_map: dict[str, np.ndarray] = {}
     meta_map: dict[str, dict[str, Any]] = {}
@@ -90,21 +92,20 @@ def _run_ref3_audio_5fold(repo_dir: pathlib.Path, manifest_records: list[dict[st
     n_silent = 0
     for rec in manifest_records:
         stem = rec["stem"]
-        wp = wav_index.get(stem)
-        if wp is None:
+        if stem not in wav_stems:
             continue
-        res = ref3.extract_audio_bag_from_wav(wp)
-        if res.mode == "silent" or res.bags.shape[0] < 1:
+        res = ref3.extract_audio_windows_for_video(pathlib.Path(f"{stem}.mp4"), wavs_dir=wav_dir)
+        if res.source_mode in ("silent", "empty") or res.valid_count < 1:
             n_silent += 1
-        bags_map[stem] = res.bags.astype(np.float32)
+        bags_map[stem] = res.specs.astype(np.float32)
         meta_map[stem] = {
-            "mode": res.mode,
+            "mode": res.source_mode,
             "rms_db": round(float(res.rms_db), 2),
             "percussive_ratio": round(float(res.percussive_ratio), 4),
             "audio_confidence": round(float(res.audio_confidence), 4),
-            "n_windows": int(res.bags.shape[0]),
+            "n_windows": int(res.valid_count),
         }
-        if res.bags.shape[0] >= 1:
+        if res.valid_count >= 1:
             usable_audio.append(rec)
 
     print(f"[{time.time() - t0:5.1f}s] Ref3 WAVs matched: {len(usable_audio)}/{len(manifest_records)} (silent={n_silent})", flush=True)
@@ -123,7 +124,7 @@ def _run_ref3_audio_5fold(repo_dir: pathlib.Path, manifest_records: list[dict[st
             r = usable_audio[self.idxs[i]]
             arr = bags_map[r["stem"]]
             n = min(arr.shape[0], ref3.MAX_WINDOWS_PER_VIDEO)
-            bag = np.zeros((ref3.MAX_WINDOWS_PER_VIDEO, 2, ref3.N_MELS, ref3.SPEC_FRAMES), dtype=np.float32)
+            bag = np.zeros((ref3.MAX_WINDOWS_PER_VIDEO, 2, ref3.N_MELS, ref3.SPEC_TIME_BINS), dtype=np.float32)
             bag[:n] = arr[:n]
             mask = np.zeros((ref3.MAX_WINDOWS_PER_VIDEO,), dtype=bool)
             mask[:n] = True
@@ -137,10 +138,10 @@ def _run_ref3_audio_5fold(repo_dir: pathlib.Path, manifest_records: list[dict[st
     best_temp_overall = 1.0
 
     for f in range(5):
-        tr_idx = [i for i, r in enumerate(usable_audio) if r["fold"] != f]
-        va_idx = [i for i, r in enumerate(usable_audio) if r["fold"] == f]
+        tr_idx = [i for i, r in enumerate(usable_audio) if int(r["fold"]) != f]
+        va_idx = [i for i, r in enumerate(usable_audio) if int(r["fold"]) == f]
         _set_seed(SEED + f * 101)
-        tr_pos = sum(1 for i in tr_idx if usable_audio[i]["label"] == 1)
+        tr_pos = sum(1 for i in tr_idx if int(usable_audio[i]["label"]) == 1)
         tr_neg = len(tr_idx) - tr_pos
         pos_w = float(tr_neg) / float(max(1, tr_pos))
 
@@ -160,10 +161,10 @@ def _run_ref3_audio_5fold(repo_dir: pathlib.Path, manifest_records: list[dict[st
         for ep in range(1, 29):
             model.train()
             for bags, masks, ys, _ in tr_loader:
-                bags = ref3.augment_audio_bags(bags, masks)
+                bags = ref3.augment_audio_spec_bag(bags, masks)
                 opt.zero_grad(set_to_none=True)
                 out = model(bags, masks)
-                loss = ref3.compute_audio_mil_loss(out["bag_logit"], out["topk_logit"], ys, pos_weight=pos_w)
+                loss = ref2.compute_mil_loss(out["bag_logit"], out["topk_logit"], ys, pos_weight=pos_w)
                 loss.backward()
                 torch.nn.utils.clip_grad_norm_(model.parameters(), 2.0)
                 opt.step()
@@ -179,8 +180,8 @@ def _run_ref3_audio_5fold(repo_dir: pathlib.Path, manifest_records: list[dict[st
                     va_ys.extend(ys.numpy().tolist())
                     va_ridxs.extend(ridxs.numpy().tolist())
             va_arr = np.array(va_logits, dtype=np.float64)
-            y_arr = np.array(va_ys, dtype=np.int64)
-            auc = float(roc_auc_score(y_arr, 1.0 / (1.0 + np.exp(-va_arr)))) if len(np.unique(y_arr)) > 1 else 0.5
+            y_arr = [int(v) for v in va_ys]
+            auc = float(ref2.compute_auroc(y_arr, (1.0 / (1.0 + np.exp(-va_arr))).tolist()))
             if ep >= 8 and auc > f_best_auc:
                 f_best_auc = auc
                 f_best_state = {k: v.cpu().clone() for k, v in model.state_dict().items()}
@@ -189,7 +190,7 @@ def _run_ref3_audio_5fold(repo_dir: pathlib.Path, manifest_records: list[dict[st
                 f_best_ys = y_arr
                 f_best_ridxs = va_ridxs
 
-        temp = float(ref3.fit_temperature_scale(f_best_logits, f_best_ys))
+        temp = float(ref2.fit_temperature_scale(f_best_logits.tolist(), f_best_ys))
         cal_probs = 1.0 / (1.0 + np.exp(-(f_best_logits / temp)))
         fold_aucs.append(f_best_auc)
         print(f"  [Ref3 Fold {f}] best_va_auc={f_best_auc:.4f} temp={temp:.3f}", flush=True)
@@ -210,8 +211,8 @@ def _run_ref3_audio_5fold(repo_dir: pathlib.Path, manifest_records: list[dict[st
             best_state_overall = f_best_state
             best_temp_overall = temp
 
-    y_all = np.array([r["label"] for r in usable_audio], dtype=np.int64)
-    pooled_auc = float(roc_auc_score(y_all, oof_probs))
+    y_all = [int(r["label"]) for r in usable_audio]
+    pooled_auc = float(ref2.compute_auroc(y_all, oof_probs.tolist()))
     mean_auc = float(np.mean(fold_aucs))
     print(f"[{time.time() - t0:5.1f}s] Ref3 Audio DONE: mean_fold_auc={mean_auc:.4f} | pooled_oof_auc={pooled_auc:.4f}", flush=True)
 
@@ -230,7 +231,7 @@ def _run_ref3_audio_5fold(repo_dir: pathlib.Path, manifest_records: list[dict[st
     export_m.load_state_dict(best_state_overall)
     export_m.eval()
     onnx_path = out_dir / "jgt_v13_referee3_audio_whip.onnx"
-    ref3.export_audio_onnx(export_m, onnx_path)
+    ref3.export_audio_whip_onnx(export_m, onnx_path)
     verdict["onnx_size_mb"] = round(onnx_path.stat().st_size / (1024 * 1024), 4)
     (out_dir / "ref3_audio_verdict.json").write_text(json.dumps(verdict, indent=2), encoding="utf-8")
     print(f"[{time.time() - t0:5.1f}s] Exported Ref3 ONNX: {onnx_path.name} ({verdict['onnx_size_mb']:.3f} MB)", flush=True)
@@ -267,10 +268,14 @@ def main() -> int:
     print(f"[{time.time() - t0:5.1f}s] Loaded manifest: {len(records)} videos (Pos={manifest['n_pos']}, Neg={manifest['n_neg']})", flush=True)
 
     crops_cache: dict[str, np.ndarray] = {}
-    with np.load(cache_npz, allow_pickle=False) as data:
-        for r in records:
-            crops_cache[r["stem"]] = data[f"crops__{r['stem']}"]
-    print(f"[{time.time() - t0:5.1f}s] Loaded crop cache into RAM.", flush=True)
+    with np.load(cache_npz, allow_pickle=False) as z:
+        c_stems = [str(s) for s in z["stems"].tolist()]
+        c_bags = z["bags"]
+        c_counts = z["valid_counts"]
+        for i, st in enumerate(c_stems):
+            cnt = int(c_counts[i])
+            crops_cache[st] = c_bags[i, :cnt].copy()
+    print(f"[{time.time() - t0:5.1f}s] Loaded crop cache into RAM ({len(crops_cache)} videos).", flush=True)
 
     tr_idx = [i for i, r in enumerate(records) if int(r["fold"]) != fold_id]
     va_idx = [i for i, r in enumerate(records) if int(r["fold"]) == fold_id]
@@ -339,7 +344,7 @@ def main() -> int:
         model.train()
         tr_losses = []
         for bags, masks, ys, _ in tr_loader:
-            bags = ref2.augment_wrist_bags(bags, masks)
+            bags = ref2.augment_wrist_crop_bag(bags, masks)
             optimizer.zero_grad(set_to_none=True)
             out = model(bags, masks)
             loss = ref2.compute_mil_loss(out["bag_logit"], out["topk_logit"], ys, pos_weight=pos_weight)
@@ -362,8 +367,8 @@ def main() -> int:
                 va_ridxs.extend(ridxs.numpy().tolist())
 
         va_arr = np.array(va_logits, dtype=np.float64)
-        y_arr = np.array(va_ys, dtype=np.int64)
-        auc = float(roc_auc_score(y_arr, 1.0 / (1.0 + np.exp(-va_arr)))) if len(np.unique(y_arr)) > 1 else 0.5
+        y_arr = [int(v) for v in va_ys]
+        auc = float(ref2.compute_auroc(y_arr, (1.0 / (1.0 + np.exp(-va_arr))).tolist()))
         if ep >= MIN_CKPT_EPOCH and auc > best_auc:
             best_auc = auc
             best_ep = ep
@@ -381,7 +386,7 @@ def main() -> int:
             )
 
     assert best_state is not None
-    temp = float(ref2.fit_temperature_scale(best_logits, best_ys))
+    temp = float(ref2.fit_temperature_scale(best_logits.tolist(), best_ys))
     cal_probs = 1.0 / (1.0 + np.exp(-(best_logits / temp)))
     torch.save({"state_dict": best_state, "fold": fold_id, "best_val_auroc": best_auc, "best_epoch": best_ep, "temperature": temp}, out_dir / f"fold_{fold_id}_best.pt")
 
@@ -413,18 +418,16 @@ def main() -> int:
     (out_dir / f"fold_{fold_id}_oof.json").write_text(json.dumps(oof_payload, indent=2), encoding="utf-8")
     print(f"[{time.time() - t0:5.1f}s] Saved fold_{fold_id}_oof.json (best_auroc={best_auc:.4f}, temp={temp:.3f})", flush=True)
 
-    # Export fold ONNX so the best fold ONNX can be picked immediately after merge
     _ensure_pkg("onnx", "onnx>=1.16.0")
     exp_m = ref2.WristHandleMILNet(backbone=BACKBONE, pretrained=False, hidden_dim=128, dropout=0.0, topk_frac=0.35, topk_min=3, topk_blend=0.85)
     exp_m.load_state_dict(best_state)
     exp_m.eval()
     onnx_path = out_dir / f"fold_{fold_id}_ref2_wrist_handle.onnx"
-    ref2.export_referee2_onnx(exp_m, onnx_path)
+    ref2.export_single_crop_onnx(exp_m, onnx_path)
     print(f"[{time.time() - t0:5.1f}s] Exported {onnx_path.name} ({onnx_path.stat().st_size / (1024 * 1024):.2f} MB)", flush=True)
 
-    # On Fold 0, also run Referee 3 Audio Whip & Slap 5-fold (~1.5 min on 4 vCPU)
     if fold_id == 0:
-        _run_ref3_audio_5fold(repo_dir, records, out_dir, t0)
+        _run_ref3_audio_5fold(repo_dir, records, out_dir, t0, ref2)
 
     print(f"[{time.time() - t0:5.1f}s] FOLD {fold_id} COMPLETE.", flush=True)
     return 0
