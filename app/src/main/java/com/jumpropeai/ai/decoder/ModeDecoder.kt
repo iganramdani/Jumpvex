@@ -758,7 +758,8 @@ class StandardSkipDecoder(
         temporals: List<TemporalOutput>,
         scoreThreshold: Float = PROB_THRESHOLD_STUDIO,
         activeWeight: Float = 0.65f,
-        minRefractoryMs: Long = MIN_JUMP_REFRACTORY_MS
+        minRefractoryMs: Long = MIN_JUMP_REFRACTORY_MS,
+        minWristActivity: Float = 0.0f
     ): List<DecodedEvent> {
         val n = minOf(features.size, temporals.size)
         if (n < 3) return emptyList()
@@ -858,6 +859,14 @@ class StandardSkipDecoder(
                     val liftNext = computeVerticalLiftMm(features[i + 1])
                     if (maxOf(liftPrev, liftCur, liftNext) < MIN_CALIBRATED_LIFT_MM) {
                         continue
+                    }
+                    if (minWristActivity > 0f && f.channels.size > 6) {
+                        val wPrev = features[i - 1].channels[6]
+                        val wCur = f.channels[6]
+                        val wNext = features[i + 1].channels[6]
+                        if (maxOf(wPrev, wCur, wNext) < minWristActivity) {
+                            continue
+                        }
                     }
 
                     val pPrev = temporals[i - 1].pJump * (baseWeight + activeWeight * temporals[i - 1].pActive)

@@ -108,6 +108,7 @@ import com.jumpropeai.ui.shared.SignatureGender
 import com.jumpropeai.ui.shared.SkeletonStyle
 import com.jumpropeai.ui.shared.StudioPoseRenderMode
 import com.jumpropeai.ui.studio.StudioErgonomics
+import com.jumpropeai.ui.studio.MiniVarIndicatorCard
 import com.jumpropeai.ui.studio.StudioResultSubTab
 import com.jumpropeai.ui.theme.DangerSoft
 import com.jumpropeai.ui.theme.DeepMidnight
@@ -716,6 +717,10 @@ fun VideoAnalyzerScreen(
                                     modifier = Modifier.weight(1f)
                                 )
                             }
+                        }
+
+                        if (!isShuffleMode) {
+                            MiniVarIndicatorCard(summary = result.miniVar)
                         }
 
                         val plyo = result.plyometrics

@@ -102,11 +102,62 @@ data class ModelCalibrationMeta(
     val activeWeight: Float = 0.65f,
     val minRefractoryMs: Long = 100L,
     val modelVersion: String = "v18",
-    val channelSchemaSha256: String? = null
+    val channelSchemaSha256: String? = null,
+    val minWristActivity: Float = 0.0f,
+    val shuffleVetoScoreThreshold: Float = 5.5f,
+    val shuffleVetoMinRatio: Float = 0.35f,
+    val miniVarEnabled: Boolean = true,
+    val miniVarRopelessVetoThreshold: Float = 0.18f,
+    val miniVarMinEyeScaleConfidence: Float = 0.35f,
+    val miniVarMaxEarsForVeto: Float = 0.35f
 ) {
     companion object {
         private val FLOAT_REGEX = Regex("\"([a-zA-Z0-9_]+)\"\\s*:\\s*(-?[0-9]+(?:\\.[0-9]+)?)")
         private val STRING_REGEX = Regex("\"([a-zA-Z0-9_]+)\"\\s*:\\s*\"([^\"]*)\"")
+        private val BOOL_REGEX = Regex("\"([a-zA-Z0-9_]+)\"\\s*:\\s*(true|false)")
+
+        /**
+         * Strips nested `{...}` / `[...]` values from a JSON object so top-level keys cannot be
+         * silently overwritten by identically named keys inside nested diagnostic blocks.
+         */
+        private fun extractTopLevelJsonSlice(json: String): String {
+            val sb = StringBuilder(json.length)
+            var depth = 0
+            var inString = false
+            var escaped = false
+            for (i in json.indices) {
+                val c = json[i]
+                if (inString) {
+                    if (depth == 1) sb.append(c)
+                    if (escaped) {
+                        escaped = false
+                    } else if (c == '\\') {
+                        escaped = true
+                    } else if (c == '"') {
+                        inString = false
+                    }
+                    continue
+                }
+                when (c) {
+                    '"' -> {
+                        inString = true
+                        if (depth == 1) sb.append(c)
+                    }
+                    '{', '[' -> {
+                        depth++
+                        if (depth == 1) sb.append(c)
+                    }
+                    '}', ']' -> {
+                        if (depth == 1) sb.append(c)
+                        if (depth > 0) depth--
+                    }
+                    else -> {
+                        if (depth == 1) sb.append(c)
+                    }
+                }
+            }
+            return if (sb.isNotEmpty()) sb.toString() else json
+        }
 
         fun fromStream(stream: InputStream?): ModelCalibrationMeta {
             if (stream == null) return ModelCalibrationMeta()
@@ -116,26 +167,45 @@ data class ModelCalibrationMeta(
         }
 
         fun fromJson(json: String): ModelCalibrationMeta {
+            val topLevel = extractTopLevelJsonSlice(json)
             val floats = HashMap<String, Float>()
-            for (m in FLOAT_REGEX.findAll(json)) {
+            for (m in FLOAT_REGEX.findAll(topLevel)) {
                 val v = m.groupValues[2].toFloatOrNull()
                 if (v != null && v.isFinite()) floats[m.groupValues[1]] = v
             }
             val strings = HashMap<String, String>()
-            for (m in STRING_REGEX.findAll(json)) {
+            for (m in STRING_REGEX.findAll(topLevel)) {
                 strings[m.groupValues[1]] = m.groupValues[2]
+            }
+            val bools = HashMap<String, Boolean>()
+            for (m in BOOL_REGEX.findAll(topLevel)) {
+                bools[m.groupValues[1]] = m.groupValues[2] == "true"
             }
             val thresh = (floats["threshold"] ?: floats["best_threshold"] ?: 0.54f).coerceIn(0.20f, 0.85f)
             val actW = (floats["active_weight"] ?: floats["p_active_weight"] ?: 0.65f).coerceIn(0.0f, 1.0f)
             val refrac = (floats["min_refractory_ms"] ?: 100f).toLong().coerceIn(100L, 400L)
             val ver = strings["model_version"] ?: strings["version"] ?: "v20"
             val schemaHash = strings["channel_schema_sha256"]?.trim()?.takeIf { it.isNotBlank() }
+            val minWrist = (floats["min_wrist_activity"] ?: 0.0f).coerceIn(0.0f, 5.0f)
+            val shufThr = (floats["shuffle_veto_score_threshold"] ?: 5.5f).coerceIn(1.0f, 20.0f)
+            val shufRatio = (floats["shuffle_veto_min_ratio"] ?: 0.35f).coerceIn(0.05f, 1.0f)
+            val mvEnabled = bools["mini_var_enabled"] ?: true
+            val mvVetoThr = (floats["mini_var_ropeless_veto_threshold"] ?: 0.18f).coerceIn(0.05f, 0.45f)
+            val mvMinEyeScale = (floats["mini_var_min_eye_scale_confidence"] ?: 0.35f).coerceIn(0.05f, 0.95f)
+            val mvMaxEars = (floats["mini_var_max_ears_for_veto"] ?: 0.35f).coerceIn(0.05f, 0.90f)
             return ModelCalibrationMeta(
                 threshold = thresh,
                 activeWeight = actW,
                 minRefractoryMs = refrac,
                 modelVersion = ver,
-                channelSchemaSha256 = schemaHash
+                channelSchemaSha256 = schemaHash,
+                minWristActivity = minWrist,
+                shuffleVetoScoreThreshold = shufThr,
+                shuffleVetoMinRatio = shufRatio,
+                miniVarEnabled = mvEnabled,
+                miniVarRopelessVetoThreshold = mvVetoThr,
+                miniVarMinEyeScaleConfidence = mvMinEyeScale,
+                miniVarMaxEarsForVeto = mvMaxEars
             )
         }
     }

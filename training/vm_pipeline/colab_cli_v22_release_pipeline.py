@@ -371,6 +371,7 @@ def main() -> int:
     )
     cal_data = json.loads(cal_summary_path.read_text(encoding="utf-8"))
     promoted_thr = float(cal_data.get("promoted", {}).get("parameters", {}).get("threshold", 0.65))
+    promoted_params = cal_data.get("promoted", {}).get("parameters", {})
     model_meta = {
         "model_version": "v22",
         "studio_arch": str(cm["studio_arch"]),
@@ -378,6 +379,13 @@ def main() -> int:
         "threshold": promoted_thr,
         "active_weight": 0.65,
         "min_refractory_ms": 100.0,
+        "min_wrist_activity": float(promoted_params.get("min_wrist_activity", 0.0)),
+        "shuffle_veto_score_threshold": float(promoted_params.get("shuffle_veto_score_threshold", 5.5)),
+        "shuffle_veto_min_ratio": float(promoted_params.get("shuffle_veto_min_ratio", 0.35)),
+        "mini_var_enabled": True,
+        "mini_var_ropeless_veto_threshold": 0.18,
+        "mini_var_min_eye_scale_confidence": 0.35,
+        "mini_var_max_ears_for_veto": 0.35,
         "channel_schema_sha256": tv.CHANNEL_SCHEMA_SHA256_PREFIX.hex(),
     }
     _atomic_write_json(models_out / "model_meta.json", model_meta)

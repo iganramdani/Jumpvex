@@ -51,6 +51,11 @@ import com.jumpropeai.ai.signal.FeatureFrame
 import com.jumpropeai.ai.signal.KinematicSignalExtractor
 import com.jumpropeai.ai.signal.PhysicalScaleCalibrator
 import com.jumpropeai.ai.temporal.LiveTemporalLoader
+import com.jumpropeai.ai.temporal.MiniVarCacheStore
+import com.jumpropeai.ai.temporal.MiniVarDecisionGate
+import com.jumpropeai.ai.temporal.MiniVarEvidenceCollector
+import com.jumpropeai.ai.temporal.MiniVarOnnxRunner
+import com.jumpropeai.ai.temporal.MiniVarSummary
 import com.jumpropeai.ai.temporal.ModelCalibrationMeta
 import com.jumpropeai.ai.temporal.StudioOnnxTemporalCore
 import com.jumpropeai.ai.temporal.TemporalCore
@@ -182,7 +187,8 @@ data class VideoAnalysisResult(
     val highlightEndMs: Long = 0L,
     val highlightSummary: String = "",
     val savedDebugLogPath: String? = null,
-    val debugLogFile: File? = null
+    val debugLogFile: File? = null,
+    val miniVar: MiniVarSummary = MiniVarSummary()
 )
 
 /**
@@ -623,6 +629,9 @@ class VideoJumpAnalyzer(private val context: Context) {
 
             val sidecarDir = File(context.cacheDir, "sidecars")
             val sidecarFile = SidecarTelemetryCache.sidecarFileForVideo(sidecarDir, fileName)
+            val miniVarCacheFile = MiniVarCacheStore.cacheFileForVideo(sidecarDir, fileName)
+            val miniVarCollector = MiniVarEvidenceCollector()
+            var miniVarSummary = MiniVarSummary()
             val videoFingerprint = SidecarTelemetryCache.computeFingerprint(context, uri, durationMs)
             val cachedSidecar = if (!effectiveShuffle && useHeavyVar) {
                 SidecarTelemetryCache.readSidecarMapped(sidecarFile, expectedFingerprint = videoFingerprint)
@@ -1311,6 +1320,9 @@ class VideoJumpAnalyzer(private val context: Context) {
                                                             )
                                                             safeToRecyclePoseBmp = false
                                                             val poseFrame = workerProvider.detect(frameInput)
+                                                            if (!effectiveShuffle && decision == GateDecision.ACTIVE) {
+                                                                miniVarCollector.observePoseFrame(bmp, poseFrame, rotationDegrees)
+                                                            }
                                                             safeToRecyclePoseBmp = true
                                                             localInferred++
                                                             localSumPoseMs += poseFrame.inferenceMs
@@ -2343,7 +2355,8 @@ class VideoJumpAnalyzer(private val context: Context) {
                         temporals = onnxTemporals,
                         scoreThreshold = calibMeta.threshold,
                         activeWeight = activeW,
-                        minRefractoryMs = calibMeta.minRefractoryMs
+                        minRefractoryMs = calibMeta.minRefractoryMs,
+                        minWristActivity = calibMeta.minWristActivity
                     )
                     val onnxPeaks = ArrayList<Long>(decoded.size)
                     val subPeaks = ArrayList<Double>(decoded.size)
@@ -2411,6 +2424,79 @@ class VideoJumpAnalyzer(private val context: Context) {
                         )
                     }
                     metricsTracker.pause(finalDur)
+                }
+
+                if (!effectiveShuffle) {
+                    val poseSignalProb = if (onnxTemporals.isNotEmpty()) {
+                        var sumTop = 0f
+                        var cnt = 0
+                        for (t in onnxTemporals) {
+                            val sc = (t.pJump * (baseW + activeW * t.pActive)).coerceIn(0f, 1f)
+                            if (sc >= 0.15f) {
+                                sumTop += sc
+                                cnt++
+                            }
+                        }
+                        if (cnt > 0) (sumTop / cnt).coerceIn(0f, 1f) else if (jumpTimestamps.isNotEmpty()) 0.65f else 0.10f
+                    } else {
+                        if (jumpTimestamps.isNotEmpty()) 0.65f else 0.10f
+                    }
+
+                    val cachedVar = if (usedSidecarFastPath) {
+                        MiniVarCacheStore.read(miniVarCacheFile, poseSignalProb, calibMeta)
+                    } else {
+                        null
+                    }
+                    miniVarSummary = if (cachedVar != null) {
+                        cachedVar
+                    } else {
+                        if (hadAudio && audioFlux200Hz.isNotEmpty()) {
+                            var peakFlux = 0f
+                            var sumSqFlux = 0.0
+                            for (sample in audioFlux200Hz) {
+                                val v = abs(sample.wideHigh)
+                                if (v > peakFlux) peakFlux = v
+                                sumSqFlux += v.toDouble() * v.toDouble()
+                            }
+                            val rmsFlux = kotlin.math.sqrt(sumSqFlux / audioFlux200Hz.size.coerceAtLeast(1)).toFloat()
+                            val crest = if (rmsFlux > 1e-5f) peakFlux / rmsFlux else 0f
+                            miniVarCollector.observeAudioEnvelopeFallback(rmsFlux, crest, hadAudio)
+                        }
+                        val handleProb = if (calibMeta.miniVarEnabled) {
+                            MiniVarOnnxRunner.inferHandleProb(context, miniVarCollector.snapshotCrops())
+                        } else {
+                            null
+                        }
+                        val whipProb = if (calibMeta.miniVarEnabled) {
+                            MiniVarOnnxRunner.inferAudioWhipProb(context, miniVarCollector.snapshotAudioSpecs())
+                        } else {
+                            null
+                        }
+                        val evaluated = MiniVarDecisionGate.evaluate(
+                            poseProb = poseSignalProb,
+                            handleProb = handleProb,
+                            eyeScaleConfidence = miniVarCollector.meanEyeScaleConfidence(),
+                            whipProb = whipProb,
+                            audioConfidence = miniVarCollector.audioConfidence(),
+                            meta = calibMeta,
+                            cropsSampled = miniVarCollector.cropCount(),
+                            audioWindowsSampled = miniVarCollector.audioWindowCount(),
+                            usedCache = false
+                        )
+                        if (evaluated.hasEyes || evaluated.hasEars) {
+                            sidecarDir.mkdirs()
+                            MiniVarCacheStore.write(miniVarCacheFile, evaluated)
+                        }
+                        evaluated
+                    }
+
+                    if (miniVarSummary.ropelessVeto && jumpTimestamps.isNotEmpty()) {
+                        metricsTracker.reset()
+                        metricsTracker.start(0L)
+                        jumpTimestamps.clear()
+                        telemetryEvents.clear()
+                        metricsTracker.pause(finalDur)
+                    }
                 }
             }
             val totalJumpsFinal = metricsTracker.jumpCount
@@ -2528,7 +2614,8 @@ class VideoJumpAnalyzer(private val context: Context) {
                 highlightEndMs = hlEnd,
                 highlightSummary = hlSummary,
                 savedDebugLogPath = savedLogPath,
-                debugLogFile = savedLogFile
+                debugLogFile = savedLogFile,
+                miniVar = miniVarSummary
             )
             analysisSucceeded = true
             result

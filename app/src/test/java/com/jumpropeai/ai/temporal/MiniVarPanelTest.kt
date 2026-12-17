@@ -1,0 +1,186 @@
+package com.jumpropeai.ai.temporal
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+
+class MiniVarPanelTest {
+
+    @get:Rule
+    val tempFolder = TemporaryFolder()
+
+    @Test
+    fun modelCalibrationMetaIgnoresNestedDuplicateKeysAndParsesMiniVarFields() {
+        val json = """
+            {
+              "model_version": "v22",
+              "threshold": 0.72,
+              "active_weight": 0.65,
+              "min_refractory_ms": 110,
+              "min_wrist_activity": 0.42,
+              "shuffle_veto_score_threshold": 5.5,
+              "shuffle_veto_min_ratio": 0.35,
+              "mini_var_enabled": true,
+              "mini_var_ropeless_veto_threshold": 0.16,
+              "mini_var_min_eye_scale_confidence": 0.40,
+              "mini_var_max_ears_for_veto": 0.30,
+              "channel_schema_sha256": "2586920bb8dbc29e",
+              "diagnostics": {
+                "threshold": 0.25,
+                "model_version": "nested_should_not_overwrite"
+              }
+            }
+        """.trimIndent()
+
+        val meta = ModelCalibrationMeta.fromJson(json)
+        assertEquals("v22", meta.modelVersion)
+        assertEquals(0.72f, meta.threshold, 1e-4f)
+        assertEquals(0.42f, meta.minWristActivity, 1e-4f)
+        assertEquals(5.5f, meta.shuffleVetoScoreThreshold, 1e-4f)
+        assertEquals(0.35f, meta.shuffleVetoMinRatio, 1e-4f)
+        assertTrue(meta.miniVarEnabled)
+        assertEquals(0.16f, meta.miniVarRopelessVetoThreshold, 1e-4f)
+        assertEquals(0.40f, meta.miniVarMinEyeScaleConfidence, 1e-4f)
+        assertEquals(0.30f, meta.miniVarMaxEarsForVeto, 1e-4f)
+        assertEquals("2586920bb8dbc29e", meta.channelSchemaSha256)
+    }
+
+    @Test
+    fun miniVarVerifiesCleanJumpRopeAcrossThreeReferees() {
+        val meta = ModelCalibrationMeta()
+        val res = MiniVarDecisionGate.evaluate(
+            poseProb = 0.90f,
+            handleProb = 0.88f,
+            eyeScaleConfidence = 0.80f,
+            whipProb = 0.82f,
+            audioConfidence = 0.75f,
+            meta = meta,
+            cropsSampled = 16,
+            audioWindowsSampled = 8
+        )
+        assertEquals(MiniVarStatus.VERIFIED, res.status)
+        assertFalse(res.ropelessVeto)
+        assertEquals(3, res.activeReferees)
+        assertTrue(res.fusedProb > 0.80f)
+        assertTrue(res.hasEyes)
+        assertTrue(res.hasEars)
+    }
+
+    @Test
+    fun miniVarTriggersRopelessVetoOnClearDanceVillain() {
+        val meta = ModelCalibrationMeta()
+        val res = MiniVarDecisionGate.evaluate(
+            poseProb = 0.93f,
+            handleProb = 0.06f,
+            eyeScaleConfidence = 0.78f,
+            whipProb = 0.09f,
+            audioConfidence = 0.70f,
+            meta = meta,
+            cropsSampled = 16,
+            audioWindowsSampled = 6
+        )
+        assertEquals(MiniVarStatus.ROPELESS_VETO, res.status)
+        assertTrue(res.ropelessVeto)
+        assertTrue(res.vetoReason.isNotBlank())
+    }
+
+    @Test
+    fun miniVarWideShotProtectionPreventsFalseVetoWhenAthleteIsFar() {
+        val meta = ModelCalibrationMeta()
+        val res = MiniVarDecisionGate.evaluate(
+            poseProb = 0.88f,
+            handleProb = 0.05f,
+            eyeScaleConfidence = 0.15f, // Below 0.35 wide-shot threshold
+            whipProb = null,
+            audioConfidence = 0.0f,
+            meta = meta,
+            cropsSampled = 12
+        )
+        assertEquals(MiniVarStatus.VERIFIED, res.status)
+        assertFalse(res.ropelessVeto)
+    }
+
+    @Test
+    fun miniVarBgmMuteGateDisablesAudioWeightOnSilentOrMusicClip() {
+        val meta = ModelCalibrationMeta()
+        val res = MiniVarDecisionGate.evaluate(
+            poseProb = 0.86f,
+            handleProb = 0.81f,
+            eyeScaleConfidence = 0.70f,
+            whipProb = 0.02f,
+            audioConfidence = 0.0f, // Muted / constant loud BGM
+            meta = meta,
+            cropsSampled = 14
+        )
+        assertEquals(MiniVarStatus.VERIFIED, res.status)
+        assertFalse(res.hasEars)
+        assertEquals(2, res.activeReferees)
+        assertFalse(res.ropelessVeto)
+    }
+
+    @Test
+    fun miniVarGracefullyFallsBackToPoseOnlyWithoutOptionalOnnx() {
+        val meta = ModelCalibrationMeta()
+        val res = MiniVarDecisionGate.evaluate(
+            poseProb = 0.79f,
+            handleProb = null,
+            eyeScaleConfidence = 0.60f,
+            whipProb = null,
+            audioConfidence = 0.50f,
+            meta = meta
+        )
+        assertEquals(MiniVarStatus.POSE_ONLY, res.status)
+        assertEquals(1, res.activeReferees)
+        assertFalse(res.ropelessVeto)
+        assertEquals(0.79f, res.fusedProb, 1e-4f)
+    }
+
+    @Test
+    fun miniVarCacheStoreRoundTripsAndRejectsCorruptedSchema() {
+        val dir = tempFolder.newFolder("sidecars")
+        val file = MiniVarCacheStore.cacheFileForVideo(dir, "sample_freestyle.mp4")
+        val meta = ModelCalibrationMeta()
+        val original = MiniVarDecisionGate.evaluate(
+            poseProb = 0.91f,
+            handleProb = 0.84f,
+            eyeScaleConfidence = 0.72f,
+            whipProb = 0.77f,
+            audioConfidence = 0.65f,
+            meta = meta,
+            cropsSampled = 16,
+            audioWindowsSampled = 5
+        )
+        assertTrue(MiniVarCacheStore.write(file, original))
+
+        val loaded = MiniVarCacheStore.read(file, poseProb = 0.91f, meta = meta)
+        assertNotNull(loaded)
+        assertTrue(loaded!!.usedCache)
+        assertEquals(MiniVarStatus.VERIFIED, loaded.status)
+        assertEquals(0.84f, loaded.handleProb!!, 1e-4f)
+        assertEquals(16, loaded.cropsSampled)
+
+        // Corrupt schema hash -> must return null
+        file.writeText(file.readText().replace("schema=", "schema=deadbeef"), Charsets.UTF_8)
+        assertNull(MiniVarCacheStore.read(file, poseProb = 0.91f, meta = meta))
+    }
+
+    @Test
+    fun rotationMappingAndTrimmedMeanAreDeterministic() {
+        val (rx0, ry0) = MiniVarEvidenceCollector.mapUprightNormToRawBitmap(0.25f, 0.50f, 101, 201, 0)
+        assertEquals(25f, rx0, 1e-3f)
+        assertEquals(100f, ry0, 1e-3f)
+
+        val (rx90, ry90) = MiniVarEvidenceCollector.mapUprightNormToRawBitmap(0.25f, 0.50f, 101, 201, 90)
+        assertEquals(50f, rx90, 1e-3f)
+        assertEquals(150f, ry90, 1e-3f)
+
+        val trimmed = MiniVarOnnxRunner.trimmedMeanProb(floatArrayOf(0.01f, 0.80f, 0.82f, 0.84f, 0.86f, 0.99f))
+        assertNotNull(trimmed)
+        assertEquals(0.83f, trimmed!!, 1e-3f)
+    }
+}
