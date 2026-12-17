@@ -78,3 +78,30 @@
 |---|---|---|---|---|---|---|
 | `jgt-v13-core170-20261215` | 170 Core PF (`99` Pos / `71` Neg) | **0.9771** | 15.626 | 4 / 71 | 8.1 min | Pilot run validating uniform 5-10s random window cropping. |
 | `jgt-v13-full1656-20261215` | 1,656 Clips (`287` Pos / `1,369` Neg) | **0.9971** | **5.044** | **22 / 1,369** (98.39% clean) | 31.91 min | 5-Fold OOF (F0 MAE=4.75/FP=2, F1 6.58/4, F2 4.26/6, F3 5.73/2, F4 3.87/8). Quarantine Rescue (4.93 min, `1,090` clips): `273` Pos (`213` High `w=0.80`, `60` Med `w=0.60`) + `623` Clean Neg (`<0.35`, `w=0.80`) + `194` Rejected. Core-170 30Hz distill `PosMAE=5.15`; crushed all Top-6 negative villains (`0.00-6.46`). |
+
+## Stage 5 Referee 2 v2 & Referee 3 Audio (2026-12-18)
+
+| Run ID | Referee / Modality | Platform | Dataset Scope | Mean Fold AUROC | Pooled OOF AUROC | ONNX Size & Parity | Notes |
+|---|---|---|---|---:|---:|---|---|
+| `colab-cpu-20261218-jgt-referee2-v2` | Referee 2 v2 (`Wrist-Crop Handle`, `MobileNetV3-Small`) | Colab CPU | 185 Core PF (`verified_groups.csv`, 5-Fold) | — | **0.9526** | `3.828 MB` (`parity_pass=True`, `6.26e-07`) | Stored in `MyDrive/Jumpvex/jgt/JGT_v13_Referee2_WristHandle_Out/`. |
+| `kaggle-cpu-20261218-jgt-referee2-v2` | Referee 2 v2 (`Wrist-Crop Handle`, `MobileNetV3-Small`) | Kaggle 5-CPU (`0%` GPU, ~9.5 min) | 185 Core PF (cleaned 3 mislabels, IJRU excluded) | **0.9635** | **0.9569** | `3.828 MB` (`parity_pass=True`) | 3/5 folds `>= 0.985` (F0 `0.9851`, F1 `0.9876`, F3 `0.9937`). Mean-vs-Pooled gap cut `-62%` (`0.0173 -> 0.0066`). |
+| `colab-cpu-20261218-jgt-referee3-audio` | Referee 3 (`Audio Whip & Slap`, Log-Mel CNN) | Colab CPU | 167 Audible Core PF | — | **0.8045** | `0.242 MB` (`parity_pass=True`, `4.84e-08`) | Joint Eyes+Ears AUROC **`0.9608`**. Stored in `MyDrive/Jumpvex/jgt/JGT_v13_Referee3_AudioWhip_Out/`. |
+| `kaggle-cpu-20261218-jgt-referee3-audio` | Referee 3 (`Audio Whip & Slap`, Log-Mel CNN) | Kaggle 1-CPU (`0%` GPU, 122.1s) | 142 Audible Core PF (`8` silent skipped) | **0.7999** | **0.8021** | `0.242 MB` (`parity_pass=True`, `6.41e-07`) | BGM/Mute-gated Joint Eyes(80%)+Ears(20%) AUROC **`0.9603`** (`+0.0068` over Eyes alone `0.9534`). |
+
+## Stage 5 Full 3-Referee VAR Panel OOF Audit (`jgt_v13_var_3referee_panel.py`, `tau=2.0`, 2026-12-18)
+
+| Evaluation Scope & Mode | OOF AUROC | `GOLD_POSITIVE` Purity | `GOLD_HARD_NEGATIVE` Purity | `Ropeless Veto` Precision | `QUARANTINE` |
+|---|---:|---:|---:|---:|---:|
+| 149-Vid Overlap: Wasit 1 Pose Only | 0.9651 | 76/78 (97.44%) | 59/66 (89.39%) | — | 5 (4 pos, 1 neg) |
+| 149-Vid Overlap: Wasit 2 v2 Eyes Only | 0.9633 | 78/83 (93.98%) | 38/39 (97.44%) | 34/35 (97.14%) | 27 (8 pos, 19 neg) |
+| 149-Vid Overlap: Wasit 3 Ears Only | 0.7920 | 45/52 (86.54%) | 14/15 (93.33%) | — | 82 (41 pos, 41 neg) |
+| 149-Vid Overlap: 2-Ref (Eyes + Ears) | 0.9696 | 78/80 (97.50%) | 36/37 (97.30%) | 26/26 (100.00%) | 32 (8 pos, 24 neg) |
+| **149-Vid Overlap: Full 3-Ref VAR (Pose + Eyes + Ears)** | **0.9829** | **75/75 (100.00%)** | **47/50 (94.00%)** | **26/26 (100.00%)** | **24 (9 pos, 15 neg)** |
+| **185-Vid Full Pool: Full 3-Ref VAR (149 x 3-Ref + 36 x 2-Ref)** | **0.9773** | **97/97 (100.00%)** | **52/56 (92.86%)** | **30/30 (100.00%)** | **32 (13 pos, 19 neg)** |
+
+- **Verified Pose-Villain Interception (Zero Leakage):** All 3 overlapping Pose NegFP villains were caught by the 3-Referee VAR panel (`batch_process_2` -> `GOLD_HARD_NEGATIVE` via Ropeless Veto; `VID_20261128_081347_668` & `VID_20261128_112031_395` -> `QUARANTINE`).
+
+## Stage 5 Referee 4 Roadmap (`DINOv2-Small` + `RAFT-Small` Full-Frame Vision, Queued 2026-12-18)
+
+- **Pipeline:** `training/vm_pipeline/colab_cli_jgt_referee4_dinoraft.py` + `training/vm_pipeline/jgt_referee4_dinoraft.py` on Colab T4 GPU.
+- **Scope:** Uniform re-extraction of all `185` Core PF MP4s (excluding 26 Hold-Out & IJRC) using `DINOv2-Small` (5 FPS, 384-d full-frame) + `RAFT-Small` (15 FPS, 4-ch `[oh_flow, uf_flow, body_flow, bg_flow]`), followed by 5-Fold `GroupKFold` training and **Full 4-Referee VAR** evaluation.
