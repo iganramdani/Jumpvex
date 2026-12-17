@@ -2186,6 +2186,8 @@ def min_checkpoint_epoch(epochs: int, warmup_epochs: int, jgt_warmup_epochs: int
     warm = min(max(0, int(warmup_epochs)), max(1, ep - 1))
     base_min = min(ep, max(1, warm + 6))
     jw = max(0, int(jgt_warmup_epochs))
+    if jw > 0 and ep >= 50:
+        return max(base_min, min(ep, max(jw + 10, 25)))
     if jw > 0 and ep >= jw + 10:
         return max(base_min, min(ep, jw + 10))
     return base_min
@@ -3450,7 +3452,8 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                     val_mean, val_shuf_mean, val_max_p, ratio, agg80, val_neg_max, neg_fp50, ckpt_score, val_gt_pos = val_res
                     if val_mean < min_val_seen:
                         min_val_seen, min_val_epoch = val_mean, epoch + 1
-                    is_eligible = agg80 >= eff_min_agg80
+                    val_drift_cur = 100.0 * (val_mean - min_val_seen) / max(min_val_seen, 1e-6) if (np.isfinite(min_val_seen) and min_val_seen > 0) else 0.0
+                    is_eligible = (agg80 >= eff_min_agg80) and (val_drift_cur <= 15.0)
                     if ckpt_min_epoch <= (epoch + 1) <= eff_ckpt_max_epoch:
                         take_ckpt = False
                         if is_eligible:

@@ -1,0 +1,76 @@
+{
+  "run_id": "colab-t4-20261217-exp071a",
+  "parent_run_id": "colab-t4-20261217-exp070a",
+  "experiment_id": "exp-071a",
+  "status": "NO_GO_FIX_CHECKPOINT_SELECTOR",
+  "timestamp_utc": "2026-12-17T15:23:25+00:00",
+  "git_commit": "be4105a",
+  "log_dir": "training/experiments/logs/exp-071",
+  "hypothesis": "2-Fold escalation (Fold 0 + Fold 1) of exp-070a Sweet-Spot Sniper on JGT-cleaned intervals.csv (30 active-jump codex negative rows removed).",
+  "code_diff_summary": "Same exp-070a recipe on JGT-cleaned intervals.csv; exposed checkpoint selector Goodhart bug on Fold 0 (best_epoch=15, val_drift=+26.0%, agg80=0.419).",
+  "metrics_fold0_verified": {
+    "selected_best_epoch": 15,
+    "min_val_epoch": 33,
+    "min_val_seen": 0.35274,
+    "best_val": 0.44447,
+    "val_drift_pct": 26.0,
+    "best_agg80": 0.419,
+    "val_corr_p0_p3": 0.3557,
+    "strict_acc_at_075": 51.45,
+    "neg_fp_at_075": 8,
+    "dead_pos_gt20": 3,
+    "alerts": [
+      "GOODHART_FALLBACK_SELECTOR",
+      "DEAD_POSITIVE_COLLAPSE"
+    ],
+    "nfr_vs_exp070a_at_075": {
+      "pos_flips": 2,
+      "neg_flips": 14,
+      "ties": 6
+    }
+  },
+  "metrics_fold1_verified": {
+    "selected_best_epoch": 60,
+    "min_val_epoch": 36,
+    "min_val_seen": 0.20798,
+    "best_val": 0.2122,
+    "val_drift_pct": 2.03,
+    "best_agg80": 0.6086,
+    "val_corr_p0_p3": 0.2814,
+    "strict_acc_at_045": 77.33,
+    "vol_acc_at_045": 85.82,
+    "strict_acc_at_075": 68.68,
+    "neg_fp_at_075": 17,
+    "strict_acc_at_080": 66.04,
+    "neg_fp_at_080": 11,
+    "dead_pos_gt20": 0,
+    "alerts": [],
+    "fp_breakdown_at_075": {
+      "VID_20261123_041057_815.mp4": {
+        "fp": 9,
+        "max_p": 0.988,
+        "jgt_pred_vis": 0.0
+      },
+      "VID_20261123_041108_722.mp4": {
+        "fp": 6,
+        "max_p": 0.942,
+        "jgt_pred_vis": 73.82
+      },
+      "CA4qlPSnJ-e_0jump.mp4": {
+        "fp": 5,
+        "max_p": 0.867,
+        "jgt_pred_vis": 17.98
+      },
+      "VID_20261213_071856_406.mp4": {
+        "fp": 0,
+        "max_p": 0.021,
+        "jgt_pred_vis": 0.0
+      },
+      "1_one_shot_terang_depan_0jump.mp4": {
+        "fp": 0,
+        "max_p": 0.277,
+        "jgt_pred_vis": 0.0
+      }
+    }
+  }
+}
