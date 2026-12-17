@@ -385,7 +385,8 @@ def main() -> int:
     groups_all = [r["group"] for r in valid_records]
     stats_all = np.stack(raft_stats_list, axis=0).astype(np.float32)
 
-    folds = ref2.build_stratified_group_folds(labels_all.tolist(), groups_all, n_splits=N_SPLITS, seed=SEED)
+    stems_all = [r["stem"] for r in valid_records]
+    folds = ref2.build_stratified_group_folds(stems_all, labels_all.tolist(), groups_all, n_splits=N_SPLITS)
 
     oof_predictions: list[dict[str, Any]] = []
     fold_summaries: list[dict[str, Any]] = []

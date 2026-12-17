@@ -152,11 +152,12 @@ def main() -> int:
                     f2 = (f2 / 127.5) - 1.0
                     flows = raft_model(f1, f2, num_flow_updates=args.raft_updates)[-1]
                     mag = torch.linalg.norm(flows, dim=1).numpy()
+                    mag = np.nan_to_num(mag, nan=0.0, posinf=0.0, neginf=0.0)
                     for k in range(b1 - b0):
                         ti = b0 + k
-                        out_r[ti + 1] = sym_ex.roi_flow_stats(mag[k], boxes[ti + 1])
+                        out_r[ti + 1] = sym_ex.compute_4ch_roi_flow(mag[k], boxes[ti + 1])
             out_r[0] = out_r[1]
-            raft_arr = out_r
+            raft_arr = np.nan_to_num(out_r, nan=0.0, posinf=0.0, neginf=0.0).astype(np.float32)
 
         sym_ex.atomic_save_npy(raft_dir / f"{stem}.npy", raft_arr)
 
