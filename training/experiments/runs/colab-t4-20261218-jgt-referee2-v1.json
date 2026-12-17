@@ -1,0 +1,31 @@
+{
+  "run_id": "colab-t4-20261218-jgt-referee2-v1",
+  "stage": "JGT-v13 Stage 5 Referee 2 (Wrist-Crop Handle Vision) v1",
+  "commit": "3799a77",
+  "platform": "colab-t4-77igan77",
+  "backbone": "mobilenet_v3_small",
+  "videos_total": 186,
+  "videos_pos_folder": 118,
+  "videos_neg_folder": 68,
+  "excluded_holdout": 26,
+  "group_overlaps": 0,
+  "fold_auroc": [0.96131, 0.95342, 0.9359, 0.89441, 0.92949],
+  "mean_fold_auroc": 0.93491,
+  "pooled_oof_auroc": 0.91762,
+  "pooled_topk_auroc": 0.91924,
+  "true_gt_96vid_auroc": 0.93596,
+  "key_villains": {
+    "VID_20261128_112922_562": 0.0015,
+    "CA4qlPSnJ-e_0jump": 0.0017,
+    "VID_20261123_041057_815": 0.1385,
+    "VID_20261213_071856_406": 0.1739,
+    "VID_20261123_041108_722": 0.4860,
+    "VID_20261128_045635_193": 0.9260
+  },
+  "forensic_findings": [
+    "Data-Centric Gate 0: 3 GT=0 ropeless videos (040935_458, 041057_815, 041108_722) + 1 hand-dance (111648_840) were misfiled inside JumpRope Positive/ in Drive; 1 IJRU video (163005_377) bypassed filename filter because ijru is in athlete_group.",
+    "Cross-fold calibration drift: Fold 0 stopped at ep7 (Neg_p50=0.308) vs Fold 4 at ep16 (Neg_p50=0.016), causing -1.73pp pooled vs mean fold AUROC gap. Fix: MIN_CKPT_EPOCH=10 + per-fold temperature scaling.",
+    "Outro drag: VID_20261122_054959_748 had topk_prob=0.750 dragged to 0.204 by attn branch. Fix: topk_blend 0.70 -> 0.85.",
+    "Infra bug at [5/5]: missing pip install onnx (only onnxruntime was ensured). All 5 folds and 92.8 MB crop cache saved atomically."
+  ]
+}

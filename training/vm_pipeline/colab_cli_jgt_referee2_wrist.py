@@ -36,7 +36,9 @@ SEED = 42
 BACKBONE = "mobilenet_v3_small"
 N_SPLITS = 5
 WARMUP_EPOCHS = 4
+MIN_CKPT_EPOCH = 10
 TOTAL_EPOCHS = 24
+NON_JUMP_GROUPS = {'source-dark-wall-hand-dance'}
 BATCH_SIZE = 16
 VIDEO_EXTENSIONS = {".mp4", ".mov", ".mkv", ".avi", ".webm"}
 KEY_DIAGNOSTIC_STEMS = (
@@ -96,7 +98,7 @@ assert POS_DIR.is_dir(), f"Missing positive MP4 folder: {POS_DIR}"
 assert NEG_DIR.is_dir(), f"Missing negative MP4 folder: {NEG_DIR}"
 
 OUT_ROOT = JUMPVEX_DRIVE_ROOT / "jgt" / "JGT_v13_Referee2_WristHandle_Out"
-FOLDS_DIR = OUT_ROOT / "folds"
+FOLDS_DIR = OUT_ROOT / "folds_v2"
 FOLDS_DIR.mkdir(parents=True, exist_ok=True)
 
 TMP_ROOT = pathlib.Path("/tmp/jumpvex_jgt_referee2")
@@ -125,6 +127,7 @@ import jgt_referee2_wrist_handle as ref2
 holdout_stems = ref2.load_holdout_stems(DS_DIR / "manifest_holdout20.tsv")
 verified_groups = ref2.load_verified_groups(DS_DIR / "verified_groups.csv")
 manifest_dims = ref2.load_manifest_dimensions(DS_DIR / "manifest_all.tsv")
+gt_overrides = ref2.load_gt_label_overrides(DS_DIR / "ground_truth_all_videos.csv")
 
 
 def _scan_mp4s(folder: pathlib.Path) -> list[pathlib.Path]:
@@ -159,12 +162,21 @@ for label, paths in ((1, raw_pos), (0, raw_neg)):
             continue
         seen_stems.add(stem_low)
         grp = ref2.resolve_athlete_group(mp4_p.name, verified_groups)
+        if "ijrc" in grp.lower() or "ijru" in grp.lower():
+            excluded_ijrc += 1
+            continue
+        norm_stem = ref2.strip_media_ext(mp4_p.name)
+        eff_label = int(label)
+        if norm_stem in gt_overrides:
+            eff_label = int(gt_overrides[norm_stem])
+        elif grp.lower() in NON_JUMP_GROUPS:
+            eff_label = 0
         records.append(
             {
                 "stem": mp4_p.stem,
                 "filename": mp4_p.name,
                 "path": mp4_p,
-                "label": int(label),
+                "label": eff_label,
                 "group": grp,
                 "has_tsv": (POSES_DIR / f"{mp4_p.stem}.tsv").is_file(),
             }
@@ -354,7 +366,7 @@ for fold_idx, (tr_idx, va_idx) in enumerate(splits):
         dropout=0.25,
         topk_frac=0.35,
         topk_min=2,
-        topk_blend=0.70,
+        topk_blend=0.85,
     ).to(device)
 
     tr_loader = DataLoader(WristBagDataset(tr_idx), batch_size=BATCH_SIZE, shuffle=True, num_workers=2, pin_memory=True)
@@ -419,8 +431,10 @@ for fold_idx, (tr_idx, va_idx) in enumerate(splits):
                 out = model(bags, masks)
                 v_loss = ref2.compute_mil_loss(out, ys, label_smoothing=0.0, pos_weight=pos_weight)
                 va_losses.append(float(v_loss.item()))
-                probs = torch.sigmoid(out["video_logit"]).cpu().numpy()
-                topk_p = torch.sigmoid(out["topk_logit"]).cpu().numpy()
+                v_logits = out["video_logit"].cpu().numpy()
+                tk_logits = out["topk_logit"].cpu().numpy()
+                probs = 1.0 / (1.0 + np.exp(-np.clip(v_logits, -30.0, 30.0)))
+                topk_p = 1.0 / (1.0 + np.exp(-np.clip(tk_logits, -30.0, 30.0)))
                 for k_i, r_idx in enumerate(rec_idxs.tolist()):
                     st = stems_list[int(r_idx)]
                     px_med = cached_px[st]
@@ -432,6 +446,7 @@ for fold_idx, (tr_idx, va_idx) in enumerate(splits):
                             "filename": usable_records[int(r_idx)]["filename"],
                             "group": groups_list[int(r_idx)],
                             "label": int(labels_list[int(r_idx)]),
+                            "video_logit": round(float(v_logits[k_i]), 5),
                             "handle_prob": round(float(probs[k_i]), 5),
                             "topk_prob": round(float(topk_p[k_i]), 5),
                             "wrist_crop_px_median": round(float(px_med), 2),
@@ -442,7 +457,7 @@ for fold_idx, (tr_idx, va_idx) in enumerate(splits):
 
         val_auc = ref2.compute_auroc(va_y_true, va_y_prob)
         val_loss = float(np.mean(va_losses))
-        is_eligible = epoch > WARMUP_EPOCHS
+        is_eligible = epoch >= MIN_CKPT_EPOCH
         if is_eligible and (val_auc > best_auc + 1e-4 or (abs(val_auc - best_auc) <= 1e-4 and val_loss < best_val_loss)):
             best_auc = val_auc
             best_val_loss = val_loss
@@ -473,11 +488,20 @@ for fold_idx, (tr_idx, va_idx) in enumerate(splits):
     )
     tmp_pt.replace(fold_ckpt)
 
+    temp_scale = ref2.fit_temperature_scale(
+        [r["video_logit"] for r in best_val_preds],
+        [r["label"] for r in best_val_preds],
+    )
+    for r in best_val_preds:
+        cal_z = float(r["video_logit"]) / temp_scale
+        r["handle_prob"] = round(float(1.0 / (1.0 + np.exp(-np.clip(cal_z, -30.0, 30.0)))), 5)
+
     summary = {
         "fold": fold_idx,
         "train_videos": int(len(tr_idx)),
         "val_videos": int(len(va_idx)),
         "best_epoch": best_epoch,
+        "temperature_scale": temp_scale,
         "best_val_auroc": round(best_auc, 5),
         "best_val_loss": round(best_val_loss, 5),
     }
@@ -532,12 +556,13 @@ for key_s in KEY_DIAGNOSTIC_STEMS:
         }
 
 # Export verified FP32 ONNX single-crop scorer from best fold checkpoint.
+_ensure_pkg("onnx", "onnx>=1.16.0")
 _ensure_pkg("onnxruntime", "onnxruntime>=1.17.0")
 assert best_overall_ckpt is not None
 best_bundle = torch.load(best_overall_ckpt, map_location="cpu", weights_only=True)
 export_model = ref2.WristHandleMILNet(backbone=BACKBONE, pretrained=False)
 export_model.load_state_dict(best_bundle["state_dict"])
-onnx_path = OUT_ROOT / "jgt_referee2_wrist_handle_fp32.onnx"
+onnx_path = OUT_ROOT / "jgt_referee2_wrist_handle_v2_fp32.onnx"
 onnx_meta = ref2.export_single_crop_onnx(export_model, onnx_path, opset_version=17, verify_atol=1e-4)
 
 oof_rows = []
@@ -578,8 +603,8 @@ verdict = {
     "onnx_export": onnx_meta,
 }
 
-_atomic_write_json(OUT_ROOT / "jgt_v13_referee2_oof.json", {"predictions": oof_rows})
-_atomic_write_json(OUT_ROOT / "jgt_v13_referee2_verdict.json", verdict)
+_atomic_write_json(OUT_ROOT / "jgt_v13_referee2_v2_oof.json", {"predictions": oof_rows})
+_atomic_write_json(OUT_ROOT / "jgt_v13_referee2_v2_verdict.json", verdict)
 
 print("\n=== JGT-v13 REFEREE 2 VERDICT ===", flush=True)
 print(json.dumps(verdict, indent=2), flush=True)

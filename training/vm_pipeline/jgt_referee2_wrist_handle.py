@@ -104,6 +104,41 @@ def load_verified_groups(verified_groups_csv: pathlib.Path) -> dict[str, str]:
     return mapping
 
 
+def load_gt_label_overrides(gt_csv_path: pathlib.Path) -> dict[str, int]:
+    """Load authoritative binary labels (1 if ground_truth_jumps > 0 else 0) from GT CSV."""
+    overrides: dict[str, int] = {}
+    if not gt_csv_path.is_file():
+        return overrides
+    with gt_csv_path.open("r", encoding="utf-8", newline="") as fh:
+        for row in csv.DictReader(fh):
+            fn = str(row.get("filename") or row.get("file_name") or "").strip()
+            gt_s = str(row.get("ground_truth_jumps") or row.get("gt_jumps") or "").strip()
+            if not fn or not gt_s:
+                continue
+            try:
+                overrides[strip_media_ext(fn)] = 1 if int(float(gt_s)) > 0 else 0
+            except ValueError:
+                continue
+    return overrides
+
+
+def fit_temperature_scale(logits: Sequence[float], labels: Sequence[int]) -> float:
+    """Fit scalar temperature T in [0.5, 4.0] minimizing binary NLL via grid + golden search."""
+    z = np.asarray(logits, dtype=np.float64)
+    y = np.asarray(labels, dtype=np.float64)
+    if len(z) < 4 or y.min() == y.max():
+        return 1.0
+
+    def _nll(temp: float) -> float:
+        s = np.clip(z / temp, -30.0, 30.0)
+        # Stable softplus NLL: mean(log(1 + exp(s)) - y * s)
+        return float(np.mean(np.logaddexp(0.0, s) - y * s))
+
+    grid = np.linspace(0.5, 4.0, 71)
+    best_t = float(grid[int(np.argmin([_nll(float(t)) for t in grid]))])
+    return round(best_t, 4)
+
+
 def load_manifest_dimensions(manifest_all_path: pathlib.Path) -> dict[str, tuple[int, int]]:
     """Load stem -> (width, height) recorded when poses/*.tsv were extracted."""
     dims: dict[str, tuple[int, int]] = {}
@@ -356,7 +391,8 @@ def _extract_crops_from_landmarks(
         if 20.0 <= dist <= 1.2 * max(h, w):
             torso_px = dist
 
-    side_px = float(np.clip(0.55 * torso_px, 36.0, 0.45 * min_dim))
+    raw_handle_px = float(0.55 * torso_px)
+    side_px = float(np.clip(raw_handle_px, 36.0, 0.45 * min_dim))
     crops: list[np.ndarray] = []
     sizes: list[float] = []
 
@@ -376,7 +412,7 @@ def _extract_crops_from_landmarks(
         patch = _crop_square_with_pad(frame_rgb, wx, wy, side_px, out_size=CROP_SIZE)
         if patch is not None:
             crops.append(patch)
-            sizes.append(side_px)
+            sizes.append(raw_handle_px)
     return crops, sizes
 
 
@@ -586,7 +622,7 @@ class WristHandleMILNet(nn.Module):
         dropout: float = 0.25,
         topk_frac: float = 0.35,
         topk_min: int = 2,
-        topk_blend: float = 0.70,
+        topk_blend: float = 0.85,
     ) -> None:
         super().__init__()
         self.backbone_name = backbone
