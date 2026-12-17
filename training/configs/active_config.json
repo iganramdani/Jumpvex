@@ -1,9 +1,9 @@
 {
-  "experiment_id": "exp-072a",
-  "parent_run_id": "exp-071a",
+  "experiment_id": "exp-073a",
+  "parent_run_id": "exp-072a",
   "author": "agent",
-  "hypothesis": "Fixing the Fold-0 checkpoint selector Goodhart bug (min_checkpoint_epoch>=25 for epochs>=50, val_drift_pct<=15.0% eligibility guard, ckpt_min_agg80=0.50, ckpt_val_weight=0.65, ckpt_neg_max_weight=0.80, ckpt_neg_max_thresh=0.70, keeping soup_top_k=1 per retired blacklist) on the exact exp-070a/071a Sweet-Spot Sniper recipe + JGT-cleaned intervals.csv will eliminate underfitted epoch-15 selection, restore Fold-0 StrictAcc >= 65% with 0 dead positives, and yield a clean 2-Fold (Fold 0 + Fold 1) baseline for Gate E/F verification.",
-  "code_diff_summary": "Anti-Goodhart checkpoint selector patch in train_v20.py (min_ep=25 when epochs>=50, val_drift<=15% on is_eligible) + exp072a_config.json (ckpt_min_agg80=0.50, ckpt_val_weight=0.65, ckpt_neg_max_weight=0.80, ckpt_neg_max_thresh=0.70, soup_top_k=1).",
+  "hypothesis": "Wiring auxiliary clip-level global_gatekeeper (clip_gate_weight=0.35, gate_bias_scale=0.0, 2x hard-negative clip weight, zero ONNX inference overhead) into clean4 mode alongside co-tuned Top-5% Sniper hard-negative pressure (clean4_hn_weight 0.30->0.38, extra_neg_ratio 0.48->0.52, ckpt_neg_max_weight 0.80->1.15) will suppress the 4 ropeless footwork/dance 0-jump villains (112922_562 + 041057_815 combined <= 6 FP, Gate F PASS) and lift 2-Fold FP<=2 StrictAcc from 30.50% to >= 65% without losing recall.",
+  "code_diff_summary": "Wired global_gatekeeper auxiliary gate_loss into loss_mode='clean4' in train_v20.py (zero ONNX ops when gate_bias_scale=0.0); archived exp-072a 2-Fold logs; staged exp073a_config.json (global_gatekeeper=true, clip_gate_weight=0.35, gate_bias_scale=0.0, clean4_hn_weight=0.38, extra_neg_ratio=0.52, ckpt_neg_max_weight=1.15) + colab_cli_exp073_2fold.py.",
   "model": {
     "studio_arch": "v22_moderntcn_gru",
     "studio_hidden": 64,
@@ -12,8 +12,8 @@
     "margin_weight": 0.0,
     "shuffle_loss_weight": 0.0,
     "head_dropout": 0.15,
-    "global_gatekeeper": false,
-    "clip_gate_weight": 0.0,
+    "global_gatekeeper": true,
+    "clip_gate_weight": 0.35,
     "gate_bias_scale": 0.0,
     "studio_tslib_enhance": false
   },
@@ -23,7 +23,7 @@
     "clean4_tversky_delta": 0.65,
     "clean4_smooth_weight": 0.0,
     "clean4_smooth_tau": 4.0,
-    "clean4_hn_weight": 0.3,
+    "clean4_hn_weight": 0.38,
     "clean4_hn_topk_frac": 0.05,
     "clean4_hn_margin": -2.8,
     "clean4_count_weight": 0.2,
@@ -75,7 +75,7 @@
     "shuf_fp_boost": 0.0,
     "pause_boundary_weight": 0.6,
     "extra_max_windows": 1400,
-    "extra_neg_ratio": 0.48,
+    "extra_neg_ratio": 0.52,
     "extra_loss_weighting": true,
     "jgt_peak_mass": 3.95,
     "pause_suppress_ch3": false,
@@ -91,7 +91,7 @@
     "ckpt_agg80_cap": 0.65,
     "focal_gamma_pos": 0.0,
     "preveto_nlse_weight": 0.0,
-    "ckpt_neg_max_weight": 0.8,
+    "ckpt_neg_max_weight": 1.15,
     "ckpt_neg_max_thresh": 0.7
   }
 }

@@ -3065,7 +3065,21 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                     if (use_jgt and jgt_b is not None and eff_jgt_w > 0.0)
                     else torch.tensor(0.0, device=device)
                 )
-                studio_sup = f_loss + pb_loss + m_loss + c_loss + jgt_loss + shuf_loss
+                gate_loss = torch.tensor(0.0, device=device)
+                gate_logit = getattr(studio, '_last_clip_gate_logit', None)
+                if bool(global_gatekeeper) and float(clip_gate_weight) > 0.0 and gate_logit is not None:
+                    valid_y0 = torch.where(mb_aug > 0, yb_aug[..., 0:1], torch.zeros_like(yb_aug[..., 0:1])).squeeze(-1)
+                    clip_active = (valid_y0.max(dim=1).values > 0.5).float().unsqueeze(1)
+                    clip_target = clip_active * 0.90 + 0.05
+                    win_is_hn = frame_hn.squeeze(-1).any(dim=1, keepdim=True) if frame_hn.ndim == 3 else frame_hn.any(dim=1, keepdim=True)
+                    gate_w = torch.where(win_is_hn & (clip_active < 0.5), torch.full_like(clip_active, 2.0), torch.ones_like(clip_active))
+                    if wb is not None:
+                        gate_w = gate_w * wb.view(-1, 1)
+                    gate_bce = F.binary_cross_entropy_with_logits(
+                        gate_logit.clamp(-30.0, 30.0), clip_target, reduction='none'
+                    )
+                    gate_loss = float(clip_gate_weight) * (gate_bce * gate_w).sum() / gate_w.sum().clamp(min=1e-6 if wb is not None else 1.0)
+                studio_sup = f_loss + pb_loss + m_loss + c_loss + jgt_loss + shuf_loss + gate_loss
                 if d_alpha > 0.0 and tp_b is not None and tm_b is not None and bool((tm_b > 0.5).any()):
                     sd_loss = distillation_loss(
                         studio_out, tp_b, mask=mb_aug, temperature=float(distill_temp), teacher_mask=tm_b,
@@ -3075,9 +3089,9 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                 else:
                     studio_total = studio_sup
                 loss = loss + studio_total
-                ep_focal, ep_count, ep_margin, ep_shuf, ep_jgt, ep_pb = (
+                ep_focal, ep_count, ep_margin, ep_shuf, ep_gate, ep_jgt, ep_pb = (
                     float(f_loss.item()), float(c_loss.item()), float(m_loss.item()),
-                    float(shuf_loss.item()), float(jgt_loss.item()), float(pb_loss.item()),
+                    float(shuf_loss.item()), float(gate_loss.item()), float(jgt_loss.item()), float(pb_loss.item()),
                 )
             elif studio is not None:
                 use_supcon = float(supcon_weight) > 0.0 and hasattr(studio, 'forward_with_shuffle')

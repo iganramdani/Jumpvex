@@ -1,0 +1,50 @@
+{
+  "run_id": "colab-t4-20261217-exp072a",
+  "experiment_id": "exp-072a",
+  "parent_run_id": "exp-071a",
+  "commit": "ed892e7",
+  "platform": "colab-t4-77igan77",
+  "elapsed_min": 13.71,
+  "verdict": "NO_GO_ENABLE_GATEKEEPER_SNIPER",
+  "gates_passed": "3/6 (A,B,C PASS; D,E,F FAIL)",
+  "fold_0": {
+    "best_epoch": 47,
+    "val_drift_pct": 3.03,
+    "agg80": 0.5776,
+    "r_p0p3": 0.2689,
+    "val_075_strict": 64.96,
+    "val_075_fp": 8,
+    "dead_pos_gt20": 1,
+    "34vid_075_strict": 78.73,
+    "112922_562_fp_075": 8,
+    "112922_562_fp_verdict": 12
+  },
+  "fold_1": {
+    "best_epoch": 60,
+    "val_drift_pct": 2.03,
+    "agg80": 0.6086,
+    "r_p0p3": 0.2814,
+    "val_075_strict": 68.68,
+    "val_075_fp": 17,
+    "dead_pos_gt20": 0,
+    "bit_exact_vs_exp071a": true,
+    "041057_815_fp_verdict": 10,
+    "071856_406_fp": 0
+  },
+  "combined_68vid": {
+    "ub_best_strict": 75.85,
+    "ub_best_vol": 81.06,
+    "ub_best_fp": 50,
+    "fp_le_2_strict": 30.5,
+    "fp_le_2_thr": 0.85,
+    "pause_in_pos_fp_080": 0,
+    "zero_jump_fp_080": 18,
+    "four_ropeless_villains": [
+      "VID_20261123_041057_815.mp4",
+      "VID_20261128_112922_562.mp4",
+      "VID_20261123_041108_722.mp4",
+      "CA4qlPSnJ-e_0jump.mp4"
+    ]
+  },
+  "root_cause": "Checkpoint selector fix 100% succeeded (Fold 0 +16.22 pp @0.75 vs exp-071a), and Pause-in-Pos FP is 0 @0.80. All remaining FPs concentrate in 4 ropeless footwork/dance 0-jump videos because global_gatekeeper was disabled in v22_moderntcn_gru AND gate_loss was unwired from loss_mode='clean4' in train_v20.py, while clean4_hn_weight=0.30 was too light for ropeless hard negatives."
+}
