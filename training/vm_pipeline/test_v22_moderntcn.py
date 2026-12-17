@@ -378,5 +378,30 @@ class TestLiveCausalJvx10(unittest.TestCase):
             self.assertTrue(torch.isfinite(out).all().item())
 
 
+    def test_export_and_verify_v22_end_to_end_and_fail_fast(self) -> None:
+        import export_and_verify as ev
+
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+            mean = np.zeros(tv.NUM_CHANNELS, dtype=np.float32)
+            std = np.ones(tv.NUM_CHANNELS, dtype=np.float32)
+            # Export fused 5-fold StudioModernTcn ONNX
+            models = [tv.StudioModernTcn(hidden=64, use_top_gru=False).eval() for _ in range(5)]
+            ens = ese.StudioEnsembleWrapper(models, mode="logit_avg").eval()
+            _export_single_onnx(ens, td / "studio_ensemble_v20.onnx")
+
+            for variant in ("rg_lru", "mingru"):
+                live = tv.LiveCausalJvx10(hidden=48, num_layers=3, variant=variant).eval()
+                tv.export_jvx10(live, mean, std, td / "live_causal_v22.jvxmodel")
+                self.assertEqual(ev.verify_v22(td, golden_path=None), 0)
+
+            # Corrupt magic must fail fast
+            bad_bytes = bytearray((td / "live_causal_v22.jvxmodel").read_bytes())
+            bad_bytes[:4] = b"BAD!"
+            (td / "live_causal_v22.jvxmodel").write_bytes(bytes(bad_bytes))
+            with self.assertRaises(AssertionError):
+                ev.verify_v22(td, golden_path=None)
+
+
 if __name__ == "__main__":
     unittest.main()
