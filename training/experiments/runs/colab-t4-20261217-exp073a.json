@@ -1,0 +1,55 @@
+{
+  "run_id": "colab-t4-20261217-exp073a",
+  "experiment_id": "exp-073a",
+  "parent_run_id": "exp-072a",
+  "commit": "52b2c6c",
+  "platform": "colab-t4-77igan77",
+  "elapsed_min": 14.7,
+  "verdict": "NO_GO_PIVOT_TO_JGT_V13_REFEREE2_WRIST_HANDLE",
+  "gates_passed": "3/6 (A,B,C PASS; D,E,F FAIL)",
+  "fold_0": {
+    "best_epoch": 38,
+    "val_drift_pct": 1.75,
+    "agg80": 0.5647,
+    "best_neg_fp50": 0.00375,
+    "r_p0p3": 0.2731,
+    "gate_prob_full_session_pos_p50": 0.9544,
+    "gate_prob_full_session_neg_p50": 0.0575,
+    "gate_prob_train_serve_shift_abs": 0.0015,
+    "val_075_strict": 64.38,
+    "val_075_fp": 4,
+    "val_080_strict": 61.41,
+    "val_080_fp": 3,
+    "dead_pos_gt20": 1
+  },
+  "fold_1": {
+    "best_epoch": 51,
+    "val_drift_pct": 1.76,
+    "agg80": 0.5963,
+    "best_neg_fp50": 0.00384,
+    "r_p0p3": 0.2888,
+    "gate_prob_full_session_pos_p50": 0.9542,
+    "gate_prob_full_session_neg_p50": 0.1124,
+    "gate_prob_train_serve_shift_abs": 0.0062,
+    "val_075_strict": 68.0,
+    "val_075_fp": 14,
+    "val_080_strict": 64.18,
+    "val_080_fp": 13,
+    "dead_pos_gt20": 0,
+    "alerts": []
+  },
+  "combined_68vid": {
+    "ub_best_strict": 75.78,
+    "ub_best_vol": 79.89,
+    "ub_best_fp": 34,
+    "ub_best_thr": 0.45,
+    "fp_le_2_best": null,
+    "villain_fp": {
+      "112922_562": 12,
+      "071856_406": 0,
+      "041057_815": 10,
+      "combined": 22
+    }
+  },
+  "root_cause": "Auxiliary global_gatekeeper in clean4 achieved strong clip-level separation (Pos p50=0.954 vs Neg p50=0.058-0.112, train-serve shift <=0.0062), cutting combined @0.45 NegFP by -32% (50->34) and Fold-0 @0.75 FP by -50% (8->4). However, the two ropeless 0-jump villains (112922_562 house-step dance = 12 FP, 041057_815 ladder footwork = 10 FP; combined = 22 FP) did not budge. This empirically confirms the pure 24-ch pose visibility ceiling: skeleton landmarks alone cannot observe whether hands hold rope handles. Pivot directly to JGT-v13 Referee 2 (Wrist-Crop Handle Vision CNN + Top-K MIL)."
+}
