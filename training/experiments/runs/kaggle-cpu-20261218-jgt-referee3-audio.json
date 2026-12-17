@@ -1,0 +1,33 @@
+{
+  "run_id": "kaggle-cpu-20261218-jgt-referee3-audio",
+  "date": "2026-12-18",
+  "platform": "Kaggle 1-Session 4-vCPU (0% GPU quota, 122.1s)",
+  "model": "JGT-v13 Stage 5 Referee 3 (Audio Whip & Slap, AudioWhipMILNet 82,778 params)",
+  "kernel_slug": "iganramdani/jumpvex-ref3-audio-onnx",
+  "n_videos": 142,
+  "n_pos": 90,
+  "n_neg": 52,
+  "n_silent_skipped": 8,
+  "metrics": {
+    "mean_fold_auroc": 0.799922,
+    "pooled_oof_auroc": 0.802137,
+    "best_fold": 1,
+    "best_fold_auroc": 0.909722,
+    "best_fold_temp": 0.9
+  },
+  "onnx_export": {
+    "file": "jgt_v13_referee3_audio_whip.onnx",
+    "size_mb": 0.2423,
+    "opset": 17,
+    "max_abs_diff": 6.407499313354492e-07,
+    "parity_pass": true
+  },
+  "joint_eyes_ears_fusion_142_overlap": {
+    "eyes_only_auroc": 0.953419,
+    "ears_only_auroc": 0.802137,
+    "eyes70_ears30_gated_auroc": 0.959402,
+    "eyes80_ears20_gated_auroc": 0.960256,
+    "delta_best_fusion_vs_eyes": 0.006838
+  },
+  "status": "GO_VERIFIED_ORTHOGONAL_GAIN"
+}

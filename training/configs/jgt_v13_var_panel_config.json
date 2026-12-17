@@ -1,0 +1,41 @@
+{
+  "version": "jgt_v13_var_3referee_panel_v1",
+  "description": "Single Source of Truth configuration for Jumpvex JGT-v13 3-Referee VAR Panel (Pose + Wrist-Crop Handle Eyes + Audio Whip Ears), shared between Cloud Dataset Harvesting and Android Studio Offline.",
+  "referees": {
+    "ref1_pose": {
+      "name": "JGT-v13 Pose & Symmetry",
+      "verified_oof_auroc": 0.9971,
+      "base_weight": 0.55
+    },
+    "ref2_eyes": {
+      "name": "JGT-v13 Referee 2 v2 Wrist-Crop Handle (MobileNetV3-Small)",
+      "verified_mean_fold_auroc": 0.963456,
+      "verified_pooled_oof_auroc": 0.956882,
+      "base_weight": 0.35,
+      "min_confidence_floor": 0.25
+    },
+    "ref3_ears": {
+      "name": "JGT-v13 Referee 3 Audio Whip & Slap (242 KB ONNX)",
+      "verified_pooled_oof_auroc": 0.802137,
+      "onnx_size_mb": 0.2423,
+      "base_weight": 0.10,
+      "min_confidence_floor": 0.0
+    }
+  },
+  "two_referee_eyes_ears_weights": {
+    "w_eyes": 0.80,
+    "w_ears": 0.20
+  },
+  "ropeless_veto_guard": {
+    "enabled": true,
+    "eyes_scale_confidence_min": 0.70,
+    "eyes_handle_prob_max": 0.15,
+    "ears_override_confidence_min": 0.35,
+    "ears_override_whip_prob_min": 0.55,
+    "veto_cap_prob": 0.20
+  },
+  "verdict_thresholds": {
+    "gold_positive_min": 0.75,
+    "gold_hard_negative_max": 0.25
+  }
+}
