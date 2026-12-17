@@ -319,15 +319,85 @@ def infer_studio_arch_from_state_dict(
     }
 
 
-def _import_studio_model_cls() -> Any:
-    """Import StudioMultiScaleGru lazily from sibling train_v20 module."""
+def _import_studio_model_cls(studio_arch: str = "v20") -> Any:
+    """Import Studio model class lazily from sibling train_v20 module."""
     _require_torch()
     pipeline_dir = str(Path(__file__).resolve().parent)
     if pipeline_dir not in sys.path:
         sys.path.insert(0, pipeline_dir)
+    if studio_arch in ("v22_moderntcn", "v22_moderntcn_gru"):
+        from train_v20 import StudioModernTcn  # type: ignore
+
+        return StudioModernTcn
     from train_v20 import StudioMultiScaleGru  # type: ignore
 
     return StudioMultiScaleGru
+
+
+def _is_moderntcn_state_dict(
+    state_dict: dict[str, Any],
+    model_config: dict[str, Any] | None = None,
+) -> bool:
+    cfg = model_config or {}
+    arch = str(cfg.get("studio_arch", "")).strip()
+    if arch in ("v22_moderntcn", "v22_moderntcn_gru"):
+        return True
+    return any(k.startswith("blocks.0.dwconv.") for k in state_dict)
+
+
+def infer_moderntcn_arch_from_state_dict(
+    state_dict: dict[str, Any],
+    model_config: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Infer StudioModernTcn constructor kwargs from a checkpoint state_dict."""
+    base = infer_studio_arch_from_state_dict(state_dict, model_config)
+    cfg = dict(model_config or {})
+    if "blocks.0.dwconv.weight" in state_dict:
+        kernel_size = int(state_dict["blocks.0.dwconv.weight"].shape[-1])
+    else:
+        kernel_size = int(cfg.get("kernel_size", 7))
+    block_indices = sorted(
+        {
+            int(k.split(".")[1])
+            for k in state_dict
+            if k.startswith("blocks.") and len(k.split(".")) >= 3 and k.split(".")[1].isdigit()
+        }
+    )
+    if "dilations" in cfg and cfg["dilations"]:
+        dilations = tuple(int(d) for d in cfg["dilations"])
+    elif block_indices:
+        dilations = tuple(2**i for i in range(len(block_indices)))
+    else:
+        dilations = (1, 2, 4, 8)
+    if "blocks.0.pw1.weight" in state_dict and base["hidden"] > 0:
+        ffn_ratio = max(1, int(state_dict["blocks.0.pw1.weight"].shape[0]) // int(base["hidden"]))
+    else:
+        ffn_ratio = int(cfg.get("ffn_ratio", 2))
+    use_top_gru = bool(
+        cfg.get(
+            "use_top_gru",
+            (str(cfg.get("studio_arch", "")) == "v22_moderntcn_gru")
+            or any(k.startswith("top_gru.") for k in state_dict),
+        )
+    )
+    return {
+        "in_ch": base["in_ch"],
+        "out_ch": base["out_ch"],
+        "hidden": base["hidden"],
+        "kernel_size": kernel_size,
+        "dilations": dilations,
+        "ffn_ratio": ffn_ratio,
+        "use_top_gru": use_top_gru,
+        "shuffle_veto_scale": float(cfg.get("shuffle_veto_scale", 0.0)),
+        "shuffle_veto_thresh": base["shuffle_veto_thresh"],
+        "head_dropout": base["head_dropout"],
+        "mask_ch19": base["mask_ch19"],
+        "mask_wrist_y": base["mask_wrist_y"],
+        "mask_extra24": base["mask_extra24"],
+        "global_gatekeeper": base["global_gatekeeper"],
+        "gate_bias_scale": base["gate_bias_scale"],
+        "studio_tslib_enhance": base["studio_tslib_enhance"],
+    }
 
 
 def _merge_nested_config(target: dict[str, Any], raw_cfg: dict[str, Any]) -> None:
@@ -400,8 +470,12 @@ def load_studio_fold_model(
         else:
             raise ValueError(f"Could not locate state_dict in checkpoint {path}")
 
-    arch_kwargs = infer_studio_arch_from_state_dict(state_dict, model_cfg)
-    studio_cls = _import_studio_model_cls()
+    if _is_moderntcn_state_dict(state_dict, model_cfg):
+        arch_kwargs = infer_moderntcn_arch_from_state_dict(state_dict, model_cfg)
+        studio_cls = _import_studio_model_cls("v22_moderntcn")
+    else:
+        arch_kwargs = infer_studio_arch_from_state_dict(state_dict, model_cfg)
+        studio_cls = _import_studio_model_cls("v20")
     model = studio_cls(**arch_kwargs)
     model.load_state_dict(state_dict, strict=True)
     model = model.to(map_location).eval()

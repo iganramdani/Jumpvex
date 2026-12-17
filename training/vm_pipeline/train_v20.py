@@ -730,6 +730,437 @@ class StudioMultiScaleGru(nn.Module):
         }
 
 
+
+class _ModernTcnBlock(nn.Module):
+    """Unpatched Compact ModernTCN / ConvNeXt-1D residual block (ONNX opset-17 native, T>=1 safe)."""
+
+    def __init__(
+        self,
+        hidden: int,
+        kernel_size: int = 7,
+        dilation: int = 1,
+        ffn_ratio: int = 2,
+        dropout: float = 0.20,
+        layer_scale_init: float = 0.10,
+    ):
+        super().__init__()
+        if kernel_size % 2 != 1 or kernel_size < 3:
+            raise ValueError(f"kernel_size must be an odd integer >= 3, got {kernel_size}")
+        pad = ((kernel_size - 1) // 2) * int(dilation)
+        self.dwconv = nn.Conv1d(
+            hidden,
+            hidden,
+            kernel_size=int(kernel_size),
+            padding=pad,
+            dilation=int(dilation),
+            groups=hidden,
+        )
+        self.norm = nn.LayerNorm(hidden)
+        ffn_dim = max(hidden, int(hidden * ffn_ratio))
+        self.pw1 = nn.Linear(hidden, ffn_dim)
+        self.act = nn.GELU()
+        self.drop = nn.Dropout(float(dropout))
+        self.pw2 = nn.Linear(ffn_dim, hidden)
+        self.layer_scale = nn.Parameter(torch.full((hidden,), float(layer_scale_init)))
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        # x: (B, T, D)
+        h = self.dwconv(x.transpose(1, 2)).transpose(1, 2)
+        h = self.norm(h)
+        h = self.pw2(self.drop(self.act(self.pw1(h))))
+        return x + h * self.layer_scale
+
+
+class StudioModernTcn(nn.Module):
+    """ONNX-17 Compact ModernTCN Studio backbone (P=1, shared D, optional 1-layer Bi-GRU top head)."""
+
+    def __init__(
+        self,
+        in_ch: int = NUM_CHANNELS,
+        out_ch: int = NUM_OUTPUTS,
+        hidden: int = 64,
+        kernel_size: int = 7,
+        dilations: tuple[int, ...] = (1, 2, 4, 8),
+        ffn_ratio: int = 2,
+        use_top_gru: bool = False,
+        shuffle_veto_scale: float = 0.0,
+        shuffle_veto_thresh: float = 0.50,
+        head_dropout: float = 0.25,
+        mask_ch19: bool = False,
+        mask_wrist_y: bool = False,
+        mask_extra24: bool = False,
+        global_gatekeeper: bool = False,
+        gate_bias_scale: float = 0.0,
+        studio_tslib_enhance: bool = False,
+    ):
+        super().__init__()
+        if hidden < 8 or (hidden % 2) != 0:
+            raise ValueError(f"hidden must be an even integer >= 8, got {hidden}")
+        self.register_buffer("norm_mean", torch.zeros(in_ch))
+        self.register_buffer("norm_std", torch.ones(in_ch))
+        ch_mask = torch.ones(in_ch)
+        if mask_ch19 and in_ch >= 20:
+            ch_mask[19] = 0.0
+        if mask_wrist_y and in_ch >= 22:
+            ch_mask[20] = 0.0
+            ch_mask[21] = 0.0
+        if mask_extra24 and in_ch >= 24:
+            ch_mask[22] = 0.0
+            ch_mask[23] = 0.0
+        self.register_buffer("channel_mask", ch_mask)
+        self.kernel_size = int(kernel_size)
+        self.dilations = tuple(int(d) for d in dilations)
+        self.ffn_ratio = int(ffn_ratio)
+        self.use_top_gru = bool(use_top_gru)
+        self.shuffle_veto_scale = float(shuffle_veto_scale)
+        self.shuffle_veto_thresh = float(shuffle_veto_thresh)
+        self.global_gatekeeper = bool(global_gatekeeper)
+        self.gate_bias_scale = float(gate_bias_scale)
+        self.studio_tslib_enhance = bool(studio_tslib_enhance)
+        self._last_raw_logits = None
+        self._last_clip_gate_logit = None
+
+        block_drop = min(0.25, max(0.05, float(head_dropout) * 0.5))
+        self.stem = nn.Linear(in_ch + 30, hidden)
+        self.stem_norm = nn.LayerNorm(hidden)
+        self.blocks = nn.ModuleList(
+            _ModernTcnBlock(
+                hidden=hidden,
+                kernel_size=self.kernel_size,
+                dilation=d,
+                ffn_ratio=self.ffn_ratio,
+                dropout=block_drop,
+            )
+            for d in self.dilations
+        )
+        if self.use_top_gru:
+            self.top_gru = nn.GRU(
+                hidden,
+                hidden // 2,
+                num_layers=1,
+                batch_first=True,
+                bidirectional=True,
+            )
+            self.top_gru_scale = nn.Parameter(torch.full((hidden,), 0.25))
+        else:
+            self.top_gru = None
+            self.top_gru_scale = None
+        self.out_norm = nn.LayerNorm(hidden)
+        self.head_drop = nn.Dropout(float(head_dropout))
+        self.head = nn.Linear(hidden, out_ch)
+
+        shuf_mid = max(8, hidden // 2)
+        self.shuffle_head = nn.Sequential(
+            nn.Linear(hidden, shuf_mid),
+            nn.SiLU(),
+            nn.Dropout(0.35),
+            nn.Linear(shuf_mid, 1),
+        )
+        if self.global_gatekeeper:
+            gate_mid = max(8, hidden // 2)
+            self.clip_gate_attn = nn.Linear(hidden, 1)
+            self.clip_gate_head = nn.Sequential(
+                nn.Linear(hidden, gate_mid),
+                nn.SiLU(),
+                nn.Dropout(0.45),
+                nn.Linear(gate_mid, 1),
+            )
+        else:
+            self.clip_gate_attn = None
+            self.clip_gate_head = None
+        if self.studio_tslib_enhance:
+            self.tslib_enhancer = TslibStudioEnhancer(
+                in_ch=in_ch, hidden=hidden, dropout=min(0.30, float(head_dropout)),
+            )
+        else:
+            self.tslib_enhancer = None
+
+    def encode_sequence(self, features: torch.Tensor) -> torch.Tensor:
+        clean = torch.nan_to_num(features, nan=0.0, posinf=8.0, neginf=-8.0)
+        normed = ((clean - self.norm_mean) / self.norm_std.clamp(min=1e-4)).clamp(-8.0, 8.0) * self.channel_mask
+        coup = StudioMultiScaleGru._kinematic_coupling(normed, extended_lags=False)
+        enriched = torch.cat([normed, coup], dim=-1)
+        h = F.gelu(self.stem_norm(self.stem(enriched)))
+        for block in self.blocks:
+            h = block(h)
+        if self.top_gru is not None and self.top_gru_scale is not None:
+            g, _ = self.top_gru(h)
+            h = h + g * self.top_gru_scale
+        h = self.out_norm(h)
+        if self.tslib_enhancer is not None:
+            h = self.tslib_enhancer(normed, h)
+        return h
+
+    def forward_with_shuffle(self, features: torch.Tensor, return_embed: bool = False):
+        h_fused = self.encode_sequence(features)
+        raw_logits = self.head(self.head_drop(h_fused))
+        if not torch.jit.is_tracing():
+            self._last_raw_logits = raw_logits
+        if self.shuffle_veto_scale > 0.0 or not torch.jit.is_tracing():
+            shuf_ctx = F.avg_pool1d(h_fused.transpose(1, 2), kernel_size=31, stride=1, padding=15).transpose(1, 2)
+            shuffle_logits = self.shuffle_head(shuf_ctx)
+        else:
+            shuffle_logits = torch.zeros_like(raw_logits[..., :1])
+        if self.shuffle_veto_scale > 0.0:
+            shuffle_prob = torch.sigmoid(shuffle_logits)
+            veto_prob = shuffle_prob.detach() if self.training else shuffle_prob
+            veto = self.shuffle_veto_scale * F.relu(veto_prob - self.shuffle_veto_thresh)
+            logits = torch.cat([raw_logits[..., :1] - veto, raw_logits[..., 1:3] - 0.6 * veto, raw_logits[..., 3:]], dim=-1)
+        else:
+            logits = raw_logits
+        if self.global_gatekeeper and self.clip_gate_attn is not None and self.clip_gate_head is not None:
+            if not (self.gate_bias_scale <= 0.0 and torch.jit.is_tracing()):
+                attn_weights = torch.softmax(self.clip_gate_attn(h_fused), dim=1)
+                global_ctx = (h_fused * attn_weights).sum(dim=1)
+                clip_gate_logit = self.clip_gate_head(global_ctx)
+                if not torch.jit.is_tracing():
+                    self._last_clip_gate_logit = clip_gate_logit
+                if self.gate_bias_scale > 0.0:
+                    gate_bias = (
+                        self.gate_bias_scale
+                        * (-F.softplus(-clip_gate_logit.clamp(-3.5, 3.5)).clamp(max=3.5)).unsqueeze(1)
+                    )
+                    if self.training:
+                        gate_bias = gate_bias.detach()
+                    logits = torch.cat([logits[..., :3] + gate_bias, logits[..., 3:]], dim=-1)
+        elif not torch.jit.is_tracing():
+            self._last_clip_gate_logit = None
+        if return_embed:
+            return logits, shuffle_logits, h_fused
+        return logits, shuffle_logits
+
+    def forward(self, features: torch.Tensor) -> torch.Tensor:
+        logits, _ = self.forward_with_shuffle(features)
+        return logits
+
+    @torch.no_grad()
+    def forward_diagnostics(self, features: torch.Tensor) -> dict:
+        h_fused = self.encode_sequence(features)
+        raw_logits = self.head(self.head_drop(h_fused))
+        shuf_ctx = F.avg_pool1d(h_fused.transpose(1, 2), kernel_size=31, stride=1, padding=15).transpose(1, 2)
+        shuffle_logits = self.shuffle_head(shuf_ctx)
+        shuffle_prob = torch.sigmoid(shuffle_logits)
+        if self.shuffle_veto_scale > 0.0:
+            veto = self.shuffle_veto_scale * F.relu(shuffle_prob - self.shuffle_veto_thresh)
+            post_veto = torch.cat(
+                [raw_logits[..., :1] - veto, raw_logits[..., 1:3] - 0.6 * veto, raw_logits[..., 3:]], dim=-1
+            )
+        else:
+            veto = torch.zeros_like(shuffle_prob)
+            post_veto = raw_logits
+        clip_gate_logit, gate_prob = None, None
+        gate_bias = torch.zeros((raw_logits.shape[0], 1, 1), device=raw_logits.device, dtype=raw_logits.dtype)
+        final_logits = post_veto
+        if self.global_gatekeeper and self.clip_gate_attn is not None and self.clip_gate_head is not None:
+            attn_w = torch.softmax(self.clip_gate_attn(h_fused), dim=1)
+            clip_gate_logit = self.clip_gate_head((h_fused * attn_w).sum(dim=1))
+            gate_prob = torch.sigmoid(clip_gate_logit)
+            if self.gate_bias_scale > 0.0:
+                gate_bias = (
+                    self.gate_bias_scale
+                    * (-F.softplus(-clip_gate_logit.clamp(-3.5, 3.5)).clamp(max=3.5)).unsqueeze(1)
+                )
+                final_logits = torch.cat([post_veto[..., :3] + gate_bias, post_veto[..., 3:]], dim=-1)
+        return {
+            "raw_logits": raw_logits,
+            "post_veto_logits": post_veto,
+            "final_logits": final_logits,
+            "shuffle_logits": shuffle_logits,
+            "shuffle_prob": shuffle_prob,
+            "veto": veto,
+            "clip_gate_logit": clip_gate_logit,
+            "gate_prob": gate_prob,
+            "gate_bias": gate_bias,
+        }
+
+
+def unified_asymmetric_focal_loss(
+    logits: torch.Tensor,
+    targets: torch.Tensor,
+    mask: torch.Tensor | None = None,
+    pos_weight: float = 3.0,
+    gamma: float = 0.5,
+    tversky_weight: float = 0.35,
+    tversky_delta: float = 0.60,
+    sample_weights: torch.Tensor | None = None,
+    return_per_sample: bool = False,
+):
+    """Loss 1 of clean4: Asymmetric Unified Focal BCE + Soft Tversky (ch0..2 pos windows only; ch3 clean)."""
+    f_loss, f_per_sample = event_peak_focal_loss(
+        logits,
+        targets,
+        gamma=gamma,
+        mask=mask,
+        pos_weight=pos_weight,
+        valley_weight=0.0,
+        sample_weights=sample_weights,
+        return_per_sample=True,
+        gamma_pos=0.0,
+    )
+    tw = float(max(0.0, tversky_weight))
+    if tw <= 0.0 or logits.numel() == 0 or logits.shape[-1] < 3:
+        return (f_loss, f_per_sample) if return_per_sample else f_loss
+
+    valid = torch.isfinite(logits[..., :3]) & torch.isfinite(targets[..., :3])
+    if mask is not None:
+        m_exp = mask.expand_as(logits[..., :3]) if mask.shape[-1] == 1 else mask[..., :3]
+        valid = valid & torch.isfinite(m_exp) & (m_exp > 0)
+    probs = torch.sigmoid(torch.where(valid, logits[..., :3], torch.zeros_like(logits[..., :3])).clamp(-30.0, 30.0))
+    targs = torch.where(valid, targets[..., :3], torch.zeros_like(targets[..., :3])).clamp(0.0, 1.0)
+    vf = valid.to(logits.dtype)
+    p_m = probs * vf
+    t_m = targs * vf
+    tp = (p_m * t_m).sum(dim=(1, 2))
+    fp = (p_m * (1.0 - t_m)).sum(dim=(1, 2))
+    fn = ((1.0 - p_m) * t_m).sum(dim=(1, 2))
+    has_pos = t_m.sum(dim=(1, 2)) > 0.5
+    delta = min(max(float(tversky_delta), 0.1), 0.9)
+    tversky = (tp + 1e-4) / (tp + delta * fn + (1.0 - delta) * fp + 1e-4)
+    tv_per_sample = torch.where(has_pos, 1.0 - tversky, torch.zeros_like(tversky))
+    w_pos = has_pos.to(logits.dtype)
+    if sample_weights is not None:
+        sw = torch.nan_to_num(sample_weights.to(device=logits.device, dtype=logits.dtype).view(-1), nan=0.0, posinf=0.0, neginf=0.0).clamp(min=0.0)
+        w_pos = w_pos * sw
+    w_sum = w_pos.sum()
+    if float(w_sum.detach().item()) <= 1e-6:
+        tv_loss = _zero_loss(logits)
+    else:
+        tv_loss = (tv_per_sample * w_pos).sum() / w_sum.clamp(min=1e-6)
+    total = f_loss + tw * tv_loss
+    if return_per_sample:
+        return total, f_per_sample + tw * tv_per_sample.detach()
+    return total
+
+
+def truncated_mse_smoothing_loss(
+    logits: torch.Tensor,
+    mask: torch.Tensor | None = None,
+    tau: float = 4.0,
+    channels: int = 3,
+    sample_weights: torch.Tensor | None = None,
+) -> torch.Tensor:
+    """Loss 2 of clean4: MS-TCN truncated temporal MSE smoothing strictly on ch0..channels-1 (never ch3)."""
+    if logits.numel() == 0 or logits.ndim != 3 or logits.shape[1] < 2:
+        return _zero_loss(logits)
+    c = min(int(channels), logits.shape[-1])
+    if c <= 0:
+        return _zero_loss(logits)
+    z = logits[..., :c]
+    valid = torch.isfinite(z)
+    if mask is not None:
+        m_exp = mask.expand_as(z) if mask.shape[-1] == 1 else mask[..., :c]
+        valid = valid & torch.isfinite(m_exp) & (m_exp > 0)
+    pair_valid = valid[:, 1:, :] & valid[:, :-1, :]
+    safe_z = torch.where(valid, z, torch.zeros_like(z)).clamp(-30.0, 30.0)
+    log_p = F.logsigmoid(safe_z)
+    diff = (log_p[:, 1:, :] - log_p[:, :-1, :]).clamp(-float(tau), float(tau))
+    sq = diff.pow(2) * pair_valid.to(logits.dtype)
+    if sample_weights is not None:
+        sw = torch.nan_to_num(sample_weights.to(device=logits.device, dtype=logits.dtype).view(-1, 1, 1), nan=0.0, posinf=0.0, neginf=0.0).clamp(min=0.0)
+        w = pair_valid.to(logits.dtype) * sw
+        denom = w.sum()
+        if float(denom.detach().item()) <= 1e-6:
+            return _zero_loss(logits)
+        return (sq * sw).sum() / denom.clamp(min=1e-6)
+    denom = pair_valid.to(logits.dtype).sum()
+    if float(denom.detach().item()) <= 1e-6:
+        return _zero_loss(logits)
+    return sq.sum() / denom.clamp(min=1e-6)
+
+
+def clip_topk_hard_negative_bce_loss(
+    logits: torch.Tensor,
+    frame_hn: torch.Tensor,
+    mask: torch.Tensor | None = None,
+    channels: int = 3,
+    topk_frac: float = 0.10,
+    sample_weights: torch.Tensor | None = None,
+) -> torch.Tensor:
+    """Loss 3 of clean4: Unified clip-level Top-k hard-negative BCE (softplus) strictly on ch0..channels-1."""
+    if logits.numel() == 0 or logits.ndim != 3:
+        return _zero_loss(logits)
+    c = min(int(channels), logits.shape[-1])
+    if c <= 0:
+        return _zero_loss(logits)
+    z = logits[..., :c]
+    hn = frame_hn > 0.5
+    if hn.ndim == 2:
+        hn = hn.unsqueeze(-1)
+    hn_exp = hn.expand_as(z) if hn.shape[-1] == 1 else hn[..., :c]
+    valid = torch.isfinite(z) & hn_exp
+    if mask is not None:
+        m_exp = mask.expand_as(z) if mask.shape[-1] == 1 else mask[..., :c]
+        valid = valid & torch.isfinite(m_exp) & (m_exp > 0)
+    if not bool(valid.any().item()):
+        return _zero_loss(logits)
+
+    safe_z = torch.where(valid, z, torch.full_like(z, -1e4)).clamp(-30.0, 30.0)
+    # BCE with target=0 is exactly softplus(z); bounded gradient in [0, 1]
+    per_elem_bce = F.softplus(safe_z)
+    bsz = z.shape[0]
+    frac = min(max(float(topk_frac), 0.01), 1.0)
+    clip_losses = []
+    clip_weights = []
+    sw_vec = None
+    if sample_weights is not None:
+        sw_vec = torch.nan_to_num(sample_weights.to(device=logits.device, dtype=logits.dtype).view(-1), nan=0.0, posinf=0.0, neginf=0.0).clamp(min=0.0)
+    for b in range(bsz):
+        vb = valid[b]
+        n_valid = int(vb.sum().item())
+        if n_valid <= 0:
+            continue
+        w_b = float(sw_vec[b].item()) if sw_vec is not None else 1.0
+        if w_b <= 0.0:
+            continue
+        vals = per_elem_bce[b][vb]
+        k = max(1, int(round(n_valid * frac)))
+        k = min(k, n_valid)
+        topk_vals = torch.topk(vals, k=k, largest=True).values
+        clip_losses.append(topk_vals.mean() * w_b)
+        clip_weights.append(w_b)
+    if not clip_losses:
+        return _zero_loss(logits)
+    denom = max(1e-6, float(sum(clip_weights)))
+    return torch.stack(clip_losses).sum() / denom
+
+
+def soft_count_huber_loss(
+    logits: torch.Tensor,
+    targets: torch.Tensor,
+    mask: torch.Tensor | None = None,
+    delta: float = 1.5,
+    sample_weights: torch.Tensor | None = None,
+) -> torch.Tensor:
+    """Loss 4 of clean4: Smooth Huber alignment between integrated ch0 probability and target jump mass."""
+    if logits.numel() == 0 or logits.ndim != 3:
+        return _zero_loss(logits)
+    z0 = logits[..., 0]
+    y0 = targets[..., 0]
+    valid = torch.isfinite(z0) & torch.isfinite(y0)
+    if mask is not None:
+        m0 = mask[..., 0] if mask.ndim == 3 else mask
+        valid = valid & torch.isfinite(m0) & (m0 > 0)
+    vf = valid.to(logits.dtype)
+    n_valid = vf.sum(dim=1)
+    has_valid = n_valid > 0.5
+    if not bool(has_valid.any().item()):
+        return _zero_loss(logits)
+    p0 = torch.sigmoid(torch.where(valid, z0, torch.zeros_like(z0)).clamp(-30.0, 30.0)) * vf
+    t0 = torch.where(valid, y0, torch.zeros_like(y0)).clamp(0.0, 1.0) * vf
+    pred_mass = p0.sum(dim=1)
+    gt_mass = t0.sum(dim=1)
+    # Normalize to per-10-frame rate so Huber loss stays O(0.5-1.5) and balanced with focal/HN losses
+    scale = n_valid.clamp(min=1.0) / 10.0
+    err = F.huber_loss(pred_mass / scale, gt_mass / scale, reduction="none", delta=float(delta))
+    w = has_valid.to(logits.dtype)
+    if sample_weights is not None:
+        sw = torch.nan_to_num(sample_weights.to(device=logits.device, dtype=logits.dtype).view(-1), nan=0.0, posinf=0.0, neginf=0.0).clamp(min=0.0)
+        w = w * sw
+    denom = w.sum()
+    if float(denom.detach().item()) <= 1e-6:
+        return _zero_loss(logits)
+    return (err * w).sum() / denom.clamp(min=1e-6)
+
 def event_peak_focal_loss(logits, targets, gamma=1.5, mask=None, pos_weight=3.0, valley_weight=0.0,
                           sample_weights=None, return_per_sample=False, gamma_pos=None):
     """Stable soft-target focal BCE matching v18: pos_w on jump-peak channels 0..2, unit weight elsewhere."""
@@ -2008,6 +2439,10 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
           focal_gamma_pos=None, ema_margin_weight=0.0, ema_margin_gap=1.20, ema_margin_momentum=0.95,
           ckpt_val_weight=0.65, ckpt_agg80_weight=0.60, ckpt_agg80_cap=0.55,
           ckpt_neg_max_weight=0.60, ckpt_neg_max_thresh=0.70,
+          loss_mode='legacy', clean4_tversky_weight=0.35, clean4_tversky_delta=0.60,
+          clean4_smooth_weight=0.15, clean4_smooth_tau=4.0,
+          clean4_hn_weight=1.25, clean4_hn_topk_frac=0.10,
+          clean4_count_weight=0.35, clean4_count_delta=1.5,
           telemetry_dir=None, fold_index=None, win_tier_ids=None, win_tier_weights=None):
     if studio_only and live_only:
         raise ValueError('Cannot set both studio_only and live_only')
@@ -2052,6 +2487,23 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
         studio = None
     elif studio_arch == 'v18':
         studio = StudioBiGruTcn(mean.numpy(), std.numpy()).to(device)
+    elif studio_arch in ('v22_moderntcn', 'v22_moderntcn_gru'):
+        hid = int(studio_hidden)
+        if hid < 8 or (hid % 2) != 0:
+            raise ValueError(f'studio_hidden must be an even integer >= 8, got {hid}')
+        studio = StudioModernTcn(
+            hidden=hid,
+            use_top_gru=(studio_arch == 'v22_moderntcn_gru'),
+            shuffle_veto_scale=shuffle_veto_scale,
+            shuffle_veto_thresh=shuffle_veto_thresh,
+            head_dropout=head_dropout,
+            mask_ch19=(float(p_ch19_drop) >= 1.0),
+            mask_wrist_y=(float(p_wrist_y_drop) >= 1.0),
+            mask_extra24=(float(p_extra24_drop) >= 1.0),
+            global_gatekeeper=bool(global_gatekeeper),
+            gate_bias_scale=float(gate_bias_scale),
+            studio_tslib_enhance=bool(studio_tslib_enhance),
+        ).to(device)
     else:
         hid = int(studio_hidden)
         if hid < 8 or (hid % 2) != 0:
@@ -2353,7 +2805,72 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
             eff_preveto_nlse_w = float(preveto_nlse_weight) * _jgt_ramp
             eff_emam_w = float(ema_margin_weight) * _jgt_ramp
             eff_pb_w = float(pause_boundary_weight) * _jgt_ramp
-            if studio is not None:
+            if studio is not None and str(loss_mode) == 'clean4':
+                studio_out = studio(xb_aug)
+                raw_logits_out = getattr(studio, '_last_raw_logits', None)
+                hn_target_logits = raw_logits_out if raw_logits_out is not None else studio_out
+                f_loss, f_per_sample = unified_asymmetric_focal_loss(
+                    studio_out, yb_aug, mask=mb_aug, pos_weight=pos_weight, gamma=focal_gamma,
+                    tversky_weight=float(clean4_tversky_weight), tversky_delta=float(clean4_tversky_delta),
+                    sample_weights=wb, return_per_sample=True,
+                )
+                if wb is not None:
+                    obs_w_vals.append(wb.detach().cpu().numpy())
+                if telem_jsonl is not None and len(ids) and int(np.max(ids)) < len(tier_ids_t):
+                    tb_ids, tb_wv, f_ps = tier_ids_t[ids].numpy(), tier_w_t[ids].numpy(), f_per_sample.detach().cpu().numpy()
+                    for tid in np.unique(tb_ids):
+                        ti = int(tid)
+                        if ti in tier_acc:
+                            msk = tb_ids == ti
+                            tier_acc[ti]['n'] += int(msk.sum())
+                            tier_acc[ti]['w_sum'] += float(tb_wv[msk].sum())
+                            tier_acc[ti]['f_sum'] += float(f_ps[msk].sum())
+                pb_loss = (
+                    float(clean4_smooth_weight) * truncated_mse_smoothing_loss(
+                        studio_out, mask=mb_aug, tau=float(clean4_smooth_tau), channels=3, sample_weights=wb,
+                    )
+                    if float(clean4_smooth_weight) > 0.0
+                    else torch.tensor(0.0, device=device)
+                )
+                m_loss = (
+                    float(clean4_hn_weight) * _margin_ramp * clip_topk_hard_negative_bce_loss(
+                        hn_target_logits, frame_hn, mask=mb_aug, channels=3,
+                        topk_frac=float(clean4_hn_topk_frac), sample_weights=wb,
+                    )
+                    if float(clean4_hn_weight) > 0.0
+                    else torch.tensor(0.0, device=device)
+                )
+                c_loss = (
+                    float(clean4_count_weight) * soft_count_huber_loss(
+                        studio_out, yb_aug, mask=mb_aug, delta=float(clean4_count_delta), sample_weights=wb,
+                    )
+                    if float(clean4_count_weight) > 0.0
+                    else torch.tensor(0.0, device=device)
+                )
+                jgt_loss = (
+                    eff_jgt_w * jgt_30hz_distillation_loss(
+                        studio_out, jgt_b, mask=mb_aug, frame_hn=frame_hn,
+                        rate_weight=1.0, amask_weight=0.0, ss_veto_weight=0.0,
+                        window_sec=float(jgt_window_sec), peak_mass=float(jgt_peak_mass),
+                    )
+                    if (use_jgt and jgt_b is not None and eff_jgt_w > 0.0)
+                    else torch.tensor(0.0, device=device)
+                )
+                studio_sup = f_loss + pb_loss + m_loss + c_loss + jgt_loss
+                if d_alpha > 0.0 and tp_b is not None and tm_b is not None and bool((tm_b > 0.5).any()):
+                    sd_loss = distillation_loss(
+                        studio_out, tp_b, mask=mb_aug, temperature=float(distill_temp), teacher_mask=tm_b,
+                    )
+                    studio_total = (1.0 - d_alpha) * studio_sup + d_alpha * sd_loss
+                    ep_distill = float(sd_loss.item())
+                else:
+                    studio_total = studio_sup
+                loss = loss + studio_total
+                ep_focal, ep_count, ep_margin, ep_jgt, ep_pb = (
+                    float(f_loss.item()), float(c_loss.item()), float(m_loss.item()),
+                    float(jgt_loss.item()), float(pb_loss.item()),
+                )
+            elif studio is not None:
                 use_supcon = float(supcon_weight) > 0.0 and hasattr(studio, 'forward_with_shuffle')
                 use_dro = float(group_dro_eta) > 0.0
                 dro_wb = group_dro_batch_weights(dro_q, gb) if use_dro else None
@@ -2996,6 +3513,15 @@ def main():
     p.add_argument('--ckpt-agg80-cap', type=float, default=None)
     p.add_argument('--ckpt-neg-max-weight', type=float, default=None)
     p.add_argument('--ckpt-neg-max-thresh', type=float, default=None)
+    p.add_argument('--loss-mode', type=str, default=None, choices=['legacy', 'clean4'])
+    p.add_argument('--clean4-tversky-weight', type=float, default=None)
+    p.add_argument('--clean4-tversky-delta', type=float, default=None)
+    p.add_argument('--clean4-smooth-weight', type=float, default=None)
+    p.add_argument('--clean4-smooth-tau', type=float, default=None)
+    p.add_argument('--clean4-hn-weight', type=float, default=None)
+    p.add_argument('--clean4-hn-topk-frac', type=float, default=None)
+    p.add_argument('--clean4-count-weight', type=float, default=None)
+    p.add_argument('--clean4-count-delta', type=float, default=None)
     args = p.parse_args()
     cfg_model, cfg_train = {}, {}
     if args.config is not None:
@@ -3089,6 +3615,15 @@ def main():
     args.ckpt_agg80_cap = float(_pick(args.ckpt_agg80_cap, cfg_train, 'ckpt_agg80_cap', 0.55))
     args.ckpt_neg_max_weight = float(_pick(args.ckpt_neg_max_weight, cfg_train, 'ckpt_neg_max_weight', 0.60))
     args.ckpt_neg_max_thresh = float(_pick(args.ckpt_neg_max_thresh, cfg_train, 'ckpt_neg_max_thresh', 0.70))
+    args.loss_mode = str(_pick(args.loss_mode, cfg_train, 'loss_mode', 'legacy'))
+    args.clean4_tversky_weight = float(_pick(args.clean4_tversky_weight, cfg_train, 'clean4_tversky_weight', 0.35))
+    args.clean4_tversky_delta = float(_pick(args.clean4_tversky_delta, cfg_train, 'clean4_tversky_delta', 0.60))
+    args.clean4_smooth_weight = float(_pick(args.clean4_smooth_weight, cfg_train, 'clean4_smooth_weight', 0.15))
+    args.clean4_smooth_tau = float(_pick(args.clean4_smooth_tau, cfg_train, 'clean4_smooth_tau', 4.0))
+    args.clean4_hn_weight = float(_pick(args.clean4_hn_weight, cfg_train, 'clean4_hn_weight', 1.25))
+    args.clean4_hn_topk_frac = float(_pick(args.clean4_hn_topk_frac, cfg_train, 'clean4_hn_topk_frac', 0.10))
+    args.clean4_count_weight = float(_pick(args.clean4_count_weight, cfg_train, 'clean4_count_weight', 0.35))
+    args.clean4_count_delta = float(_pick(args.clean4_count_delta, cfg_train, 'clean4_count_delta', 1.5))
     if args.extra_max_windows < 0:
         p.error('--extra-max-windows must be >= 0')
     if not (0.0 <= args.extra_neg_ratio <= 1.0):
@@ -3201,7 +3736,16 @@ def main():
               ckpt_agg80_weight=args.ckpt_agg80_weight,
               ckpt_agg80_cap=args.ckpt_agg80_cap,
               ckpt_neg_max_weight=args.ckpt_neg_max_weight,
-              ckpt_neg_max_thresh=args.ckpt_neg_max_thresh)
+              ckpt_neg_max_thresh=args.ckpt_neg_max_thresh,
+              loss_mode=args.loss_mode,
+              clean4_tversky_weight=args.clean4_tversky_weight,
+              clean4_tversky_delta=args.clean4_tversky_delta,
+              clean4_smooth_weight=args.clean4_smooth_weight,
+              clean4_smooth_tau=args.clean4_smooth_tau,
+              clean4_hn_weight=args.clean4_hn_weight,
+              clean4_hn_topk_frac=args.clean4_hn_topk_frac,
+              clean4_count_weight=args.clean4_count_weight,
+              clean4_count_delta=args.clean4_count_delta)
 
     oof_scores = {}
     if args.oof_epochs > 0 and args.mode != 'refit-final':
@@ -3222,6 +3766,7 @@ def main():
                 'hidden': int(args.studio_hidden),
                 'studio_arch': str(args.studio_arch),
                 'dilated_glu_tcn': (args.studio_arch == 'v21_glu'),
+                'use_top_gru': (args.studio_arch == 'v22_moderntcn_gru'),
                 'shuffle_veto_scale': float(args.shuffle_veto_scale),
                 'shuffle_veto_thresh': float(args.shuffle_veto_thresh),
                 'head_dropout': float(args.head_dropout),
