@@ -264,6 +264,7 @@ def main() -> int:
         "clean4_smooth_tau": float(ct.get("clean4_smooth_tau", 4.0)),
         "clean4_hn_weight": float(ct.get("clean4_hn_weight", 1.25)),
         "clean4_hn_topk_frac": float(ct.get("clean4_hn_topk_frac", 0.10)),
+        "clean4_hn_margin": (None if ct.get("clean4_hn_margin") is None else float(ct["clean4_hn_margin"])),
         "clean4_count_weight": float(ct.get("clean4_count_weight", 0.35)),
         "clean4_count_delta": float(ct.get("clean4_count_delta", 0.5)),
     }

@@ -457,5 +457,65 @@ class TestLiveCausalJvx10(unittest.TestCase):
             self.assertGreater(telem["tier_losses"]["core_170"]["n_win"], 0)
 
 
+    def test_clip_topk_hn_margin_floor_and_ch3_isolation(self):
+        # All hard-negative logits <= -3.2 must yield exact zero loss and zero gradient
+        z_clean = torch.full((2, 64, tv.NUM_OUTPUTS), -3.5, requires_grad=True)
+        hn = torch.ones((2, 64, 1))
+        mask = torch.ones((2, 64, 1))
+        loss_clean = tv.clip_topk_hard_negative_bce_loss(
+            z_clean, hn, mask=mask, channels=3, topk_frac=0.10, margin=-3.2,
+        )
+        self.assertEqual(float(loss_clean.item()), 0.0)
+        loss_clean.backward()
+        self.assertEqual(float(z_clean.grad.abs().max().item()), 0.0)
+
+        # Spikes above -3.2 must emit positive loss and ch0..2 gradients with exact zero dL/dz3
+        z_spike = torch.full((2, 64, tv.NUM_OUTPUTS), -4.0)
+        z_spike[0, 10:14, 0] = 0.5
+        z_spike[1, 20:24, 3] = 2.0
+        z_spike.requires_grad_(True)
+        loss_spike = tv.clip_topk_hard_negative_bce_loss(
+            z_spike, hn, mask=mask, channels=3, topk_frac=0.10, margin=-3.2,
+        )
+        self.assertGreater(float(loss_spike.item()), 0.0)
+        loss_spike.backward()
+        self.assertGreater(float(z_spike.grad[0, 10:14, 0].abs().sum().item()), 0.0)
+        self.assertEqual(float(z_spike.grad[..., 3].abs().max().item()), 0.0)
+
+    def test_clean4_wires_shuffle_veto_and_pause_boundary_guardrails(self):
+        rng = np.random.default_rng(123)
+        recs = []
+        for i in range(4):
+            x = rng.standard_normal((220, tv.NUM_CHANNELS)).astype(np.float32)
+            has_jumps = (i % 2 == 0)
+            y = np.zeros((220, tv.NUM_OUTPUTS), dtype=np.float32)
+            if has_jumps:
+                for pk in (40, 80, 120, 160):
+                    y[pk, 0] = 1.0
+                y[30:175, 3] = 1.0
+            recs.append({
+                "name": f"c4_guard_{i}.mp4",
+                "feats": x,
+                "targets": y,
+                "gt_jumps": 4 if has_jumps else 0,
+                "fps": 30.0,
+                "is_ijrc": 0,
+                "hard_neg": not has_jumps,
+                "trick_type": "basic",
+                "n_frames": 220,
+                "ts": np.arange(220, dtype=np.int64) * 33,
+                "audio_energy": np.zeros((220,), dtype=np.float32),
+            })
+        _, studio, _, _ = tv.train(
+            recs, epochs=1, seed=42, device="cpu", batch_size=4, val_records=recs[:2],
+            studio_only=True, studio_arch="v22_moderntcn_gru", studio_hidden=16,
+            loss_mode="clean4", clean4_smooth_weight=0.0, clean4_hn_weight=0.12,
+            clean4_hn_margin=-3.2, shuffle_loss_weight=0.35, shuffle_veto_scale=5.5,
+            shuffle_veto_thresh=0.35, pause_boundary_weight=0.25, pause_suppress_ch3=False,
+        )
+        self.assertIsNotNone(studio)
+        out = studio(torch.zeros((1, 128, tv.NUM_CHANNELS)))
+        self.assertTrue(torch.isfinite(out).all())
+
 if __name__ == "__main__":
     unittest.main()

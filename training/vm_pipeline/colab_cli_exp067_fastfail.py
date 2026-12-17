@@ -55,14 +55,17 @@ KAGGLE_CANDIDATES = [
     pathlib.Path.home() / ".kaggle" / "kaggle.json",
 ]
 KAGGLE_JSON = next((p for p in KAGGLE_CANDIDATES if p.is_file()), None)
-assert KAGGLE_JSON is not None, "kaggle.json not found in MyDrive or ~/.kaggle"
-_kd = json.loads(KAGGLE_JSON.read_text(encoding="utf-8"))
-KAGGLE_USER = str(_kd["username"]).strip()
-KAGGLE_KEY = str(_kd["key"]).strip()
-K_HEADERS = {
-    "Authorization": "Basic " + base64.b64encode(f"{KAGGLE_USER}:{KAGGLE_KEY}".encode()).decode("ascii"),
-    "User-Agent": "Mozilla/5.0 (compatible; Jumpvex-ColabCLI/1.0)",
-}
+KAGGLE_USER = ""
+KAGGLE_KEY = ""
+K_HEADERS: dict[str, str] = {}
+if KAGGLE_JSON is not None:
+    _kd = json.loads(KAGGLE_JSON.read_text(encoding="utf-8"))
+    KAGGLE_USER = str(_kd["username"]).strip()
+    KAGGLE_KEY = str(_kd["key"]).strip()
+    K_HEADERS = {
+        "Authorization": "Basic " + base64.b64encode(f"{KAGGLE_USER}:{KAGGLE_KEY}".encode()).decode("ascii"),
+        "User-Agent": "Mozilla/5.0 (compatible; Jumpvex-ColabCLI/1.0)",
+    }
 
 OUT_ROOT = DRIVE_ROOT / "Jumpvex_Exp067_3618_Out"
 OUT_ROOT.mkdir(parents=True, exist_ok=True)
@@ -124,8 +127,20 @@ def _kaggle_fetch_kernel_file(slug: str, filename: str, dst: pathlib.Path) -> pa
     return dst
 
 
+CORE_CACHE_DIR = DRIVE_ROOT / "Jumpvex_Core_Cache"
+CORE_DRIVE_CANDIDATES = [
+    CORE_CACHE_DIR / "features_v19_core_24ch.jvxbin",
+    EXTRA_DIR / "features_v19_core_24ch.jvxbin",
+]
 CORE_BIN = TMP_ROOT / "features_v19_core_24ch.jvxbin"
 if not _is_valid_24ch(CORE_BIN):
+    for _cand in CORE_DRIVE_CANDIDATES:
+        if _is_valid_24ch(_cand):
+            shutil.copy2(_cand, CORE_BIN)
+            print(f"[{time.time() - T0:5.1f}s] Core 24-ch HIT Drive cache: {_cand}", flush=True)
+            break
+if not _is_valid_24ch(CORE_BIN):
+    assert KAGGLE_JSON is not None, "Core cache not in Drive and kaggle.json not found in MyDrive or ~/.kaggle"
     core_zip = _kaggle_fetch_kernel_file(
         "jumpvex-core-dataset-cpu", "jumpvex_core_dataset.zip", TMP_ROOT / "jumpvex_core_dataset.zip"
     )
@@ -156,6 +171,16 @@ if not _is_valid_24ch(CORE_BIN):
             check=True,
         )
 assert _is_valid_24ch(CORE_BIN), f"Core features invalid: {CORE_BIN}"
+_drive_cache_dst = CORE_CACHE_DIR / "features_v19_core_24ch.jvxbin"
+if not _is_valid_24ch(_drive_cache_dst):
+    try:
+        CORE_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+        _tmp_c = _drive_cache_dst.with_suffix(".jvxbin.tmp")
+        shutil.copy2(CORE_BIN, _tmp_c)
+        os.replace(_tmp_c, _drive_cache_dst)
+        print(f"[{time.time() - T0:5.1f}s] Cached Core 24-ch to Drive: {_drive_cache_dst}", flush=True)
+    except Exception as _ce:
+        print(f"[{time.time() - T0:5.1f}s] WARN: Drive Core cache save skipped: {_ce}", flush=True)
 print(f"[{time.time() - T0:5.1f}s] Core 24-ch JVF8 ready: {CORE_BIN.stat().st_size / 1e6:.2f} MB", flush=True)
 
 
@@ -341,6 +366,7 @@ for arm_name, cfg_path in ARMS:
         "clean4_smooth_tau": float(ct.get("clean4_smooth_tau", 4.0)),
         "clean4_hn_weight": float(ct.get("clean4_hn_weight", 1.25)),
         "clean4_hn_topk_frac": float(ct.get("clean4_hn_topk_frac", 0.10)),
+        "clean4_hn_margin": (None if ct.get("clean4_hn_margin") is None else float(ct["clean4_hn_margin"])),
         "clean4_count_weight": float(ct.get("clean4_count_weight", 0.35)),
         "clean4_count_delta": float(ct.get("clean4_count_delta", 1.5)),
     }
@@ -453,7 +479,7 @@ for arm_name, cfg_path in ARMS:
             "vol_acc": round(float(res["vol_acc"]), 2),
             "negative_fp": int(res["negative_fp"]),
             "threshold": round(float(cand.threshold), 2),
-            "offenders": res.get("offenders", []),
+            "offenders": res.get("offending_intervals", res.get("offenders", [])),
         }
         if ub_best is None or (row["strict_acc"], -row["negative_fp"]) > (ub_best["strict_acc"], -ub_best["negative_fp"]):
             ub_best = row
@@ -466,11 +492,11 @@ for arm_name, cfg_path in ARMS:
         fn = str(off.get("filename", ""))
         for v in TOP3_VILLAINS:
             if v in fn:
-                villain_fp[v] += int(off.get("fp", 0))
+                villain_fp[v] += int(off.get("false_peaks", off.get("fp", 0)))
     villain_fp["combined"] = sum(villain_fp[v] for v in TOP3_VILLAINS)
 
     agg80s = [float(fold_reports[f"fold_{k}"].get("best_agg80", 0.0)) for k in FAST_FAIL_FOLDS]
-    corrs = [float((fold_reports[f"fold_{k}"].get("best_val_diag") or {}).get("val_corr_p0_p3", 0.0)) for k in FAST_FAIL_FOLDS]
+    corrs = [float((fold_reports[f"fold_{k}"].get("val_diag") or fold_reports[f"fold_{k}"].get("best_val_diag") or {}).get("val_corr_p0_p3", 0.0)) for k in FAST_FAIL_FOLDS]
     b_eps = [int(fold_reports[f"fold_{k}"].get("selected_best_epoch", 0)) for k in FAST_FAIL_FOLDS]
     gates = {
         "A_val_agg80_ge_050": all(x >= 0.50 for x in agg80s),

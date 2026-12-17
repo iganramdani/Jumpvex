@@ -1169,6 +1169,7 @@ def clip_topk_hard_negative_bce_loss(
     channels: int = 3,
     topk_frac: float = 0.10,
     sample_weights: torch.Tensor | None = None,
+    margin: float | None = None,
 ) -> torch.Tensor:
     """Loss 3 of clean4: Unified clip-level Top-k hard-negative BCE (softplus) strictly on ch0..channels-1."""
     if logits.numel() == 0 or logits.ndim != 3:
@@ -1189,8 +1190,12 @@ def clip_topk_hard_negative_bce_loss(
         return _zero_loss(logits)
 
     safe_z = torch.where(valid, z, torch.full_like(z, -1e4)).clamp(-30.0, 30.0)
-    # BCE with target=0 is exactly softplus(z); bounded gradient in [0, 1]
-    per_elem_bce = F.softplus(safe_z)
+    # BCE with target=0 is exactly softplus(z); optional hinge margin stops clean negatives from depressing logits
+    if margin is not None:
+        margin_floor = F.softplus(torch.tensor(float(margin), device=z.device, dtype=z.dtype))
+        per_elem_bce = F.relu(F.softplus(safe_z) - margin_floor)
+    else:
+        per_elem_bce = F.softplus(safe_z)
     bsz = z.shape[0]
     frac = min(max(float(topk_frac), 0.01), 1.0)
     clip_losses = []
@@ -2589,7 +2594,7 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
           ckpt_neg_max_weight=0.60, ckpt_neg_max_thresh=0.70,
           loss_mode='legacy', clean4_tversky_weight=0.35, clean4_tversky_delta=0.60,
           clean4_smooth_weight=0.15, clean4_smooth_tau=4.0,
-          clean4_hn_weight=1.25, clean4_hn_topk_frac=0.10,
+          clean4_hn_weight=1.25, clean4_hn_topk_frac=0.10, clean4_hn_margin=None,
           clean4_count_weight=0.35, clean4_count_delta=1.5,
           live_arch='jvx9', live_hidden=48, live_layers=3,
           telemetry_dir=None, fold_index=None, win_tier_ids=None, win_tier_weights=None):
@@ -2988,7 +2993,21 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
             eff_emam_w = float(ema_margin_weight) * _jgt_ramp
             eff_pb_w = float(pause_boundary_weight) * _jgt_ramp
             if studio is not None and str(loss_mode) == 'clean4':
-                studio_out = studio(xb_aug)
+                if float(shuffle_loss_weight) > 0.0 and hasattr(studio, 'forward_with_shuffle'):
+                    studio_out, shuffle_logits = studio.forward_with_shuffle(xb_aug)
+                    shuf_target = frame_hn.float() * 0.90 + 0.05
+                    valid_m = (mb_aug > 0).float()
+                    if float(shuf_fp_boost) > 0.0:
+                        fp_focus = 1.0 + float(shuf_fp_boost) * torch.sigmoid(studio_out[..., 0:1].detach()) * frame_hn.to(valid_m.dtype)
+                        valid_m = valid_m * fp_focus
+                    shuf_bce = F.binary_cross_entropy_with_logits(
+                        shuffle_logits.clamp(-30.0, 30.0), shuf_target, reduction='none'
+                    )
+                    shuf_w = valid_m * wb.view(-1, 1, 1) if wb is not None else valid_m
+                    shuf_loss = float(shuffle_loss_weight) * (shuf_bce * shuf_w).sum() / shuf_w.sum().clamp(min=1e-6 if wb is not None else 1.0)
+                else:
+                    studio_out = studio(xb_aug)
+                    shuf_loss = torch.tensor(0.0, device=device)
                 raw_logits_out = getattr(studio, '_last_raw_logits', None)
                 hn_target_logits = raw_logits_out if raw_logits_out is not None else studio_out
                 f_loss, f_per_sample = unified_asymmetric_focal_loss(
@@ -3014,10 +3033,16 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                     if float(clean4_smooth_weight) > 0.0
                     else torch.tensor(0.0, device=device)
                 )
+                if eff_pb_w > 0.0:
+                    pb_loss = pb_loss + eff_pb_w * pause_boundary_suppression_loss(
+                        studio_out, yb_aug, frame_hn=frame_hn, mask=mb_aug, sample_weights=wb,
+                        suppress_ch3=bool(pause_suppress_ch3),
+                    )
                 m_loss = (
                     float(clean4_hn_weight) * _margin_ramp * clip_topk_hard_negative_bce_loss(
                         hn_target_logits, frame_hn, mask=mb_aug, channels=3,
                         topk_frac=float(clean4_hn_topk_frac), sample_weights=wb,
+                        margin=clean4_hn_margin,
                     )
                     if float(clean4_hn_weight) > 0.0
                     else torch.tensor(0.0, device=device)
@@ -3038,7 +3063,7 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                     if (use_jgt and jgt_b is not None and eff_jgt_w > 0.0)
                     else torch.tensor(0.0, device=device)
                 )
-                studio_sup = f_loss + pb_loss + m_loss + c_loss + jgt_loss
+                studio_sup = f_loss + pb_loss + m_loss + c_loss + jgt_loss + shuf_loss
                 if d_alpha > 0.0 and tp_b is not None and tm_b is not None and bool((tm_b > 0.5).any()):
                     sd_loss = distillation_loss(
                         studio_out, tp_b, mask=mb_aug, temperature=float(distill_temp), teacher_mask=tm_b,
@@ -3048,9 +3073,9 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                 else:
                     studio_total = studio_sup
                 loss = loss + studio_total
-                ep_focal, ep_count, ep_margin, ep_jgt, ep_pb = (
+                ep_focal, ep_count, ep_margin, ep_shuf, ep_jgt, ep_pb = (
                     float(f_loss.item()), float(c_loss.item()), float(m_loss.item()),
-                    float(jgt_loss.item()), float(pb_loss.item()),
+                    float(shuf_loss.item()), float(jgt_loss.item()), float(pb_loss.item()),
                 )
             elif studio is not None:
                 use_supcon = float(supcon_weight) > 0.0 and hasattr(studio, 'forward_with_shuffle')
@@ -3224,10 +3249,16 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                     if float(clean4_smooth_weight) > 0.0
                     else torch.tensor(0.0, device=device)
                 )
+                if eff_pb_w > 0.0:
+                    lpb_loss = lpb_loss + eff_pb_w * pause_boundary_suppression_loss(
+                        live_out, yb_aug, frame_hn=frame_hn, mask=mb_aug, sample_weights=wb,
+                        suppress_ch3=bool(pause_suppress_ch3),
+                    )
                 lm_loss = (
                     float(clean4_hn_weight) * _margin_ramp * clip_topk_hard_negative_bce_loss(
                         live_out, frame_hn, mask=mb_aug, channels=3,
                         topk_frac=float(clean4_hn_topk_frac), sample_weights=wb,
+                        margin=clean4_hn_margin,
                     )
                     if float(clean4_hn_weight) > 0.0
                     else torch.tensor(0.0, device=device)
@@ -3749,6 +3780,7 @@ def main():
     p.add_argument('--clean4-smooth-tau', type=float, default=None)
     p.add_argument('--clean4-hn-weight', type=float, default=None)
     p.add_argument('--clean4-hn-topk-frac', type=float, default=None)
+    p.add_argument('--clean4-hn-margin', type=float, default=None)
     p.add_argument('--clean4-count-weight', type=float, default=None)
     p.add_argument('--clean4-count-delta', type=float, default=None)
     p.add_argument('--live-arch', type=str, default=None, choices=['jvx9', 'jvx10_rglru', 'jvx10_mingru'])
@@ -3854,6 +3886,8 @@ def main():
     args.clean4_smooth_tau = float(_pick(args.clean4_smooth_tau, cfg_train, 'clean4_smooth_tau', 4.0))
     args.clean4_hn_weight = float(_pick(args.clean4_hn_weight, cfg_train, 'clean4_hn_weight', 1.25))
     args.clean4_hn_topk_frac = float(_pick(args.clean4_hn_topk_frac, cfg_train, 'clean4_hn_topk_frac', 0.10))
+    _raw_c4_margin = _pick(args.clean4_hn_margin, cfg_train, 'clean4_hn_margin', None)
+    args.clean4_hn_margin = None if _raw_c4_margin is None else float(_raw_c4_margin)
     args.clean4_count_weight = float(_pick(args.clean4_count_weight, cfg_train, 'clean4_count_weight', 0.35))
     args.clean4_count_delta = float(_pick(args.clean4_count_delta, cfg_train, 'clean4_count_delta', 1.5))
     args.live_arch = str(_pick(args.live_arch, cfg_model, 'live_arch', 'jvx9'))
@@ -3979,6 +4013,7 @@ def main():
               clean4_smooth_tau=args.clean4_smooth_tau,
               clean4_hn_weight=args.clean4_hn_weight,
               clean4_hn_topk_frac=args.clean4_hn_topk_frac,
+              clean4_hn_margin=args.clean4_hn_margin,
               clean4_count_weight=args.clean4_count_weight,
               clean4_count_delta=args.clean4_count_delta,
               live_arch=args.live_arch,
