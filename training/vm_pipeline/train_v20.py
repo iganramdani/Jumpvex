@@ -98,6 +98,100 @@ class LiveCausalJvx9(nn.Module):
         return self.head(h).transpose(1, 2)
 
 
+class _Jvx10Block(nn.Module):
+    """Strict causal streaming block: RMSNorm -> Causal DWConv1d(k=4) -> RG-LRU or minGRU -> Linear residual."""
+
+    def __init__(self, hidden: int = 48, variant: str = "rg_lru", c_scale: float = 8.0):
+        super().__init__()
+        if variant not in ("rg_lru", "mingru"):
+            raise ValueError(f"Unsupported JVX10 variant: {variant}")
+        self.hidden = int(hidden)
+        self.variant = str(variant)
+        self.c_scale = float(c_scale)
+        self.rms_gamma = nn.Parameter(torch.ones(self.hidden))
+        self.conv = nn.Conv1d(self.hidden, self.hidden, kernel_size=4, groups=self.hidden)
+        self.w_r = nn.Linear(self.hidden, self.hidden)
+        self.w_i = nn.Linear(self.hidden, self.hidden)
+        # Initialize a_param so sigmoid(a_param)^c_scale spans [0.90, 0.999] (>1.5s rhythmic memory at 30 Hz)
+        init_decay = torch.linspace(0.90, 0.999, self.hidden)
+        init_base = init_decay.pow(1.0 / self.c_scale).clamp(1e-4, 1.0 - 1e-4)
+        init_a = torch.log(init_base / (1.0 - init_base))
+        if self.variant == "rg_lru":
+            self.a_param = nn.Parameter(init_a)
+        else:
+            self.register_buffer("a_param", torch.zeros(self.hidden))
+        self.w_out = nn.Linear(self.hidden, self.hidden)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        # x: (B, T, D)
+        rms = torch.rsqrt(x.pow(2).mean(dim=-1, keepdim=True) + 1e-5)
+        u = x * rms * self.rms_gamma
+        c_in = F.pad(u.transpose(1, 2), (3, 0))
+        c_t = F.silu(self.conv(c_in).transpose(1, 2))
+        r_pre = self.w_r(c_t)
+        i_pre = self.w_i(c_t)
+
+        bsz, seq_len, dim = c_t.shape
+        state = torch.zeros((bsz, dim), device=c_t.device, dtype=c_t.dtype)
+        outs = []
+        if self.variant == "rg_lru":
+            r_gate = torch.sigmoid(r_pre)
+            i_gate = torch.sigmoid(i_pre)
+            neg_log_a = F.softplus(-self.a_param).view(1, 1, dim)
+            a_t = torch.exp(-self.c_scale * neg_log_a * r_gate)
+            b_t = torch.sqrt((1.0 - a_t.pow(2)).clamp(min=1e-6)) * (i_gate * c_t)
+            for t in range(seq_len):
+                state = a_t[:, t, :] * state + b_t[:, t, :]
+                outs.append(state)
+        else:
+            z_gate = torch.sigmoid(r_pre)
+            h_tilde = i_pre
+            for t in range(seq_len):
+                z_t = z_gate[:, t, :]
+                state = (1.0 - z_t) * state + z_t * h_tilde[:, t, :]
+                outs.append(state)
+        s_seq = torch.stack(outs, dim=1)
+        return x + self.w_out(s_seq)
+
+
+class LiveCausalJvx10(nn.Module):
+    """JVX10 Strict Causal Streaming Live Core (Conv1d(k=4) + RG-LRU or minGRU, Zero-GC Pure-Kotlin)."""
+
+    VARIANT_CODES = {"rg_lru": 1, "mingru": 2}
+
+    def __init__(
+        self,
+        in_ch: int = NUM_CHANNELS,
+        out_ch: int = NUM_OUTPUTS,
+        hidden: int = 48,
+        num_layers: int = 3,
+        variant: str = "rg_lru",
+    ):
+        super().__init__()
+        if variant not in self.VARIANT_CODES:
+            raise ValueError(f"Unsupported JVX10 variant: {variant}")
+        self.in_ch = int(in_ch)
+        self.out_ch = int(out_ch)
+        self.hidden = int(hidden)
+        self.num_layers = int(num_layers)
+        self.variant = str(variant)
+        self.stem = nn.Linear(self.in_ch, self.hidden)
+        self.blocks = nn.ModuleList(
+            _Jvx10Block(hidden=self.hidden, variant=self.variant) for _ in range(self.num_layers)
+        )
+        self.final_rms_gamma = nn.Parameter(torch.ones(self.hidden))
+        self.head = nn.Linear(self.hidden, self.out_ch)
+
+    def forward(self, features: torch.Tensor) -> torch.Tensor:
+        clean = torch.nan_to_num(features, nan=0.0, posinf=8.0, neginf=-8.0)
+        h = F.silu(self.stem(clean))
+        for blk in self.blocks:
+            h = blk(h)
+        rms = torch.rsqrt(h.pow(2).mean(dim=-1, keepdim=True) + 1e-5)
+        h = h * rms * self.final_rms_gamma
+        return self.head(h)
+
+
 def _zero_loss(logits: torch.Tensor) -> torch.Tensor:
     """Return a NaN-safe zero scalar connected to logits autograd graph."""
     return (torch.nan_to_num(logits, nan=0.0, posinf=0.0, neginf=0.0) * 0.0).sum()
@@ -1368,6 +1462,60 @@ def export_jvx9(model, norm_mean, norm_std, out_path):
             f.write(b.tobytes())
 
 
+def export_jvx10(model: LiveCausalJvx10, norm_mean, norm_std, out_path):
+    """Write little-endian JV10 header (24 bytes), schema hash, normalization, and ordered layer weights."""
+    mean = np.asarray(norm_mean, dtype='<f4')
+    raw_std = np.asarray(norm_std, dtype='<f4')
+    if mean.shape != (NUM_CHANNELS,) or raw_std.shape != (NUM_CHANNELS,):
+        raise ValueError(f'normalization must have {NUM_CHANNELS} channels')
+    if not (np.isfinite(mean).all() and np.isfinite(raw_std).all()):
+        raise ValueError('normalization statistics must be finite')
+    if int(model.in_ch) != NUM_CHANNELS:
+        raise ValueError(f'LiveCausalJvx10 in_ch={model.in_ch} != NUM_CHANNELS={NUM_CHANNELS}')
+    variant_code = LiveCausalJvx10.VARIANT_CODES[model.variant]
+    std = np.maximum(raw_std, 1e-4)
+
+    tensors = [
+        model.stem.weight,
+        model.stem.bias,
+    ]
+    for blk in model.blocks:
+        tensors.extend([
+            blk.rms_gamma,
+            blk.conv.weight.reshape(model.hidden, 4),
+            blk.conv.bias,
+            blk.w_r.weight,
+            blk.w_r.bias,
+            blk.w_i.weight,
+            blk.w_i.bias,
+            blk.a_param,
+            blk.w_out.weight,
+            blk.w_out.bias,
+        ])
+    tensors.extend([
+        model.final_rms_gamma,
+        model.head.weight,
+        model.head.bias,
+    ])
+    serialized = []
+    for t in tensors:
+        arr = t.detach().cpu().numpy().astype('<f4')
+        if not np.isfinite(arr).all():
+            raise ValueError('LiveCausalJvx10 contains non-finite weights or biases')
+        serialized.append(arr)
+
+    out_path = Path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    with out_path.open('wb') as f:
+        f.write(b'JV10')
+        f.write(struct.pack('<HHHHHH', 1, variant_code, model.in_ch, model.out_ch, model.num_layers, model.hidden))
+        f.write(CHANNEL_SCHEMA_SHA256_PREFIX)
+        f.write(mean.tobytes())
+        f.write(std.tobytes())
+        for arr in serialized:
+            f.write(arr.tobytes())
+
+
 def count_calibration_loss(logits, targets, mask=None, sample_weights=None):
     """Soft Dice loss on jump-event channels (0..2) over positive windows only.
     Excludes all-zero negative windows to prevent eps/(S+eps)^2 gradient explosion near S->0
@@ -2443,6 +2591,7 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
           clean4_smooth_weight=0.15, clean4_smooth_tau=4.0,
           clean4_hn_weight=1.25, clean4_hn_topk_frac=0.10,
           clean4_count_weight=0.35, clean4_count_delta=1.5,
+          live_arch='jvx9', live_hidden=48, live_layers=3,
           telemetry_dir=None, fold_index=None, win_tier_ids=None, win_tier_weights=None):
     if studio_only and live_only:
         raise ValueError('Cannot set both studio_only and live_only')
@@ -2482,7 +2631,14 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
     mean = valid_frames.mean(0)
     std = valid_frames.std(0).clamp(min=1e-4)
     mean_d, std_d = mean.to(device), std.to(device)
-    live = None if studio_only else LiveCausalJvx9().to(device)
+    if studio_only:
+        live = None
+    elif str(live_arch) == 'jvx10_rglru':
+        live = LiveCausalJvx10(hidden=int(live_hidden), num_layers=int(live_layers), variant='rg_lru').to(device)
+    elif str(live_arch) == 'jvx10_mingru':
+        live = LiveCausalJvx10(hidden=int(live_hidden), num_layers=int(live_layers), variant='mingru').to(device)
+    else:
+        live = LiveCausalJvx9().to(device)
     if live_only:
         studio = None
     elif studio_arch == 'v18':
@@ -3028,7 +3184,54 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                     float(gate_loss.item()), float(jgt_loss.item()), float(nlse_loss.item()),
                     float(preveto_nlse_loss.item()), float(emam_loss.item()), float(pb_loss.item()),
                 )
-            if live is not None:
+            if live is not None and str(loss_mode) == 'clean4':
+                live_out = live(((xb_aug - mean_d) / std_d).clamp(-8.0, 8.0))
+                lf_loss = unified_asymmetric_focal_loss(
+                    live_out, yb_aug, mask=mb_aug, pos_weight=pos_weight, gamma=focal_gamma,
+                    tversky_weight=float(clean4_tversky_weight), tversky_delta=float(clean4_tversky_delta),
+                    sample_weights=wb,
+                )
+                lpb_loss = (
+                    float(clean4_smooth_weight) * truncated_mse_smoothing_loss(
+                        live_out, mask=mb_aug, tau=float(clean4_smooth_tau), channels=3, sample_weights=wb,
+                    )
+                    if float(clean4_smooth_weight) > 0.0
+                    else torch.tensor(0.0, device=device)
+                )
+                lm_loss = (
+                    float(clean4_hn_weight) * _margin_ramp * clip_topk_hard_negative_bce_loss(
+                        live_out, frame_hn, mask=mb_aug, channels=3,
+                        topk_frac=float(clean4_hn_topk_frac), sample_weights=wb,
+                    )
+                    if float(clean4_hn_weight) > 0.0
+                    else torch.tensor(0.0, device=device)
+                )
+                lc_loss = (
+                    float(clean4_count_weight) * soft_count_huber_loss(
+                        live_out, yb_aug, mask=mb_aug, delta=float(clean4_count_delta), sample_weights=wb,
+                    )
+                    if float(clean4_count_weight) > 0.0
+                    else torch.tensor(0.0, device=device)
+                )
+                ljgt_loss = (
+                    eff_jgt_w * jgt_30hz_distillation_loss(
+                        live_out, jgt_b, mask=mb_aug, frame_hn=frame_hn,
+                        rate_weight=1.0, amask_weight=0.0, ss_veto_weight=0.0,
+                        window_sec=float(jgt_window_sec), peak_mass=float(jgt_peak_mass),
+                    )
+                    if (use_jgt and jgt_b is not None and eff_jgt_w > 0.0)
+                    else torch.tensor(0.0, device=device)
+                )
+                live_sup = lf_loss + lpb_loss + lm_loss + lc_loss + ljgt_loss
+                if d_alpha > 0.0 and tp_b is not None and tm_b is not None and bool((tm_b > 0.5).any()):
+                    ld_loss = distillation_loss(
+                        live_out, tp_b, mask=mb_aug, temperature=float(distill_temp), teacher_mask=tm_b,
+                    )
+                    live_total = (1.0 - d_alpha) * live_sup + d_alpha * ld_loss
+                else:
+                    live_total = live_sup
+                loss = loss + live_total
+            elif live is not None:
                 live_out = live(((xb_aug - mean_d) / std_d).clamp(-8.0, 8.0))
                 lf_loss = event_peak_focal_loss(
                     live_out, yb_aug, gamma=focal_gamma, mask=mb_aug,
@@ -3522,6 +3725,9 @@ def main():
     p.add_argument('--clean4-hn-topk-frac', type=float, default=None)
     p.add_argument('--clean4-count-weight', type=float, default=None)
     p.add_argument('--clean4-count-delta', type=float, default=None)
+    p.add_argument('--live-arch', type=str, default=None, choices=['jvx9', 'jvx10_rglru', 'jvx10_mingru'])
+    p.add_argument('--live-hidden', type=int, default=None)
+    p.add_argument('--live-layers', type=int, default=None)
     args = p.parse_args()
     cfg_model, cfg_train = {}, {}
     if args.config is not None:
@@ -3624,6 +3830,9 @@ def main():
     args.clean4_hn_topk_frac = float(_pick(args.clean4_hn_topk_frac, cfg_train, 'clean4_hn_topk_frac', 0.10))
     args.clean4_count_weight = float(_pick(args.clean4_count_weight, cfg_train, 'clean4_count_weight', 0.35))
     args.clean4_count_delta = float(_pick(args.clean4_count_delta, cfg_train, 'clean4_count_delta', 1.5))
+    args.live_arch = str(_pick(args.live_arch, cfg_model, 'live_arch', 'jvx9'))
+    args.live_hidden = int(_pick(args.live_hidden, cfg_model, 'live_hidden', 48))
+    args.live_layers = int(_pick(args.live_layers, cfg_model, 'live_layers', 3))
     if args.extra_max_windows < 0:
         p.error('--extra-max-windows must be >= 0')
     if not (0.0 <= args.extra_neg_ratio <= 1.0):
@@ -3745,7 +3954,10 @@ def main():
               clean4_hn_weight=args.clean4_hn_weight,
               clean4_hn_topk_frac=args.clean4_hn_topk_frac,
               clean4_count_weight=args.clean4_count_weight,
-              clean4_count_delta=args.clean4_count_delta)
+              clean4_count_delta=args.clean4_count_delta,
+              live_arch=args.live_arch,
+              live_hidden=args.live_hidden,
+              live_layers=args.live_layers)
 
     oof_scores = {}
     if args.oof_epochs > 0 and args.mode != 'refit-final':
@@ -3860,7 +4072,10 @@ def main():
                                         jgt_distill_map=jgt_distill_map, **hp)
 
     if live is not None:
-        export_jvx9(live, mean, std, args.out_dir / 'live_causal_v20.jvxmodel')
+        if isinstance(live, LiveCausalJvx10):
+            export_jvx10(live, mean, std, args.out_dir / 'live_causal_v22.jvxmodel')
+        else:
+            export_jvx9(live, mean, std, args.out_dir / 'live_causal_v20.jvxmodel')
     if studio is not None:
         import inspect
         _onnx_kw = {'dynamo': False} if 'dynamo' in inspect.signature(torch.onnx.export).parameters else {}

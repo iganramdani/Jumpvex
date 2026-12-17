@@ -150,6 +150,22 @@ object LiveTemporalLoader {
         openAsset: (String) -> InputStream?,
         failLoudOnError: Boolean = false
     ): TemporalCore {
+        val jvx10 = try {
+            openAsset("models/live_causal_v22.jvxmodel")?.use { stream ->
+                LiveCausalJvx10Core.fromStream(
+                    stream = stream,
+                    modelId = "live_causal_v22.jvxmodel",
+                    failLoudOnError = failLoudOnError
+                )
+            }
+        } catch (e: IllegalArgumentException) {
+            if (failLoudOnError) throw e
+            null
+        } catch (_: Exception) {
+            null
+        }
+        if (jvx10 != null && jvx10.loadStatus.loaded) return jvx10
+
         val jvx9 = try {
             openAsset("models/live_causal_v20.jvxmodel")?.use { stream ->
                 LiveCausalJvx9Core.fromStream(

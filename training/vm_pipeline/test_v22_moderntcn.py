@@ -211,5 +211,172 @@ class TestStudioModernTcnAndClean4(unittest.TestCase):
             self.assertTrue(torch.isfinite(out).all().item())
 
 
+
+def _run_jvx10_binary_streaming_ref(blob: bytes, raw_seq: np.ndarray) -> np.ndarray:
+    """Bit-exact Python mirror of Kotlin LiveCausalJvx10Core.kt streaming forward kernel."""
+    import struct
+    assert blob[:4] == b"JV10"
+    ver, variant, in_ch, out_ch, n_layers, hid = struct.unpack_from("<HHHHHH", blob, 4)
+    assert ver == 1
+    assert blob[16:24] == tv.CHANNEL_SCHEMA_SHA256_PREFIX
+    floats = np.frombuffer(blob[24:], dtype="<f4")
+    idx = 0
+
+    def take(n: int) -> np.ndarray:
+        nonlocal idx
+        arr = floats[idx : idx + n].copy()
+        idx += n
+        return arr
+
+    norm_mean = take(in_ch)
+    norm_std = np.maximum(take(in_ch), 1e-4)
+    stem_w = take(hid * in_ch).reshape(hid, in_ch)
+    stem_b = take(hid)
+    layers = []
+    for _ in range(n_layers):
+        rms_g = take(hid)
+        conv_w = take(hid * 4).reshape(hid, 4)
+        conv_b = take(hid)
+        wr_w = take(hid * hid).reshape(hid, hid)
+        wr_b = take(hid)
+        wi_w = take(hid * hid).reshape(hid, hid)
+        wi_b = take(hid)
+        a_param = take(hid)
+        out_w = take(hid * hid).reshape(hid, hid)
+        out_b = take(hid)
+        layers.append((rms_g, conv_w, conv_b, wr_w, wr_b, wi_w, wi_b, a_param, out_w, out_b))
+    final_rms_g = take(hid)
+    head_w = take(out_ch * hid).reshape(out_ch, hid)
+    head_b = take(out_ch)
+    assert idx == len(floats)
+
+    def sigmoid(x):
+        xc = np.clip(x, -30.0, 30.0)
+        return 1.0 / (1.0 + np.exp(-xc))
+
+    def silu(x):
+        return x * sigmoid(x)
+
+    def rms_norm(v, g):
+        return v / np.sqrt(np.mean(v * v) + 1e-5) * g
+
+    rings = [np.zeros((4, hid), dtype=np.float32) for _ in range(n_layers)]
+    states = [np.zeros((hid,), dtype=np.float32) for _ in range(n_layers)]
+    outputs = []
+    for t in range(raw_seq.shape[0]):
+        x = np.nan_to_num(raw_seq[t], nan=0.0, posinf=8.0, neginf=-8.0)
+        normed = np.clip((x - norm_mean) / norm_std, -8.0, 8.0)
+        h = silu(stem_w @ normed + stem_b)
+        p0, p1, p2, p3 = t & 3, (t - 1) & 3, (t - 2) & 3, (t - 3) & 3
+        for l_idx, (rms_g, conv_w, conv_b, wr_w, wr_b, wi_w, wi_b, a_param, out_w, out_b) in enumerate(layers):
+            u = rms_norm(h, rms_g)
+            rings[l_idx][p0] = u
+            c_t = silu(
+                conv_b
+                + conv_w[:, 0] * rings[l_idx][p3]
+                + conv_w[:, 1] * rings[l_idx][p2]
+                + conv_w[:, 2] * rings[l_idx][p1]
+                + conv_w[:, 3] * rings[l_idx][p0]
+            )
+            r_pre = wr_w @ c_t + wr_b
+            i_pre = wi_w @ c_t + wi_b
+            if variant == 1:
+                r_g = sigmoid(r_pre)
+                i_g = sigmoid(i_pre)
+                nla = np.log1p(np.exp(np.clip(-a_param, -30.0, 20.0)))
+                a = np.exp(-8.0 * nla * r_g)
+                b_sc = np.sqrt(np.maximum(1.0 - a * a, 1e-6))
+                s = a * states[l_idx] + b_sc * (i_g * c_t)
+            else:
+                z_g = sigmoid(r_pre)
+                s = (1.0 - z_g) * states[l_idx] + z_g * i_pre
+            states[l_idx] = np.where(np.abs(s) < 1e-12, 0.0, s).astype(np.float32)
+            h = h + (out_w @ states[l_idx] + out_b)
+        out_t = head_w @ rms_norm(h, final_rms_g) + head_b
+        outputs.append(out_t.astype(np.float32))
+    return np.stack(outputs, axis=0)
+
+
+class TestLiveCausalJvx10(unittest.TestCase):
+    def test_jvx10_strict_causality_export_and_streaming_parity(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+            for variant in ("rg_lru", "mingru"):
+                torch.manual_seed(2026)
+                m = tv.LiveCausalJvx10(hidden=48, num_layers=3, variant=variant).eval()
+                n_params = sum(p.numel() for p in m.parameters())
+                self.assertLess(n_params, 35_000)
+
+                # Causality proof: perturbing t >= 20 must have ZERO effect on t < 20
+                x1 = torch.randn(1, 40, tv.NUM_CHANNELS)
+                x2 = x1.clone()
+                x2[:, 20:, :] += 5.0
+                with torch.no_grad():
+                    y1 = m(x1)
+                    y2 = m(x2)
+                self.assertEqual(float((y1[:, :20, :] - y2[:, :20, :]).abs().max().item()), 0.0)
+
+                # Export JV10 binary and verify size <= 120 KB + streaming parity <= 1e-5
+                mean = np.random.randn(tv.NUM_CHANNELS).astype(np.float32) * 0.2
+                std = (np.abs(np.random.randn(tv.NUM_CHANNELS)) + 0.5).astype(np.float32)
+                out_p = td / f"live_{variant}.jvxmodel"
+                tv.export_jvx10(m, mean, std, out_p)
+                self.assertLessEqual(out_p.stat().st_size, 120 * 1024)
+
+                raw_seq = np.random.randn(32, tv.NUM_CHANNELS).astype(np.float32)
+                normed = np.clip((raw_seq - mean) / np.maximum(std, 1e-4), -8.0, 8.0)
+                with torch.no_grad():
+                    pt_out = m(torch.from_numpy(normed).unsqueeze(0)).squeeze(0).numpy()
+                ref_out = _run_jvx10_binary_streaming_ref(out_p.read_bytes(), raw_seq)
+                max_diff = float(np.max(np.abs(pt_out - ref_out)))
+                self.assertLessEqual(max_diff, 1e-5, f"JVX10 {variant} streaming parity diff={max_diff:.2e}")
+
+                # Non-finite stats must fail fast
+                bad_std = std.copy()
+                bad_std[0] = float("nan")
+                with self.assertRaises(ValueError):
+                    tv.export_jvx10(m, mean, bad_std, td / "bad.jvxmodel")
+
+    def test_jvx10_live_only_clean4_train_smoke(self) -> None:
+        rng = np.random.default_rng(77)
+        recs = []
+        for idx in range(4):
+            n_frames = 220
+            feats = rng.normal(0.0, 1.0, size=(n_frames, tv.NUM_CHANNELS)).astype(np.float32)
+            gt = 10 if idx < 2 else 0
+            peaks = np.linspace(25, 185, gt, dtype=np.float32) if gt > 0 else np.zeros((0,), dtype=np.float32)
+            recs.append(
+                {
+                    "name": f"live_syn_{idx}.mp4",
+                    "feats": feats,
+                    "gt_jumps": gt,
+                    "peak_frames": peaks,
+                    "fps": 30.0,
+                    "is_ijrc": 0,
+                    "hard_neg": (gt == 0),
+                    "trick_type": "basic",
+                    "n_frames": n_frames,
+                    "audio_energy": np.zeros((n_frames,), dtype=np.float32),
+                }
+            )
+        for live_arch in ("jvx10_rglru", "jvx10_mingru"):
+            live, studio, _, _ = tv.train(
+                recs,
+                epochs=2,
+                batch_size=4,
+                seed=42,
+                device="cpu",
+                live_only=True,
+                live_arch=live_arch,
+                live_hidden=48,
+                live_layers=3,
+                loss_mode="clean4",
+            )
+            self.assertIsNone(studio)
+            self.assertIsInstance(live, tv.LiveCausalJvx10)
+            out = live.eval()(torch.from_numpy(recs[0]["feats"]).unsqueeze(0))
+            self.assertTrue(torch.isfinite(out).all().item())
+
+
 if __name__ == "__main__":
     unittest.main()
