@@ -1,0 +1,46 @@
+{
+  "run_id": "colab-t4-20261217-exp070b",
+  "parent_run_id": "colab-t4-20261217-exp070a",
+  "experiment_id": "exp-070b",
+  "status": "NO_GO_RETIRED_DEAD_END",
+  "timestamp_utc": "2026-12-17T13:57:34+00:00",
+  "git_commit": "d34c2c6",
+  "log_dir": "training/experiments/logs/exp-070",
+  "hypothesis": "Pairing stronger Top-5% Sniper suppression (clean4_hn_weight=0.35, topk_frac=0.05, margin=-2.8, extra_neg_ratio=0.50) with recall-tilted Soft Tversky (clean4_tversky_delta=0.72, clean4_tversky_weight=0.42 under verified delta*fn + (1-delta)*fp convention) will keep 112922_562 <= 1 FP at thr=0.75 while lifting UB StrictAcc >= 76.5% and FP<=5 StrictAcc >= 71.0%.",
+  "code_diff_summary": "exp-070b Sniper + Tversky Recall Tilt on exp-070a: clean4_hn_weight=0.35, extra_neg_ratio=0.50, clean4_tversky_delta=0.72, clean4_tversky_weight=0.42.",
+  "metrics_fold0_verified": {
+    "videos_scored": 34,
+    "best_agg80": 0.5985,
+    "val_corr_p0_p3": 0.2722,
+    "val_p3_at_peak_p50": 0.9959,
+    "val_p3_notch_delta": 0.0087,
+    "selected_best_epoch": 35,
+    "min_val_epoch": 16,
+    "val_drift_pct": 2.14,
+    "ub_best": {
+      "strict_acc": 73.95,
+      "vol_acc": 77.7,
+      "negative_fp": 32,
+      "threshold": 0.45
+    },
+    "thr_075": {
+      "strict_acc": 66.65,
+      "vol_acc": 68.07,
+      "negative_fp": 15
+    },
+    "villain_fp_045": {
+      "112922_562": 13,
+      "071856_406": 0,
+      "041057_815": 0,
+      "combined": 13
+    },
+    "gates_passed": [
+      "A",
+      "B",
+      "C"
+    ],
+    "alerts": [
+      "DEAD_POSITIVE_COLLAPSE: 1 positive video (GT>=20) predicted 0 jumps at thr=0.45"
+    ]
+  }
+}

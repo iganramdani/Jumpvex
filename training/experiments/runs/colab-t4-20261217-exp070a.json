@@ -1,0 +1,57 @@
+{
+  "run_id": "colab-t4-20261217-exp070a",
+  "parent_run_id": "colab-t4-20261217-exp069b",
+  "experiment_id": "exp-070a",
+  "status": "GO_ESCALATE_2FOLD_CLEAN_INTERVALS",
+  "timestamp_utc": "2026-12-17T13:50:25+00:00",
+  "git_commit": "d34c2c6",
+  "log_dir": "training/experiments/logs/exp-070",
+  "hypothesis": "Easing Top-5% Sniper hard-negative weight (0.40 -> 0.30, keeping topk_frac=0.05 and margin=-2.8) and extra_neg_ratio (0.55 -> 0.48) on exp-069b will recover +2.5 to +3.5 pp UB StrictAcc (73.69% -> >= 76.5%), restore 120030_402 (10 -> >= 16/28) and 040730_979 (85 -> >= 90/108), while keeping 112922_562 <= 2 FP at thr=0.75 (Gate F PASS) and lifting FP<=5 StrictAcc from 67.42% to >= 70.0%.",
+  "code_diff_summary": "exp-070a Sweet-Spot Recall Recovery Sniper on exp-069b: clean4_hn_weight=0.30 (topk=0.05, margin=-2.8), extra_neg_ratio=0.48, pause_boundary_weight=0.60 (pause_suppress_ch3=false), unified Drive root MyDrive/Jumpvex/experiments/exp070/.",
+  "metrics_fold0_verified": {
+    "videos_scored": 34,
+    "best_agg80": 0.5575,
+    "val_corr_p0_p3": 0.2718,
+    "val_p3_at_peak_p50": 0.9962,
+    "val_p3_notch_delta": 0.0114,
+    "selected_best_epoch": 40,
+    "min_val_epoch": 9,
+    "val_drift_pct": 4.48,
+    "ub_best": {
+      "strict_acc": 74.66,
+      "vol_acc": 76.21,
+      "negative_fp": 17,
+      "threshold": 0.45
+    },
+    "thr_070": {
+      "strict_acc": 67.03,
+      "vol_acc": 67.03,
+      "negative_fp": 4
+    },
+    "thr_075": {
+      "strict_acc": 64.96,
+      "vol_acc": 64.96,
+      "negative_fp": 4
+    },
+    "villain_fp_045": {
+      "112922_562": 1,
+      "071856_406": 0,
+      "041057_815": 0,
+      "combined": 1
+    },
+    "counterfactual_jgt_cleaned_intervals_fp": {
+      "0.45": 14,
+      "0.60": 5,
+      "0.70": 1,
+      "0.75": 0,
+      "0.80": 0
+    },
+    "gates_passed": [
+      "A",
+      "B",
+      "C",
+      "F"
+    ],
+    "alerts": []
+  }
+}

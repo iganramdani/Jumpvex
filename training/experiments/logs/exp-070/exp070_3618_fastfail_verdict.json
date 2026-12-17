@@ -1,0 +1,74 @@
+{
+  "gpu": "Tesla T4",
+  "elapsed_min": 14.87,
+  "arms": {
+    "exp070a": {
+      "videos_scored": 34,
+      "ub_best": {
+        "strict_acc": 74.66,
+        "vol_acc": 76.21,
+        "negative_fp": 17,
+        "threshold": 0.45
+      },
+      "fp_le_2_best": null,
+      "villain_fp": {
+        "112922_562": 1,
+        "071856_406": 0,
+        "041057_815": 0,
+        "combined": 1
+      },
+      "fold_agg80": [
+        0.5575
+      ],
+      "fold_corr_p0_p3": [
+        0.2718
+      ],
+      "fold_best_epoch": [
+        40
+      ],
+      "gates": {
+        "A_val_agg80_ge_050": true,
+        "B_corr_p0_p3_gt_020": true,
+        "C_best_epoch_lt_62": true,
+        "D_ub_strict_ge_79": false,
+        "E_fp2_strict_ge_74": false,
+        "F_villain_fp_le_6": true
+      },
+      "gates_passed": 4
+    },
+    "exp070b": {
+      "videos_scored": 34,
+      "ub_best": {
+        "strict_acc": 73.95,
+        "vol_acc": 77.7,
+        "negative_fp": 32,
+        "threshold": 0.45
+      },
+      "fp_le_2_best": null,
+      "villain_fp": {
+        "112922_562": 13,
+        "071856_406": 0,
+        "041057_815": 0,
+        "combined": 13
+      },
+      "fold_agg80": [
+        0.5985
+      ],
+      "fold_corr_p0_p3": [
+        0.2722
+      ],
+      "fold_best_epoch": [
+        35
+      ],
+      "gates": {
+        "A_val_agg80_ge_050": true,
+        "B_corr_p0_p3_gt_020": true,
+        "C_best_epoch_lt_62": true,
+        "D_ub_strict_ge_79": false,
+        "E_fp2_strict_ge_74": false,
+        "F_villain_fp_le_6": false
+      },
+      "gates_passed": 3
+    }
+  }
+}
