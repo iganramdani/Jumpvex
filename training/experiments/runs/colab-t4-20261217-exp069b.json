@@ -1,0 +1,61 @@
+{
+  "run_id": "colab-t4-20261217-exp069b",
+  "parent_run_id": "colab-t4-20261217-exp069a",
+  "experiment_id": "exp-069b",
+  "status": "NO_GO_FASTFAIL_FOLD0",
+  "timestamp_utc": "2026-12-17T12:42:00+00:00",
+  "git_commit": "09dff67",
+  "log_dir": "training/experiments/logs/exp-069",
+  "hypothesis": "Focusing hard-negative pressure onto sharper Top-5% burst peaks (clean4_hn_weight=0.40, clean4_hn_topk_frac=0.05, clean4_hn_margin=-2.8), expanding hard-negative coverage within the anti-shortcut ceiling (extra_neg_ratio=0.55), and raising pause_boundary_weight=0.60 (pause_suppress_ch3=false) will crush 112922_562 FP@0.75 to <= 2, unlock FP<=2@0.85 StrictAcc >= 60.0%, and pass Gate F (Villain<=6) without shuffle_veto collateral damage on 120030_402.",
+  "code_diff_summary": "exp-069b Sniper Top-5% Hard-Neg + Higher Hard-Neg Coverage on exp-069a: clean4_hn_weight=0.40, clean4_hn_topk_frac=0.05, clean4_hn_margin=-2.8, extra_neg_ratio=0.55, pause_boundary_weight=0.60 (pause_suppress_ch3=false).",
+  "metrics_fold0_verified": {
+    "videos_scored": 34,
+    "total_gt": 1547,
+    "best_agg80": 0.5639,
+    "val_corr_p0_p3": 0.2734,
+    "val_p3_at_peak_p50": 0.9969,
+    "selected_best_epoch": 45,
+    "min_val_epoch": 13,
+    "val_drift_pct": 5.72,
+    "best_neg_fp50": 0.00345,
+    "ub_best": {
+      "strict_acc": 73.69,
+      "vol_acc": 74.85,
+      "negative_fp": 13,
+      "threshold": 0.45
+    },
+    "thr_075": {
+      "strict_acc": 65.03,
+      "vol_acc": 65.16,
+      "negative_fp": 4
+    },
+    "fp_le_5_best": {
+      "strict_acc": 67.42,
+      "negative_fp": 4,
+      "threshold": 0.7
+    },
+    "fp_le_2_best": {
+      "strict_acc": 45.18,
+      "negative_fp": 2,
+      "threshold": 0.9
+    },
+    "zero_fp_best": {
+      "strict_acc": 5.82,
+      "threshold": 0.98
+    },
+    "top_villains_075": {
+      "112922_562": 1,
+      "112005_510": 0,
+      "CLKpw_TnrVw_0jump": 0
+    },
+    "gates_passed": [
+      "A",
+      "B",
+      "C",
+      "F"
+    ],
+    "alerts": [
+      "DEAD_POSITIVE_COLLAPSE: VID_20261128_045635_193.mp4 (ch14 torsoScaleRatio z=-4.26)"
+    ]
+  }
+}

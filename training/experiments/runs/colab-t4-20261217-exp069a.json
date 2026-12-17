@@ -1,0 +1,60 @@
+{
+  "run_id": "colab-t4-20261217-exp069a",
+  "parent_run_id": "colab-t4-20261217-exp068a",
+  "experiment_id": "exp-069a",
+  "status": "NO_GO_FASTFAIL_FOLD0",
+  "timestamp_utc": "2026-12-17T12:36:00+00:00",
+  "git_commit": "09dff67",
+  "log_dir": "training/experiments/logs/exp-069",
+  "hypothesis": "Raising clean4_hn_weight (0.12 -> 0.28, margin -3.2 -> -2.5), enabling ch0..2 _jgt_ramp-gated pause_boundary_weight=0.45 (pause_suppress_ch3=false), and raising ckpt_neg_max_weight (1.5 -> 2.0) with shuffle_veto=0.0 will cut 112922_562 FP@0.75 from 13 to <= 4, cut Pause-in-Pos FP from 5 to <= 2, and lift FP<=5@0.85 StrictAcc from 30.90% to >= 55.0% while preserving UB StrictAcc >= 76.5% and 120030_402 >= 18/28.",
+  "code_diff_summary": "exp-069a Zero-Collateral Hard-Neg Ceiling + Pause Suppression on exp-068a: clean4_hn_weight=0.28, clean4_hn_margin=-2.5, pause_boundary_weight=0.45 (pause_suppress_ch3=false), ckpt_neg_max_weight=2.0, shuffle_veto_scale=0.0, unified Drive root MyDrive/Jumpvex/experiments/exp069/.",
+  "metrics_fold0_verified": {
+    "videos_scored": 34,
+    "total_gt": 1547,
+    "best_agg80": 0.5683,
+    "val_corr_p0_p3": 0.2725,
+    "val_p3_at_peak_p50": 0.9964,
+    "selected_best_epoch": 47,
+    "min_val_epoch": 21,
+    "val_drift_pct": 6.88,
+    "best_neg_fp50": 0.00808,
+    "ub_best": {
+      "strict_acc": 74.92,
+      "vol_acc": 77.76,
+      "negative_fp": 25,
+      "threshold": 0.45
+    },
+    "thr_075": {
+      "strict_acc": 64.25,
+      "vol_acc": 65.8,
+      "negative_fp": 15
+    },
+    "fp_le_5_best": {
+      "strict_acc": 60.83,
+      "negative_fp": 5,
+      "threshold": 0.7
+    },
+    "fp_le_2_best": {
+      "strict_acc": 24.24,
+      "negative_fp": 2,
+      "threshold": 0.95
+    },
+    "zero_fp_best": {
+      "strict_acc": 6.4,
+      "threshold": 0.98
+    },
+    "top_villains_075": {
+      "112922_562": 12,
+      "112005_510": 0,
+      "CLKpw_TnrVw_0jump": 0
+    },
+    "gates_passed": [
+      "A",
+      "B",
+      "C"
+    ],
+    "alerts": [
+      "DEAD_POSITIVE_COLLAPSE: VID_20261128_045635_193.mp4 (ch14 torsoScaleRatio z=-4.26)"
+    ]
+  }
+}
