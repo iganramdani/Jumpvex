@@ -1,0 +1,12 @@
+{
+  "run_id": "colab-t4-20261217-exp066",
+  "parent_run_id": "colab-t4-20261216-exp065b",
+  "experiment_id": "exp-066a-b-v20-3618-clean-zero-doublehit",
+  "status": "INTERRUPTED_SUPERSEDED",
+  "timestamp_utc": "2026-12-17T00:32:30+00:00",
+  "git_commit": "cb8204b",
+  "log_dir": null,
+  "hypothesis": "Zero-double-hit preveto_nlse=0.75 + _jgt_ramp-gated pause_boundary=0.25 + p_win_warp=0.0 on Unified 3,618 Extra Train arsenal.",
+  "code_diff_summary": "Colab T4 Fast-Fail 2-Fold runner on 3,618 arsenal; reached SSL pretrain epoch 20/25 on exp066a Fold 0 before being superseded by the 3-Phase StudioModernTcn (v22) + clean4 backbone pivot (exp-067) and 14x extra_max_windows speedup (508d07a).",
+  "notes": "No fold checkpoint or verdict generated; Drive folder Jumpvex_Exp066_3618_Out contained only partial live.log (3,611 bytes) ending at SSL epoch 20/25."
+}
