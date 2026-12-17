@@ -70,14 +70,15 @@ def _ensure_pkg(import_name: str, pip_spec: str) -> None:
         subprocess.run([sys.executable, "-m", "pip", "install", "-q", pip_spec], check=True)
 
 
-print("=== [1/5] FAIL-FAST GPU + DRIVE SELF-TEST ===", flush=True)
+print("=== [1/5] FAIL-FAST DEVICE + DRIVE SELF-TEST ===", flush=True)
 _set_seed(SEED)
-assert torch.cuda.is_available(), "CUDA GPU not available!"
+USE_CUDA = torch.cuda.is_available()
+DEVICE = torch.device("cuda" if USE_CUDA else "cpu")
 with torch.no_grad():
-    _a = torch.randn(128, 128, device="cuda")
+    _a = torch.randn(128, 128, device=DEVICE)
     assert np.isfinite((_a @ _a.T).sum().item())
-GPU_NAME = torch.cuda.get_device_name(0)
-print(f"[{time.time() - T0:5.1f}s] GPU OK: {GPU_NAME} | torch={torch.__version__}", flush=True)
+GPU_NAME = torch.cuda.get_device_name(0) if USE_CUDA else f"CPU ({os.cpu_count() or 1} cores)"
+print(f"[{time.time() - T0:5.1f}s] DEVICE OK: {GPU_NAME} | torch={torch.__version__}", flush=True)
 
 DRIVE_ROOT = pathlib.Path("/content/drive/MyDrive")
 assert DRIVE_ROOT.is_dir(), "Google Drive not mounted!"
@@ -277,7 +278,7 @@ class AudioBagDataset(Dataset):
 
 
 print("=== [4/5] 5-FOLD STRATIFIED GROUPKFOLD TRAINING (AUDIOWHIPMILNET) ===", flush=True)
-device = torch.device("cuda")
+device = DEVICE
 oof_probs = np.full((len(usable_records),), np.nan, dtype=np.float64)
 oof_topk_probs = np.full((len(usable_records),), np.nan, dtype=np.float64)
 fold_summaries: list[dict[str, Any]] = []

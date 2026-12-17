@@ -77,15 +77,16 @@ def _ensure_pkg(import_name: str, pip_spec: str) -> None:
         )
 
 
-print("=== [1/5] FAIL-FAST GPU + DRIVE SELF-TEST ===", flush=True)
+print("=== [1/5] FAIL-FAST DEVICE + DRIVE SELF-TEST ===", flush=True)
 _set_seed(SEED)
-assert torch.cuda.is_available(), "CUDA GPU not available! Start session with: colab new -s jvx2 --gpu T4"
+USE_CUDA = torch.cuda.is_available()
+DEVICE = torch.device("cuda" if USE_CUDA else "cpu")
 with torch.no_grad():
-    _a = torch.randn(128, 128, device="cuda")
+    _a = torch.randn(128, 128, device=DEVICE)
     _b = (_a @ _a.T).sum().item()
-assert np.isfinite(_b), "CUDA matmul self-test failed"
-GPU_NAME = torch.cuda.get_device_name(0)
-print(f"[{time.time() - T0:5.1f}s] GPU OK: {GPU_NAME} | torch={torch.__version__}", flush=True)
+assert np.isfinite(_b), f"{DEVICE} matmul self-test failed"
+GPU_NAME = torch.cuda.get_device_name(0) if USE_CUDA else f"CPU ({os.cpu_count() or 1} cores)"
+print(f"[{time.time() - T0:5.1f}s] DEVICE OK: {GPU_NAME} | torch={torch.__version__}", flush=True)
 
 DRIVE_ROOT = pathlib.Path("/content/drive/MyDrive")
 assert DRIVE_ROOT.is_dir(), "Google Drive not mounted! Run: colab drivemount -s jvx2"
@@ -326,7 +327,7 @@ class WristBagDataset(Dataset):
 
 
 print("=== [4/5] 5-FOLD STRATIFIED GROUPKFOLD TRAINING ON TESLA T4 ===", flush=True)
-device = torch.device("cuda")
+device = DEVICE
 oof_probs = np.full((len(usable_records),), np.nan, dtype=np.float64)
 oof_topk_probs = np.full((len(usable_records),), np.nan, dtype=np.float64)
 fold_summaries: list[dict[str, Any]] = []
@@ -369,8 +370,8 @@ for fold_idx, (tr_idx, va_idx) in enumerate(splits):
         topk_blend=0.85,
     ).to(device)
 
-    tr_loader = DataLoader(WristBagDataset(tr_idx), batch_size=BATCH_SIZE, shuffle=True, num_workers=2, pin_memory=True)
-    va_loader = DataLoader(WristBagDataset(va_idx), batch_size=BATCH_SIZE, shuffle=False, num_workers=2, pin_memory=True)
+    tr_loader = DataLoader(WristBagDataset(tr_idx), batch_size=BATCH_SIZE, shuffle=True, num_workers=2, pin_memory=USE_CUDA)
+    va_loader = DataLoader(WristBagDataset(va_idx), batch_size=BATCH_SIZE, shuffle=False, num_workers=2, pin_memory=USE_CUDA)
 
     # Phase 1: warmup head with frozen backbone.
     for p in model.features.parameters():
