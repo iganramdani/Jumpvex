@@ -2677,8 +2677,10 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
             gate_bias_scale=float(gate_bias_scale),
             studio_tslib_enhance=bool(studio_tslib_enhance),
         ).to(device)
+    if studio is not None and studio_arch != 'v18' and hasattr(studio, 'norm_mean') and hasattr(studio, 'norm_std'):
         studio.norm_mean.copy_(mean_d)
         studio.norm_std.copy_(std_d)
+    if studio is not None and studio_arch not in ('v18', 'v22_moderntcn', 'v22_moderntcn_gru'):
         if int(ssl_pretrain_epochs) > 0 and float(ssl_mask_ratio) > 0.0:
             ssl_loader = torch.utils.data.DataLoader(
                 torch.utils.data.TensorDataset(x_raw, m),
@@ -2860,7 +2862,31 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
         train_losses, focal_losses, count_losses, margin_losses, shuffle_losses, sc_losses, ec_losses, gate_losses, distill_losses, jgt_losses, nlse_losses, pvn_losses, emam_losses, pb_losses = [], [], [], [], [], [], [], [], [], [], [], [], [], []
         tier_acc = {tid: {'n': 0, 'w_sum': 0.0, 'f_sum': 0.0} for tid in range(len(FR_TIER_NAMES))}
         obs_w_vals = []
-        ep_idx = epoch_window_indices(positive, hard_neg, seed=seed + epoch, hard_neg_mult=hard_neg_mult)
+        if int(extra_max_windows) > 0 and win_tier_ids is not None and len(win_tier_ids) == len(positive):
+            _tids_np = np.asarray(win_tier_ids, dtype=np.int64)
+            _core_idx = np.flatnonzero(_tids_np == 0)
+            _core_sub = epoch_window_indices(
+                positive[_core_idx], hard_neg[_core_idx],
+                seed=seed + epoch, hard_neg_mult=hard_neg_mult,
+            )
+            _core_draw = _core_idx[_core_sub]
+            _rng_ex = np.random.default_rng(seed + epoch + 10007)
+            _ex_neg = np.flatnonzero(_tids_np == 3)
+            _ex_pos = np.flatnonzero((_tids_np > 0) & (_tids_np != 3))
+            _cap = int(extra_max_windows)
+            _n_neg = min(len(_ex_neg), int(round(_cap * float(extra_neg_ratio))))
+            _n_pos = min(len(_ex_pos), max(0, _cap - _n_neg))
+            if _n_pos < (_cap - _n_neg) and len(_ex_neg) > _n_neg:
+                _n_neg = min(len(_ex_neg), _cap - _n_pos)
+            _parts = [_core_draw]
+            if _n_neg > 0:
+                _parts.append(_rng_ex.choice(_ex_neg, size=_n_neg, replace=False))
+            if _n_pos > 0:
+                _parts.append(_rng_ex.choice(_ex_pos, size=_n_pos, replace=False))
+            ep_idx = np.concatenate(_parts)
+            _rng_ex.shuffle(ep_idx)
+        else:
+            ep_idx = epoch_window_indices(positive, hard_neg, seed=seed + epoch, hard_neg_mult=hard_neg_mult)
         for ids in np.array_split(ep_idx, max(1, (len(ep_idx) + batch_size - 1) // batch_size)):
             if not len(ids):
                 continue

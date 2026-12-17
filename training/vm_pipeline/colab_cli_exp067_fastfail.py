@@ -246,7 +246,7 @@ ARMS = [
     ("exp067a", REPO_DIR / "training" / "configs" / "exp067a_config.json"),
     ("exp067b", REPO_DIR / "training" / "configs" / "exp067b_config.json"),
 ]
-FAST_FAIL_FOLDS = [0, 1]
+FAST_FAIL_FOLDS = [int(x) for x in os.environ.get("JUMPVEX_SCREEN_FOLDS", "0").split(",") if x.strip()]
 TOP3_VILLAINS = ("112922_562", "071856_406", "041057_815")
 
 print("=== [4/5] RUN FAST-FAIL 2-FOLD (ARM A exp-067a & ARM B exp-067b) ON T4 GPU ===", flush=True)

@@ -403,5 +403,59 @@ class TestLiveCausalJvx10(unittest.TestCase):
                 ev.verify_v22(td, golden_path=None)
 
 
+
+
+    def test_v22_moderntcn_normalization_and_extra_max_windows_cap(self):
+        rng = np.random.default_rng(77)
+        recs = []
+        tids = []
+        # 4 core clips (tier 0) + 12 extra hard-neg clips (tier 3) + 6 extra pos clips (tier 1)
+        def _mk_rec(name, x, has_jumps, is_hn):
+            t_arr = np.zeros((len(x), tv.NUM_OUTPUTS), dtype=np.float32)
+            if has_jumps:
+                for p in (40, 80, 120, 160):
+                    t_arr[p, 0] = 1.0
+                t_arr[30:175, 3] = 1.0
+            return {"name": name, "feats": x, "targets": t_arr, "gt_jumps": 4 if has_jumps else 0, "fps": 30.0, "is_ijrc": 0, "hard_neg": is_hn, "trick_type": "basic", "n_frames": len(x), "ts": np.arange(len(x), dtype=np.int64) * 33, "audio_energy": np.zeros((len(x),), dtype=np.float32)}
+
+        for i in range(4):
+            x = (rng.standard_normal((220, tv.NUM_CHANNELS)).astype(np.float32) * 3.0) + 5.0
+            r = _mk_rec(f"core_{i}.mp4", x, has_jumps=(i < 2), is_hn=(i >= 2))
+            recs.append(r)
+            nw = len(tv.make_windows([r], neg_intervals=None)[0])
+            tids.extend([0] * nw)
+        for i in range(12):
+            x = (rng.standard_normal((220, tv.NUM_CHANNELS)).astype(np.float32) * 2.5) + 4.0
+            r = _mk_rec(f"ex_neg_{i}.mp4", x, has_jumps=False, is_hn=True)
+            recs.append(r)
+            nw = len(tv.make_windows([r], neg_intervals=None)[0])
+            tids.extend([3] * nw)
+        for i in range(6):
+            x = (rng.standard_normal((220, tv.NUM_CHANNELS)).astype(np.float32) * 2.5) + 4.5
+            r = _mk_rec(f"ex_pos_{i}.mp4", x, has_jumps=True, is_hn=False)
+            recs.append(r)
+            nw = len(tv.make_windows([r], neg_intervals=None)[0])
+            tids.extend([1] * nw)
+
+        import json, pathlib, tempfile
+        with tempfile.TemporaryDirectory() as td:
+            _, studio, _, _ = tv.train(
+                recs, epochs=1, seed=42, device="cpu", batch_size=8, val_records=recs[:2],
+                studio_only=True, studio_arch="v22_moderntcn", studio_hidden=16,
+                loss_mode="clean4", extra_max_windows=6, extra_neg_ratio=0.50,
+                win_tier_ids=tids, win_tier_weights=[1.0] * len(tids),
+                extra_loss_weighting=True, telemetry_dir=pathlib.Path(td), fold_index=0,
+            )
+            # 1) Normalization must be copied into StudioModernTcn (not left at 0/1)
+            self.assertGreater(float(studio.norm_mean.abs().mean().item()), 1.0)
+            self.assertGreater(float(studio.norm_std.mean().item()), 1.5)
+            # 2) Telemetry tier_losses must prove extra windows were capped to <= 6
+            telem = json.loads((pathlib.Path(td) / "fold_0_telemetry.jsonl").read_text(encoding="utf-8").splitlines()[-1])
+            tl = telem["tier_losses"]
+            ex_n = sum(tl.get(k, {}).get("n_win", 0) for k in ("tier_3a_gold", "tier_3b_silver", "tier_3c_hard_neg"))
+            self.assertLessEqual(ex_n, 6)
+            self.assertGreater(telem["tier_losses"]["core_170"]["n_win"], 0)
+
+
 if __name__ == "__main__":
     unittest.main()
