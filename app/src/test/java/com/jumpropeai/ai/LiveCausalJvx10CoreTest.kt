@@ -79,7 +79,15 @@ class LiveCausalJvx10CoreTest {
                 val ch = FloatArray(FeatureFrame.NUM_CHANNELS) { c ->
                     if (c == 0) idx * 0.25f else 0.1f
                 }
-                FeatureFrame(timestampMs = idx * 33L, channels = ch)
+                FeatureFrame(
+                    timestampMs = idx * 33L,
+                    channels = ch,
+                    torsoScalePx = 120f,
+                    legScalePx = 140f,
+                    meanDistalConf = 0.9f,
+                    hasWorld3D = true,
+                    isFrontFacing = true
+                )
             }
             val run1 = frames.map { core.step(it) }
             core.reset()
@@ -87,9 +95,9 @@ class LiveCausalJvx10CoreTest {
 
             for (i in run1.indices) {
                 assertFalse(run1[i].isDegradedFallback)
-                assertTrue(run1[i].pJumpPeak.isFinite())
-                assertEquals(run1[i].pJumpPeak, run2[i].pJumpPeak, 1e-6f)
-                assertEquals(run1[i].pActiveSession, run2[i].pActiveSession, 1e-6f)
+                assertTrue(run1[i].pJump.isFinite())
+                assertEquals(run1[i].pJump, run2[i].pJump, 1e-6f)
+                assertEquals(run1[i].pActive, run2[i].pActive, 1e-6f)
             }
         }
     }
@@ -100,9 +108,19 @@ class LiveCausalJvx10CoreTest {
         val bad = FloatArray(FeatureFrame.NUM_CHANNELS) { Float.NaN }
         bad[0] = Float.POSITIVE_INFINITY
         bad[1] = Float.NEGATIVE_INFINITY
-        val out = core.step(FeatureFrame(timestampMs = 33L, channels = bad))
-        assertTrue(out.pJumpPeak.isFinite())
-        assertTrue(out.pActiveSession.isFinite())
+        val out = core.step(
+            FeatureFrame(
+                timestampMs = 33L,
+                channels = bad,
+                torsoScalePx = 120f,
+                legScalePx = 140f,
+                meanDistalConf = 0.9f,
+                hasWorld3D = true,
+                isFrontFacing = true
+            )
+        )
+        assertTrue(out.pJump.isFinite())
+        assertTrue(out.pActive.isFinite())
     }
 
     @Test
@@ -118,9 +136,19 @@ class LiveCausalJvx10CoreTest {
 
         val fallback = LiveCausalJvx10Core.fromBytes(truncated, failLoudOnError = false)
         assertFalse(fallback.loadStatus.loaded)
-        val out = fallback.step(FeatureFrame(timestampMs = 33L, channels = FloatArray(FeatureFrame.NUM_CHANNELS)))
+        val out = fallback.step(
+            FeatureFrame(
+                timestampMs = 33L,
+                channels = FloatArray(FeatureFrame.NUM_CHANNELS),
+                torsoScalePx = 120f,
+                legScalePx = 140f,
+                meanDistalConf = 0.9f,
+                hasWorld3D = true,
+                isFrontFacing = true
+            )
+        )
         assertTrue(out.isDegradedFallback)
-        assertTrue(out.pJumpPeak.isFinite())
+        assertTrue(out.pJump.isFinite())
     }
 
     @Test
