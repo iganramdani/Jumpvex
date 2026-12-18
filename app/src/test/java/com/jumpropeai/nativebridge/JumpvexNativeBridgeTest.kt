@@ -153,7 +153,7 @@ class JumpvexNativeBridgeTest {
         stateBuf.putFloat(12, 1e38f)
         stateBuf.putFloat(16, -1e38f)
         stateBuf.putFloat(20, 1e38f)
-        stateBuf.putFloat(24, 1.0f) // initialized = true
+        stateBuf.putFloat(28, 1.0f) // initialized = true (float index 7)
 
         assertTrue(
             JumpvexNativeBridge.ropePhaseKalmanStepDirect(
