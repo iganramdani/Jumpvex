@@ -18,7 +18,7 @@ Single source of truth for the MECE 8-wave full-app bug-hunting and zero-regress
   - **Immutable Eval Surface:** Never edit locked ML evaluation scripts/manifests without explicit user approval and `[ALLOW-EVAL-EDIT]`.
   - **Termux Bundle Note (if syncing via Android Termux):** Always extract zip bundles into `$TMPDIR` (never `/tmp`, which does not exist in Termux).
 
-## Completed Waves (Pushed to `origin/main`, Rust + 278/278 Unit Tests PASS)
+## Completed Waves (Pushed to `origin/main`, Rust + 287/287 Unit Tests PASS)
 
 - [x] **Pilot Mode D (`4a95d18`) — Sidecar / ONNX / Mini-VAR Pilot:**
   - Fixed `TemporalCore.kt` scientific-notation float parsing regex.
@@ -35,24 +35,41 @@ Single source of truth for the MECE 8-wave full-app bug-hunting and zero-regress
   - Fixes: (1) `NaN`/`Inf` sanitization on `calories`/`avg_height_cm`/`avg_rsi` in SQLite, JSON, and `computeStats`, (2) per-entry `runCatching` in `readFromFileOrNull` + `fd.sync()` + `.tmp` cleanup in `finally`, (3) `ClipData.newRawUri` FileProvider URI grant + `FLAG_ACTIVITY_NEW_TASK` + UTC/escaped CSV export, (4) `VideoWatermarkExporter` `AtomicReference` `cancelAction`, prevent `ExportHandle.scope` leak, close `cancel()` vs `saveVideoToGallery` race, (5) `WorkoutSqliteStore` transactional `COUNT(*)` and `limit` clamp, `WorkoutCardRenderer.saveToGallery` API < 29 `compress` return check + `MediaScanner`, and `AppUpdateChecker` SemVer pre-release upgrade + `https://` scheme check.
   - Tests: Added `WorkoutHistoryRepositoryTest.kt` and `AppUpdateCheckerTest.kt`.
 
-## Pending Waves (Execute Sequentially, Update This File After Each Wave)
-
-- [x] **Wave 3 — Video Studio & Temporal AI (6,797 LOC, 12/12 fixes + 9 catching tests — Pending CI Push):**
+- [x] **Wave 3 (`b19e238`, CI PASS runs `50380790266` & `50380790359`) — Video Studio & Temporal AI (6,797 LOC, 12/12 fixes + 9 catching tests):**
   - Scope: `VideoJumpAnalyzer.kt`, `MiniVarPanel.kt`, `SidecarTelemetryCache.kt`, `LiveCausalJvx10Core.kt`, `LiveCausalJvx9Core.kt`, `LiveCausalJvx8Core.kt`, `TemporalCore.kt`.
   - Fixes (`W3-01..W3-12`): (1) Even-dimension clamped YUV420->NV21 copy preventing odd-video `IndexOutOfBoundsException`, (2) Main-thread non-blocking `releaseStudioSession()` + cancellable 150ms `f.get()` poll + `worker0StillRunning` cleanup guard, (3) Single-worker Heavy VAR `miniVarCollector.observePoseFrame` wiring + 720p-normalized `computeEyeScaleConfidence`, (4) `telemetryCapReached` >10-min tail jump preservation + `SidecarTelemetryCache.writeSidecar` pre-write `MAX_FRAME_COUNT`/`.isFinite()` guards, (5) Non-finite wrist/torso/crop guards in `MiniVarEvidenceCollector`, (6) `MiniVarCacheStore.isValidForFingerprint` + `fd.sync()`/`ATOMIC_MOVE` + Fast-Path non-clobber & `POSE_ONLY` persistence, (7) Zero-GC 512-pt radix-2 FFT + triangular mel filterbank + standardized Ch1 flux + neutral short-clip tail padding, (8) Fast-Path `ensureAudioReady()` before replay + `FusionEngine` wiring + `proPrecisionEnabled`/`flipTtaEnabled` cache gate, (9) `ENCODING_PCM_FLOAT` + Mini-VAR audio `NaN` sanitization, (10) `LiveCausalJvx10Core` `Double` `rmsNormInto` + `!nextS.isFinite()` flush + `Jvx9`/`Jvx8` `safeRelu`, (11) `NativeRuntimeGuard` around `MiniVarOnnxRunner` + `ensureActive()` checkpoints + `!isDegradedFallback` primary ONNX guard, (12) `previewSrc` smart-cast cleanup + `LiveTemporalLoader` `failLoudOnError` propagation.
   - Tests: Added `Wave3AuditRegressionTest.kt` (9 pure-JVM JUnit4 catching tests).
-- [ ] **Wave 4 — Core AI, Pose, Signal & Decoder (11,904 LOC, 30 tests):**
-  - Scope: `ai/` (`KineticTrickCoach`, `OpticalRopeTracker`, `NeuralVarEngine`), `ai/pose/`, `ai/signal/`, `ai/decoder/`, `ai/trick/`.
-  - Focus: Clamping order bugs, legacy 20-ch `ch[19]` bleed, divide-by-zero / `NaN` propagation, state reset symmetry, mirror/padding invariance, and CI compiler warnings `Condition is always 'true'` at `PoseStrideInterpolator.kt:116` and `311`.
-- [ ] **Wave 5 — Audio, Sensor, Camera & System (4,897 LOC, 12 tests):**
-  - Scope: `audio/`, `sensors/`, `camera/`, `sync/`, `system/`, `debug/`, `metrics/`, `workout/`.
-  - Focus: Hardware/resource leaks on background/pause, `AudioRecord` deadlock or buffer overrun, non-monotonic PTS handling, Camera2 `LEGACY` Auto-AE fallback, and Android 15 ForegroundService compliance.
-- [ ] **Wave 6 — 60 FPS Canvas & Kalman Math (2,911 LOC, 0 tests):**
-  - Scope: `ui/shared/` (`SkeletonStyleRenderer`, `RopePhaseKalmanSolver`, `PoseRenderSmoother`).
-  - Focus: Zero-GC 60 FPS hot path, `NaN`/`Inf` freeze guards, coordinate bounds, and adding baseline unit tests (currently 0 tests).
-- [ ] **Wave 7 — Compose UI, ViewModel & Studio Player (14,778 LOC, 9 tests):**
-  - Scope: `ui/` (`JumpRopeScreen`, `JumpRopeViewModel`), `ui/components/` (11 files), `ui/studio/` (4 files), `ui/theme/`, `MainActivity.kt`.
-  - Focus: Recomposition storms, coroutine/flow leaks, `BackHandler` consistency, Android 15/16 edge-to-edge `WindowInsets`, background/resume player desync, and CI compiler warning `Condition is always 'true'` at `VideoAnalyzerScreen.kt:385`.
-- [ ] **Wave 8 — Build, ProGuard/R8, Manifest & CI/CD (1,232 LOC):**
+- [x] **Wave 6 (pending CI) — 60 FPS Canvas & Kalman Math (2,911 LOC, 8/8 fixes + 7 catching tests — Coordinator-Local):**
+  - Scope: `ui/shared/` (`KinematicContinuityGuard.kt`, `PoseRenderSmoother.kt`, `RopePhaseKalmanSolver.kt`, `SkeletonStyleRenderer.kt`).
+  - Fixes (`W6-01..W6-08`): (1) `computeTopRightCornerPipRect` empty-range `IllegalArgumentException` fix for `canvasWidth < 320f` + `.isFinite()` guards on `computeTransform`/`computeTopRightCornerPipRect`, (2) `RopePhaseKalmanSolver` finite `gain`/`phaseGain` guards preventing permanent `p11 = NaN` poisoning + strict `[0, 2*PI)` `wrapToTwoPi`, (3) overflow-safe `absDiffLong` in `findNearestPoseFrame`/`resolveBracketingPoseFrames` preventing `Long.MIN_VALUE` wrap, (4) `lerpArgb(NaN)` guard + `dtMs == 0L` pause guard preserving wrist motion ribbons + `drawInterpolated` `frameA -> frameB` fallback & finite `fadeAlpha`, (5) `PoseRenderSmoother` mirror-mismatch snap + finite `alpha`/One-Euro params + `normZ` NaN recovery, (6) `sortSegmentsByDepthDescending` NaN-safe ordering, (7) `updateAirborneGlowEnvelope` + ponytail pause freeze (`dtSec = 0f`) and backward-seek reset, (8) `computeRopeCatenary3D` finite wrist sanitization + `drawRopePhaseArc` finite bounds + finite alpha guards in `renderCurrentSmootherState`.
+  - Tests: Added `Wave6UiSharedRegressionTest.kt` (7 pure-JVM JUnit4 catching tests).
+
+## Pending Waves (Execute Sequentially, Update This File After Each Wave)
+
+### Gemini Carbon Quota & Sub-Wave Splitting Rule (Verified 2026-12-19)
+
+- **Sweet Spot:** `~4,500-6,000 LOC` per Gemini Carbon READ-ONLY audit run (`~40-50%` of 5-hour quota; Wave 3's 6,797 LOC consumed ~50%). Never dispatch `> 7,000 LOC` in a single Carbon prompt.
+- **0% Carbon Quota (Coordinator-Local):** Execute **Wave 6** (`2,911` LOC), **Wave 8** (`1,232` LOC), and **Wave 5** (`4,897` LOC) directly in Coordinator without spending Carbon quota.
+- **High-Leverage Carbon Sub-Waves:** Split **Wave 4** (`4A`/`4B`) and **Wave 7** (`7A`/`7B`/`7C`) into `~4,500-6,000 LOC` chunks.
+
+- [ ] **Wave 4A — AI Input Pipe: Pose & 24-ch `JVF8` Signal (~4,500 LOC — Gemini Carbon Sub-Wave):**
+  - Scope: `ai/pose/` (`ProBiomechanicalPoseLock`, `RtmPoseOnnxProvider`, `StudioPoseProvider`, `PoseStrideInterpolator`, `IdleFrameGate`, mappers/providers) + `ai/signal/` (`KinematicSignalExtractor`, `PhysicalScaleCalibrator`).
+  - Focus: Exact 24-ch `JVF8` parity with `extract_poses.py`, `NaN`/clamp order, and CI warnings `Condition is always 'true'` at `PoseStrideInterpolator.kt:116` and `311`.
+- [ ] **Wave 4B — AI Output Pipe: Decoder, Fusion, Optical & Tricks (~6,000 LOC — Gemini Carbon Sub-Wave):**
+  - Scope: `ai/decoder/` (`ModeDecoder`, `SessionConsensusGate`), `ai/trick/` (`TrickClassifier`), `ai/` root (`AiEngineSession`, `FusionEngine`, `JumpDetector`, `OpticalRopeTracker`, `NeuralVarEngine`, `KineticTrickCoach`, `PlyometricAnalyzer`, `RopeAngularVelocityEngine`, `SplitBattleArenaEngine`, `TouchlessGestureController`).
+  - Focus: Viterbi HMM + Semi-Markov DP edge cases, legacy 20-ch `ch[19]` bleed, state reset symmetry, and mirror/padding invariance.
+- [ ] **Wave 5 — Audio, Sensor, Camera & System (4,897 LOC, 12 tests — Coordinator-Local):**
+  - Scope: `audio/` (`StftAudioEngine`, `NeuralAudioRopeIsolator`, `BeatSyncEngine`, `PacemakerSynthesizer`, `AudioFeedbackManager`, `DoubleClapDetector`, `CaptureGeneration`), `sensors/` (`PocketImuEngine`, `OpticalHeartRateScanner`), `camera/` (`PoseAnalyzer`, `Camera2Policy`), `sync/`, `system/`, `debug/`, `metrics/`, `workout/`.
+  - Focus: 200 Hz audio whip pipe integrity, `AudioRecord` deadlock/buffer overrun, non-monotonic PTS, Camera2 `LEGACY` Auto-AE fallback, and Android 15 ForegroundService compliance.
+- [ ] **Wave 7A — Live AI Orchestrator & Studio Player (~4,500-5,500 LOC — Gemini Carbon Sub-Wave):**
+  - Scope: `ui/JumpRopeViewModel.kt` (2,220 LOC), `MainActivity.kt`, `ui/studio/` (4 files).
+  - Focus: Live AI <-> UI race conditions, mode/camera state resets, coroutine/flow leaks, `BackHandler`, and Studio player desync.
+- [ ] **Wave 7B — Main Screen & Theme (~4,500-5,500 LOC — Gemini Carbon Sub-Wave):**
+  - Scope: `ui/JumpRopeScreen.kt`, `ui/theme/`.
+  - Focus: Recomposition storms, Android 15/16 edge-to-edge `WindowInsets`, and `VideoAnalyzerScreen.kt:385` compiler warning.
+- [ ] **Wave 7C — Shared UI Components (~4,500-5,500 LOC — Gemini Carbon Sub-Wave):**
+  - Scope: `ui/components/` (11 files).
+  - Focus: Zero-GC Canvas animations, recomposition guards, and touch-target / lifecycle safety.
+- [ ] **Wave 8 — Build, ProGuard/R8, Manifest & CI/CD (1,232 LOC — Coordinator-Local):**
   - Scope: `app/build.gradle.kts`, `app/proguard-rules.pro`, `app/src/main/AndroidManifest.xml`, `.github/workflows/*.yml`, `.agent/scripts/*.py`.
   - Focus: R8 stripping JNI/ONNX/Parcelable classes, permission declarations, NTFS-safe artifact names, shell exit-code masking (`set -euo pipefail`), and GitHub Actions deprecations.

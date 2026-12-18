@@ -103,12 +103,21 @@ object SkeletonCoordinateMapper {
         outTransform: FloatArray
     ): Boolean {
         if (outTransform.size < TRANSFORM_ARRAY_SIZE) return false
-        if (imageWidth <= 0 || imageHeight <= 0 || destWidth <= 0f || destHeight <= 0f) {
+        if (
+            imageWidth <= 0 ||
+            imageHeight <= 0 ||
+            !destLeft.isFinite() ||
+            !destTop.isFinite() ||
+            !destWidth.isFinite() ||
+            !destHeight.isFinite() ||
+            destWidth <= 0f ||
+            destHeight <= 0f
+        ) {
             outTransform[IDX_SCALE] = 0f
             outTransform[IDX_SCALED_WIDTH] = 0f
             outTransform[IDX_SCALED_HEIGHT] = 0f
-            outTransform[IDX_OFFSET_X] = destLeft
-            outTransform[IDX_OFFSET_Y] = destTop
+            outTransform[IDX_OFFSET_X] = if (destLeft.isFinite()) destLeft else 0f
+            outTransform[IDX_OFFSET_Y] = if (destTop.isFinite()) destTop else 0f
             return false
         }
         val scaleX = destWidth / imageWidth.toFloat()
@@ -141,16 +150,29 @@ object SkeletonCoordinateMapper {
         marginTop: Float,
         outRect: FloatArray
     ): Boolean {
-        if (outRect.size < PIP_RECT_ARRAY_SIZE || canvasWidth <= 1f || canvasHeight <= 1f) return false
-        val safeRightMargin = marginRight.coerceIn(8f, canvasWidth * 0.20f)
-        val safeTopMargin = marginTop.coerceIn(8f, canvasHeight * 0.25f)
-        val pipW = (canvasWidth * 0.24f).coerceIn(min(canvasWidth * 0.35f, 96f), canvasWidth * 0.30f)
-        val maxPipH = (canvasHeight * 0.34f).coerceAtLeast(32f)
+        if (
+            outRect.size < PIP_RECT_ARRAY_SIZE ||
+            !canvasWidth.isFinite() ||
+            !canvasHeight.isFinite() ||
+            !marginRight.isFinite() ||
+            !marginTop.isFinite() ||
+            canvasWidth <= 1f ||
+            canvasHeight <= 1f
+        ) return false
+        val edgePad = min(8f, min(canvasWidth, canvasHeight) * 0.10f)
+        val maxRightMargin = (canvasWidth * 0.20f).coerceAtLeast(0f)
+        val maxTopMargin = (canvasHeight * 0.25f).coerceAtLeast(0f)
+        val safeRightMargin = marginRight.coerceIn(min(edgePad, maxRightMargin), maxRightMargin)
+        val safeTopMargin = marginTop.coerceIn(min(edgePad, maxTopMargin), maxTopMargin)
+        val maxPipW = (canvasWidth * 0.30f).coerceAtLeast(1f)
+        val minPipW = min(maxPipW, 96f)
+        val pipW = (canvasWidth * 0.24f).coerceIn(minPipW, maxPipW)
+        val maxPipH = (canvasHeight * 0.34f).coerceAtLeast(min(32f, (canvasHeight - edgePad * 2f).coerceAtLeast(1f)))
         val pipH = (pipW * 1.40f).coerceAtMost(maxPipH)
-        val right = (canvasWidth - safeRightMargin).coerceAtLeast(pipW + 8f)
-        val left = (right - pipW).coerceAtLeast(8f)
+        val right = (canvasWidth - safeRightMargin).coerceAtLeast(min(canvasWidth, pipW + edgePad))
+        val left = (right - pipW).coerceAtLeast(edgePad)
         val top = safeTopMargin
-        val bottom = (top + pipH).coerceAtMost(canvasHeight - 8f)
+        val bottom = (top + pipH).coerceAtMost((canvasHeight - edgePad).coerceAtLeast(top))
         outRect[PIP_LEFT] = left
         outRect[PIP_TOP] = top
         outRect[PIP_RIGHT] = right

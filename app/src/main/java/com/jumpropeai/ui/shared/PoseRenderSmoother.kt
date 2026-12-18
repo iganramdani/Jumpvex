@@ -39,10 +39,11 @@ class PoseRenderSmoother(
             if (!v.isFinite() || abs(v) < DENORMAL_FLOOR) 0f else v
 
         private fun oneEuroAlpha(dtSec: Float, cutoffHz: Float): Float {
+            if (!dtSec.isFinite() || !cutoffHz.isFinite()) return 1.0f
             val safeCutoff = cutoffHz.coerceAtLeast(0.05f)
             val tau = (1.0 / (2.0 * PI * safeCutoff.toDouble())).toFloat()
             val denom = tau + dtSec
-            return if (denom > 1e-6f) (dtSec / denom).coerceIn(0.02f, 1.0f) else 1.0f
+            return if (denom.isFinite() && denom > 1e-6f) (dtSec / denom).coerceIn(0.02f, 1.0f) else 1.0f
         }
     }
 
@@ -199,7 +200,13 @@ class PoseRenderSmoother(
             0f
         }
 
-        val effectiveMirrored = SkeletonCoordinateMapper.shouldMirrorX(isLiveFrontCamera, frameA.isMirrored)
+        val mirrorA = SkeletonCoordinateMapper.shouldMirrorX(isLiveFrontCamera, frameA.isMirrored)
+        val mirrorB = SkeletonCoordinateMapper.shouldMirrorX(isLiveFrontCamera, frameB.isMirrored)
+        if (mirrorA != mirrorB) {
+            update(if (blendT <= 0.5f) frameA else frameB, minConfidence, isAirborne, isLiveFrontCamera)
+            return
+        }
+        val effectiveMirrored = mirrorA
         val isFirst = (lastTimestampMs == Long.MIN_VALUE)
         val mirrorFlipped = !isFirst && (effectiveMirrored != lastMirrored)
         val deltaMs = if (isFirst) 0L else (timestampMs - lastTimestampMs)
@@ -308,13 +315,18 @@ class PoseRenderSmoother(
         // Chain-consistent anti limb-swap pass in normalized 0..1 space (zero-GC)
         continuityGuard.filterInPlace(rawNormX, rawNormY, rawValid)
 
+        val safeAlpha = if (alpha.isFinite()) alpha.coerceIn(0f, 1f) else 0.58f
+        val safeMinCutoff = if (oneEuroMinCutoff.isFinite()) oneEuroMinCutoff.coerceAtLeast(0.05f) else 1.8f
+        val safeBeta = if (oneEuroBeta.isFinite()) oneEuroBeta.coerceAtLeast(0f) else 14.0f
+        val safeDCutoff = if (oneEuroDCutoff.isFinite()) oneEuroDCutoff.coerceAtLeast(0.05f) else 1.0f
+
         val dtSec = if (deltaMs > 0L) (deltaMs.toFloat() / 1000f).coerceIn(0.008f, 0.25f) else (1f / 30f)
-        val dAlpha = if (useOneEuro) oneEuroAlpha(dtSec, oneEuroDCutoff) else 0f
+        val dAlpha = if (useOneEuro) oneEuroAlpha(dtSec, safeDCutoff) else 0f
 
         // Frame-rate independent EMA decay anchored to 30 FPS (33.33 ms)
         val effectiveEmaAlpha = when {
-            alpha >= 0.999f || alpha <= 0f || hardReset || deltaMs <= 0L -> alpha
-            else -> (1.0 - (1.0 - alpha.toDouble()).pow(deltaMs.toDouble() / REF_DT_MS))
+            safeAlpha >= 0.999f || safeAlpha <= 0f || hardReset || deltaMs <= 0L -> safeAlpha
+            else -> (1.0 - (1.0 - safeAlpha.toDouble()).pow(deltaMs.toDouble() / REF_DT_MS))
                 .toFloat()
                 .coerceIn(0.05f, 1.0f)
         }
@@ -325,7 +337,13 @@ class PoseRenderSmoother(
             val ny = rawNormY[idx]
             val nz = rawNormZ[idx]
             // Invariant 3: Snap immediately on first frame or recovery from confidence dropout
-            if (hardReset || !prevValid[idx] || !normX[idx].isFinite() || !normY[idx].isFinite()) {
+            if (
+                hardReset ||
+                !prevValid[idx] ||
+                !normX[idx].isFinite() ||
+                !normY[idx].isFinite() ||
+                !normZ[idx].isFinite()
+            ) {
                 normX[idx] = nx
                 normY[idx] = ny
                 normZ[idx] = nz
@@ -338,8 +356,8 @@ class PoseRenderSmoother(
                 val edy = flushDenormal(dyEma[idx] + dAlpha * (rawVy - dyEma[idx]))
                 dxEma[idx] = edx
                 dyEma[idx] = edy
-                val cutoffX = oneEuroMinCutoff + oneEuroBeta * abs(edx)
-                val cutoffY = oneEuroMinCutoff + oneEuroBeta * abs(edy)
+                val cutoffX = safeMinCutoff + safeBeta * abs(edx)
+                val cutoffY = safeMinCutoff + safeBeta * abs(edy)
                 val aX = oneEuroAlpha(dtSec, cutoffX)
                 val aY = oneEuroAlpha(dtSec, cutoffY)
                 normX[idx] = flushDenormal(normX[idx] + aX * (nx - normX[idx]))

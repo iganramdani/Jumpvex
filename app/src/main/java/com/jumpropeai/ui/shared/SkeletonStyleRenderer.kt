@@ -55,10 +55,10 @@ fun findNearestPoseFrame(
         }
     }
     var best = poseFrames[lo]
-    var bestDiff = abs(best.timestampMs - timestampMs)
+    var bestDiff = absDiffLong(best.timestampMs, timestampMs)
     if (lo > 0) {
         val prev = poseFrames[lo - 1]
-        val prevDiff = abs(prev.timestampMs - timestampMs)
+        val prevDiff = absDiffLong(prev.timestampMs, timestampMs)
         if (prevDiff < bestDiff) {
             best = prev
             bestDiff = prevDiff
@@ -109,15 +109,15 @@ fun resolveBracketingPoseFrames(
         val tsA = poseFrames[prevIdx].timestampMs
         val tsB = poseFrames[lo].timestampMs
         if (timestampMs in tsA..tsB) {
-            val span = tsB - tsA
+            val span = absDiffLong(tsB, tsA)
             if (span <= maxInterpGapMs) {
                 outIndices[0] = prevIdx
                 outIndices[1] = lo
                 return 1.0f
             }
             // Large internal gap: hold/fade nearest side
-            val diffA = timestampMs - tsA
-            val diffB = tsB - timestampMs
+            val diffA = absDiffLong(timestampMs, tsA)
+            val diffB = absDiffLong(tsB, timestampMs)
             val nearestIdx = if (diffA <= diffB) prevIdx else lo
             val nearestDiff = min(diffA, diffB)
             return computeHoldFadeAlpha(nearestIdx, nearestDiff, holdStartMs, holdFadeMaxMs, outIndices)
@@ -126,15 +126,20 @@ fun resolveBracketingPoseFrames(
 
     // Outside interior bracket (before first frame, at exact frame, or after last frame)
     var nearestIdx = lo
-    var nearestDiff = abs(poseFrames[lo].timestampMs - timestampMs)
+    var nearestDiff = absDiffLong(poseFrames[lo].timestampMs, timestampMs)
     if (lo > 0) {
-        val prevDiff = abs(poseFrames[lo - 1].timestampMs - timestampMs)
+        val prevDiff = absDiffLong(poseFrames[lo - 1].timestampMs, timestampMs)
         if (prevDiff < nearestDiff) {
             nearestIdx = lo - 1
             nearestDiff = prevDiff
         }
     }
     return computeHoldFadeAlpha(nearestIdx, nearestDiff, holdStartMs, holdFadeMaxMs, outIndices)
+}
+
+private fun absDiffLong(a: Long, b: Long): Long {
+    val diff = if (a >= b) a - b else b - a
+    return if (diff < 0L) Long.MAX_VALUE else diff
 }
 
 private fun computeHoldFadeAlpha(
@@ -144,6 +149,11 @@ private fun computeHoldFadeAlpha(
     holdFadeMaxMs: Long,
     outIndices: IntArray
 ): Float {
+    if (diffMs < 0L) {
+        outIndices[0] = -1
+        outIndices[1] = -1
+        return 0f
+    }
     if (diffMs <= holdStartMs) {
         outIndices[0] = nearestIdx
         outIndices[1] = nearestIdx
@@ -270,9 +280,13 @@ class SkeletonStyleRenderer(
             }
             for (i in 1 until n) {
                 val keySeg = outOrder[i]
-                val keyDepth = depths[keySeg]
+                val rawKey = depths[keySeg]
+                val keyDepth = if (rawKey.isFinite()) rawKey else Float.NEGATIVE_INFINITY
                 var j = i - 1
-                while (j >= 0 && depths[outOrder[j]] < keyDepth) {
+                while (j >= 0) {
+                    val rawJ = depths[outOrder[j]]
+                    val jDepth = if (rawJ.isFinite()) rawJ else Float.NEGATIVE_INFINITY
+                    if (jDepth >= keyDepth) break
                     outOrder[j + 1] = outOrder[j]
                     j--
                 }
@@ -285,7 +299,7 @@ class SkeletonStyleRenderer(
          * JVM unit tests can verify smooth airborne glow transitions directly).
          */
         fun lerpArgb(c1: Int, c2: Int, t: Float): Int {
-            val u = t.coerceIn(0f, 1f)
+            val u = if (t.isFinite()) t.coerceIn(0f, 1f) else 0f
             val a1 = (c1 ushr 24) and 0xFF
             val r1 = (c1 ushr 16) and 0xFF
             val g1 = (c1 ushr 8) and 0xFF
@@ -319,6 +333,19 @@ class SkeletonStyleRenderer(
         ) {
             val n = ROPE_ARC_SEGMENTS
             if (outX.size <= n || outY.size <= n || outZ.size <= n) return
+            if (
+                !leftWristX.isFinite() ||
+                !leftWristY.isFinite() ||
+                !rightWristX.isFinite() ||
+                !rightWristY.isFinite()
+            ) {
+                for (i in 0..n) {
+                    outX[i] = 0f
+                    outY[i] = 0f
+                    outZ[i] = 0f
+                }
+                return
+            }
             val safeTheta = if (thetaRad.isFinite()) thetaRad else 0f
             val safeLen = if (ropeLengthNorm.isFinite()) ropeLengthNorm.coerceIn(0.05f, 1.2f) else 0.4f
             val sinT = sin(safeTheta)
@@ -507,6 +534,10 @@ class SkeletonStyleRenderer(
     private fun updateBroadcastKineticFxState(timestampMs: Long, isAirborne: Boolean, u: Float) {
         if (lastWristRibbonTsMs != Long.MIN_VALUE) {
             val dtMs = timestampMs - lastWristRibbonTsMs
+            if (dtMs == 0L) {
+                prevAirborneForWave = isAirborne
+                return
+            }
             if (dtMs < 0L || dtMs > 350L) {
                 resetBroadcastKineticFxState()
             }
@@ -712,14 +743,17 @@ class SkeletonStyleRenderer(
         fadeAlpha: Float = 1.0f,
         autoFrameToDest: Boolean = false
     ) {
-        if (fadeAlpha <= 0.01f) return
-        if (frameA.imageWidth <= 0 || frameA.imageHeight <= 0 || frameA.landmarks.isEmpty()) {
+        if (!fadeAlpha.isFinite() || fadeAlpha <= 0.01f) return
+        val validA = frameA.imageWidth > 0 && frameA.imageHeight > 0 && frameA.landmarks.isNotEmpty()
+        val validB = frameB.imageWidth > 0 && frameB.imageHeight > 0 && frameB.landmarks.isNotEmpty()
+        if (!validA && !validB) {
             reset()
             return
         }
+        val refFrame = if (validA) frameA else frameB
         val w = destRect.width()
         val h = destRect.height()
-        if (w <= 1f || h <= 1f) return
+        if (!w.isFinite() || !h.isFinite() || w <= 1f || h <= 1f) return
 
         smoother.updateInterpolated(
             frameA = frameA,
@@ -731,8 +765,8 @@ class SkeletonStyleRenderer(
         )
         renderCurrentSmootherState(
             canvas = canvas,
-            imageWidth = frameA.imageWidth,
-            imageHeight = frameA.imageHeight,
+            imageWidth = refFrame.imageWidth,
+            imageHeight = refFrame.imageHeight,
             timestampMs = timestampMs,
             destRect = destRect,
             style = style,
@@ -855,9 +889,13 @@ class SkeletonStyleRenderer(
         // Update Zero-GC Broadcast Kinetic FX (Wrist Motion Ribbons + Landing Shockwave)
         updateBroadcastKineticFxState(timestampMs, isAirborne, u)
 
+        val safeFadeAlpha = if (fadeAlpha.isFinite()) fadeAlpha.coerceIn(0f, 1f) else 0f
+        val safeHologramOpacity = if (hologramOpacity.isFinite()) hologramOpacity.coerceIn(0f, 1f) else 0f
+
         // [UI-07 / UI-14] Pro 14-Point Biomechanical Wireframe ("Standard")
         if (style == SkeletonStyle.PRO_WIREFRAME) {
-            val wireAlpha = (fadeAlpha.coerceIn(0f, 1f) * 255f).toInt()
+            val wireAlpha = (safeFadeAlpha * 255f).toInt()
+            if (wireAlpha <= 1) return
             val saveCount = if (wireAlpha < 255) canvas.saveLayerAlpha(destRect, wireAlpha) else -1
             try {
                 val wireLeft = if (isAsymmetryOrTripAlert) SkeletonCoordinateMapper.ALERT_ASYMMETRY_TRIP_COLOR else SkeletonCoordinateMapper.LEFT_LIMB_COLOR
@@ -880,7 +918,7 @@ class SkeletonStyleRenderer(
         }
 
         // [UI-14] Signature Jumpvex (Male: Midnight Pulse | Female: Midnight Aurora | Auto)
-        val effectiveAlpha = (hologramOpacity.coerceIn(0f, 1f) * fadeAlpha.coerceIn(0f, 1f) * 255f).toInt()
+        val effectiveAlpha = (safeHologramOpacity * safeFadeAlpha * 255f).toInt()
         if (effectiveAlpha <= 1) return
         val layerSaveCount = if (effectiveAlpha < 255) {
             canvas.saveLayerAlpha(destRect, effectiveAlpha)
@@ -1002,7 +1040,22 @@ class SkeletonStyleRenderer(
     }
 
     private fun updateAirborneGlowEnvelope(timestampMs: Long, isAirborne: Boolean): Float {
-        val dtSec = if (lastGlowTsMs == Long.MIN_VALUE || timestampMs <= lastGlowTsMs) {
+        if (lastGlowTsMs != Long.MIN_VALUE) {
+            if (timestampMs == lastGlowTsMs) {
+                return 0f
+            }
+            if (timestampMs < lastGlowTsMs) {
+                airborneGlow = if (isAirborne) 1f else 0f
+                hasPrevHead = false
+                ponytailLagX = 0f
+                ponytailLagY = 0f
+                ponytailVelX = 0f
+                ponytailVelY = 0f
+                lastGlowTsMs = timestampMs
+                return 0f
+            }
+        }
+        val dtSec = if (lastGlowTsMs == Long.MIN_VALUE) {
             1f / 30f
         } else {
             ((timestampMs - lastGlowTsMs).toFloat() / 1000f).coerceIn(0.008f, 0.25f)
@@ -1527,21 +1580,23 @@ class SkeletonStyleRenderer(
                 prevHeadCy = hy
                 hasPrevHead = true
             }
-            val headDx = hx - prevHeadCx
-            val headDy = hy - prevHeadCy
-            prevHeadCx = hx
-            prevHeadCy = hy
-            // Spring pulls lag back to 0 while inheriting negative head motion for natural bounce
-            val stiffness = 62f
-            val damping = 9.5f
-            ponytailLagX -= headDx * 0.55f
-            ponytailLagY -= headDy * 0.70f
-            val ax = -stiffness * ponytailLagX - damping * ponytailVelX
-            val ay = -stiffness * ponytailLagY - damping * ponytailVelY
-            ponytailVelX = (ponytailVelX + ax * dtSec).coerceIn(-600f, 600f)
-            ponytailVelY = (ponytailVelY + ay * dtSec).coerceIn(-600f, 600f)
-            ponytailLagX = (ponytailLagX + ponytailVelX * dtSec).coerceIn(-hr * 1.1f, hr * 1.1f)
-            ponytailLagY = (ponytailLagY + ponytailVelY * dtSec).coerceIn(-hr * 0.9f, hr * 1.3f)
+            if (dtSec > 0f) {
+                val headDx = hx - prevHeadCx
+                val headDy = hy - prevHeadCy
+                prevHeadCx = hx
+                prevHeadCy = hy
+                // Spring pulls lag back to 0 while inheriting negative head motion for natural bounce
+                val stiffness = 62f
+                val damping = 9.5f
+                ponytailLagX -= headDx * 0.55f
+                ponytailLagY -= headDy * 0.70f
+                val ax = -stiffness * ponytailLagX - damping * ponytailVelX
+                val ay = -stiffness * ponytailLagY - damping * ponytailVelY
+                ponytailVelX = (ponytailVelX + ax * dtSec).coerceIn(-600f, 600f)
+                ponytailVelY = (ponytailVelY + ay * dtSec).coerceIn(-600f, 600f)
+                ponytailLagX = (ponytailLagX + ponytailVelX * dtSec).coerceIn(-hr * 1.1f, hr * 1.1f)
+                ponytailLagY = (ponytailLagY + ponytailVelY * dtSec).coerceIn(-hr * 0.9f, hr * 1.3f)
+            }
 
             // Draw twin kinetic ponytail ribbons behind helmet
             val rootX = hx - headYaw * hr * 0.45f
@@ -1706,7 +1761,14 @@ class SkeletonStyleRenderer(
         fitCenter: Boolean = true,
         depthPass: Int = 0
     ) {
-        if (frame.imageWidth <= 0 || frame.imageHeight <= 0 || width <= 1f || height <= 1f) return
+        if (
+            frame.imageWidth <= 0 ||
+            frame.imageHeight <= 0 ||
+            !width.isFinite() ||
+            !height.isFinite() ||
+            width <= 1f ||
+            height <= 1f
+        ) return
         val lw = frame.landmarks[BodyLandmark.LEFT_WRIST] ?: return
         val rw = frame.landmarks[BodyLandmark.RIGHT_WRIST] ?: return
         if (lw.confidence < 0.2f || rw.confidence < 0.2f) return

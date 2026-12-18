@@ -109,7 +109,8 @@ class RopePhaseKalmanSolver {
     fun updateFromSpm(spm: Float, gain: Float = 0.25f) {
         if (!spm.isFinite() || spm < 0f) return
         val targetOmega = (spm.coerceIn(0f, 600f) / 60f) * TWO_PI
-        val alpha = gain.coerceIn(0.05f, 1.0f)
+        val safeGain = if (gain.isFinite()) gain else 0.25f
+        val alpha = safeGain.coerceIn(0.05f, 1.0f)
 
         if (omegaRadPerSec <= 1e-4f) {
             omegaRadPerSec = targetOmega
@@ -128,7 +129,8 @@ class RopePhaseKalmanSolver {
     @Synchronized
     fun updateFromJumpPeak(targetThetaRad: Float = HALF_PI, phaseGain: Float = 0.35f) {
         if (!targetThetaRad.isFinite()) return
-        val alpha = phaseGain.coerceIn(0.05f, 1.0f)
+        val safeGain = if (phaseGain.isFinite()) phaseGain else 0.35f
+        val alpha = safeGain.coerceIn(0.05f, 1.0f)
         val rPhase = ((1f - alpha) / alpha).coerceIn(0.02f, 18f) * p00.coerceAtLeast(0.05f)
         updatePhaseMeasurement(targetThetaRad, rPhase)
     }
@@ -307,6 +309,7 @@ class RopePhaseKalmanSolver {
             if (!rad.isFinite()) return 0f
             var next = rad % TWO_PI
             if (next < 0f) next += TWO_PI
+            if (next >= TWO_PI || next == 0f) next = 0f
             return next
         }
     }
