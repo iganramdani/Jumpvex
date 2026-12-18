@@ -248,6 +248,8 @@ class LiveCausalJvx9Core(
         for (r in rings) r.fill(0f)
     }
 
+    private fun safeRelu(x: Float): Float = if (x.isFinite() && x > 0f) x.coerceAtMost(1e6f) else 0f
+
     /** Zero-GC forward kernel writing raw logits into [outBuf]; returns true if degraded fallback ran. */
     private fun computeForwardIntoOutBuf(feature: FeatureFrame): Boolean {
         val w = weights
@@ -278,7 +280,7 @@ class LiveCausalJvx9Core(
             var acc = w.stemB[o]
             val rowOff = o * cIn
             for (c in 0 until cIn) acc += w.stemW[rowOff + c] * normBuf[c]
-            curBuf[o] = if (acc > 0f) acc else 0f
+            curBuf[o] = safeRelu(acc)
         }
 
         // 3. Causal Multi-Scale Depthwise (k=3 + k=5) Residual TCN Blocks
@@ -314,7 +316,7 @@ class LiveCausalJvx9Core(
                     dw3[w3Off] * r2 +
                     dw3[w3Off + 1] * r1 +
                     dw3[w3Off + 2] * r0
-                val v3 = if (v3Raw > 0f) v3Raw else 0f
+                val v3 = safeRelu(v3Raw)
 
                 val w5Off = c * 5
                 val v5Raw = db5[c] +
@@ -323,7 +325,7 @@ class LiveCausalJvx9Core(
                     dw5[w5Off + 2] * r2 +
                     dw5[w5Off + 3] * r1 +
                     dw5[w5Off + 4] * r0
-                val v5 = if (v5Raw > 0f) v5Raw else 0f
+                val v5 = safeRelu(v5Raw)
 
                 tmpBuf[c] = (v3 + v5) * 0.5f
             }
@@ -335,7 +337,7 @@ class LiveCausalJvx9Core(
                 val rowOff = o * h
                 for (c in 0 until h) acc += pw[rowOff + c] * tmpBuf[c]
                 val res = curBuf[o] + acc
-                curBuf[o] = if (res > 0f) res else 0f
+                curBuf[o] = safeRelu(res)
             }
         }
         stepIdx++

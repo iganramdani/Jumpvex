@@ -10,7 +10,10 @@ import com.jumpropeai.ai.PoseFrame
 import com.jumpropeai.ai.signal.FeatureFrame
 import com.jumpropeai.video.VideoContentFingerprint
 import java.io.File
+import java.io.RandomAccessFile
 import java.nio.FloatBuffer
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -19,6 +22,7 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.roundToInt
+import kotlin.math.sin
 import kotlin.math.sqrt
 
 /**
@@ -95,18 +99,21 @@ class MiniVarEvidenceCollector(
         val lWr = poseFrame.landmarks[BodyLandmark.LEFT_WRIST]
         val rWr = poseFrame.landmarks[BodyLandmark.RIGHT_WRIST]
 
+        val validLWr = lWr?.takeIf { it.x.isFinite() && it.y.isFinite() && it.confidence.isFinite() }
+        val validRWr = rWr?.takeIf { it.x.isFinite() && it.y.isFinite() && it.confidence.isFinite() }
         val bestWrist = when {
-            lWr != null && rWr != null -> if (lWr.confidence >= rWr.confidence) lWr else rWr
-            lWr != null -> lWr
-            rWr != null -> rWr
+            validLWr != null && validRWr != null -> if (validLWr.confidence >= validRWr.confidence) validLWr else validRWr
+            validLWr != null -> validLWr
+            validRWr != null -> validRWr
             else -> null
         } ?: return
-        if (bestWrist.confidence < 0.35f) return
+        if (!(bestWrist.confidence >= 0.35f)) return
 
         val effW = max(1, poseFrame.imageWidth).toFloat()
         val effH = max(1, poseFrame.imageHeight).toFloat()
         val torsoPx = estimateTorsoPx(lSh, rSh, lHip, rHip, effW, effH)
-        val scaleConf = ((torsoPx - 48f) / 140f).coerceIn(0f, 1f)
+        val scaleConf = computeEyeScaleConfidence(torsoPx, effH)
+        if (!torsoPx.isFinite() || !scaleConf.isFinite()) return
 
         val shouldCapture: Boolean
         synchronized(lock) {
@@ -147,7 +154,7 @@ class MiniVarEvidenceCollector(
     }
 
     fun observeAudioEnvelopeFallback(rmsPeak: Float, crestFactor: Float, hadAudioTrack: Boolean) {
-        if (!hadAudioTrack || rmsPeak < 1e-3f) {
+        if (!hadAudioTrack || !rmsPeak.isFinite() || !crestFactor.isFinite() || rmsPeak < 1e-3f) {
             synchronized(lock) { cachedAudioConfidence = 0f }
             return
         }
@@ -218,7 +225,18 @@ class MiniVarEvidenceCollector(
             return Pair(rx * (rawW - 1).coerceAtLeast(1), ry * (rawH - 1).coerceAtLeast(1))
         }
 
-        private fun estimateTorsoPx(
+        internal fun computeEyeScaleConfidence(torsoPx: Float, frameHeightPx: Float): Float {
+            if (!torsoPx.isFinite() || !frameHeightPx.isFinite() || frameHeightPx <= 0f || torsoPx <= 0f) {
+                return 0f
+            }
+            // Normalize torso height relative to 720p calibration baseline so 180x320 Heavy VAR
+            // downsampled frames preserve identical Wide-Shot Protection thresholds.
+            val refScale = (frameHeightPx / 720f).coerceIn(0.25f, 3.0f)
+            val normTorsoPx = torsoPx / refScale
+            return ((normTorsoPx - 48f) / 140f).coerceIn(0f, 1f)
+        }
+
+        internal fun estimateTorsoPx(
             lSh: com.jumpropeai.ai.LandmarkPoint?,
             rSh: com.jumpropeai.ai.LandmarkPoint?,
             lHip: com.jumpropeai.ai.LandmarkPoint?,
@@ -226,20 +244,26 @@ class MiniVarEvidenceCollector(
             effW: Float,
             effH: Float
         ): Float {
+            val vLSh = lSh?.takeIf { it.x.isFinite() && it.y.isFinite() }
+            val vRSh = rSh?.takeIf { it.x.isFinite() && it.y.isFinite() }
+            val vLHip = lHip?.takeIf { it.x.isFinite() && it.y.isFinite() }
+            val vRHip = rHip?.takeIf { it.x.isFinite() && it.y.isFinite() }
             val shY = when {
-                lSh != null && rSh != null -> 0.5f * (lSh.y + rSh.y)
-                lSh != null -> lSh.y
-                rSh != null -> rSh.y
+                vLSh != null && vRSh != null -> 0.5f * (vLSh.y + vRSh.y)
+                vLSh != null -> vLSh.y
+                vRSh != null -> vRSh.y
                 else -> effH * 0.25f
             }
             val hipY = when {
-                lHip != null && rHip != null -> 0.5f * (lHip.y + rHip.y)
-                lHip != null -> lHip.y
-                rHip != null -> rHip.y
+                vLHip != null && vRHip != null -> 0.5f * (vLHip.y + vRHip.y)
+                vLHip != null -> vLHip.y
+                vRHip != null -> vRHip.y
                 else -> effH * 0.55f
             }
-            val shSpan = if (lSh != null && rSh != null) abs(lSh.x - rSh.x) else effW * 0.18f
-            return max(abs(hipY - shY), shSpan * 1.15f).coerceAtLeast(32f)
+            val shSpan = if (vLSh != null && vRSh != null) abs(vLSh.x - vRSh.x) else effW * 0.18f
+            val minFloor = (effH * (32f / 720f)).coerceAtLeast(8f)
+            val raw = max(abs(hipY - shY), shSpan * 1.15f)
+            return if (raw.isFinite()) raw.coerceAtLeast(minFloor) else minFloor
         }
 
         /**
@@ -253,6 +277,7 @@ class MiniVarEvidenceCollector(
             sidePx: Float,
             outSize: Int
         ): ByteArray? {
+            if (!cx.isFinite() || !cy.isFinite() || !sidePx.isFinite() || sidePx <= 0f) return null
             val w = bmp.width
             val h = bmp.height
             if (w <= 0 || h <= 0 || outSize <= 0) return null
@@ -294,18 +319,93 @@ class MiniVarEvidenceCollector(
             return out
         }
 
+        private val HANN_512 = FloatArray(AUDIO_N_FFT) { i ->
+            (0.5 * (1.0 - cos(2.0 * PI * i / (AUDIO_N_FFT - 1)))).toFloat()
+        }
+
+        private val FFT_BIT_REV_512 = IntArray(AUDIO_N_FFT) { i ->
+            var x = i
+            var rev = 0
+            for (b in 0 until 9) {
+                rev = (rev shl 1) or (x and 1)
+                x = x ushr 1
+            }
+            rev
+        }
+
+        private val FFT_COS_512 = FloatArray(AUDIO_N_FFT / 2) { k ->
+            cos(2.0 * PI * k / AUDIO_N_FFT).toFloat()
+        }
+
+        private val FFT_SIN_512 = FloatArray(AUDIO_N_FFT / 2) { k ->
+            (-sin(2.0 * PI * k / AUDIO_N_FFT)).toFloat()
+        }
+
+        private val MEL_BIN_EDGES: IntArray = run {
+            val nBins = AUDIO_N_FFT / 2 + 1
+            val melLow = 2595.0 * ln(1.0 + 60.0 / 700.0) / ln(10.0)
+            val melHigh = 2595.0 * ln(1.0 + (AUDIO_SR * 0.5) / 700.0) / ln(10.0)
+            IntArray(AUDIO_N_MELS + 2) { m ->
+                val mel = melLow + (melHigh - melLow) * m / (AUDIO_N_MELS + 1)
+                val hz = 700.0 * (10.0.pow(mel / 2595.0) - 1.0)
+                ((hz * AUDIO_N_FFT) / AUDIO_SR).roundToInt().coerceIn(0, nBins - 1)
+            }
+        }
+
+        internal fun fft512InPlace(re: FloatArray, im: FloatArray) {
+            for (i in 0 until AUDIO_N_FFT) {
+                val j = FFT_BIT_REV_512[i]
+                if (j > i) {
+                    val tr = re[i]; re[i] = re[j]; re[j] = tr
+                    val ti = im[i]; im[i] = im[j]; im[j] = ti
+                }
+            }
+            var len = 2
+            while (len <= AUDIO_N_FFT) {
+                val halfLen = len ushr 1
+                val step = AUDIO_N_FFT / len
+                var i = 0
+                while (i < AUDIO_N_FFT) {
+                    var twIdx = 0
+                    for (j in 0 until halfLen) {
+                        val uIdx = i + j
+                        val vIdx = uIdx + halfLen
+                        val wr = FFT_COS_512[twIdx]
+                        val wi = FFT_SIN_512[twIdx]
+                        val vr = re[vIdx] * wr - im[vIdx] * wi
+                        val vi = re[vIdx] * wi + im[vIdx] * wr
+                        val ur = re[uIdx]
+                        val ui = im[uIdx]
+                        re[uIdx] = ur + vr
+                        im[uIdx] = ui + vi
+                        re[vIdx] = ur - vr
+                        im[vIdx] = ui - vi
+                        twIdx += step
+                    }
+                    i += len
+                }
+                len = len shl 1
+            }
+        }
+
         internal fun extractAudioSpecsAndConfidence(pcm16k: FloatArray): Pair<List<FloatArray>, Float> {
             var sumSq = 0.0
             var peak = 0f
-            for (v in pcm16k) {
+            var finiteCount = 0
+            for (raw in pcm16k) {
+                val v = if (raw.isFinite()) raw.coerceIn(-1f, 1f) else 0f
+                if (raw.isFinite()) finiteCount++
                 val a = abs(v)
                 if (a > peak) peak = a
                 sumSq += v.toDouble() * v.toDouble()
             }
+            if (finiteCount == 0) return Pair(emptyList(), 0f)
             val rms = sqrt(sumSq / pcm16k.size.coerceAtLeast(1)).toFloat()
-            if (rms < 1e-4f || peak < 1e-3f) return Pair(emptyList(), 0f)
+            if (!rms.isFinite() || !peak.isFinite() || rms < 1e-4f || peak < 1e-3f) {
+                return Pair(emptyList(), 0f)
+            }
             val crest = peak / max(rms, 1e-5f)
-            val audioConf = ((crest - 2.0f) / 4.5f).coerceIn(0f, 1f)
+            val audioConf = if (crest.isFinite()) ((crest - 2.0f) / 4.5f).coerceIn(0f, 1f) else 0f
 
             val nWin = min(MAX_AUDIO_WINDOWS, max(1, pcm16k.size / AUDIO_WINDOW_SAMPLES))
             val specs = ArrayList<FloatArray>(nWin)
@@ -319,72 +419,104 @@ class MiniVarEvidenceCollector(
             return Pair(specs, audioConf)
         }
 
-        private fun computeLogMel2Ch(pcm: FloatArray, offset: Int, length: Int): FloatArray {
+        internal fun computeLogMel2Ch(pcm: FloatArray, offset: Int, length: Int): FloatArray {
             val out = FloatArray(2 * AUDIO_N_MELS * AUDIO_SPEC_TIME_BINS)
             val nFrames = min(AUDIO_SPEC_TIME_BINS, max(1, (length - AUDIO_N_FFT) / AUDIO_HOP + 1))
-            val hann = FloatArray(AUDIO_N_FFT) { i ->
-                (0.5 * (1.0 - cos(2.0 * PI * i / (AUDIO_N_FFT - 1)))).toFloat()
-            }
             val nBins = AUDIO_N_FFT / 2 + 1
-            val melLow = 2595.0 * ln(1.0 + 60.0 / 700.0) / ln(10.0)
-            val melHigh = 2595.0 * ln(1.0 + (AUDIO_SR * 0.5) / 700.0) / ln(10.0)
-            val binEdges = IntArray(AUDIO_N_MELS + 2) { m ->
-                val mel = melLow + (melHigh - melLow) * m / (AUDIO_N_MELS + 1)
-                val hz = 700.0 * (10.0.pow(mel / 2595.0) - 1.0)
-                ((hz * AUDIO_N_FFT) / AUDIO_SR).roundToInt().coerceIn(0, nBins - 1)
-            }
 
-            // Lightweight coarse band energy + temporal flux proxy matching [2, 64, T] contract
-            val melGrid = FloatArray(AUDIO_N_MELS * AUDIO_SPEC_TIME_BINS)
-            val frameBuf = FloatArray(AUDIO_N_FFT)
+            // Full 512-pt radix-2 FFT + triangular mel filterbank (no 4-8 kHz aliasing)
+            val melGrid = FloatArray(AUDIO_N_MELS * nFrames)
+            val reBuf = FloatArray(AUDIO_N_FFT)
+            val imBuf = FloatArray(AUDIO_N_FFT)
+            val magSpec = FloatArray(nBins)
+            val invNorm = 1f / (AUDIO_N_FFT * 0.5f)
+
             for (t in 0 until nFrames) {
                 val base = offset + t * AUDIO_HOP
                 var prev = 0f
                 for (i in 0 until AUDIO_N_FFT) {
-                    val s = if (base + i < pcm.size) pcm[base + i] else 0f
-                    // Simple 1st-order high-pass pre-emphasis matching 60 Hz HPF intent
-                    frameBuf[i] = (s - 0.95f * prev) * hann[i]
+                    val raw = if (base + i < pcm.size) pcm[base + i] else 0f
+                    val s = if (raw.isFinite()) raw.coerceIn(-1f, 1f) else 0f
+                    // 1st-order high-pass pre-emphasis matching 60 Hz HPF intent
+                    reBuf[i] = (s - 0.95f * prev) * HANN_512[i]
+                    imBuf[i] = 0f
                     prev = s
                 }
+                fft512InPlace(reBuf, imBuf)
+                for (k in 0 until nBins) {
+                    val r = reBuf[k]
+                    val im = imBuf[k]
+                    magSpec[k] = sqrt(r * r + im * im) * invNorm
+                }
                 for (m in 0 until AUDIO_N_MELS) {
-                    val b0 = binEdges[m]
-                    val b1 = max(b0 + 1, binEdges[m + 2])
-                    val kCenter = ((b0 + b1) * 0.5f).coerceIn(1f, (nBins - 1).toFloat())
-                    val omega = (2.0 * PI * kCenter / AUDIO_N_FFT).toFloat()
-                    var re = 0.0
-                    var im = 0.0
-                    var n = 0
-                    while (n < AUDIO_N_FFT) {
-                        val v = frameBuf[n].toDouble()
-                        val ang = omega * n
-                        re += v * cos(ang.toDouble())
-                        im -= v * kotlin.math.sin(ang.toDouble())
-                        n += 2
+                    val b0 = MEL_BIN_EDGES[m]
+                    val bc = MEL_BIN_EDGES[m + 1]
+                    val b2 = MEL_BIN_EDGES[m + 2]
+                    val bandMag = if (b2 <= b0) {
+                        magSpec[bc]
+                    } else {
+                        var wSum = 0f
+                        var eSum = 0f
+                        for (k in b0..b2) {
+                            val w = when {
+                                k == bc -> 1f
+                                k < bc -> if (bc > b0) (k - b0).toFloat() / (bc - b0).toFloat() else 1f
+                                else -> if (b2 > bc) (b2 - k).toFloat() / (b2 - bc).toFloat() else 1f
+                            }
+                            if (w > 0f) {
+                                eSum += magSpec[k] * w
+                                wSum += w
+                            }
+                        }
+                        if (wSum > 1e-6f) eSum / wSum else magSpec[bc]
                     }
-                    val mag = sqrt(re * re + im * im).toFloat() / (AUDIO_N_FFT * 0.5f)
-                    melGrid[m * AUDIO_SPEC_TIME_BINS + t] = ln(max(mag, 1e-6f))
+                    melGrid[m * nFrames + t] = ln(max(bandMag, 1e-6f))
                 }
             }
 
-            // Standardize channel 0 (log-mel) and compute channel 1 (positive temporal flux)
+            // Standardize channel 0 (log-mel) over active frames only so short clips (< 1.5s) pad with neutral 0f
+            val activeCount = AUDIO_N_MELS * nFrames
             var sum = 0.0
-            for (v in melGrid) sum += v
-            val mean = (sum / melGrid.size).toFloat()
+            for (i in 0 until activeCount) sum += melGrid[i]
+            val mean = (sum / activeCount.coerceAtLeast(1)).toFloat()
             var varSum = 0.0
-            for (v in melGrid) {
-                val d = v - mean
+            for (i in 0 until activeCount) {
+                val d = melGrid[i] - mean
                 varSum += d * d
             }
-            val std = sqrt(varSum / melGrid.size).toFloat().coerceAtLeast(1e-4f)
+            val std = sqrt(varSum / activeCount.coerceAtLeast(1)).toFloat().coerceAtLeast(1e-4f)
+
+            // Compute and standardize channel 1 (positive temporal flux) over active frames only
+            val fluxGrid = FloatArray(activeCount)
+            var fluxSum = 0.0
+            for (m in 0 until AUDIO_N_MELS) {
+                val mOff = m * nFrames
+                fluxGrid[mOff] = 0f
+                for (t in 1 until nFrames) {
+                    val diff = max(0f, melGrid[mOff + t] - melGrid[mOff + t - 1])
+                    fluxGrid[mOff + t] = diff
+                    fluxSum += diff
+                }
+            }
+            val fluxMean = (fluxSum / activeCount.coerceAtLeast(1)).toFloat()
+            var fluxVarSum = 0.0
+            for (i in 0 until activeCount) {
+                val d = fluxGrid[i] - fluxMean
+                fluxVarSum += d * d
+            }
+            val fluxStd = sqrt(fluxVarSum / activeCount.coerceAtLeast(1)).toFloat().coerceAtLeast(1e-4f)
+
             val plane = AUDIO_N_MELS * AUDIO_SPEC_TIME_BINS
             for (m in 0 until AUDIO_N_MELS) {
-                val rowOff = m * AUDIO_SPEC_TIME_BINS
-                for (t in 0 until AUDIO_SPEC_TIME_BINS) {
-                    val z = ((melGrid[rowOff + t] - mean) / std).coerceIn(-6f, 6f)
-                    out[rowOff + t] = z
-                    val prevZ = if (t > 0) ((melGrid[rowOff + t - 1] - mean) / std).coerceIn(-6f, 6f) else z
-                    out[plane + rowOff + t] = max(0f, z - prevZ)
+                val srcOff = m * nFrames
+                val dstOff = m * AUDIO_SPEC_TIME_BINS
+                for (t in 0 until nFrames) {
+                    val z0 = ((melGrid[srcOff + t] - mean) / std).coerceIn(-6f, 6f)
+                    val z1 = ((fluxGrid[srcOff + t] - fluxMean) / fluxStd).coerceIn(-6f, 6f)
+                    out[dstOff + t] = if (z0.isFinite()) z0 else 0f
+                    out[plane + dstOff + t] = if (z1.isFinite()) z1 else 0f
                 }
+                // Trailing columns t in nFrames until AUDIO_SPEC_TIME_BINS remain neutral 0f
             }
             return out
         }
@@ -651,6 +783,35 @@ object MiniVarCacheStore {
     private fun currentSchemaHex(): String =
         FeatureFrame.CHANNEL_SCHEMA_SHA256_PREFIX.joinToString("") { "%02x".format(it) }
 
+    fun isValidForFingerprint(
+        file: File,
+        expectedFingerprint: VideoContentFingerprint? = null
+    ): Boolean {
+        if (!file.isFile || file.length() <= 0L) return false
+        return runCatching {
+            val map = HashMap<String, String>()
+            file.readLines(Charsets.UTF_8).forEach { line ->
+                val idx = line.indexOf('=')
+                if (idx > 0) {
+                    map[line.substring(0, idx).trim()] = line.substring(idx + 1).trim()
+                }
+            }
+            if (map["version"]?.toIntOrNull() != CACHE_VERSION) return@runCatching false
+            if (map["schema"] != currentSchemaHex()) return@runCatching false
+            val storedFp = VideoContentFingerprint(
+                fileSizeBytes = map["fpSize"]?.toLongOrNull() ?: 0L,
+                durationMs = map["fpDur"]?.toLongOrNull() ?: 0L,
+                sampleHash64 = map["fpHash"]?.toLongOrNull() ?: 0L
+            )
+            if (expectedFingerprint != null && expectedFingerprint.isPopulated) {
+                if (!storedFp.isPopulated || storedFp != expectedFingerprint) {
+                    return@runCatching false
+                }
+            }
+            true
+        }.getOrDefault(false)
+    }
+
     fun write(
         file: File,
         summary: MiniVarSummary,
@@ -673,10 +834,24 @@ object MiniVarCacheStore {
                 append("cropsSampled=").append(summary.cropsSampled).append('\n')
                 append("audioWindowsSampled=").append(summary.audioWindowsSampled).append('\n')
             }
-            tmp.writeText(content, Charsets.UTF_8)
-            if (!tmp.renameTo(file)) {
-                tmp.copyTo(file, overwrite = true)
-                tmp.delete()
+            val bytes = content.toByteArray(Charsets.UTF_8)
+            RandomAccessFile(tmp, "rw").use { raf ->
+                raf.setLength(0L)
+                raf.write(bytes)
+                raf.fd.sync()
+            }
+            runCatching {
+                Files.move(
+                    tmp.toPath(),
+                    file.toPath(),
+                    StandardCopyOption.ATOMIC_MOVE,
+                    StandardCopyOption.REPLACE_EXISTING
+                )
+            }.onFailure {
+                if (!tmp.renameTo(file)) {
+                    tmp.copyTo(file, overwrite = true)
+                    tmp.delete()
+                }
             }
             true
         }.onFailure {

@@ -270,14 +270,20 @@ class LiveCausalJvx10Core(
     private fun siluFast(x: Float): Float = x * sigmoidFast(x)
 
     private fun rmsNormInto(src: FloatArray, gamma: FloatArray, dst: FloatArray, h: Int) {
-        var sumSq = 0f
+        var sumSq = 0.0
         for (d in 0 until h) {
             val v = src[d]
-            sumSq += v * v
+            if (v.isFinite()) {
+                val vd = v.toDouble()
+                sumSq += vd * vd
+            }
         }
-        val invRms = 1f / sqrt(sumSq / h.toFloat() + 1e-5f)
+        val invRms = (1.0 / sqrt(sumSq / h.toDouble() + 1e-5)).toFloat()
+        val safeInvRms = if (invRms.isFinite()) invRms else 0f
         for (d in 0 until h) {
-            dst[d] = src[d] * invRms * gamma[d]
+            val v = src[d]
+            val outVal = if (v.isFinite()) v * safeInvRms * gamma[d] else 0f
+            dst[d] = if (outVal.isFinite()) outVal else 0f
         }
     }
 
@@ -363,7 +369,7 @@ class LiveCausalJvx10Core(
                     val a = exp((-RG_LRU_C_SCALE * nla[o] * rGate).toDouble()).toFloat()
                     val bScale = sqrt(max(1f - a * a, 1e-6f))
                     var nextS = a * st[o] + bScale * (iGate * convOutBuf[o])
-                    if (abs(nextS) < SUBNORMAL_FLUSH) nextS = 0f
+                    if (!nextS.isFinite() || abs(nextS) < SUBNORMAL_FLUSH) nextS = 0f
                     st[o] = nextS
                 }
             } else {
@@ -378,7 +384,7 @@ class LiveCausalJvx10Core(
                     }
                     val zGate = sigmoidFast(zAcc)
                     var nextS = (1f - zGate) * st[o] + zGate * hAcc
-                    if (abs(nextS) < SUBNORMAL_FLUSH) nextS = 0f
+                    if (!nextS.isFinite() || abs(nextS) < SUBNORMAL_FLUSH) nextS = 0f
                     st[o] = nextS
                 }
             }
@@ -389,7 +395,8 @@ class LiveCausalJvx10Core(
                 var acc = ob[o]
                 val rowOff = o * h
                 for (c in 0 until h) acc += ow[rowOff + c] * st[c]
-                curBuf[o] = curBuf[o] + acc
+                val updated = curBuf[o] + acc
+                curBuf[o] = if (updated.isFinite()) updated else 0f
             }
         }
         stepIdx++

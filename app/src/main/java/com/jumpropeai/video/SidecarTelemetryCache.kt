@@ -217,10 +217,18 @@ object SidecarTelemetryCache {
         features: List<FeatureFrame>,
         fingerprint: VideoContentFingerprint = VideoContentFingerprint()
     ): Boolean {
-        if (features.isEmpty()) return false
+        if (features.isEmpty() || features.size > MAX_FRAME_COUNT) return false
         val numChannels = FeatureFrame.NUM_CHANNELS
         for (i in features.indices) {
-            if (features[i].channels.size != numChannels) return false
+            val f = features[i]
+            if (f.channels.size != numChannels) return false
+            if (!f.torsoScalePx.isFinite() || !f.legScalePx.isFinite() || !f.meanDistalConf.isFinite()) {
+                return false
+            }
+            val chArr = f.channels
+            for (c in 0 until numChannels) {
+                if (!chArr[c].isFinite()) return false
+            }
         }
 
         val schemaPrefix = FeatureFrame.CHANNEL_SCHEMA_SHA256_PREFIX
@@ -241,6 +249,7 @@ object SidecarTelemetryCache {
                 }
             }
             val meanDtMs = if (dtCount > 0) (dtSum / dtCount).toFloat() else DEFAULT_DT_MS
+            if (!meanDtMs.isFinite() || meanDtMs <= 0f) return false
 
             var flags = 0
             val first = features[0]

@@ -229,6 +229,7 @@ object LiveTemporalLoader {
         openAsset: (String) -> InputStream?,
         failLoudOnError: Boolean = false
     ): TemporalCore {
+        var lastError: Throwable? = null
         val jvx10 = try {
             openAsset("models/live_causal_v22.jvxmodel")?.use { stream ->
                 LiveCausalJvx10Core.fromStream(
@@ -239,8 +240,14 @@ object LiveTemporalLoader {
             }
         } catch (e: IllegalArgumentException) {
             if (failLoudOnError) throw e
+            lastError = e
             null
-        } catch (_: Exception) {
+        } catch (e: java.io.FileNotFoundException) {
+            lastError = e
+            null
+        } catch (e: Exception) {
+            if (failLoudOnError) throw IllegalArgumentException("Failed to load live_causal_v22.jvxmodel: ${e.message}", e)
+            lastError = e
             null
         }
         if (jvx10 != null && jvx10.loadStatus.loaded) return jvx10
@@ -255,8 +262,14 @@ object LiveTemporalLoader {
             }
         } catch (e: IllegalArgumentException) {
             if (failLoudOnError) throw e
+            lastError = e
             null
-        } catch (_: Exception) {
+        } catch (e: java.io.FileNotFoundException) {
+            lastError = e
+            null
+        } catch (e: Exception) {
+            if (failLoudOnError) throw IllegalArgumentException("Failed to load live_causal_v20.jvxmodel: ${e.message}", e)
+            lastError = e
             null
         }
         if (jvx9 != null && jvx9.loadStatus.loaded) return jvx9
@@ -271,12 +284,24 @@ object LiveTemporalLoader {
             }
         } catch (e: IllegalArgumentException) {
             if (failLoudOnError) throw e
+            lastError = e
             null
-        } catch (_: Exception) {
+        } catch (e: java.io.FileNotFoundException) {
+            lastError = e
+            null
+        } catch (e: Exception) {
+            if (failLoudOnError) throw IllegalArgumentException("Failed to load live_causal_v18.jvxmodel: ${e.message}", e)
+            lastError = e
             null
         }
         if (jvx8 != null && jvx8.loadStatus.loaded) return jvx8
 
+        if (failLoudOnError) {
+            throw IllegalArgumentException(
+                "No valid live temporal model found (v22/v20/v18): ${lastError?.message ?: "assets missing"}",
+                lastError
+            )
+        }
         return LiveCausalJvx9Core.fromBytes(ByteArray(0), failLoudOnError = false)
     }
 }

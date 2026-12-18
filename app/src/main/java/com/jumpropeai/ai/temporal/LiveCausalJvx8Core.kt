@@ -218,6 +218,8 @@ class LiveCausalJvx8Core(
         for (r in rings) r.fill(0f)
     }
 
+    private fun safeRelu(x: Float): Float = if (x.isFinite() && x > 0f) x.coerceAtMost(1e6f) else 0f
+
     override fun step(feature: FeatureFrame): TemporalOutput {
         val w = weights ?: return deterministicFallback(feature)
         val h = w.hiddenDim
@@ -245,7 +247,7 @@ class LiveCausalJvx8Core(
             var acc = w.stemB[o]
             val rowOff = o * cIn
             for (c in 0 until cIn) acc += w.stemW[rowOff + c] * normBuf[c]
-            curBuf[o] = if (acc > 0f) acc else 0f
+            curBuf[o] = safeRelu(acc)
         }
 
         // 3. Causal Dilated Depthwise-Separable Residual TCN Blocks
@@ -269,7 +271,7 @@ class LiveCausalJvx8Core(
                     dw[wOff] * ring[off2 + c] +
                     dw[wOff + 1] * ring[off1 + c] +
                     dw[wOff + 2] * ring[off0 + c]
-                tmpBuf[c] = if (v > 0f) v else 0f
+                tmpBuf[c] = safeRelu(v)
             }
 
             val pw = w.pw1[b]
@@ -280,7 +282,7 @@ class LiveCausalJvx8Core(
                 for (c in 0 until h) acc += pw[rowOff + c] * tmpBuf[c]
                 // Residual connection + ReLU
                 val res = curBuf[o] + acc
-                curBuf[o] = if (res > 0f) res else 0f
+                curBuf[o] = safeRelu(res)
             }
         }
         stepIdx++
