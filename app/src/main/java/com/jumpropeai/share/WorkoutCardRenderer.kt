@@ -1,8 +1,11 @@
 package com.jumpropeai.share
 
+import android.app.Activity
+import android.content.ClipData
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.media.MediaScannerConnection
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -1338,8 +1341,8 @@ object WorkoutCardRenderer {
                         throw IOException("Unable to publish MediaStore image")
                     }
                     true
-                } catch (_: Exception) {
-                    resolver.delete(uri, null, null)
+                } catch (_: Throwable) {
+                    runCatching { resolver.delete(uri, null, null) }
                     false
                 }
             } else {
@@ -1350,9 +1353,19 @@ object WorkoutCardRenderer {
                 )
                 dir.mkdirs()
                 val file = File(dir, fileName)
-                FileOutputStream(file).use { out ->
+                val compressed = FileOutputStream(file).use { out ->
                     bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
                 }
+                if (!compressed) {
+                    runCatching { file.delete() }
+                    return false
+                }
+                MediaScannerConnection.scanFile(
+                    context.applicationContext,
+                    arrayOf(file.absolutePath),
+                    arrayOf("image/png"),
+                    null
+                )
                 true
             }
         } catch (_: Exception) {
@@ -1380,9 +1393,17 @@ object WorkoutCardRenderer {
                 type = "image/png"
                 putExtra(Intent.EXTRA_STREAM, uri)
                 putExtra(Intent.EXTRA_TEXT, "Jump rope workout tracked with Jumpvex AI!")
+                clipData = ClipData.newRawUri(null, uri)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                if (context !is Activity) {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
             }
-            Intent.createChooser(intent, "Share Workout Card")
+            Intent.createChooser(intent, "Share Workout Card").apply {
+                if (context !is Activity) {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            }
         } catch (_: Exception) {
             null
         }

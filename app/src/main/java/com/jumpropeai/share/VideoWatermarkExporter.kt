@@ -53,6 +53,7 @@ import com.jumpropeai.video.VideoTelemetryEvent
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -96,10 +97,10 @@ object VideoWatermarkExporter {
     class ExportHandle internal constructor() {
         internal val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
         @Volatile internal var cancelled = false
-        @Volatile internal var cancelAction: (() -> Unit)? = null
+        internal val cancelAction = AtomicReference<(() -> Unit)?>(null)
         fun cancel() {
             cancelled = true
-            cancelAction?.invoke()
+            cancelAction.getAndSet(null)?.invoke()
             scope.cancel()
         }
     }
@@ -408,19 +409,27 @@ object VideoWatermarkExporter {
             .addListener(object : Transformer.Listener {
                 override fun onCompleted(composition: Composition, exportResult: ExportResult) {
                     isFinished = true
-                    handle.cancelAction = null
+                    handle.cancelAction.set(null)
                     pollRunnableRef?.let { mainHandler.removeCallbacks(it) }
                     if (handle.cancelled) {
-                        outFile.delete()
+                        runCatching { outFile.delete() }
+                        handle.scope.cancel()
                         return
                     }
                     handle.scope.launch(Dispatchers.IO) {
-                        if (handle.cancelled) return@launch
-                        val savedToGallery = runCatching { saveVideoToGallery(context, outFile) }.getOrDefault(false)
-                        withContext(Dispatchers.Main) {
-                            if (handle.cancelled) return@withContext
-                            onProgress(100)
-                            onSuccess(outFile, savedToGallery)
+                        try {
+                            if (handle.cancelled) return@launch
+                            val savedToGallery = runCatching { saveVideoToGallery(context, outFile) }.getOrDefault(false)
+                            withContext(Dispatchers.Main) {
+                                if (handle.cancelled) return@withContext
+                                onProgress(100)
+                                onSuccess(outFile, savedToGallery)
+                            }
+                        } finally {
+                            if (handle.cancelled) {
+                                runCatching { outFile.delete() }
+                            }
+                            handle.scope.cancel()
                         }
                     }
                 }
@@ -431,13 +440,13 @@ object VideoWatermarkExporter {
                     exportException: ExportException
                 ) {
                     isFinished = true
-                    handle.cancelAction = null
+                    handle.cancelAction.set(null)
                     pollRunnableRef?.let { mainHandler.removeCallbacks(it) }
                     runCatching { if (outFile.exists()) outFile.delete() }
-                    if (handle.cancelled) {
-                        return
+                    if (!handle.cancelled) {
+                        onError(exportException.localizedMessage ?: "Failed to export video")
                     }
-                    onError(exportException.localizedMessage ?: "Failed to export video")
+                    handle.scope.cancel()
                 }
             })
             .build()
@@ -454,16 +463,22 @@ object VideoWatermarkExporter {
         }
         pollRunnableRef = pollRunnable
 
-        handle.cancelAction = {
+        handle.cancelAction.set {
             mainHandler.removeCallbacks(pollRunnable)
             mainHandler.post {
                 mainHandler.removeCallbacks(pollRunnable)
-                transformer.cancel()
-                outFile.delete()
-                isFinished = true
+                if (!isFinished) {
+                    isFinished = true
+                    transformer.cancel()
+                    runCatching { outFile.delete() }
+                }
             }
         }
-        if (handle.cancelled) return
+        if (handle.cancelled) {
+            handle.cancelAction.set(null)
+            handle.scope.cancel()
+            return
+        }
         transformer.start(editedMediaItem, outFile.absolutePath)
         mainHandler.postDelayed(pollRunnable, 200L)
     }

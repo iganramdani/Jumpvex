@@ -103,7 +103,7 @@ object AppUpdateChecker {
             val asset = assets.optJSONObject(i) ?: continue
             val name = asset.optString("name", "")
             val url = asset.optString("browser_download_url", "")
-            if (!name.endsWith(".apk", ignoreCase = true) || url.isBlank()) continue
+            if (!name.endsWith(".apk", ignoreCase = true) || !isTrustedHttpsUrl(url)) continue
 
             if (anyApkMatch == null) anyApkMatch = asset
             val isDebug = name.contains("debug", ignoreCase = true)
@@ -129,6 +129,9 @@ object AppUpdateChecker {
         )
     }
 
+    internal fun isTrustedHttpsUrl(url: String): Boolean =
+        url.trim().startsWith("https://", ignoreCase = true)
+
     internal fun isNewerVersion(candidate: String, current: String): Boolean {
         val candParts = parseSemVer(candidate)
         val currParts = parseSemVer(current)
@@ -138,7 +141,9 @@ object AppUpdateChecker {
             val cur = currParts.getOrElse(i) { 0 }
             if (c != cur) return c > cur
         }
-        return false
+        val candPreRelease = candidate.trim().contains("-")
+        val currPreRelease = current.trim().contains("-")
+        return currPreRelease && !candPreRelease
     }
 
     private fun parseSemVer(version: String): List<Int> {

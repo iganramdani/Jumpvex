@@ -1,5 +1,7 @@
 package com.jumpropeai.data
 
+import android.app.Activity
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import androidx.core.content.FileProvider
@@ -7,10 +9,12 @@ import com.jumpropeai.workout.WorkoutModeType
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.FileOutputStream
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicReference
 
@@ -108,28 +112,7 @@ class WorkoutHistoryRepository(
             val outDir = File(context.cacheDir, "shared_cards").apply { mkdirs() }
             val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
             val outFile = File(outDir, "Jumpvex_History_Backup_$stamp.csv")
-            val sb = StringBuilder(4096)
-            sb.append("date_utc,mode,jumps,duration_sec,avg_rpm,peak_rpm,calories_kcal,best_streak,trips,form_score,beat_sync_pct,bpm,combos,rope_type,tricks\n")
-            val fmt = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
-            for (s in sessions) {
-                val tricksStr = s.moveBreakdown.entries.joinToString(";") { "${it.key}:${it.value}" }
-                sb.append(fmt.format(Date(s.timestampMillis))).append(',')
-                    .append('"').append(s.modeLabel.replace('"', '\'')).append('"').append(',')
-                    .append(s.jumpCount).append(',')
-                    .append(s.durationMs / 1000L).append(',')
-                    .append(s.averageRpm).append(',')
-                    .append(s.peakRpm).append(',')
-                    .append(String.format(Locale.US, "%.1f", s.estimatedCalories)).append(',')
-                    .append(s.bestStreak).append(',')
-                    .append(s.trips).append(',')
-                    .append(s.formScore).append(',')
-                    .append(s.beatSyncScore).append(',')
-                    .append(s.detectedBpm).append(',')
-                    .append(s.comboCount).append(',')
-                    .append('"').append(s.ropeTypeLabel).append('"').append(',')
-                    .append('"').append(tricksStr).append('"').append('\n')
-            }
-            outFile.writeText(sb.toString())
+            outFile.writeText(formatBackupCsv(sessions))
 
             val uri = FileProvider.getUriForFile(
                 context,
@@ -140,11 +123,16 @@ class WorkoutHistoryRepository(
                 type = "text/csv"
                 putExtra(Intent.EXTRA_STREAM, uri)
                 putExtra(Intent.EXTRA_SUBJECT, "Jumpvex Workout History Backup (${sessions.size} Sessions)")
+                clipData = ClipData.newRawUri(null, uri)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                if (context !is Activity) {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
             }
             val chooser = Intent.createChooser(intent, "Export Workout History Backup").apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                if (context !is Activity) {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
             }
             context.startActivity(chooser)
             true
@@ -159,26 +147,26 @@ class WorkoutHistoryRepository(
             val array = JSONArray(content)
             buildList {
                 for (i in 0 until array.length()) {
-                    val obj = array.getJSONObject(i)
-                    // Legacy removed mode names (e.g. IJRU_SPEED_30S, IJRU_ENDURANCE_180S) safely fall back to FREE.
-                    val modeType = parseWorkoutModeType(obj.optString("modeType", WorkoutModeType.FREE.name))
+                    runCatching {
+                        val obj = array.getJSONObject(i)
+                        // Legacy removed mode names (e.g. IJRU_SPEED_30S, IJRU_ENDURANCE_180S) safely fall back to FREE.
+                        val modeType = parseWorkoutModeType(obj.optString("modeType", WorkoutModeType.FREE.name))
 
-                    val movesMap = LinkedHashMap<String, Int>()
-                    obj.optJSONObject("moveBreakdown")?.let { mb ->
-                        val keys = mb.keys()
-                        while (keys.hasNext()) {
-                            val k = keys.next()
-                            val v = mb.optInt(k, 0)
-                            if (v > 0) movesMap[k] = v
+                        val movesMap = LinkedHashMap<String, Int>()
+                        obj.optJSONObject("moveBreakdown")?.let { mb ->
+                            val keys = mb.keys()
+                            while (keys.hasNext()) {
+                                val k = keys.next()
+                                val v = mb.optInt(k, 0)
+                                if (v > 0) movesMap[k] = v
+                            }
                         }
-                    }
 
-                    val modeLabel = obj.optString("modeLabel", modeType.label)
-                    val sessionSource = obj.optString("sessionSource", "").takeIf { it.isNotBlank() }?.let { raw ->
-                        runCatching { SessionSource.valueOf(raw) }.getOrNull()
-                    } ?: SessionSource.inferFromModeLabel(modeLabel)
+                        val modeLabel = obj.optString("modeLabel", modeType.label)
+                        val sessionSource = obj.optString("sessionSource", "").takeIf { it.isNotBlank() }?.let { raw ->
+                            runCatching { SessionSource.valueOf(raw) }.getOrNull()
+                        } ?: SessionSource.inferFromModeLabel(modeLabel)
 
-                    add(
                         WorkoutSession(
                             id = obj.getString("id"),
                             timestampMillis = obj.getLong("timestampMillis"),
@@ -188,7 +176,7 @@ class WorkoutHistoryRepository(
                             durationMs = obj.getLong("durationMs"),
                             averageRpm = obj.optInt("averageRpm", 0),
                             peakRpm = obj.optInt("peakRpm", 0),
-                            estimatedCalories = obj.optDouble("estimatedCalories", 0.0),
+                            estimatedCalories = sanitizeFiniteDouble(obj.optDouble("estimatedCalories", 0.0)),
                             bestStreak = obj.optInt("bestStreak", 0),
                             trips = obj.optInt("trips", 0),
                             formScore = obj.optInt("formScore", 0),
@@ -197,17 +185,15 @@ class WorkoutHistoryRepository(
                             comboCount = obj.optInt("comboCount", 0),
                             ropeTypeLabel = obj.optString("ropeTypeLabel", "Speed Cable"),
                             moveBreakdown = movesMap,
-                            avgJumpHeightCm = obj.optDouble("avgJumpHeightCm", 0.0).toFloat()
-                                .takeIf { it.isFinite() } ?: 0f,
+                            avgJumpHeightCm = sanitizeFiniteFloat(obj.optDouble("avgJumpHeightCm", 0.0).toFloat()),
                             avgGctMs = obj.optInt("avgGctMs", 0),
-                            avgRsi = obj.optDouble("avgRsi", 0.0).toFloat()
-                                .takeIf { it.isFinite() } ?: 0f,
+                            avgRsi = sanitizeFiniteFloat(obj.optDouble("avgRsi", 0.0).toFloat()),
                             postWorkoutBpm = obj.optInt("postWorkoutBpm", 0),
                             hrr60DropBpm = obj.optInt("hrr60DropBpm", 0),
                             topTripCause = obj.optString("topTripCause", ""),
                             sessionSource = sessionSource
                         )
-                    )
+                    }.getOrNull()?.let { add(it) }
                 }
             }.sortedByDescending { it.timestampMillis }
         } catch (_: Exception) {
@@ -233,7 +219,7 @@ class WorkoutHistoryRepository(
                     put("durationMs", s.durationMs)
                     put("averageRpm", s.averageRpm)
                     put("peakRpm", s.peakRpm)
-                    put("estimatedCalories", s.estimatedCalories)
+                    put("estimatedCalories", sanitizeFiniteDouble(s.estimatedCalories))
                     put("bestStreak", s.bestStreak)
                     put("trips", s.trips)
                     put("formScore", s.formScore)
@@ -255,16 +241,23 @@ class WorkoutHistoryRepository(
                 array.put(obj)
             }
             val serialized = array.toString()
-            tempFile.writeText(serialized)
+            FileOutputStream(tempFile).use { out ->
+                out.write(serialized.toByteArray(Charsets.UTF_8))
+                out.flush()
+                runCatching { out.fd.sync() }
+            }
             if (storageFile.exists()) {
                 runCatching { storageFile.copyTo(backupFile, overwrite = true) }
             }
             if (!tempFile.renameTo(storageFile)) {
                 tempFile.copyTo(storageFile, overwrite = true)
-                tempFile.delete()
             }
         } catch (_: Exception) {
             // Preserve existing files if storage is full
+        } finally {
+            if (tempFile.exists()) {
+                runCatching { tempFile.delete() }
+            }
         }
     }
 
@@ -272,6 +265,42 @@ class WorkoutHistoryRepository(
         private const val MAX_SESSIONS = 5_000
         private val jsonSyncExecutor = Executors.newSingleThreadExecutor { runnable ->
             Thread(runnable, "jumpvex-history-json").apply { isDaemon = true }
+        }
+
+        internal fun sanitizeFiniteDouble(value: Double): Double =
+            if (value.isFinite()) value else 0.0
+
+        internal fun sanitizeFiniteFloat(value: Float): Float =
+            if (value.isFinite()) value else 0f
+
+        internal fun sanitizeCsvField(raw: String): String =
+            raw.replace('"', '\'').replace('\r', ' ').replace('\n', ' ')
+
+        internal fun formatBackupCsv(sessions: List<WorkoutSession>): String {
+            val sb = StringBuilder(4096)
+            sb.append("date_utc,mode,jumps,duration_sec,avg_rpm,peak_rpm,calories_kcal,best_streak,trips,form_score,beat_sync_pct,bpm,combos,rope_type,tricks\n")
+            val fmt = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).apply {
+                timeZone = TimeZone.getTimeZone("UTC")
+            }
+            for (s in sessions) {
+                val tricksStr = s.moveBreakdown.entries.joinToString(";") { "${it.key}:${it.value}" }
+                sb.append(fmt.format(Date(s.timestampMillis))).append(',')
+                    .append('"').append(sanitizeCsvField(s.modeLabel)).append('"').append(',')
+                    .append(s.jumpCount).append(',')
+                    .append(s.durationMs / 1000L).append(',')
+                    .append(s.averageRpm).append(',')
+                    .append(s.peakRpm).append(',')
+                    .append(String.format(Locale.US, "%.1f", sanitizeFiniteDouble(s.estimatedCalories))).append(',')
+                    .append(s.bestStreak).append(',')
+                    .append(s.trips).append(',')
+                    .append(s.formScore).append(',')
+                    .append(s.beatSyncScore).append(',')
+                    .append(s.detectedBpm).append(',')
+                    .append(s.comboCount).append(',')
+                    .append('"').append(sanitizeCsvField(s.ropeTypeLabel)).append('"').append(',')
+                    .append('"').append(sanitizeCsvField(tricksStr)).append('"').append('\n')
+            }
+            return sb.toString()
         }
 
         internal fun parseWorkoutModeType(raw: String?): WorkoutModeType {
@@ -334,7 +363,7 @@ class WorkoutHistoryRepository(
                 totalSessions = sessions.size,
                 totalJumps = sessions.sumOf { it.jumpCount },
                 totalDurationMs = sessions.sumOf { it.durationMs },
-                totalCalories = sessions.sumOf { it.estimatedCalories },
+                totalCalories = sessions.sumOf { sanitizeFiniteDouble(it.estimatedCalories) },
                 allTimeBestStreak = sessions.maxOf { it.bestStreak },
                 activeDayStreak = dayStreak,
                 todayJumps = todayJumps,

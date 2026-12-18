@@ -104,7 +104,7 @@ class WorkoutSqliteStore(context: Context) : SQLiteOpenHelper(
             put("duration_ms", session.durationMs)
             put("average_rpm", session.averageRpm)
             put("peak_rpm", session.peakRpm)
-            put("calories", session.estimatedCalories)
+            put("calories", WorkoutHistoryRepository.sanitizeFiniteDouble(session.estimatedCalories))
             put("best_streak", session.bestStreak)
             put("trips", session.trips)
             put("form_score", session.formScore)
@@ -113,9 +113,9 @@ class WorkoutSqliteStore(context: Context) : SQLiteOpenHelper(
             put("combo_count", session.comboCount)
             put("rope_type", session.ropeTypeLabel)
             put("moves_json", movesJson)
-            put("avg_height_cm", session.avgJumpHeightCm)
+            put("avg_height_cm", WorkoutHistoryRepository.sanitizeFiniteFloat(session.avgJumpHeightCm))
             put("avg_gct_ms", session.avgGctMs)
-            put("avg_rsi", session.avgRsi)
+            put("avg_rsi", WorkoutHistoryRepository.sanitizeFiniteFloat(session.avgRsi))
             put("post_bpm", session.postWorkoutBpm)
             put("hrr60_drop", session.hrr60DropBpm)
             put("top_trip_cause", session.topTripCause)
@@ -133,11 +133,12 @@ class WorkoutSqliteStore(context: Context) : SQLiteOpenHelper(
     }
 
     fun loadAllSessions(limit: Int = 5_000): List<WorkoutSession> {
+        val safeLimit = limit.coerceIn(1, 5_000)
         val out = ArrayList<WorkoutSession>()
         val db = readableDatabase
         db.rawQuery(
             "SELECT * FROM $TABLE_SESSIONS ORDER BY timestamp_ms DESC LIMIT ?",
-            arrayOf(limit.toString())
+            arrayOf(safeLimit.toString())
         ).use { c ->
             val sourceColIdx = c.getColumnIndex("session_source")
             while (c.moveToNext()) {
@@ -202,17 +203,18 @@ class WorkoutSqliteStore(context: Context) : SQLiteOpenHelper(
      */
     fun migrateIfEmpty(legacySessions: List<WorkoutSession>) {
         if (legacySessions.isEmpty()) return
-        val db = readableDatabase
-        val count = db.rawQuery("SELECT COUNT(*) FROM $TABLE_SESSIONS", null).use { c ->
-            if (c.moveToFirst()) c.getInt(0) else 0
-        }
-        if (count > 0) return
-        writableDatabase.beginTransaction()
+        val db = writableDatabase
+        db.beginTransaction()
         try {
-            for (s in legacySessions) upsertSession(s)
-            writableDatabase.setTransactionSuccessful()
+            val count = db.rawQuery("SELECT COUNT(*) FROM $TABLE_SESSIONS", null).use { c ->
+                if (c.moveToFirst()) c.getInt(0) else 0
+            }
+            if (count == 0) {
+                for (s in legacySessions) upsertSession(s)
+                db.setTransactionSuccessful()
+            }
         } finally {
-            writableDatabase.endTransaction()
+            db.endTransaction()
         }
     }
 }
