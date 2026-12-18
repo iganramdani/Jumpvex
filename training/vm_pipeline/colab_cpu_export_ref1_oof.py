@@ -36,7 +36,11 @@ def _roc_auc_pure(y_true: list[int], y_score: list[float]) -> float:
 
 
 def main() -> int:
-    out_dir = pathlib.Path("/content/drive/MyDrive/Jumpvex/JGT_v13_Out")
+    import os
+    out_dir = next(
+        (pathlib.Path(r) for r, _, _ in os.walk("/content/drive/MyDrive", followlinks=True) if pathlib.Path(r).name == "JGT_v13_Out"),
+        pathlib.Path("/content/drive/MyDrive/Jumpvex/jgt/JGT_v13_Out"),
+    )
     assert out_dir.is_dir(), f"Drive folder not found: {out_dir}. Run: colab drivemount -s jvx_cpu"
 
     cache = torch.load(out_dir / "jgt_v13_feats_cache.pt", map_location="cpu", weights_only=False)

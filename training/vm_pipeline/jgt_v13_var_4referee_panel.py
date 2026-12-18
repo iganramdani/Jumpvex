@@ -403,7 +403,7 @@ def main() -> int:
         default=pathlib.Path("training/experiments/logs/ref23_kaggle_cpu"),
     )
     ap.add_argument("--ref3-oof", type=pathlib.Path, default=None)
-    ap.add_argument("--ref1-oof", type=pathlib.Path, default=None)
+    ap.add_argument("--ref1-oof", type=pathlib.Path, default=pathlib.Path("training/experiments/logs/jgt_ref1_cpu/jgt_v13_referee1_oof.json"))
     ap.add_argument("--config", type=pathlib.Path, default=None)
     ap.add_argument(
         "--out",
