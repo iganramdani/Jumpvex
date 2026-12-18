@@ -1,0 +1,45 @@
+{
+  "version": "jgt_v13_var_4referee_panel_v1",
+  "description": "Single Source of Truth configuration for Jumpvex JGT-v13 Full 4-Referee Cloud VAR Panel (Pose + Wrist-Crop Handle Eyes + Audio Whip Ears + Full-Frame DINOv2+RAFT Wide Vision).",
+  "referees": {
+    "ref1_pose": {
+      "name": "JGT-v13 Pose & Symmetry (37-ch)",
+      "verified_core170_oof_auroc": 0.9771,
+      "verified_full1656_oof_auroc": 0.9971,
+      "base_weight": 0.35
+    },
+    "ref2_eyes": {
+      "name": "JGT-v13 Referee 2 v2 Wrist-Crop Handle (MobileNetV3-Small)",
+      "verified_pooled_oof_auroc": 0.956882,
+      "base_weight": 0.27,
+      "min_confidence_floor": 0.25
+    },
+    "ref3_ears": {
+      "name": "JGT-v13 Referee 3 Audio Whip & Slap (Log-Mel CNN)",
+      "verified_pooled_oof_auroc": 0.8045,
+      "base_weight": 0.08,
+      "min_confidence_floor": 0.0
+    },
+    "ref4_dinoraft": {
+      "name": "JGT-v13 Referee 4 Full-Frame DINOv2-Small + RAFT-Small",
+      "verified_mean_fold_auroc": 0.974451,
+      "verified_pooled_oof_auroc": 0.975908,
+      "base_weight": 0.30
+    }
+  },
+  "ropeless_veto_guard": {
+    "enabled": true,
+    "eyes_scale_confidence_min": 0.70,
+    "eyes_handle_prob_max": 0.15,
+    "dual_vision_eyes_max": 0.25,
+    "dual_vision_dinoraft_max": 0.15,
+    "dinoraft_override_prob_min": 0.85,
+    "ears_override_confidence_min": 0.35,
+    "ears_override_whip_prob_min": 0.55,
+    "veto_cap_prob": 0.20
+  },
+  "verdict_thresholds": {
+    "gold_positive_min": 0.75,
+    "gold_hard_negative_max": 0.25
+  }
+}
