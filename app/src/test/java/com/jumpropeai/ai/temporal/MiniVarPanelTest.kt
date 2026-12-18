@@ -230,4 +230,80 @@ class MiniVarPanelTest {
         assertEquals(MiniVarStatus.VERIFIED, res.status)
         assertFalse(res.ropelessVeto)
     }
+
+    @Test
+    fun dualVetoGlobalGatekeeperVetoesHandleHoldingNonJump() {
+        val meta = ModelCalibrationMeta()
+        val res = MiniVarDecisionGate.evaluate(
+            poseProb = 0.85f,
+            handleProb = 0.90f,
+            eyeScaleConfidence = 0.85f,
+            whipProb = 0.40f,
+            audioConfidence = 0.50f,
+            meta = meta,
+            cropsSampled = 12,
+            audioWindowsSampled = 6,
+            globalGateProb = 0.2714f
+        )
+        assertEquals(MiniVarStatus.ROPELESS_VETO, res.status)
+        assertTrue(res.ropelessVeto)
+        assertEquals(0.2714f, res.globalGateProb!!, 1e-4f)
+        assertTrue(res.vetoReason.contains("Global Gatekeeper"))
+    }
+
+    @Test
+    fun dualVetoGlobalGatekeeperVetoesEvenInPoseOnlyMode() {
+        val meta = ModelCalibrationMeta(miniVarEnabled = true)
+        val res = MiniVarDecisionGate.evaluate(
+            poseProb = 0.80f,
+            handleProb = null,
+            eyeScaleConfidence = 0f,
+            whipProb = null,
+            audioConfidence = 0f,
+            meta = meta,
+            globalGateProb = 0.12f
+        )
+        assertEquals(MiniVarStatus.ROPELESS_VETO, res.status)
+        assertTrue(res.ropelessVeto)
+        assertEquals(0.12f, res.globalGateProb!!, 1e-4f)
+    }
+
+    @Test
+    fun dualVetoStrongEyesStillCatchesRopelessBoxingWhenGlobalGateHigh() {
+        val meta = ModelCalibrationMeta()
+        val res = MiniVarDecisionGate.evaluate(
+            poseProb = 0.94f,
+            handleProb = 0.05f,
+            eyeScaleConfidence = 0.72f,
+            whipProb = 0.70f,
+            audioConfidence = 0.80f,
+            meta = meta,
+            cropsSampled = 16,
+            audioWindowsSampled = 8,
+            globalGateProb = 0.9293f
+        )
+        assertEquals(MiniVarStatus.ROPELESS_VETO, res.status)
+        assertTrue(res.ropelessVeto)
+        assertTrue(res.vetoReason.contains("overrides audio"))
+    }
+
+    @Test
+    fun dualVetoAllowsGenuinePositiveJumpRopeClip() {
+        val meta = ModelCalibrationMeta.fromJson("""{"studio_global_gate_threshold": 0.48}""")
+        assertEquals(0.48f, meta.studioGlobalGateThreshold, 1e-4f)
+        val res = MiniVarDecisionGate.evaluate(
+            poseProb = 0.95f,
+            handleProb = 0.88f,
+            eyeScaleConfidence = 0.80f,
+            whipProb = 0.75f,
+            audioConfidence = 0.85f,
+            meta = meta,
+            cropsSampled = 16,
+            audioWindowsSampled = 8,
+            globalGateProb = 0.95f
+        )
+        assertEquals(MiniVarStatus.VERIFIED, res.status)
+        assertFalse(res.ropelessVeto)
+        assertEquals(0.95f, res.globalGateProb!!, 1e-4f)
+    }
 }

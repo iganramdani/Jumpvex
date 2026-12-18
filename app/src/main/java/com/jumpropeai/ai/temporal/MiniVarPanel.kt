@@ -47,7 +47,8 @@ data class MiniVarSummary(
     val cropsSampled: Int = 0,
     val audioWindowsSampled: Int = 0,
     val usedCache: Boolean = false,
-    val vetoReason: String = ""
+    val vetoReason: String = "",
+    val globalGateProb: Float? = null
 ) {
     val hasEyes: Boolean get() = handleProb != null && handleProb.isFinite()
     val hasEars: Boolean get() = whipProb != null && whipProb.isFinite() && audioConfidence > 0.05f
@@ -543,9 +544,12 @@ object MiniVarDecisionGate {
         meta: ModelCalibrationMeta,
         cropsSampled: Int = 0,
         audioWindowsSampled: Int = 0,
-        usedCache: Boolean = false
+        usedCache: Boolean = false,
+        globalGateProb: Float? = null
     ): MiniVarSummary {
         val pPose = if (poseProb.isFinite()) poseProb.coerceIn(0f, 1f) else 0.5f
+        val validGate = globalGateProb?.takeIf { it.isFinite() }?.coerceIn(0f, 1f)
+        val globalGateVeto = validGate != null && validGate < meta.studioGlobalGateThreshold
         val hasEyes = handleProb != null && handleProb.isFinite()
         val cEyes = if (eyeScaleConfidence.isFinite()) eyeScaleConfidence.coerceIn(0f, 1f) else 0f
         val cEars = if (audioConfidence.isFinite()) audioConfidence.coerceIn(0f, 1f) else 0f
@@ -554,18 +558,24 @@ object MiniVarDecisionGate {
         val activeRefs = 1 + (if (hasEyes) 1 else 0) + (if (hasAudibleEars) 1 else 0)
         if (!meta.miniVarEnabled || (!hasEyes && !hasAudibleEars)) {
             return MiniVarSummary(
-                status = MiniVarStatus.POSE_ONLY,
+                status = if (globalGateVeto) MiniVarStatus.ROPELESS_VETO else MiniVarStatus.POSE_ONLY,
                 poseProb = pPose,
                 handleProb = handleProb?.takeIf { it.isFinite() }?.coerceIn(0f, 1f),
                 eyeScaleConfidence = cEyes,
                 whipProb = whipProb?.takeIf { it.isFinite() }?.coerceIn(0f, 1f),
                 audioConfidence = cEars,
-                fusedProb = pPose,
+                fusedProb = if (globalGateVeto) min(pPose, validGate!!) else pPose,
                 activeReferees = 1,
-                ropelessVeto = false,
+                ropelessVeto = globalGateVeto,
                 cropsSampled = cropsSampled,
                 audioWindowsSampled = audioWindowsSampled,
-                usedCache = usedCache
+                usedCache = usedCache,
+                vetoReason = if (globalGateVeto) {
+                    "Global Gatekeeper Veto: clip-level motion does not match active jump rope"
+                } else {
+                    ""
+                },
+                globalGateProb = validGate
             )
         }
 
@@ -585,11 +595,16 @@ object MiniVarDecisionGate {
         val strongEyesOverride = hasEyes &&
             pEyes <= meta.miniVarStrongEyesOverrideThreshold &&
             cEyes >= meta.miniVarStrongEyesOverrideMinScale
-        val triggerVeto = eyesClearRopeless && (earsAgreeOrUnavailable || strongEyesOverride)
+        val eyesVeto = eyesClearRopeless && (earsAgreeOrUnavailable || strongEyesOverride)
+        val triggerVeto = globalGateVeto || eyesVeto
 
         val status = if (triggerVeto) MiniVarStatus.ROPELESS_VETO else MiniVarStatus.VERIFIED
         val reason = if (triggerVeto) {
             when {
+                globalGateVeto && eyesVeto ->
+                    "Dual Veto: clip-level gatekeeper and wrist vision confirm non-skipping clip"
+                globalGateVeto ->
+                    "Global Gatekeeper Veto: clip-level motion does not match active jump rope"
                 hasAudibleEars && !earsAgreeOrUnavailable && strongEyesOverride ->
                     "Ropeless Veto: strong close-up eyes confirm no handle (overrides audio)"
                 hasAudibleEars ->
@@ -607,13 +622,14 @@ object MiniVarDecisionGate {
             eyeScaleConfidence = cEyes,
             whipProb = if (hasAudibleEars) pEars else null,
             audioConfidence = cEars,
-            fusedProb = fused,
+            fusedProb = if (globalGateVeto) min(fused, validGate!!) else fused,
             activeReferees = activeRefs,
             ropelessVeto = triggerVeto,
             cropsSampled = cropsSampled,
             audioWindowsSampled = audioWindowsSampled,
             usedCache = usedCache,
-            vetoReason = reason
+            vetoReason = reason,
+            globalGateProb = validGate
         )
     }
 }
@@ -658,7 +674,8 @@ object MiniVarCacheStore {
     fun read(
         file: File,
         poseProb: Float,
-        meta: ModelCalibrationMeta
+        meta: ModelCalibrationMeta,
+        globalGateProb: Float? = null
     ): MiniVarSummary? {
         if (!file.isFile) return null
         return runCatching {
@@ -686,7 +703,8 @@ object MiniVarCacheStore {
                 meta = meta,
                 cropsSampled = crops,
                 audioWindowsSampled = audioWins,
-                usedCache = true
+                usedCache = true,
+                globalGateProb = globalGateProb
             )
         }.getOrNull()
     }

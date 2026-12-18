@@ -488,21 +488,40 @@ if HAS_TORCH:
     import torch as _torch
     from torch import nn as _nn
 
+    def model_supports_clip_gate(model: Any) -> bool:
+        """Return True when a Studio fold model exposes an active global_gatekeeper head."""
+        return (
+            bool(getattr(model, "global_gatekeeper", False))
+            and getattr(model, "clip_gate_attn", None) is not None
+            and getattr(model, "clip_gate_head", None) is not None
+            and callable(getattr(model, "forward_diagnostics", None))
+        )
+
     class StudioEnsembleWrapper(_nn.Module):
-        """Fused single-graph multi-fold Studio ensemble preserving [B, T, in_ch] -> [B, T, out_ch]."""
+        """Fused single-graph multi-fold Studio ensemble preserving [B, T, in_ch] -> [B, T, out_ch].
+
+        When `export_clip_gate=True`, emits a second clip-level output `clip_gate_prob` of shape
+        `[B, 1]` containing the weighted fold-mean sigmoid probability from `global_gatekeeper`.
+        """
 
         def __init__(
             self,
             models: Sequence[_nn.Module],
             weights: Sequence[float] | None = None,
             mode: str = "logit_avg",
+            export_clip_gate: bool = False,
         ) -> None:
             super().__init__()
             if mode not in VALID_MODES:
                 raise ValueError(f"Unsupported ensemble mode '{mode}'; expected one of {VALID_MODES}")
             model_list = list(models)
             norm_w = normalize_ensemble_weights(len(model_list), weights)
+            if export_clip_gate and not all(model_supports_clip_gate(m) for m in model_list):
+                raise ValueError(
+                    "export_clip_gate=True requires all fold models to have global_gatekeeper enabled"
+                )
             self.mode = mode
+            self.export_clip_gate = bool(export_clip_gate)
             self.models = _nn.ModuleList()
             for model in model_list:
                 model.eval()
@@ -514,12 +533,22 @@ if HAS_TORCH:
                 _torch.tensor(norm_w, dtype=_torch.float32),
             )
 
-        def forward(self, features: _torch.Tensor) -> _torch.Tensor:
+        def forward(self, features: _torch.Tensor) -> _torch.Tensor | tuple[_torch.Tensor, _torch.Tensor]:
             clean = _torch.nan_to_num(features, nan=0.0, posinf=8.0, neginf=-8.0)
+            gate_prob_sum: _torch.Tensor | None = None
             if self.mode == "logit_avg":
                 fused: _torch.Tensor | None = None
                 for idx, model in enumerate(self.models):
-                    raw_logits = model(clean)
+                    if self.export_clip_gate:
+                        diag = model.forward_diagnostics(clean)
+                        raw_logits = diag["final_logits"]
+                        raw_gate = _torch.nan_to_num(
+                            diag["gate_prob"], nan=0.5, posinf=1.0, neginf=0.0
+                        ).clamp(0.0, 1.0)
+                        g_term = raw_gate * self.fold_weights[idx]
+                        gate_prob_sum = g_term if gate_prob_sum is None else (gate_prob_sum + g_term)
+                    else:
+                        raw_logits = model(clean)
                     safe_logits = _torch.nan_to_num(
                         raw_logits,
                         nan=0.0,
@@ -529,12 +558,25 @@ if HAS_TORCH:
                     term = safe_logits * self.fold_weights[idx]
                     fused = term if fused is None else (fused + term)
                 assert fused is not None
-                return fused.clamp(-LOGIT_CLIP_LIMIT, LOGIT_CLIP_LIMIT)
+                out_logits = fused.clamp(-LOGIT_CLIP_LIMIT, LOGIT_CLIP_LIMIT)
+                if self.export_clip_gate:
+                    assert gate_prob_sum is not None
+                    return out_logits, gate_prob_sum.clamp(0.0, 1.0)
+                return out_logits
 
             # Probability-space averaging with opset-17-native log(p / (1 - p)) conversion.
             prob_sum: _torch.Tensor | None = None
             for idx, model in enumerate(self.models):
-                raw_logits = model(clean)
+                if self.export_clip_gate:
+                    diag = model.forward_diagnostics(clean)
+                    raw_logits = diag["final_logits"]
+                    raw_gate = _torch.nan_to_num(
+                        diag["gate_prob"], nan=0.5, posinf=1.0, neginf=0.0
+                    ).clamp(0.0, 1.0)
+                    g_term = raw_gate * self.fold_weights[idx]
+                    gate_prob_sum = g_term if gate_prob_sum is None else (gate_prob_sum + g_term)
+                else:
+                    raw_logits = model(clean)
                 safe_logits = _torch.nan_to_num(
                     raw_logits,
                     nan=0.0,
@@ -545,7 +587,11 @@ if HAS_TORCH:
                 prob_sum = prob if prob_sum is None else (prob_sum + prob)
             assert prob_sum is not None
             clamped_p = prob_sum.clamp(min=PROB_EPS, max=1.0 - PROB_EPS)
-            return _torch.log(clamped_p / (1.0 - clamped_p))
+            out_logits = _torch.log(clamped_p / (1.0 - clamped_p))
+            if self.export_clip_gate:
+                assert gate_prob_sum is not None
+                return out_logits, gate_prob_sum.clamp(0.0, 1.0)
+            return out_logits
 
 else:
 
@@ -560,6 +606,7 @@ def verify_ensemble_budget(
     onnx_path: str | Path,
     *,
     reference_fn: Callable[[np.ndarray], np.ndarray] | None = None,
+    reference_gate_fn: Callable[[np.ndarray], np.ndarray] | None = None,
     reference_outputs: dict[int, np.ndarray] | None = None,
     session_runner: Callable[[np.ndarray], np.ndarray] | None = None,
     in_ch: int = DEFAULT_IN_CHANNELS,
@@ -607,8 +654,10 @@ def verify_ensemble_budget(
         )
 
     runner = session_runner
+    gate_runner: Callable[[np.ndarray], np.ndarray] | None = None
     input_name = "features"
     output_name = "logits"
+    output_names_found: list[str] = [output_name]
     if runner is None:
         onnx_mod = _optional_onnx()
         if onnx_mod is not None:
@@ -621,8 +670,13 @@ def verify_ensemble_budget(
         try:
             sess = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"])
             input_name = sess.get_inputs()[0].name
-            output_name = sess.get_outputs()[0].name
+            output_names_found = [o.name for o in sess.get_outputs()]
+            output_name = output_names_found[0]
             runner = lambda arr: np.asarray(sess.run([output_name], {input_name: arr})[0], dtype=np.float32)
+            if "clip_gate_prob" in output_names_found:
+                gate_runner = lambda arr: np.asarray(
+                    sess.run(["clip_gate_prob"], {input_name: arr})[0], dtype=np.float32
+                )
         except Exception as exc:
             errors.append(f"ONNX Runtime session initialization failed: {exc}")
 
@@ -630,6 +684,7 @@ def verify_ensemble_budget(
     output_shapes: dict[int, list[int]] = {}
     observed_out_ch: int | None = expected_out_ch
     max_observed_diff: float | None = None
+    max_gate_diff: float | None = None
 
     if runner is not None:
         rng = np.random.default_rng(seed)
@@ -686,15 +741,42 @@ def verify_ensemble_budget(
                             f"Parity drift at T={t_len}: max_abs_diff={diff:.3e} > limit {float(max_diff):.3e}"
                         )
 
+            if gate_runner is not None:
+                try:
+                    gate_out = np.asarray(gate_runner(sample_x), dtype=np.float32)
+                    if gate_out.shape != (1, 1):
+                        errors.append(
+                            f"Unexpected clip_gate_prob shape at T={t_len}: got {tuple(gate_out.shape)}, expected (1, 1)"
+                        )
+                    elif not np.isfinite(gate_out).all():
+                        errors.append(f"Non-finite clip_gate_prob at T={t_len}")
+                    elif float(gate_out[0, 0]) < -1e-5 or float(gate_out[0, 0]) > 1.0 + 1e-5:
+                        errors.append(
+                            f"Out-of-range clip_gate_prob at T={t_len}: {float(gate_out[0, 0]):.6f}"
+                        )
+                    elif reference_gate_fn is not None:
+                        ref_gate = np.asarray(reference_gate_fn(sample_x), dtype=np.float32)
+                        g_diff = float(np.max(np.abs(gate_out.astype(np.float64) - ref_gate.astype(np.float64))))
+                        max_gate_diff = g_diff if max_gate_diff is None else max(max_gate_diff, g_diff)
+                        if g_diff > float(max_diff):
+                            errors.append(
+                                f"clip_gate_prob parity drift at T={t_len}: max_abs_diff={g_diff:.3e} > limit {float(max_diff):.3e}"
+                            )
+                except Exception as exc:
+                    errors.append(f"clip_gate_prob inference failed at T={t_len}: {exc}")
+
     report = {
         "passed": len(errors) == 0,
         "onnx_path": str(path),
         "input_name": input_name,
         "output_name": output_name,
+        "output_names": output_names_found,
+        "has_clip_gate": "clip_gate_prob" in output_names_found,
         "file_size_bytes": file_size_bytes,
         "file_size_mb": round(file_size_mb, 4),
         "max_mb": float(max_mb),
         "max_abs_diff": None if max_observed_diff is None else float(max_observed_diff),
+        "max_gate_abs_diff": None if max_gate_diff is None else float(max_gate_diff),
         "max_diff_limit": float(max_diff),
         "tested_lengths": tested_lengths,
         "output_shapes": output_shapes,
@@ -717,11 +799,26 @@ def export_fused_ensemble_onnx(
     max_mb: float = DEFAULT_MAX_SIZE_MB,
     max_diff: float = DEFAULT_MAX_PARITY_DIFF,
     verify_lengths: Sequence[int] = DEFAULT_VERIFY_LENGTHS,
+    export_clip_gate: bool | None = None,
 ) -> dict[str, Any]:
-    """Export K Studio fold models into a single ONNX opset-17 graph and verify budget."""
+    """Export K Studio fold models into a single ONNX opset-17 graph and verify budget.
+
+    When `export_clip_gate` is None (default), auto-enables a backward-compatible second output
+    `clip_gate_prob` (`[B, 1]`) whenever all fold models expose an active `global_gatekeeper` head.
+    """
     torch = _require_torch()
     model_list = list(models)
-    wrapper = StudioEnsembleWrapper(model_list, weights=weights, mode=mode).cpu().eval()
+    effective_clip_gate = (
+        all(model_supports_clip_gate(m) for m in model_list)
+        if export_clip_gate is None
+        else bool(export_clip_gate)
+    )
+    wrapper = StudioEnsembleWrapper(
+        model_list,
+        weights=weights,
+        mode=mode,
+        export_clip_gate=effective_clip_gate,
+    ).cpu().eval()
 
     if in_ch is None:
         first_model = model_list[0]
@@ -735,19 +832,21 @@ def export_fused_ensemble_onnx(
 
     dummy_input = torch.zeros((1, 64, int(in_ch)), dtype=torch.float32)
     with torch.no_grad():
-        dummy_out = wrapper(dummy_input)
+        dummy_raw = wrapper(dummy_input)
+    dummy_out = dummy_raw[0] if effective_clip_gate else dummy_raw
     expected_out_ch = int(dummy_out.shape[-1])
 
     onnx_kwargs: dict[str, Any] = {}
     if "dynamo" in inspect.signature(torch.onnx.export).parameters:
         onnx_kwargs["dynamo"] = False
 
+    out_names = ["logits", "clip_gate_prob"] if effective_clip_gate else ["logits"]
     torch.onnx.export(
         wrapper,
         dummy_input,
         str(out_file),
         input_names=["features"],
-        output_names=["logits"],
+        output_names=out_names,
         dynamic_axes={"features": {1: "seq_len"}, "logits": {1: "seq_len"}},
         opset_version=int(opset_version),
         **onnx_kwargs,
@@ -760,6 +859,8 @@ def export_fused_ensemble_onnx(
         "weights": [float(v) for v in wrapper.fold_weights.detach().cpu().tolist()],
         "in_ch": int(in_ch),
         "out_ch": expected_out_ch,
+        "output_names": out_names,
+        "has_clip_gate": effective_clip_gate,
         "opset_version": int(opset_version),
     }
 
@@ -767,11 +868,20 @@ def export_fused_ensemble_onnx(
         def _pt_reference(sample_np: np.ndarray) -> np.ndarray:
             with torch.no_grad():
                 tensor_in = torch.from_numpy(sample_np)
-                return wrapper(tensor_in).cpu().numpy().astype(np.float32)
+                out = wrapper(tensor_in)
+                logits_t = out[0] if effective_clip_gate else out
+                return logits_t.cpu().numpy().astype(np.float32)
+
+        def _pt_gate_reference(sample_np: np.ndarray) -> np.ndarray:
+            with torch.no_grad():
+                tensor_in = torch.from_numpy(sample_np)
+                out = wrapper(tensor_in)
+                return out[1].cpu().numpy().astype(np.float32)
 
         verification = verify_ensemble_budget(
             out_file,
             reference_fn=_pt_reference,
+            reference_gate_fn=_pt_gate_reference if effective_clip_gate else None,
             in_ch=int(in_ch),
             expected_out_ch=expected_out_ch,
             max_mb=max_mb,

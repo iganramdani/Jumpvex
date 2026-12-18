@@ -249,7 +249,12 @@ private class TopologyAwareOnnxRunner(
         ) == null
     }
 
+    @Volatile
+    var lastGlobalGateProb: Float? = null
+        private set
+
     fun analyzeSequence(features: List<FeatureFrame>): List<TemporalOutput> {
+        lastGlobalGateProb = null
         val n = features.size
         if (n == 0 || isClosed) return emptyList()
         val cIn = if (inputChannels > 0) inputChannels else FeatureFrame.NUM_CHANNELS
@@ -262,6 +267,7 @@ private class TopologyAwareOnnxRunner(
         val flat = FloatArray(maxChunkLen * cIn)
 
         val step = chunkFrames - 2 * overlapFrames
+        var maxGateProb = -1f
         var start = 0
         while (start < n) {
             val end = min(n, start + chunkFrames)
@@ -317,6 +323,17 @@ private class TopologyAwareOnnxRunner(
                                 for (k in 0 until cOut) dst[k] += outBuf.get(base + k) * w
                                 weights[globalIdx] += w
                             }
+                            if (results.size() >= 2) {
+                                val gateTensor = results[1] as? OnnxTensor
+                                val gateBuf = gateTensor?.floatBuffer
+                                if (gateBuf != null && gateBuf.remaining() >= 1) {
+                                    val gp = gateBuf.get(0)
+                                    if (gp.isFinite()) {
+                                        val clamped = gp.coerceIn(0f, 1f)
+                                        if (clamped > maxGateProb) maxGateProb = clamped
+                                    }
+                                }
+                            }
                         }
                     }
                     false
@@ -334,6 +351,7 @@ private class TopologyAwareOnnxRunner(
             for (k in 0 until cOut) row[k] *= invW
             outputs.add(TemporalOutput.fromRawOutputs(features[i].timestampMs, row, isDegraded = false))
         }
+        lastGlobalGateProb = if (maxGateProb >= 0f) maxGateProb else null
         return outputs
     }
 
@@ -2250,6 +2268,7 @@ class VideoJumpAnalyzer(private val context: Context) {
             var studioOnnxPrimaryLoaded = false
             var onnxInputFeatures: List<FeatureFrame> = collectedFeatures
             var onnxTemporals: List<TemporalOutput> = emptyList()
+            var studioGlobalGateProb: Float? = null
             val biNeuralPreds = if (!effectiveShuffle && useHeavyVar && collectedFeatures.isNotEmpty() &&
                 (collectedPoses.isNotEmpty() || usedSidecarFastPath)
             ) {
@@ -2264,9 +2283,13 @@ class VideoJumpAnalyzer(private val context: Context) {
                             // [AI-10] Resample 60 FPS / 24 FPS / VFR videos onto fixed 33.3 ms (30 FPS) grid
                             onnxInputFeatures = KinematicSignalExtractor.resampleSequenceTo30Fps(collectedFeatures)
                             onnxTemporals = if (topoOnnx != null) {
-                                topoOnnx.analyzeSequence(onnxInputFeatures)
+                                val res = topoOnnx.analyzeSequence(onnxInputFeatures)
+                                studioGlobalGateProb = topoOnnx.lastGlobalGateProb
+                                res
                             } else {
-                                fallbackOnnx!!.analyzeSequence(onnxInputFeatures)
+                                val res = fallbackOnnx!!.analyzeSequence(onnxInputFeatures)
+                                studioGlobalGateProb = fallbackOnnx.lastGlobalGateProb
+                                res
                             }
                             if (onnxTemporals.isNotEmpty() && onnxTemporals.size == onnxInputFeatures.size) {
                                 studioOnnxPrimaryLoaded = true
@@ -2510,7 +2533,7 @@ class VideoJumpAnalyzer(private val context: Context) {
                     }
 
                     val cachedVar = if (usedSidecarFastPath) {
-                        MiniVarCacheStore.read(miniVarCacheFile, poseSignalProb, calibMeta)
+                        MiniVarCacheStore.read(miniVarCacheFile, poseSignalProb, calibMeta, studioGlobalGateProb)
                     } else {
                         null
                     }
@@ -2557,7 +2580,8 @@ class VideoJumpAnalyzer(private val context: Context) {
                             meta = calibMeta,
                             cropsSampled = miniVarCollector.cropCount(),
                             audioWindowsSampled = miniVarCollector.audioWindowCount(),
-                            usedCache = false
+                            usedCache = false,
+                            globalGateProb = studioGlobalGateProb
                         )
                         if (evaluated.hasEyes || evaluated.hasEars) {
                             sidecarDir.mkdirs()

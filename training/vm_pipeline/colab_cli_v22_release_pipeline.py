@@ -626,6 +626,7 @@ def main() -> int:
         "mini_var_max_ears_for_veto": 0.35,
         "mini_var_strong_eyes_override_threshold": 0.12,
         "mini_var_strong_eyes_override_min_scale": 0.40,
+        "studio_global_gate_threshold": 0.50,
         "channel_schema_sha256": tv.CHANNEL_SCHEMA_SHA256_PREFIX.hex(),
     }
     _atomic_write_json(models_out / "model_meta.json", model_meta)

@@ -498,5 +498,68 @@ class TestTorchStudioEnsembleExport(unittest.TestCase):
             self.assertLessEqual(ver["max_abs_diff"], DEFAULT_MAX_PARITY_DIFF)
 
 
+    def test_dual_veto_clip_gate_prob_onnx_export_and_parity(self) -> None:
+        import onnxruntime as ort
+        import torch
+        from train_v20 import StudioModernTcn
+
+        torch.manual_seed(77)
+        folds = []
+        for idx, bias_val in enumerate((-4.0, 2.0)):
+            torch.manual_seed(200 + idx)
+            m = StudioModernTcn(
+                in_ch=DEFAULT_IN_CHANNELS,
+                out_ch=DEFAULT_OUT_CHANNELS,
+                hidden=32,
+                global_gatekeeper=True,
+                gate_bias_scale=0.0,
+            ).eval()
+            with torch.no_grad():
+                m.clip_gate_head[-1].weight.zero_()
+                m.clip_gate_head[-1].bias.fill_(bias_val)
+            folds.append(m)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out_onnx = Path(tmp) / "dual_veto_2fold.onnx"
+            result = export_fused_ensemble_onnx(
+                folds,
+                out_onnx,
+                mode="logit_avg",
+                verify=True,
+                max_mb=DEFAULT_MAX_SIZE_MB,
+                max_diff=DEFAULT_MAX_PARITY_DIFF,
+                verify_lengths=(1, 32, 192),
+            )
+            self.assertTrue(result["has_clip_gate"])
+            self.assertEqual(result["output_names"], ["logits", "clip_gate_prob"])
+            ver = result["verification"]
+            self.assertTrue(ver["passed"], msg=f"Verification failed: {ver}")
+            self.assertTrue(ver["has_clip_gate"])
+            self.assertLessEqual(ver["max_abs_diff"], DEFAULT_MAX_PARITY_DIFF)
+            self.assertLessEqual(ver["max_gate_abs_diff"], DEFAULT_MAX_PARITY_DIFF)
+
+            # Verify exact fold-mean sigmoid probability: 0.5 * (sigmoid(-4) + sigmoid(2))
+            expected_gate = 0.5 * (1.0 / (1.0 + np.exp(4.0)) + 1.0 / (1.0 + np.exp(-2.0)))
+            sess = ort.InferenceSession(str(out_onnx), providers=["CPUExecutionProvider"])
+            sample_np = np.zeros((1, 48, DEFAULT_IN_CHANNELS), dtype=np.float32)
+            logits_np, gate_np = sess.run(["logits", "clip_gate_prob"], {"features": sample_np})
+            self.assertEqual(logits_np.shape, (1, 48, DEFAULT_OUT_CHANNELS))
+            self.assertEqual(gate_np.shape, (1, 1))
+            self.assertAlmostEqual(float(gate_np[0, 0]), float(expected_gate), places=5)
+
+            # Explicit export_clip_gate=False must remain 1-output backward-compatible
+            out_legacy = Path(tmp) / "legacy_1out.onnx"
+            res_legacy = export_fused_ensemble_onnx(
+                folds,
+                out_legacy,
+                mode="logit_avg",
+                verify=True,
+                verify_lengths=(1, 32),
+                export_clip_gate=False,
+            )
+            self.assertFalse(res_legacy["has_clip_gate"])
+            self.assertEqual(res_legacy["output_names"], ["logits"])
+
+
 if __name__ == "__main__":
     unittest.main()

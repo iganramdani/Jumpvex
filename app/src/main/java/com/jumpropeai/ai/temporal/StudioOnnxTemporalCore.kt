@@ -215,6 +215,14 @@ class StudioOnnxTemporalCore private constructor(
         private set
 
     /**
+     * Optional clip-level sigmoid probability emitted by 2-output Studio ONNX ensembles
+     * (`clip_gate_prob`). Null when running legacy 1-output ONNX models or fallback paths.
+     */
+    @Volatile
+    var lastGlobalGateProb: Float? = null
+        private set
+
+    /**
      * [AI-12] Verifies the 8-byte `channel_schema_sha256` hex prefix from `model_meta.json`:
      * - For 24-ch v20/v21 models: requires a valid 16-hex-char prefix matching `CANONICAL_SCHEMA_HASH_HEX`.
      * - For legacy 20-ch `studio_temporal_v18.onnx`: backward-compatible when `expectedSchemaHex` is null/blank,
@@ -230,6 +238,7 @@ class StudioOnnxTemporalCore private constructor(
     }
 
     override fun analyzeSequence(features: List<FeatureFrame>): List<TemporalOutput> {
+        lastGlobalGateProb = null
         val n = features.size
         if (n == 0) return emptyList()
         val ortEnv = env
@@ -247,6 +256,7 @@ class StudioOnnxTemporalCore private constructor(
         val flat = FloatArray(maxChunkLen * cIn)
 
         val step = DEFAULT_CHUNK_FRAMES - 2 * DEFAULT_OVERLAP_FRAMES
+        var maxGateProb = -1f
         var start = 0
         while (start < n) {
             val end = min(n, start + DEFAULT_CHUNK_FRAMES)
@@ -303,6 +313,17 @@ class StudioOnnxTemporalCore private constructor(
                                 for (k in 0 until cOut) dst[k] += outBuf.get(base + k) * w
                                 weights[globalIdx] += w
                             }
+                            if (results.size() >= 2) {
+                                val gateTensor = results[1] as? OnnxTensor
+                                val gateBuf = gateTensor?.floatBuffer
+                                if (gateBuf != null && gateBuf.remaining() >= 1) {
+                                    val gp = gateBuf.get(0)
+                                    if (gp.isFinite()) {
+                                        val clamped = gp.coerceIn(0f, 1f)
+                                        if (clamped > maxGateProb) maxGateProb = clamped
+                                    }
+                                }
+                            }
                         }
                     }
                     false
@@ -322,6 +343,7 @@ class StudioOnnxTemporalCore private constructor(
             for (k in 0 until cOut) row[k] *= invW
             outputs.add(TemporalOutput.fromRawOutputs(features[i].timestampMs, row, isDegraded = false))
         }
+        lastGlobalGateProb = if (maxGateProb >= 0f) maxGateProb else null
         return outputs
     }
 
