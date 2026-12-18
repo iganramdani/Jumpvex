@@ -70,16 +70,16 @@ class TrickClassifier {
 
         // Unified Multiplicity Thresholds shared with KineticTrickCoach (zero threshold drift)
         const val UNIFIED_DU_FLIGHT_MS_WITH_PASSES = 240L
-        const val UNIFIED_DU_FLIGHT_MS_KINEMATIC = 260L
+        const val UNIFIED_DU_FLIGHT_MS_KINEMATIC = 310L
         const val UNIFIED_DU_AMP_RATIO_WITH_PASSES = 1.38f
-        const val UNIFIED_DU_AMP_RATIO_KINEMATIC = 1.48f
+        const val UNIFIED_DU_AMP_RATIO_KINEMATIC = 1.62f
         const val UNIFIED_DU_MIN_ABS_AMP = 0.10f
 
-        const val UNIFIED_TU_FLIGHT_MS_WITH_PASSES = 380L
-        const val UNIFIED_TU_FLIGHT_MS_KINEMATIC = 420L
-        const val UNIFIED_TU_AMP_RATIO_WITH_PASSES = 1.65f
-        const val UNIFIED_TU_AMP_RATIO_KINEMATIC = 1.85f
-        const val UNIFIED_TU_MIN_ABS_AMP = 0.14f
+        const val UNIFIED_TU_FLIGHT_MS_WITH_PASSES = 460L
+        const val UNIFIED_TU_FLIGHT_MS_KINEMATIC = 500L
+        const val UNIFIED_TU_AMP_RATIO_WITH_PASSES = 1.85f
+        const val UNIFIED_TU_AMP_RATIO_KINEMATIC = 2.05f
+        const val UNIFIED_TU_MIN_ABS_AMP = 0.16f
 
         const val UNIFIED_CRISS_CROSS_DEBOUNCE_FRAMES = 2
         const val UNIFIED_EB_2D_DEBOUNCE_FRAMES = 2

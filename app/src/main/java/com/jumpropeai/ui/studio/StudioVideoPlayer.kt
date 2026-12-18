@@ -176,6 +176,7 @@ fun StudioVideoPlayer(
     val ropePhaseSolver = remember(sourceUri) { RopePhaseKalmanSolver() }
     val poseDestRect = remember { RectF() }
     val poseBracketIndices = remember { IntArray(2) }
+    val videoClipTransform = remember { FloatArray(4) }
 
     LaunchedEffect(scrubTimeMs, isPlaying, isDraggingTimeline) {
         if (!isPlaying && !isDraggingTimeline) {
@@ -582,7 +583,14 @@ fun StudioVideoPlayer(
                                     timestampMs = tMs,
                                     fallbackAvgRpm = result?.averageRpm ?: 0
                                 )
-                                val drawRope = cadenceRpm > 0f || isAirborneNow
+                                // Only draw synthetic 3D rope arc in Skeleton-only mode (real video already shows the real rope)
+                                // and strictly while an active jump or rope-pass is within +-950ms (no ghost rope when idle).
+                                val activeEvents = result?.telemetryEvents
+                                val activePasses = result?.visualPassTimestampsMs
+                                val hasActiveJumpNow = isAirborneNow ||
+                                    (activeEvents != null && activeEvents.any { abs(it.timestampMs - tMs) <= 950L }) ||
+                                    (activePasses != null && activePasses.any { abs(it - tMs) <= 950L })
+                                val drawRope = !showVideoLayer && hasActiveJumpNow
                                 val thetaRad = if (drawRope) {
                                     if (isPlaying && ropePhaseSolver.omegaRadPerSec > 0.1f) {
                                         ropePhaseSolver.thetaRad
@@ -590,56 +598,84 @@ fun StudioVideoPlayer(
                                         computeDeterministicRopeThetaRad(
                                             timestampMs = tMs,
                                             cadenceRpm = if (cadenceRpm > 0f) cadenceRpm else 120f,
-                                            passes = result?.visualPassTimestampsMs,
-                                            events = result?.telemetryEvents
+                                            passes = activePasses,
+                                            events = activeEvents
                                         )
                                     }
                                 } else {
                                     0f
                                 }
 
+                                val hasVideoBounds = SkeletonCoordinateMapper.computeTransform(
+                                    imageWidth = frameA.imageWidth,
+                                    imageHeight = frameA.imageHeight,
+                                    destLeft = 0f,
+                                    destTop = 0f,
+                                    destWidth = size.width,
+                                    destHeight = size.height,
+                                    fitCenter = true,
+                                    outTransform = videoClipTransform
+                                )
+
                                 drawIntoCanvas { composeCanvas ->
                                     val nativeCanvas = composeCanvas.nativeCanvas
-                                    if (drawRope) {
-                                        skeletonRenderer.drawRopePhaseArc(
-                                            canvas = nativeCanvas,
-                                            width = size.width,
-                                            height = size.height,
-                                            frame = frameA,
-                                            thetaRad = thetaRad,
-                                            projection = RopeArcProjection.FRONT,
-                                            mirrorX = false,
-                                            fitCenter = true,
-                                            depthPass = -1
-                                        )
+                                    val savedLayer = if (hasVideoBounds) {
+                                        val s = nativeCanvas.save()
+                                        val ox = videoClipTransform[SkeletonCoordinateMapper.IDX_OFFSET_X]
+                                        val oy = videoClipTransform[SkeletonCoordinateMapper.IDX_OFFSET_Y]
+                                        val sw = videoClipTransform[SkeletonCoordinateMapper.IDX_SCALED_WIDTH]
+                                        val sh = videoClipTransform[SkeletonCoordinateMapper.IDX_SCALED_HEIGHT]
+                                        nativeCanvas.clipRect(ox, oy, ox + sw, oy + sh)
+                                        s
+                                    } else {
+                                        -1
                                     }
-                                    skeletonRenderer.drawInterpolated(
-                                        canvas = nativeCanvas,
-                                        frameA = frameA,
-                                        frameB = frameB,
-                                        timestampMs = tMs,
-                                        destRect = poseDestRect,
-                                        style = selectedSkeletonStyle,
-                                        isAirborne = isAirborneNow,
-                                        fitCenter = true,
-                                        isLiveFrontCamera = false,
-                                        isAsymmetryOrTripAlert = isTripAlert,
-                                        hologramOpacity = avatarOpacity,
-                                        signatureGender = selectedSignatureGender,
-                                        fadeAlpha = poseFadeAlpha
-                                    )
-                                    if (drawRope) {
-                                        skeletonRenderer.drawRopePhaseArc(
+                                    try {
+                                        if (drawRope) {
+                                            skeletonRenderer.drawRopePhaseArc(
+                                                canvas = nativeCanvas,
+                                                width = size.width,
+                                                height = size.height,
+                                                frame = frameA,
+                                                thetaRad = thetaRad,
+                                                projection = RopeArcProjection.FRONT,
+                                                mirrorX = false,
+                                                fitCenter = true,
+                                                depthPass = -1
+                                            )
+                                        }
+                                        skeletonRenderer.drawInterpolated(
                                             canvas = nativeCanvas,
-                                            width = size.width,
-                                            height = size.height,
-                                            frame = frameA,
-                                            thetaRad = thetaRad,
-                                            projection = RopeArcProjection.FRONT,
-                                            mirrorX = false,
+                                            frameA = frameA,
+                                            frameB = frameB,
+                                            timestampMs = tMs,
+                                            destRect = poseDestRect,
+                                            style = selectedSkeletonStyle,
+                                            isAirborne = isAirborneNow,
                                             fitCenter = true,
-                                            depthPass = 1
+                                            isLiveFrontCamera = false,
+                                            isAsymmetryOrTripAlert = isTripAlert,
+                                            hologramOpacity = avatarOpacity,
+                                            signatureGender = selectedSignatureGender,
+                                            fadeAlpha = poseFadeAlpha
                                         )
+                                        if (drawRope) {
+                                            skeletonRenderer.drawRopePhaseArc(
+                                                canvas = nativeCanvas,
+                                                width = size.width,
+                                                height = size.height,
+                                                frame = frameA,
+                                                thetaRad = thetaRad,
+                                                projection = RopeArcProjection.FRONT,
+                                                mirrorX = false,
+                                                fitCenter = true,
+                                                depthPass = 1
+                                            )
+                                        }
+                                    } finally {
+                                        if (savedLayer >= 0) {
+                                            nativeCanvas.restoreToCount(savedLayer)
+                                        }
                                     }
                                 }
                             }

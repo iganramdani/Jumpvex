@@ -1751,13 +1751,17 @@ class SkeletonStyleRenderer(
 
         val leftAnkle = frame.landmarks[BodyLandmark.LEFT_ANKLE]
         val rightAnkle = frame.landmarks[BodyLandmark.RIGHT_ANKLE]
+        val lAnkY = if (leftAnkle != null && leftAnkle.y.isFinite()) leftAnkle.y * invH else Float.NaN
+        val rAnkY = if (rightAnkle != null && rightAnkle.y.isFinite()) rightAnkle.y * invH else Float.NaN
         val ankleY = when {
-            leftAnkle != null && leftAnkle.y.isFinite() -> leftAnkle.y * invH
-            rightAnkle != null && rightAnkle.y.isFinite() -> rightAnkle.y * invH
-            else -> max(lwY, rwY) + 0.35f
+            lAnkY.isFinite() && rAnkY.isFinite() -> max(lAnkY, rAnkY)
+            lAnkY.isFinite() -> lAnkY
+            rAnkY.isFinite() -> rAnkY
+            else -> max(lwY, rwY) + 0.40f
         }
         val wristMidY = (lwY + rwY) * 0.5f
-        val ropeLen = (ankleY - wristMidY + 0.04f).coerceIn(0.18f, 0.75f)
+        // Ground-clearance below lowest shoe so the virtual rope clears underfoot instead of cutting across calves
+        val ropeLen = (ankleY - wristMidY + 0.07f).coerceIn(0.24f, 0.85f)
 
         computeRopeCatenary3D(
             leftWristX = lwX,
@@ -1794,12 +1798,12 @@ class SkeletonStyleRenderer(
 
         // Soft outer broadcast glow pass (Zero-GC reuse of ropeArcPaint)
         ropeArcPaint.strokeWidth = coreStroke * 2.1f
-        ropeArcPaint.color = withAlpha(CHROMA_SAFE_MINT, if (isFront) 68 else 26)
+        ropeArcPaint.color = withAlpha(CHROMA_SAFE_MINT, if (isFront) 46 else 20)
         canvas.drawPath(ropeArcPath, ropeArcPaint)
 
         // Slender natural core pass
         ropeArcPaint.strokeWidth = coreStroke
-        ropeArcPaint.color = withAlpha(arcTint, if (isFront) 228 else 92)
+        ropeArcPaint.color = withAlpha(arcTint, if (isFront) 185 else 80)
         canvas.drawPath(ropeArcPath, ropeArcPaint)
     }
 
