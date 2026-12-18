@@ -1,4 +1,5 @@
 """Regression coverage for verification gates using isolated build output."""
+import json
 import subprocess
 import tempfile
 import unittest
@@ -30,6 +31,116 @@ class TestVerificationGates(unittest.TestCase):
                 with mock.patch.object(verify_schema_parity, "PY_EXPORT", Path(tmp) / "missing.py"):
                     with contextlib.redirect_stdout(io.StringIO()):
                         self.assertEqual(verify_schema_parity.main(), 1)
+
+    def test_layer1_contract_catches_bound_and_minivar_drift(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            kt_file = root / "KinematicSignalExtractor.kt"
+            kt_file.write_text(
+                "const val NUM_CHANNELS = 1\n"
+                'val CHANNEL_NAMES: Array<String> = arrayOf("hipMidYNorm")\n'
+                "fun f(ch: FloatArray, x: Float) {\n"
+                "    ch[0] = x.coerceIn(-2f, 2f)\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            mvp_file = root / "MiniVarPanel.kt"
+            mvp_file.write_text("object MiniVarPanel { const val CROP_SIZE = 128 }\n", encoding="utf-8")
+            jni_file = root / "JumpvexNativeBridge.kt"
+            jni_file.write_text("object B { external fun nativeFoo() }\n", encoding="utf-8")
+            prod_root = root / "prod"
+            (prod_root / "sensors").mkdir(parents=True)
+            (prod_root / "sensors/Imu.kt").write_text("val s = Sensor.TYPE_GRAVITY\n", encoding="utf-8")
+
+            contract = {
+                "jvf8_channels": [
+                    {"index": 0, "name": "hipMidYNorm", "min": -3.0, "max": 3.0},
+                ],
+                "mini_var_panel": {
+                    "source_file": str(mvp_file),
+                    "constants": {"CROP_SIZE": 96},
+                },
+                "rust_jni_bridge": {
+                    "source_file": str(jni_file),
+                    "external_functions": ["nativeFoo"],
+                },
+                "hardware_inputs": {
+                    "android_sensors": [{"type": "Sensor.TYPE_GRAVITY", "sources": ["sensors/Imu.kt"]}],
+                },
+            }
+            errors, _ = verify_schema_parity.validate_layer1_contract(
+                contract, ["hipMidYNorm"], kt_file=kt_file, prod_root=prod_root
+            )
+            self.assertTrue(any("bound drift" in e for e in errors), errors)
+            self.assertTrue(any("CROP_SIZE" in e for e in errors), errors)
+
+    def test_layer4_wiring_catches_new_orphan_and_write_only_ui_without_comment_fp(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            prod = Path(tmp) / "prod"
+            tests = Path(tmp) / "tests"
+            (prod / "ui").mkdir(parents=True)
+            (prod / "ai").mkdir(parents=True)
+            tests.mkdir(parents=True)
+
+            vm = prod / "ui/JumpRopeViewModel.kt"
+            vm.write_text(
+                "data class JumpRopeUiState(\n"
+                "    val wiredCount: Int = 0,\n"
+                "    val leakedWriteOnly: Boolean = false,\n"
+                ")\n"
+                "class JumpRopeViewModel {\n"
+                "    fun tick(s: JumpRopeUiState) = s.copy(wiredCount = 1, leakedWriteOnly = true)\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            # Include /* and // inside strings to prove string-aware comment stripping avoids FPs
+            screen = prod / "ui/JumpRopeScreen.kt"
+            screen.write_text(
+                'const val URL = "https://example.com/*not_a_comment*/"\n'
+                "fun render(s: JumpRopeUiState): Int = s.wiredCount\n",
+                encoding="utf-8",
+            )
+            ai_file = prod / "ai/SampleEngine.kt"
+            ai_file.write_text(
+                "data class SampleOut(\n"
+                "    val usedScore: Float = 0f,\n"
+                "    val brandNewOrphan: Float = 0f,\n"
+                ")\n"
+                "fun consume(o: SampleOut): Float = o.usedScore\n",
+                encoding="utf-8",
+            )
+
+            contract = {
+                "wiring_policy": {
+                    "known_vm_internal_ui_state_fields": [],
+                    "tracked_orphan_debt_fields": [],
+                }
+            }
+            errors, report = verify_schema_parity.scan_layer4_wiring(
+                contract, prod_root=prod, test_root=tests, viewmodel_file=vm
+            )
+            self.assertEqual(report["ui_state"]["wired_ui_fields"], 1)
+            self.assertEqual(report["ui_state"]["write_only"], ["leakedWriteOnly"])
+            self.assertIn("ai/SampleEngine.kt::SampleOut.brandNewOrphan", report["ai_video_structs"]["new_orphan_fields"])
+            self.assertTrue(any("leakedWriteOnly" in e for e in errors), errors)
+            self.assertTrue(any("brandNewOrphan" in e for e in errors), errors)
+
+    def test_write_map_and_json_mode_on_live_repo(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            map_out = Path(tmp) / "AI_IO_CONTRACT_MAP.md"
+            with mock.patch.object(verify_schema_parity, "CONTRACT_MAP_FILE", map_out):
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    rc = verify_schema_parity.main(["--write-map", "--json"])
+                self.assertEqual(rc, 0, buf.getvalue())
+                payload = json.loads(buf.getvalue())
+                self.assertEqual(payload["status"], "PASS")
+                self.assertEqual(payload["layer1"]["channels_verified"], 24)
+                self.assertEqual(payload["layer1"]["bounds_verified"], 24)
+                md = map_out.read_text(encoding="utf-8")
+                self.assertIn("Min-Section Readiness", md)
+                self.assertIn("`hipMidYNorm`", md)
+                self.assertIn("`elbowRelShoulderY`", md)
 
     def test_check_zero_gc_avoids_false_positives(self):
         self.assertFalse(check_zero_gc.has_interpolation('val url = "https://example.com" // cost is $price'))
