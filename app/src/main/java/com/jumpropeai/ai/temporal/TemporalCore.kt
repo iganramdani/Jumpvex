@@ -109,7 +109,9 @@ data class ModelCalibrationMeta(
     val miniVarEnabled: Boolean = true,
     val miniVarRopelessVetoThreshold: Float = 0.18f,
     val miniVarMinEyeScaleConfidence: Float = 0.35f,
-    val miniVarMaxEarsForVeto: Float = 0.35f
+    val miniVarMaxEarsForVeto: Float = 0.35f,
+    val miniVarStrongEyesOverrideThreshold: Float = 0.12f,
+    val miniVarStrongEyesOverrideMinScale: Float = 0.40f
 ) {
     companion object {
         private val FLOAT_REGEX = Regex("\"([a-zA-Z0-9_]+)\"\\s*:\\s*(-?[0-9]+(?:\\.[0-9]+)?)")
@@ -193,6 +195,8 @@ data class ModelCalibrationMeta(
             val mvVetoThr = (floats["mini_var_ropeless_veto_threshold"] ?: 0.18f).coerceIn(0.05f, 0.45f)
             val mvMinEyeScale = (floats["mini_var_min_eye_scale_confidence"] ?: 0.35f).coerceIn(0.05f, 0.95f)
             val mvMaxEars = (floats["mini_var_max_ears_for_veto"] ?: 0.35f).coerceIn(0.05f, 0.90f)
+            val mvStrongEyesThr = (floats["mini_var_strong_eyes_override_threshold"] ?: 0.12f).coerceIn(0.02f, 0.25f)
+            val mvStrongEyesScale = (floats["mini_var_strong_eyes_override_min_scale"] ?: 0.40f).coerceIn(0.15f, 0.95f)
             return ModelCalibrationMeta(
                 threshold = thresh,
                 activeWeight = actW,
@@ -205,7 +209,9 @@ data class ModelCalibrationMeta(
                 miniVarEnabled = mvEnabled,
                 miniVarRopelessVetoThreshold = mvVetoThr,
                 miniVarMinEyeScaleConfidence = mvMinEyeScale,
-                miniVarMaxEarsForVeto = mvMaxEars
+                miniVarMaxEarsForVeto = mvMaxEars,
+                miniVarStrongEyesOverrideThreshold = mvStrongEyesThr,
+                miniVarStrongEyesOverrideMinScale = mvStrongEyesScale
             )
         }
     }

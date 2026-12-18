@@ -582,14 +582,20 @@ object MiniVarDecisionGate {
             pEyes <= meta.miniVarRopelessVetoThreshold &&
             cEyes >= meta.miniVarMinEyeScaleConfidence
         val earsAgreeOrUnavailable = !hasAudibleEars || pEars <= meta.miniVarMaxEarsForVeto
-        val triggerVeto = eyesClearRopeless && earsAgreeOrUnavailable
+        val strongEyesOverride = hasEyes &&
+            pEyes <= meta.miniVarStrongEyesOverrideThreshold &&
+            cEyes >= meta.miniVarStrongEyesOverrideMinScale
+        val triggerVeto = eyesClearRopeless && (earsAgreeOrUnavailable || strongEyesOverride)
 
         val status = if (triggerVeto) MiniVarStatus.ROPELESS_VETO else MiniVarStatus.VERIFIED
         val reason = if (triggerVeto) {
-            if (hasAudibleEars) {
-                "Ropeless Veto: no handle visible and no rope whip audio"
-            } else {
-                "Ropeless Veto: no rope handle visible at wrists"
+            when {
+                hasAudibleEars && !earsAgreeOrUnavailable && strongEyesOverride ->
+                    "Ropeless Veto: strong close-up eyes confirm no handle (overrides audio)"
+                hasAudibleEars ->
+                    "Ropeless Veto: no handle visible and no rope whip audio"
+                else ->
+                    "Ropeless Veto: no rope handle visible at wrists"
             }
         } else {
             ""

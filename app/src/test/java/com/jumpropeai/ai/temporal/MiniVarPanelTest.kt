@@ -195,4 +195,39 @@ class MiniVarPanelTest {
         assertEquals(2 * 64 * 64, specs[0].size)
         assertTrue(conf > 0f)
     }
+
+    @Test
+    fun miniVarStrongEyesOverridesNoisyAudioOnCloseUpRopelessVillain() {
+        val meta = ModelCalibrationMeta()
+        val res = MiniVarDecisionGate.evaluate(
+            poseProb = 0.91f,
+            handleProb = 0.106f,
+            eyeScaleConfidence = 1.0f,
+            whipProb = 0.613f,
+            audioConfidence = 1.0f,
+            meta = meta,
+            cropsSampled = 16,
+            audioWindowsSampled = 8
+        )
+        assertEquals(MiniVarStatus.ROPELESS_VETO, res.status)
+        assertTrue(res.ropelessVeto)
+        assertTrue(res.vetoReason.contains("overrides audio"))
+    }
+
+    @Test
+    fun miniVarStrongEyesDoesNotOverrideWhenEyeScaleBelowFloor() {
+        val meta = ModelCalibrationMeta()
+        val res = MiniVarDecisionGate.evaluate(
+            poseProb = 0.90f,
+            handleProb = 0.10f,
+            eyeScaleConfidence = 0.36f, // Meets 0.35 base floor, below 0.40 strong override floor
+            whipProb = 0.65f,
+            audioConfidence = 0.90f,
+            meta = meta,
+            cropsSampled = 12,
+            audioWindowsSampled = 6
+        )
+        assertEquals(MiniVarStatus.VERIFIED, res.status)
+        assertFalse(res.ropelessVeto)
+    }
 }

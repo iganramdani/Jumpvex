@@ -1,0 +1,5969 @@
+{
+  "schema_version": "jumpvex_extra_train_3618_gate0_quarantine_v1",
+  "source_manifest_schema": "jumpvex_extra_train_unified_3618_jvf8_v1",
+  "policy": {
+    "max_silver_cv": 0.25,
+    "min_rate_gt_ratio": 0.55,
+    "max_rate_gt_ratio": 1.65,
+    "min_pos_amask_mean": 0.05,
+    "require_4ref_var_for_flipped_neg": true
+  },
+  "summary": {
+    "total_input_clips": 3618,
+    "quarantined_total": 659,
+    "clean_total": 2959,
+    "clean_pos": 783,
+    "clean_neg": 2176,
+    "bucket_counts": {
+      "CONTRA_ACTIVE": 623,
+      "BORDERLINE": 36,
+      "CLEAN": 2959
+    },
+    "clean_tier_counts": {
+      "tier_3a_gold_human": 187,
+      "tier_3b_silver_teacher": 596,
+      "tier_3c_pure_hard_neg": 2176
+    },
+    "reason_counts": {
+      "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG": 623,
+      "DEAD_ACTIVE_MASK": 1,
+      "SILVER_HIGH_DISAGREEMENT_CV": 33,
+      "SILVER_TARGET_GT_MISMATCH": 2
+    }
+  },
+  "quarantined_stems": [
+    "ds8_kag_ucf101_pos_v_JumpRope_g01_c02",
+    "ds8_kag_ucf101_pos_v_JumpRope_g04_c01",
+    "ds8_kag_ucf101_pos_v_JumpRope_g04_c02",
+    "ds8_kag_ucf101_pos_v_JumpRope_g04_c03",
+    "ds8_kag_ucf101_pos_v_JumpRope_g04_c04",
+    "ds8_kag_ucf101_pos_v_JumpRope_g04_c05",
+    "ds8_kag_ucf101_pos_v_JumpRope_g04_c07",
+    "ds8_kag_ucf101_pos_v_JumpRope_g15_c02",
+    "ds8_kag_ucf101_pos_v_JumpRope_g15_c06",
+    "ds8_kag_ucf101_pos_v_JumpRope_g20_c06",
+    "ds8_kag_ucf101_pos_v_JumpRope_g23_c02",
+    "ds8_kag_ucf101_pos_v_JumpRope_g23_c03",
+    "ds8_kag_ucf101_pos_v_JumpRope_g23_c04",
+    "ds8_kag_ucf50_pos_v_JumpRope_g26_c01",
+    "js_7fd207fbd22cb917edbb",
+    "k400_-OXoaXHN_7I_000019_000029",
+    "k400_-xlld2mn65s_000009_000019",
+    "k400_1TWdrO8cCxA_000036_000046",
+    "k400_1U40PfBN6Ts_000200_000210",
+    "k400_2WEMMz7MaD4_000038_000048",
+    "k400_38o0cPpR0Eo_000052_000062",
+    "k400_3Bcx3PLJAt4_000018_000028",
+    "k400_3CIJ4YdGEmE_000221_000231",
+    "k400_3kPmuDnNDqA_000099_000109",
+    "k400_4WJ7o8IzAYs_000063_000073",
+    "k400_4hiTYAQ3gJY_000034_000044",
+    "k400_52G9mfLEnUk_000465_000475",
+    "k400_5Png8tylSDk_000005_000015",
+    "k400_6WGiU2YF3Jw_000106_000116",
+    "k400_9MHjWwTRBGY_000063_000073",
+    "k400_9_00t9hFaZ4_000053_000063",
+    "k400_9sLTFhFA2x8_000232_000242",
+    "k400_AerXg_WOxRM_000000_000010",
+    "k400_Aka7rJp6c1A_000028_000038",
+    "k400_BZXV4DmUCqQ_000037_000047",
+    "k400_Bq9QPBj3jO0_000089_000099",
+    "k400_C6rMq3kjz1A_000023_000033",
+    "k400_C8G0RyqoGVQ_000030_000040",
+    "k400_DF9CGVGiKXY_000066_000076",
+    "k400_DPsEQNWwAKk_000331_000341",
+    "k400_E9l6jruCWJo_000161_000171",
+    "k400_EraTWAIeZZ8_000012_000022",
+    "k400_FXOcXzSXLFY_000064_000074",
+    "k400_GU5SV08xxVU_000330_000340",
+    "k400_HIXfeUrcS4I_000054_000064",
+    "k400_HysxcMFrTkc_000063_000073",
+    "k400_Iw9TMgWvbQM_000000_000010",
+    "k400_J077NL55p5c_000113_000123",
+    "k400_JZTg9NA-HZk_000730_000740",
+    "k400_L6027v7Pu2w_000155_000165",
+    "k400_MRl-pPGFR8o_000024_000034",
+    "k400_MU4LzdqNg2g_000010_000020",
+    "k400_NCxZuYPf7jI_000058_000068",
+    "k400_NYKggbMESG4_000070_000080",
+    "k400_Nf_QoKJS3JA_000016_000026",
+    "k400_Q0Nj0Hv955Q_000500_000510",
+    "k400_QkCK2zOfro4_000002_000012",
+    "k400_ReOsTqcQBmY_000129_000139",
+    "k400_Rkoi8VBefys_000218_000228",
+    "k400_S-iTOFPLNWU_000023_000033",
+    "k400_Tumz6yea5Gc_000167_000177",
+    "k400_UPf5wZAHLMs_000062_000072",
+    "k400_UjnfkqOHQSY_000324_000334",
+    "k400_Vg09ujeN81k_000235_000245",
+    "k400_VhrC8v_JBUw_000065_000075",
+    "k400_WMQmkNGefg8_000000_000010",
+    "k400_Wyb_8y2vfyg_000051_000061",
+    "k400_XBmd4NfG97s_000020_000030",
+    "k400_XEfgsqtyaL0_000014_000024",
+    "k400_XfylOJisofc_000128_000138",
+    "k400_XilAaJ_r4tA_000056_000066",
+    "k400_Y9UDW1J9aNU_000138_000148",
+    "k400_Zoa_qPEig3k_000003_000013",
+    "k400_aVH_o6VG6o8_000009_000019",
+    "k400_aXQYLy3oLww_000176_000186",
+    "k400_acj8WOFyBws_000160_000170",
+    "k400_b-oaFWb1ue8_000162_000172",
+    "k400_cQiHM5bhgBE_000017_000027",
+    "k400_cbGbO4BiQ8Y_000620_000630",
+    "k400_cqDRxNVJ6Y4_000159_000169",
+    "k400_ct7sWdFj0k0_000035_000045",
+    "k400_d60BR0UZL7s_000072_000082",
+    "k400_dKT98bSTYKI_000032_000042",
+    "k400_eKQkwbDhOCI_000319_000329",
+    "k400_f3iR_d-DWcQ_000186_000196",
+    "k400_fDVxLueBeU0_000182_000192",
+    "k400_fM91asSmF0s_000068_000078",
+    "k400_fp2tkYPlthM_000104_000114",
+    "k400_frzvk28Jum0_000051_000061",
+    "k400_gYY4jANXqFo_001421_001431",
+    "k400_gn97KDKen_U_000053_000063",
+    "k400_h02p2JsVL90_000498_000508",
+    "k400_iUDcOl6v3cw_000096_000106",
+    "k400_igeASMnY4II_000018_000028",
+    "k400_inv9GmZ7VyI_000214_000224",
+    "k400_jKaNcwjRPqM_000021_000031",
+    "k400_jdPAE2YjRmk_000010_000020",
+    "k400_jtWDwEbGkzo_000053_000063",
+    "k400_kSMQLslTVGo_000011_000021",
+    "k400_lRYmFe6VWhk_000438_000448",
+    "k400_lYdDUUpjRkM_000086_000096",
+    "k400_mFWuWghSh30_000261_000271",
+    "k400_n-Jrhg64LwM_000058_000068",
+    "k400_nJCpoxpqR_c_000346_000356",
+    "k400_nO4BFDXVqCg_000007_000017",
+    "k400_nQuD-LpfwEo_000234_000244",
+    "k400_n_-Ea42YwQg_000246_000256",
+    "k400_na5Xe_BpSxc_000105_000115",
+    "k400_o6P-QvbmvyY_000027_000037",
+    "k400_oBRlNQMjCxo_000215_000225",
+    "k400_oJI9rxSLqVs_000175_000185",
+    "k400_onqjHfiLSxs_000391_000401",
+    "k400_pRMHvLwx8ZE_000032_000042",
+    "k400_qdIUHn4KLc8_000680_000690",
+    "k400_qtMooFSIeVk_000068_000078",
+    "k400_rHe6H_snb6o_000027_000037",
+    "k400_rMatLhHAdBk_000037_000047",
+    "k400_t2HriY7NIj8_000010_000020",
+    "k400_taEnhbs3zGQ_000426_000436",
+    "k400_u31XuWLyzGY_000015_000025",
+    "k400_u6S4RfsOqTU_000028_000038",
+    "k400_uuH0ieCzqkM_000000_000010",
+    "k400_v7STMNqcIo0_000164_000174",
+    "k400_vjkOpRwHp1Y_000098_000108",
+    "k400_w5ZnN6lriKs_000314_000324",
+    "k400_w5jt-RBeC8c_000074_000084",
+    "k400_wGEaIInAtT4_000101_000111",
+    "k400_wt01XSsPoik_000105_000115",
+    "k400_xWSO0Inej7s_000064_000074",
+    "k400_xpo8G11O3KM_000015_000025",
+    "k400_zgGSCn3N28U_000012_000022",
+    "k400_zkdNpCJS7j8_000002_000012",
+    "k400_zmDrZGRmHXM_000018_000028",
+    "k700_-HqPIgwVH1E_000478_000488",
+    "k700_-lEsnrNNZFU_000000_000010",
+    "k700_-mz4udxa_xA_000033_000043",
+    "k700_-xnZhSsSuao_000053_000063",
+    "k700_00yCbjPc_II_000000_000010",
+    "k700_0a9iLocaeBE_000118_000128",
+    "k700_0rjQlbfuP7o_000010_000020",
+    "k700_0v6ppqTr0fE_000259_000269",
+    "k700_10Z96jjDFOM_000005_000015",
+    "k700_12FX-dw-Y_8_000008_000018",
+    "k700_17CsqzpL9bU_000011_000021",
+    "k700_1DTS-lRWuM4_000006_000016",
+    "k700_1NIDUPARiFk_000045_000055",
+    "k700_1ewsEkiq2ys_000051_000061",
+    "k700_2ENmMeLb-s8_000094_000104",
+    "k700_2b9qnwLz8kY_000025_000035",
+    "k700_2cTrXDpzV74_000022_000032",
+    "k700_2eWAIa0D3Ls_000008_000018",
+    "k700_2ojWLm_5hvs_000145_000155",
+    "k700_32885_JicMg_000028_000038",
+    "k700_3Xv0daZE16c_000283_000293",
+    "k700_3b4q6_44RwM_000091_000101",
+    "k700_408HK6TFhHM_000265_000275",
+    "k700_4hkcxjHnLT8_000019_000029",
+    "k700_5-abwBb_htA_000085_000095",
+    "k700_5GbnsDqbR80_000038_000048",
+    "k700_5PZwn2mYvro_000013_000023",
+    "k700_61R0XZFGvZs_000079_000089",
+    "k700_6G1wS1p1ig0_000132_000142",
+    "k700_6c8Vo5evc7g_000184_000194",
+    "k700_6lnzzoFIIEU_000115_000125",
+    "k700_6rSQNLqM6pw_000062_000072",
+    "k700_7MDTe0xp2hc_000069_000079",
+    "k700_7efx5xS5BP0_000062_000072",
+    "k700_7grof8SH8mU_000371_000381",
+    "k700_85juFbtM784_000069_000079",
+    "k700_87-ueJgtOXE_000005_000015",
+    "k700_8AG-zSvJ-nY_000001_000011",
+    "k700_8Hzn4tnPIbM_000056_000066",
+    "k700_8MeJKCoAFHw_000000_000010",
+    "k700_8Y1gaZD8H6c_000022_000032",
+    "k700_8f59Zpd9C2I_000024_000034",
+    "k700_8syXnMvOMSY_000028_000038",
+    "k700_8u5LLZiO7V4_000017_000027",
+    "k700_9ClQo2xhYmY_000002_000012",
+    "k700_9SZMw8rd9p8_000004_000014",
+    "k700_A84weQvdqtw_000034_000044",
+    "k700_ADoVDuBejZU_000047_000057",
+    "k700_AdPQjbN8a4k_000025_000035",
+    "k700_Ax8GCogz6Yg_000149_000159",
+    "k700_B3CfDR8qP4E_000068_000078",
+    "k700_BX06T3fspS0_000161_000171",
+    "k700_C8Dz4myVOlg_000003_000013",
+    "k700_CBsQM6oSaPQ_000198_000208",
+    "k700_CMVFSoI5Dlw_000326_000336",
+    "k700_DFzj_b5t98o_000000_000010",
+    "k700_DI0VyqOmVXw_000015_000025",
+    "k700_DcT2i2wRX3A_000088_000098",
+    "k700_E7-8duZ65lk_000000_000010",
+    "k700_EN-xEdEF__A_000008_000018",
+    "k700_EgDtMh0pVpM_000352_000362",
+    "k700_ElLpncjAopw_000034_000044",
+    "k700_FAWz-xuPa7s_000000_000010",
+    "k700_FDPzZb66qpE_000002_000012",
+    "k700_FY0ZFKs8Fy0_000007_000017",
+    "k700_G43usII7KiU_000293_000303",
+    "k700_G7UDxp7pULM_000004_000014",
+    "k700_GE-a0yZA6No_000048_000058",
+    "k700_GUWR5TyiY-M_000012_000022",
+    "k700_GcaA9XDvlRk_000069_000079",
+    "k700_GgJdS5gEdks_000061_000071",
+    "k700_Gjaw9z_CYfY_000296_000306",
+    "k700_H-zaoUTaSyw_000037_000047",
+    "k700_HBxxEmbBpYk_000000_000010",
+    "k700_HS_Sn9GAqfI_000001_000011",
+    "k700_IDAA27jB2kU_000370_000380",
+    "k700_IFbWWPgAyns_000084_000094",
+    "k700_IbVbhYVg54o_000017_000027",
+    "k700_Ibnpr5Ejsn0_000000_000010",
+    "k700_IxARH4TxmEU_000000_000010",
+    "k700_J2bwqAK-Mho_000000_000010",
+    "k700_JJCl0wqSKyk_000049_000059",
+    "k700_JaMQUkgzJ7U_000032_000042",
+    "k700_K0S0hsUIsZA_000008_000018",
+    "k700_K2VH213AZrU_000033_000043",
+    "k700_KH-06wgsaic_000003_000013",
+    "k700_K_0gKhwNYsU_000003_000013",
+    "k700_KcQOxbfshmE_000009_000019",
+    "k700_L5JQ5tzG0P4_000100_000110",
+    "k700_LaA0oPSC4Do_000000_000010",
+    "k700_Lb84DACJAoY_000003_000013",
+    "k700_LmO7Rm07xJA_000021_000031",
+    "k700_LnfqgJq6yVI_000000_000010",
+    "k700_MRQsF2YStfM_000068_000078",
+    "k700_MsUqaQBvEI0_000088_000098",
+    "k700_NHuDoWCSufw_000007_000017",
+    "k700_NJM2k6XbAK0_000089_000099",
+    "k700_NX55Cb11Neo_000062_000072",
+    "k700_Ng00xvxBtgY_000007_000017",
+    "k700_O0dEBn512zY_000000_000010",
+    "k700_O0yCZduhTZA_000000_000010",
+    "k700_O5XxrtNZbgk_000055_000065",
+    "k700_OFOwqlTnzFE_000121_000131",
+    "k700_OG9F2PKwsZQ_000029_000039",
+    "k700_OdeVtj6utos_000015_000025",
+    "k700_OkuzxSbA_NU_000283_000293",
+    "k700_P-m6oxfkfao_000158_000168",
+    "k700_P4ENquI7qzk_000012_000022",
+    "k700_PDIG5ATytfc_000019_000029",
+    "k700_PSrzEjYgFj4_000043_000053",
+    "k700_QeeLq2V6XjI_000023_000033",
+    "k700_QhaomNQHt7U_000000_000010",
+    "k700_QlFhK0yriuI_000120_000130",
+    "k700_QsYDgVHIpus_000207_000217",
+    "k700_R-c9l_a5Bwk_000071_000081",
+    "k700_R6gdboq-_BE_000021_000031",
+    "k700_RHWI-Qe8u1A_000013_000023",
+    "k700_RQpKKcpz-xE_000004_000014",
+    "k700_RgMta4Q87bw_000000_000010",
+    "k700_SPKINprFEeA_000359_000369",
+    "k700_SllpW4we_zk_000068_000078",
+    "k700_T4UcOxaNBBU_000050_000060",
+    "k700_TFmAQpgVuwk_000012_000022",
+    "k700_THOpAkPLVSY_000062_000072",
+    "k700_U3Criwtclpk_000004_000014",
+    "k700_UCFV1JYhq18_000015_000025",
+    "k700_UgT6eua6fyM_000000_000010",
+    "k700_UmhUWA7nGE4_000011_000021",
+    "k700_UpknkdcGb3k_000451_000461",
+    "k700_V0HuMwJjqow_000017_000027",
+    "k700_V2bc9_T_RY8_000003_000013",
+    "k700_V9Dik2b829o_000000_000010",
+    "k700_VnDRckszp7c_000006_000016",
+    "k700_Vtd86i8dC60_000283_000293",
+    "k700_W1KKL-yjmqc_000234_000244",
+    "k700_W2AUNgmYWQY_000127_000137",
+    "k700_W59ow7S4Yyg_000015_000025",
+    "k700_W7EWNAVXR4s_000021_000031",
+    "k700_WGR2jSaCPv8_000045_000055",
+    "k700_WSz3DE1Oqsc_000054_000064",
+    "k700_X2fbVImdNoU_000000_000010",
+    "k700_X8YH9O5sU_Y_000119_000129",
+    "k700_Y58MBiIuKoo_000076_000086",
+    "k700_Z3nP1aCfjxU_000014_000024",
+    "k700_ZgZLHUGwon0_000023_000033",
+    "k700__4IRu67V2IY_000091_000101",
+    "k700__8Ey5Wu0UHM_000237_000247",
+    "k700__HCmv6WcZfg_000057_000067",
+    "k700__PrkmB8Byyw_000045_000055",
+    "k700_a92dduvq6yk_000000_000010",
+    "k700_aPbaOjUYoMc_000176_000186",
+    "k700_cf6w_NMEdsA_000254_000264",
+    "k700_d52R8mXzmMk_000035_000045",
+    "k700_dHoas-5sRhE_000039_000049",
+    "k700_dIm6zIiaSr8_000050_000060",
+    "k700_dSF2i1OQtMc_000087_000097",
+    "k700_dYVhXl4RpRg_000053_000063",
+    "k700_de_sLZ4vXBY_000000_000010",
+    "k700_dha_i72Jhbk_000250_000260",
+    "k700_e6c7pgpeSbU_000081_000091",
+    "k700_eK7ARpILS64_000004_000014",
+    "k700_eUYdOUvuafo_000010_000020",
+    "k700_eYtSLUXNbjY_000157_000167",
+    "k700_ex1DGV4qCXs_000000_000010",
+    "k700_f5GVHmKj9h4_000000_000010",
+    "k700_fFLfdXrNpm4_000249_000259",
+    "k700_fhmbFpmfYgg_000057_000067",
+    "k700_gGsjet1iGu8_000000_000010",
+    "k700_gIZfTUnE1VY_000000_000010",
+    "k700_gYvYh9aMohY_000154_000164",
+    "k700_gkf9vCgRgzI_000024_000034",
+    "k700_hBhyqgseghA_000019_000029",
+    "k700_hXML9xj0b1E_000011_000021",
+    "k700_hZpfaV91KjU_000027_000037",
+    "k700_hdnxDIwQX2k_000111_000121",
+    "k700_hxKrFhdsTCw_000315_000325",
+    "k700_i25UhD1AXc4_000025_000035",
+    "k700_ic43U5najiI_000002_000012",
+    "k700_iiBi_W8zY0A_000055_000065",
+    "k700_ixkM3cWkgow_000016_000026",
+    "k700_j6LfDxKQA5k_000013_000023",
+    "k700_j6nBoI2feV0_000018_000028",
+    "k700_jI3nbNdfMdQ_000084_000094",
+    "k700_jLAmpVMak2o_000005_000015",
+    "k700_jcn3fBMpdnw_000036_000046",
+    "k700_jdOuCA2EJRg_000023_000033",
+    "k700_jmPV_y8YntQ_000089_000099",
+    "k700_k06_tiQzCis_000067_000077",
+    "k700_k9dTkkI7vB4_000196_000206",
+    "k700_kKIRfOktoZg_000079_000089",
+    "k700_kXmVdc6NAuU_000015_000025",
+    "k700_kiZUdt9ZdRQ_000099_000109",
+    "k700_kjK8kZ5gUVY_000003_000013",
+    "k700_kjkvktgwSQE_000036_000046",
+    "k700_kv78vXoK1sE_000032_000042",
+    "k700_lOBV4Vbk2d0_000066_000076",
+    "k700_lXriayRePF0_000016_000026",
+    "k700_ln9NeisDnFU_000116_000126",
+    "k700_lqyL-fzBoXw_000194_000204",
+    "k700_m3V_0TM9hd0_000029_000039",
+    "k700_m76cYvacok4_000001_000011",
+    "k700_mLW5ApNkPQ4_000013_000023",
+    "k700_mN5MosZE8xo_000004_000014",
+    "k700_maMdMHoNKLA_000102_000112",
+    "k700_meaBXVZjx6M_000016_000026",
+    "k700_mqkXK_nRZ7w_000021_000031",
+    "k700_mrGctzSuyK0_000226_000236",
+    "k700_n8NkdBj9ro0_000095_000105",
+    "k700_nITPg-_hiNg_000010_000020",
+    "k700_nWVwkuijlSY_000159_000169",
+    "k700_nexV9GOaq3g_000011_000021",
+    "k700_nlnczvs8324_000016_000026",
+    "k700_nqg4k6WekNY_000239_000249",
+    "k700_nucb9S8UyBw_000086_000096",
+    "k700_nyO86Yf_MA0_000197_000207",
+    "k700_o5FMDUscVQk_000036_000046",
+    "k700_ogd5cmZNflw_000044_000054",
+    "k700_p4bdcfelr18_000061_000071",
+    "k700_p76h6HKNORY_000129_000139",
+    "k700_pAsAzjdqJSc_000019_000029",
+    "k700_pBuwVIXjqBE_000000_000010",
+    "k700_pCPakeA96wI_000014_000024",
+    "k700_pDYMYp5WgXo_000008_000018",
+    "k700_pMSqCGHbS7k_000648_000658",
+    "k700_pP3o0GLGulE_000154_000164",
+    "k700_pPp5vWYgW3M_000135_000145",
+    "k700_pTmvdnvilY4_000154_000164",
+    "k700_pW5dfW31Mhk_000038_000048",
+    "k700_q82eUC92ACk_000651_000661",
+    "k700_qEtcsil6aI4_000218_000228",
+    "k700_qcI4GjD2teM_000000_000010",
+    "k700_qhv2CMozNP8_000000_000010",
+    "k700_quoyW7FZqdI_000120_000130",
+    "k700_r7B2l4qXtNw_000119_000129",
+    "k700_rDdQFoK7ZGg_000004_000014",
+    "k700_rEMOAQGni-M_000012_000022",
+    "k700_rbuLnbm0FY4_000312_000322",
+    "k700_rySwGneEIXc_000533_000543",
+    "k700_rzmmVLMH3PY_000076_000086",
+    "k700_s38pC9QAjls_000001_000011",
+    "k700_s5gt_tUS4cs_000006_000016",
+    "k700_sAA809R_u1E_000077_000087",
+    "k700_sBDrp6L_-t8_000063_000073",
+    "k700_t11S-FkA0bU_000010_000020",
+    "k700_t7CzObH6sas_000023_000033",
+    "k700_tAVaocnex-c_000124_000134",
+    "k700_tW_2vOeCFf4_000044_000054",
+    "k700_teHlkKPW5Vc_000000_000010",
+    "k700_u00_jv6O8qc_000014_000024",
+    "k700_u2vOaUtEs1Y_000026_000036",
+    "k700_uG0BGBSQTc8_000041_000051",
+    "k700_uKeA2s75rKM_000035_000045",
+    "k700_up6BwMKo2cI_000139_000149",
+    "k700_uqWlxJ59bFY_000112_000122",
+    "k700_v4mLWY_6PII_000015_000025",
+    "k700_vBgzbFRZqFE_000132_000142",
+    "k700_vFU7wsg4T9c_000014_000024",
+    "k700_va93ykOh2QI_000756_000766",
+    "k700_vpvRPknQLYc_000221_000231",
+    "k700_vxkzbSCy2cU_000015_000025",
+    "k700_w-ukPd7ay3k_000102_000112",
+    "k700_w7VkG7M-t5M_000137_000147",
+    "k700_weEPAn5xsR4_000008_000018",
+    "k700_whOcPWcpRCg_000000_000010",
+    "k700_wsiidtWIg44_000066_000076",
+    "k700_x2w9MxF6Q_k_000115_000125",
+    "k700_x7QusgAtXis_000009_000019",
+    "k700_x981TF2fb4U_000059_000069",
+    "k700_x9p05UCDn04_000020_000030",
+    "k700_xAkz6vNcEyc_000264_000274",
+    "k700_xUjtFF8O3Bc_000167_000177",
+    "k700_xbbIVMzVaGk_000009_000019",
+    "k700_y4Up6lTs200_000012_000022",
+    "k700_y4y2GTJZfYM_000016_000026",
+    "k700_yArncZhQdMw_000039_000049",
+    "k700_yV9xmQv3vTU_000246_000256",
+    "k700_yydIYZwC1xA_000033_000043",
+    "k700_z48kSSKMoXo_000061_000071",
+    "k700_zH_mkdmVXCw_000062_000072",
+    "k700_zWqAv1YT-qU_000034_000044",
+    "k700_zZ7YdCiMvtY_000046_000056",
+    "k700_zaZvqJE1CM4_000324_000334",
+    "k700p2_-4C6h5pap-A_000000_000010",
+    "k700p2_-ALMtKD-46M_000018_000028",
+    "k700p2_-QpBI9MZzo4_000052_000062",
+    "k700p2_-qA3i7xjMVo_000027_000037",
+    "k700p2_0QOBSKkslzI_000075_000085",
+    "k700p2_0w0n6CTmfqQ_000003_000013",
+    "k700p2_1BS8J31sVPs_000022_000032",
+    "k700p2_1gyq0xyQk6I_000000_000010",
+    "k700p2_2YGQDdmLrM8_000049_000059",
+    "k700p2_2fd4PEC1HXU_000000_000010",
+    "k700p2_2x00A9Cqx9A_000012_000022",
+    "k700p2_3KNRi1x1guQ_000000_000010",
+    "k700p2_3N0IHBO8Vf8_000005_000015",
+    "k700p2_3XnXVFtrIzU_000000_000010",
+    "k700p2_3icmjzZdUxg_000038_000048",
+    "k700p2_4XQ3dUFAHKM_000001_000011",
+    "k700p2_4nzliLllJVE_000022_000032",
+    "k700p2_5dw7yAosfu0_000000_000010",
+    "k700p2_5nyMjyT5Dlc_000030_000040",
+    "k700p2_5pBVgX6sCnA_000001_000011",
+    "k700p2_5pzGyOxpVY8_000036_000046",
+    "k700p2_6woDiSI_INA_000000_000010",
+    "k700p2_70hqJ88jy1c_000008_000018",
+    "k700p2_7nnwtIj2pPA_000089_000099",
+    "k700p2_8CAhSRH3Z80_000000_000010",
+    "k700p2_8DJUhXfIR68_000064_000074",
+    "k700p2_8Frnf9m0qTI_000000_000010",
+    "k700p2_8PqWXrgurWY_000000_000010",
+    "k700p2_8RRpXvMRfZE_000004_000014",
+    "k700p2_8kkReucbNpc_000016_000026",
+    "k700p2_9-eiUz08Y0E_000006_000016",
+    "k700p2_905D_Sp0-QM_000051_000061",
+    "k700p2_95N8Wa2BNh8_000000_000010",
+    "k700p2_9J_91EIxWXo_000000_000010",
+    "k700p2_9NPJ9NJJfO4_000019_000029",
+    "k700p2_9SzSgLYK-fg_000000_000010",
+    "k700p2_AKbndLbowkY_000030_000040",
+    "k700p2_B5Im3xv7Ghs_000000_000010",
+    "k700p2_BHqNaiFLQLs_000016_000026",
+    "k700p2_BTWd3mXeS6c_000000_000010",
+    "k700p2_BjfIT2KQaa0_000016_000026",
+    "k700p2_BkEK-GuYXPg_000000_000010",
+    "k700p2_Cbtv_Y1TSAs_000001_000011",
+    "k700p2_CjmHU9vPwxI_000003_000013",
+    "k700p2_DMYkUlNIXgA_000000_000010",
+    "k700p2_DSoEZpKkhAs_000012_000022",
+    "k700p2_D_gBDE2Kw5k_000002_000012",
+    "k700p2_DatDUXNYPiM_000000_000010",
+    "k700p2_DmW-p5UoFYs_000000_000010",
+    "k700p2_Dmsy2mnfV5w_000002_000012",
+    "k700p2_Du8YZSY7_lc_000002_000012",
+    "k700p2_EEVtaT2-YEU_000000_000010",
+    "k700p2_EZAyD30YKRA_000044_000054",
+    "k700p2_Es6QRY8c_nQ_000026_000036",
+    "k700p2_FskajTMLjng_000002_000012",
+    "k700p2_GMW7ERzjom8_000000_000010",
+    "k700p2_GU4GX22Es2A_000033_000043",
+    "k700p2_GX5OVQjCbC0_000000_000010",
+    "k700p2_GbTn7Gb-kv4_000000_000010",
+    "k700p2_GiLttIiKdZc_000010_000020",
+    "k700p2_H0gWDLAkRXM_000000_000010",
+    "k700p2_H6XTZxYRGKg_000000_000010",
+    "k700p2_HEmClH79wxg_000009_000019",
+    "k700p2_HcTSvJ1T8kA_000002_000012",
+    "k700p2_II9mKeAVTWg_000023_000033",
+    "k700p2_IXmU4q4TjAQ_000003_000013",
+    "k700p2_InPbIiEYLtM_000000_000010",
+    "k700p2_Ip1647NKzpc_000010_000020",
+    "k700p2_JO1dLPoi12A_000059_000069",
+    "k700p2_JYKDhyXyRDo_000001_000011",
+    "k700p2_K2elVRuZc7M_000014_000024",
+    "k700p2_K8bQv_wEs1I_000039_000049",
+    "k700p2_KAKyzysD4bQ_000000_000010",
+    "k700p2_KCAyNGs0H80_000001_000011",
+    "k700p2_KIz9xD1vzYg_000000_000010",
+    "k700p2_KyHAxjOLxIQ_000000_000010",
+    "k700p2_KyPUYQPtKzk_000002_000012",
+    "k700p2_L3etpzFsW8g_000020_000030",
+    "k700p2_L48r7zkxVVo_000004_000014",
+    "k700p2_LSw_Xqg_EtE_000076_000086",
+    "k700p2_Lbvapt55yPI_000000_000010",
+    "k700p2_MIlGbMWykJI_000005_000015",
+    "k700p2_NgWHSRyIjrY_000000_000010",
+    "k700p2_NipBxGxVZb0_000000_000010",
+    "k700p2_OAPauN4w9S0_000001_000011",
+    "k700p2_OEM9vYrlNss_000000_000010",
+    "k700p2_OGXGQ54qOas_000014_000024",
+    "k700p2_OylJnC7XO_Y_000000_000010",
+    "k700p2_PS6DEBYRH4E_000000_000010",
+    "k700p2_Pj8FGtLa5_U_000003_000013",
+    "k700p2_PnbgJZA4MLA_000018_000028",
+    "k700p2_Prxt5ObnTrE_000004_000014",
+    "k700p2_Q5P9cU1mGoI_000004_000014",
+    "k700p2_QGIZ7yqg9dk_000009_000019",
+    "k700p2_QNAgQUqQrv8_000004_000014",
+    "k700p2_QRtOZ6bOiv0_000015_000025",
+    "k700p2_QUdsKoVl9R8_000019_000029",
+    "k700p2_RDIAZGsc0GQ_000000_000010",
+    "k700p2_ROLwfC3T9hY_000066_000076",
+    "k700p2_RU8cFVzuvew_000000_000010",
+    "k700p2_SPjp4Kf0Ue0_000065_000075",
+    "k700p2_Se8afOpwtTo_000000_000010",
+    "k700p2_Sn0h0Sk5OD4_000102_000112",
+    "k700p2_Sq7Vg4M0RkE_000000_000010",
+    "k700p2_St5VcjTwIYY_000005_000015",
+    "k700p2_TLi9SFd1Y_A_000295_000305",
+    "k700p2_TOxy8kcqH5I_000023_000033",
+    "k700p2_TddKmEubZm0_000000_000010",
+    "k700p2_UIxzvU9DV_w_000000_000010",
+    "k700p2_V4cXCPvv24U_000061_000071",
+    "k700p2_V8bwMu1BFhw_000008_000018",
+    "k700p2_V9TUbmRD2e0_000023_000033",
+    "k700p2_VeIAgJEWwlU_000050_000060",
+    "k700p2_VfkXXwKUogk_000037_000047",
+    "k700p2_VyswIl_noKA_000000_000010",
+    "k700p2_VzdFF05e9sU_000003_000013",
+    "k700p2_W2TQSGYH2ao_000016_000026",
+    "k700p2_WHThorS9_kc_000000_000010",
+    "k700p2_WRLwLdzArgI_000000_000010",
+    "k700p2_Wp8hSzAPKaU_000002_000012",
+    "k700p2_WrQAfKETR80_000038_000048",
+    "k700p2_Wz7yi1TaH7U_000004_000014",
+    "k700p2_WzuxU6Xwj4c_000000_000010",
+    "k700p2_X6Mtmu8jAeA_000082_000092",
+    "k700p2_XfDz7dAvNJw_000008_000018",
+    "k700p2_XtdtBlmaHLo_000006_000016",
+    "k700p2_YBfDiyOqVb4_000000_000010",
+    "k700p2_YRdWcX9ROHQ_000000_000010",
+    "k700p2_YWMciemjIRA_000004_000014",
+    "k700p2_ZAYbKy8t8a0_000013_000023",
+    "k700p2_ZGRAHnDuYo4_000006_000016",
+    "k700p2_ZH91Oeqee40_000022_000032",
+    "k700p2_Z_h8YMvV0MM_000001_000011",
+    "k700p2_ZnATMAcTemg_000004_000014",
+    "k700p2_Zxzneqe7BDc_000002_000012",
+    "k700p2__-hF0-bGYMA_000013_000023",
+    "k700p2__bAmK81w-sU_000000_000010",
+    "k700p2__rB54Oq7eiA_000000_000010",
+    "k700p2_b1Mp7bOFWEU_000000_000010",
+    "k700p2_bj1wFxVjj8s_000002_000012",
+    "k700p2_cDgt5kiMjXA_000014_000024",
+    "k700p2_cMwJhIEqROM_000000_000010",
+    "k700p2_da0oTpd_ovE_000032_000042",
+    "k700p2_ed06H2l8Cfs_000002_000012",
+    "k700p2_eoUYcmM3gp8_000013_000023",
+    "k700p2_f5T4tUQmHzI_000021_000031",
+    "k700p2_f9GExYSS7aA_000045_000055",
+    "k700p2_fgAQND9BmP4_000006_000016",
+    "k700p2_fjQlYy4u4Co_000003_000013",
+    "k700p2_gB3Aw7T4Z7s_000144_000154",
+    "k700p2_gCLIRycq2Wk_000012_000022",
+    "k700p2_gCVb8GoIOUo_000305_000315",
+    "k700p2_hLRU3is8Uls_000017_000027",
+    "k700p2_hqS7oiPRLQ8_000011_000021",
+    "k700p2_huhqQZ46WhI_000013_000023",
+    "k700p2_i4y3O2_BhdI_000030_000040",
+    "k700p2_iI8FMCbAlKQ_000032_000042",
+    "k700p2_iMBbCO0zAtw_000041_000051",
+    "k700p2_j3HFTYi_9IM_000011_000021",
+    "k700p2_jVRPmkmUVnY_000004_000014",
+    "k700p2_jjkWPniQc2U_000000_000010",
+    "k700p2_k-y2plAJ64Q_000019_000029",
+    "k700p2_kL2QzTURpYw_000013_000023",
+    "k700p2_kYfcDfiNeDQ_000015_000025",
+    "k700p2_lWrh34REAYc_000000_000010",
+    "k700p2_lzA5b1DVB9Q_000010_000020",
+    "k700p2_m1mVx0jsHvA_000066_000076",
+    "k700p2_m8U_xQZ9oxg_000005_000015",
+    "k700p2_mD9FD4Z5g1k_000016_000026",
+    "k700p2_mVmJqWSt7_g_000003_000013",
+    "k700p2_nftfGgi7NP4_000007_000017",
+    "k700p2_nxmOGqaLWVw_000000_000010",
+    "k700p2_pNjIegQvtBQ_000000_000010",
+    "k700p2_pV0HqVkCjz4_000000_000010",
+    "k700p2_ppfqz8yvtlw_000000_000010",
+    "k700p2_qDIWkl-yX8Y_000017_000027",
+    "k700p2_q_dpJHA2Vy0_000000_000010",
+    "k700p2_qbHBs75VZjE_000004_000014",
+    "k700p2_qwmti68FQQI_000000_000010",
+    "k700p2_r7sndiBiMi0_000023_000033",
+    "k700p2_rC-GXanFVF4_000000_000010",
+    "k700p2_sDLJIpSyfWc_000000_000010",
+    "k700p2_tAmApVs4KVU_000002_000012",
+    "k700p2_tBLw8nHUu3c_000075_000085",
+    "k700p2_tBrABkGsRR4_000069_000079",
+    "k700p2_tJLqo7xDyI8_000012_000022",
+    "k700p2_tMVQmVv_ZW4_000006_000016",
+    "k700p2_tNb6C-tRXdc_000000_000010",
+    "k700p2_u_7-IZ9gu6o_000000_000010",
+    "k700p2_ulE8jEflOcY_000006_000016",
+    "k700p2_v1onbz5rSDo_000001_000011",
+    "k700p2_v9pwHwCchvA_000005_000015",
+    "k700p2_vFWWVOYrGew_000025_000035",
+    "k700p2_vNH3-zerVEM_000000_000010",
+    "k700p2_vi5saR1YXP4_000003_000013",
+    "k700p2_weVsuN3Fsec_000022_000032",
+    "k700p2_wi1BLQEkstw_000103_000113",
+    "k700p2_x4Y7dRWP2-4_000000_000010",
+    "k700p2_x4bZs_fNbCo_000010_000020",
+    "k700p2_yZ39Vm5P2y4_000039_000049",
+    "k700p2_yqc3aWnhcTY_000055_000065",
+    "k700p2_ytzuJyfI2rY_000034_000044",
+    "k700p2_zWgDzekQs6I_000002_000012",
+    "k700p2_zbIvuKu5itY_000002_000012",
+    "vgg_pos_2P7WgH-3VQM_000047",
+    "vgg_pos_4FmWRN9cYxw_000049",
+    "vgg_pos_6JUlqSNjzpg_000038",
+    "vgg_pos_9WRt_2eKxtg_000008",
+    "vgg_pos_9ub8t8y6Mg_000011",
+    "vgg_pos_EDfukgB_Gjg_000080",
+    "vgg_pos_HkIk61IMK7U_000326",
+    "vgg_pos_NGkmdLaTI-s_000018",
+    "vgg_pos_ZuORAfD4B3g_000005",
+    "vgg_pos_bB2BMeZTygg_000314",
+    "vgg_pos_bRdi_Xt0070_000116",
+    "vgg_pos_bhlK9GdCWTk_000022",
+    "vgg_pos_pq6pEwSVxVM_000081",
+    "vgg_pos_rAXFPU3iPYE_000038",
+    "vgg_pos_tmuy7tBoXTc_000062",
+    "yt_basic_bounce__yt_RNfN-gJjsf0",
+    "yt_basic_bounce__yt_Zjq9NJDphTM",
+    "yt_basic_bounce__yt_uLVt6u15L98",
+    "yt_boxer_step__yt_tcneSPoPIwA",
+    "yt_double_under__yt_FUkRX8vEA9E",
+    "yt_heel_toe__yt_e1IK-EuEKZw",
+    "yt_heel_toe__yt_m-D-y_UoiYk",
+    "yt_high_knees__yt_HyUF7xyGlmw",
+    "yt_high_knees__yt_P1ylgl0MkeM",
+    "yt_high_knees__yt_wpUEgE2HDko",
+    "yt_high_knees__yt_znYPyC2G8V4",
+    "yt_high_knees__yt_zpm9L43X658",
+    "yt_single_leg_hop__yt_-iuuYoQQ53s",
+    "yt_single_leg_hop__yt_JxYE6KIjpe4",
+    "yt_single_leg_hop__yt_l1I50eD21J8",
+    "yt_single_leg_hop__yt_lKkdBpK2fzU",
+    "yt_single_leg_hop__yt_pyV2-zPrBnE",
+    "yt_skier_bell__yt_Nj7FK_Xo4H8",
+    "yt_skier_bell__yt_TfpBIzb4QPk",
+    "yt_skier_bell__yt_c7XI51MNr7k",
+    "yt_skier_bell__yt_d3G0I2pjAjA",
+    "yt_skier_bell__yt_fbUk58dxpA8",
+    "yt_straddle_jack__yt_5SoyRt_b8-E",
+    "yt_straddle_jack__yt_Mz_E8CJHlnI",
+    "yt_straddle_jack__yt_rQoVuT-TUHM"
+  ],
+  "quarantined_details": {
+    "ds8_kag_ucf101_pos_v_JumpRope_g01_c02": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "ds8_kag_ucf101_pos_v_JumpRope_g04_c01": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "ds8_kag_ucf101_pos_v_JumpRope_g04_c02": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "ds8_kag_ucf101_pos_v_JumpRope_g04_c03": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "ds8_kag_ucf101_pos_v_JumpRope_g04_c04": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "ds8_kag_ucf101_pos_v_JumpRope_g04_c05": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "ds8_kag_ucf101_pos_v_JumpRope_g04_c07": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "ds8_kag_ucf101_pos_v_JumpRope_g15_c02": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "ds8_kag_ucf101_pos_v_JumpRope_g15_c06": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "ds8_kag_ucf101_pos_v_JumpRope_g20_c06": {
+      "tier": "tier_3b_silver_teacher",
+      "source": "jgt_v13_rescued_pos",
+      "bucket": "BORDERLINE",
+      "reasons": [
+        "SILVER_HIGH_DISAGREEMENT_CV"
+      ]
+    },
+    "ds8_kag_ucf101_pos_v_JumpRope_g23_c02": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "ds8_kag_ucf101_pos_v_JumpRope_g23_c03": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "ds8_kag_ucf101_pos_v_JumpRope_g23_c04": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "ds8_kag_ucf50_pos_v_JumpRope_g26_c01": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "js_7fd207fbd22cb917edbb": {
+      "tier": "tier_3a_gold_human",
+      "source": "jumpscore",
+      "bucket": "BORDERLINE",
+      "reasons": [
+        "DEAD_ACTIVE_MASK"
+      ]
+    },
+    "k400_-OXoaXHN_7I_000019_000029": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_-xlld2mn65s_000009_000019": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_1TWdrO8cCxA_000036_000046": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_1U40PfBN6Ts_000200_000210": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_2WEMMz7MaD4_000038_000048": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_38o0cPpR0Eo_000052_000062": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_3Bcx3PLJAt4_000018_000028": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_3CIJ4YdGEmE_000221_000231": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_3kPmuDnNDqA_000099_000109": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_4WJ7o8IzAYs_000063_000073": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_4hiTYAQ3gJY_000034_000044": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_52G9mfLEnUk_000465_000475": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_5Png8tylSDk_000005_000015": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_6WGiU2YF3Jw_000106_000116": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_9MHjWwTRBGY_000063_000073": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_9_00t9hFaZ4_000053_000063": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_9sLTFhFA2x8_000232_000242": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_AerXg_WOxRM_000000_000010": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_Aka7rJp6c1A_000028_000038": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_BZXV4DmUCqQ_000037_000047": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_Bq9QPBj3jO0_000089_000099": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_C6rMq3kjz1A_000023_000033": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_C8G0RyqoGVQ_000030_000040": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_DF9CGVGiKXY_000066_000076": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_DPsEQNWwAKk_000331_000341": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_E9l6jruCWJo_000161_000171": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_EraTWAIeZZ8_000012_000022": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_FXOcXzSXLFY_000064_000074": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_GU5SV08xxVU_000330_000340": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_HIXfeUrcS4I_000054_000064": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_HysxcMFrTkc_000063_000073": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_Iw9TMgWvbQM_000000_000010": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_J077NL55p5c_000113_000123": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_JZTg9NA-HZk_000730_000740": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_L6027v7Pu2w_000155_000165": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_MRl-pPGFR8o_000024_000034": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_MU4LzdqNg2g_000010_000020": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_NCxZuYPf7jI_000058_000068": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_NYKggbMESG4_000070_000080": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_Nf_QoKJS3JA_000016_000026": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_Q0Nj0Hv955Q_000500_000510": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_QkCK2zOfro4_000002_000012": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_ReOsTqcQBmY_000129_000139": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_Rkoi8VBefys_000218_000228": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_S-iTOFPLNWU_000023_000033": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_Tumz6yea5Gc_000167_000177": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_UPf5wZAHLMs_000062_000072": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_UjnfkqOHQSY_000324_000334": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_Vg09ujeN81k_000235_000245": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_VhrC8v_JBUw_000065_000075": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_WMQmkNGefg8_000000_000010": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_Wyb_8y2vfyg_000051_000061": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_XBmd4NfG97s_000020_000030": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_XEfgsqtyaL0_000014_000024": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_XfylOJisofc_000128_000138": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_XilAaJ_r4tA_000056_000066": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_Y9UDW1J9aNU_000138_000148": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_Zoa_qPEig3k_000003_000013": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_aVH_o6VG6o8_000009_000019": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_aXQYLy3oLww_000176_000186": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_acj8WOFyBws_000160_000170": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_b-oaFWb1ue8_000162_000172": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_cQiHM5bhgBE_000017_000027": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_cbGbO4BiQ8Y_000620_000630": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_cqDRxNVJ6Y4_000159_000169": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_ct7sWdFj0k0_000035_000045": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_d60BR0UZL7s_000072_000082": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_dKT98bSTYKI_000032_000042": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_eKQkwbDhOCI_000319_000329": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_f3iR_d-DWcQ_000186_000196": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_fDVxLueBeU0_000182_000192": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_fM91asSmF0s_000068_000078": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_fp2tkYPlthM_000104_000114": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_frzvk28Jum0_000051_000061": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_gYY4jANXqFo_001421_001431": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_gn97KDKen_U_000053_000063": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_h02p2JsVL90_000498_000508": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_iUDcOl6v3cw_000096_000106": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_igeASMnY4II_000018_000028": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_inv9GmZ7VyI_000214_000224": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_jKaNcwjRPqM_000021_000031": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_jdPAE2YjRmk_000010_000020": {
+      "tier": "tier_3b_silver_teacher",
+      "source": "jgt_v13_rescued_pos",
+      "bucket": "BORDERLINE",
+      "reasons": [
+        "SILVER_HIGH_DISAGREEMENT_CV"
+      ]
+    },
+    "k400_jtWDwEbGkzo_000053_000063": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_kSMQLslTVGo_000011_000021": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_lRYmFe6VWhk_000438_000448": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_lYdDUUpjRkM_000086_000096": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_mFWuWghSh30_000261_000271": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_n-Jrhg64LwM_000058_000068": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_nJCpoxpqR_c_000346_000356": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_nO4BFDXVqCg_000007_000017": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_nQuD-LpfwEo_000234_000244": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_n_-Ea42YwQg_000246_000256": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_na5Xe_BpSxc_000105_000115": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_o6P-QvbmvyY_000027_000037": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_oBRlNQMjCxo_000215_000225": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_oJI9rxSLqVs_000175_000185": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_onqjHfiLSxs_000391_000401": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_pRMHvLwx8ZE_000032_000042": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_qdIUHn4KLc8_000680_000690": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_qtMooFSIeVk_000068_000078": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_rHe6H_snb6o_000027_000037": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_rMatLhHAdBk_000037_000047": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_t2HriY7NIj8_000010_000020": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_taEnhbs3zGQ_000426_000436": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_u31XuWLyzGY_000015_000025": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_u6S4RfsOqTU_000028_000038": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_uuH0ieCzqkM_000000_000010": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_v7STMNqcIo0_000164_000174": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_vjkOpRwHp1Y_000098_000108": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_w5ZnN6lriKs_000314_000324": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_w5jt-RBeC8c_000074_000084": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_wGEaIInAtT4_000101_000111": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_wt01XSsPoik_000105_000115": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_xWSO0Inej7s_000064_000074": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_xpo8G11O3KM_000015_000025": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_zgGSCn3N28U_000012_000022": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_zkdNpCJS7j8_000002_000012": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k400_zmDrZGRmHXM_000018_000028": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_-HqPIgwVH1E_000478_000488": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_-lEsnrNNZFU_000000_000010": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_-mz4udxa_xA_000033_000043": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_-xnZhSsSuao_000053_000063": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_00yCbjPc_II_000000_000010": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_0a9iLocaeBE_000118_000128": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_0rjQlbfuP7o_000010_000020": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_0v6ppqTr0fE_000259_000269": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_10Z96jjDFOM_000005_000015": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_12FX-dw-Y_8_000008_000018": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_17CsqzpL9bU_000011_000021": {
+      "tier": "tier_3b_silver_teacher",
+      "source": "jgt_v13_rescued_pos",
+      "bucket": "BORDERLINE",
+      "reasons": [
+        "SILVER_HIGH_DISAGREEMENT_CV"
+      ]
+    },
+    "k700_1DTS-lRWuM4_000006_000016": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_1NIDUPARiFk_000045_000055": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_1ewsEkiq2ys_000051_000061": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_2ENmMeLb-s8_000094_000104": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_2b9qnwLz8kY_000025_000035": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_2cTrXDpzV74_000022_000032": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_2eWAIa0D3Ls_000008_000018": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_2ojWLm_5hvs_000145_000155": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_32885_JicMg_000028_000038": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_3Xv0daZE16c_000283_000293": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_3b4q6_44RwM_000091_000101": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_408HK6TFhHM_000265_000275": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_4hkcxjHnLT8_000019_000029": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_5-abwBb_htA_000085_000095": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_5GbnsDqbR80_000038_000048": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_5PZwn2mYvro_000013_000023": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_61R0XZFGvZs_000079_000089": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_6G1wS1p1ig0_000132_000142": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_6c8Vo5evc7g_000184_000194": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_6lnzzoFIIEU_000115_000125": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_6rSQNLqM6pw_000062_000072": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_7MDTe0xp2hc_000069_000079": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_7efx5xS5BP0_000062_000072": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_7grof8SH8mU_000371_000381": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_85juFbtM784_000069_000079": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_87-ueJgtOXE_000005_000015": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_8AG-zSvJ-nY_000001_000011": {
+      "tier": "tier_3b_silver_teacher",
+      "source": "jgt_v13_rescued_pos",
+      "bucket": "BORDERLINE",
+      "reasons": [
+        "SILVER_HIGH_DISAGREEMENT_CV"
+      ]
+    },
+    "k700_8Hzn4tnPIbM_000056_000066": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_8MeJKCoAFHw_000000_000010": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_8Y1gaZD8H6c_000022_000032": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_8f59Zpd9C2I_000024_000034": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_8syXnMvOMSY_000028_000038": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_8u5LLZiO7V4_000017_000027": {
+      "tier": "tier_3b_silver_teacher",
+      "source": "jgt_v13_rescued_pos",
+      "bucket": "BORDERLINE",
+      "reasons": [
+        "SILVER_HIGH_DISAGREEMENT_CV"
+      ]
+    },
+    "k700_9ClQo2xhYmY_000002_000012": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_9SZMw8rd9p8_000004_000014": {
+      "tier": "tier_3b_silver_teacher",
+      "source": "jgt_v13_rescued_pos",
+      "bucket": "BORDERLINE",
+      "reasons": [
+        "SILVER_HIGH_DISAGREEMENT_CV"
+      ]
+    },
+    "k700_A84weQvdqtw_000034_000044": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_ADoVDuBejZU_000047_000057": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_AdPQjbN8a4k_000025_000035": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_Ax8GCogz6Yg_000149_000159": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_B3CfDR8qP4E_000068_000078": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_BX06T3fspS0_000161_000171": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_C8Dz4myVOlg_000003_000013": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_CBsQM6oSaPQ_000198_000208": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_CMVFSoI5Dlw_000326_000336": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_DFzj_b5t98o_000000_000010": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_DI0VyqOmVXw_000015_000025": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_DcT2i2wRX3A_000088_000098": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_E7-8duZ65lk_000000_000010": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_EN-xEdEF__A_000008_000018": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_EgDtMh0pVpM_000352_000362": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_ElLpncjAopw_000034_000044": {
+      "tier": "tier_3b_silver_teacher",
+      "source": "jgt_v13_rescued_pos",
+      "bucket": "BORDERLINE",
+      "reasons": [
+        "SILVER_HIGH_DISAGREEMENT_CV"
+      ]
+    },
+    "k700_FAWz-xuPa7s_000000_000010": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_FDPzZb66qpE_000002_000012": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_FY0ZFKs8Fy0_000007_000017": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_G43usII7KiU_000293_000303": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_G7UDxp7pULM_000004_000014": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_GE-a0yZA6No_000048_000058": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_GUWR5TyiY-M_000012_000022": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_GcaA9XDvlRk_000069_000079": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_GgJdS5gEdks_000061_000071": {
+      "tier": "tier_3b_silver_teacher",
+      "source": "jgt_v13_rescued_pos",
+      "bucket": "BORDERLINE",
+      "reasons": [
+        "SILVER_HIGH_DISAGREEMENT_CV"
+      ]
+    },
+    "k700_Gjaw9z_CYfY_000296_000306": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_H-zaoUTaSyw_000037_000047": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_HBxxEmbBpYk_000000_000010": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_HS_Sn9GAqfI_000001_000011": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_IDAA27jB2kU_000370_000380": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_IFbWWPgAyns_000084_000094": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_IbVbhYVg54o_000017_000027": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_Ibnpr5Ejsn0_000000_000010": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_IxARH4TxmEU_000000_000010": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_J2bwqAK-Mho_000000_000010": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_JJCl0wqSKyk_000049_000059": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_JaMQUkgzJ7U_000032_000042": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_K0S0hsUIsZA_000008_000018": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_K2VH213AZrU_000033_000043": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_KH-06wgsaic_000003_000013": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_K_0gKhwNYsU_000003_000013": {
+      "tier": "tier_3b_silver_teacher",
+      "source": "jgt_v13_rescued_pos",
+      "bucket": "BORDERLINE",
+      "reasons": [
+        "SILVER_HIGH_DISAGREEMENT_CV"
+      ]
+    },
+    "k700_KcQOxbfshmE_000009_000019": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_L5JQ5tzG0P4_000100_000110": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_LaA0oPSC4Do_000000_000010": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_Lb84DACJAoY_000003_000013": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_LmO7Rm07xJA_000021_000031": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_LnfqgJq6yVI_000000_000010": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_MRQsF2YStfM_000068_000078": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_MsUqaQBvEI0_000088_000098": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_NHuDoWCSufw_000007_000017": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_NJM2k6XbAK0_000089_000099": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_NX55Cb11Neo_000062_000072": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_Ng00xvxBtgY_000007_000017": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_O0dEBn512zY_000000_000010": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_O0yCZduhTZA_000000_000010": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_O5XxrtNZbgk_000055_000065": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_OFOwqlTnzFE_000121_000131": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_OG9F2PKwsZQ_000029_000039": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_OdeVtj6utos_000015_000025": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_OkuzxSbA_NU_000283_000293": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_P-m6oxfkfao_000158_000168": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_P4ENquI7qzk_000012_000022": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_PDIG5ATytfc_000019_000029": {
+      "tier": "tier_3b_silver_teacher",
+      "source": "jgt_v13_rescued_pos",
+      "bucket": "BORDERLINE",
+      "reasons": [
+        "SILVER_HIGH_DISAGREEMENT_CV"
+      ]
+    },
+    "k700_PSrzEjYgFj4_000043_000053": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_QeeLq2V6XjI_000023_000033": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_QhaomNQHt7U_000000_000010": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_QlFhK0yriuI_000120_000130": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_QsYDgVHIpus_000207_000217": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_R-c9l_a5Bwk_000071_000081": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_R6gdboq-_BE_000021_000031": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_RHWI-Qe8u1A_000013_000023": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_RQpKKcpz-xE_000004_000014": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_RgMta4Q87bw_000000_000010": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_SPKINprFEeA_000359_000369": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_SllpW4we_zk_000068_000078": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_T4UcOxaNBBU_000050_000060": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_TFmAQpgVuwk_000012_000022": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_THOpAkPLVSY_000062_000072": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_U3Criwtclpk_000004_000014": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_UCFV1JYhq18_000015_000025": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_UgT6eua6fyM_000000_000010": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_UmhUWA7nGE4_000011_000021": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_UpknkdcGb3k_000451_000461": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_V0HuMwJjqow_000017_000027": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_V2bc9_T_RY8_000003_000013": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_V9Dik2b829o_000000_000010": {
+      "tier": "tier_3b_silver_teacher",
+      "source": "jgt_v13_rescued_pos",
+      "bucket": "BORDERLINE",
+      "reasons": [
+        "SILVER_HIGH_DISAGREEMENT_CV"
+      ]
+    },
+    "k700_VnDRckszp7c_000006_000016": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_Vtd86i8dC60_000283_000293": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_W1KKL-yjmqc_000234_000244": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_W2AUNgmYWQY_000127_000137": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_W59ow7S4Yyg_000015_000025": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_W7EWNAVXR4s_000021_000031": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_WGR2jSaCPv8_000045_000055": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_WSz3DE1Oqsc_000054_000064": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_X2fbVImdNoU_000000_000010": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_X8YH9O5sU_Y_000119_000129": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_Y58MBiIuKoo_000076_000086": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_Z3nP1aCfjxU_000014_000024": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_ZgZLHUGwon0_000023_000033": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700__4IRu67V2IY_000091_000101": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700__8Ey5Wu0UHM_000237_000247": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700__HCmv6WcZfg_000057_000067": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700__PrkmB8Byyw_000045_000055": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_a92dduvq6yk_000000_000010": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_aPbaOjUYoMc_000176_000186": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_cf6w_NMEdsA_000254_000264": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_d52R8mXzmMk_000035_000045": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_dHoas-5sRhE_000039_000049": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_dIm6zIiaSr8_000050_000060": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_dSF2i1OQtMc_000087_000097": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_dYVhXl4RpRg_000053_000063": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_de_sLZ4vXBY_000000_000010": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_dha_i72Jhbk_000250_000260": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_e6c7pgpeSbU_000081_000091": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_eK7ARpILS64_000004_000014": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_eUYdOUvuafo_000010_000020": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_eYtSLUXNbjY_000157_000167": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_ex1DGV4qCXs_000000_000010": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_f5GVHmKj9h4_000000_000010": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_fFLfdXrNpm4_000249_000259": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_fhmbFpmfYgg_000057_000067": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_gGsjet1iGu8_000000_000010": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_gIZfTUnE1VY_000000_000010": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_gYvYh9aMohY_000154_000164": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_gkf9vCgRgzI_000024_000034": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_hBhyqgseghA_000019_000029": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_hXML9xj0b1E_000011_000021": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_hZpfaV91KjU_000027_000037": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_hdnxDIwQX2k_000111_000121": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_hxKrFhdsTCw_000315_000325": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_i25UhD1AXc4_000025_000035": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_ic43U5najiI_000002_000012": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_iiBi_W8zY0A_000055_000065": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_ixkM3cWkgow_000016_000026": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_j6LfDxKQA5k_000013_000023": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_j6nBoI2feV0_000018_000028": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_jI3nbNdfMdQ_000084_000094": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_jLAmpVMak2o_000005_000015": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_jcn3fBMpdnw_000036_000046": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_jdOuCA2EJRg_000023_000033": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_jmPV_y8YntQ_000089_000099": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_k06_tiQzCis_000067_000077": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_k9dTkkI7vB4_000196_000206": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_kKIRfOktoZg_000079_000089": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_kXmVdc6NAuU_000015_000025": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_kiZUdt9ZdRQ_000099_000109": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_kjK8kZ5gUVY_000003_000013": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_kjkvktgwSQE_000036_000046": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_kv78vXoK1sE_000032_000042": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_lOBV4Vbk2d0_000066_000076": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_lXriayRePF0_000016_000026": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_ln9NeisDnFU_000116_000126": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_lqyL-fzBoXw_000194_000204": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_m3V_0TM9hd0_000029_000039": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_m76cYvacok4_000001_000011": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_mLW5ApNkPQ4_000013_000023": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_mN5MosZE8xo_000004_000014": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_maMdMHoNKLA_000102_000112": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_meaBXVZjx6M_000016_000026": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_mqkXK_nRZ7w_000021_000031": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_mrGctzSuyK0_000226_000236": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_n8NkdBj9ro0_000095_000105": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_nITPg-_hiNg_000010_000020": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_nWVwkuijlSY_000159_000169": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_nexV9GOaq3g_000011_000021": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_nlnczvs8324_000016_000026": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_nqg4k6WekNY_000239_000249": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_nucb9S8UyBw_000086_000096": {
+      "tier": "tier_3b_silver_teacher",
+      "source": "jgt_v13_rescued_pos",
+      "bucket": "BORDERLINE",
+      "reasons": [
+        "SILVER_HIGH_DISAGREEMENT_CV"
+      ]
+    },
+    "k700_nyO86Yf_MA0_000197_000207": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_o5FMDUscVQk_000036_000046": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_ogd5cmZNflw_000044_000054": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_p4bdcfelr18_000061_000071": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_p76h6HKNORY_000129_000139": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_pAsAzjdqJSc_000019_000029": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_pBuwVIXjqBE_000000_000010": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_pCPakeA96wI_000014_000024": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_pDYMYp5WgXo_000008_000018": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_pMSqCGHbS7k_000648_000658": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_pP3o0GLGulE_000154_000164": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_pPp5vWYgW3M_000135_000145": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_pTmvdnvilY4_000154_000164": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_pW5dfW31Mhk_000038_000048": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_q82eUC92ACk_000651_000661": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_qEtcsil6aI4_000218_000228": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_qcI4GjD2teM_000000_000010": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_qhv2CMozNP8_000000_000010": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_quoyW7FZqdI_000120_000130": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_r7B2l4qXtNw_000119_000129": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_rDdQFoK7ZGg_000004_000014": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_rEMOAQGni-M_000012_000022": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_rbuLnbm0FY4_000312_000322": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_rySwGneEIXc_000533_000543": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_rzmmVLMH3PY_000076_000086": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_s38pC9QAjls_000001_000011": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_s5gt_tUS4cs_000006_000016": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_sAA809R_u1E_000077_000087": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_sBDrp6L_-t8_000063_000073": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_t11S-FkA0bU_000010_000020": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_t7CzObH6sas_000023_000033": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_tAVaocnex-c_000124_000134": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_tW_2vOeCFf4_000044_000054": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_teHlkKPW5Vc_000000_000010": {
+      "tier": "tier_3b_silver_teacher",
+      "source": "jgt_v13_rescued_pos",
+      "bucket": "BORDERLINE",
+      "reasons": [
+        "SILVER_HIGH_DISAGREEMENT_CV"
+      ]
+    },
+    "k700_u00_jv6O8qc_000014_000024": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_u2vOaUtEs1Y_000026_000036": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_uG0BGBSQTc8_000041_000051": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_uKeA2s75rKM_000035_000045": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_up6BwMKo2cI_000139_000149": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_uqWlxJ59bFY_000112_000122": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_v4mLWY_6PII_000015_000025": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_vBgzbFRZqFE_000132_000142": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_vFU7wsg4T9c_000014_000024": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_va93ykOh2QI_000756_000766": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_vpvRPknQLYc_000221_000231": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_vxkzbSCy2cU_000015_000025": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_w-ukPd7ay3k_000102_000112": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_w7VkG7M-t5M_000137_000147": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_weEPAn5xsR4_000008_000018": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_whOcPWcpRCg_000000_000010": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_wsiidtWIg44_000066_000076": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_x2w9MxF6Q_k_000115_000125": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_x7QusgAtXis_000009_000019": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_x981TF2fb4U_000059_000069": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_x9p05UCDn04_000020_000030": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_xAkz6vNcEyc_000264_000274": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_xUjtFF8O3Bc_000167_000177": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_xbbIVMzVaGk_000009_000019": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_y4Up6lTs200_000012_000022": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_y4y2GTJZfYM_000016_000026": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_yArncZhQdMw_000039_000049": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_yV9xmQv3vTU_000246_000256": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_yydIYZwC1xA_000033_000043": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_z48kSSKMoXo_000061_000071": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_zH_mkdmVXCw_000062_000072": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_zWqAv1YT-qU_000034_000044": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_zZ7YdCiMvtY_000046_000056": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700_zaZvqJE1CM4_000324_000334": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_-4C6h5pap-A_000000_000010": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_-ALMtKD-46M_000018_000028": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_-QpBI9MZzo4_000052_000062": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_-qA3i7xjMVo_000027_000037": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_0QOBSKkslzI_000075_000085": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_0w0n6CTmfqQ_000003_000013": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_1BS8J31sVPs_000022_000032": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_1gyq0xyQk6I_000000_000010": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_2YGQDdmLrM8_000049_000059": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_2fd4PEC1HXU_000000_000010": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_2x00A9Cqx9A_000012_000022": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_3KNRi1x1guQ_000000_000010": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_3N0IHBO8Vf8_000005_000015": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_3XnXVFtrIzU_000000_000010": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_3icmjzZdUxg_000038_000048": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_4XQ3dUFAHKM_000001_000011": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_4nzliLllJVE_000022_000032": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_5dw7yAosfu0_000000_000010": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_5nyMjyT5Dlc_000030_000040": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_5pBVgX6sCnA_000001_000011": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_5pzGyOxpVY8_000036_000046": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_6woDiSI_INA_000000_000010": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_70hqJ88jy1c_000008_000018": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_7nnwtIj2pPA_000089_000099": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_8CAhSRH3Z80_000000_000010": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_8DJUhXfIR68_000064_000074": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_8Frnf9m0qTI_000000_000010": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_8PqWXrgurWY_000000_000010": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_8RRpXvMRfZE_000004_000014": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_8kkReucbNpc_000016_000026": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_9-eiUz08Y0E_000006_000016": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_905D_Sp0-QM_000051_000061": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_95N8Wa2BNh8_000000_000010": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_9J_91EIxWXo_000000_000010": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_9NPJ9NJJfO4_000019_000029": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_9SzSgLYK-fg_000000_000010": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_AKbndLbowkY_000030_000040": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_B5Im3xv7Ghs_000000_000010": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_BHqNaiFLQLs_000016_000026": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_BTWd3mXeS6c_000000_000010": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_BjfIT2KQaa0_000016_000026": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_BkEK-GuYXPg_000000_000010": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_Cbtv_Y1TSAs_000001_000011": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_CjmHU9vPwxI_000003_000013": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_DMYkUlNIXgA_000000_000010": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_DSoEZpKkhAs_000012_000022": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_D_gBDE2Kw5k_000002_000012": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_DatDUXNYPiM_000000_000010": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_DmW-p5UoFYs_000000_000010": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_Dmsy2mnfV5w_000002_000012": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_Du8YZSY7_lc_000002_000012": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_EEVtaT2-YEU_000000_000010": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_EZAyD30YKRA_000044_000054": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_Es6QRY8c_nQ_000026_000036": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_FskajTMLjng_000002_000012": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_GMW7ERzjom8_000000_000010": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_GU4GX22Es2A_000033_000043": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_GX5OVQjCbC0_000000_000010": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_GbTn7Gb-kv4_000000_000010": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_GiLttIiKdZc_000010_000020": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_H0gWDLAkRXM_000000_000010": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_H6XTZxYRGKg_000000_000010": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_HEmClH79wxg_000009_000019": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_HcTSvJ1T8kA_000002_000012": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_II9mKeAVTWg_000023_000033": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_IXmU4q4TjAQ_000003_000013": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_InPbIiEYLtM_000000_000010": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_Ip1647NKzpc_000010_000020": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_JO1dLPoi12A_000059_000069": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_JYKDhyXyRDo_000001_000011": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_K2elVRuZc7M_000014_000024": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_K8bQv_wEs1I_000039_000049": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_KAKyzysD4bQ_000000_000010": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_KCAyNGs0H80_000001_000011": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_KIz9xD1vzYg_000000_000010": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_KyHAxjOLxIQ_000000_000010": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_KyPUYQPtKzk_000002_000012": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_L3etpzFsW8g_000020_000030": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_L48r7zkxVVo_000004_000014": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_LSw_Xqg_EtE_000076_000086": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_Lbvapt55yPI_000000_000010": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_MIlGbMWykJI_000005_000015": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_NgWHSRyIjrY_000000_000010": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_NipBxGxVZb0_000000_000010": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_OAPauN4w9S0_000001_000011": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_OEM9vYrlNss_000000_000010": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_OGXGQ54qOas_000014_000024": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_OylJnC7XO_Y_000000_000010": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_PS6DEBYRH4E_000000_000010": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_Pj8FGtLa5_U_000003_000013": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_PnbgJZA4MLA_000018_000028": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_Prxt5ObnTrE_000004_000014": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_Q5P9cU1mGoI_000004_000014": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_QGIZ7yqg9dk_000009_000019": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_QNAgQUqQrv8_000004_000014": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_QRtOZ6bOiv0_000015_000025": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_QUdsKoVl9R8_000019_000029": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_RDIAZGsc0GQ_000000_000010": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_ROLwfC3T9hY_000066_000076": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_RU8cFVzuvew_000000_000010": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_SPjp4Kf0Ue0_000065_000075": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_Se8afOpwtTo_000000_000010": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_Sn0h0Sk5OD4_000102_000112": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_Sq7Vg4M0RkE_000000_000010": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_St5VcjTwIYY_000005_000015": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_TLi9SFd1Y_A_000295_000305": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_TOxy8kcqH5I_000023_000033": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_TddKmEubZm0_000000_000010": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_UIxzvU9DV_w_000000_000010": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_V4cXCPvv24U_000061_000071": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_V8bwMu1BFhw_000008_000018": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_V9TUbmRD2e0_000023_000033": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_VeIAgJEWwlU_000050_000060": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_VfkXXwKUogk_000037_000047": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_VyswIl_noKA_000000_000010": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_VzdFF05e9sU_000003_000013": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_W2TQSGYH2ao_000016_000026": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_WHThorS9_kc_000000_000010": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_WRLwLdzArgI_000000_000010": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_Wp8hSzAPKaU_000002_000012": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_WrQAfKETR80_000038_000048": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_Wz7yi1TaH7U_000004_000014": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_WzuxU6Xwj4c_000000_000010": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_X6Mtmu8jAeA_000082_000092": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_XfDz7dAvNJw_000008_000018": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_XtdtBlmaHLo_000006_000016": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_YBfDiyOqVb4_000000_000010": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_YRdWcX9ROHQ_000000_000010": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_YWMciemjIRA_000004_000014": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_ZAYbKy8t8a0_000013_000023": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_ZGRAHnDuYo4_000006_000016": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_ZH91Oeqee40_000022_000032": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_Z_h8YMvV0MM_000001_000011": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_ZnATMAcTemg_000004_000014": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_Zxzneqe7BDc_000002_000012": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2__-hF0-bGYMA_000013_000023": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2__bAmK81w-sU_000000_000010": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2__rB54Oq7eiA_000000_000010": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_b1Mp7bOFWEU_000000_000010": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_bj1wFxVjj8s_000002_000012": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_cDgt5kiMjXA_000014_000024": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_cMwJhIEqROM_000000_000010": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_da0oTpd_ovE_000032_000042": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_ed06H2l8Cfs_000002_000012": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_eoUYcmM3gp8_000013_000023": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_f5T4tUQmHzI_000021_000031": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_f9GExYSS7aA_000045_000055": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_fgAQND9BmP4_000006_000016": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_fjQlYy4u4Co_000003_000013": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_gB3Aw7T4Z7s_000144_000154": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_gCLIRycq2Wk_000012_000022": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_gCVb8GoIOUo_000305_000315": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_hLRU3is8Uls_000017_000027": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_hqS7oiPRLQ8_000011_000021": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_huhqQZ46WhI_000013_000023": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_i4y3O2_BhdI_000030_000040": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_iI8FMCbAlKQ_000032_000042": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_iMBbCO0zAtw_000041_000051": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_j3HFTYi_9IM_000011_000021": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_jVRPmkmUVnY_000004_000014": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_jjkWPniQc2U_000000_000010": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_k-y2plAJ64Q_000019_000029": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_kL2QzTURpYw_000013_000023": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_kYfcDfiNeDQ_000015_000025": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_lWrh34REAYc_000000_000010": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_lzA5b1DVB9Q_000010_000020": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_m1mVx0jsHvA_000066_000076": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_m8U_xQZ9oxg_000005_000015": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_mD9FD4Z5g1k_000016_000026": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_mVmJqWSt7_g_000003_000013": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_nftfGgi7NP4_000007_000017": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_nxmOGqaLWVw_000000_000010": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_pNjIegQvtBQ_000000_000010": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_pV0HqVkCjz4_000000_000010": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_ppfqz8yvtlw_000000_000010": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_qDIWkl-yX8Y_000017_000027": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_q_dpJHA2Vy0_000000_000010": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_qbHBs75VZjE_000004_000014": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_qwmti68FQQI_000000_000010": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_r7sndiBiMi0_000023_000033": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_rC-GXanFVF4_000000_000010": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_sDLJIpSyfWc_000000_000010": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_tAmApVs4KVU_000002_000012": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_tBLw8nHUu3c_000075_000085": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_tBrABkGsRR4_000069_000079": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_tJLqo7xDyI8_000012_000022": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_tMVQmVv_ZW4_000006_000016": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_tNb6C-tRXdc_000000_000010": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_u_7-IZ9gu6o_000000_000010": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_ulE8jEflOcY_000006_000016": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_v1onbz5rSDo_000001_000011": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_v9pwHwCchvA_000005_000015": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_vFWWVOYrGew_000025_000035": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_vNH3-zerVEM_000000_000010": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_vi5saR1YXP4_000003_000013": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_weVsuN3Fsec_000022_000032": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_wi1BLQEkstw_000103_000113": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_x4Y7dRWP2-4_000000_000010": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_x4bZs_fNbCo_000010_000020": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_yZ39Vm5P2y4_000039_000049": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_yqc3aWnhcTY_000055_000065": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_ytzuJyfI2rY_000034_000044": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_zWgDzekQs6I_000002_000012": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "k700p2_zbIvuKu5itY_000002_000012": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "vgg_pos_2P7WgH-3VQM_000047": {
+      "tier": "tier_3b_silver_teacher",
+      "source": "vggsound_jgt_v13_pos",
+      "bucket": "BORDERLINE",
+      "reasons": [
+        "SILVER_HIGH_DISAGREEMENT_CV"
+      ]
+    },
+    "vgg_pos_4FmWRN9cYxw_000049": {
+      "tier": "tier_3b_silver_teacher",
+      "source": "vggsound_jgt_v13_pos",
+      "bucket": "BORDERLINE",
+      "reasons": [
+        "SILVER_TARGET_GT_MISMATCH"
+      ]
+    },
+    "vgg_pos_6JUlqSNjzpg_000038": {
+      "tier": "tier_3b_silver_teacher",
+      "source": "vggsound_jgt_v13_pos",
+      "bucket": "BORDERLINE",
+      "reasons": [
+        "SILVER_HIGH_DISAGREEMENT_CV"
+      ]
+    },
+    "vgg_pos_9WRt_2eKxtg_000008": {
+      "tier": "tier_3b_silver_teacher",
+      "source": "vggsound_jgt_v13_pos",
+      "bucket": "BORDERLINE",
+      "reasons": [
+        "SILVER_HIGH_DISAGREEMENT_CV"
+      ]
+    },
+    "vgg_pos_9ub8t8y6Mg_000011": {
+      "tier": "tier_3b_silver_teacher",
+      "source": "vggsound_jgt_v13_pos",
+      "bucket": "BORDERLINE",
+      "reasons": [
+        "SILVER_HIGH_DISAGREEMENT_CV"
+      ]
+    },
+    "vgg_pos_EDfukgB_Gjg_000080": {
+      "tier": "tier_3b_silver_teacher",
+      "source": "vggsound_jgt_v13_pos",
+      "bucket": "BORDERLINE",
+      "reasons": [
+        "SILVER_HIGH_DISAGREEMENT_CV"
+      ]
+    },
+    "vgg_pos_HkIk61IMK7U_000326": {
+      "tier": "tier_3b_silver_teacher",
+      "source": "vggsound_jgt_v13_pos",
+      "bucket": "BORDERLINE",
+      "reasons": [
+        "SILVER_HIGH_DISAGREEMENT_CV"
+      ]
+    },
+    "vgg_pos_NGkmdLaTI-s_000018": {
+      "tier": "tier_3b_silver_teacher",
+      "source": "vggsound_jgt_v13_pos",
+      "bucket": "BORDERLINE",
+      "reasons": [
+        "SILVER_HIGH_DISAGREEMENT_CV"
+      ]
+    },
+    "vgg_pos_ZuORAfD4B3g_000005": {
+      "tier": "tier_3b_silver_teacher",
+      "source": "vggsound_jgt_v13_pos",
+      "bucket": "BORDERLINE",
+      "reasons": [
+        "SILVER_HIGH_DISAGREEMENT_CV"
+      ]
+    },
+    "vgg_pos_bB2BMeZTygg_000314": {
+      "tier": "tier_3b_silver_teacher",
+      "source": "vggsound_jgt_v13_pos",
+      "bucket": "BORDERLINE",
+      "reasons": [
+        "SILVER_HIGH_DISAGREEMENT_CV"
+      ]
+    },
+    "vgg_pos_bRdi_Xt0070_000116": {
+      "tier": "tier_3b_silver_teacher",
+      "source": "vggsound_jgt_v13_pos",
+      "bucket": "BORDERLINE",
+      "reasons": [
+        "SILVER_TARGET_GT_MISMATCH"
+      ]
+    },
+    "vgg_pos_bhlK9GdCWTk_000022": {
+      "tier": "tier_3b_silver_teacher",
+      "source": "vggsound_jgt_v13_pos",
+      "bucket": "BORDERLINE",
+      "reasons": [
+        "SILVER_HIGH_DISAGREEMENT_CV"
+      ]
+    },
+    "vgg_pos_pq6pEwSVxVM_000081": {
+      "tier": "tier_3b_silver_teacher",
+      "source": "vggsound_jgt_v13_pos",
+      "bucket": "BORDERLINE",
+      "reasons": [
+        "SILVER_HIGH_DISAGREEMENT_CV"
+      ]
+    },
+    "vgg_pos_rAXFPU3iPYE_000038": {
+      "tier": "tier_3b_silver_teacher",
+      "source": "vggsound_jgt_v13_pos",
+      "bucket": "BORDERLINE",
+      "reasons": [
+        "SILVER_HIGH_DISAGREEMENT_CV"
+      ]
+    },
+    "vgg_pos_tmuy7tBoXTc_000062": {
+      "tier": "tier_3b_silver_teacher",
+      "source": "vggsound_jgt_v13_pos",
+      "bucket": "BORDERLINE",
+      "reasons": [
+        "SILVER_HIGH_DISAGREEMENT_CV"
+      ]
+    },
+    "yt_basic_bounce__yt_RNfN-gJjsf0": {
+      "tier": "tier_3b_silver_teacher",
+      "source": "jgt_v13_rescued_pos",
+      "bucket": "BORDERLINE",
+      "reasons": [
+        "SILVER_HIGH_DISAGREEMENT_CV"
+      ]
+    },
+    "yt_basic_bounce__yt_Zjq9NJDphTM": {
+      "tier": "tier_3b_silver_teacher",
+      "source": "jgt_v13_rescued_pos",
+      "bucket": "BORDERLINE",
+      "reasons": [
+        "SILVER_HIGH_DISAGREEMENT_CV"
+      ]
+    },
+    "yt_basic_bounce__yt_uLVt6u15L98": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "yt_boxer_step__yt_tcneSPoPIwA": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "yt_double_under__yt_FUkRX8vEA9E": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "yt_heel_toe__yt_e1IK-EuEKZw": {
+      "tier": "tier_3b_silver_teacher",
+      "source": "jgt_v13_rescued_pos",
+      "bucket": "BORDERLINE",
+      "reasons": [
+        "SILVER_HIGH_DISAGREEMENT_CV"
+      ]
+    },
+    "yt_heel_toe__yt_m-D-y_UoiYk": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "yt_high_knees__yt_HyUF7xyGlmw": {
+      "tier": "tier_3b_silver_teacher",
+      "source": "jgt_v13_rescued_pos",
+      "bucket": "BORDERLINE",
+      "reasons": [
+        "SILVER_HIGH_DISAGREEMENT_CV"
+      ]
+    },
+    "yt_high_knees__yt_P1ylgl0MkeM": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "yt_high_knees__yt_wpUEgE2HDko": {
+      "tier": "tier_3b_silver_teacher",
+      "source": "jgt_v13_rescued_pos",
+      "bucket": "BORDERLINE",
+      "reasons": [
+        "SILVER_HIGH_DISAGREEMENT_CV"
+      ]
+    },
+    "yt_high_knees__yt_znYPyC2G8V4": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "yt_high_knees__yt_zpm9L43X658": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "yt_single_leg_hop__yt_-iuuYoQQ53s": {
+      "tier": "tier_3b_silver_teacher",
+      "source": "jgt_v13_rescued_pos",
+      "bucket": "BORDERLINE",
+      "reasons": [
+        "SILVER_HIGH_DISAGREEMENT_CV"
+      ]
+    },
+    "yt_single_leg_hop__yt_JxYE6KIjpe4": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "yt_single_leg_hop__yt_l1I50eD21J8": {
+      "tier": "tier_3b_silver_teacher",
+      "source": "jgt_v13_rescued_pos",
+      "bucket": "BORDERLINE",
+      "reasons": [
+        "SILVER_HIGH_DISAGREEMENT_CV"
+      ]
+    },
+    "yt_single_leg_hop__yt_lKkdBpK2fzU": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "yt_single_leg_hop__yt_pyV2-zPrBnE": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "yt_skier_bell__yt_Nj7FK_Xo4H8": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "yt_skier_bell__yt_TfpBIzb4QPk": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "yt_skier_bell__yt_c7XI51MNr7k": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "yt_skier_bell__yt_d3G0I2pjAjA": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "yt_skier_bell__yt_fbUk58dxpA8": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "yt_straddle_jack__yt_5SoyRt_b8-E": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "yt_straddle_jack__yt_Mz_E8CJHlnI": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    },
+    "yt_straddle_jack__yt_rQoVuT-TUHM": {
+      "tier": "tier_3c_pure_hard_neg",
+      "source": "jgt_v13_rescued_neg",
+      "bucket": "CONTRA_ACTIVE",
+      "reasons": [
+        "CONTRA_ACTIVE_FLIPPED_POS_TO_NEG"
+      ]
+    }
+  }
+}
