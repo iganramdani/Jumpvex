@@ -1,9 +1,9 @@
 {
-  "experiment_id": "exp-073a",
-  "parent_run_id": "exp-072a",
+  "experiment_id": "exp-074a",
+  "parent_run_id": "exp-073a",
   "author": "agent",
-  "hypothesis": "Wiring auxiliary clip-level global_gatekeeper (clip_gate_weight=0.35, gate_bias_scale=0.0, 2x hard-negative clip weight, zero ONNX inference overhead) into clean4 mode alongside co-tuned Top-5% Sniper hard-negative pressure (clean4_hn_weight 0.30->0.38, extra_neg_ratio 0.48->0.52, ckpt_neg_max_weight 0.80->1.15) will suppress the 4 ropeless footwork/dance 0-jump villains (112922_562 + 041057_815 combined <= 6 FP, Gate F PASS) and lift 2-Fold FP<=2 StrictAcc from 30.50% to >= 65% without losing recall.",
-  "code_diff_summary": "Wired global_gatekeeper auxiliary gate_loss into loss_mode='clean4' in train_v20.py (zero ONNX ops when gate_bias_scale=0.0); archived exp-072a 2-Fold logs; staged exp073a_config.json (global_gatekeeper=true, clip_gate_weight=0.35, gate_bias_scale=0.0, clean4_hn_weight=0.38, extra_neg_ratio=0.52, ckpt_neg_max_weight=1.15) + colab_cli_exp073_2fold.py.",
+  "hypothesis": "Filtering 659 Gate 0 quarantined Extra Train clips (623 pose-only flipped jump-rope Hard Negatives from jgt_v13_rescued_neg + 36 borderline silver/dead-amask clips -> 2,959 clean clips) while shifting clean4 to Counting-First balance (extra_neg_ratio 0.52->0.30, clean4_hn_weight 0.38->0.18, pause_boundary_weight 0.60->0.25, clean4_count_weight 0.20->0.45, ckpt_neg_max_weight 1.15->0.80) will stop suppressing p0 on fast freestyle jumps and push 2-Fold UB StrictAcc from 75.78% to >= 82.0% with PosStrict >= 85.0%.",
+  "code_diff_summary": "Added Gate 0 Extra Train 3618 quarantine registry (extra_train_3618_gate0_quarantine.json, 659 quarantined -> 2,959 clean clips); staged exp-074a Counting-First config (active_config.json + exp074a_config.json) and colab_cli_exp074_2fold.py wired to load_gate0_quarantine_stems() with fail-fast guard.",
   "model": {
     "studio_arch": "v22_moderntcn_gru",
     "studio_hidden": 64,
@@ -23,10 +23,10 @@
     "clean4_tversky_delta": 0.65,
     "clean4_smooth_weight": 0.0,
     "clean4_smooth_tau": 4.0,
-    "clean4_hn_weight": 0.38,
+    "clean4_hn_weight": 0.18,
     "clean4_hn_topk_frac": 0.05,
     "clean4_hn_margin": -2.8,
-    "clean4_count_weight": 0.2,
+    "clean4_count_weight": 0.45,
     "clean4_count_delta": 0.5,
     "epochs": 45,
     "oof_epochs": 65,
@@ -73,9 +73,9 @@
     "neg_lse_margin": -3.2,
     "neg_lse_topk_frac": 0.1,
     "shuf_fp_boost": 0.0,
-    "pause_boundary_weight": 0.6,
+    "pause_boundary_weight": 0.25,
     "extra_max_windows": 1400,
-    "extra_neg_ratio": 0.52,
+    "extra_neg_ratio": 0.30,
     "extra_loss_weighting": true,
     "jgt_peak_mass": 3.95,
     "pause_suppress_ch3": false,
@@ -91,7 +91,7 @@
     "ckpt_agg80_cap": 0.65,
     "focal_gamma_pos": 0.0,
     "preveto_nlse_weight": 0.0,
-    "ckpt_neg_max_weight": 1.15,
+    "ckpt_neg_max_weight": 0.80,
     "ckpt_neg_max_thresh": 0.7
   }
 }
