@@ -2,7 +2,7 @@ package com.jumpropeai.video
 
 import com.jumpropeai.ai.BodyLandmark
 import com.jumpropeai.ai.LandmarkPoint
-import com.jumpropeai.ai.PoseCapabilities
+import com.jumpropeai.ai.pose.PoseCapabilities
 import com.jumpropeai.ai.PoseFrame
 import java.io.File
 import java.io.RandomAccessFile
