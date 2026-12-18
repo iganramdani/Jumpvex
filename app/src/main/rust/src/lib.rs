@@ -250,10 +250,10 @@ impl RopePhaseKalmanSolver {
         Self {
             theta: if theta.is_finite() { theta.rem_euclid(TAU) } else { 0.0 },
             omega: if omega.is_finite() { omega.clamp(TAU * 0.5, TAU * 12.0) } else { TAU * 2.0 },
-            p00: if p00.is_finite() && p00 >= 1e-6 { p00 } else { 0.25 },
-            p01: if p01.is_finite() { p01 } else { 0.0 },
-            p10: if p10.is_finite() { p10 } else { 0.0 },
-            p11: if p11.is_finite() && p11 >= 1e-6 { p11 } else { 1.0 },
+            p00: if p00.is_finite() && p00 >= 1e-6 { p00.clamp(1e-6, 1e6) } else { 0.25 },
+            p01: if p01.is_finite() { p01.clamp(-1e6, 1e6) } else { 0.0 },
+            p10: if p10.is_finite() { p10.clamp(-1e6, 1e6) } else { 0.0 },
+            p11: if p11.is_finite() && p11 >= 1e-6 { p11.clamp(1e-6, 1e6) } else { 1.0 },
         }
     }
 
@@ -431,7 +431,7 @@ impl SubBandHpssRing {
             && recent_impact_max >= safe_min_imp
             && recent_whoosh_max >= safe_min_who;
         let gated_energy = if coincident {
-            flush_denormal((recent_impact_max * recent_whoosh_max).sqrt())
+            flush_denormal(((recent_impact_max as f64) * (recent_whoosh_max as f64)).sqrt() as f32)
         } else {
             0.0
         };
@@ -517,7 +517,7 @@ pub fn hpss_subband_isolate_batch(
             }
         }
         if nearby_impact >= safe_min_imp {
-            out_gated[i] = flush_denormal((who_p * nearby_impact).sqrt());
+            out_gated[i] = flush_denormal(((who_p as f64) * (nearby_impact as f64)).sqrt() as f32);
         } else {
             out_gated[i] = 0.0;
         }
@@ -1851,7 +1851,7 @@ mod android_jni {
                     }
                 }
                 let gated = if nearby_impact >= safe_min_imp {
-                    flush_denormal((who_p_val * nearby_impact).sqrt())
+                    flush_denormal(((who_p_val as f64) * (nearby_impact as f64)).sqrt() as f32)
                 } else {
                     0.0
                 };
@@ -3658,5 +3658,46 @@ mod tests {
         assert!(reject_shifted(1028, 1024));
         assert!(reject_shifted(1024, 1084));
         assert!(reject_shifted(1084, 1024));
+    }
+
+    #[test]
+    fn test_hpss_extreme_finite_flux_never_overflows_to_inf() {
+        let imp = [0.0f32, 0.0, 0.0, 1e20, 0.0, 0.0, 0.0, 0.0, 0.0];
+        let who = [0.0f32, 0.0, 0.0, 1e20, 0.0, 0.0, 0.0, 0.0, 0.0];
+        let mut out_imp = [0.0f32; 9];
+        let mut out_who = [0.0f32; 9];
+        let mut out_gated = [0.0f32; 9];
+        let processed = hpss_subband_isolate_batch(
+            &imp,
+            &who,
+            9,
+            3,
+            0.02,
+            0.02,
+            &mut out_imp,
+            &mut out_who,
+            &mut out_gated,
+        );
+        assert_eq!(processed, 9);
+        assert!(out_gated[3].is_finite(), "Batch HPSS gated energy overflowed: {}", out_gated[3]);
+        assert!(out_gated[3] > 1e19);
+
+        let mut ring = SubBandHpssRing::new();
+        let _ = ring.step(0.0, 0.0, 9, 3, 0.02, 0.02);
+        let _ = ring.step(0.0, 0.0, 9, 3, 0.02, 0.02);
+        let step = ring.step(1e20, 1e20, 9, 3, 0.02, 0.02);
+        assert!(step.coincident);
+        assert!(step.gated_energy.is_finite(), "Ring HPSS gated energy overflowed: {}", step.gated_energy);
+        assert!(step.gated_energy > 1e19);
+    }
+
+    #[test]
+    fn test_kalman_from_state_clamps_upper_covariance_bounds() {
+        let restored = RopePhaseKalmanSolver::from_state(1.0, TAU * 2.0, 1e38, 1e38, -1e38, 1e38);
+        let (p00, p01, p10, p11) = restored.covariance();
+        assert_eq!(p00, 1e6);
+        assert_eq!(p01, 1e6);
+        assert_eq!(p10, -1e6);
+        assert_eq!(p11, 1e6);
     }
 }

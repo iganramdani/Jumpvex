@@ -169,6 +169,7 @@ object JumpvexNativeBridge {
                 inputDirect, outputDirect, count, dtSec, minCutoff, beta, dCutoff
             )
             if (status == count) return true
+            if (status == -5) return false
         }
         // Pure Kotlin fallback for local JVM unit testing or non-little-endian buffers
         val safeMinCutoff = if (minCutoff.isFinite() && minCutoff > 1e-6f) minCutoff else 1.0f
@@ -315,7 +316,7 @@ object JumpvexNativeBridge {
                 if (v > nearbyImpact) nearbyImpact = v
             }
             val gated = if (nearbyImpact >= safeMinImp) {
-                flushDenormal(kotlin.math.sqrt((whoP * nearbyImpact).toDouble()).toFloat())
+                flushDenormal(kotlin.math.sqrt(whoP.toDouble() * nearbyImpact.toDouble()).toFloat())
             } else {
                 0.0f
             }
@@ -399,7 +400,7 @@ object JumpvexNativeBridge {
         val activeNow = impactPerc >= safeMinImp || whooshPerc >= safeMinWho
         val coincident = activeNow && recentImpactMax >= safeMinImp && recentWhooshMax >= safeMinWho
         val gatedEnergy = if (coincident) {
-            flushDenormal(kotlin.math.sqrt((recentImpactMax * recentWhooshMax).toDouble()).toFloat())
+            flushDenormal(kotlin.math.sqrt(recentImpactMax.toDouble() * recentWhooshMax.toDouble()).toFloat())
         } else {
             0.0f
         }
@@ -522,7 +523,7 @@ object JumpvexNativeBridge {
         }
         val mid = height ushr 1
         val medianSignedDelta = if ((height and 1) == 1) rowSort[mid] else 0.5f * (rowSort[mid - 1] + rowSort[mid])
-        val medianDeltaRound = if (medianSignedDelta.isFinite()) kotlin.math.round(medianSignedDelta).toInt() else 0
+        val medianDeltaRound = if (medianSignedDelta.isFinite()) roundHalfAwayFromZero(medianSignedDelta) else 0
 
         val globalDelta = currMean - prevMean
         var head = (stateDirect.getInt(8 * 4) and 0x7FFF_FFFF) % OPTICAL_FLICKER_HISTORY
@@ -705,8 +706,15 @@ object JumpvexNativeBridge {
         }
         val mid = height ushr 1
         val med = if ((height and 1) == 1) rowSort[mid] else 0.5f * (rowSort[mid - 1] + rowSort[mid])
-        return if (med.isFinite()) kotlin.math.round(med).toInt() else 0
+        return if (med.isFinite()) roundHalfAwayFromZero(med) else 0
     }
+
+    private fun roundHalfAwayFromZero(v: Float): Int =
+        if (v >= 0.0f) {
+            kotlin.math.floor(v.toDouble() + 0.5).toInt()
+        } else {
+            kotlin.math.ceil(v.toDouble() - 0.5).toInt()
+        }
 
     /**
      * Zero-GC 5-Slope Radon Slant-Stack (`m in {-2,-1,0,1,2}`) + optional 3-frame min-diff ([SIG-11]).
@@ -986,10 +994,10 @@ object JumpvexNativeBridge {
             val rawP11 = stateDirect.getFloat(20)
             theta = if (rawTheta.isFinite()) remEuclidTau(rawTheta, tau) else 0.0f
             omega = if (rawOmega.isFinite()) rawOmega.coerceIn(tau * 0.5f, tau * 12.0f) else tau * 2.0f
-            p00 = if (rawP00.isFinite() && rawP00 >= 1e-6f) rawP00 else 0.25f
-            p01 = if (rawP01.isFinite()) rawP01 else 0.0f
-            p10 = if (rawP10.isFinite()) rawP10 else 0.0f
-            p11 = if (rawP11.isFinite() && rawP11 >= 1e-6f) rawP11 else 1.0f
+            p00 = if (rawP00.isFinite() && rawP00 >= 1e-6f) rawP00.coerceIn(1e-6f, 1e6f) else 0.25f
+            p01 = if (rawP01.isFinite()) rawP01.coerceIn(-1e6f, 1e6f) else 0.0f
+            p10 = if (rawP10.isFinite()) rawP10.coerceIn(-1e6f, 1e6f) else 0.0f
+            p11 = if (rawP11.isFinite() && rawP11 >= 1e-6f) rawP11.coerceIn(1e-6f, 1e6f) else 1.0f
         } else {
             val rpm = if (initialRpm.isFinite() && initialRpm > 0.0f) initialRpm else 120.0f
             val omegaRaw = tau * (rpm / 60.0f)
