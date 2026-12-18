@@ -7,6 +7,7 @@ import com.jumpropeai.ai.PoseFrame
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -68,6 +69,36 @@ class SidecarPoseCacheTest {
             val trunc = File(dir, "trunc.jvxpose")
             trunc.writeBytes(file.readBytes().copyOf(80))
             assertNull(SidecarPoseCache.read(trunc, expectedFingerprint = fp))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun poseFileForVideoSanitizesSubpathsAndWriteCleansUpTempOnFailure() {
+        val dir = Files.createTempDirectory("jvxpose_fail_test").toFile()
+        try {
+            val sanitized = SidecarPoseCache.poseFileForVideo(dir, "DCIM/Camera/clip.mp4")
+            assertEquals(dir.canonicalPath, sanitized.parentFile!!.canonicalPath)
+            assertEquals("clip.jvxpose", sanitized.name)
+
+            // Non-empty directory at target path forces move/rename failure; .tmp must be cleaned up
+            val targetDir = File(dir, "blocked.jvxpose")
+            targetDir.mkdirs()
+            File(targetDir, "keep.txt").writeText("occupied")
+            val poses = listOf(
+                PoseFrame(
+                    landmarks = mapOf(BodyLandmark.LEFT_ANKLE to LandmarkPoint(10f, 20f, 0.9f)),
+                    timestampMs = 33L,
+                    imageWidth = 360,
+                    imageHeight = 640,
+                    isMirrored = false,
+                    capabilities = PoseCapabilities(hasFootTriangle = true, hasWorld3D = false, maxFpsTarget = 60, backendName = "TEST")
+                )
+            )
+            assertFalse(SidecarPoseCache.write(targetDir, poses))
+            val tmp = File(dir, "blocked.jvxpose.tmp")
+            assertFalse("Orphaned .tmp file leaked after failed write", tmp.exists())
         } finally {
             dir.deleteRecursively()
         }

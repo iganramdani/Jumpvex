@@ -8,6 +8,7 @@ import android.graphics.Bitmap
 import com.jumpropeai.ai.BodyLandmark
 import com.jumpropeai.ai.PoseFrame
 import com.jumpropeai.ai.signal.FeatureFrame
+import com.jumpropeai.video.VideoContentFingerprint
 import java.io.File
 import java.nio.FloatBuffer
 import kotlin.math.PI
@@ -639,22 +640,32 @@ object MiniVarDecisionGate {
  * Sidecar Fast-Path preserves Mini-VAR verdicts without decoding video bitmaps again.
  */
 object MiniVarCacheStore {
-    private const val CACHE_VERSION = 1
+    private const val CACHE_VERSION = 2
 
     fun cacheFileForVideo(directory: File, videoFileName: String): File {
-        val base = videoFileName.substringBeforeLast('.').ifBlank { videoFileName }
+        val cleanName = File(videoFileName).name
+        val base = cleanName.substringBeforeLast('.').ifBlank { cleanName }
         return File(directory, "$base.jvxvar")
     }
 
     private fun currentSchemaHex(): String =
         FeatureFrame.CHANNEL_SCHEMA_SHA256_PREFIX.joinToString("") { "%02x".format(it) }
 
-    fun write(file: File, summary: MiniVarSummary): Boolean {
+    fun write(
+        file: File,
+        summary: MiniVarSummary,
+        fingerprint: VideoContentFingerprint = VideoContentFingerprint()
+    ): Boolean {
+        val parent = file.parentFile ?: File(".")
+        val tmp = File(parent, "${file.name}.tmp")
         return runCatching {
-            val tmp = File(file.parentFile, "${file.name}.tmp")
+            file.parentFile?.mkdirs()
             val content = buildString {
                 append("version=").append(CACHE_VERSION).append('\n')
                 append("schema=").append(currentSchemaHex()).append('\n')
+                append("fpSize=").append(fingerprint.fileSizeBytes).append('\n')
+                append("fpDur=").append(fingerprint.durationMs).append('\n')
+                append("fpHash=").append(fingerprint.sampleHash64).append('\n')
                 append("handleProb=").append(summary.handleProb?.toString() ?: "null").append('\n')
                 append("eyeScaleConfidence=").append(summary.eyeScaleConfidence).append('\n')
                 append("whipProb=").append(summary.whipProb?.toString() ?: "null").append('\n')
@@ -668,6 +679,8 @@ object MiniVarCacheStore {
                 tmp.delete()
             }
             true
+        }.onFailure {
+            runCatching { if (tmp.exists()) tmp.delete() }
         }.getOrDefault(false)
     }
 
@@ -675,7 +688,8 @@ object MiniVarCacheStore {
         file: File,
         poseProb: Float,
         meta: ModelCalibrationMeta,
-        globalGateProb: Float? = null
+        globalGateProb: Float? = null,
+        expectedFingerprint: VideoContentFingerprint? = null
     ): MiniVarSummary? {
         if (!file.isFile) return null
         return runCatching {
@@ -688,6 +702,16 @@ object MiniVarCacheStore {
             }
             if (map["version"]?.toIntOrNull() != CACHE_VERSION) return@runCatching null
             if (map["schema"] != currentSchemaHex()) return@runCatching null
+            val storedFp = VideoContentFingerprint(
+                fileSizeBytes = map["fpSize"]?.toLongOrNull() ?: 0L,
+                durationMs = map["fpDur"]?.toLongOrNull() ?: 0L,
+                sampleHash64 = map["fpHash"]?.toLongOrNull() ?: 0L
+            )
+            if (expectedFingerprint != null && expectedFingerprint.isPopulated) {
+                if (!storedFp.isPopulated || storedFp != expectedFingerprint) {
+                    return@runCatching null
+                }
+            }
             val handleProb = map["handleProb"]?.takeUnless { it == "null" }?.toFloatOrNull()
             val eyeScale = map["eyeScaleConfidence"]?.toFloatOrNull() ?: 0f
             val whipProb = map["whipProb"]?.takeUnless { it == "null" }?.toFloatOrNull()

@@ -1,5 +1,6 @@
 package com.jumpropeai.ai.temporal
 
+import com.jumpropeai.video.VideoContentFingerprint
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -305,5 +306,63 @@ class MiniVarPanelTest {
         assertEquals(MiniVarStatus.VERIFIED, res.status)
         assertFalse(res.ropelessVeto)
         assertEquals(0.95f, res.globalGateProb!!, 1e-4f)
+    }
+
+    @Test
+    fun modelCalibrationMetaParsesScientificNotationFloats() {
+        val json = """{
+            "threshold": 5.5e-1,
+            "min_wrist_activity": 1e-5,
+            "min_refractory_ms": 1.2e+02,
+            "studio_global_gate_threshold": 4.8E-1
+        }"""
+        val meta = ModelCalibrationMeta.fromJson(json)
+        assertEquals(0.55f, meta.threshold, 1e-5f)
+        assertEquals(1e-5f, meta.minWristActivity, 1e-7f)
+        assertEquals(120L, meta.minRefractoryMs)
+        assertEquals(0.48f, meta.studioGlobalGateThreshold, 1e-5f)
+    }
+
+    @Test
+    fun miniVarCacheStoreSanitizesFileNameAndRejectsWrongFingerprint() {
+        val dir = tempFolder.newFolder("sidecars_fp")
+        val file = MiniVarCacheStore.cacheFileForVideo(dir, "DCIM/Camera/sample_clip.mp4")
+        assertEquals(dir.canonicalPath, file.parentFile!!.canonicalPath)
+        assertEquals("sample_clip.jvxvar", file.name)
+
+        val meta = ModelCalibrationMeta()
+        val fp = VideoContentFingerprint(fileSizeBytes = 99_123L, durationMs = 25_000L, sampleHash64 = 123_456_789L)
+        val wrongFp = fp.copy(sampleHash64 = fp.sampleHash64 + 1L)
+        val original = MiniVarDecisionGate.evaluate(
+            poseProb = 0.90f,
+            handleProb = 0.86f,
+            eyeScaleConfidence = 0.78f,
+            whipProb = 0.74f,
+            audioConfidence = 0.70f,
+            meta = meta,
+            cropsSampled = 14,
+            audioWindowsSampled = 6
+        )
+        assertTrue(MiniVarCacheStore.write(file, original, fp))
+        val loaded = MiniVarCacheStore.read(file, poseProb = 0.90f, meta = meta, expectedFingerprint = fp)
+        assertNotNull(loaded)
+        assertEquals(MiniVarStatus.VERIFIED, loaded!!.status)
+
+        // Mismatched video fingerprint must reject stale cache
+        assertNull(MiniVarCacheStore.read(file, poseProb = 0.90f, meta = meta, expectedFingerprint = wrongFp))
+    }
+
+    @Test
+    fun studioChunkGateProbAggregationWeightsByChunkLength() {
+        // Single <=30s chunk remains identical
+        val single = StudioOnnxTemporalCore.aggregateChunkGateProb(0.82 * 600.0, 600L)
+        assertNotNull(single)
+        assertEquals(0.82f, single!!, 1e-5f)
+
+        // >30s ropeless clip: dominant 900-frame body (0.08) + short 121-frame noisy tail (0.55)
+        val multi = StudioOnnxTemporalCore.aggregateChunkGateProb(0.08 * 900.0 + 0.55 * 121.0, 1021L)
+        assertNotNull(multi)
+        assertTrue("Expected length-weighted gate prob < 0.20, got $multi", multi!! < 0.20f)
+        assertNull(StudioOnnxTemporalCore.aggregateChunkGateProb(0.0, 0L))
     }
 }

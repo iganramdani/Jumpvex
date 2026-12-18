@@ -52,6 +52,17 @@ class StudioOnnxTemporalCore private constructor(
         }
 
         /**
+         * Aggregates chunk-level `clip_gate_prob` via frame-length weighting so short trailing
+         * chunks on >30s videos cannot overwhelm the dominant clip body while remaining identical
+         * to the single chunk output on <=30s clips.
+         */
+        internal fun aggregateChunkGateProb(weightedSum: Double, weightTotal: Long): Float? {
+            if (weightTotal <= 0L) return null
+            val avg = (weightedSum / weightTotal.toDouble()).toFloat()
+            return if (avg.isFinite()) avg.coerceIn(0f, 1f) else null
+        }
+
+        /**
          * [AI-12] Validates the 8-byte `channel_schema_sha256` prefix from `model_meta.json`
          * against the ONNX graph's input channel count (`24` for v20/v21 JVF8, `20` for legacy v18).
          *
@@ -256,7 +267,8 @@ class StudioOnnxTemporalCore private constructor(
         val flat = FloatArray(maxChunkLen * cIn)
 
         val step = DEFAULT_CHUNK_FRAMES - 2 * DEFAULT_OVERLAP_FRAMES
-        var maxGateProb = -1f
+        var gateProbWeightedSum = 0.0
+        var gateProbWeightTotal = 0L
         var start = 0
         while (start < n) {
             val end = min(n, start + DEFAULT_CHUNK_FRAMES)
@@ -320,7 +332,8 @@ class StudioOnnxTemporalCore private constructor(
                                     val gp = gateBuf.get(0)
                                     if (gp.isFinite()) {
                                         val clamped = gp.coerceIn(0f, 1f)
-                                        if (clamped > maxGateProb) maxGateProb = clamped
+                                        gateProbWeightedSum += clamped.toDouble() * len.toDouble()
+                                        gateProbWeightTotal += len.toLong()
                                     }
                                 }
                             }
@@ -343,7 +356,7 @@ class StudioOnnxTemporalCore private constructor(
             for (k in 0 until cOut) row[k] *= invW
             outputs.add(TemporalOutput.fromRawOutputs(features[i].timestampMs, row, isDegraded = false))
         }
-        lastGlobalGateProb = if (maxGateProb >= 0f) maxGateProb else null
+        lastGlobalGateProb = aggregateChunkGateProb(gateProbWeightedSum, gateProbWeightTotal)
         return outputs
     }
 

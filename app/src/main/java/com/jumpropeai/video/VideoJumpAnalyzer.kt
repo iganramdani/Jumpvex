@@ -267,7 +267,8 @@ private class TopologyAwareOnnxRunner(
         val flat = FloatArray(maxChunkLen * cIn)
 
         val step = chunkFrames - 2 * overlapFrames
-        var maxGateProb = -1f
+        var gateProbWeightedSum = 0.0
+        var gateProbWeightTotal = 0L
         var start = 0
         while (start < n) {
             val end = min(n, start + chunkFrames)
@@ -330,7 +331,8 @@ private class TopologyAwareOnnxRunner(
                                     val gp = gateBuf.get(0)
                                     if (gp.isFinite()) {
                                         val clamped = gp.coerceIn(0f, 1f)
-                                        if (clamped > maxGateProb) maxGateProb = clamped
+                                        gateProbWeightedSum += clamped.toDouble() * len.toDouble()
+                                        gateProbWeightTotal += len.toLong()
                                     }
                                 }
                             }
@@ -351,7 +353,7 @@ private class TopologyAwareOnnxRunner(
             for (k in 0 until cOut) row[k] *= invW
             outputs.add(TemporalOutput.fromRawOutputs(features[i].timestampMs, row, isDegraded = false))
         }
-        lastGlobalGateProb = if (maxGateProb >= 0f) maxGateProb else null
+        lastGlobalGateProb = StudioOnnxTemporalCore.aggregateChunkGateProb(gateProbWeightedSum, gateProbWeightTotal)
         return outputs
     }
 
@@ -2533,7 +2535,13 @@ class VideoJumpAnalyzer(private val context: Context) {
                     }
 
                     val cachedVar = if (usedSidecarFastPath) {
-                        MiniVarCacheStore.read(miniVarCacheFile, poseSignalProb, calibMeta, studioGlobalGateProb)
+                        MiniVarCacheStore.read(
+                            file = miniVarCacheFile,
+                            poseProb = poseSignalProb,
+                            meta = calibMeta,
+                            globalGateProb = studioGlobalGateProb,
+                            expectedFingerprint = videoFingerprint
+                        )
                     } else {
                         null
                     }
@@ -2585,7 +2593,9 @@ class VideoJumpAnalyzer(private val context: Context) {
                         )
                         if (evaluated.hasEyes || evaluated.hasEars) {
                             sidecarDir.mkdirs()
-                            MiniVarCacheStore.write(miniVarCacheFile, evaluated)
+                            MiniVarCacheStore.write(miniVarCacheFile, evaluated, videoFingerprint)
+                        } else {
+                            runCatching { if (miniVarCacheFile.exists()) miniVarCacheFile.delete() }
                         }
                         evaluated
                     }

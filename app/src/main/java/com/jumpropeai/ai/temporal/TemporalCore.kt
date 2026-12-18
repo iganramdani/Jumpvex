@@ -115,7 +115,7 @@ data class ModelCalibrationMeta(
     val studioGlobalGateThreshold: Float = 0.50f
 ) {
     companion object {
-        private val FLOAT_REGEX = Regex("\"([a-zA-Z0-9_]+)\"\\s*:\\s*(-?[0-9]+(?:\\.[0-9]+)?)")
+        private val FLOAT_REGEX = Regex("\"([a-zA-Z0-9_]+)\"\\s*:\\s*(-?[0-9]+(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)(?=[\\s,}\\]]|\$)")
         private val STRING_REGEX = Regex("\"([a-zA-Z0-9_]+)\"\\s*:\\s*\"([^\"]*)\"")
         private val BOOL_REGEX = Regex("\"([a-zA-Z0-9_]+)\"\\s*:\\s*(true|false)")
 

@@ -71,9 +71,10 @@ object SidecarPoseCache {
         val lmCount = entries.size
         val recordBytes = 8 + lmCount * 16
 
+        val parent = targetFile.parentFile ?: File(".")
+        val tmpFile = File(parent, "${targetFile.name}.tmp")
         return runCatching {
             targetFile.parentFile?.mkdirs()
-            val tmpFile = File(targetFile.parentFile, "${targetFile.name}.tmp")
             var flags = 0
             if (first.capabilities.hasWorld3D) flags = flags or FLAG_HAS_WORLD_3D
             if (first.isMirrored) flags = flags or FLAG_IS_MIRRORED
@@ -125,24 +126,25 @@ object SidecarPoseCache {
                     chunkBuf.flip()
                     writeFully(ch, chunkBuf)
                 }
-                ch.force(false)
+                ch.force(true)
             }
 
-            try {
+            runCatching {
                 Files.move(
                     tmpFile.toPath(),
                     targetFile.toPath(),
                     StandardCopyOption.REPLACE_EXISTING,
                     StandardCopyOption.ATOMIC_MOVE
                 )
-            } catch (_: Exception) {
-                Files.move(
-                    tmpFile.toPath(),
-                    targetFile.toPath(),
-                    StandardCopyOption.REPLACE_EXISTING
-                )
+            }.onFailure {
+                if (!tmpFile.renameTo(targetFile)) {
+                    tmpFile.copyTo(targetFile, overwrite = true)
+                    tmpFile.delete()
+                }
             }
             true
+        }.onFailure {
+            runCatching { if (tmpFile.exists()) tmpFile.delete() }
         }.getOrDefault(false)
     }
 
