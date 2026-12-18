@@ -176,7 +176,9 @@ private fun computeHoldFadeAlpha(
  * 2. `Standard` (`PRO_WIREFRAME` — Pro 14-Point Biomechanical Wireframe):
  *    - Left Ice Mint (`#2EE59D`) vs Right Sky Cyan (`#38BDF8`), hollow joint rings, foot triangles, zero face clutter.
  */
-class SkeletonStyleRenderer {
+class SkeletonStyleRenderer(
+    private val offlineZeroLag: Boolean = false
+) {
 
     private data class SignaturePalette(
         val bodyFill: Int,
@@ -377,7 +379,11 @@ class SkeletonStyleRenderer {
     }
 
     // Adaptive One-Euro smoother for crisp zero-jitter stillness + zero-lag jump tracking
-    private val smoother = PoseRenderSmoother(useOneEuro = true)
+    private val smoother = if (offlineZeroLag) {
+        PoseRenderSmoother(alpha = 1.0f, useOneEuro = false)
+    } else {
+        PoseRenderSmoother(useOneEuro = true)
+    }
     private val px = FloatArray(LANDMARK_COUNT)
     private val py = FloatArray(LANDMARK_COUNT)
     private val pz = FloatArray(LANDMARK_COUNT)

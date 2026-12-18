@@ -172,7 +172,7 @@ fun StudioVideoPlayer(
     var abLoopEndMs by remember(sourceUri) { mutableLongStateOf(0L) }
 
     // Zero-GC 60 FPS skeleton + 3D rope arc renderer instances
-    val skeletonRenderer = remember(sourceUri) { SkeletonStyleRenderer() }
+    val skeletonRenderer = remember(sourceUri) { SkeletonStyleRenderer(offlineZeroLag = true) }
     val ropePhaseSolver = remember(sourceUri) { RopePhaseKalmanSolver() }
     val poseDestRect = remember { RectF() }
     val poseBracketIndices = remember { IntArray(2) }
@@ -428,9 +428,12 @@ fun StudioVideoPlayer(
                 val spd = currentPlaybackSpeed.coerceIn(0.25f, 2.0f)
                 smoothMs += dtSec.toDouble() * 1000.0 * spd.toDouble()
 
-                // Anchor to ExoPlayer hardware clock if drift exceeds 80 ms or looped
-                if (abs(smoothMs - rawPos.toDouble()) > 80.0) {
+                // Tight hardware-clock PLL lock: smooth pull inside 35 ms, instant snap beyond 35 ms
+                val driftMs = rawPos.toDouble() - smoothMs
+                if (abs(driftMs) > 35.0) {
                     smoothMs = rawPos.toDouble()
+                } else {
+                    smoothMs += driftMs * 0.35
                 }
 
                 // Enforce 1-Tap A-B Loop window

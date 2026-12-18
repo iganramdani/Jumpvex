@@ -629,6 +629,7 @@ class VideoJumpAnalyzer(private val context: Context) {
 
             val sidecarDir = File(context.cacheDir, "sidecars")
             val sidecarFile = SidecarTelemetryCache.sidecarFileForVideo(sidecarDir, fileName)
+            val poseCacheFile = SidecarPoseCache.poseFileForVideo(sidecarDir, fileName)
             val miniVarCacheFile = MiniVarCacheStore.cacheFileForVideo(sidecarDir, fileName)
             val miniVarCollector = MiniVarEvidenceCollector()
             var miniVarSummary = MiniVarSummary()
@@ -638,10 +639,18 @@ class VideoJumpAnalyzer(private val context: Context) {
             } else {
                 null
             }
+            val cachedPoses = if (cachedSidecar != null && cachedSidecar.features.isNotEmpty()) {
+                SidecarPoseCache.read(poseCacheFile, expectedFingerprint = videoFingerprint)
+            } else {
+                null
+            }
 
-            if (cachedSidecar != null && cachedSidecar.features.isNotEmpty()) {
+            if (cachedSidecar != null && cachedSidecar.features.isNotEmpty() &&
+                cachedPoses != null && cachedPoses.isNotEmpty()
+            ) {
                 usedSidecarFastPath = true
                 collectedFeatures.addAll(cachedSidecar.features)
+                collectedPoses.addAll(cachedPoses)
                 lastFrameMs = cachedSidecar.features.last().timestampMs
                 resolvedCaps = PoseCapabilities(
                     hasFootTriangle = true,
@@ -670,12 +679,41 @@ class VideoJumpAnalyzer(private val context: Context) {
                         durationMs = durationMs
                     )
                 )
-                // Restore plyometrics from cached 24-ch features (hip lift > 0.08 indicates airborne phase)
-                for (feat in collectedFeatures) {
-                    plyometricAnalyzer.processFrame(
-                        timestampMs = feat.timestampMs,
-                        isAirborne = feat.channels[0] > 0.08f
+                // Replay lightweight pose kinematics (< 8 ms) to restore plyometrics, trick labels, form & markers
+                for (pf in collectedPoses) {
+                    val det = jumpDetector.processFrame(pf, isCountingActive = true)
+                    plyometricAnalyzer.processPoseFrame(
+                        timestampMs = pf.timestampMs,
+                        isAirborne = det.isAirborne,
+                        poseFrame = pf
                     )
+                    val cand = det.candidate
+                    val accepted = cand != null
+                    val coachRes = kineticTrickCoach.processFrame(
+                        frame = pf,
+                        isAirborne = det.isAirborne,
+                        jumpAccepted = accepted,
+                        jumpAmplitude = cand?.amplitude ?: 0f,
+                        audioHistory = audioFlux100Hz,
+                        isShuffleMode = false,
+                        jumpPeakTimeMs = cand?.peakTimeMs ?: pf.timestampMs,
+                        visualRopePassesInFlight = 0
+                    )
+                    if (accepted && cand != null) {
+                        val evMs = max(cand.peakTimeMs + 65L, (jumpTimestamps.lastOrNull() ?: -1L) + 1L)
+                        metricsTracker.recordJump(evMs)
+                        jumpTimestamps.add(evMs)
+                        telemetryEvents.add(
+                            VideoTelemetryEvent(
+                                timestampMs = evMs,
+                                jumpNumber = metricsTracker.jumpCount,
+                                currentRpm = metricsTracker.getCurrentRpm(evMs),
+                                currentStreak = metricsTracker.getActiveStreak(evMs),
+                                move = coachRes.currentMove,
+                                calories = metricsTracker.estimatedCalories
+                            )
+                        )
+                    }
                 }
                 lastDisplayedBitmap = try {
                     val retriever = MediaMetadataRetriever()
@@ -2178,6 +2216,13 @@ class VideoJumpAnalyzer(private val context: Context) {
                     features = collectedFeatures,
                     fingerprint = videoFingerprint
                 )
+                if (collectedPoses.isNotEmpty()) {
+                    SidecarPoseCache.write(
+                        targetFile = poseCacheFile,
+                        poses = collectedPoses,
+                        fingerprint = videoFingerprint
+                    )
+                }
             }
 
             var studioOnnxPrimaryLoaded = false
