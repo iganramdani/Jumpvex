@@ -180,9 +180,9 @@ class MiniVarEvidenceCollector(
         const val AUDIO_SR = 16000
         const val AUDIO_WINDOW_SAMPLES = 24000 // 1.5s matching jgt_referee3_audio_whip.py
         const val AUDIO_N_FFT = 512
-        const val AUDIO_HOP = 256
+        const val AUDIO_HOP = 372
         const val AUDIO_N_MELS = 64
-        const val AUDIO_SPEC_TIME_BINS = 92
+        const val AUDIO_SPEC_TIME_BINS = 64
         const val MAX_AUDIO_WINDOWS = 12
 
         internal fun mapUprightNormToRawBitmap(
@@ -397,6 +397,20 @@ class MiniVarEvidenceCollector(
 object MiniVarOnnxRunner {
     const val REFEREE2_ONNX_NAME = "jgt_v13_referee2_v2.onnx"
     const val REFEREE3_ONNX_NAME = "jgt_v13_referee3.onnx"
+
+    fun hasAnyModelAsset(context: Context): Boolean {
+        val names = arrayOf(REFEREE2_ONNX_NAME, REFEREE3_ONNX_NAME)
+        val localDir = File(context.filesDir, "models")
+        for (name in names) {
+            val localFile = File(localDir, name)
+            if (localFile.isFile && localFile.length() > 1024L) return true
+            val inAssets = runCatching {
+                context.assets.open("models/$name").use { true }
+            }.getOrDefault(false)
+            if (inAssets) return true
+        }
+        return false
+    }
 
     private fun readOptionalModelBytes(context: Context, fileName: String): ByteArray? {
         val localFile = File(File(context.filesDir, "models"), fileName)

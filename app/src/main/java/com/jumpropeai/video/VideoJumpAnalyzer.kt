@@ -509,14 +509,33 @@ class VideoJumpAnalyzer(private val context: Context) {
             )
         )
 
-        // 1. Launch O(1)-RAM Streaming 200 Hz Audio Decode IN PARALLEL with MediaCodec + ML Kit init!
+        // 1. Launch O(1)-RAM Streaming 200 Hz Audio Decode + bounded 16 kHz Mini-VAR capture IN PARALLEL!
+        val miniVarPcmCap = MiniVarEvidenceCollector.AUDIO_SR * 18 // <= 18s (~1.1 MB transient)
+        var miniVarPcmBuf: FloatArray? = FloatArray(miniVarPcmCap)
+        var miniVarPcmLen = 0
+        var miniVarPcmPhase = 0.0
         val audioFlux200Deferred = async(Dispatchers.Default) {
-            decodeVideoAudioStreamingToFlux(uri, highRes200Hz = true)
+            decodeVideoAudioStreamingToFlux(uri, highRes200Hz = true) { chunk, len, srcSr ->
+                val dst = miniVarPcmBuf ?: return@decodeVideoAudioStreamingToFlux
+                if (miniVarPcmLen >= miniVarPcmCap || len <= 0 || srcSr <= 0) return@decodeVideoAudioStreamingToFlux
+                val step = srcSr.toDouble() / MiniVarEvidenceCollector.AUDIO_SR.toDouble()
+                var pos = miniVarPcmPhase
+                while (pos < len && miniVarPcmLen < miniVarPcmCap) {
+                    val idx = pos.toInt()
+                    val frac = (pos - idx).toFloat()
+                    val s0 = chunk[idx]
+                    val s1 = if (idx + 1 < len) chunk[idx + 1] else s0
+                    dst[miniVarPcmLen++] = s0 + (s1 - s0) * frac
+                    pos += step
+                }
+                miniVarPcmPhase = pos - len
+            }
         }
         var audioFlux200Hz: List<FluxSample> = emptyList()
         var audioFlux100Hz: List<FluxSample> = emptyList()
         var hadAudio = false
         var audioResolved = false
+        var miniVarAudioFed = false
 
         suspend fun ensureAudioReady() {
             if (audioResolved) return
@@ -645,8 +664,11 @@ class VideoJumpAnalyzer(private val context: Context) {
                 null
             }
 
+            val hasMiniVarModels = MiniVarOnnxRunner.hasAnyModelAsset(context)
+            val miniVarCacheReady = !hasMiniVarModels || miniVarCacheFile.isFile
             if (cachedSidecar != null && cachedSidecar.features.isNotEmpty() &&
-                cachedPoses != null && cachedPoses.isNotEmpty()
+                cachedPoses != null && cachedPoses.isNotEmpty() &&
+                miniVarCacheReady
             ) {
                 usedSidecarFastPath = true
                 collectedFeatures.addAll(cachedSidecar.features)
@@ -2493,8 +2515,17 @@ class VideoJumpAnalyzer(private val context: Context) {
                         null
                     }
                     miniVarSummary = if (cachedVar != null) {
+                        miniVarPcmBuf = null
                         cachedVar
                     } else {
+                        if (!miniVarAudioFed) {
+                            miniVarAudioFed = true
+                            val rawBuf = miniVarPcmBuf
+                            miniVarPcmBuf = null
+                            if (hadAudio && rawBuf != null && miniVarPcmLen >= MiniVarEvidenceCollector.AUDIO_SR / 2) {
+                                miniVarCollector.observeAudioSamples16k(rawBuf.copyOf(miniVarPcmLen), hadAudio)
+                            }
+                        }
                         if (hadAudio && audioFlux200Hz.isNotEmpty()) {
                             var peakFlux = 0f
                             var sumSqFlux = 0.0
@@ -3060,7 +3091,8 @@ class VideoJumpAnalyzer(private val context: Context) {
      */
     private suspend fun decodeVideoAudioStreamingToFlux(
         uri: Uri,
-        highRes200Hz: Boolean = false
+        highRes200Hz: Boolean = false,
+        onMonoChunk: ((FloatArray, Int, Int) -> Unit)? = null
     ): List<FluxSample> {
         val extractor = MediaExtractor()
         var codec: MediaCodec? = null
@@ -3165,6 +3197,7 @@ class VideoJumpAnalyzer(private val context: Context) {
                                 i += channels
                             }
                             activeStream.feedMonoChunk(monoChunk, mLen)
+                            onMonoChunk?.invoke(monoChunk, mLen, sampleRate)
                             totalMonoFrames += mLen
                         } else {
                             val shorts = outBuf.order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
@@ -3182,6 +3215,7 @@ class VideoJumpAnalyzer(private val context: Context) {
                                 i += channels
                             }
                             activeStream.feedMonoChunk(monoChunk, mLen)
+                            onMonoChunk?.invoke(monoChunk, mLen, sampleRate)
                             totalMonoFrames += mLen
                         }
                     }

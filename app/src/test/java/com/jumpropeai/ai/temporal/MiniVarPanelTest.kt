@@ -183,4 +183,16 @@ class MiniVarPanelTest {
         assertNotNull(trimmed)
         assertEquals(0.83f, trimmed!!, 1e-3f)
     }
+
+    @Test
+    fun audioSpecExtractionMatchesReferee3OnnxShape64x64() {
+        val sr = MiniVarEvidenceCollector.AUDIO_SR
+        val pcm = FloatArray(sr * 2) { i ->
+            if (i % 4000 < 40) 0.9f else 0.02f * kotlin.math.sin(i * 0.05).toFloat()
+        }
+        val (specs, conf) = MiniVarEvidenceCollector.extractAudioSpecsAndConfidence(pcm)
+        assertTrue(specs.isNotEmpty())
+        assertEquals(2 * 64 * 64, specs[0].size)
+        assertTrue(conf > 0f)
+    }
 }
