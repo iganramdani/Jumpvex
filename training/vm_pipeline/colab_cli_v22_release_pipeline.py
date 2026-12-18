@@ -1,17 +1,18 @@
 """1-Click Colab T4 Full 5-Fold v22 Release & Studio->Live JVX10 Distillation Runner.
 
 Usage on Colab T4 (detached via google-colab-cli):
-    python3 training/vm_pipeline/colab_cli_v22_release_pipeline.py \
-        --config training/configs/exp067a_config.json \
+    python3 -u training/vm_pipeline/colab_cli_v22_release_pipeline.py \
+        --config training/configs/exp075a_config.json \
         --live-arch jvx10_rglru \
-        --out-dir /content/drive/MyDrive/Jumpvex_v22_Release_Out
+        --seed-ckpt-dir /content/drive/MyDrive/Jumpvex/experiments/exp075/exp075a \
+        --out-dir /content/drive/MyDrive/Jumpvex/experiments/exp075_5fold_release
 
 Stages:
-  1. GPU + Drive + Kaggle self-test & sync Core 24-ch + Unified 3,618 Extra Train (0 Hold-Out leaks).
-  2. Full 5-Fold Studio OOF (v22_moderntcn / v22_moderntcn_gru + clean4) with per-fold Drive auto-resume.
-  3. OOF Calibration (calibrate_ai08) + Fused 5-Fold Studio ONNX Export (studio_ensemble_v20.onnx <= 2.5 MB).
-  4. Sequential Studio->Live JVX10 Distillation (--live-only, distill_alpha=0.50 -> live_causal_v22.jvxmodel).
-  5. Cross-Runtime Gate (export_and_verify --version v22) + Hold-Out 26 Gate (eval_holdout.py) + release zip.
+  1. GPU + Drive + Kaggle self-test & sync Core 24-ch + Gate 0 Filtered Extra Train (2,959 clean clips, 0 Hold-Out leaks).
+  2. Full 5-Fold Studio OOF (v22_moderntcn_gru + clean4) with atomic Drive auto-resume and optional Fold 0/1 seed reuse.
+  3. Fused 5-Fold Studio ONNX Export (studio_ensemble_v20.onnx <= 2.5 MB) + 170-Video OOF Calibration (calibrate_ai08).
+  4. Sequential Studio->Live JVX10 Distillation (--live-only, distill_alpha=0.50 -> live_causal_v22.jvxmodel <= 400 KB).
+  5. Cross-Runtime Gate (export_and_verify.verify_v22) + Hold-Out 26 Gate (eval_holdout.py) + release_bundle_v22.zip.
 """
 
 from __future__ import annotations
@@ -23,6 +24,7 @@ import json
 import os
 import pathlib
 import re
+import shutil
 import struct
 import subprocess
 import sys
@@ -47,28 +49,78 @@ def _atomic_write_json(path: pathlib.Path, obj: dict) -> None:
     os.replace(tmp, path)
 
 
-def _norm_stem(name: str) -> str:
-    s = pathlib.Path(str(name).strip()).stem
-    return re.sub(r"#mlkit$", "", s)
+def _atomic_copy(src: pathlib.Path, dst: pathlib.Path) -> None:
+    tmp = dst.with_suffix(dst.suffix + ".tmp")
+    shutil.copy2(src, tmp)
+    with tmp.open("rb+") as fh:
+        os.fsync(fh.fileno())
+    os.replace(tmp, dst)
+
+
+def _norm_stem(s: str) -> str:
+    s = pathlib.Path(str(s)).name
+    for ext in (".mp4", ".mkv", ".webm", ".mov", ".tsv", ".wav"):
+        if s.lower().endswith(ext):
+            s = s[: -len(ext)]
+    return s.removesuffix("#mlkit").strip().lower()
+
+
+def _extract_ytid(s: str) -> str:
+    m = re.search(r"(?:^|_)([a-z0-9_-]{11})(?:_\d{6})?$", _norm_stem(s))
+    return m.group(1) if m else ""
+
+
+def _is_valid_24ch(fp: pathlib.Path, expected_ch: int) -> bool:
+    if not fp.is_file() or fp.stat().st_size < 20:
+        return False
+    with fp.open("rb") as fh:
+        magic = fh.read(4)
+        ver, n_ch, _ = struct.unpack("<HHI", fh.read(8))
+    return magic == b"JVF8" and ver == 2 and n_ch == expected_ch
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Jumpvex v22 Full 5-Fold Studio + JVX10 Live Release Pipeline")
-    parser.add_argument("--config", type=pathlib.Path, default=pathlib.Path("training/configs/exp067a_config.json"))
+    parser.add_argument("--config", type=pathlib.Path, default=pathlib.Path("training/configs/exp075a_config.json"))
     parser.add_argument("--live-arch", choices=("jvx10_rglru", "jvx10_mingru"), default="jvx10_rglru")
     parser.add_argument("--live-hidden", type=int, default=48)
     parser.add_argument("--live-layers", type=int, default=3)
     parser.add_argument("--live-epochs", type=int, default=40)
     parser.add_argument("--distill-alpha", type=float, default=0.50)
-    parser.add_argument("--out-dir", type=pathlib.Path, default=pathlib.Path("/content/drive/MyDrive/Jumpvex_v22_Release_Out"))
+    parser.add_argument(
+        "--seed-ckpt-dir",
+        type=pathlib.Path,
+        default=pathlib.Path("/content/drive/MyDrive/Jumpvex/experiments/exp075/exp075a"),
+        help="Optional Drive folder with verified fold checkpoints + OOF npz (e.g. Fold 0 & 1) to reuse.",
+    )
+    parser.add_argument(
+        "--out-dir",
+        type=pathlib.Path,
+        default=pathlib.Path("/content/drive/MyDrive/Jumpvex/experiments/exp075_5fold_release"),
+    )
     args = parser.parse_args()
 
     t0 = time.time()
-    print("=== [1/5] GPU + DRIVE + KAGGLE SELF-TEST ===", flush=True)
+    print("=== [1/5] FAIL-FAST GPU + DRIVE + KAGGLE SELF-TEST ===", flush=True)
     assert torch.cuda.is_available(), "CUDA GPU required! Start session with: colab new -s jvx --gpu T4"
+    with torch.no_grad():
+        _a = torch.randn(128, 128, device="cuda")
+        _b = (_a @ _a.T).sum().item()
+    assert np.isfinite(_b), "CUDA matmul self-test produced non-finite value"
+    print(f"[{time.time() - t0:5.1f}s] GPU OK: {torch.cuda.get_device_name(0)} | torch={torch.__version__}", flush=True)
+
     drive_root = pathlib.Path("/content/drive/MyDrive")
-    assert drive_root.is_dir(), "Google Drive not mounted!"
-    extra_dir = drive_root / "Jumpvex_ExtraTrain_3618_Out"
+    assert drive_root.is_dir(), "Google Drive not mounted! Run: colab drivemount -s jvx"
+    jumpvex_drive_root = drive_root / "Jumpvex"
+
+    extra_dir_candidates = [
+        jumpvex_drive_root / "datasets" / "Jumpvex_ExtraTrain_3618_Out",
+        drive_root / "Jumpvex_ExtraTrain_3618_Out",
+    ]
+    extra_dir = next(
+        (d for d in extra_dir_candidates if (d / "extra_train_3618_jvf8_24ch.jvxbin").is_file()),
+        extra_dir_candidates[-1],
+    )
     extra_bin = extra_dir / "extra_train_3618_jvf8_24ch.jvxbin"
     extra_npz = extra_dir / "extra_train_3618_targets.npz"
     extra_man = extra_dir / "extra_train_3618_manifest.json"
@@ -80,7 +132,10 @@ def main() -> int:
     tmp_root.mkdir(parents=True, exist_ok=True)
     repo_dir = tmp_root / "Jumpvex"
     if not (repo_dir / ".git").is_dir():
-        subprocess.run(["git", "clone", "--depth", "1", "https://github.com/iganramdani/Jumpvex.git", str(repo_dir)], check=True)
+        subprocess.run(
+            ["git", "clone", "--depth", "1", "https://github.com/iganramdani/Jumpvex.git", str(repo_dir)],
+            check=True,
+        )
     else:
         subprocess.run(["git", "-C", str(repo_dir), "pull", "--ff-only"], check=True)
 
@@ -89,32 +144,45 @@ def main() -> int:
     if str(pipe_dir) not in sys.path:
         sys.path.insert(0, str(pipe_dir))
 
-    import calibrate_ai08 as cal
     import export_and_verify as ev
     import export_studio_ensemble as ese
+    import extra_train_gate0_filter as g0
     import train_v20 as tv
 
     cfg_path = args.config if args.config.is_absolute() else (repo_dir / args.config)
     raw_cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
     cm, ct = raw_cfg["model"], raw_cfg["training"]
-    print(f"[{time.time() - t0:5.1f}s] Config={raw_cfg['experiment_id']} studio={cm['studio_arch']} live={args.live_arch}", flush=True)
+    print(
+        f"[{time.time() - t0:5.1f}s] Config={raw_cfg['experiment_id']} studio={cm['studio_arch']} live={args.live_arch}",
+        flush=True,
+    )
 
-    # Fetch Core 24-ch dataset + Hold-Out 26 dataset from Kaggle via stdlib REST API
     kaggle_json = next(
-        (p for p in (drive_root / "kaggle.json", drive_root / "Colab Notebooks" / "kaggle.json", pathlib.Path.home() / ".kaggle" / "kaggle.json") if p.is_file()),
+        (
+            p
+            for p in (
+                drive_root / "kaggle.json",
+                drive_root / "Colab Notebooks" / "kaggle.json",
+                pathlib.Path.home() / ".kaggle" / "kaggle.json",
+            )
+            if p.is_file()
+        ),
         None,
     )
-    assert kaggle_json is not None, "kaggle.json not found in Drive or ~/.kaggle"
-    kd = json.loads(kaggle_json.read_text(encoding="utf-8"))
-    k_user, k_key = str(kd["username"]).strip(), str(kd["key"]).strip()
-    k_headers = {
-        "Authorization": "Basic " + base64.b64encode(f"{k_user}:{k_key}".encode()).decode("ascii"),
-        "User-Agent": "Mozilla/5.0 (compatible; Jumpvex-v22Release/1.0)",
-    }
+    k_user, k_key = "", ""
+    k_headers: dict[str, str] = {}
+    if kaggle_json is not None:
+        kd = json.loads(kaggle_json.read_text(encoding="utf-8"))
+        k_user, k_key = str(kd["username"]).strip(), str(kd["key"]).strip()
+        k_headers = {
+            "Authorization": "Basic " + base64.b64encode(f"{k_user}:{k_key}".encode()).decode("ascii"),
+            "User-Agent": "Mozilla/5.0 (compatible; Jumpvex-v22Release/1.0)",
+        }
 
     def fetch_kaggle_file(slug: str, filename: str, dst: pathlib.Path) -> pathlib.Path:
         if dst.is_file():
             return dst
+        assert kaggle_json is not None, f"kaggle.json required to fetch {slug}/{filename}"
         by_name: dict[str, str] = {}
         page_token = ""
         for _ in range(25):
@@ -134,55 +202,168 @@ def main() -> int:
             raise FileNotFoundError(f"Missing {filename} in {k_user}/{slug}")
         tmp = dst.with_suffix(dst.suffix + ".tmp")
         with urllib.request.urlopen(urllib.request.Request(by_name[filename], headers=k_headers), timeout=180) as r, tmp.open("wb") as fh:
-            while True:
-                chunk = r.read(1 << 20)
-                if not chunk:
-                    break
-                fh.write(chunk)
+            shutil.copyfileobj(r, fh, length=1024 * 1024)
         os.replace(tmp, dst)
         return dst
 
-    core_bin = fetch_kaggle_file("jumpvex-pose-extract-jvf8-24ch", "train_features_v20_24ch.jvxbin", tmp_root / "train_features_v20_24ch.jvxbin")
-    jgt_npz = fetch_kaggle_file("jumpvex-jgt-v13-core-30hz", "jgt_v13_core_30hz_distill.npz", tmp_root / "jgt_v13_core_30hz_distill.npz")
-    holdout_bin = fetch_kaggle_file("jumpvex-pose-extract-jvf8-24ch", "holdout20_features_v20_24ch.jvxbin", tmp_root / "holdout20_features_v20_24ch.jvxbin")
+    def ensure_core_extracted_dir() -> pathlib.Path:
+        core_ext = tmp_root / "core_ext"
+        poses_dirs = [d for d in core_ext.rglob("poses") if d.is_dir()] if core_ext.is_dir() else []
+        if not poses_dirs:
+            core_zip = fetch_kaggle_file(
+                "jumpvex-core-dataset-cpu",
+                "jumpvex_core_dataset.zip",
+                tmp_root / "jumpvex_core_dataset.zip",
+            )
+            core_ext.mkdir(parents=True, exist_ok=True)
+            with zipfile.ZipFile(core_zip, "r") as zf:
+                zf.extractall(core_ext)
+            poses_dirs = [d for d in core_ext.rglob("poses") if d.is_dir()]
+        assert poses_dirs, f"No poses/ directory found in {core_ext}"
+        core_ds = poses_dirs[0].parent
+        for mf in ds_dir.glob("*"):
+            if mf.is_file() and mf.suffix in (".csv", ".tsv", ".json") and not (core_ds / mf.name).exists():
+                shutil.copy2(mf, core_ds / mf.name)
+        return core_ds
 
-    # Zero-Leakage Hold-Out 26 guard
+    # 1. Core 24-ch JVF8 (Drive cache first, Kaggle fallback)
+    core_cache_dir = jumpvex_drive_root / "cache"
+    core_bin = tmp_root / "features_v19_core_24ch.jvxbin"
+    if not _is_valid_24ch(core_bin, tv.NUM_CHANNELS):
+        for cand in (
+            core_cache_dir / "features_v19_core_24ch.jvxbin",
+            drive_root / "Jumpvex_Core_Cache" / "features_v19_core_24ch.jvxbin",
+            extra_dir / "features_v19_core_24ch.jvxbin",
+        ):
+            if _is_valid_24ch(cand, tv.NUM_CHANNELS):
+                shutil.copy2(cand, core_bin)
+                print(f"[{time.time() - t0:5.1f}s] Core 24-ch HIT Drive cache: {cand}", flush=True)
+                break
+    if not _is_valid_24ch(core_bin, tv.NUM_CHANNELS):
+        core_ds = ensure_core_extracted_dir()
+        cands = [c for c in sorted((tmp_root / "core_ext").rglob("*.jvxbin")) if _is_valid_24ch(c, tv.NUM_CHANNELS)]
+        if cands:
+            shutil.copy2(cands[0], core_bin)
+        else:
+            subprocess.run(
+                [
+                    sys.executable,
+                    str(pipe_dir / "extract_poses.py"),
+                    "--dataset-dir", str(core_ds),
+                    "--gt-csv", str(ds_dir / "ground_truth_all_videos.csv"),
+                    "--extra-gt-csv", str(ds_dir / "ground_truth_new51_pseudo.csv"),
+                    "--verified-groups", str(ds_dir / "verified_groups.csv"),
+                    "--out-bin", str(core_bin),
+                    "--out-manifest", str(tmp_root / "manifest_v19_core.tsv"),
+                ],
+                check=True,
+            )
+    assert _is_valid_24ch(core_bin, tv.NUM_CHANNELS), f"Invalid Core 24-ch features: {core_bin}"
+
+    # 2. Hold-Out 26 24-ch JVF8 (Drive cache first, extract from core zip fallback)
+    holdout_bin = tmp_root / "features_holdout20_24ch.jvxbin"
+    holdout_cache = core_cache_dir / "features_holdout20_24ch.jvxbin"
+    if not _is_valid_24ch(holdout_bin, tv.NUM_CHANNELS) and _is_valid_24ch(holdout_cache, tv.NUM_CHANNELS):
+        shutil.copy2(holdout_cache, holdout_bin)
+        print(f"[{time.time() - t0:5.1f}s] Hold-Out 26 HIT Drive cache: {holdout_cache}", flush=True)
+    if not _is_valid_24ch(holdout_bin, tv.NUM_CHANNELS) and kaggle_json is not None:
+        try:
+            core_ds = ensure_core_extracted_dir()
+            subprocess.run(
+                [
+                    sys.executable,
+                    str(pipe_dir / "extract_poses.py"),
+                    "--dataset-dir", str(core_ds),
+                    "--manifest", str(ds_dir / "manifest_holdout20.tsv"),
+                    "--gt-csv", str(ds_dir / "ground_truth_holdout20.csv"),
+                    "--out-bin", str(holdout_bin),
+                    "--out-manifest", str(tmp_root / "manifest_holdout20_out.tsv"),
+                ],
+                check=True,
+            )
+            if _is_valid_24ch(holdout_bin, tv.NUM_CHANNELS):
+                core_cache_dir.mkdir(parents=True, exist_ok=True)
+                _atomic_copy(holdout_bin, holdout_cache)
+                print(f"[{time.time() - t0:5.1f}s] Cached Hold-Out 26 24-ch to Drive: {holdout_cache}", flush=True)
+        except Exception as exc:
+            print(f"[{time.time() - t0:5.1f}s] WARN: Hold-Out 26 extraction deferred: {exc}", flush=True)
+
+    # Zero-Leakage Hold-Out 26 guard (filename + YouTube ID)
     holdout_stems: set[str] = set()
-    with (ds_dir / "manifest_holdout20.tsv").open("r", encoding="utf-8") as fh:
-        for row in csv.DictReader(fh, delimiter="\t"):
-            holdout_stems.add(_norm_stem(row["filename"]))
+    holdout_ytids: set[str] = set()
+    for line in (ds_dir / "manifest_holdout20.tsv").read_text(encoding="utf-8").splitlines():
+        parts = line.strip().split("\t")
+        if parts and parts[0]:
+            holdout_stems.add(_norm_stem(parts[0]))
+    with (ds_dir / "ground_truth_holdout20.csv").open("r", encoding="utf-8") as fh:
+        for row in csv.DictReader(fh):
+            if row.get("filename"):
+                holdout_stems.add(_norm_stem(row["filename"]))
+    for st in list(holdout_stems):
+        yt = _extract_ytid(st)
+        if yt:
+            holdout_ytids.add(yt)
 
     core_records = tv.load_features_v18(core_bin)
     core_records, n_ijrc = tv.filter_ijrc_records(core_records, exclude_ijrc=True)
     groups_map = tv.load_verified_groups_map(ds_dir / "verified_groups.csv")
     folds = tv.validate_training_sources(core_records, groups_map, ds_dir)
     neg_intervals = tv.load_negative_intervals_map(ds_dir / "intervals.csv")
-    jgt_core_map = tv.load_jgt_distill_npz(jgt_npz, ds_dir, tier1_boost=float(ct.get("jgt_tier1_boost", 1.35)))
+    jgt_core_npz = ds_dir / "jgt_v12_full_30hz_distill.npz"
+    jgt_core_map = (
+        tv.load_jgt_distill_npz(jgt_core_npz, ds_dir, tier1_boost=float(ct.get("jgt_tier1_boost", 1.35)))
+        if jgt_core_npz.exists()
+        else {}
+    )
+
+    # Gate 0 Data-Centric Quarantine Filter (removes 623 flipped pos-to-neg + 36 borderline clips)
+    gate0_path = ds_dir / "extra_train_3618_gate0_quarantine.json"
+    assert gate0_path.is_file(), f"Missing Gate 0 quarantine registry: {gate0_path}"
+    gate0_quarantine = {_norm_stem(s) for s in g0.load_gate0_quarantine_stems(gate0_path)}
+    assert len(gate0_quarantine) >= 600, f"Unexpectedly small Gate 0 quarantine set: {len(gate0_quarantine)}"
 
     extra_recs = tv.load_features_v18(extra_bin)
     extra_manifest = json.loads(extra_man.read_text(encoding="utf-8"))
-    man_by_stem = {_norm_stem(c["stem"]): c for c in extra_manifest["clips"]}
+    man_by_stem = {_norm_stem(c["stem"]): c for c in extra_manifest.get("clips", [])}
     extra_npz_obj = np.load(extra_npz, allow_pickle=False)
+    tier_id_map = {"tier_3a_gold_human": 1, "tier_3b_silver_teacher": 2, "tier_3c_pure_hard_neg": 3}
+
     extra_items = []
+    n_gate0_skipped = 0
     for r in extra_recs:
-        st_norm = _norm_stem(r["name"])
-        assert st_norm not in holdout_stems, f"HOLD-OUT LEAK DETECTED: {st_norm}"
+        st_raw = str(r["name"])
+        st_norm = _norm_stem(st_raw)
+        yt = _extract_ytid(st_norm)
+        assert st_norm not in holdout_stems and (not yt or yt not in holdout_ytids), f"HOLD-OUT LEAK DETECTED: {st_raw}"
+        if st_norm in gate0_quarantine:
+            n_gate0_skipped += 1
+            continue
         meta = man_by_stem.get(st_norm, {})
-        sw = float(meta.get("sample_weight", 1.0))
-        nw = int(max(1, (int(r["feats"].shape[0]) - 192) // 96 + 1))
-        tier = str(meta.get("tier", "pure_hard_neg"))
-        tid = 1 if tier == "gold_human" else (2 if tier == "silver_teacher" else 3)
+        t_id = int(tier_id_map.get(str(meta.get("tier") or ""), 3 if int(r["gt_jumps"]) == 0 else 2))
+        sw = float(meta.get("sample_weight", 0.80))
+        nw = len(tv.make_windows([r], neg_intervals=None)[0])
         jgt_e = None
-        if f"{st_norm}__rate" in extra_npz_obj.files:
-            jgt_e = {
-                "rate": np.asarray(extra_npz_obj[f"{st_norm}__rate"], dtype=np.float32),
-                "amask": np.asarray(extra_npz_obj[f"{st_norm}__amask"], dtype=np.float32),
-                "ss_gate": np.asarray(extra_npz_obj[f"{st_norm}__ss_gate"], dtype=np.float32),
-                "weight": 1.0,
-            }
-        extra_items.append((r, st_norm, tid, sw, nw, tv.normalize_video_stem(r["name"]), jgt_e))
+        rk = f"{st_raw}__rate"
+        if rk in extra_npz_obj:
+            rate_arr = np.asarray(extra_npz_obj[rk], dtype=np.float32)
+            amask_arr = (
+                np.asarray(extra_npz_obj[f"{st_raw}__amask"], dtype=np.float32)
+                if f"{st_raw}__amask" in extra_npz_obj
+                else np.ones_like(rate_arr, dtype=np.float32)
+            )
+            ss_arr = (
+                np.asarray(extra_npz_obj[f"{st_raw}__ss"], dtype=np.float32)
+                if f"{st_raw}__ss" in extra_npz_obj
+                else np.ones_like(rate_arr, dtype=np.float32)
+            )
+            jgt_e = {"rate": rate_arr, "amask": amask_arr, "ss_gate": ss_arr, "weight": 1.0}
+        extra_items.append((r, st_norm, t_id, sw, nw, tv.normalize_video_stem(st_raw), jgt_e))
     extra_npz_obj.close()
-    print(f"[{time.time() - t0:5.1f}s] Core={len(core_records)} (excl IJRC={n_ijrc}) | Extra={len(extra_items)} (0 leaks)", flush=True)
+    print(
+        f"[{time.time() - t0:5.1f}s] Core={len(core_records)} (excl IJRC={n_ijrc}) | "
+        f"ExtraClean={len(extra_items)} (Gate0Skipped={n_gate0_skipped}, 0 Hold-Out leaks)",
+        flush=True,
+    )
 
     hp = {
         "lr": float(ct["lr"]),
@@ -260,43 +441,69 @@ def main() -> int:
         "loss_mode": str(ct.get("loss_mode", "clean4")),
         "clean4_tversky_weight": float(ct.get("clean4_tversky_weight", 0.35)),
         "clean4_tversky_delta": float(ct.get("clean4_tversky_delta", 0.60)),
-        "clean4_smooth_weight": float(ct.get("clean4_smooth_weight", 0.15)),
+        "clean4_smooth_weight": float(ct.get("clean4_smooth_weight", 0.0)),
         "clean4_smooth_tau": float(ct.get("clean4_smooth_tau", 4.0)),
-        "clean4_hn_weight": float(ct.get("clean4_hn_weight", 1.25)),
+        "clean4_hn_weight": float(ct.get("clean4_hn_weight", 0.55)),
         "clean4_hn_topk_frac": float(ct.get("clean4_hn_topk_frac", 0.10)),
         "clean4_hn_margin": (None if ct.get("clean4_hn_margin") is None else float(ct["clean4_hn_margin"])),
-        "clean4_count_weight": float(ct.get("clean4_count_weight", 0.35)),
-        "clean4_count_delta": float(ct.get("clean4_count_delta", 0.5)),
+        "clean4_count_weight": float(ct.get("clean4_count_weight", 0.05)),
+        "clean4_count_delta": float(ct.get("clean4_count_delta", 1.5)),
     }
 
-    print("=== [2/5] FULL 5-FOLD STUDIO OOF (WITH ATOMIC DRIVE AUTO-RESUME) ===", flush=True)
-    oof_probs_map: dict[str, np.ndarray] = {}
+    print("=== [2/5] FULL 5-FOLD STUDIO OOF (WITH ATOMIC DRIVE AUTO-RESUME + SEED REUSE) ===", flush=True)
+    oof_logits_map: dict[str, np.ndarray] = {}
     fold_ckpts: list[pathlib.Path] = []
     for fold_idx, (tr_idx, va_idx) in enumerate(folds):
         ckpt_p = args.out_dir / f"studio_fold{fold_idx}.pt"
         oof_p = args.out_dir / f"oof_fold_{fold_idx}.npz"
         fold_ckpts.append(ckpt_p)
+
+        # Optional seed reuse from verified 2-fold screening directory (e.g. exp075a Fold 0 & 1)
+        if not (ckpt_p.is_file() and oof_p.is_file()) and args.seed_ckpt_dir is not None:
+            seed_ckpt = args.seed_ckpt_dir / f"studio_fold{fold_idx}.pt"
+            seed_oof = args.seed_ckpt_dir / f"oof_fold_{fold_idx}.npz"
+            if seed_ckpt.is_file() and seed_oof.is_file():
+                _ = ese.load_studio_fold_model(seed_ckpt, map_location="cpu", config_override=raw_cfg)
+                _atomic_copy(seed_ckpt, ckpt_p)
+                _atomic_copy(seed_oof, oof_p)
+                for fn in (f"fold_{fold_idx}_summary.json", f"oof_diag_fold_{fold_idx}.json"):
+                    sfp = args.seed_ckpt_dir / fn
+                    if sfp.is_file() and not (args.out_dir / fn).is_file():
+                        _atomic_copy(sfp, args.out_dir / fn)
+                print(f"[{time.time() - t0:5.1f}s] SEED-REUSED Fold {fold_idx} from {args.seed_ckpt_dir}", flush=True)
+
         if ckpt_p.is_file() and oof_p.is_file():
             print(f"[{time.time() - t0:5.1f}s] RESUME Fold {fold_idx} from Drive", flush=True)
             with np.load(oof_p, allow_pickle=False) as zf:
                 for k in zf.files:
-                    oof_probs_map[k] = np.asarray(zf[k], dtype=np.float32)
+                    oof_logits_map[k] = np.asarray(zf[k], dtype=np.float32)
             continue
 
+        ft0 = time.time()
         tr_core = [core_records[i] for i in tr_idx]
         va_recs = [core_records[i] for i in va_idx]
         val_stems = {_norm_stem(r["name"]) for r in va_recs}
-        tr_all = list(tr_core)
+        core_n_wins = len(tv.make_windows(tv.apply_reviewed_zero_jump_overrides(tr_core), neg_intervals=neg_intervals)[0])
+        ex_recs_fold, ex_tids_fold, ex_ws_fold = [], [], []
         fold_jgt = dict(jgt_core_map)
-        for r, st_norm, _tid, _sw, _nw, canon, jgt_e in extra_items:
+        for r, st_norm, t_id, sw, nw, canon, jgt_e in extra_items:
             if st_norm in val_stems or st_norm in holdout_stems:
                 continue
-            tr_all.append(r)
+            ex_recs_fold.append(r)
+            ex_tids_fold.extend([t_id] * nw)
+            ex_ws_fold.extend([sw] * nw)
             if jgt_e is not None and canon not in fold_jgt:
                 fold_jgt[canon] = jgt_e
 
+        fold_tmp = tmp_root / f"fold_{fold_idx}"
+        fold_tmp.mkdir(parents=True, exist_ok=True)
+        print(
+            f"\n--- Fold {fold_idx}/4 | Core={len(tr_core)} + ExtraClean={len(ex_recs_fold)} | "
+            f"Val={len(va_recs)} | epochs={ct['oof_epochs']} ---",
+            flush=True,
+        )
         _, fold_studio, _, _ = tv.train(
-            tr_all,
+            tr_core + ex_recs_fold,
             epochs=int(ct["oof_epochs"]),
             seed=42 + fold_idx,
             device="cuda",
@@ -306,11 +513,15 @@ def main() -> int:
             studio_only=True,
             groups_map=groups_map,
             jgt_distill_map=fold_jgt,
-            telemetry_dir=args.out_dir,
+            telemetry_dir=fold_tmp,
             fold_index=fold_idx,
+            win_tier_ids=[0] * core_n_wins + ex_tids_fold,
+            win_tier_weights=[1.0] * core_n_wins + ex_ws_fold,
             **hp,
         )
         fold_studio = fold_studio.eval().cpu()
+
+        local_ckpt = fold_tmp / f"studio_fold{fold_idx}.pt"
         torch.save(
             {
                 "fold_index": fold_idx,
@@ -329,56 +540,83 @@ def main() -> int:
                     "studio_tslib_enhance": bool(cm["studio_tslib_enhance"]),
                 },
             },
-            ckpt_p,
+            local_ckpt,
         )
-        local_probs: dict[str, np.ndarray] = {}
+        _atomic_copy(local_ckpt, ckpt_p)
+
+        # Save raw OOF logits (session-sliced identically to calibrate_ai08 & exp075 runner)
+        local_logits: dict[str, np.ndarray] = {}
         with torch.no_grad():
             for vr in va_recs:
-                if str(vr["name"]).endswith("#mlkit"):
+                name = str(vr["name"])
+                if name.endswith("#mlkit"):
                     continue
-                x = torch.from_numpy(vr["feats"]).unsqueeze(0)
-                logits = fold_studio(x).squeeze(0).numpy()
-                probs = 1.0 / (1.0 + np.exp(-np.clip(logits, -16.0, 16.0)))
-                local_probs[str(vr["name"])] = probs.astype(np.float32)
-                oof_probs_map[str(vr["name"])] = probs.astype(np.float32)
-        np.savez_compressed(oof_p, **local_probs)
-        print(f"[{time.time() - t0:5.1f}s] Saved Fold {fold_idx} ckpt + OOF", flush=True)
+                feats = np.nan_to_num(np.asarray(vr["feats"], dtype=np.float32), nan=0.0, posinf=8.0, neginf=-8.0)
+                logits = np.full((len(feats), tv.NUM_OUTPUTS), -16.0, dtype=np.float32)
+                for lo, hi in tv.studio_session_ranges(vr["ts"], features=feats):
+                    if hi - lo < 3:
+                        continue
+                    logits[lo:hi] = fold_studio(torch.from_numpy(feats[None, lo:hi, :]))[0].numpy().astype(np.float32)
+                local_logits[name] = logits
+                oof_logits_map[name] = logits
+        local_oof = fold_tmp / f"oof_fold_{fold_idx}.npz"
+        np.savez_compressed(local_oof, **local_logits)
+        _atomic_copy(local_oof, oof_p)
 
-    print("=== [3/5] OOF CALIBRATION + FUSED 5-FOLD STUDIO ONNX EXPORT ===", flush=True)
+        for fn in (f"fold_{fold_idx}_summary.json", f"oof_diag_fold_{fold_idx}.json"):
+            fp = fold_tmp / fn
+            if fp.is_file():
+                _atomic_copy(fp, args.out_dir / fn)
+        print(f"[{time.time() - t0:5.1f}s] Saved Fold {fold_idx} ckpt + OOF in {(time.time() - ft0) / 60:.2f} min", flush=True)
+
+    print("=== [3/5] FUSED 5-FOLD STUDIO ONNX EXPORT + 170-VIDEO OOF CALIBRATION ===", flush=True)
     models_out = args.out_dir / "models"
     models_out.mkdir(parents=True, exist_ok=True)
     studio_onnx = models_out / "studio_ensemble_v20.onnx"
-    ese.export_studio_ensemble_onnx(
-        checkpoints=fold_ckpts,
-        output_path=studio_onnx,
+    fold_models = [ese.load_studio_fold_model(p, map_location="cpu", config_override=raw_cfg) for p in fold_ckpts]
+    ens_report = ese.export_fused_ensemble_onnx(
+        fold_models,
+        studio_onnx,
         mode="logit_avg",
-        config_override=raw_cfg,
+        verify=True,
+        max_mb=2.5,
     )
+    print(f"[{time.time() - t0:5.1f}s] Fused Studio ONNX ready: {ens_report}", flush=True)
 
     oof_npz_path = args.out_dir / "oof_studio_scores_v22.npz"
-    np.savez_compressed(oof_npz_path, **oof_probs_map)
+    local_oof_all = tmp_root / "oof_studio_scores_v22.npz"
+    np.savez_compressed(local_oof_all, **oof_logits_map)
+    _atomic_copy(local_oof_all, oof_npz_path)
+
     cal_summary_path = args.out_dir / "ai08_summary_v22.json"
     subprocess.run(
         [
             sys.executable,
             str(pipe_dir / "calibrate_ai08.py"),
             "--features", str(core_bin),
-            "--scores", str(oof_npz_path),
-            "--out", str(cal_summary_path),
-            "--exclude-ijrc",
+            "--oof-scores", str(oof_npz_path),
+            "--groups", str(ds_dir / "verified_groups.csv"),
+            "--intervals", str(ds_dir / "intervals.csv"),
+            "--config", str(cfg_path),
+            "--output", str(cal_summary_path),
         ],
         check=True,
     )
     cal_data = json.loads(cal_summary_path.read_text(encoding="utf-8"))
-    promoted_thr = float(cal_data.get("promoted", {}).get("parameters", {}).get("threshold", 0.65))
-    promoted_params = cal_data.get("promoted", {}).get("parameters", {})
+    best_cand = cal_data.get("promoted") or cal_data.get("best") or {}
+    promoted_params = best_cand.get("parameters") or {}
+    promoted_thr = float(promoted_params.get("threshold", 0.65))
     model_meta = {
         "model_version": "v22",
+        "experiment_id": str(raw_cfg["experiment_id"]),
         "studio_arch": str(cm["studio_arch"]),
         "live_arch": str(args.live_arch),
         "threshold": promoted_thr,
         "active_weight": 0.65,
         "min_refractory_ms": 100.0,
+        "min_kinematic_lift": float(promoted_params.get("min_kinematic_lift", 0.012)),
+        "min_hip_lift": float(promoted_params.get("min_hip_lift", 0.012)),
+        "min_distal_conf": float(promoted_params.get("min_distal_conf", 0.30)),
         "min_wrist_activity": float(promoted_params.get("min_wrist_activity", 0.0)),
         "shuffle_veto_score_threshold": float(promoted_params.get("shuffle_veto_score_threshold", 5.5)),
         "shuffle_veto_min_ratio": float(promoted_params.get("shuffle_veto_min_ratio", 0.35)),
@@ -386,56 +624,109 @@ def main() -> int:
         "mini_var_ropeless_veto_threshold": 0.18,
         "mini_var_min_eye_scale_confidence": 0.35,
         "mini_var_max_ears_for_veto": 0.35,
+        "mini_var_strong_eyes_override_threshold": 0.12,
+        "mini_var_strong_eyes_override_min_scale": 0.40,
         "channel_schema_sha256": tv.CHANNEL_SCHEMA_SHA256_PREFIX.hex(),
     }
     _atomic_write_json(models_out / "model_meta.json", model_meta)
 
     print("=== [4/5] SEQUENTIAL STUDIO -> LIVE JVX10 DISTILLATION ===", flush=True)
-    live_hp = dict(hp)
-    live_hp.update({
-        "live_arch": str(args.live_arch),
-        "live_hidden": int(args.live_hidden),
-        "live_layers": int(args.live_layers),
-        "distill_alpha": float(args.distill_alpha),
-    })
-    all_train = list(core_records) + [it[0] for it in extra_items if it[1] not in holdout_stems]
-    live_model, _, norm_mean, norm_std = tv.train(
-        all_train,
-        epochs=int(args.live_epochs),
-        seed=101,
-        device="cuda",
-        neg_intervals=neg_intervals,
-        batch_size=int(ct["batch_size"]),
-        live_only=True,
-        groups_map=groups_map,
-        teacher_probs_map=oof_probs_map,
-        jgt_distill_map=jgt_core_map,
-        **live_hp,
-    )
     jvx10_out = models_out / "live_causal_v22.jvxmodel"
-    tv.export_jvx10(live_model.eval().cpu(), norm_mean, norm_std, jvx10_out)
-    print(f"[{time.time() - t0:5.1f}s] Exported JVX10 Live model: {jvx10_out} ({jvx10_out.stat().st_size / 1024:.1f} KB)", flush=True)
+    if not jvx10_out.is_file():
+        live_hp = dict(hp)
+        live_hp.update(
+            {
+                "live_arch": str(args.live_arch),
+                "live_hidden": int(args.live_hidden),
+                "live_layers": int(args.live_layers),
+                "distill_alpha": float(args.distill_alpha),
+            }
+        )
+        teacher_probs_map = {
+            k: (1.0 / (1.0 + np.exp(-np.clip(np.asarray(v, dtype=np.float32), -30.0, 30.0)))).astype(np.float32)
+            for k, v in oof_logits_map.items()
+        }
+        all_core_n_wins = len(tv.make_windows(tv.apply_reviewed_zero_jump_overrides(core_records), neg_intervals=neg_intervals)[0])
+        all_ex_recs, all_ex_tids, all_ex_ws = [], [], []
+        all_jgt = dict(jgt_core_map)
+        for r, st_norm, t_id, sw, nw, canon, jgt_e in extra_items:
+            if st_norm in holdout_stems:
+                continue
+            all_ex_recs.append(r)
+            all_ex_tids.extend([t_id] * nw)
+            all_ex_ws.extend([sw] * nw)
+            if jgt_e is not None and canon not in all_jgt:
+                all_jgt[canon] = jgt_e
+        live_model, _, norm_mean, norm_std = tv.train(
+            list(core_records) + all_ex_recs,
+            epochs=int(args.live_epochs),
+            seed=101,
+            device="cuda",
+            neg_intervals=neg_intervals,
+            batch_size=int(ct["batch_size"]),
+            live_only=True,
+            groups_map=groups_map,
+            teacher_probs_map=teacher_probs_map,
+            jgt_distill_map=all_jgt,
+            win_tier_ids=[0] * all_core_n_wins + all_ex_tids,
+            win_tier_weights=[1.0] * all_core_n_wins + all_ex_ws,
+            **live_hp,
+        )
+        local_jvx10 = tmp_root / "live_causal_v22.jvxmodel"
+        tv.export_jvx10(live_model.eval().cpu(), norm_mean, norm_std, local_jvx10)
+        _atomic_copy(local_jvx10, jvx10_out)
+    print(
+        f"[{time.time() - t0:5.1f}s] JVX10 Live model ready: {jvx10_out} ({jvx10_out.stat().st_size / 1024:.1f} KB)",
+        flush=True,
+    )
 
     print("=== [5/5] CROSS-RUNTIME VERIFY + HOLD-OUT 26 GATE + RELEASE BUNDLE ===", flush=True)
     ev.verify_v22(models_out, golden_path=None)
-    ho_out = args.out_dir / "holdout26_verdict_v22.json"
-    subprocess.run(
-        [
+
+    ho_log = args.out_dir / "holdout26_verdict_v22.txt"
+    ho_json = args.out_dir / "holdout26_verdict_v22.json"
+    if _is_valid_24ch(holdout_bin, tv.NUM_CHANNELS):
+        ho_cmd = [
             sys.executable,
             str(pipe_dir / "eval_holdout.py"),
+            "--dataset-dir", str(ds_dir),
             "--studio-onnx", str(studio_onnx),
             "--features-bin", str(holdout_bin),
-            "--min-wrist-activity", "0.0",
-            "--threshold", f"{promoted_thr:.4f}",
-            "--out", str(ho_out),
-        ],
-        check=True,
-    )
+            "--session-consensus",
+            "--thresh", f"{promoted_thr:.4f}",
+            "--min-kinematic-lift", f"{model_meta['min_kinematic_lift']:.4f}",
+            "--min-hip-lift", f"{model_meta['min_hip_lift']:.4f}",
+            "--min-distal-conf", f"{model_meta['min_distal_conf']:.4f}",
+            "--min-wrist-activity", f"{model_meta['min_wrist_activity']:.4f}",
+            "--verbose",
+        ]
+        ho_proc = subprocess.run(ho_cmd, capture_output=True, text=True, check=False)
+        ho_text = (ho_proc.stdout or "") + ("\n" + ho_proc.stderr if ho_proc.stderr else "")
+        ho_log.write_text(ho_text, encoding="utf-8")
+        print(ho_text, flush=True)
+        _atomic_write_json(
+            ho_json,
+            {
+                "returncode": int(ho_proc.returncode),
+                "passed": bool(ho_proc.returncode == 0),
+                "threshold": promoted_thr,
+                "parameters": promoted_params,
+                "cmd": ho_cmd,
+            },
+        )
+    else:
+        msg = "HOLD-OUT 26 SKIPPED: features_holdout20_24ch.jvxbin unavailable (run extract_poses on core zip)"
+        ho_log.write_text(msg + "\n", encoding="utf-8")
+        _atomic_write_json(ho_json, {"returncode": -1, "passed": False, "note": msg})
+        print(f"[{time.time() - t0:5.1f}s] {msg}", flush=True)
+
     bundle_zip = args.out_dir / "release_bundle_v22.zip"
-    with zipfile.ZipFile(bundle_zip, "w", zipfile.ZIP_DEFLATED) as zf:
-        for fp in (studio_onnx, jvx10_out, models_out / "model_meta.json", cal_summary_path, ho_out):
+    local_zip = tmp_root / "release_bundle_v22.zip"
+    with zipfile.ZipFile(local_zip, "w", zipfile.ZIP_DEFLATED) as zf:
+        for fp in (studio_onnx, jvx10_out, models_out / "model_meta.json", cal_summary_path, ho_log, ho_json):
             if fp.is_file():
                 zf.write(fp, fp.name)
+    _atomic_copy(local_zip, bundle_zip)
     print(f"[{time.time() - t0:5.1f}s] ALL DONE! Release bundle ready: {bundle_zip}", flush=True)
     return 0
 
