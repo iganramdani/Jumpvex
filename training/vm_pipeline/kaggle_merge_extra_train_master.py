@@ -73,24 +73,26 @@ def read_jvf8_24ch(path: Path) -> list[dict[str, Any]]:
 
 def _find_matching_npz(jvxbin_path: Path) -> Path | None:
     stem = jvxbin_path.name
-    candidates = [
-        jvxbin_path.with_name(stem.replace("_jvf8_24ch.jvxbin", "_targets.npz")),
-        jvxbin_path.with_name(stem.replace(".jvxbin", "_targets.npz")),
-    ]
+    candidates: list[Path] = []
+    if stem.endswith("_jvf8_24ch.jvxbin"):
+        candidates.append(jvxbin_path.with_name(stem[: -len("_jvf8_24ch.jvxbin")] + "_targets.npz"))
+    if stem.endswith(".jvxbin"):
+        candidates.append(jvxbin_path.with_name(stem[: -len(".jvxbin")] + "_targets.npz"))
     for c in candidates:
-        if c.is_file():
+        if c != jvxbin_path and c.is_file():
             return c
     return None
 
 
 def _find_matching_manifest(jvxbin_path: Path) -> Path | None:
     stem = jvxbin_path.name
-    candidates = [
-        jvxbin_path.with_name(stem.replace("_jvf8_24ch.jvxbin", "_manifest.json")),
-        jvxbin_path.with_name(stem.replace(".jvxbin", "_manifest.json")),
-    ]
+    candidates: list[Path] = []
+    if stem.endswith("_jvf8_24ch.jvxbin"):
+        candidates.append(jvxbin_path.with_name(stem[: -len("_jvf8_24ch.jvxbin")] + "_manifest.json"))
+    if stem.endswith(".jvxbin"):
+        candidates.append(jvxbin_path.with_name(stem[: -len(".jvxbin")] + "_manifest.json"))
     for c in candidates:
-        if c.is_file():
+        if c != jvxbin_path and c.is_file():
             return c
     return None
 

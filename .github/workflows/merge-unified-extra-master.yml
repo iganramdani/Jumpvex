@@ -1,0 +1,86 @@
+name: Jumpvex Unified 1-Master Extra Train Merge (All 5 4-Ref VAR Waves)
+
+on:
+  workflow_dispatch:
+    inputs:
+      min_gold_pos:
+        description: "Minimum required Gold Positive clips (default 350)"
+        required: false
+        default: "350"
+        type: string
+      min_gold_neg:
+        description: "Minimum required Gold Hard Negative clips (default 50)"
+        required: false
+        default: "50"
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  merge-unified-master:
+    name: Assemble Unified 1-Master Extra Train (0% Silver, 0 Dup, 0 Leak)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Sparse checkout merger + manifests
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            training/dataset/manifest_all.tsv
+            training/dataset/manifest_holdout20.tsv
+            training/dataset/manifest64.tsv
+            training/vm_pipeline
+          sparse-checkout-cone-mode: false
+
+      - name: Setup Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install minimal NumPy
+        run: python3 -m pip install --quiet numpy
+
+      - name: Fetch all 5 4-Ref VAR harvests and merge into extra_train_master.jvxbin
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          KAGGLE_USERNAME: ${{ secrets.KAGGLE_USERNAME }}
+          KAGGLE_KEY: ${{ secrets.KAGGLE_KEY }}
+        run: |
+          mkdir -p /tmp/unified_master_out
+          python3 -u training/vm_pipeline/gha_merge_unified_extra_master.py \
+            --work-dir /tmp/unified_master_inputs \
+            --out-dir /tmp/unified_master_out \
+            --min-gold-pos "${{ inputs.min_gold_pos || '350' }}" \
+            --min-gold-neg "${{ inputs.min_gold_neg || '50' }}"
+
+      - name: Write GitHub Step Summary
+        run: |
+          python3 - << 'EOF'
+          import json, os
+          from pathlib import Path
+          mf = Path("/tmp/unified_master_out/extra_train_master_manifest.json")
+          summary_p = Path(os.environ["GITHUB_STEP_SUMMARY"])
+          if mf.is_file():
+              d = json.loads(mf.read_text(encoding="utf-8"))
+              lines = [
+                  "## Jumpvex Unified 1-Master Extra Train (100% 4-Referee VAR v2)",
+                  f"- **Total Gold Clips:** `{d.get('total_clips', 0)}`",
+                  f"- **Gold Positive:** `{d.get('gold_positive_clips', 0)}`",
+                  f"- **Gold Hard Negative:** `{d.get('gold_hard_negative_clips', 0)}`",
+                  f"- **Total Frames:** `{d.get('total_frames', 0):,}`",
+                  f"- **Quarantined:** `{d.get('quarantined_total', 0)}`",
+                  f"- **Skipped Dup / Leak:** `{d.get('skipped_dup', 0)}` / `{d.get('skipped_leak', 0)}`",
+                  f"- **Silver Tier Enabled:** `{d.get('silver_tier_enabled', False)}`",
+                  f"- **JVF8 Bytes:** `{d.get('jvxbin_bytes', 0):,}`",
+              ]
+              summary_p.write_text("\n".join(lines) + "\n", encoding="utf-8")
+          EOF
+
+      - name: Upload Unified 1-Master Extra Train Artifact (90d)
+        uses: actions/upload-artifact@v4
+        with:
+          name: jumpvex-extra-train-master-unified
+          path: /tmp/unified_master_out/extra_train_master*
+          retention-days: 90
