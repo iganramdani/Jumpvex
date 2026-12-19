@@ -225,7 +225,7 @@ def main(argv: list[str] | None = None) -> int:
     ref4_ckpts = pos_shard.load_ref4_ensemble(args.ref4_dir, tmp_root)
     assert ref4_ckpts, f"Missing Ref4 5-Fold checkpoints under {args.ref4_dir}"
     raft_model = raft_small(weights=Raft_Small_Weights.DEFAULT).eval()
-    dino_model = torch.hub.load("facebookresearch/dinov2", "dinov2_vits14", verbose=False).eval()
+    dino_model = torch.hub.load("facebookresearch/dinov2", "dinov2_vits14", verbose=False, trust_repo=True, skip_validation=True).eval()
 
     ds = load_dataset(HF_REPO_ID, split="test")
     all_rows = [

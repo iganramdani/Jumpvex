@@ -105,6 +105,8 @@ jobs:
           python3 -m pip install --quiet mediapipe opencv-python-headless onnxruntime scipy datasets huggingface_hub
 
       - name: Run Full 4-Referee AI Global VAR on JumpScore Shard ${{ matrix.shard }}/20
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           mkdir -p /tmp/swarm_out
           python3 -u training/vm_pipeline/gha_harvest_jumpscore_4ref_shard.py \
