@@ -120,6 +120,8 @@ class TestKaggle5JobParallelHarvestV2(unittest.TestCase):
             self.assertFalse(pl["enableGpu"])
             self.assertFalse(pl["enableTpu"])
             self.assertEqual(len(pl["datasetDataSources"]), 3)
+            self.assertEqual(pl["kernelDataSources"], ["alice/jumpvex-ref4-dinoraft-train"])
+            self.assertIn("scipy", pl["text"])
             kebab = re.sub(r"[^a-z0-9]+", "-", pl["newTitle"].lower()).strip("-")
             self.assertEqual(pl["slug"], f"alice/{kebab}")
         mp = tk.build_merge_payload("alice")
@@ -237,6 +239,64 @@ class TestKaggle5JobParallelHarvestV2(unittest.TestCase):
             self.assertTrue(0.0 <= res["ref2_handle_prob"] <= 1.0)
             self.assertIsNotNone(res["ref3_whip_prob"])
             self.assertTrue(0.0 <= res["ref3_whip_prob"] <= 1.0)
+
+
+    def test_hard_negative_full_4ref_binary_gate(self) -> None:
+        import jgt_v13_var_4referee_panel as var4
+        import kaggle_harvest_extra_v2_hn_shard as sh
+
+        clean_v23 = {
+            "ref2_handle_prob": 0.08,
+            "ref2_scale_conf": 0.90,
+            "ref3_whip_prob": 0.05,
+            "ref3_audio_conf": 0.70,
+        }
+        # 1. Clean 4-Referee consensus -> GOLD_HARD_NEGATIVE passes
+        dec_ok = var4.evaluate_clip_4ref(
+            pose_prob=0.10, handle_prob=0.08, scale_confidence=0.90,
+            whip_prob=0.05, audio_confidence=0.70, dinoraft_prob=0.04,
+        )
+        ok, reason = sh.evaluate_hard_negative_binary_gate(dec_ok, clean_v23, dinoraft_prob=0.04)
+        self.assertTrue(ok, reason)
+        self.assertIn("GOLD_HARD_NEGATIVE_4REF_VERIFIED", reason)
+
+        # 2. Missing Ref4 -> rejected (indivisible 4-Referee package)
+        ok_miss, reason_miss = sh.evaluate_hard_negative_binary_gate(dec_ok, clean_v23, dinoraft_prob=None)
+        self.assertFalse(ok_miss)
+        self.assertEqual(reason_miss, "REF4_DINORAFT_MISSING")
+
+        # 3. Ref4 suspects real rope -> quarantined even if Ref2/Ref3 look quiet
+        ok_r4, reason_r4 = sh.evaluate_hard_negative_binary_gate(dec_ok, clean_v23, dinoraft_prob=0.72)
+        self.assertFalse(ok_r4)
+        self.assertIn("REF4_DINORAFT_ROPE_SUSPECT", reason_r4)
+
+        # 4. Ambiguous 4-Referee QUARANTINE verdict -> rejected (0% Silver)
+        dec_amb = var4.evaluate_clip_4ref(
+            pose_prob=0.60, handle_prob=0.35, scale_confidence=0.80,
+            whip_prob=0.40, audio_confidence=0.60, dinoraft_prob=0.45,
+        )
+        ok_amb, reason_amb = sh.evaluate_hard_negative_binary_gate(
+            dec_amb,
+            {"ref2_handle_prob": 0.35, "ref2_scale_conf": 0.80, "ref3_whip_prob": 0.40, "ref3_audio_conf": 0.60},
+            dinoraft_prob=0.45,
+        )
+        self.assertFalse(ok_amb)
+        self.assertIn("VAR_", reason_amb)
+
+    def test_shard_scripts_helper_contract_ast(self) -> None:
+        import ast
+        for fname, alias in (
+            ("kaggle_harvest_gold_pos_var_shard.py", "base_h"),
+            ("kaggle_harvest_extra_v2_hn_shard.py", "hv2"),
+        ):
+            src = (VM_DIR / fname).read_text(encoding="utf-8")
+            tree = ast.parse(src)
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == alias:
+                    self.assertTrue(
+                        hasattr(hv2, node.attr),
+                        f"{fname} references missing attribute {alias}.{node.attr} on colab_harvest_extra_v2_hn",
+                    )
 
 if __name__ == "__main__":
     unittest.main()

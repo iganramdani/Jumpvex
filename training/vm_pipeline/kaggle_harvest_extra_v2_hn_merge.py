@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Merge 5 Kaggle CPU Shard Outputs (`shard_0..4_jvf8_24ch.jvxbin`) into one unified
-AI-Global-VAR-verified 24-ch JVF8 Hard Negative v2 bundle:
+Full 4-Referee AI-Global-VAR-verified 24-ch JVF8 Hard Negative v2 bundle:
   - `extra_train_v2_hn_jvf8_24ch.jvxbin`
   - `extra_train_v2_hn_manifest.json`
   - `extra_train_v2_hn_targets.npz`
@@ -24,6 +24,8 @@ if str(SCRIPT_DIR) not in sys.path:
 
 import colab_harvest_extra_v2_hn as hv2  # noqa: E402
 import train_v20 as tv  # noqa: E402
+
+AI_GLOBAL_VAR_SOP = "4ref_pose_ref2_ref3_ref4_hard_neg_binary_gate"
 
 
 def merge_shard_directories(
@@ -85,26 +87,38 @@ def merge_shard_directories(
                     "n_frames": int(len(r["ts"])),
                     "dur_s": dur_s,
                     "ai_global_var_verified": bool(meta.get("ai_global_var_verified", False)),
+                    "var_prob": meta.get("var_prob"),
+                    "var_verdict": meta.get("var_verdict"),
+                    "var_reason": meta.get("var_reason"),
+                    "ropeless_veto": meta.get("ropeless_veto"),
+                    "active_referees": meta.get("active_referees"),
+                    "ref1_pose_prob": meta.get("ref1_pose_prob"),
                     "ref2_handle_prob": meta.get("ref2_handle_prob"),
                     "ref2_scale_conf": meta.get("ref2_scale_conf"),
                     "ref3_whip_prob": meta.get("ref3_whip_prob"),
                     "ref3_audio_conf": meta.get("ref3_audio_conf"),
+                    "ref4_dinoraft_prob": meta.get("ref4_dinoraft_prob"),
                 }
             )
 
     summary = hv2.pack_harvest_artifacts(out_dir, records, manifest_clips, source_stats)
     summary["quarantined_total"] = len(quarantined_all)
-    summary["ai_global_var_sop"] = "ref2_eyes_plus_ref3_ears_live_mp4"
+    summary["ai_global_var_sop"] = AI_GLOBAL_VAR_SOP
+    summary["silver_tier_enabled"] = False
     hv2._atomic_write_json(
         out_dir / "extra_train_v2_hn_quarantine.json",
-        {"quarantined_total": len(quarantined_all), "clips": quarantined_all},
+        {
+            "ai_global_var_sop": AI_GLOBAL_VAR_SOP,
+            "quarantined_total": len(quarantined_all),
+            "clips": quarantined_all,
+        },
     )
     hv2._atomic_write_json(out_dir / "harvest_summary.json", summary)
     return summary
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Merge 5 Kaggle CPU Hard Negative v2 shards")
+    parser = argparse.ArgumentParser(description="Merge 5 Kaggle CPU Hard Negative v2 shards (Full 4-Referee VAR)")
     parser.add_argument("--input-root", type=Path, default=Path("/kaggle/input"))
     parser.add_argument("--out-dir", type=Path, default=Path("/kaggle/working"))
     parser.add_argument("--dataset-dir", type=Path, default=SCRIPT_DIR.parent / "dataset")

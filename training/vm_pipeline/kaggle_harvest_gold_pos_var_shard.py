@@ -17,6 +17,8 @@ from __future__ import annotations
 
 import argparse
 import gc
+import hashlib
+import re
 import json
 import math
 import os
@@ -44,6 +46,14 @@ import jgt_v13_var_4referee_panel as var4_mod  # noqa: E402
 import kaggle_harvest_extra_v2_hn_shard as hn_shard  # noqa: E402
 
 VIDEO_EXTS = {".mp4", ".avi", ".mov", ".mkv", ".webm", ".mpg", ".mpeg"}
+
+
+def make_pos_clip_stem(tag: str, vpath: Path) -> str:
+    """Deterministic, collision-free ASCII clip stem for Gold Positive clips."""
+    raw_key = f"{tag}/{vpath.parent.name}/{vpath.name}"
+    digest = hashlib.sha1(raw_key.encode("utf-8")).hexdigest()[:10]
+    clean = re.sub(r"[^A-Za-z0-9_-]+", "_", vpath.stem).strip("_")[:28] or "clip"
+    return f"pos_{tag}_{clean}_{digest}"
 
 POSITIVE_DATASETS: tuple[tuple[str, tuple[str, ...], int], ...] = (
     ("ucf101_jumprope_pos", ("ucf101", "ucf-101"), 250),
@@ -376,7 +386,7 @@ def main(argv: list[str] | None = None) -> int:
     tmp_root = Path(f"/tmp/jumpvex_pos_var_s{args.shard_id}")
     tmp_root.mkdir(parents=True, exist_ok=True)
 
-    mp_model = base_h.ensure_mediapipe_model(tmp_root / "pose_landmarker_heavy.task")
+    mp_model = base_h.ensure_pose_model(tmp_root / "pose_landmarker_heavy.task")
     ref2_onnx = REPO_ROOT / "app/src/main/assets/models/jgt_v13_referee2_v2.onnx"
     ref3_onnx = REPO_ROOT / "app/src/main/assets/models/jgt_v13_referee3.onnx"
 
@@ -399,8 +409,7 @@ def main(argv: list[str] | None = None) -> int:
     print(f"[{time.time()-t0:6.1f}s] Loaded Ref4 folds={len(ref4_ckpts)} | Ref2={ref2_onnx.is_file()} | Ref3={ref3_onnx.is_file()}", flush=True)
 
     # Zero-leak guard against core170 & holdout26
-    forbidden_stems = base_h.load_existing_stems(REPO_ROOT / "training/dataset/manifest_all.tsv")
-    forbidden_stems |= base_h.load_existing_stems(REPO_ROOT / "training/dataset/manifest_holdout20.tsv")
+    forbidden_stems = base_h.load_forbidden_stems(REPO_ROOT / "training/dataset", existing_extra_manifest=None)
 
     records: list[dict[str, Any]] = []
     targets_map: dict[str, np.ndarray] = {}
@@ -419,7 +428,7 @@ def main(argv: list[str] | None = None) -> int:
             stem = vpath.stem
             tsv_path = clip_tmp / f"{stem}.tsv"
             wav_path = clip_tmp / f"{stem}.wav"
-            base_h.extract_wav_from_video(vpath, wav_path, max_duration_s=25.0)
+            base_h.extract_wav_16k(vpath, wav_path, max_duration_s=25.0)
             eff_w, eff_h, n_valid, valid_ratio = base_h.extract_pose_tsv_from_video(
                 vpath, tsv_path, mp_model, max_duration_s=25.0, target_fps=30.0
             )
@@ -428,7 +437,7 @@ def main(argv: list[str] | None = None) -> int:
                 continue
 
             ts, feats = ep.extract_20ch_from_pose_tsv(
-                tsv_path, wav_path, eff_w=eff_w, eff_h=eff_h, has_world_3d=True
+                tsv_path, wav_path, eff_w=eff_w, eff_h=eff_h, has_world_3d=False
             )
             if len(ts) < args.min_frames or feats.shape[1] != ep.NUM_CHANNELS:
                 st["bad"] += 1
@@ -450,7 +459,7 @@ def main(argv: list[str] | None = None) -> int:
             )
 
             passed, reason = evaluate_gold_positive_binary_gate(var_dec, phys)
-            name = base_h.make_safe_clip_name(tag, vpath)
+            name = make_pos_clip_stem(tag, vpath)
             if not passed:
                 st["quarantined"] += 1
                 quarantine_rows.append(
@@ -482,7 +491,7 @@ def main(argv: list[str] | None = None) -> int:
                     "feats": feats.astype(np.float32),
                     "gt_jumps": int(phys["est_jumps"]),
                     "is_ijrc": 0,
-                    "has_3d": 1,
+                    "has_3d": 0,
                     "var_audit": {
                         "var_prob": var_dec.var_prob,
                         "verdict": var_dec.verdict,
