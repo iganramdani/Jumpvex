@@ -47,6 +47,7 @@ DEFAULT_GHA_ARTIFACTS: tuple[str, ...] = (
     "jumpvex-jumpscore-4ref-master",
     "jumpvex-multipos-4ref-master",
     "jumpvex-pos-wave2-4ref-master",
+    "jumpvex-hn3-4ref-master",
 )
 DEFAULT_KAGGLE_KERNELS: tuple[str, ...] = (
     "jumpvex-pos-var-cpu-s0",
