@@ -20,6 +20,39 @@ class SessionConsensusGate(capacity: Int) {
 
     companion object {
         const val DEFAULT_SESSION_SPLIT_GAP_MS: Long = 1000L
+
+        /** Both signs are supported. Strict comparisons select the earliest tied extremum, as Python does. */
+        internal fun prominence(f: List<FeatureFrame>, start: Int, end: Int, channel: Int): Double {
+            var minIndex = start
+            var maxIndex = start
+            var i = start + 1
+            while (i < end) {
+                if (f[i].channels[channel] < f[minIndex].channels[channel]) minIndex = i
+                if (f[i].channels[channel] > f[maxIndex].channels[channel]) maxIndex = i
+                i++
+            }
+            var result = 0.0
+            var kind = 0
+            while (kind < 2) {
+                val index = if (kind == 0) minIndex else maxIndex
+                var left = if (kind == 0) Double.NEGATIVE_INFINITY else Double.POSITIVE_INFINITY
+                var right = left
+                if (index > start && index < end - 1) {
+                    i = start
+                    while (i < end) {
+                        val v = f[i].channels[channel].toDouble()
+                        if (i < index) left = if (kind == 0) max(left, v) else min(left, v)
+                        if (i > index) right = if (kind == 0) max(right, v) else min(right, v)
+                        i++
+                    }
+                    val value = f[index].channels[channel].toDouble()
+                    val p = if (kind == 0) min(left - value, right - value) else min(value - left, value - right)
+                    result = max(result, p)
+                }
+                kind++
+            }
+            return result
+        }
     }
 
     // @HotPath
@@ -125,38 +158,6 @@ class SessionConsensusGate(capacity: Int) {
     private fun audioSupport(c: FloatArray): Boolean = c[16].isFinite() && c[17].isFinite() &&
         c[16].toDouble() >= 0.60 && c[17].toDouble() >= 1.50
 
-    /** Both signs are supported. Strict comparisons select the earliest tied extremum, as Python does. */
-    internal fun prominence(f: List<FeatureFrame>, start: Int, end: Int, channel: Int): Double {
-        var minIndex = start
-        var maxIndex = start
-        var i = start + 1
-        while (i < end) {
-            if (f[i].channels[channel] < f[minIndex].channels[channel]) minIndex = i
-            if (f[i].channels[channel] > f[maxIndex].channels[channel]) maxIndex = i
-            i++
-        }
-        var result = 0.0
-        var kind = 0
-        while (kind < 2) {
-            val index = if (kind == 0) minIndex else maxIndex
-            var left = if (kind == 0) Double.NEGATIVE_INFINITY else Double.POSITIVE_INFINITY
-            var right = left
-            if (index > start && index < end - 1) {
-                i = start
-                while (i < end) {
-                    val v = f[i].channels[channel].toDouble()
-                    if (i < index) left = if (kind == 0) max(left, v) else min(left, v)
-                    if (i > index) right = if (kind == 0) max(right, v) else min(right, v)
-                    i++
-                }
-                val value = f[index].channels[channel].toDouble()
-                val p = if (kind == 0) min(left - value, right - value) else min(value - left, value - right)
-                result = max(result, p)
-            }
-            kind++
-        }
-        return result
-    }
 
     /** Unlike the Python standalone helper, invalid kinematic inputs fail closed here.
      * The Python consensus wrapper already applies the same finite rejection.
