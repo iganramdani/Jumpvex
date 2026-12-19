@@ -98,6 +98,24 @@ def main() -> int:
         type=pathlib.Path,
         default=pathlib.Path("/content/drive/MyDrive/Jumpvex/experiments/exp075_5fold_release"),
     )
+    parser.add_argument(
+        "--extra-master-dir",
+        type=pathlib.Path,
+        default=None,
+        help="Optional Unified 1-Master 4-Ref VAR v2 directory (replaces legacy 3,618-clip Extra Train).",
+    )
+    parser.add_argument(
+        "--exclude-source-prefix",
+        type=str,
+        default="",
+        help="Optional comma-separated source_tag prefixes to exclude from Unified 1-Master (e.g. k600_hn3_).",
+    )
+    parser.add_argument(
+        "--expected-extra-clips",
+        type=int,
+        default=0,
+        help="Optional fail-fast assertion on exact loaded Extra Train clip count (0 disables).",
+    )
     args = parser.parse_args()
 
     t0 = time.time()
@@ -113,19 +131,28 @@ def main() -> int:
     assert drive_root.is_dir(), "Google Drive not mounted! Run: colab drivemount -s jvx"
     jumpvex_drive_root = drive_root / "Jumpvex"
 
-    extra_dir_candidates = [
-        jumpvex_drive_root / "datasets" / "Jumpvex_ExtraTrain_3618_Out",
-        drive_root / "Jumpvex_ExtraTrain_3618_Out",
-    ]
-    extra_dir = next(
-        (d for d in extra_dir_candidates if (d / "extra_train_3618_jvf8_24ch.jvxbin").is_file()),
-        extra_dir_candidates[-1],
-    )
-    extra_bin = extra_dir / "extra_train_3618_jvf8_24ch.jvxbin"
-    extra_npz = extra_dir / "extra_train_3618_targets.npz"
-    extra_man = extra_dir / "extra_train_3618_manifest.json"
-    for fp in (extra_bin, extra_npz, extra_man):
-        assert fp.is_file(), f"Missing 3,618-clip Extra Train artifact: {fp}"
+    use_unified_master = args.extra_master_dir is not None
+    if use_unified_master:
+        extra_dir = args.extra_master_dir
+        extra_bin = extra_dir / "extra_train_master.jvxbin"
+        extra_npz = extra_dir / "extra_train_master_targets.npz"
+        extra_man = extra_dir / "extra_train_master_manifest.json"
+        for fp in (extra_bin, extra_npz, extra_man):
+            assert fp.is_file(), f"Missing Unified 1-Master Extra Train artifact: {fp}"
+    else:
+        extra_dir_candidates = [
+            jumpvex_drive_root / "datasets" / "Jumpvex_ExtraTrain_3618_Out",
+            drive_root / "Jumpvex_ExtraTrain_3618_Out",
+        ]
+        extra_dir = next(
+            (d for d in extra_dir_candidates if (d / "extra_train_3618_jvf8_24ch.jvxbin").is_file()),
+            extra_dir_candidates[-1],
+        )
+        extra_bin = extra_dir / "extra_train_3618_jvf8_24ch.jvxbin"
+        extra_npz = extra_dir / "extra_train_3618_targets.npz"
+        extra_man = extra_dir / "extra_train_3618_manifest.json"
+        for fp in (extra_bin, extra_npz, extra_man):
+            assert fp.is_file(), f"Missing 3,618-clip Extra Train artifact: {fp}"
 
     args.out_dir.mkdir(parents=True, exist_ok=True)
     tmp_root = pathlib.Path("/tmp/jumpvex_v22_release")
@@ -317,54 +344,130 @@ def main() -> int:
         else {}
     )
 
-    # Gate 0 Data-Centric Quarantine Filter (removes 623 flipped pos-to-neg + 36 borderline clips)
-    gate0_path = ds_dir / "extra_train_3618_gate0_quarantine.json"
-    assert gate0_path.is_file(), f"Missing Gate 0 quarantine registry: {gate0_path}"
-    gate0_quarantine = {_norm_stem(s) for s in g0.load_gate0_quarantine_stems(gate0_path)}
-    assert len(gate0_quarantine) >= 600, f"Unexpectedly small Gate 0 quarantine set: {len(gate0_quarantine)}"
-
     extra_recs = tv.load_features_v18(extra_bin)
     extra_manifest = json.loads(extra_man.read_text(encoding="utf-8"))
-    man_by_stem = {_norm_stem(c["stem"]): c for c in extra_manifest.get("clips", [])}
     extra_npz_obj = np.load(extra_npz, allow_pickle=False)
-    tier_id_map = {"tier_3a_gold_human": 1, "tier_3b_silver_teacher": 2, "tier_3c_pure_hard_neg": 3}
-
     extra_items = []
     n_gate0_skipped = 0
-    for r in extra_recs:
-        st_raw = str(r["name"])
-        st_norm = _norm_stem(st_raw)
-        yt = _extract_ytid(st_norm)
-        assert st_norm not in holdout_stems and (not yt or yt not in holdout_ytids), f"HOLD-OUT LEAK DETECTED: {st_raw}"
-        if st_norm in gate0_quarantine:
-            n_gate0_skipped += 1
-            continue
-        meta = man_by_stem.get(st_norm, {})
-        t_id = int(tier_id_map.get(str(meta.get("tier") or ""), 3 if int(r["gt_jumps"]) == 0 else 2))
-        sw = float(meta.get("sample_weight", 0.80))
-        nw = len(tv.make_windows([r], neg_intervals=None)[0])
-        jgt_e = None
-        rk = f"{st_raw}__rate"
-        if rk in extra_npz_obj:
-            rate_arr = np.asarray(extra_npz_obj[rk], dtype=np.float32)
-            amask_arr = (
-                np.asarray(extra_npz_obj[f"{st_raw}__amask"], dtype=np.float32)
-                if f"{st_raw}__amask" in extra_npz_obj
-                else np.ones_like(rate_arr, dtype=np.float32)
+    if use_unified_master:
+        assert not bool(extra_manifest.get("silver_tier_enabled", False)), (
+            "Unified 1-Master manifest must have silver_tier_enabled == False (0% Silver)"
+        )
+        excl_prefixes = tuple(
+            s.strip() for s in str(args.exclude_source_prefix or "").split(",") if s.strip()
+        )
+        man_by_stem = {}
+        for c in extra_manifest.get("clips", []):
+            if not isinstance(c, dict):
+                continue
+            rk_name = str(c.get("name") or c.get("stem") or "").strip()
+            if rk_name:
+                man_by_stem[_norm_stem(rk_name)] = c
+        tier_id_map = {
+            "GOLD_POSITIVE": 1,
+            "GOLD_HARD_NEGATIVE": 3,
+            "tier_3a_gold_human": 1,
+            "tier_3c_pure_hard_neg": 3,
+        }
+        n_pos_u = 0
+        n_neg_u = 0
+        n_excl_u = 0
+        npz_keys = set(extra_npz_obj.files)
+        for r in extra_recs:
+            st_raw = str(r["name"])
+            st_norm = _norm_stem(st_raw)
+            yt = _extract_ytid(st_norm)
+            assert st_norm not in holdout_stems and (not yt or yt not in holdout_ytids), (
+                f"HOLD-OUT LEAK DETECTED: {st_raw}"
             )
-            ss_arr = (
-                np.asarray(extra_npz_obj[f"{st_raw}__ss"], dtype=np.float32)
-                if f"{st_raw}__ss" in extra_npz_obj
-                else np.ones_like(rate_arr, dtype=np.float32)
+            meta = man_by_stem.get(st_norm, {})
+            src_tag = str(meta.get("source_tag") or "")
+            if excl_prefixes and any(src_tag.startswith(px) or st_raw.startswith(px) for px in excl_prefixes):
+                n_excl_u += 1
+                continue
+            t_id = int(tier_id_map.get(str(meta.get("tier") or ""), 3 if int(r["gt_jumps"]) == 0 else 1))
+            assert t_id != 2, f"Silver tier clip forbidden in Unified 1-Master: {st_raw}"
+            if t_id == 3:
+                n_neg_u += 1
+            else:
+                n_pos_u += 1
+            sw = float(meta.get("sample_weight", 1.0))
+            nw = len(tv.make_windows([r], neg_intervals=None)[0])
+            jgt_e = None
+            rate_arr = None
+            if st_raw in npz_keys:
+                rate_arr = np.asarray(extra_npz_obj[st_raw], dtype=np.float32)
+            elif f"{st_raw}__rate" in npz_keys:
+                rate_arr = np.asarray(extra_npz_obj[f"{st_raw}__rate"], dtype=np.float32)
+            if rate_arr is not None and len(rate_arr) == len(r["ts"]):
+                amask_arr = (
+                    np.asarray(extra_npz_obj[f"{st_raw}__amask"], dtype=np.float32)
+                    if f"{st_raw}__amask" in npz_keys
+                    else np.ones_like(rate_arr, dtype=np.float32)
+                )
+                ss_arr = (
+                    np.asarray(extra_npz_obj[f"{st_raw}__ss"], dtype=np.float32)
+                    if f"{st_raw}__ss" in npz_keys
+                    else np.ones_like(rate_arr, dtype=np.float32)
+                )
+                jgt_e = {"rate": rate_arr, "amask": amask_arr, "ss_gate": ss_arr, "weight": 1.0}
+            extra_items.append((r, st_norm, t_id, sw, nw, tv.normalize_video_stem(st_raw), jgt_e))
+        extra_npz_obj.close()
+        if int(args.expected_extra_clips) > 0:
+            assert len(extra_items) == int(args.expected_extra_clips), (
+                f"Expected exact {args.expected_extra_clips} Extra Train clips, got {len(extra_items)} "
+                f"(pos={n_pos_u}, neg={n_neg_u}, excl={n_excl_u})"
             )
-            jgt_e = {"rate": rate_arr, "amask": amask_arr, "ss_gate": ss_arr, "weight": 1.0}
-        extra_items.append((r, st_norm, t_id, sw, nw, tv.normalize_video_stem(st_raw), jgt_e))
-    extra_npz_obj.close()
-    print(
-        f"[{time.time() - t0:5.1f}s] Core={len(core_records)} (excl IJRC={n_ijrc}) | "
-        f"ExtraClean={len(extra_items)} (Gate0Skipped={n_gate0_skipped}, 0 Hold-Out leaks)",
-        flush=True,
-    )
+        print(
+            f"[{time.time() - t0:5.1f}s] Core={len(core_records)} (excl IJRC={n_ijrc}) | "
+            f"Unified1Master={len(extra_items)} (GoldPos={n_pos_u}, GoldHN={n_neg_u}, "
+            f"ExclPrefix={n_excl_u}, 0% Silver, 0 Hold-Out leaks)",
+            flush=True,
+        )
+    else:
+        # Gate 0 Data-Centric Quarantine Filter (removes 623 flipped pos-to-neg + 36 borderline clips)
+        gate0_path = ds_dir / "extra_train_3618_gate0_quarantine.json"
+        assert gate0_path.is_file(), f"Missing Gate 0 quarantine registry: {gate0_path}"
+        gate0_quarantine = {_norm_stem(s) for s in g0.load_gate0_quarantine_stems(gate0_path)}
+        assert len(gate0_quarantine) >= 600, f"Unexpectedly small Gate 0 quarantine set: {len(gate0_quarantine)}"
+        man_by_stem = {_norm_stem(c["stem"]): c for c in extra_manifest.get("clips", [])}
+        tier_id_map = {"tier_3a_gold_human": 1, "tier_3b_silver_teacher": 2, "tier_3c_pure_hard_neg": 3}
+        for r in extra_recs:
+            st_raw = str(r["name"])
+            st_norm = _norm_stem(st_raw)
+            yt = _extract_ytid(st_norm)
+            assert st_norm not in holdout_stems and (not yt or yt not in holdout_ytids), (
+                f"HOLD-OUT LEAK DETECTED: {st_raw}"
+            )
+            if st_norm in gate0_quarantine:
+                n_gate0_skipped += 1
+                continue
+            meta = man_by_stem.get(st_norm, {})
+            t_id = int(tier_id_map.get(str(meta.get("tier") or ""), 3 if int(r["gt_jumps"]) == 0 else 2))
+            sw = float(meta.get("sample_weight", 0.80))
+            nw = len(tv.make_windows([r], neg_intervals=None)[0])
+            jgt_e = None
+            rk = f"{st_raw}__rate"
+            if rk in extra_npz_obj:
+                rate_arr = np.asarray(extra_npz_obj[rk], dtype=np.float32)
+                amask_arr = (
+                    np.asarray(extra_npz_obj[f"{st_raw}__amask"], dtype=np.float32)
+                    if f"{st_raw}__amask" in extra_npz_obj
+                    else np.ones_like(rate_arr, dtype=np.float32)
+                )
+                ss_arr = (
+                    np.asarray(extra_npz_obj[f"{st_raw}__ss"], dtype=np.float32)
+                    if f"{st_raw}__ss" in extra_npz_obj
+                    else np.ones_like(rate_arr, dtype=np.float32)
+                )
+                jgt_e = {"rate": rate_arr, "amask": amask_arr, "ss_gate": ss_arr, "weight": 1.0}
+            extra_items.append((r, st_norm, t_id, sw, nw, tv.normalize_video_stem(st_raw), jgt_e))
+        extra_npz_obj.close()
+        print(
+            f"[{time.time() - t0:5.1f}s] Core={len(core_records)} (excl IJRC={n_ijrc}) | "
+            f"ExtraClean={len(extra_items)} (Gate0Skipped={n_gate0_skipped}, 0 Hold-Out leaks)",
+            flush=True,
+        )
 
     hp = {
         "lr": float(ct["lr"]),
