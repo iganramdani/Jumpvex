@@ -1,0 +1,164 @@
+{
+  "model": "jgt_v13_referee4_dinoraft",
+  "n_videos": 185,
+  "n_pos": 114,
+  "n_neg": 71,
+  "mean_fold_auroc": 0.974451,
+  "pooled_oof_auroc": 0.975908,
+  "pooled_dino_only_auroc": 0.968866,
+  "pooled_raft_only_auroc": 0.804176,
+  "folds": [
+    {
+      "fold": 0,
+      "n_val": 38,
+      "best_epoch": 8,
+      "best_val_auroc": 1.0,
+      "dino_only_auroc": 1.0,
+      "raft_only_auroc": 0.666667,
+      "temperature": 1.3,
+      "elapsed_sec": 43.05
+    },
+    {
+      "fold": 1,
+      "n_val": 37,
+      "best_epoch": 19,
+      "best_val_auroc": 0.981366,
+      "dino_only_auroc": 0.978261,
+      "raft_only_auroc": 0.835404,
+      "temperature": 2.35,
+      "elapsed_sec": 36.47
+    },
+    {
+      "fold": 2,
+      "n_val": 37,
+      "best_epoch": 19,
+      "best_val_auroc": 0.981366,
+      "dino_only_auroc": 0.965839,
+      "raft_only_auroc": 0.937888,
+      "temperature": 2.8,
+      "elapsed_sec": 37.08
+    },
+    {
+      "fold": 3,
+      "n_val": 36,
+      "best_epoch": 22,
+      "best_val_auroc": 0.980952,
+      "dino_only_auroc": 0.974603,
+      "raft_only_auroc": 0.774603,
+      "temperature": 2.3,
+      "elapsed_sec": 38.03
+    },
+    {
+      "fold": 4,
+      "n_val": 37,
+      "best_epoch": 11,
+      "best_val_auroc": 0.928571,
+      "dino_only_auroc": 0.888199,
+      "raft_only_auroc": 0.782609,
+      "temperature": 3.0,
+      "elapsed_sec": 37.38
+    }
+  ],
+  "key_diagnostics": {
+    "VID_20261128_112922_562": {
+      "stem": "VID_20261128_112922_562",
+      "filename": "VID_20261128_112922_562.mp4",
+      "label": 0,
+      "group": "source-house-step-dark-wall",
+      "fold": 3,
+      "dinoraft_prob": 0.021128,
+      "dino_prob": 0.048071,
+      "raft_prob": 0.11492,
+      "fused_logit": -8.822342
+    },
+    "VID_20261123_041057_815": {
+      "stem": "VID_20261123_041057_815",
+      "filename": "VID_20261123_041057_815.mp4",
+      "label": 0,
+      "group": "source-farxod-coach-boxing",
+      "fold": 3,
+      "dinoraft_prob": 0.545031,
+      "dino_prob": 0.51759,
+      "raft_prob": 0.405669,
+      "fused_logit": 0.415415
+    },
+    "VID_20261123_041108_722": {
+      "stem": "VID_20261123_041108_722",
+      "filename": "VID_20261123_041108_722.mp4",
+      "label": 0,
+      "group": "source-igor-ivanchenko",
+      "fold": 0,
+      "dinoraft_prob": 0.227528,
+      "dino_prob": 0.071622,
+      "raft_prob": 0.744217,
+      "fused_logit": -1.589021
+    },
+    "CA4qlPSnJ-e_0jump": {
+      "stem": "CA4qlPSnJ-e_0jump",
+      "filename": "CA4qlPSnJ-e_0jump.mp4",
+      "label": 0,
+      "group": "shuffle_neg_1UHU3ruMh2",
+      "fold": 0,
+      "dinoraft_prob": 0.004569,
+      "dino_prob": 0.000163,
+      "raft_prob": 0.682809,
+      "fused_logit": -6.999186
+    },
+    "VID_20261213_071856_406": {
+      "stem": "VID_20261213_071856_406",
+      "filename": "VID_20261213_071856_406.mp4",
+      "label": 0,
+      "group": "newneg_warmup_beat_20261213",
+      "fold": 1,
+      "dinoraft_prob": 0.936995,
+      "dino_prob": 0.934185,
+      "raft_prob": 0.624757,
+      "fused_logit": 6.343732
+    },
+    "VID_20261128_045635_193": {
+      "stem": "VID_20261128_045635_193",
+      "filename": "VID_20261128_045635_193.mp4",
+      "label": 1,
+      "group": "source-sebastiaogiebt1962",
+      "fold": 4,
+      "dinoraft_prob": 0.939111,
+      "dino_prob": 0.812599,
+      "raft_prob": 0.592884,
+      "fused_logit": 8.207626
+    },
+    "batch_process_2": {
+      "stem": "batch_process_2",
+      "filename": "batch_process_2.mp4",
+      "label": 0,
+      "group": "newneg_gym_jj_vars_20261213",
+      "fold": 3,
+      "dinoraft_prob": 0.03068,
+      "dino_prob": 0.041575,
+      "raft_prob": 0.052209,
+      "fused_logit": -7.941877
+    },
+    "VID_20261128_081347_668": {
+      "stem": "VID_20261128_081347_668",
+      "filename": "VID_20261128_081347_668.mp4",
+      "label": 0,
+      "group": "source-shuffleflowstudio",
+      "fold": 4,
+      "dinoraft_prob": 0.058676,
+      "dino_prob": 0.097152,
+      "raft_prob": 0.600455,
+      "fused_logit": -8.325764
+    },
+    "VID_20261128_112031_395": {
+      "stem": "VID_20261128_112031_395",
+      "filename": "VID_20261128_112031_395.mp4",
+      "label": 0,
+      "group": "source-magda-wronka",
+      "fold": 3,
+      "dinoraft_prob": 0.275235,
+      "dino_prob": 0.766408,
+      "raft_prob": 0.015844,
+      "fused_logit": -2.226906
+    }
+  },
+  "elapsed_sec": 194.4
+}
