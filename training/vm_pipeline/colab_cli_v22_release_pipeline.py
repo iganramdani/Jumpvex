@@ -623,12 +623,12 @@ def main() -> int:
     oof_gate_path = args.out_dir / "oof_clip_gate_v22.json"
     if len(oof_gate_map) < len(oof_logits_map) and bool(cm.get("global_gatekeeper", False)):
         oof_gate_map = dvp.extract_oof_clip_gate_from_checkpoints(
-            args.out_dir / "checkpoints", core_bin, ds_dir / "verified_groups.csv", cfg_path, oof_gate_path, n_folds=5
+            args.out_dir, core_bin, ds_dir / "verified_groups.csv", cfg_path, oof_gate_path, n_folds=5
         )
     else:
         _atomic_write_json(oof_gate_path, {"schema_version": "jumpvex_oof_clip_gate_v1", "clip_gate_prob": oof_gate_map})
 
-    jgt_root = args.drive_root / "jgt"
+    jgt_root = jumpvex_drive_root / "jgt"
     ref2_oof = jgt_root / "JGT_v13_Referee2_WristHandle_Out" / "jgt_v13_referee2_v2_oof.json"
     ref3_oof = jgt_root / "JGT_v13_Referee3_AudioWhip_Out" / "jgt_v13_referee3_oof.json"
     dual_veto_oof = dvp.audit_oof_dual_veto(

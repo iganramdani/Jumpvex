@@ -273,7 +273,7 @@ def audit_oof_dual_veto(
     import train_v20 as tv
 
     v_cfg = cfg or DualVetoConfig()
-    records = tv.load_features_bin(features_bin)
+    records = tv.load_features_v18(features_bin)
     records = cal.filter_records_by_backbone(records, "mediapipe")
     if exclude_ijrc:
         records = [r for r in records if int(r.get("is_ijrc", 0)) == 0]
@@ -432,7 +432,7 @@ def audit_holdout_dual_veto(
 
     v_cfg = cfg or DualVetoConfig()
     entries = eh.load_holdout_entries(dataset_dir)
-    records = tv.load_features_bin(features_bin)
+    records = tv.load_features_v18(features_bin)
     rec_by_name = {str(r["name"]): r for r in records}
     ref2_map = _load_ref_predictions(ref2_json, "handle_prob", "scale_confidence")
     ref3_map = _load_ref_predictions(ref3_json, "whip_prob", "audio_confidence")
@@ -568,16 +568,18 @@ def extract_oof_clip_gate_from_checkpoints(
     import train_v20 as tv
 
     raw_cfg = json.loads(config_json.read_text(encoding="utf-8"))
-    records = tv.load_features_bin(features_bin)
-    groups_map = tv.load_groups_csv(groups_csv)
-    core_recs = [r for r in records if int(r.get("is_ijrc", 0)) == 0]
-    splits = tv.make_group_kfold_splits(core_recs, groups_map, n_splits=n_folds)
+    records = tv.load_features_v18(features_bin)
+    core_recs, _ = tv.filter_ijrc_records(records, exclude_ijrc=True)
+    groups_map = tv.load_verified_groups_map(groups_csv)
+    splits = tv.validate_training_sources(core_recs, groups_map, groups_csv.parent)
 
     gate_map: dict[str, float] = {}
-    for fold_idx, (_, va_idx) in enumerate(splits):
-        ckpt_p = ckpt_dir / f"studio_fold_{fold_idx}.pt"
+    for fold_idx, (_, va_idx) in enumerate(splits[:n_folds]):
+        ckpt_p = ckpt_dir / f"studio_fold{fold_idx}.pt"
         if not ckpt_p.is_file():
-            raise FileNotFoundError(f"Missing fold checkpoint: {ckpt_p}")
+            ckpt_p = ckpt_dir / f"studio_fold_{fold_idx}.pt"
+        if not ckpt_p.is_file():
+            raise FileNotFoundError(f"Missing fold checkpoint in {ckpt_dir}: studio_fold{fold_idx}.pt")
         model = ese.load_studio_fold_model(ckpt_p, map_location="cpu", config_override=raw_cfg).eval()
         with torch.no_grad():
             for i in va_idx:
