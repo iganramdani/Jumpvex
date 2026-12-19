@@ -177,21 +177,24 @@ private data class MiniVarVisualSpec(
     val newbieExplanation: String
 )
 
+internal fun safeMiniVarPercent(prob: Float): Int =
+    if (prob.isFinite()) (prob.coerceIn(0f, 1f) * 100f).roundToInt() else 0
+
 @Composable
 private fun MiniVarExpertTelemetry(
     summary: MiniVarSummary,
     accentColor: Color
 ) {
-    val posePct = "${(summary.poseProb * 100f).roundToInt()}%"
+    val posePct = "${safeMiniVarPercent(summary.poseProb)}%"
     val handleValue = when {
-        summary.hasEyes && summary.eyeScaleConfidence < 0.35f ->
-            "${((summary.handleProb ?: 0f) * 100f).roundToInt()}% (Wide)"
+        summary.hasEyes && summary.eyeScaleConfidence.isFinite() && summary.eyeScaleConfidence < 0.35f ->
+            "${safeMiniVarPercent(summary.handleProb ?: 0f)}% (Wide)"
         summary.hasEyes ->
-            "${((summary.handleProb ?: 0f) * 100f).roundToInt()}%"
+            "${safeMiniVarPercent(summary.handleProb ?: 0f)}%"
         else -> "Off"
     }
     val audioValue = when {
-        summary.hasEars -> "${((summary.whipProb ?: 0f) * 100f).roundToInt()}%"
+        summary.hasEars -> "${safeMiniVarPercent(summary.whipProb ?: 0f)}%"
         summary.whipProb != null -> "Muted/BGM"
         else -> "Off"
     }
@@ -229,8 +232,8 @@ private fun MiniVarExpertTelemetry(
             )
         }
 
-        val scalePct = (summary.eyeScaleConfidence * 100f).roundToInt()
-        val fusedPct = (summary.fusedProb * 100f).roundToInt()
+        val scalePct = safeMiniVarPercent(summary.eyeScaleConfidence)
+        val fusedPct = safeMiniVarPercent(summary.fusedProb)
         val vetoLabel = if (summary.ropelessVeto) "TRIGGERED" else "CLEAR"
         val srcLabel = if (summary.usedCache) "Sidecar Cache" else "Live Pass"
         Text(

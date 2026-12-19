@@ -75,6 +75,7 @@ internal fun telemetryX(timeMs: Long, durationMs: Long, width: Float): Float =
     (timeMs.toDouble() / durationMs.coerceAtLeast(1L).toDouble() * width).toFloat().coerceIn(0f, width)
 
 internal fun nearestTelemetryIndex(points: List<TelemetryChartPoint>, timeMs: Long): Int {
+    if (points.isEmpty()) return -1
     var lo = 0
     var hi = points.size
     while (lo < hi) {
@@ -449,22 +450,23 @@ fun StudioSpeedAndSplitsGraphs(
                             )
                             Text("Tap any bar to jump", color = TextSecondary, fontSize = 10.5.sp)
                         }
+                        val safeFatigue = if (series.fatigueDropPct.isFinite()) series.fatigueDropPct else 0f
                         val statusTxt = if (proMode) {
-                            if (series.fatigueDropPct >= 0f) {
-                                String.format(Locale.US, "Fatigue: -%.1f%%", series.fatigueDropPct)
+                            if (safeFatigue >= 0f) {
+                                String.format(Locale.US, "Fatigue: -%.1f%%", safeFatigue)
                             } else {
-                                String.format(Locale.US, "Negative Split: +%.1f%%", abs(series.fatigueDropPct))
+                                String.format(Locale.US, "Negative Split: +%.1f%%", abs(safeFatigue))
                             }
                         } else {
                             when {
-                                series.fatigueDropPct < -10f -> "Strong Finish"
-                                series.fatigueDropPct <= 12f -> "Steady Pace"
+                                safeFatigue < -10f -> "Strong Finish"
+                                safeFatigue <= 12f -> "Steady Pace"
                                 else -> "Slowing Down"
                             }
                         }
                         Text(
                             text = statusTxt,
-                            color = if (series.fatigueDropPct <= 12f) IceMint else GoldAccent,
+                            color = if (safeFatigue <= 12f) IceMint else GoldAccent,
                             style = TextStyle(fontFeatureSettings = "tnum", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         )
                     }
@@ -785,7 +787,11 @@ fun StudioVarAndLegDriveGraphs(
                             val pt = points[ptIdx]
                             if (pt.timeMs > tHi) break
                             val x = ((pt.timeMs - tLo).toFloat() / (winHalfMs * 2f)) * w
-                            val barH = max(pt.cleanWhipEnergy, pt.whipEnergy) * (h * 0.82f)
+                            val whipVal = max(
+                                pt.cleanWhipEnergy.safeCoerceIn(0f, 1.5f),
+                                pt.whipEnergy.safeCoerceIn(0f, 1.5f)
+                            )
+                            val barH = (whipVal * (h * 0.82f)).coerceIn(0f, h)
                             if (barH > 2f) {
                                 drawRect(
                                     color = GoldAccent.copy(alpha = 0.44f),
@@ -793,7 +799,8 @@ fun StudioVarAndLegDriveGraphs(
                                     size = Size(4f, barH)
                                 )
                             }
-                            val wy = midY - pt.legOscillator * (h * 0.40f)
+                            val oscVal = pt.legOscillator.safeCoerceIn(-1.5f, 1.5f)
+                            val wy = (midY - oscVal * (h * 0.40f)).coerceIn(0f, h)
                             if (!started) {
                                 oscPath.moveTo(x, wy)
                                 started = true

@@ -114,6 +114,7 @@ class OpticalHeartRateScanner {
 
     private fun flushDenormal(v: Float): Float = if (abs(v) < DENORMAL_EPS) 0f else v
 
+    @Synchronized
     fun reset() {
         dcBaseline = 0f
         smoothSignal = 0f
@@ -151,6 +152,7 @@ class OpticalHeartRateScanner {
     /**
      * Resets only the Pulsed HRR-60 recovery tracker state.
      */
+    @Synchronized
     fun resetHrr60() {
         isHrr60Active = false
         isHrr60Complete = false
@@ -275,6 +277,7 @@ class OpticalHeartRateScanner {
     /**
      * Feeds mean red & green channel intensities (0..255) from a 176x144 rear-camera frame.
      */
+    @Synchronized
     fun processOpticalSample(
         meanRed: Float,
         meanGreen: Float,

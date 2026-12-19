@@ -409,7 +409,6 @@
       "ai/OpticalRopeTracker.kt::OpticalRopeSignal.overheadArcEnergy",
       "ai/PlyometricAnalyzer.kt::PlyometricSnapshot.avgFlightTimeMs",
       "ai/PlyometricAnalyzer.kt::PlyometricSnapshot.efficiencyLabel",
-      "ai/PlyometricAnalyzer.kt::PlyometricSnapshot.lastFlightTimeMs",
       "ai/PlyometricAnalyzer.kt::PlyometricSnapshot.lastGctMs",
       "ai/PlyometricAnalyzer.kt::PlyometricSnapshot.lastJumpHeightCm",
       "ai/RopeAngularVelocityEngine.kt::SplitIntervalBar.rightFootSteps",

@@ -86,7 +86,10 @@ import com.jumpropeai.workout.WorkoutProgress
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -99,6 +102,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -246,12 +251,19 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
         override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
     }
 
+    private val liveStateLock = Any()
+    private val sessionEpoch = AtomicLong(0L)
+    private val isCleared = AtomicBoolean(false)
+    private val videoRunToken = AtomicLong(0L)
+    private val videoMutex = Mutex()
+    private val historyMutex = Mutex()
+
     private val liveTrickClassifierV18 = TrickClassifier()
     private val liveV18MoveCounts = LinkedHashMap<KineticMove, Int>()
     private var liveV18PrevNonRegularMove: KineticMove? = null
     private var liveV18ComboCount: Int = 0
-    private var latestLiveNeuralPred: NeuralFramePrediction = NeuralFramePrediction()
-    private var latestLiveTemporalV18: TemporalOutput? = null
+    @Volatile private var latestLiveNeuralPred: NeuralFramePrediction = NeuralFramePrediction()
+    @Volatile private var latestLiveTemporalV18: TemporalOutput? = null
     @Volatile private var latestOpticalKneeAnkleEnergy: Float = 0f
     @Volatile private var latestOpticalSubFootRopeEnergy: Float = 0f
     private val recentVisualPassMs = LongArray(8)
@@ -264,12 +276,14 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
         val cleanSubFoot = if (subFootRopeEnergy.isFinite()) subFootRopeEnergy.coerceAtLeast(0f) else 0f
         latestOpticalSubFootRopeEnergy = cleanSubFoot
         val isHigh = cleanSubFoot >= 0.60f
-        if (isHigh && !prevVisualSubFootHigh) {
-            recentVisualPassMs[recentVisualPassHead] = SystemClock.elapsedRealtime()
-            recentVisualPassHead = (recentVisualPassHead + 1) % recentVisualPassMs.size
-            if (recentVisualPassCount < recentVisualPassMs.size) recentVisualPassCount++
+        synchronized(liveStateLock) {
+            if (isHigh && !prevVisualSubFootHigh) {
+                recentVisualPassMs[recentVisualPassHead] = SystemClock.elapsedRealtime()
+                recentVisualPassHead = (recentVisualPassHead + 1) % recentVisualPassMs.size
+                if (recentVisualPassCount < recentVisualPassMs.size) recentVisualPassCount++
+            }
+            prevVisualSubFootHigh = isHigh
         }
-        prevVisualSubFootHigh = isHigh
     }
 
     private fun registerGravityCalibrator() {
@@ -286,11 +300,13 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
     }
 
     private fun countRecentVisualPassesInFlight(peakMs: Long, halfWinMs: Long): Int {
-        var count = 0
-        for (i in 0 until recentVisualPassCount) {
-            if (kotlin.math.abs(recentVisualPassMs[i] - peakMs) <= halfWinMs) count++
+        synchronized(liveStateLock) {
+            var count = 0
+            for (i in 0 until recentVisualPassCount) {
+                if (kotlin.math.abs(recentVisualPassMs[i] - peakMs) <= halfWinMs) count++
+            }
+            return count
         }
-        return count
     }
 
     private fun countRecentAudioBurstsInFlight(audioHistory: List<com.jumpropeai.audio.FluxSample>, peakMs: Long, halfWinMs: Long): Int {
@@ -407,14 +423,14 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
     private var activeSessionStartEpochMs: Long = 0L
     private var lastAutoSavedJumpCount: Int = 0
     private var lastAudioBeatPollMs: Long = -10_000L
-    private var lastLiveMoveAcceptedMs: Long = -10_000L
-    private var lastFusionTripCount: Int = 0
-    private var neuralTripCount: Int = 0
-    private var lastNeuralTripMs: Long = -10_000L
-    private var lastVoiceTripCueMs: Long = -10_000L
-    private var lastVoiceFormCueMs: Long = -10_000L
-    private var lastVoiceComboMilestone: Int = 0
-    private var lastVoiceFormTip: String = ""
+    @Volatile private var lastLiveMoveAcceptedMs: Long = -10_000L
+    @Volatile private var lastFusionTripCount: Int = 0
+    @Volatile private var neuralTripCount: Int = 0
+    @Volatile private var lastNeuralTripMs: Long = -10_000L
+    @Volatile private var lastVoiceTripCueMs: Long = -10_000L
+    @Volatile private var lastVoiceFormCueMs: Long = -10_000L
+    @Volatile private var lastVoiceComboMilestone: Int = 0
+    @Volatile private var lastVoiceFormTip: String = ""
 
     // Live FPS & CPU profiler counters (Zero-GC)
     private var fpsWindowStartMs: Long = 0L
@@ -480,8 +496,20 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun setSensorMode(next: SensorMode) {
+        val prev = _uiState.value.sensorMode
+        val prevCamera = prev == SensorMode.FUSION || prev == SensorMode.CAMERA_ONLY
+        val nextCamera = next == SensorMode.FUSION || next == SensorMode.CAMERA_ONLY
         if (next == SensorMode.AUDIO_ONLY || next == SensorMode.POCKET_IMU) {
             _latestPose.value = null
+        }
+        if (prevCamera != nextCamera) {
+            jumpDetector.reset()
+            fusionEngine.reset()
+            liveSignalExtractorV18.reset()
+            liveTemporalCore.reset()
+            liveTrickClassifierV18.reset()
+            latestLiveNeuralPred = NeuralFramePrediction()
+            latestLiveTemporalV18 = null
         }
         if (next != SensorMode.POCKET_IMU) {
             pocketImuHost.stop()
@@ -721,9 +749,11 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
         return historyRepository.exportBackupCsvAndShare(context)
     }
 
-    private var lastSecondaryPoseRenderMs = Long.MIN_VALUE
+    @Volatile private var lastSecondaryPoseRenderMs = Long.MIN_VALUE
 
     fun onPoseFrame(frame: PoseFrame) {
+        if (isCleared.get()) return
+        val frameEpoch = sessionEpoch.get()
         val currentState = _uiState.value
         if (currentState.sensorMode == SensorMode.AUDIO_ONLY ||
             currentState.sensorMode == SensorMode.POCKET_IMU
@@ -759,7 +789,11 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
             val willStart = !currentState.isSessionRunning
             notifySpeakerPlayed(500L)
             _audioCues.tryEmit(AudioCue.GestureTriggered(starting = willStart))
-            toggleSession()
+            viewModelScope.launch(Dispatchers.Main.immediate) {
+                if (!isCleared.get() && sessionEpoch.get() == frameEpoch) {
+                    toggleSession()
+                }
+            }
             return
         }
 
@@ -834,10 +868,13 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
             val activeW = liveCalibMeta.activeWeight
             val baseW = 1f - activeW
             val pred = if (temporalV18 != null && !temporalV18.isDegradedFallback) {
+                val safePJump = if (temporalV18.pJump.isFinite()) temporalV18.pJump.coerceIn(0f, 1f) else 0f
+                val safePActive = if (temporalV18.pActive.isFinite()) temporalV18.pActive.coerceIn(0f, 1f) else 0f
+                val rawCombined = safePJump * (baseW + activeW * safePActive)
                 NeuralFramePrediction(
-                    jumpPeakProb = temporalV18.pJump,
-                    activeSkippingProb = temporalV18.pActive,
-                    combinedVarProb = (temporalV18.pJump * (baseW + activeW * temporalV18.pActive)).coerceIn(0f, 1f),
+                    jumpPeakProb = safePJump,
+                    activeSkippingProb = safePActive,
+                    combinedVarProb = if (rawCombined.isFinite()) rawCombined.coerceIn(0f, 1f) else 0f,
                     cleanWhipEnergy = latestAudioWhip
                 )
             } else {
@@ -913,23 +950,33 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
                     hasWorld3D = frame.capabilities.hasWorld3D
                 )
                 val resolvedMove = v18Trick.top1
-                liveV18MoveCounts[resolvedMove] = (liveV18MoveCounts[resolvedMove] ?: 0) + jumpsAccepted
-                if (resolvedMove != KineticMove.REGULAR) {
-                    if (liveV18PrevNonRegularMove != null && liveV18PrevNonRegularMove != resolvedMove) {
-                        liveV18ComboCount++
+                val (countsCopy, comboCopy) = synchronized(liveStateLock) {
+                    liveV18MoveCounts[resolvedMove] = (liveV18MoveCounts[resolvedMove] ?: 0) + jumpsAccepted
+                    if (resolvedMove != KineticMove.REGULAR) {
+                        if (liveV18PrevNonRegularMove != null && liveV18PrevNonRegularMove != resolvedMove) {
+                            liveV18ComboCount++
+                        }
+                        liveV18PrevNonRegularMove = resolvedMove
                     }
-                    liveV18PrevNonRegularMove = resolvedMove
+                    HashMap(liveV18MoveCounts) to liveV18ComboCount
                 }
                 coachRes.copy(
                     currentMove = resolvedMove,
-                    moveCounts = HashMap(liveV18MoveCounts),
-                    comboCount = liveV18ComboCount
+                    moveCounts = countsCopy,
+                    comboCount = comboCopy
                 )
-            } else if (!isShuffleMode && liveV18MoveCounts.isNotEmpty()) {
-                coachRes.copy(
-                    moveCounts = HashMap(liveV18MoveCounts),
-                    comboCount = liveV18ComboCount
-                )
+            } else if (!isShuffleMode) {
+                val (countsCopy, comboCopy) = synchronized(liveStateLock) {
+                    if (liveV18MoveCounts.isNotEmpty()) HashMap(liveV18MoveCounts) to liveV18ComboCount else null to 0
+                }
+                if (countsCopy != null) {
+                    coachRes.copy(
+                        moveCounts = countsCopy,
+                        comboCount = comboCopy
+                    )
+                } else {
+                    coachRes
+                }
             } else {
                 coachRes
             }
@@ -974,7 +1021,10 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
             if (fpsWindowStartMs == 0L) fpsWindowStartMs = nowMs
             fpsFrameCount++
             val windowElapsed = nowMs - fpsWindowStartMs
-            if (windowElapsed >= 1000L) {
+            if (windowElapsed < 0L) {
+                fpsWindowStartMs = nowMs
+                fpsFrameCount = 0
+            } else if (windowElapsed >= 1000L) {
                 lastMeasuredFps = ((fpsFrameCount * 1000.0) / windowElapsed).roundToInt()
                 fpsWindowStartMs = nowMs
                 fpsFrameCount = 0
@@ -1162,6 +1212,8 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
             currentState.battleState
         }
 
+        if (isCleared.get() || sessionEpoch.get() != frameEpoch) return
+
         val justCompleted = currentState.isSessionRunning && progress.isCompleted
 
         _uiState.update { state ->
@@ -1197,7 +1249,11 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
         }
 
         if (justCompleted) {
-            finishAndSaveSession(completedByTarget = true)
+            viewModelScope.launch(Dispatchers.Main.immediate) {
+                if (!isCleared.get() && sessionEpoch.get() == frameEpoch && _uiState.value.isSessionRunning) {
+                    finishAndSaveSession(completedByTarget = true)
+                }
+            }
         }
     }
 
@@ -1280,6 +1336,7 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun startSession() {
+        if (_uiState.value.isSessionRunning) return
         val countdownSec = _uiState.value.startCountdownDurationSec
         if (countdownSec <= 0) {
             startSessionImmediately()
@@ -1306,6 +1363,7 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
     }
 
     private fun startSessionImmediately() {
+        sessionEpoch.incrementAndGet()
         val nowMs = SystemClock.elapsedRealtime()
         val isFreshStart = metricsTracker.getElapsedMs(nowMs) == 0L
         metricsTracker.start(nowMs)
@@ -1367,7 +1425,10 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
             0
         }
         val moveStrMap = LinkedHashMap<String, Int>()
-        val sourceMoves = if (liveV18MoveCounts.isNotEmpty()) liveV18MoveCounts else kineticTrickCoach.snapshotMoveCounts()
+        val (liveMovesSnap, liveComboSnap) = synchronized(liveStateLock) {
+            if (liveV18MoveCounts.isNotEmpty()) HashMap(liveV18MoveCounts) to liveV18ComboCount else emptyMap<KineticMove, Int>() to 0
+        }
+        val sourceMoves = if (liveMovesSnap.isNotEmpty()) liveMovesSnap else kineticTrickCoach.snapshotMoveCounts()
         for ((m, c) in sourceMoves) {
             if (c > 0) moveStrMap[m.label] = c
         }
@@ -1393,7 +1454,7 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
             formScore = formSnap.overallScore,
             beatSyncScore = beatSnap.beatSyncScore,
             detectedBpm = beatSnap.detectedBpm,
-            comboCount = if (liveV18MoveCounts.isNotEmpty()) liveV18ComboCount else kineticTrickCoach.comboCount,
+            comboCount = if (liveMovesSnap.isNotEmpty()) liveComboSnap else kineticTrickCoach.comboCount,
             ropeTypeLabel = state.ropeType.label,
             moveBreakdown = moveStrMap,
             avgJumpHeightCm = plyoSnap.avgJumpHeightCm,
@@ -1412,20 +1473,35 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
         val session = buildRichActiveSessionSnapshot(nowMs)
         lastAutoSavedJumpCount = totalJumps
 
-        // Non-blocking background disk persistence (zero Main-Thread jank!)
+        // Serialized non-blocking background disk persistence (zero Main-Thread jank or out-of-order UI overwrites!)
         viewModelScope.launch(Dispatchers.IO) {
-            val updated = historyRepository.upsertSession(session)
-            val stats = WorkoutHistoryRepository.computeStats(updated)
-            val skills = SkillAcademyEngine.evaluateSkillTree(updated)
-            val plan = SkillAcademyEngine.buildAdaptivePlan(updated)
-            _uiState.update {
-                it.copy(
-                    historySessions = updated,
-                    cumulativeStats = stats,
-                    skillNodes = skills,
-                    adaptivePlan = plan
-                )
+            historyMutex.withLock {
+                if (isCleared.get()) return@withLock
+                val updated = historyRepository.upsertSession(session)
+                applyHistoryUpdate(updated)
             }
+        }
+    }
+
+    private fun applyHistoryUpdate(updated: List<WorkoutSession>, savedLog: String? = null) {
+        val stats = WorkoutHistoryRepository.computeStats(updated)
+        val skills = SkillAcademyEngine.evaluateSkillTree(updated)
+        val plan = SkillAcademyEngine.buildAdaptivePlan(updated)
+        _uiState.update { state ->
+            state.copy(
+                historySessions = updated,
+                cumulativeStats = stats,
+                skillNodes = skills,
+                adaptivePlan = plan,
+                perfStats = if (savedLog != null) {
+                    state.perfStats.copy(
+                        loggedRows = diagnosticLogger.loggedRowCount(),
+                        lastSavedLogPath = savedLog
+                    )
+                } else {
+                    state.perfStats
+                }
+            )
         }
     }
 
@@ -1435,6 +1511,7 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun pauseSession() {
+        sessionEpoch.incrementAndGet()
         cancelPreStartCountdown()
         val nowMs = SystemClock.elapsedRealtime()
         metricsTracker.pause(nowMs)
@@ -1505,12 +1582,15 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
         liveTemporalCore.reset()
         liveTrickClassifierV18.reset()
         liveScaleCalibrator.reset()
-        liveV18MoveCounts.clear()
-        liveV18PrevNonRegularMove = null
-        liveV18ComboCount = 0
-        recentVisualPassHead = 0
-        recentVisualPassCount = 0
-        prevVisualSubFootHigh = false
+        sessionEpoch.incrementAndGet()
+        synchronized(liveStateLock) {
+            liveV18MoveCounts.clear()
+            liveV18PrevNonRegularMove = null
+            liveV18ComboCount = 0
+            recentVisualPassHead = 0
+            recentVisualPassCount = 0
+            prevVisualSubFootHigh = false
+        }
         latestOpticalKneeAnkleEnergy = 0f
         latestOpticalSubFootRopeEnergy = 0f
         latestLiveNeuralPred = NeuralFramePrediction()
@@ -1559,29 +1639,12 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
             )
         }
 
-        viewModelScope.launch {
-            val (updatedHistory, stats) = withContext(Dispatchers.IO) {
-                val list = historyRepository.upsertSession(session)
-                list to WorkoutHistoryRepository.computeStats(list)
-            }
-            val updatedSkills = SkillAcademyEngine.evaluateSkillTree(updatedHistory)
-            val updatedPlan = SkillAcademyEngine.buildAdaptivePlan(updatedHistory)
+        viewModelScope.launch(Dispatchers.IO) {
             val savedLog = autoSaveDiagnosticLogSuspend()
-            _uiState.update { state ->
-                state.copy(
-                    historySessions = updatedHistory,
-                    cumulativeStats = stats,
-                    skillNodes = updatedSkills,
-                    adaptivePlan = updatedPlan,
-                    perfStats = if (savedLog != null) {
-                        state.perfStats.copy(
-                            loggedRows = diagnosticLogger.loggedRowCount(),
-                            lastSavedLogPath = savedLog
-                        )
-                    } else {
-                        state.perfStats
-                    }
-                )
+            historyMutex.withLock {
+                if (isCleared.get()) return@withLock
+                val updatedHistory = historyRepository.upsertSession(session)
+                applyHistoryUpdate(updatedHistory, savedLog)
             }
         }
     }
@@ -1605,12 +1668,15 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
         liveTemporalCore.reset()
         liveTrickClassifierV18.reset()
         liveScaleCalibrator.reset()
-        liveV18MoveCounts.clear()
-        liveV18PrevNonRegularMove = null
-        liveV18ComboCount = 0
-        recentVisualPassHead = 0
-        recentVisualPassCount = 0
-        prevVisualSubFootHigh = false
+        sessionEpoch.incrementAndGet()
+        synchronized(liveStateLock) {
+            liveV18MoveCounts.clear()
+            liveV18PrevNonRegularMove = null
+            liveV18ComboCount = 0
+            recentVisualPassHead = 0
+            recentVisualPassCount = 0
+            prevVisualSubFootHigh = false
+        }
         latestOpticalKneeAnkleEnergy = 0f
         latestOpticalSubFootRopeEnergy = 0f
         latestLiveNeuralPred = NeuralFramePrediction()
@@ -1701,6 +1767,7 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun closeVideoSheet() {
+        videoRunToken.incrementAndGet()
         videoJob?.cancel()
         videoJob = null
         videoAnalyzer.releaseStudioSession()
@@ -1728,6 +1795,7 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun cancelVideoAnalysis() {
+        videoRunToken.incrementAndGet()
         videoJob?.cancel()
         videoJob = null
         _uiState.update {
@@ -1747,7 +1815,12 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
             }
             state.videoResult?.debugLogFile?.let { add(it) }
         }
-        return SessionDiagnosticLogger.shareLogsOrBatchZip(context, files)
+        if (files.isEmpty()) return false
+        val appCtx = context.applicationContext
+        viewModelScope.launch(Dispatchers.IO) {
+            SessionDiagnosticLogger.shareLogsOrBatchZip(appCtx, files)
+        }
+        return true
     }
 
     fun exportActiveLearningFix(
@@ -1759,13 +1832,17 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
         if (!userConsentConfirmed) return false
         val features = _uiState.value.videoResult?.featureFrames.orEmpty()
         if (features.isEmpty()) return false
-        return ActiveLearningFixExporter.exportAndShare(
-            context = context,
-            features = features,
-            centerTimestampMs = centerTimestampMs,
-            label = label,
-            userConsentConfirmed = true
-        ) != null
+        val appCtx = context.applicationContext
+        viewModelScope.launch(Dispatchers.IO) {
+            ActiveLearningFixExporter.exportAndShare(
+                context = appCtx,
+                features = features,
+                centerTimestampMs = centerTimestampMs,
+                label = label,
+                userConsentConfirmed = true
+            )
+        }
+        return true
     }
 
     fun analyzeMp4Video(uri: Uri, fileName: String) {
@@ -1774,7 +1851,8 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
 
     fun analyzeMultipleVideos(videos: List<Pair<Uri, String>>) {
         if (videos.isEmpty()) return
-        videoJob?.cancel()
+        val prevJob = videoJob
+        val runToken = videoRunToken.incrementAndGet()
         val totalCount = videos.size
         val stateSnap = _uiState.value
         val studioMode = stateSnap.videoStudioMode
@@ -1797,10 +1875,14 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
         }
 
         videoJob = viewModelScope.launch {
-            val completed = mutableListOf<VideoAnalysisResult>()
-            var lastError: String? = null
-
+            prevJob?.cancelAndJoin()
+            videoMutex.withLock {
+                if (!isActive || videoRunToken.get() != runToken) return@withLock
+                val completed = mutableListOf<VideoAnalysisResult>()
+                var lastError: String? = null
+                try {
             for ((idx, entry) in videos.withIndex()) {
+                if (!isActive || videoRunToken.get() != runToken) break
                 val (uri, fileName) = entry
                 val currentNum = idx + 1
                 _uiState.update {
@@ -1827,12 +1909,13 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
                         userWeightKg = weightKg,
                         ropeType = ropeType
                     ) { prog ->
-                        _uiState.update { it.copy(videoProgress = prog) }
+                        if (videoRunToken.get() == runToken) {
+                            _uiState.update { it.copy(videoProgress = prog) }
+                        }
                     }
+                    if (videoRunToken.get() != runToken) break
                     completed.add(result)
 
-                    var updatedHistory = _uiState.value.historySessions
-                    var updatedStats = _uiState.value.cumulativeStats
                     if (result.jumpCount > 0) {
                         val moveStrMap = LinkedHashMap<String, Int>()
                         for ((m, c) in result.moveCounts) {
@@ -1868,20 +1951,22 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
                             avgRsi = result.plyometrics.reactiveStrengthIndex,
                             sessionSource = SessionSource.VIDEO_STUDIO
                         )
-                        val savedPair = withContext(Dispatchers.IO) {
-                            val list = historyRepository.upsertSession(autoSession)
-                            list to WorkoutHistoryRepository.computeStats(list)
+                        withContext(Dispatchers.IO) {
+                            historyMutex.withLock {
+                                if (!isCleared.get()) {
+                                    val list = historyRepository.upsertSession(autoSession)
+                                    applyHistoryUpdate(list)
+                                }
+                            }
                         }
-                        updatedHistory = savedPair.first
-                        updatedStats = savedPair.second
                     }
-                    _uiState.update {
-                        it.copy(
-                            videoResult = result,
-                            batchCompletedResults = completed.toList(),
-                            historySessions = updatedHistory,
-                            cumulativeStats = updatedStats
-                        )
+                    if (videoRunToken.get() == runToken) {
+                        _uiState.update {
+                            it.copy(
+                                videoResult = result,
+                                batchCompletedResults = completed.toList()
+                            )
+                        }
                     }
                 } catch (ce: CancellationException) {
                     throw ce
@@ -1894,13 +1979,21 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
                 }
             }
 
-            _uiState.update {
-                it.copy(
-                    isAnalyzingVideo = false,
-                    videoProgress = null,
-                    videoError = lastError,
-                    batchCompletedResults = completed.toList()
-                )
+            if (videoRunToken.get() == runToken) {
+                _uiState.update {
+                    it.copy(
+                        isAnalyzingVideo = false,
+                        videoProgress = null,
+                        videoError = lastError,
+                        batchCompletedResults = completed.toList()
+                    )
+                }
+            }
+                } finally {
+                    if (!isCleared.get() && !_uiState.value.showVideoSheet && videoRunToken.get() == runToken) {
+                        videoAnalyzer.releaseStudioSession()
+                    }
+                }
             }
         }
     }
@@ -1970,27 +2063,39 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun toggleDiagnostics() {
+        var enabledNow = false
+        var modeLabel = ""
+        var sensorLabel = ""
         _uiState.update { state ->
             val next = !state.isDiagnosticsEnabled
-            prefs.edit().putBoolean(KEY_DIAGNOSTICS_ENABLED, next).apply()
-            if (next) {
-                diagnosticLogger.startSession(
-                    context = getApplication(),
-                    modeLabel = state.workoutConfig.shortLabel(),
-                    sensorLabel = state.sensorMode.label,
-                    filePrefix = "Live"
-                )
-            }
+            enabledNow = next
+            modeLabel = state.workoutConfig.shortLabel()
+            sensorLabel = state.sensorMode.label
             state.copy(
                 isDiagnosticsEnabled = next,
                 perfStats = if (next) state.perfStats else PerfStats()
             )
         }
+        prefs.edit().putBoolean(KEY_DIAGNOSTICS_ENABLED, enabledNow).apply()
+        if (enabledNow) {
+            diagnosticLogger.startSession(
+                context = getApplication(),
+                modeLabel = modeLabel,
+                sensorLabel = sensorLabel,
+                filePrefix = "Live"
+            )
+        }
     }
 
     fun exportAndShareDiagnosticLog(context: Context): Boolean {
-        val file = diagnosticLogger.exportToFile(context) ?: return false
-        diagnosticLogger.shareLogFile(context, file)
+        if (diagnosticLogger.loggedRowCount() <= 0) return false
+        val appCtx = context.applicationContext
+        viewModelScope.launch(Dispatchers.IO) {
+            val file = diagnosticLogger.exportToFile(appCtx) ?: return@launch
+            withContext(Dispatchers.Main.immediate) {
+                diagnosticLogger.shareLogFile(appCtx, file)
+            }
+        }
         return true
     }
 
@@ -2012,7 +2117,7 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun checkForUpdates(manual: Boolean = true) {
-        if (_uiState.value.isCheckingUpdate) return
+        if (_uiState.value.isCheckingUpdate || updateCheckJob?.isActive == true) return
         updateCheckJob?.cancel()
         updateCheckJob = viewModelScope.launch {
             if (manual) {
@@ -2072,13 +2177,10 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
 
     fun deleteHistorySession(sessionId: String) {
         viewModelScope.launch(Dispatchers.IO) {
-            val updated = historyRepository.deleteSession(sessionId)
-            val stats = WorkoutHistoryRepository.computeStats(updated)
-            _uiState.update {
-                it.copy(
-                    historySessions = updated,
-                    cumulativeStats = stats
-                )
+            historyMutex.withLock {
+                if (isCleared.get()) return@withLock
+                val updated = historyRepository.deleteSession(sessionId)
+                applyHistoryUpdate(updated)
             }
         }
     }
@@ -2202,6 +2304,9 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
     }
 
     override fun onCleared() {
+        isCleared.set(true)
+        sessionEpoch.incrementAndGet()
+        videoRunToken.incrementAndGet()
         super.onCleared()
         tickerJob?.cancel()
         preStartCountdownJob?.cancel()

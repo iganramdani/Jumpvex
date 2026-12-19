@@ -233,6 +233,7 @@ fun StudioVideoPlayer(
     val currentAbLoopStartMs by rememberUpdatedState(abLoopStartMs)
     val currentAbLoopEndMs by rememberUpdatedState(abLoopEndMs)
     val currentResult by rememberUpdatedState(result)
+    val currentOnPlaybackStateChanged by rememberUpdatedState(onPlaybackStateChanged)
 
     fun triggerTickHaptic() {
         view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
@@ -353,7 +354,7 @@ fun StudioVideoPlayer(
                     Player.STATE_IDLE -> {
                         isPrepared = false
                         isPlaying = false
-                        onPlaybackStateChanged(false)
+                        currentOnPlaybackStateChanged(false)
                     }
                     else -> Unit
                 }
@@ -362,7 +363,7 @@ fun StudioVideoPlayer(
             override fun onPlayerError(error: PlaybackException) {
                 isPrepared = false
                 isPlaying = false
-                onPlaybackStateChanged(false)
+                currentOnPlaybackStateChanged(false)
             }
         }
         exoPlayer.addListener(playerListener)
@@ -376,7 +377,7 @@ fun StudioVideoPlayer(
         onDispose {
             isPrepared = false
             isPlaying = false
-            onPlaybackStateChanged(false)
+            currentOnPlaybackStateChanged(false)
             skeletonRenderer.reset()
             ropePhaseSolver.reset()
             runCatching { exoPlayer.pause() }
@@ -394,7 +395,7 @@ fun StudioVideoPlayer(
                 runCatching { exoPlayer.pause() }
                 if (isPlaying) {
                     isPlaying = false
-                    onPlaybackStateChanged(false)
+                    currentOnPlaybackStateChanged(false)
                 }
             }
         }
@@ -405,13 +406,14 @@ fun StudioVideoPlayer(
     }
 
     // 60 FPS withFrameNanos sub-frame clock + 3D RopePhaseKalmanSolver + A-B Looper
-    LaunchedEffect(isPlaying, isPrepared, exoPlayer) {
+    LaunchedEffect(isPlaying, isPrepared, exoPlayer, durationMs) {
         if (!isPlaying || !isPrepared) return@LaunchedEffect
         val safeDur = max(1L, durationMs)
         var lastFrameNanos = 0L
         var smoothMs = displayTimeMs.toDouble().coerceIn(0.0, safeDur.toDouble())
         var lastNotifiedWallMs = 0L
         var prevTickMs = displayTimeMs
+        var lastAbLoopSeekNanos = 0L
 
         while (isPlaying && isPrepared) {
             withFrameNanos { frameNanos ->
@@ -437,13 +439,23 @@ fun StudioVideoPlayer(
                     smoothMs += driftMs * 0.35
                 }
 
-                // Enforce 1-Tap A-B Loop window
+                // Enforce 1-Tap A-B Loop window with 250ms re-seek guard to prevent async seek thrashing
                 if (currentAbLoopEnabled && currentAbLoopEndMs > currentAbLoopStartMs) {
-                    if (smoothMs >= currentAbLoopEndMs.toDouble() || rawPos >= currentAbLoopEndMs) {
+                    if (rawPos < currentAbLoopEndMs - 100L) {
+                        lastAbLoopSeekNanos = 0L
+                    }
+                    val seekCooldownElapsed = lastAbLoopSeekNanos == 0L ||
+                        (frameNanos - lastAbLoopSeekNanos) >= 250_000_000L
+                    if (seekCooldownElapsed &&
+                        (smoothMs >= currentAbLoopEndMs.toDouble() || rawPos >= currentAbLoopEndMs)
+                    ) {
+                        lastAbLoopSeekNanos = frameNanos
                         exoPlayer.seekToSafe(currentAbLoopStartMs, exact = true)
                         smoothMs = currentAbLoopStartMs.toDouble()
                         prevTickMs = currentAbLoopStartMs
                     }
+                } else {
+                    lastAbLoopSeekNanos = 0L
                 }
 
                 val clampedMs = smoothMs.toLong().coerceIn(0L, safeDur)
@@ -587,10 +599,11 @@ fun StudioVideoPlayer(
                                 // and strictly while an active jump or rope-pass is within +-950ms (no ghost rope when idle).
                                 val activeEvents = result?.telemetryEvents
                                 val activePasses = result?.visualPassTimestampsMs
-                                val hasActiveJumpNow = isAirborneNow ||
-                                    (activeEvents != null && activeEvents.any { abs(it.timestampMs - tMs) <= 950L }) ||
-                                    (activePasses != null && activePasses.any { abs(it - tMs) <= 950L })
-                                val drawRope = !showVideoLayer && hasActiveJumpNow
+                                val drawRope = !showVideoLayer && (
+                                    isAirborneNow ||
+                                        findNearestEvent(activeEvents, tMs, 950L) != null ||
+                                        hasPassNearMs(activePasses, tMs, 950L)
+                                    )
                                 val thetaRad = if (drawRope) {
                                     if (isPlaying && ropePhaseSolver.omegaRadPerSec > 0.1f) {
                                         ropePhaseSolver.thetaRad
@@ -1004,7 +1017,7 @@ fun StudioVideoPlayer(
                                     fontWeight = FontWeight.Bold
                                 ),
                                 maxLines = 1,
-                                softWrap = false
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
@@ -1017,6 +1030,7 @@ fun StudioVideoPlayer(
                                 runCatching { exoPlayer.pause() }
                                 isPlaying = false
                             } else {
+                                if (forcePause) return@Surface
                                 if (abLoopEnabled && abLoopEndMs > abLoopStartMs &&
                                     (displayTimeMs < abLoopStartMs || displayTimeMs >= abLoopEndMs)
                                 ) {
@@ -1064,7 +1078,7 @@ fun StudioVideoPlayer(
                                     fontWeight = FontWeight.Bold
                                 ),
                                 maxLines = 1,
-                                softWrap = false
+                                overflow = TextOverflow.Ellipsis
                             )
                             Icon(
                                 imageVector = Icons.Rounded.SkipNext,
@@ -1098,7 +1112,7 @@ fun StudioVideoPlayer(
                                     fontWeight = FontWeight.Bold
                                 ),
                                 maxLines = 1,
-                                softWrap = false
+                                overflow = TextOverflow.Ellipsis
                             )
                             Icon(
                                 imageVector = Icons.Rounded.KeyboardArrowDown,
