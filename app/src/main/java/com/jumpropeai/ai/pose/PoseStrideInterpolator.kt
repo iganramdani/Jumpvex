@@ -105,15 +105,15 @@ class PoseStrideInterpolator(
                 val pt0 = if (monotonicOuter) p0?.landmarks?.get(lm) else null
                 val pt3 = if (monotonicOuter) p3?.landmarks?.get(lm) else null
 
-                val canSpline = pt0 != null && pt3 != null &&
-                    pt0.confidence >= minConfidence &&
-                    pt1.confidence >= minConfidence &&
-                    pt2.confidence >= minConfidence &&
-                    pt3.confidence >= minConfidence &&
+                val safeMinConf = if (minConfidence.isFinite()) minConfidence else 0.25f
+                if (pt0 != null && pt3 != null &&
+                    pt0.confidence >= safeMinConf &&
+                    pt1.confidence >= safeMinConf &&
+                    pt2.confidence >= safeMinConf &&
+                    pt3.confidence >= safeMinConf &&
                     isPointFinite(pt0) && isPointFinite(pt1) &&
                     isPointFinite(pt2) && isPointFinite(pt3)
-
-                if (canSpline && pt0 != null && pt3 != null) {
+                ) {
                     val x = evalCatmullRomScalar(pt0.x, pt1.x, pt2.x, pt3.x, pt0.x, pt0.y, pt1.x, pt1.y, pt2.x, pt2.y, pt3.x, pt3.y, u)
                     val y = evalCatmullRomScalar(pt0.y, pt1.y, pt2.y, pt3.y, pt0.x, pt0.y, pt1.x, pt1.y, pt2.x, pt2.y, pt3.x, pt3.y, u)
                     val z = evalCatmullRomScalar(pt0.z, pt1.z, pt2.z, pt3.z, pt0.x, pt0.y, pt1.x, pt1.y, pt2.x, pt2.y, pt3.x, pt3.y, u)
@@ -300,15 +300,15 @@ class PoseStrideInterpolator(
             val pt0 = if (monotonicOuter) p0?.landmarks?.get(lm) else null
             val pt3 = if (monotonicOuter) p3?.landmarks?.get(lm) else null
 
-            val canSpline = pt0 != null && pt3 != null &&
-                pt0.confidence >= minConfidence &&
-                pt1.confidence >= minConfidence &&
-                pt2.confidence >= minConfidence &&
-                pt3.confidence >= minConfidence &&
+            val safeMinConf = if (minConfidence.isFinite()) minConfidence else 0.25f
+            if (pt0 != null && pt3 != null &&
+                pt0.confidence >= safeMinConf &&
+                pt1.confidence >= safeMinConf &&
+                pt2.confidence >= safeMinConf &&
+                pt3.confidence >= safeMinConf &&
                 isPointFinite(pt0) && isPointFinite(pt1) &&
                 isPointFinite(pt2) && isPointFinite(pt3)
-
-            if (canSpline && pt0 != null && pt3 != null) {
+            ) {
                 anySpline = true
                 val x = evalCatmullRomScalar(pt0.x, pt1.x, pt2.x, pt3.x, pt0.x, pt0.y, pt1.x, pt1.y, pt2.x, pt2.y, pt3.x, pt3.y, u)
                 val y = evalCatmullRomScalar(pt0.y, pt1.y, pt2.y, pt3.y, pt0.x, pt0.y, pt1.x, pt1.y, pt2.x, pt2.y, pt3.x, pt3.y, u)

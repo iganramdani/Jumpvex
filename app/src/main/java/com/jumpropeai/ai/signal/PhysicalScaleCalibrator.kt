@@ -393,8 +393,12 @@ class PhysicalScaleCalibrator {
 
         if (isLocked || headToAnklePx < MIN_HEAD_TO_ANKLE_PX) return
 
-        if (windowStartNs == Long.MIN_VALUE) {
+        if (windowStartNs == Long.MIN_VALUE || timestampNs < windowStartNs) {
             windowStartNs = timestampNs
+            sumHeadToAnklePx = 0.0
+            minHeadToAnklePx = Float.MAX_VALUE
+            maxHeadToAnklePx = 0f
+            sampleCount = 0
         }
         sumHeadToAnklePx += headToAnklePx.toDouble()
         if (headToAnklePx < minHeadToAnklePx) minHeadToAnklePx = headToAnklePx
@@ -407,8 +411,9 @@ class PhysicalScaleCalibrator {
             // Require stable standing posture (<= 15% span) before locking scale
             if (maxHeadToAnklePx - minHeadToAnklePx <= meanPx * 0.15f) {
                 val physicalHeadToAnkleMm = max(athleteHeightMm, 500f) * HEAD_TO_ANKLE_HEIGHT_RATIO
-                val computed = (physicalHeadToAnkleMm / max(meanPx, MIN_HEAD_TO_ANKLE_PX)) * pitchCompensationFactor
-                if (computed.isFinite() && computed > 0f) {
+                val rawComputed = (physicalHeadToAnkleMm / max(meanPx, MIN_HEAD_TO_ANKLE_PX)) * pitchCompensationFactor
+                if (rawComputed.isFinite() && rawComputed > 0f) {
+                    val computed = rawComputed.coerceIn(MIN_MM_PER_PIXEL, MAX_MM_PER_PIXEL)
                     mmPerPixel = computed
                     heelPlaneMmPerPixel = computed
                     isLocked = true

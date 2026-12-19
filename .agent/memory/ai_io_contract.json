@@ -1,16 +1,20 @@
 {
-  "schema_version": "1.0.0",
+  "schema_version": "1.1.0",
   "contract_name": "jumpvex_jvf8_edge_io_contract",
   "description": "Single-source industrial I/O schema & wiring contract for Jumpvex (Layer 1 Schema + Layer 4 Wiring Ratchet). Grounded directly in live Kotlin, Python, and Rust sources.",
   "hardware_inputs": {
     "android_sensors": [
       {
         "type": "Sensor.TYPE_ACCELEROMETER",
-        "sources": ["sensors/PocketImuEngine.kt"]
+        "sources": [
+          "sensors/PocketImuEngine.kt"
+        ]
       },
       {
         "type": "Sensor.TYPE_GAME_ROTATION_VECTOR",
-        "sources": ["sensors/PocketImuEngine.kt"]
+        "sources": [
+          "sensors/PocketImuEngine.kt"
+        ]
       },
       {
         "type": "Sensor.TYPE_GRAVITY",
@@ -22,49 +26,275 @@
       },
       {
         "type": "Sensor.TYPE_GYROSCOPE",
-        "sources": ["sensors/PocketImuEngine.kt"]
+        "sources": [
+          "sensors/PocketImuEngine.kt"
+        ]
       },
       {
         "type": "Sensor.TYPE_LINEAR_ACCELERATION",
-        "sources": ["sensors/PocketImuEngine.kt"]
+        "sources": [
+          "sensors/PocketImuEngine.kt"
+        ]
       }
     ],
     "camera_and_audio_pipes": [
       {
         "name": "CameraX / Camera2 YUV_420_888",
-        "sources": ["camera/PoseAnalyzer.kt", "camera/Camera2Policy.kt"]
+        "sources": [
+          "camera/PoseAnalyzer.kt",
+          "camera/Camera2Policy.kt"
+        ]
       },
       {
         "name": "AudioRecord 16kHz / 200Hz STFT Whip Pipe",
-        "sources": ["audio/StftAudioEngine.kt", "audio/NeuralAudioRopeIsolator.kt"]
+        "sources": [
+          "audio/StftAudioEngine.kt",
+          "audio/NeuralAudioRopeIsolator.kt"
+        ]
       }
     ]
   },
   "jvf8_channels": [
-    {"index": 0, "name": "hipMidYNorm", "unit": "torso_scale", "min": -3.0, "max": 3.0, "missing_fallback": 0.0, "source": "pose_2d", "notes": "(smHipY - hipMidY) / scale"},
-    {"index": 1, "name": "shoulderMidYNorm", "unit": "torso_scale", "min": -3.0, "max": 3.0, "missing_fallback": 0.0, "source": "pose_2d", "notes": "(smShoulderY - shMidY) / scale"},
-    {"index": 2, "name": "leftAnkleYNorm", "unit": "leg_scale", "min": -3.0, "max": 3.0, "missing_fallback": 0.0, "source": "pose_2d", "notes": "(smAnkleY - lAnkY) / legScale"},
-    {"index": 3, "name": "rightAnkleYNorm", "unit": "leg_scale", "min": -3.0, "max": 3.0, "missing_fallback": 0.0, "source": "pose_2d", "notes": "(smAnkleY - rAnkY) / legScale"},
-    {"index": 4, "name": "ankleDiffYNorm", "unit": "leg_scale", "min": -2.5, "max": 2.5, "missing_fallback": 0.0, "source": "pose_2d", "notes": "(lAnkY - rAnkY) / legScale"},
-    {"index": 5, "name": "leftKneeFlexRad", "unit": "radians", "min": 0.0, "max": 2.6, "missing_fallback": 0.0, "source": "pose_2d", "notes": "kneeFlexionRad(lHip, lKnee, lAnk)"},
-    {"index": 6, "name": "rightKneeFlexRad", "unit": "radians", "min": 0.0, "max": 2.6, "missing_fallback": 0.0, "source": "pose_2d", "notes": "kneeFlexionRad(rHip, rKnee, rAnk)"},
-    {"index": 7, "name": "kneeDiffYNorm", "unit": "leg_scale", "min": -2.5, "max": 2.5, "missing_fallback": 0.0, "source": "pose_2d", "notes": "(lKnee.y - rKnee.y) / legScale"},
-    {"index": 8, "name": "leftFootPitch", "unit": "torso_scale", "min": -1.5, "max": 1.5, "missing_fallback": 0.0, "source": "pose_2d", "notes": "(lToe.y - lHeelY) / scale"},
-    {"index": 9, "name": "rightFootPitch", "unit": "torso_scale", "min": -1.5, "max": 1.5, "missing_fallback": 0.0, "source": "pose_2d", "notes": "(rToe.y - rHeelY) / scale"},
-    {"index": 10, "name": "wristSpanNorm", "unit": "shoulder_span", "min": 0.0, "max": 3.5, "missing_fallback": 1.0, "source": "pose_2d", "notes": "abs(lWrist.x - rWrist.x) / shSpan"},
-    {"index": 11, "name": "wristCrossXNorm", "unit": "shoulder_span", "min": -2.5, "max": 2.5, "missing_fallback": 1.0, "source": "pose_2d", "notes": "((rWrist.x - lWrist.x) * shSign) / shSpan"},
-    {"index": 12, "name": "wristDiffZNorm", "unit": "torso_scale", "min": -2.5, "max": 2.5, "missing_fallback": 0.0, "source": "pose_3d", "notes": "lWrist.torsoNormalizedZ - rWrist.torsoNormalizedZ when has3D"},
-    {"index": 13, "name": "cameraYawRatio", "unit": "torso_scale", "min": 0.0, "max": 2.0, "missing_fallback": 0.5, "source": "pose_2d", "notes": "abs(lSh.x - rSh.x) / scale"},
-    {"index": 14, "name": "torsoScaleRatio", "unit": "frame_height_ratio", "min": 0.02, "max": 1.0, "missing_fallback": 0.02, "source": "pose_2d", "notes": "scale / effH"},
-    {"index": 15, "name": "meanDistalConf", "unit": "probability", "min": 0.0, "max": 1.0, "missing_fallback": 0.0, "source": "pose_2d", "notes": "mean(lAnk, rAnk, lWr, rWr conf); Python applies 0.15 + 0.85*sqrt(x) calibration"},
-    {"index": 16, "name": "audioHpssWhipFlux", "unit": "normalized_flux", "min": 0.0, "max": 4.0, "missing_fallback": 0.0, "source": "audio_stft", "notes": "HPSS whip flux from StftAudioEngine / extract_poses.py"},
-    {"index": 17, "name": "audioLocalMadZ", "unit": "mad_z_score", "min": -2.0, "max": 6.0, "missing_fallback": 0.0, "source": "audio_stft", "notes": "Local MAD z-score of isolated audio whip"},
-    {"index": 18, "name": "opticalKneeAnkleEnergy", "unit": "normalized_energy", "min": 0.0, "max": 6.0, "missing_fallback": 0.0, "source": "optical_or_proxy", "notes": "Optical knee-ankle energy or ankle velocity proxy"},
-    {"index": 19, "name": "ankleStanceWidthNorm", "unit": "torso_scale", "min": 0.0, "max": 6.0, "missing_fallback": 0.0, "source": "pose_2d", "notes": "abs(lAnk.x - rAnk.x) / scale (masked to 0 for legacy 20-ch models)"},
-    {"index": 20, "name": "wristMidYRelHip", "unit": "torso_scale", "min": -2.5, "max": 3.0, "missing_fallback": 0.0, "source": "pose_2d", "notes": "(hipMidY - mean(lWrist.y, rWrist.y)) / scale"},
-    {"index": 21, "name": "wristDiffYNorm", "unit": "torso_scale", "min": -3.0, "max": 3.0, "missing_fallback": 0.0, "source": "pose_2d", "notes": "(lWrist.y - rWrist.y) / scale"},
-    {"index": 22, "name": "comVertKeRatio", "unit": "ratio", "min": 0.0, "max": 1.0, "missing_fallback": 0.0, "source": "pose_2d_temporal", "notes": "emaHipVy2 / (emaHipVy2 + emaHipVx2 + 1e-6)"},
-    {"index": 23, "name": "elbowRelShoulderY", "unit": "torso_scale", "min": -2.0, "max": 2.5, "missing_fallback": 0.0, "source": "pose_2d", "notes": "mean(lElbow.y - lSh.y, rElbow.y - rSh.y) / scale"}
+    {
+      "index": 0,
+      "name": "hipMidYNorm",
+      "unit": "torso_scale",
+      "min": -3.0,
+      "max": 3.0,
+      "missing_fallback": 0.0,
+      "source": "pose_2d",
+      "notes": "(smHipY - hipMidY) / scale"
+    },
+    {
+      "index": 1,
+      "name": "shoulderMidYNorm",
+      "unit": "torso_scale",
+      "min": -3.0,
+      "max": 3.0,
+      "missing_fallback": 0.0,
+      "source": "pose_2d",
+      "notes": "(smShoulderY - shMidY) / scale"
+    },
+    {
+      "index": 2,
+      "name": "leftAnkleYNorm",
+      "unit": "leg_scale",
+      "min": -3.0,
+      "max": 3.0,
+      "missing_fallback": 0.0,
+      "source": "pose_2d",
+      "notes": "(smAnkleY - lAnkY) / legScale"
+    },
+    {
+      "index": 3,
+      "name": "rightAnkleYNorm",
+      "unit": "leg_scale",
+      "min": -3.0,
+      "max": 3.0,
+      "missing_fallback": 0.0,
+      "source": "pose_2d",
+      "notes": "(smAnkleY - rAnkY) / legScale"
+    },
+    {
+      "index": 4,
+      "name": "ankleDiffYNorm",
+      "unit": "leg_scale",
+      "min": -2.5,
+      "max": 2.5,
+      "missing_fallback": 0.0,
+      "source": "pose_2d",
+      "notes": "(lAnkY - rAnkY) / legScale"
+    },
+    {
+      "index": 5,
+      "name": "leftKneeFlexRad",
+      "unit": "radians",
+      "min": 0.0,
+      "max": 2.6,
+      "missing_fallback": 0.0,
+      "source": "pose_2d",
+      "notes": "kneeFlexionRad(lHip, lKnee, lAnk)"
+    },
+    {
+      "index": 6,
+      "name": "rightKneeFlexRad",
+      "unit": "radians",
+      "min": 0.0,
+      "max": 2.6,
+      "missing_fallback": 0.0,
+      "source": "pose_2d",
+      "notes": "kneeFlexionRad(rHip, rKnee, rAnk)"
+    },
+    {
+      "index": 7,
+      "name": "kneeDiffYNorm",
+      "unit": "leg_scale",
+      "min": -2.5,
+      "max": 2.5,
+      "missing_fallback": 0.0,
+      "source": "pose_2d",
+      "notes": "(lKnee.y - rKnee.y) / legScale"
+    },
+    {
+      "index": 8,
+      "name": "leftFootPitch",
+      "unit": "torso_scale",
+      "min": -1.5,
+      "max": 1.5,
+      "missing_fallback": 0.0,
+      "source": "pose_2d",
+      "notes": "(lToe.y - lHeelY) / scale"
+    },
+    {
+      "index": 9,
+      "name": "rightFootPitch",
+      "unit": "torso_scale",
+      "min": -1.5,
+      "max": 1.5,
+      "missing_fallback": 0.0,
+      "source": "pose_2d",
+      "notes": "(rToe.y - rHeelY) / scale"
+    },
+    {
+      "index": 10,
+      "name": "wristSpanNorm",
+      "unit": "shoulder_span",
+      "min": 0.0,
+      "max": 3.5,
+      "missing_fallback": 1.0,
+      "source": "pose_2d",
+      "notes": "abs(lWrist.x - rWrist.x) / shSpan"
+    },
+    {
+      "index": 11,
+      "name": "wristCrossXNorm",
+      "unit": "shoulder_span",
+      "min": -2.5,
+      "max": 2.5,
+      "missing_fallback": 1.0,
+      "source": "pose_2d",
+      "notes": "((rWrist.x - lWrist.x) * shSign) / shSpan"
+    },
+    {
+      "index": 12,
+      "name": "wristDiffZNorm",
+      "unit": "torso_scale",
+      "min": -2.5,
+      "max": 2.5,
+      "missing_fallback": 0.0,
+      "source": "pose_3d",
+      "notes": "lWrist.torsoNormalizedZ - rWrist.torsoNormalizedZ when has3D"
+    },
+    {
+      "index": 13,
+      "name": "cameraYawRatio",
+      "unit": "torso_scale",
+      "min": 0.0,
+      "max": 2.0,
+      "missing_fallback": 0.5,
+      "source": "pose_2d",
+      "notes": "abs(lSh.x - rSh.x) / scale"
+    },
+    {
+      "index": 14,
+      "name": "torsoScaleRatio",
+      "unit": "frame_height_ratio",
+      "min": 0.02,
+      "max": 1.0,
+      "missing_fallback": 0.02,
+      "source": "pose_2d",
+      "notes": "scale / effH"
+    },
+    {
+      "index": 15,
+      "name": "meanDistalConf",
+      "unit": "probability",
+      "min": 0.0,
+      "max": 1.0,
+      "missing_fallback": 0.0,
+      "source": "pose_2d",
+      "notes": "mean(lAnk, rAnk, lWr, rWr conf); Python applies 0.15 + 0.85*sqrt(x) calibration"
+    },
+    {
+      "index": 16,
+      "name": "audioHpssWhipFlux",
+      "unit": "normalized_flux",
+      "min": 0.0,
+      "max": 4.0,
+      "missing_fallback": 0.0,
+      "source": "audio_stft",
+      "notes": "HPSS whip flux from StftAudioEngine / extract_poses.py"
+    },
+    {
+      "index": 17,
+      "name": "audioLocalMadZ",
+      "unit": "mad_z_score",
+      "min": -2.0,
+      "max": 6.0,
+      "missing_fallback": 0.0,
+      "source": "audio_stft",
+      "notes": "Local MAD z-score of isolated audio whip"
+    },
+    {
+      "index": 18,
+      "name": "opticalKneeAnkleEnergy",
+      "unit": "normalized_energy",
+      "min": 0.0,
+      "max": 6.0,
+      "missing_fallback": 0.0,
+      "source": "optical_or_proxy",
+      "notes": "Optical knee-ankle energy or ankle velocity proxy"
+    },
+    {
+      "index": 19,
+      "name": "ankleStanceWidthNorm",
+      "unit": "torso_scale",
+      "min": 0.0,
+      "max": 6.0,
+      "missing_fallback": 0.0,
+      "source": "pose_2d",
+      "notes": "abs(lAnk.x - rAnk.x) / scale (masked to 0 for legacy 20-ch models)"
+    },
+    {
+      "index": 20,
+      "name": "wristMidYRelHip",
+      "unit": "torso_scale",
+      "min": -2.5,
+      "max": 3.0,
+      "missing_fallback": 0.0,
+      "source": "pose_2d",
+      "notes": "(hipMidY - mean(lWrist.y, rWrist.y)) / scale"
+    },
+    {
+      "index": 21,
+      "name": "wristDiffYNorm",
+      "unit": "torso_scale",
+      "min": -3.0,
+      "max": 3.0,
+      "missing_fallback": 0.0,
+      "source": "pose_2d",
+      "notes": "(lWrist.y - rWrist.y) / scale"
+    },
+    {
+      "index": 22,
+      "name": "comVertKeRatio",
+      "unit": "ratio",
+      "min": 0.0,
+      "max": 1.0,
+      "missing_fallback": 0.0,
+      "source": "pose_2d_temporal",
+      "notes": "emaHipVy2 / (emaHipVy2 + emaHipVx2 + 1e-6)"
+    },
+    {
+      "index": 23,
+      "name": "elbowRelShoulderY",
+      "unit": "torso_scale",
+      "min": -2.0,
+      "max": 2.5,
+      "missing_fallback": 0.0,
+      "source": "pose_2d",
+      "notes": "mean(lElbow.y - lSh.y, rElbow.y - rSh.y) / scale"
+    }
   ],
   "mini_var_panel": {
     "source_file": "app/src/main/java/com/jumpropeai/ai/temporal/MiniVarPanel.kt",
@@ -83,8 +313,8 @@
       "REFEREE3_ONNX_NAME": "jgt_v13_referee3.onnx",
       "BASE_W_POSE": 0.45,
       "BASE_W_EYES": 0.35,
-      "BASE_W_EARS": 0.20,
-      "MIN_EYES_FLOOR": 0.20,
+      "BASE_W_EARS": 0.2,
+      "MIN_EYES_FLOOR": 0.2,
       "CACHE_VERSION": 2
     }
   },
@@ -110,54 +340,114 @@
       "showVideoSheet"
     ],
     "known_diagnostic_test_only_fields": [
-      "ai/FusionEngine.kt::AcousticFingerprint.lagMs",
+      "ai/FusionEngine.kt::AcousticFingerprint.band",
       "ai/FusionEngine.kt::AcousticFingerprint.isCalibrated",
-      "ai/OpticalRopeTracker.kt::OpticalRopeSignal.verifiedPassCount",
+      "ai/FusionEngine.kt::AcousticFingerprint.lagMs",
+      "ai/NeuralVarEngine.kt::NeuralFramePrediction.jumpPeakProb",
       "ai/OpticalRopeTracker.kt::OpticalRopeSignal.flickerSuppressed",
-      "ai/OpticalRopeTracker.kt::OpticalRopeSignal.roiMeanLuma",
       "ai/OpticalRopeTracker.kt::OpticalRopeSignal.roiEdgeContrast",
+      "ai/OpticalRopeTracker.kt::OpticalRopeSignal.roiMeanLuma",
+      "ai/OpticalRopeTracker.kt::OpticalRopeSignal.verifiedPassCount",
       "ai/PlyometricAnalyzer.kt::PlyometricSnapshot.anklePeakAsymmetryPct",
       "ai/PlyometricAnalyzer.kt::PlyometricSnapshot.wristAmplitudeAsymmetryPct",
+      "ai/RopeAngularVelocityEngine.kt::RichTelemetrySeries.medianRopeToLandingMs",
+      "ai/RopeAngularVelocityEngine.kt::RichTelemetrySeries.ropeToLandingSamplesMs",
       "ai/RopeAngularVelocityEngine.kt::RichTelemetrySeries.totalRopeTurns",
+      "ai/decoder/ModeDecoder.kt::DecodedEvent.ropeToLandingMs",
+      "ai/decoder/ModeDecoder.kt::DecodedEvent.source",
       "ai/decoder/ModeDecoder.kt::RopeToLandingSummary.validPairs",
+      "ai/pose/PoseProvider.kt::PoseCapabilities.maxFpsTarget",
+      "ai/pose/RtmPoseOnnxProvider.kt::Peak1D.index",
+      "ai/temporal/MiniVarPanel.kt::MiniVarSummary.globalGateProb",
       "ai/temporal/MiniVarPanel.kt::MiniVarSummary.vetoReason",
-      "ai/temporal/TemporalCore.kt::ModelLoadStatus.errorReason",
       "ai/temporal/TemporalCore.kt::ModelCalibrationMeta.modelVersion",
-      "ai/temporal/TemporalCore.kt::ModelCalibrationMeta.shuffleVetoScoreThreshold",
       "ai/temporal/TemporalCore.kt::ModelCalibrationMeta.shuffleVetoMinRatio",
-      "ai/trick/TrickClassifier.kt::TrickPrediction.releaseFactor",
+      "ai/temporal/TemporalCore.kt::ModelCalibrationMeta.shuffleVetoScoreThreshold",
+      "ai/temporal/TemporalCore.kt::ModelLoadStatus.errorReason",
+      "ai/temporal/TemporalCore.kt::ModelLoadStatus.modelId",
+      "ai/temporal/TemporalCore.kt::ModelLoadStatus.schemaHashHex",
       "ai/trick/TrickClassifier.kt::TrickPrediction.isEbBehindBack",
-      "video/SidecarTelemetryCache.kt::SidecarReadResult.meanDtMs"
+      "ai/trick/TrickClassifier.kt::TrickPrediction.releaseFactor",
+      "audio/BeatSyncEngine.kt::BeatSyncSnapshot.activeSubdivision",
+      "camera/Camera2Policy.kt::Selection.shutterNs",
+      "data/WorkoutSession.kt::CumulativeStats.totalDoubleUnders",
+      "debug/ActiveLearningFixExporter.kt::DecodedJvxFix.centerTimestampMs",
+      "debug/ActiveLearningFixExporter.kt::DecodedJvxFix.numChannels",
+      "debug/ActiveLearningFixExporter.kt::DecodedJvxFix.schemaVersion",
+      "sensors/OpticalHeartRateScanner.kt::HeartRateScanSnapshot.autocorrelationSqi",
+      "sensors/OpticalHeartRateScanner.kt::HeartRateScanSnapshot.hrr60ElapsedSec",
+      "sensors/OpticalHeartRateScanner.kt::HeartRateScanSnapshot.isHrr60Active",
+      "sensors/OpticalHeartRateScanner.kt::HeartRateScanSnapshot.rmssdMs",
+      "share/WorkoutCardRenderer.kt::HudPlacement.drawH",
+      "share/WorkoutCardRenderer.kt::HudPlacement.drawW",
+      "share/WorkoutCardRenderer.kt::HudPlacement.fitScale",
+      "share/WorkoutCardRenderer.kt::HudPlacement.offsetLeft",
+      "share/WorkoutCardRenderer.kt::HudPlacement.offsetTop",
+      "ui/shared/RopePhaseKalmanSolver.kt::AthleteHudMetrics.onPaceForLabel",
+      "ui/shared/RopePhaseKalmanSolver.kt::AthleteHudMetrics.rhythmPercent",
+      "ui/shared/RopePhaseKalmanSolver.kt::AthleteHudMetrics.ropeToLandingLabel",
+      "video/SidecarTelemetryCache.kt::SidecarReadResult.meanDtMs",
+      "video/SidecarTelemetryCache.kt::SidecarReadResult.numChannels",
+      "video/SidecarTelemetryCache.kt::SidecarReadResult.schemaVersion",
+      "video/VideoJumpAnalyzer.kt::VideoAnalysisResult.hadAudioTrack"
     ],
     "tracked_orphan_debt_fields": [
-      "ai/FusionEngine.kt::AcousticFingerprint.currentSnr",
+      "ai/AiEngineSession.kt::SessionEvent.tier",
       "ai/FusionEngine.kt::AcousticFingerprint.audioWeight",
+      "ai/FusionEngine.kt::AcousticFingerprint.currentSnr",
       "ai/FusionEngine.kt::FusionDecision.pllBridgedJumps",
       "ai/FusionEngine.kt::FusionDecision.recommendEcoLowFps",
+      "ai/FusionEngine.kt::FusionDecision.tripDetected",
       "ai/JumpDetector.kt::JumpDetectionResult.normalizedDisplacement",
-      "ai/KineticTrickCoach.kt::TripAutopsyResult.causeCode",
-      "ai/KineticTrickCoach.kt::FormCoachSnapshot.postureScore",
       "ai/KineticTrickCoach.kt::FormCoachSnapshot.handSymmetryScore",
-      "ai/KineticTrickCoach.kt::FormCoachSnapshot.rhythmConsistencyScore",
       "ai/KineticTrickCoach.kt::FormCoachSnapshot.landingSoftnessScore",
+      "ai/KineticTrickCoach.kt::FormCoachSnapshot.postureScore",
+      "ai/KineticTrickCoach.kt::FormCoachSnapshot.rhythmConsistencyScore",
       "ai/KineticTrickCoach.kt::KineticFrameResult.shuffleStepTimestampMs",
-      "ai/OpticalRopeTracker.kt::OpticalRopeSignal.overheadArcEnergy",
+      "ai/KineticTrickCoach.kt::TripAutopsyResult.causeCode",
       "ai/OpticalRopeTracker.kt::OpticalRopeSignal.kneeAnkleOpticalEnergy",
+      "ai/OpticalRopeTracker.kt::OpticalRopeSignal.overheadArcEnergy",
+      "ai/PlyometricAnalyzer.kt::PlyometricSnapshot.avgFlightTimeMs",
       "ai/PlyometricAnalyzer.kt::PlyometricSnapshot.efficiencyLabel",
       "ai/PlyometricAnalyzer.kt::PlyometricSnapshot.lastFlightTimeMs",
-      "ai/PlyometricAnalyzer.kt::PlyometricSnapshot.avgFlightTimeMs",
+      "ai/PlyometricAnalyzer.kt::PlyometricSnapshot.lastGctMs",
+      "ai/PlyometricAnalyzer.kt::PlyometricSnapshot.lastJumpHeightCm",
       "ai/RopeAngularVelocityEngine.kt::SplitIntervalBar.rightFootSteps",
       "ai/RopeAngularVelocityEngine.kt::SplitIntervalBar.ropeTurns",
       "ai/SplitBattleArenaEngine.kt::BattleArenaState.activeSlot",
       "ai/TouchlessGestureController.kt::TouchlessFrameState.isHandRaised",
       "ai/decoder/ModeDecoder.kt::DecodedEvent.isRightFoot",
+      "ai/pose/RtmPoseOnnxProvider.kt::Peak1D.maxVal",
+      "ai/pose/RtmPoseOnnxProvider.kt::Peak1D.span",
+      "ai/temporal/TemporalCore.kt::ModelLoadStatus.loadMs",
       "ai/trick/TrickClassifier.kt::TrickPrediction.top1Confidence",
+      "ai/trick/TrickClassifier.kt::TrickPrediction.top2",
       "ai/trick/TrickClassifier.kt::TrickPrediction.top2Confidence",
       "ai/trick/TrickClassifier.kt::TrickPrediction.usedWorld3D",
-      "video/VideoJumpAnalyzer.kt::VideoAnalysisResult.highlightStartMs",
+      "audio/BeatSyncEngine.kt::BeatSyncSnapshot.beatConfidence",
+      "audio/BeatSyncEngine.kt::BeatSyncSnapshot.syncedMovesCount",
+      "audio/StftAudioEngine.kt::FluxSample.tonalBuzzer",
+      "sensors/OpticalHeartRateScanner.kt::HeartRateScanSnapshot.signalQualityPct",
+      "sensors/PocketImuEngine.kt::PocketJumpEvent.flightTimeMs",
+      "sensors/PocketImuEngine.kt::PocketJumpEvent.groundContactTimeMs",
+      "sensors/PocketImuEngine.kt::PocketJumpEvent.jumpHeightCm",
+      "sensors/PocketImuEngine.kt::PocketJumpEvent.peakImpactG",
+      "sensors/PocketImuEngine.kt::PocketJumpEvent.spinDegrees",
+      "share/VideoExportPolicy.kt::SafeZonePaddingPx.dpToPx",
+      "share/VideoExportPolicy.kt::SafeZonePaddingPx.rightPx",
+      "share/WorkoutCardRenderer.kt::EdgeAnchoredHudLayout.marginBottom",
+      "ui/shared/SkeletonStyleRenderer.kt::SignaturePalette.jointCore",
+      "update/AppUpdateChecker.kt::AppReleaseInfo.sha256Digest",
       "video/VideoJumpAnalyzer.kt::VideoAnalysisResult.highlightEndMs",
+      "video/VideoJumpAnalyzer.kt::VideoAnalysisResult.highlightStartMs",
       "video/VideoJumpAnalyzer.kt::VideoAnalysisResult.highlightSummary",
-      "video/VideoJumpAnalyzer.kt::VideoAnalysisResult.savedDebugLogPath"
+      "video/VideoJumpAnalyzer.kt::VideoAnalysisResult.pllBridged",
+      "video/VideoJumpAnalyzer.kt::VideoAnalysisResult.precisionTier",
+      "video/VideoJumpAnalyzer.kt::VideoAnalysisResult.savedDebugLogPath",
+      "video/VideoJumpAnalyzer.kt::VideoAnalysisResult.studioMode",
+      "workout/SkillAcademyEngine.kt::AdaptiveWeekPlan.hiitRestSec",
+      "workout/SkillAcademyEngine.kt::AdaptiveWeekPlan.hiitWorkSec",
+      "workout/SkillAcademyEngine.kt::SkillNode.tier"
     ]
   },
   "readiness_layers": {
@@ -166,16 +456,35 @@
       "verifier": ".agent/scripts/verify_schema_parity.py"
     },
     "layer_2_numerical_parity": {
-      "status": "PLANNED_WAVE_4A",
-      "notes": "Golden-vector paired Python extract_poses.py vs Kotlin KinematicSignalExtractor.kt JUnit parity test"
+      "status": "ENFORCED_IN_JVM_TESTS",
+      "verifier": "app/src/test/java/com/jumpropeai/ai/signal/Jvf8FeatureParityTest.kt",
+      "required_files": [
+        "app/src/test/java/com/jumpropeai/ai/signal/Jvf8FeatureParityTest.kt",
+        "app/src/test/resources/jvf8_golden_vectors.tsv",
+        ".agent/scripts/generate_jvf8_golden_vectors.py"
+      ],
+      "notes": "Golden-vector paired Python extract_poses.py vs Kotlin KinematicSignalExtractor.kt pure-JVM JUnit4 parity test"
     },
     "layer_3_boundary_fuzz": {
-      "status": "PLANNED_WAVE_4A",
-      "notes": "Schema-driven synthetic boundary/NaN/Inf/extreme-FPS fuzz in Kotlin JUnit"
+      "status": "ENFORCED_IN_JVM_TESTS",
+      "verifier": "app/src/test/java/com/jumpropeai/ai/signal/Jvf8BoundaryFuzzTest.kt",
+      "required_files": [
+        "app/src/test/java/com/jumpropeai/ai/signal/Jvf8BoundaryFuzzTest.kt"
+      ],
+      "notes": "Schema-driven synthetic boundary/NaN/Inf/seek-back fuzz + Wave 4A catching tests in pure-JVM JUnit4"
     },
     "layer_4_pipe_wiring": {
       "status": "ENFORCED_IN_CI",
       "verifier": ".agent/scripts/verify_schema_parity.py"
     }
-  }
+  },
+  "required_model_assets": [
+    "jgt_v13_referee2_v2.onnx",
+    "jgt_v13_referee3.onnx",
+    "live_causal_tcn_v7.jvxmodel",
+    "live_causal_v18.jvxmodel",
+    "pose_landmarker_full.task",
+    "studio_temporal_v18.onnx",
+    "var_bitemporal_v7.jvxmodel"
+  ]
 }

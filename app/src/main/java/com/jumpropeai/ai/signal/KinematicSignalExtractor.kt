@@ -498,7 +498,8 @@ class KinematicSignalExtractor {
         ch[11] = if (lWrist != null && rWrist != null) (((rWrist.x - lWrist.x) * shSign) / shSpan).coerceIn(-2.5f, 2.5f) else 1f
         // Torso-normalized Z difference (explicitly 0f when hasWorld3D == false)
         ch[12] = if (has3D && lWrist != null && rWrist != null) {
-            (lWrist.torsoNormalizedZ - rWrist.torsoNormalizedZ).coerceIn(-2.5f, 2.5f)
+            val diffZ = lWrist.torsoNormalizedZ - rWrist.torsoNormalizedZ
+            if (diffZ.isFinite()) diffZ.coerceIn(-2.5f, 2.5f) else 0f
         } else 0f
 
         // Camera yaw estimate & scale
@@ -506,11 +507,15 @@ class KinematicSignalExtractor {
         ch[13] = yawRatio
         ch[14] = (scale / effH).coerceIn(0.02f, 1.0f)
 
-        // Distal confidence summary (Zero-GC scalar accumulation)
-        val cLa = frame.landmarks[BodyLandmark.LEFT_ANKLE]?.confidence ?: 0f
-        val cRa = frame.landmarks[BodyLandmark.RIGHT_ANKLE]?.confidence ?: 0f
-        val cLw = frame.landmarks[BodyLandmark.LEFT_WRIST]?.confidence ?: 0f
-        val cRw = frame.landmarks[BodyLandmark.RIGHT_WRIST]?.confidence ?: 0f
+        // Distal confidence summary (Zero-GC scalar accumulation with NaN guard)
+        val rawLa = frame.landmarks[BodyLandmark.LEFT_ANKLE]?.confidence ?: 0f
+        val rawRa = frame.landmarks[BodyLandmark.RIGHT_ANKLE]?.confidence ?: 0f
+        val rawLw = frame.landmarks[BodyLandmark.LEFT_WRIST]?.confidence ?: 0f
+        val rawRw = frame.landmarks[BodyLandmark.RIGHT_WRIST]?.confidence ?: 0f
+        val cLa = if (rawLa.isFinite()) rawLa.coerceIn(0f, 1f) else 0f
+        val cRa = if (rawRa.isFinite()) rawRa.coerceIn(0f, 1f) else 0f
+        val cLw = if (rawLw.isFinite()) rawLw.coerceIn(0f, 1f) else 0f
+        val cRw = if (rawRw.isFinite()) rawRw.coerceIn(0f, 1f) else 0f
         val meanDistal = (cLa + cRa + cLw + cRw) * 0.25f
         ch[15] = meanDistal.coerceIn(0f, 1f)
 
@@ -790,15 +795,16 @@ class KinematicSignalExtractor {
         val slot = gatedPool[idx]
         val p = frame.landmarks[lm]
         if (p != null && p.confidence >= minConf && p.x.isFinite() && p.y.isFinite()) {
+            val safeZ = if (p.torsoNormalizedZ.isFinite()) p.torsoNormalizedZ else 0f
             lastValidX[idx] = p.x
             lastValidY[idx] = p.y
-            lastValidZ[idx] = p.torsoNormalizedZ
+            lastValidZ[idx] = safeZ
             hasLastValid[idx] = true
             dropoutFrames[idx] = 0
             slot.x = p.x
             slot.y = p.y
             slot.confidence = p.confidence
-            slot.torsoNormalizedZ = p.torsoNormalizedZ
+            slot.torsoNormalizedZ = safeZ
             return slot
         }
         // [AI-20] Zero-GC single-frame dropout hold using pre-allocated slot pool

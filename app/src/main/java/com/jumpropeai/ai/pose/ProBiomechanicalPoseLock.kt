@@ -145,7 +145,8 @@ object ProBiomechanicalPoseLock {
             val desiredCy = 0.5f * (minY + maxY)
 
             // Aspect-preserving expansion to target aspect ratio (defaults to frame aspect ratio)
-            val aspect = (targetAspectRatio ?: (wF / hF)).coerceIn(0.25f, 4.0f)
+            val rawAspect = targetAspectRatio?.takeIf { it.isFinite() } ?: (wF / hF)
+            val aspect = rawAspect.coerceIn(0.25f, 4.0f)
             if (desiredW / desiredH < aspect) {
                 desiredW = desiredH * aspect
             } else {
@@ -160,7 +161,7 @@ object ProBiomechanicalPoseLock {
                 desiredW = (desiredH * aspect).coerceAtMost(wF)
             }
 
-            val alpha = emaAlpha.coerceIn(0.05f, 1.0f)
+            val alpha = if (emaAlpha.isFinite()) emaAlpha.coerceIn(0.05f, 1.0f) else 0.35f
             val diag = max(wF, hF)
             val sceneBreak = if (!hasState) {
                 true
@@ -371,7 +372,8 @@ object ProBiomechanicalPoseLock {
                 val hF = max(frame.imageHeight, 1).toFloat()
                 val existing = outMaps[i][lm]
                 if (existing != null) {
-                    val confOut = if (hasMeas[i]) existing.confidence else max(existing.confidence, 0.45f)
+                    val safeExisting = if (existing.confidence.isFinite()) existing.confidence.coerceIn(0f, 1f) else 0f
+                    val confOut = if (hasMeas[i]) safeExisting else max(safeExisting, 0.45f)
                     outMaps[i][lm] = existing.copy(
                         x = sx,
                         y = sy,
@@ -653,7 +655,7 @@ object ProBiomechanicalPoseLock {
         if (count < 3) return frames
 
         Arrays.sort(ys, 0, count)
-        val p = percentile.coerceIn(0.50f, 0.99f)
+        val p = if (percentile.isFinite()) percentile.coerceIn(0.50f, 0.99f) else 0.95f
         val pos = p * (count - 1).toFloat()
         val lo = floor(pos.toDouble()).toInt().coerceIn(0, count - 1)
         val hi = ceil(pos.toDouble()).toInt().coerceIn(0, count - 1)
@@ -661,7 +663,8 @@ object ProBiomechanicalPoseLock {
         val floorY = ys[lo] + frac * (ys[hi] - ys[lo])
         if (!floorY.isFinite()) return frames
 
-        val maxAllowedY = floorY + floorTolerancePx.coerceAtLeast(0f)
+        val safeTolerancePx = if (floorTolerancePx.isFinite()) floorTolerancePx.coerceAtLeast(0f) else 0f
+        val maxAllowedY = floorY + safeTolerancePx
         val result = ArrayList<PoseFrame>(n)
         for (i in 0 until n) {
             val frame = frames[i]

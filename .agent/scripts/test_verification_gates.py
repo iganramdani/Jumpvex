@@ -206,5 +206,51 @@ class TestVerificationGates(unittest.TestCase):
                 self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
 
 
+    def test_layer1_catches_python_bound_rust_export_and_asset_drift(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            kt = root / "KinematicSignalExtractor.kt"
+            kt.write_text(
+                "const val NUM_CHANNELS = 1\n"
+                "val CHANNEL_NAMES: Array<String> = arrayOf(\"hipMidYNorm\")\n"
+                "ch[0] = v.coerceIn(-3f, 3f)\n"
+            )
+            py = root / "extract_poses.py"
+            py.write_text("ch[0] = np.clip(v, -9.0, 9.0)\n")
+            mvp = root / "MiniVarPanel.kt"
+            mvp.write_text("const val CROP_SIZE = 96\n")
+            jni_kt = root / "JumpvexNativeBridge.kt"
+            jni_kt.write_text("external fun nativeFoo()\n")
+            rust_lib = root / "lib.rs"
+            rust_lib.write_text('pub extern "system" fn Java_com_jumpropeai_nativebridge_JumpvexNativeBridge_nativeBar() {}\n')
+            models_dir = root / "models"
+            models_dir.mkdir()
+            contract = {
+                "jvf8_channels": [{"index": 0, "name": "hipMidYNorm", "min": -3.0, "max": 3.0}],
+                "mini_var_panel": {"source_file": str(mvp), "constants": {"CROP_SIZE": 96}},
+                "rust_jni_bridge": {"source_file": str(jni_kt), "external_functions": ["nativeFoo"]},
+                "required_model_assets": ["missing_model.onnx"],
+                "hardware_inputs": {"android_sensors": []},
+            }
+            errs, _ = verify_schema_parity.validate_layer1_contract(
+                contract, ["hipMidYNorm"], kt_file=kt, py_file=py, prod_root=root, rust_lib=rust_lib, models_dir=models_dir
+            )
+            joined = "\n".join(errs)
+            self.assertIn("Python bound drift", joined)
+            self.assertIn("Rust JNI lib.rs export drift", joined)
+            self.assertIn("Required model asset missing", joined)
+
+    def test_check_map_detects_stale_contract_map(self):
+        orig_map = verify_schema_parity.CONTRACT_MAP_FILE
+        with tempfile.TemporaryDirectory() as tmp:
+            stale = Path(tmp) / "AI_IO_CONTRACT_MAP.md"
+            stale.write_text("# stale map\n", encoding="utf-8")
+            verify_schema_parity.CONTRACT_MAP_FILE = stale
+            try:
+                rc = verify_schema_parity.main(["--check-map"])
+                self.assertEqual(rc, 1)
+            finally:
+                verify_schema_parity.CONTRACT_MAP_FILE = orig_map
+
 if __name__ == "__main__":
     unittest.main()

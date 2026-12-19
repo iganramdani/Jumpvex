@@ -1,19 +1,26 @@
 #!/usr/bin/env python3
 """
-Jumpvex Industrial Edge I/O Contract Verifier (Layers 1 & 4).
+Jumpvex Industrial Edge I/O Contract Verifier (Layers 1-4).
 
 Validates:
 - Legacy Metadata Gate: 24-ch JVF8 channel names/order across Kotlin & Python.
-- Layer 1 (Single-Source Schema Contract): Live Kotlin/Python 24-ch names,
-  numeric clamp bounds, Mini-VAR constants, Rust JNI bridge signatures, and
-  Android hardware sensors against `.agent/memory/ai_io_contract.json`.
-- Layer 4 (Pipe Wiring & Dead-Field Ratchet): Scans all `JumpRopeUiState`
-  fields and `ai/` + `video/` output `data class` fields across production and
-  unit-test sources to detect dead/orphan pipes and compute Min-Section
-  Readiness across Layers 1-4.
+- Layer 1 (Single-Source Schema & Bounds Contract): Live Kotlin & Python 24-ch
+  names, numeric clamp bounds (`coerceIn` + `np.clip`), Mini-VAR constants,
+  Rust JNI bridge signatures (Kotlin `external fun` + Rust `lib.rs` exports),
+  required model asset files, and Android hardware sensors against
+  `.agent/memory/ai_io_contract.json`.
+- Layer 2 (Numerical Parity Presence): Verifies golden-vector TSV fixture and
+  paired Kotlin/Python JUnit4 parity test exist and are non-empty.
+- Layer 3 (Boundary Fuzz Presence): Verifies schema-driven synthetic boundary
+  fuzz JUnit4 test exists and is non-empty.
+- Layer 4 (Full 12-Package Pipe Wiring & Dead-Field Ratchet): Scans all
+  `JumpRopeUiState` fields and ALL Kotlin `data class` fields across all 12
+  production packages using property-access regexes to detect dead/orphan pipes
+  and compute Min-Section Readiness across Layers 1-4.
 
 CLI flags:
   --write-map      Regenerate `.agent/memory/AI_IO_CONTRACT_MAP.md` from live code.
+  --check-map      Fail if `.agent/memory/AI_IO_CONTRACT_MAP.md` is stale vs live code.
   --json           Emit machine-readable JSON summary to stdout.
   --strict-wiring  Fail even on tracked baseline orphan debt fields.
 """
@@ -41,6 +48,8 @@ CONTRACT_MAP_FILE = Path(".agent/memory/AI_IO_CONTRACT_MAP.md")
 KT_PROD_ROOT = Path("app/src/main/java/com/jumpropeai")
 KT_TEST_ROOT = Path("app/src/test/java/com/jumpropeai")
 VIEWMODEL_FILE = KT_PROD_ROOT / "ui/JumpRopeViewModel.kt"
+RUST_LIB_FILE = Path("app/src/main/rust/src/lib.rs")
+MODELS_DIR = Path("app/src/main/assets/models")
 
 _KT_TOKEN_RE = re.compile(
     r'"""[\s\S]*?"""'          # Kotlin raw string
@@ -88,7 +97,6 @@ def parse_kotlin_channel_bounds(path: Path) -> dict[int, tuple[float, float]]:
     lines = text.splitlines()
     bounds: dict[int, tuple[float, float]] = {}
 
-    # Helper bound for kneeFlexionRad (used by ch[5] and ch[6])
     knee_bounds: tuple[float, float] | None = None
     m_knee = re.search(
         r"fun\s+kneeFlexionRad\b[\s\S]*?return[^\n]*?coerceIn\(\s*(-?\d+(?:\.\d+)?)f?\s*,\s*(-?\d+(?:\.\d+)?)f?\s*\)",
@@ -97,7 +105,6 @@ def parse_kotlin_channel_bounds(path: Path) -> dict[int, tuple[float, float]]:
     if m_knee:
         knee_bounds = (float(m_knee.group(1)), float(m_knee.group(2)))
 
-    # Helper bound for yawRatio (used by ch[13])
     yaw_bounds: tuple[float, float] | None = None
     m_yaw = re.search(
         r"val\s+yawRatio\s*=[^\n]*?coerceIn\(\s*(-?\d+(?:\.\d+)?)f?\s*,\s*(-?\d+(?:\.\d+)?)f?\s*\)",
@@ -116,7 +123,6 @@ def parse_kotlin_channel_bounds(path: Path) -> dict[int, tuple[float, float]]:
         ch_idx = int(m_ch.group(1))
         if ch_idx in bounds:
             continue
-        # Search current line + next 4 lines for coerceIn or known helper
         window = "\n".join(lines[idx : min(idx + 5, len(lines))])
         if "kneeFlexionRad(" in line and knee_bounds is not None:
             bounds[ch_idx] = knee_bounds
@@ -125,6 +131,40 @@ def parse_kotlin_channel_bounds(path: Path) -> dict[int, tuple[float, float]]:
             bounds[ch_idx] = yaw_bounds
             continue
         m_c = coerce_re.search(window)
+        if m_c:
+            bounds[ch_idx] = (float(m_c.group(1)), float(m_c.group(2)))
+    return bounds
+
+
+def parse_python_channel_bounds(path: Path) -> dict[int, tuple[float, float]]:
+    """Extract numeric np.clip(..., min, max) bounds for JVF8 ch[0..23] from extract_poses.py."""
+    text = path.read_text(encoding="utf-8")
+    lines = text.splitlines()
+    bounds: dict[int, tuple[float, float]] = {}
+
+    knee_bounds: tuple[float, float] | None = None
+    m_knee = re.search(
+        r"def\s+knee_flexion_rad\b[\s\S]*?return[^\n]*?max\(\s*(-?\d+(?:\.\d+)?)\s*,\s*min\(\s*(-?\d+(?:\.\d+)?)",
+        text,
+    )
+    if m_knee:
+        knee_bounds = (float(m_knee.group(1)), float(m_knee.group(2)))
+
+    clip_re = re.compile(r"np\.clip\([^\n]+?,\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*\)")
+    assign_re = re.compile(r"\bch\[(\d+)\]\s*=")
+
+    for idx, line in enumerate(lines):
+        m_ch = assign_re.search(line)
+        if not m_ch:
+            continue
+        ch_idx = int(m_ch.group(1))
+        if ch_idx in bounds:
+            continue
+        if "knee_flexion_rad(" in line and knee_bounds is not None:
+            bounds[ch_idx] = knee_bounds
+            continue
+        window = "\n".join(lines[idx : min(idx + 5, len(lines))])
+        m_c = clip_re.search(window)
         if m_c:
             bounds[ch_idx] = (float(m_c.group(1)), float(m_c.group(2)))
     return bounds
@@ -154,6 +194,15 @@ def parse_kotlin_const_vals(path: Path) -> dict[str, Any]:
 def parse_jni_external_funs(path: Path) -> list[str]:
     text = strip_kt_comments(path.read_text(encoding="utf-8"))
     return re.findall(r"\bexternal\s+fun\s+([A-Za-z0-9_]+)\s*\(", text)
+
+
+def parse_rust_jni_exports(path: Path) -> list[str]:
+    """Parse Rust JNI export symbols for JumpvexNativeBridge from lib.rs."""
+    text = path.read_text(encoding="utf-8")
+    return re.findall(
+        r"pub\s+extern\s+\"system\"\s+fn\s+Java_com_jumpropeai_nativebridge_JumpvexNativeBridge_([A-Za-z0-9_]+)\s*\(",
+        text,
+    )
 
 
 def parse_hardware_sensors(prod_root: Path) -> dict[str, list[str]]:
@@ -208,13 +257,16 @@ def validate_layer1_contract(
     contract: dict[str, Any],
     kt_names: list[str],
     kt_file: Path = KOTLIN_FILE,
+    py_file: Path = PY_EXTRACT,
     prod_root: Path = KT_PROD_ROOT,
+    rust_lib: Path = RUST_LIB_FILE,
+    models_dir: Path = MODELS_DIR,
 ) -> tuple[list[str], dict[str, Any]]:
-    """Layer 1: Validate live code against `.agent/memory/ai_io_contract.json`."""
+    """Layer 1: Validate live Kotlin, Python, Rust, and asset contracts."""
     errors: list[str] = []
     summary: dict[str, Any] = {}
 
-    # 1. 24-ch names, indices, and clamp bounds
+    # 1. 24-ch names, indices, and Kotlin + Python clamp bounds
     expected_channels = contract.get("jvf8_channels", [])
     expected_names = [c["name"] for c in expected_channels]
     if kt_names != expected_names:
@@ -223,22 +275,35 @@ def validate_layer1_contract(
         )
 
     live_bounds = parse_kotlin_channel_bounds(kt_file)
+    py_bounds = parse_python_channel_bounds(py_file) if py_file.is_file() else {}
     bounds_checked = 0
+    py_bounds_checked = 0
     for ch_spec in expected_channels:
         idx = int(ch_spec["index"])
         exp_min = float(ch_spec["min"])
         exp_max = float(ch_spec["max"])
         if idx not in live_bounds:
-            errors.append(f"Contract ch[{idx}] ({ch_spec['name']}): clamp bounds not found in {kt_file}")
-            continue
-        got_min, got_max = live_bounds[idx]
-        bounds_checked += 1
-        if not (math.isclose(got_min, exp_min, rel_tol=1e-5, abs_tol=1e-5) and math.isclose(got_max, exp_max, rel_tol=1e-5, abs_tol=1e-5)):
-            errors.append(
-                f"Contract ch[{idx}] ({ch_spec['name']}) bound drift: live=[{got_min}, {got_max}] vs contract=[{exp_min}, {exp_max}]"
-            )
+            errors.append(f"Contract ch[{idx}] ({ch_spec['name']}): Kotlin clamp bounds not found in {kt_file}")
+        else:
+            got_min, got_max = live_bounds[idx]
+            bounds_checked += 1
+            if not (math.isclose(got_min, exp_min, rel_tol=1e-5, abs_tol=1e-5) and math.isclose(got_max, exp_max, rel_tol=1e-5, abs_tol=1e-5)):
+                errors.append(
+                    f"Contract ch[{idx}] ({ch_spec['name']}) Kotlin bound drift: live=[{got_min}, {got_max}] vs contract=[{exp_min}, {exp_max}]"
+                )
+        if py_file.is_file():
+            if idx not in py_bounds:
+                errors.append(f"Contract ch[{idx}] ({ch_spec['name']}): Python np.clip bounds not found in {py_file}")
+            else:
+                p_min, p_max = py_bounds[idx]
+                py_bounds_checked += 1
+                if not (math.isclose(p_min, exp_min, rel_tol=1e-5, abs_tol=1e-5) and math.isclose(p_max, exp_max, rel_tol=1e-5, abs_tol=1e-5)):
+                    errors.append(
+                        f"Contract ch[{idx}] ({ch_spec['name']}) Python bound drift: live=[{p_min}, {p_max}] vs contract=[{exp_min}, {exp_max}]"
+                    )
     summary["channels_verified"] = len(expected_channels)
     summary["bounds_verified"] = bounds_checked
+    summary["python_bounds_verified"] = py_bounds_checked
 
     # 2. Mini-VAR Panel constants
     mvp_cfg = contract.get("mini_var_panel", {})
@@ -261,7 +326,7 @@ def validate_layer1_contract(
         errors.append(f"MiniVarPanel source missing: {mvp_path}")
     summary["mini_var_constants_verified"] = mvp_consts_checked
 
-    # 3. Rust JNI bridge signatures
+    # 3. Rust JNI bridge signatures (Kotlin external fun + Rust lib.rs exports)
     jni_cfg = contract.get("rust_jni_bridge", {})
     jni_path = Path(jni_cfg.get("source_file", ""))
     expected_jni = list(jni_cfg.get("external_functions", []))
@@ -271,12 +336,34 @@ def validate_layer1_contract(
         if live_jni != expected_jni:
             missing = sorted(set(expected_jni) - set(live_jni))
             extra = sorted(set(live_jni) - set(expected_jni))
-            errors.append(f"Rust JNI bridge drift in {jni_path}: missing={missing}, extra={extra}")
+            errors.append(f"Rust JNI Kotlin bridge drift in {jni_path}: missing={missing}, extra={extra}")
     else:
         errors.append(f"Rust JNI bridge source missing: {jni_path}")
-    summary["jni_functions_verified"] = len(live_jni)
 
-    # 4. Hardware sensors
+    rust_exports: list[str] = []
+    if rust_lib.is_file():
+        rust_exports = parse_rust_jni_exports(rust_lib)
+        if set(rust_exports) != set(expected_jni):
+            missing = sorted(set(expected_jni) - set(rust_exports))
+            extra = sorted(set(rust_exports) - set(expected_jni))
+            errors.append(f"Rust JNI lib.rs export drift in {rust_lib}: missing={missing}, extra={extra}")
+    else:
+        errors.append(f"Rust JNI lib.rs source missing: {rust_lib}")
+    summary["jni_functions_verified"] = len(live_jni)
+    summary["rust_exports_verified"] = len(rust_exports)
+
+    # 4. Required model asset files
+    required_models = list(contract.get("required_model_assets", []))
+    models_verified = 0
+    for asset_name in required_models:
+        asset_path = models_dir / asset_name
+        if not asset_path.is_file() or asset_path.stat().st_size <= 0:
+            errors.append(f"Required model asset missing or empty: {asset_path}")
+        else:
+            models_verified += 1
+    summary["model_assets_verified"] = models_verified
+
+    # 5. Hardware sensors
     live_sensors = parse_hardware_sensors(prod_root)
     expected_sensors = [s["type"] for s in contract.get("hardware_inputs", {}).get("android_sensors", [])]
     for s_type in expected_sensors:
@@ -295,7 +382,7 @@ def scan_layer4_wiring(
     viewmodel_file: Path = VIEWMODEL_FILE,
     strict_wiring: bool = False,
 ) -> tuple[list[str], dict[str, Any]]:
-    """Layer 4: Scan JumpRopeUiState + ai/video data class wiring for dead/orphan fields."""
+    """Layer 4: Scan JumpRopeUiState + ALL 12 Kotlin package data classes for dead/orphan fields."""
     errors: list[str] = []
     clean_prod = {
         p: strip_kt_comments(p.read_text(encoding="utf-8"))
@@ -328,9 +415,9 @@ def scan_layer4_wiring(
             ui_total = len(fields)
             vm_body = vm_clean[:s_idx] + vm_clean[e_idx:]
             for f in fields:
-                ext_read = bool(re.search(rf"\b{re.escape(f)}\b", other_clean))
+                ext_read = bool(re.search(rf"(?:\.|::){re.escape(f)}\b", other_clean))
                 vm_write = bool(re.search(rf"\b{re.escape(f)}\s*=", vm_body))
-                vm_read = bool(re.search(rf"\.{re.escape(f)}\b", vm_body))
+                vm_read = bool(re.search(rf"(?:\.|::){re.escape(f)}\b", vm_body))
                 if not ext_read and not vm_write and not vm_read:
                     ui_dead.append(f)
                 elif not ext_read and not vm_read and vm_write:
@@ -353,27 +440,26 @@ def scan_layer4_wiring(
     for f in new_vm_internal:
         errors.append(f"Layer 4 JumpRopeUiState new VM_INTERNAL_ONLY field (not read in UI): {f}")
 
-    # --- B. AI & Video output data classes audit ---
-    ai_video_paths = [
-        p for p in clean_prod
-        if str(p.relative_to(prod_root)).replace("\\", "/").startswith(("ai/", "video/"))
-    ]
+    # --- B. Full 12-package Kotlin data classes wiring audit (BS-01 + BS-02) ---
     total_dc = 0
     total_fields = 0
     test_only_fields: list[str] = []
     unread_fields: list[str] = []
 
-    for p in ai_video_paths:
+    for p, same_text in clean_prod.items():
         rel = str(p.relative_to(prod_root)).replace("\\", "/")
         other_prod = "\n".join(t for q, t in clean_prod.items() if q != p)
-        same_text = clean_prod[p]
         for cls_name, fields, s_idx, e_idx in extract_kotlin_data_classes(same_text):
+            if cls_name == "JumpRopeUiState":
+                continue
             total_dc += 1
             total_fields += len(fields)
             same_outside = same_text[:s_idx] + same_text[e_idx:]
             for f in fields:
-                ext_ref = bool(re.search(rf"\b{re.escape(f)}\b", other_prod))
-                same_dot = bool(re.search(rf"\.{re.escape(f)}\b", same_outside))
+                # Tightened property-access + destructuring pattern (BS-02)
+                prop_pat = rf"(?:\.|::){re.escape(f)}\b|\bval\s*\([^)]*\b{re.escape(f)}\b"
+                ext_ref = bool(re.search(prop_pat, other_prod))
+                same_dot = bool(re.search(prop_pat, same_outside))
                 if not ext_ref and not same_dot:
                     fq_name = f"{rel}::{cls_name}.{f}"
                     if clean_test and re.search(rf"\b{re.escape(f)}\b", clean_test):
@@ -384,7 +470,7 @@ def scan_layer4_wiring(
     new_orphans = sorted(set(unread_fields) - tracked_debt)
     resolved_debt = sorted(tracked_debt - set(unread_fields))
     for fq in new_orphans:
-        errors.append(f"Layer 4 NEW orphan AI/video field (0 prod & 0 test reads): {fq}")
+        errors.append(f"Layer 4 NEW orphan data-class field (0 prod & 0 test reads): {fq}")
     if strict_wiring:
         for fq in sorted(set(unread_fields) & tracked_debt):
             errors.append(f"Layer 4 strict-wiring tracked orphan debt: {fq}")
@@ -411,6 +497,19 @@ def scan_layer4_wiring(
     return errors, report
 
 
+def _verify_layer_artifacts(layer_cfg: dict[str, Any]) -> str:
+    """Verify declared Layer 2/3 test and fixture files exist and are non-empty."""
+    status = layer_cfg.get("status", "PLANNED_WAVE_4A")
+    required_files = layer_cfg.get("required_files", [])
+    if not required_files:
+        return status
+    for rel in required_files:
+        p = Path(rel)
+        if not p.is_file() or p.stat().st_size <= 0:
+            return "FAIL"
+    return status
+
+
 def compute_min_section_readiness(
     contract: dict[str, Any],
     layer1_errors: list[str],
@@ -421,8 +520,8 @@ def compute_min_section_readiness(
     layers_cfg = contract.get("readiness_layers", {})
     pillars = {
         "layer_1_schema_contract": "PASS" if not layer1_errors else "FAIL",
-        "layer_2_numerical_parity": layers_cfg.get("layer_2_numerical_parity", {}).get("status", "PLANNED_WAVE_4A"),
-        "layer_3_boundary_fuzz": layers_cfg.get("layer_3_boundary_fuzz", {}).get("status", "PLANNED_WAVE_4A"),
+        "layer_2_numerical_parity": _verify_layer_artifacts(layers_cfg.get("layer_2_numerical_parity", {})),
+        "layer_3_boundary_fuzz": _verify_layer_artifacts(layers_cfg.get("layer_3_boundary_fuzz", {})),
         "layer_4_pipe_wiring": (
             "FAIL"
             if layer4_errors
@@ -433,7 +532,13 @@ def compute_min_section_readiness(
             )
         ),
     }
-    rank = {"FAIL": 0, "PLANNED_WAVE_4A": 1, "PASS_WITH_TRACKED_DEBT": 2, "PASS": 3}
+    rank = {
+        "FAIL": 0,
+        "PLANNED_WAVE_4A": 1,
+        "PASS_WITH_TRACKED_DEBT": 2,
+        "ENFORCED_IN_JVM_TESTS": 3,
+        "PASS": 4,
+    }
     weakest = min(pillars.items(), key=lambda kv: rank.get(kv[1], 1))
     return {
         "pillars": pillars,
@@ -461,10 +566,10 @@ def render_contract_map_markdown(
         f"| Layer 1 | Single-Source Schema & Bounds Contract | `{readiness['pillars']['layer_1_schema_contract']}` |",
         f"| Layer 2 | Golden-Vector Numerical Parity (Python vs Kotlin) | `{readiness['pillars']['layer_2_numerical_parity']}` |",
         f"| Layer 3 | Schema-Driven Synthetic Boundary Fuzz (JUnit) | `{readiness['pillars']['layer_3_boundary_fuzz']}` |",
-        f"| Layer 4 | Pipe Wiring & Dead-Field Ratchet | `{readiness['pillars']['layer_4_pipe_wiring']}` |",
+        f"| Layer 4 | Full 12-Package Pipe Wiring & Dead-Field Ratchet | `{readiness['pillars']['layer_4_pipe_wiring']}` |",
         "",
         f"- **Weakest Pillar (Min-Section Readiness):** `{readiness['weakest_pillar']}` (`{readiness['overall_status']}`)",
-        f"- **Layer 1 Verified:** {layer1_summary['channels_verified']} JVF8 channels ({layer1_summary['bounds_verified']} clamp bounds), {layer1_summary['mini_var_constants_verified']} Mini-VAR constants, {layer1_summary['jni_functions_verified']} Rust JNI functions, {layer1_summary['android_sensors_verified']} Android hardware sensors.",
+        f"- **Layer 1 Verified:** {layer1_summary['channels_verified']} JVF8 channels ({layer1_summary['bounds_verified']} Kotlin + {layer1_summary['python_bounds_verified']} Python clamp bounds), {layer1_summary['mini_var_constants_verified']} Mini-VAR constants, {layer1_summary['jni_functions_verified']} Kotlin JNI / {layer1_summary['rust_exports_verified']} Rust exports, {layer1_summary['model_assets_verified']} model assets, {layer1_summary['android_sensors_verified']} Android hardware sensors.",
         "",
         "## 2. Hardware Input Pipes (Sensor -> AI)",
         "",
@@ -491,7 +596,7 @@ def render_contract_map_markdown(
 
     lines.extend([
         "",
-        "## 4. Mini-VAR Panel & Rust JNI Bridge Contracts",
+        "## 4. Mini-VAR Panel, Rust JNI Bridge & Model Assets",
         "",
         "### Mini-VAR Constants (`ai/temporal/MiniVarPanel.kt`)",
         "",
@@ -503,22 +608,30 @@ def render_contract_map_markdown(
 
     lines.extend([
         "",
-        "### Rust JNI Bridge (`nativebridge/JumpvexNativeBridge.kt`)",
+        "### Rust JNI Bridge (`nativebridge/JumpvexNativeBridge.kt` <-> `app/src/main/rust/src/lib.rs`)",
         "",
     ])
     for fn in contract.get("rust_jni_bridge", {}).get("external_functions", []):
         lines.append(f"- `{fn}`")
 
+    lines.extend([
+        "",
+        "### Required Model Assets (`app/src/main/assets/models/`)",
+        "",
+    ])
+    for asset in contract.get("required_model_assets", []):
+        lines.append(f"- `{asset}`")
+
     ui = wiring_report["ui_state"]
     av = wiring_report["ai_video_structs"]
     lines.extend([
         "",
-        "## 5. Layer 4 Pipe Wiring & Dead-Field Audit (AI -> App)",
+        "## 5. Layer 4 Full 12-Package Pipe Wiring & Dead-Field Audit",
         "",
         f"- **`JumpRopeUiState` ({ui['total_fields']} fields):** {ui['wired_ui_fields']} wired to UI, {len(ui['vm_internal_only'])} VM-internal (`{', '.join(ui['vm_internal_only'])}`), {len(ui['dead'])} dead, {len(ui['write_only'])} write-only, {len(ui['never_updated'])} never-updated.",
-        f"- **AI & Video `data class` Outputs ({av['data_classes']} structs, {av['total_fields']} fields):** {av['wired_prod_fields']} actively read in prod, {len(av['test_only_fields'])} diagnostic/test-only, {len(av['unread_anywhere_fields'])} tracked orphan debt, {len(av['new_orphan_fields'])} new regressions.",
+        f"- **All 12 Packages `data class` Outputs ({av['data_classes']} structs, {av['total_fields']} fields):** {av['wired_prod_fields']} actively read in prod, {len(av['test_only_fields'])} diagnostic/test-only, {len(av['unread_anywhere_fields'])} tracked orphan debt, {len(av['new_orphan_fields'])} new regressions.",
         "",
-        "### Tracked Orphan Debt Fields (0 prod reads, 0 test reads — Burn Down in Waves 4A/4B/7)",
+        "### Tracked Orphan Debt Fields (0 prod reads, 0 test reads — Burn Down in Waves 4B/5/7/8)",
         "",
     ])
     for fq in av["unread_anywhere_fields"]:
@@ -536,8 +649,9 @@ def render_contract_map_markdown(
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Jumpvex Industrial Edge I/O Contract Verifier (Layers 1 & 4)")
+    parser = argparse.ArgumentParser(description="Jumpvex Industrial Edge I/O Contract Verifier (Layers 1-4)")
     parser.add_argument("--write-map", action="store_true", help="Regenerate .agent/memory/AI_IO_CONTRACT_MAP.md")
+    parser.add_argument("--check-map", action="store_true", help="Fail if .agent/memory/AI_IO_CONTRACT_MAP.md is stale")
     parser.add_argument("--json", action="store_true", help="Output machine-readable JSON summary")
     parser.add_argument("--strict-wiring", action="store_true", help="Fail on tracked baseline orphan debt fields")
     args = parser.parse_args(argv if argv is not None else [])
@@ -576,8 +690,9 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  - {e}")
         return 1
 
-    # Backward-compatible fast path for mocked unit tests (e.g., 1-channel mock)
-    if not CONTRACT_FILE.is_file() or kt_num != 24:
+    # Backward-compatible fast path ONLY for tiny mocked unit tests (e.g., 1-channel mock).
+    # BS-05: Never bypass Layer 1/4 when kt_num >= 4 (e.g., 25-ch schema drift MUST fail Layer 1).
+    if not CONTRACT_FILE.is_file() or kt_num < 4:
         print(f"SCHEMA PARITY PASS ({kt_num} channel names/order aligned; metadata only)")
         print("NUMERICAL TRANSFORM PARITY NOT CHECKED: run paired Kotlin/Python golden-vector tests for changed transforms.")
         return 0
@@ -587,12 +702,23 @@ def main(argv: list[str] | None = None) -> int:
     layer4_errors, wiring_report = scan_layer4_wiring(contract, strict_wiring=args.strict_wiring)
     readiness = compute_min_section_readiness(contract, layer1_errors, layer4_errors, wiring_report)
 
-    all_errors = [*layer1_errors, *layer4_errors]
+    rendered_map = render_contract_map_markdown(contract, layer1_summary, wiring_report, readiness)
+    map_errors: list[str] = []
+    if args.check_map:
+        if not CONTRACT_MAP_FILE.is_file() or CONTRACT_MAP_FILE.read_text(encoding="utf-8") != rendered_map:
+            map_errors.append(
+                f"Stale contract map: {CONTRACT_MAP_FILE} differs from live scan (run with --write-map)"
+            )
+
+    layer23_errors: list[str] = []
+    if readiness["pillars"]["layer_2_numerical_parity"] == "FAIL":
+        layer23_errors.append("Layer 2 numerical parity test/fixture missing or empty")
+    if readiness["pillars"]["layer_3_boundary_fuzz"] == "FAIL":
+        layer23_errors.append("Layer 3 boundary fuzz test missing or empty")
+
+    all_errors = [*layer1_errors, *layer4_errors, *layer23_errors, *map_errors]
     if args.write_map and not layer1_errors:
-        CONTRACT_MAP_FILE.write_text(
-            render_contract_map_markdown(contract, layer1_summary, wiring_report, readiness),
-            encoding="utf-8",
-        )
+        CONTRACT_MAP_FILE.write_text(rendered_map, encoding="utf-8")
 
     if args.json:
         print(json.dumps({
@@ -613,14 +739,15 @@ def main(argv: list[str] | None = None) -> int:
     ui = wiring_report["ui_state"]
     av = wiring_report["ai_video_structs"]
     print(
-        f"SCHEMA PARITY PASS ({kt_num} JVF8 channels + {layer1_summary['bounds_verified']} bounds + "
+        f"SCHEMA PARITY PASS ({kt_num} JVF8 channels + {layer1_summary['bounds_verified']} Kt/{layer1_summary['python_bounds_verified']} Py bounds + "
         f"{layer1_summary['mini_var_constants_verified']} Mini-VAR consts + "
-        f"{layer1_summary['jni_functions_verified']} Rust JNI + "
+        f"{layer1_summary['jni_functions_verified']}/{layer1_summary['rust_exports_verified']} Rust JNI + "
+        f"{layer1_summary['model_assets_verified']} model assets + "
         f"{layer1_summary['android_sensors_verified']} Android sensors aligned)"
     )
     print(
         f"LAYER 4 WIRING PASS: JumpRopeUiState={ui['wired_ui_fields']}/{ui['total_fields']} UI-wired "
-        f"(0 dead/write-only), AI/Video={av['wired_prod_fields']}/{av['total_fields']} prod-wired "
+        f"(0 dead/write-only), All-12-Pkg={av['wired_prod_fields']}/{av['total_fields']} prod-wired "
         f"({len(av['test_only_fields'])} test-only, {len(av['unread_anywhere_fields'])} tracked debt, 0 new orphans)"
     )
     if av["resolved_debt_fields"]:
@@ -637,7 +764,6 @@ def main(argv: list[str] | None = None) -> int:
     )
     if args.write_map:
         print(f"CONTRACT MAP UPDATED: {CONTRACT_MAP_FILE}")
-    print("NUMERICAL TRANSFORM PARITY NOT CHECKED: run paired Kotlin/Python golden-vector tests for changed transforms.")
     return 0
 
 

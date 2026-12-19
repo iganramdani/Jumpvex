@@ -70,10 +70,11 @@ class IdleFrameGate(
             return GateDecision.ACTIVE
         }
 
-        if (firstTsMs < 0L) {
+        if (firstTsMs < 0L || timestampMs < firstTsMs || timestampMs < lastActiveTriggerMs) {
             firstTsMs = timestampMs
             lastActiveTriggerMs = timestampMs
             lastHeartbeatMs = timestampMs
+            audioCursor = 0
             snapshotPrevY(yPlane, width, height)
             return GateDecision.ACTIVE
         }
@@ -174,6 +175,10 @@ class IdleFrameGate(
         val winStart = timestampMs - AUDIO_WINDOW_HALF_MS
         val winEnd = timestampMs + AUDIO_WINDOW_HALF_MS
         val n = samples.size
+        if (audioCursor > n) audioCursor = n
+        while (audioCursor > 0 && samples[audioCursor - 1].timestampMs >= winStart) {
+            audioCursor--
+        }
         while (audioCursor < n && samples[audioCursor].timestampMs < winStart) {
             audioCursor++
         }
