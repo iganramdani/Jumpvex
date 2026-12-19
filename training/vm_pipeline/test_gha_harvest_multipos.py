@@ -73,21 +73,44 @@ class TestGhaHarvestMultiPos4Ref(unittest.TestCase):
             self.assertEqual(len(seen), 10)
 
     def test_evaluate_multipos_binary_gate(self) -> None:
+        import numpy as np
+        import kaggle_harvest_gold_pos_var_shard as pos_shard
+
         gold = types.SimpleNamespace(verdict="GOLD_POSITIVE", reason="ok", var_prob=0.92)
         quar = types.SimpleNamespace(verdict="QUARANTINE", reason="ambiguous", var_prob=0.55)
 
-        ok_rc, r_rc = mp_mod.evaluate_multipos_binary_gate(gold, 0.90, {"physics_gold_ok": False}, gt_jump_count=5)
+        # Build a real 30Hz synthetic jump wave through estimate_physics_jumps_and_targets
+        # to enforce the exact dict-key contract (count_consistent, est_jumps, cadence_cv)
+        t_len = 180
+        ts_ms = (np.arange(t_len, dtype=np.int64) * 33)
+        feats = np.zeros((t_len, 24), dtype=np.float32)
+        wave = np.maximum(0.0, np.sin(2.0 * np.pi * (ts_ms / 1000.0) * 2.0)) * 0.25
+        feats[:, 0] = wave
+        feats[:, 2] = wave
+        feats[:, 3] = wave
+        feats[:, 15] = 0.95
+        real_phys = pos_shard.estimate_physics_jumps_and_targets(ts_ms, feats)
+        self.assertTrue(real_phys["count_consistent"])
+        self.assertGreaterEqual(real_phys["est_jumps"], 3)
+
+        bad_phys = {"est_jumps": 1, "hip_jumps": 1, "cadence_cv": 1.0, "count_consistent": False}
+
+        ok_rc, r_rc = mp_mod.evaluate_multipos_binary_gate(gold, 0.90, bad_phys, gt_jump_count=5)
         self.assertTrue(ok_rc)
         self.assertEqual(r_rc, "GOLD_POSITIVE_4REF_REPCOUNT_GT_VERIFIED")
 
-        ok_k600, r_k600 = mp_mod.evaluate_multipos_binary_gate(gold, 0.90, {"physics_gold_ok": True}, gt_jump_count=0)
+        ok_k600, r_k600 = mp_mod.evaluate_multipos_binary_gate(gold, 0.90, real_phys, gt_jump_count=0)
         self.assertTrue(ok_k600)
         self.assertEqual(r_k600, "GOLD_POSITIVE_4REF_K600_VERIFIED")
 
-        bad_dr, _ = mp_mod.evaluate_multipos_binary_gate(gold, None, {"physics_gold_ok": True}, gt_jump_count=5)
+        bad_k600, r_bad = mp_mod.evaluate_multipos_binary_gate(gold, 0.90, bad_phys, gt_jump_count=0)
+        self.assertFalse(bad_k600)
+        self.assertTrue(r_bad.startswith("PHYSICS_UNVERIFIED"))
+
+        bad_dr, _ = mp_mod.evaluate_multipos_binary_gate(gold, None, real_phys, gt_jump_count=5)
         self.assertFalse(bad_dr)
 
-        bad_q, _ = mp_mod.evaluate_multipos_binary_gate(quar, 0.90, {"physics_gold_ok": True}, gt_jump_count=5)
+        bad_q, _ = mp_mod.evaluate_multipos_binary_gate(quar, 0.90, real_phys, gt_jump_count=5)
         self.assertFalse(bad_q)
 
     def test_cross_module_ast_symbols_all_exist(self) -> None:

@@ -328,7 +328,11 @@ def evaluate_multipos_binary_gate(
         return False, f"VAR_{var_dec.verdict}:{var_dec.reason}(p={var_dec.var_prob:.3f})"
     if gt_jump_count >= min_jumps:
         return True, "GOLD_POSITIVE_4REF_REPCOUNT_GT_VERIFIED"
-    if not phys.get("physics_gold_ok", False):
+    if (
+        int(phys.get("est_jumps", 0)) < min_jumps
+        or not bool(phys.get("count_consistent", False))
+        or float(phys.get("cadence_cv", 1.0)) > 0.40
+    ):
         return (
             False,
             f"PHYSICS_UNVERIFIED(n={phys.get('est_jumps', 0)},hip={phys.get('hip_jumps', 0)},cv={phys.get('cadence_cv', 1.0):.2f})",
