@@ -101,5 +101,56 @@ class TestHarvestExtraV2HN(unittest.TestCase):
             self.assertAlmostEqual(rmap[trunc_stem][0], 0.82665, places=5)
 
 
+
+class TestKaggle5JobParallelHarvestV2(unittest.TestCase):
+    def test_mece_5_shard_partitioning(self) -> None:
+        import kaggle_harvest_extra_v2_hn_shard as sh
+        items = list(range(37))
+        seen = []
+        for s in range(5):
+            part = sh.select_shard_items(items, s, 5)
+            seen.extend(part)
+        self.assertEqual(sorted(seen), items)
+
+    def test_kaggle_payload_slug_kebab_and_cpu_only(self) -> None:
+        import re
+        import termux_kaggle_harvest_v2_hn as tk
+        for s in range(5):
+            pl = tk.build_shard_payload("alice", s)
+            self.assertFalse(pl["enableGpu"])
+            self.assertFalse(pl["enableTpu"])
+            self.assertEqual(len(pl["datasetDataSources"]), 3)
+            kebab = re.sub(r"[^a-z0-9]+", "-", pl["newTitle"].lower()).strip("-")
+            self.assertEqual(pl["slug"], f"alice/{kebab}")
+        mp = tk.build_merge_payload("alice")
+        self.assertFalse(mp["enableGpu"])
+        self.assertEqual(len(mp["kernelDataSources"]), 5)
+        mkebab = re.sub(r"[^a-z0-9]+", "-", mp["newTitle"].lower()).strip("-")
+        self.assertEqual(mp["slug"], f"alice/{mkebab}")
+
+    def test_merge_5_shards_roundtrip_and_dedup(self) -> None:
+        import kaggle_harvest_extra_v2_hn_merge as mg
+        with tempfile.TemporaryDirectory() as td:
+            in_root = Path(td) / "in"
+            out_dir = Path(td) / "out"
+            ts = np.arange(0, 60 * 33, 33, dtype=np.int64)
+            feats = np.zeros((len(ts), ep.NUM_CHANNELS), dtype=np.float32)
+            for s in range(5):
+                sdir = in_root / f"jumpvex-hn2-cpu-s{s}"
+                sdir.mkdir(parents=True, exist_ok=True)
+                stem = f"hn2_boxing_clip_{s}"
+                ep.write_features_v18_jvxbin(
+                    sdir / f"shard_{s}_jvf8_24ch.jvxbin",
+                    [{"name": stem, "ts": ts, "feats": feats, "gt_jumps": 0, "is_ijrc": 0, "has_3d": 0}],
+                )
+                (sdir / f"shard_{s}_manifest.json").write_text(
+                    json.dumps({"clips": [{"stem": stem, "source_dataset": "olympic_boxing_hn", "dur_s": 2.0}]}),
+                    encoding="utf-8",
+                )
+            summary = mg.merge_shard_directories(in_root, out_dir)
+            self.assertEqual(summary["total_clips"], 5)
+            loaded = tv.load_features_v18(out_dir / "extra_train_v2_hn_jvf8_24ch.jvxbin")
+            self.assertEqual(len(loaded), 5)
+
 if __name__ == "__main__":
     unittest.main()
