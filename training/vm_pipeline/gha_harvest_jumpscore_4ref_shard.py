@@ -503,6 +503,8 @@ def main(argv: list[str] | None = None) -> int:
         f"{json.dumps({k: v for k, v in summary.items() if k != 'clips'})}",
         flush=True,
     )
+    if len(shard_rows) > 0 and stats["err"] >= len(shard_rows):
+        return 1
     return 0
 
 
