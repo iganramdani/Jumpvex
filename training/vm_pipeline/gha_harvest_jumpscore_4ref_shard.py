@@ -294,6 +294,7 @@ def main(argv: list[str] | None = None) -> int:
     ref3_onnx = REPO_ROOT / "app/src/main/assets/models/jgt_v13_referee3.onnx"
     assert ref2_onnx.is_file(), f"Missing Ref2 ONNX: {ref2_onnx}"
     assert ref3_onnx.is_file(), f"Missing Ref3 ONNX: {ref3_onnx}"
+    assert shutil.which("ffmpeg"), "Missing ffmpeg binary on PATH"
 
     mp_model = base_h.ensure_pose_model(tmp_root / "pose_landmarker_heavy.task")
     ref4_ckpts = pos_shard.load_ref4_ensemble(args.ref4_dir, tmp_root)

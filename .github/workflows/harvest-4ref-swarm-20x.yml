@@ -99,8 +99,9 @@ jobs:
           name: ref4-5fold-weights
           path: /tmp/ref4_weights
 
-      - name: Install CPU-only PyTorch + MediaPipe + ONNX + HuggingFace deps
+      - name: Install ffmpeg + CPU-only PyTorch + MediaPipe + ONNX + HuggingFace deps
         run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
           python3 -m pip install --quiet --index-url https://download.pytorch.org/whl/cpu torch torchvision
           python3 -m pip install --quiet mediapipe opencv-python-headless onnxruntime scipy datasets huggingface_hub
 
