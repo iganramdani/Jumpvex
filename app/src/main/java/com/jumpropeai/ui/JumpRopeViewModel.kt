@@ -53,6 +53,7 @@ import com.jumpropeai.data.WorkoutSqliteStore
 import com.jumpropeai.debug.ActiveLearningFixExporter
 import com.jumpropeai.debug.CorrectionLabel
 import com.jumpropeai.debug.PerfStats
+import com.jumpropeai.debug.DevBlackBox
 import com.jumpropeai.debug.SessionDiagnosticLogger
 import com.jumpropeai.metrics.MetricsTracker
 import com.jumpropeai.metrics.RopeType
@@ -224,7 +225,26 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
         application.applicationContext.assets.open("models/model_meta.json").use {
             ModelCalibrationMeta.fromStream(it)
         }
-    }.getOrDefault(ModelCalibrationMeta())
+    }.getOrDefault(ModelCalibrationMeta()).also { meta ->
+        fusionEngine.updateCalibrationMeta(meta.threshold, meta.activeWeight)
+        DevBlackBox.log(
+            pipe = "AI",
+            event = "model_meta_loaded",
+            details = mapOf(
+                "version" to meta.modelVersion,
+                "threshold" to meta.threshold,
+                "activeWeight" to meta.activeWeight,
+                "minRefractoryMs" to meta.minRefractoryMs,
+                "minKinLift" to meta.minKinematicLift,
+                "minHipLift" to meta.minHipLift,
+                "minDistalConf" to meta.minDistalConf,
+                "minWristAct" to meta.minWristActivity,
+                "studioGateThr" to meta.studioGlobalGateThreshold,
+                "miniVarEnabled" to meta.miniVarEnabled
+            ),
+            urgentFlush = true
+        )
+    }
     private val liveTemporalCore: TemporalCore = LiveTemporalLoader.loadBestLiveCore(
         openAsset = { path -> runCatching { application.applicationContext.assets.open(path) }.getOrNull() },
         failLoudOnError = false
@@ -499,6 +519,7 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
 
     fun setSensorMode(next: SensorMode) {
         val prev = _uiState.value.sensorMode
+        DevBlackBox.logQuick("UI", "sensor_mode", "from", prev.name, "to", next.name)
         val prevCamera = prev == SensorMode.FUSION || prev == SensorMode.CAMERA_ONLY
         val nextCamera = next == SensorMode.FUSION || next == SensorMode.CAMERA_ONLY
         if (next == SensorMode.AUDIO_ONLY || next == SensorMode.POCKET_IMU) {
@@ -507,6 +528,7 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
         if (prevCamera != nextCamera) {
             jumpDetector.reset()
             fusionEngine.reset()
+            lastFusionTripCount = 0
             liveSignalExtractorV18.reset()
             liveTemporalCore.reset()
             liveTrickClassifierV18.reset()
@@ -1027,7 +1049,7 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
         }
 
         var updatedPerf: PerfStats? = null
-        if (currentState.isDiagnosticsEnabled) {
+        if (currentState.isDiagnosticsEnabled || DevBlackBox.isEnabled) {
             val aiUs = ((System.nanoTime() - tStartNs) / 1000L).toInt().coerceAtLeast(1)
             if (fpsWindowStartMs == 0L) fpsWindowStartMs = nowMs
             fpsFrameCount++
@@ -1042,6 +1064,21 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
             }
             val rt = Runtime.getRuntime()
             val heapMb = ((rt.totalMemory() - rt.freeMemory()) / (1024L * 1024L)).toInt()
+            if (DevBlackBox.isEnabled) {
+                val nativeMb = (android.os.Debug.getNativeHeapAllocatedSize() / (1024L * 1024L)).toInt()
+                DevBlackBox.logLiveHeartbeat(
+                    fps = lastMeasuredFps,
+                    poseMs = frame.inferenceMs,
+                    jvxMs = aiUs / 1000f,
+                    pJump = liveNeural.jumpPeakProb,
+                    pActive = liveNeural.activeSkippingProb,
+                    jumps = metricsTracker.jumpCount,
+                    rpm = currentState.currentRpm,
+                    heapMb = heapMb,
+                    nativeMb = nativeMb
+                )
+            }
+            if (currentState.isDiagnosticsEnabled) {
             if (isCountingAllowed) {
                 diagnosticLogger.recordFrame(
                     tsMs = nowMs,
@@ -1080,6 +1117,7 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
                     loggedRows = diagnosticLogger.loggedRowCount(),
                     lastSavedLogPath = currentState.perfStats.lastSavedLogPath
                 )
+            }
             }
         }
 
@@ -1523,6 +1561,7 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
 
     fun pauseSession() {
         sessionEpoch.incrementAndGet()
+        DevBlackBox.logQuick("LIVE", "pause_session", "jumps", metricsTracker.jumpCount, urgentFlush = true)
         cancelPreStartCountdown()
         val nowMs = SystemClock.elapsedRealtime()
         metricsTracker.pause(nowMs)
@@ -1531,6 +1570,10 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
         pocketImuHost.stop()
         pacemakerSynthesizer.stop()
         unregisterGravityCalibrator()
+        liveSignalExtractorV18.reset()
+        liveTemporalCore.reset()
+        latestLiveTemporalV18 = null
+        latestLiveNeuralPred = NeuralFramePrediction()
         WorkoutForegroundService.stop(getApplication())
         autoSaveIfNeeded(nowMs)
         _uiState.update { state ->
@@ -1661,6 +1704,8 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun resetSession() {
+        sessionEpoch.incrementAndGet()
+        DevBlackBox.logQuick("LIVE", "reset_session", "prevJumps", metricsTracker.jumpCount, urgentFlush = true)
         if (metricsTracker.jumpCount >= 5) {
             autoSaveIfNeeded()
         }
@@ -1679,7 +1724,6 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
         liveTemporalCore.reset()
         liveTrickClassifierV18.reset()
         liveScaleCalibrator.reset()
-        sessionEpoch.incrementAndGet()
         synchronized(liveStateLock) {
             liveV18MoveCounts.clear()
             liveV18PrevNonRegularMove = null
@@ -2019,11 +2063,13 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun updateWorkoutConfig(newConfig: WorkoutConfig) {
+        DevBlackBox.logQuick("UI", "workout_config", "mode", newConfig.mode.name)
         resetSession()
         _uiState.update { it.copy(workoutConfig = newConfig, showModeSheet = false) }
     }
 
     fun toggleCamera() {
+        DevBlackBox.logUiTap("toggle_camera")
         jumpDetector.reset()
         fusionEngine.reset()
         lastFusionTripCount = 0
@@ -2031,9 +2077,11 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
         liveTemporalCore.reset()
         liveTrickClassifierV18.reset()
         liveScaleCalibrator.reset()
-        recentVisualPassHead = 0
-        recentVisualPassCount = 0
-        prevVisualSubFootHigh = false
+        synchronized(liveStateLock) {
+            recentVisualPassHead = 0
+            recentVisualPassCount = 0
+            prevVisualSubFootHigh = false
+        }
         latestOpticalKneeAnkleEnergy = 0f
         latestOpticalSubFootRopeEnergy = 0f
         latestLiveNeuralPred = NeuralFramePrediction()

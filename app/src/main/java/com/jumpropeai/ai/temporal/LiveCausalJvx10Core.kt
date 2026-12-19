@@ -241,9 +241,10 @@ class LiveCausalJvx10Core(
     private val normTmpBuf: FloatArray
     private val convOutBuf: FloatArray
     private val outBuf = FloatArray(TemporalOutput.NUM_OUTPUTS)
-    private val armOutBuf = FloatArray(4)
-    private val legOutBuf = FloatArray(7)
-    private val ropeOutBuf = FloatArray(3)
+    private val armOutBufs = Array(2) { FloatArray(4) }
+    private val legOutBufs = Array(2) { FloatArray(7) }
+    private val ropeOutBufs = Array(2) { FloatArray(3) }
+    private var outSlot = 0
     private var stepIdx = 0
 
     init {
@@ -429,8 +430,10 @@ class LiveCausalJvx10Core(
     @Synchronized
     override fun step(feature: FeatureFrame): TemporalOutput {
         val isDegraded = computeForwardIntoOutBuf(feature)
+        val slot = outSlot
+        outSlot = (outSlot + 1) and 1
         return TemporalOutput.fromRawOutputsInto(
-            feature.timestampMs, outBuf, armOutBuf, legOutBuf, ropeOutBuf, isDegraded = isDegraded
+            feature.timestampMs, outBuf, armOutBufs[slot], legOutBufs[slot], ropeOutBufs[slot], isDegraded = isDegraded
         )
     }
 

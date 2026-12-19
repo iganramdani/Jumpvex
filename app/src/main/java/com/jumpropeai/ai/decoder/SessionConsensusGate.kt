@@ -184,7 +184,8 @@ class SessionConsensusGate(capacity: Int) {
     fun passesPeakConsensusGate(f: List<FeatureFrame>, modelScore: Double,
         start: Int = 0, end: Int = f.size, minModelScore: Double = 0.54,
         minKinematicLift: Double = 0.020, minHipLift: Double = 0.012,
-        minDistalConf: Double = 0.40, minWristActivity: Double = 0.0): Boolean {
+        minDistalConf: Double = 0.40, minWristActivity: Double = 0.0,
+        allowAudioBypass: Boolean = true): Boolean {
         if (!modelScore.isFinite() || !minWristActivity.isFinite() ||
             modelScore < minModelScore || start < 0 || end > f.size) return false
         var audio = false
@@ -198,7 +199,7 @@ class SessionConsensusGate(capacity: Int) {
             i++
         }
         if (!passesKinematicJumpGate(f, start, end, minKinematicLift, minHipLift, minDistalConf)) return false
-        if (audio) return true
+        if (allowAudioBypass && audio) return true
         if (min(prominence(f, start, end, 2), prominence(f, start, end, 3)) < minKinematicLift * 0.55) return false
         if (minWristActivity > 0.0 &&
             max(prominence(f, start, end, 10), prominence(f, start, end, 11)) < minWristActivity) return false

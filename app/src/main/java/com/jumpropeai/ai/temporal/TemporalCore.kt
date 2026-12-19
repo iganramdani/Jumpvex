@@ -112,7 +112,10 @@ data class ModelCalibrationMeta(
     val miniVarMaxEarsForVeto: Float = 0.35f,
     val miniVarStrongEyesOverrideThreshold: Float = 0.12f,
     val miniVarStrongEyesOverrideMinScale: Float = 0.40f,
-    val studioGlobalGateThreshold: Float = 0.50f
+    val studioGlobalGateThreshold: Float = 0.50f,
+    val minKinematicLift: Float = 0.012f,
+    val minHipLift: Float = 0.012f,
+    val minDistalConf: Float = 0.30f
 ) {
     companion object {
         private val FLOAT_REGEX = Regex("\"([a-zA-Z0-9_]+)\"\\s*:\\s*(-?[0-9]+(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)(?=[\\s,}\\]]|\$)")
@@ -199,6 +202,9 @@ data class ModelCalibrationMeta(
             val mvStrongEyesThr = (floats["mini_var_strong_eyes_override_threshold"] ?: 0.12f).coerceIn(0.02f, 0.25f)
             val mvStrongEyesScale = (floats["mini_var_strong_eyes_override_min_scale"] ?: 0.40f).coerceIn(0.15f, 0.95f)
             val studioGateThr = (floats["studio_global_gate_threshold"] ?: 0.50f).coerceIn(0.10f, 0.85f)
+            val minKinLift = (floats["min_kinematic_lift"] ?: 0.012f).coerceIn(0.002f, 0.15f)
+            val minHipL = (floats["min_hip_lift"] ?: 0.012f).coerceIn(0.002f, 0.15f)
+            val minDistC = (floats["min_distal_conf"] ?: 0.30f).coerceIn(0.10f, 0.90f)
             return ModelCalibrationMeta(
                 threshold = thresh,
                 activeWeight = actW,
@@ -214,7 +220,10 @@ data class ModelCalibrationMeta(
                 miniVarMaxEarsForVeto = mvMaxEars,
                 miniVarStrongEyesOverrideThreshold = mvStrongEyesThr,
                 miniVarStrongEyesOverrideMinScale = mvStrongEyesScale,
-                studioGlobalGateThreshold = studioGateThr
+                studioGlobalGateThreshold = studioGateThr,
+                minKinematicLift = minKinLift,
+                minHipLift = minHipL,
+                minDistalConf = minDistC
             )
         }
     }

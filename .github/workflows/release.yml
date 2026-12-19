@@ -107,14 +107,14 @@ jobs:
       - name: Run Unit Tests
         run: ./gradlew testDebugUnitTest --no-daemon
 
-      - name: Build Release & Debug APKs
+      - name: Build Release & DevRelease APKs
         env:
           SIGNING_KEYSTORE_PASSWORD: ${{ secrets.SIGNING_KEYSTORE_PASSWORD }}
           SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
           SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
         run: |
           ./gradlew assembleRelease -x lintVitalRelease --no-daemon
-          ./gradlew assembleDebug --no-daemon
+          ./gradlew assembleDevRelease -x lintVitalDevRelease --no-daemon
 
       - name: Stage Release Artifacts & SHA-256 Checksums
         run: |
@@ -128,9 +128,13 @@ jobs:
           if [ ! -f "$RELEASE_APK" ] && [ -f "app/build/outputs/apk/release/app-release-unsigned.apk" ]; then
             RELEASE_APK="app/build/outputs/apk/release/app-release-unsigned.apk"
           fi
+          DEV_APK="app/build/outputs/apk/devRelease/app-devRelease.apk"
+          if [ ! -f "$DEV_APK" ] && [ -f "app/build/outputs/apk/devRelease/app-devRelease-unsigned.apk" ]; then
+            DEV_APK="app/build/outputs/apk/devRelease/app-devRelease-unsigned.apk"
+          fi
           cp "$RELEASE_APK" "dist/Jumpvex-${VERSION_TAG}-release.apk"
-          cp app/build/outputs/apk/debug/app-debug.apk "dist/Jumpvex-${VERSION_TAG}-debug.apk"
-          (cd dist && sha256sum *.apk > SHA256SUMS.txt)
+          cp "$DEV_APK" "dist/Jumpvex-${VERSION_TAG}-devRelease.apk"
+          (cd dist && sha256sum "Jumpvex-${VERSION_TAG}-release.apk" > SHA256SUMS.txt)
           ls -lh dist/
           cat dist/SHA256SUMS.txt
 
@@ -160,5 +164,4 @@ jobs:
           # Upload release APK FIRST so legacy v3.2.0-v3.3.6 update checkers always pick release.apk!
           files: |
             dist/Jumpvex-${{ github.ref_name }}-release.apk
-            dist/Jumpvex-${{ github.ref_name }}-debug.apk
             dist/SHA256SUMS.txt

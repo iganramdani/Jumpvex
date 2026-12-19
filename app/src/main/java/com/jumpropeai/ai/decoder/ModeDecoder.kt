@@ -770,7 +770,10 @@ class StandardSkipDecoder(
         scoreThreshold: Float = PROB_THRESHOLD_STUDIO,
         activeWeight: Float = 0.65f,
         minRefractoryMs: Long = MIN_JUMP_REFRACTORY_MS,
-        minWristActivity: Float = 0.0f
+        minWristActivity: Float = 0.0f,
+        minKinematicLift: Float = 0.012f,
+        minHipLift: Float = 0.012f,
+        minDistalConf: Float = 0.30f
     ): List<DecodedEvent> {
         val n = minOf(features.size, temporals.size)
         if (n < 3) return emptyList()
@@ -865,10 +868,15 @@ class StandardSkipDecoder(
                         continue
                     }
 
+                    if (f.meanDistalConf.isFinite() && f.meanDistalConf < minDistalConf) {
+                        continue
+                    }
                     val liftPrev = computeVerticalLiftMm(features[i - 1])
                     val liftCur = computeVerticalLiftMm(f)
                     val liftNext = computeVerticalLiftMm(features[i + 1])
-                    if (maxOf(liftPrev, liftCur, liftNext) < MIN_CALIBRATED_LIFT_MM) {
+                    val effMinLiftMm = (maxOf(minKinematicLift, minHipLift) * DEFAULT_LEG_HEIGHT_MM)
+                        .coerceIn(5.0f, MIN_CALIBRATED_LIFT_MM)
+                    if (maxOf(liftPrev, liftCur, liftNext) < effMinLiftMm) {
                         continue
                     }
                     if (minWristActivity > 0f && f.channels.size > 11) {

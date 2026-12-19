@@ -648,6 +648,34 @@ def render_contract_map_markdown(
     return "\n".join(lines)
 
 
+
+MODEL_META_FILE = Path(__file__).resolve().parents[2] / "app/src/main/assets/models/model_meta.json"
+TEMPORAL_CORE_FILE = Path(__file__).resolve().parents[2] / "app/src/main/java/com/jumpropeai/ai/temporal/TemporalCore.kt"
+MODEL_META_INFO_ONLY_KEYS = {"experiment_id", "studio_arch", "live_arch", "notes", "exported_at", "git_sha"}
+
+
+def verify_model_meta_key_parity(errors: list[str]) -> int:
+    """[SIG-13] Ensure every active runtime key in model_meta.json is parsed by ModelCalibrationMeta.fromJson()."""
+    if not MODEL_META_FILE.is_file() or not TEMPORAL_CORE_FILE.is_file():
+        return 0
+    try:
+        meta = json.loads(MODEL_META_FILE.read_text(encoding="utf-8"))
+    except Exception as exc:
+        errors.append(f"model_meta.json invalid JSON: {exc}")
+        return 0
+    tc_text = TEMPORAL_CORE_FILE.read_text(encoding="utf-8")
+    checked = 0
+    for key in sorted(meta.keys()):
+        if key in MODEL_META_INFO_ONLY_KEYS or isinstance(meta[key], (dict, list)):
+            continue
+        checked += 1
+        if f'"{key}"' not in tc_text:
+            errors.append(
+                f"model_meta.json runtime key '{key}' is NOT parsed in TemporalCore.kt (silent calibration drift)"
+            )
+    return checked
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Jumpvex Industrial Edge I/O Contract Verifier (Layers 1-4)")
     parser.add_argument("--write-map", action="store_true", help="Regenerate .agent/memory/AI_IO_CONTRACT_MAP.md")

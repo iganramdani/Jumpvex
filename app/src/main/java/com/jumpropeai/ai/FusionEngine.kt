@@ -51,6 +51,17 @@ data class FusionDecision(
  */
 class FusionEngine {
 
+    @Volatile
+    private var calibratedNeuralThreshold: Float = 0.54f
+    @Volatile
+    private var calibratedActiveWeight: Float = 0.65f
+
+    /** [AI-21] Wires runtime `model_meta.json` calibration into Live neural confirmation/veto gates. */
+    fun updateCalibrationMeta(threshold: Float, activeWeight: Float) {
+        if (threshold.isFinite()) calibratedNeuralThreshold = threshold.coerceIn(0.20f, 0.85f)
+        if (activeWeight.isFinite()) calibratedActiveWeight = activeWeight.coerceIn(0.0f, 1.0f)
+    }
+
     private data class PendingJump(
         val peakTimeMs: Long,
         val amplitude: Float,
@@ -245,7 +256,9 @@ class FusionEngine {
         // 4. Soft candidate gating: accept on-rhythm during an established streak OR when Neural VAR strongly confirms (>= 0.72, >= 215ms)!
         if (candidate.isSoft) {
             val dtSoft = pt - prevTime
-            val neuralStrongConfirm = hasNeural && dtSoft >= 215L && neuralVarProb >= 0.72f && neuralActiveProb >= 0.62f
+            val softVarThr = maxOf(0.55f, (calibratedNeuralThreshold + 0.16f).coerceIn(0.55f, 0.85f))
+            val softActThr = (calibratedActiveWeight * 0.92f).coerceIn(0.45f, 0.75f)
+            val neuralStrongConfirm = hasNeural && dtSoft >= 215L && neuralVarProb >= softVarThr && neuralActiveProb >= softActThr
             if (!neuralStrongConfirm) {
                 if (currentStreakInEngine < 3 || intervals.size < 3) {
                     return buildDecision(acceptedCount, pllBridged, tripDetected, hasAudio)

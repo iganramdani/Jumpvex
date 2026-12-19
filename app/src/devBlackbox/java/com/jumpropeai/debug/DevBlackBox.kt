@@ -1,0 +1,562 @@
+package com.jumpropeai.debug
+
+import android.app.ActivityManager
+import android.content.ContentValues
+import android.content.Context
+import android.content.Intent
+import android.os.Build
+import android.os.Debug
+import android.os.Environment
+import android.os.StrictMode
+import android.provider.MediaStore
+import androidx.core.content.FileProvider
+import com.jumpropeai.BuildConfig
+import java.io.BufferedOutputStream
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+
+/**
+ * Pure-JVM testable bounded non-blocking JSONL queue & file rotator.
+ * Guarantees caller threads (Main/Camera/ONNX) never block on disk I/O or lock contention.
+ */
+internal class BlackBoxQueueWriter(
+    private val logDir: File,
+    private val maxFileBytes: Long = DEFAULT_MAX_FILE_BYTES,
+    private val maxSessionFiles: Int = DEFAULT_MAX_SESSION_FILES,
+    queueCapacity: Int = DEFAULT_QUEUE_CAPACITY,
+    private val flushIntervalMs: Long = DEFAULT_FLUSH_INTERVAL_MS
+) {
+    private data class Record(val line: String, val urgentFlush: Boolean)
+
+    private val queue = ArrayBlockingQueue<Record>(queueCapacity)
+    private val ringLock = Any()
+    private val recentLines = ArrayDeque<String>(RING_CAPACITY)
+    private val droppedCounter = AtomicLong(0L)
+    private val running = AtomicBoolean(false)
+    private val fileLock = Any()
+
+    @Volatile
+    private var activeFile: File? = null
+    private var activeStream: BufferedOutputStream? = null
+    private var activeBytes: Long = 0L
+    private var workerThread: Thread? = null
+
+    fun start(sessionStamp: String? = null) {
+        if (!running.compareAndSet(false, true)) return
+        logDir.mkdirs()
+        pruneOldSessions()
+        openNewFile(sessionStamp ?: formatStamp())
+        val t = Thread({ drainLoop() }, "JumpvexBlackBoxIO").apply {
+            isDaemon = true
+            priority = Thread.NORM_PRIORITY - 1
+        }
+        workerThread = t
+        t.start()
+    }
+
+    fun offerLine(jsonLine: String, urgentFlush: Boolean = false): Boolean {
+        synchronized(ringLock) {
+            if (recentLines.size >= RING_CAPACITY) recentLines.removeFirst()
+            recentLines.addLast(jsonLine)
+        }
+        val accepted = queue.offer(Record(jsonLine, urgentFlush))
+        if (!accepted) {
+            droppedCounter.incrementAndGet()
+        }
+        return accepted
+    }
+
+    fun writeDirectAndFlush(jsonLine: String) {
+        synchronized(ringLock) {
+            if (recentLines.size >= RING_CAPACITY) recentLines.removeFirst()
+            recentLines.addLast(jsonLine)
+        }
+        synchronized(fileLock) {
+            runCatching {
+                drainPendingLocked()
+                writeBytesLocked(jsonLine)
+                activeStream?.flush()
+            }
+        }
+    }
+
+    fun flushBlocking() {
+        synchronized(fileLock) {
+            runCatching {
+                drainPendingLocked()
+                activeStream?.flush()
+            }
+        }
+    }
+
+    fun stopAndFlush() {
+        running.set(false)
+        workerThread?.interrupt()
+        flushBlocking()
+        synchronized(fileLock) {
+            runCatching { activeStream?.close() }
+            activeStream = null
+        }
+    }
+
+    fun droppedCount(): Long = droppedCounter.get()
+
+    fun currentFile(): File? = activeFile
+
+    fun snapshotRecentLines(maxLines: Int = RING_CAPACITY): List<String> = synchronized(ringLock) {
+        val count = maxLines.coerceIn(1, RING_CAPACITY)
+        if (recentLines.size <= count) recentLines.toList()
+        else recentLines.toList().takeLast(count)
+    }
+
+    private fun drainLoop() {
+        var lastFlushMs = System.currentTimeMillis()
+        while (running.get() || queue.isNotEmpty()) {
+            val rec = try {
+                queue.poll(250L, TimeUnit.MILLISECONDS)
+            } catch (_: InterruptedException) {
+                if (!running.get()) break else null
+            }
+            val nowMs = System.currentTimeMillis()
+            if (rec != null) {
+                synchronized(fileLock) {
+                    runCatching {
+                        writeBytesLocked(rec.line)
+                        var urgent = rec.urgentFlush
+                        var batch = 0
+                        while (batch < 64) {
+                            val next = queue.poll() ?: break
+                            writeBytesLocked(next.line)
+                            if (next.urgentFlush) urgent = true
+                            batch++
+                        }
+                        if (urgent || (nowMs - lastFlushMs) >= flushIntervalMs) {
+                            activeStream?.flush()
+                            lastFlushMs = nowMs
+                        }
+                    }
+                }
+            } else if ((nowMs - lastFlushMs) >= flushIntervalMs) {
+                synchronized(fileLock) {
+                    runCatching { activeStream?.flush() }
+                }
+                lastFlushMs = nowMs
+            }
+        }
+        flushBlocking()
+    }
+
+    private fun drainPendingLocked() {
+        while (true) {
+            val next = queue.poll() ?: break
+            writeBytesLocked(next.line)
+        }
+    }
+
+    private fun writeBytesLocked(line: String) {
+        if (activeStream == null) {
+            openNewFileLocked(formatStamp())
+        }
+        val bytes = (line + "\n").toByteArray(Charsets.UTF_8)
+        if (activeBytes + bytes.size > maxFileBytes && activeBytes > 0L) {
+            runCatching { activeStream?.flush(); activeStream?.close() }
+            activeStream = null
+            pruneOldSessions()
+            openNewFileLocked(formatStamp())
+        }
+        activeStream?.write(bytes)
+        activeBytes += bytes.size
+    }
+
+    private fun openNewFile(stamp: String) {
+        synchronized(fileLock) {
+            openNewFileLocked(stamp)
+        }
+    }
+
+    private fun openNewFileLocked(stamp: String) {
+        logDir.mkdirs()
+        var candidate = File(logDir, "blackbox_${stamp}.jsonl")
+        var idx = 1
+        while (candidate.exists()) {
+            candidate = File(logDir, "blackbox_${stamp}_${idx}.jsonl")
+            idx++
+        }
+        activeFile = candidate
+        activeStream = BufferedOutputStream(FileOutputStream(candidate, true), 16_384)
+        activeBytes = candidate.length()
+        pruneOldSessions()
+    }
+
+    internal fun pruneOldSessions() {
+        val files = logDir.listFiles { f -> f.isFile && f.name.startsWith("blackbox_") && f.name.endsWith(".jsonl") }
+            ?.sortedBy { it.lastModified() }
+            ?: return
+        val excess = files.size - maxSessionFiles
+        if (excess > 0) {
+            for (i in 0 until excess) {
+                if (files[i] != activeFile) {
+                    runCatching { files[i].delete() }
+                }
+            }
+        }
+    }
+
+    companion object {
+        const val DEFAULT_MAX_FILE_BYTES = 5L * 1024L * 1024L
+        const val DEFAULT_MAX_SESSION_FILES = 5
+        const val DEFAULT_QUEUE_CAPACITY = 2048
+        const val DEFAULT_FLUSH_INTERVAL_MS = 1000L
+        const val RING_CAPACITY = 100
+
+        private fun formatStamp(): String =
+            SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date())
+    }
+}
+
+/**
+ * [SIG-13] Dev-only Active Advance Black-Box Flight Recorder (compiled ONLY in `devRelease` and `debug`).
+ *
+ * - Non-blocking `ArrayBlockingQueue.offer()` hot path (Zero ANR / zero lock contention).
+ * - Internal append-only `.jsonl` in `files/blackbox/` with 5 MB x 5 session auto-rotation.
+ * - Android 11+/12+ (`API 30+`) `ApplicationExitInfo` (`prev_exit`) + Global `UncaughtExceptionHandler`.
+ * - 1-Tap Export to `Documents/Jumpvex/DebugLogs/` (`MediaStore`), Android Share Sheet, or Copy Last 100.
+ */
+object DevBlackBox {
+    const val isEnabled: Boolean = true
+
+    private const val RELATIVE_EXPORT_DIR = "Documents/Jumpvex/DebugLogs"
+    private val initialized = AtomicBoolean(false)
+    @Volatile
+    private var writer: BlackBoxQueueWriter? = null
+    private var lastHeartbeatWallMs = AtomicLong(0L)
+
+    fun init(context: Context) {
+        if (!initialized.compareAndSet(false, true)) return
+        val appCtx = context.applicationContext
+        val dir = File(appCtx.filesDir, "blackbox")
+        val w = BlackBoxQueueWriter(logDir = dir)
+        writer = w
+        w.start()
+
+        // Non-crashing StrictMode log-only guard in dev builds to spot accidental Main-Thread disk I/O
+        runCatching {
+            StrictMode.setThreadPolicy(
+                StrictMode.ThreadPolicy.Builder()
+                    .detectDiskReads()
+                    .detectDiskWrites()
+                    .penaltyLog()
+                    .build()
+            )
+        }
+
+        val rt = Runtime.getRuntime()
+        val heapMb = ((rt.totalMemory() - rt.freeMemory()) / (1024L * 1024L)).toInt()
+        val nativeMb = (Debug.getNativeHeapAllocatedSize() / (1024L * 1024L)).toInt()
+        log(
+            pipe = "SYS",
+            event = "session_start",
+            details = mapOf(
+                "versionName" to BuildConfig.VERSION_NAME,
+                "versionCode" to BuildConfig.VERSION_CODE,
+                "buildType" to BuildConfig.BUILD_TYPE,
+                "device" to "${Build.MANUFACTURER} ${Build.MODEL}",
+                "android" to Build.VERSION.RELEASE,
+                "sdkInt" to Build.VERSION.SDK_INT,
+                "abis" to Build.SUPPORTED_ABIS.joinToString(","),
+                "heapMb" to heapMb,
+                "nativeMb" to nativeMb
+            ),
+            urgentFlush = true
+        )
+
+        installCrashHandler()
+        capturePreviousProcessExitAsync(appCtx)
+    }
+
+    private fun installCrashHandler() {
+        val prevHandler = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+            runCatching {
+                val rt = Runtime.getRuntime()
+                val heapMb = ((rt.totalMemory() - rt.freeMemory()) / (1024L * 1024L)).toInt()
+                val nativeMb = (Debug.getNativeHeapAllocatedSize() / (1024L * 1024L)).toInt()
+                val line = formatJsonLine(
+                    tsMs = System.currentTimeMillis(),
+                    pipe = "CRASH",
+                    event = "uncaught_exception",
+                    details = mapOf(
+                        "thread" to thread.name,
+                        "exception" to throwable.javaClass.name,
+                        "message" to (throwable.message ?: ""),
+                        "heapMb" to heapMb,
+                        "nativeMb" to nativeMb,
+                        "dropped" to droppedCount(),
+                        "trace" to throwable.stackTraceToString().take(4096)
+                    )
+                )
+                writer?.writeDirectAndFlush(line)
+            }
+            prevHandler?.uncaughtException(thread, throwable)
+        }
+    }
+
+    private fun capturePreviousProcessExitAsync(appCtx: Context) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+        Thread({
+            runCatching {
+                val am = appCtx.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return@runCatching
+                val reasons = am.getHistoricalProcessExitReasons(appCtx.packageName, 0, 3)
+                for (info in reasons) {
+                    val traceSnippet = runCatching {
+                        info.traceInputStream?.bufferedReader(Charsets.UTF_8)?.use { reader ->
+                            val buf = CharArray(2048)
+                            val n = reader.read(buf)
+                            if (n > 0) String(buf, 0, n) else ""
+                        } ?: ""
+                    }.getOrDefault("")
+                    log(
+                        pipe = "EXIT",
+                        event = "prev_exit",
+                        details = mapOf(
+                            "pid" to info.pid,
+                            "reason" to exitReasonLabel(info.reason),
+                            "reasonCode" to info.reason,
+                            "status" to info.status,
+                            "importance" to info.importance,
+                            "pssKb" to info.pss,
+                            "rssKb" to info.rss,
+                            "exitTsMs" to info.timestamp,
+                            "desc" to (info.description ?: ""),
+                            "trace" to traceSnippet
+                        ),
+                        urgentFlush = true
+                    )
+                }
+            }
+        }, "JumpvexExitInfo").apply { isDaemon = true }.start()
+    }
+
+    private fun exitReasonLabel(reason: Int): String = when (reason) {
+        1 -> "EXIT_SELF"
+        2 -> "SIGNALED"
+        3 -> "LOW_MEMORY"
+        4 -> "CRASH"
+        5 -> "CRASH_NATIVE"
+        6 -> "ANR"
+        7 -> "INITIALIZATION_FAILURE"
+        8 -> "PERMISSION_CHANGE"
+        9 -> "EXCESSIVE_RESOURCE_USAGE"
+        10 -> "USER_REQUESTED"
+        11 -> "USER_STOPPED"
+        12 -> "DEPENDENCY_DIED"
+        13 -> "OTHER"
+        else -> "UNKNOWN_$reason"
+    }
+
+    fun log(
+        pipe: String,
+        event: String,
+        details: Map<String, Any?> = emptyMap(),
+        urgentFlush: Boolean = false
+    ) {
+        val w = writer ?: return
+        val line = formatJsonLine(System.currentTimeMillis(), pipe, event, details)
+        w.offerLine(line, urgentFlush)
+    }
+
+    fun logQuick(
+        pipe: String,
+        event: String,
+        k1: String,
+        v1: Any?,
+        k2: String? = null,
+        v2: Any? = null,
+        k3: String? = null,
+        v3: Any? = null,
+        urgentFlush: Boolean = false
+    ) {
+        val w = writer ?: return
+        val sb = StringBuilder(160)
+        sb.append("{\"t\":").append(System.currentTimeMillis())
+            .append(",\"p\":\"").append(escapeJson(pipe))
+            .append("\",\"e\":\"").append(escapeJson(event))
+            .append("\",\"d\":{")
+        appendKv(sb, k1, v1, first = true)
+        if (k2 != null) appendKv(sb, k2, v2, first = false)
+        if (k3 != null) appendKv(sb, k3, v3, first = false)
+        sb.append("}}")
+        w.offerLine(sb.toString(), urgentFlush)
+    }
+
+    fun logUiTap(target: String, detail: String? = null) {
+        if (detail != null) {
+            logQuick("UI", "tap", "target", target, "detail", detail)
+        } else {
+            logQuick("UI", "tap", "target", target)
+        }
+    }
+
+    fun logLiveHeartbeat(
+        fps: Int,
+        poseMs: Float,
+        jvxMs: Float,
+        pJump: Float,
+        pActive: Float,
+        jumps: Int,
+        rpm: Int,
+        heapMb: Int,
+        nativeMb: Int
+    ) {
+        val nowMs = System.currentTimeMillis()
+        val prev = lastHeartbeatWallMs.get()
+        if (nowMs - prev < 1000L || !lastHeartbeatWallMs.compareAndSet(prev, nowMs)) return
+        val w = writer ?: return
+        val sb = StringBuilder(220)
+        sb.append("{\"t\":").append(nowMs)
+            .append(",\"p\":\"LIVE\",\"e\":\"heartbeat\",\"d\":{")
+            .append("\"fps\":").append(fps)
+            .append(",\"poseMs\":").append(fmt2(poseMs))
+            .append(",\"jvxMs\":").append(fmt2(jvxMs))
+            .append(",\"pJump\":").append(fmt3(pJump))
+            .append(",\"pActive\":").append(fmt3(pActive))
+            .append(",\"jumps\":").append(jumps)
+            .append(",\"rpm\":").append(rpm)
+            .append(",\"heapMb\":").append(heapMb)
+            .append(",\"nativeMb\":").append(nativeMb)
+            .append(",\"dropped\":").append(droppedCount())
+            .append("}}")
+        w.offerLine(sb.toString(), urgentFlush = false)
+    }
+
+    fun logError(pipe: String, stage: String, throwable: Throwable) {
+        log(
+            pipe = pipe,
+            event = "error",
+            details = mapOf(
+                "stage" to stage,
+                "exception" to throwable.javaClass.simpleName,
+                "message" to (throwable.message ?: "")
+            ),
+            urgentFlush = true
+        )
+    }
+
+    fun flushNow() {
+        writer?.flushBlocking()
+    }
+
+    fun droppedCount(): Long = writer?.droppedCount() ?: 0L
+
+    fun copyLastEventsText(maxLines: Int = 100): String {
+        val lines = writer?.snapshotRecentLines(maxLines).orEmpty()
+        return lines.joinToString("\n")
+    }
+
+    fun saveToDocuments(context: Context): String? {
+        val w = writer ?: return null
+        w.flushBlocking()
+        val src = w.currentFile() ?: return null
+        if (!src.exists()) return null
+        val exportName = src.name
+        return runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val values = ContentValues().apply {
+                    put(MediaStore.MediaColumns.DISPLAY_NAME, exportName)
+                    put(MediaStore.MediaColumns.MIME_TYPE, "application/octet-stream")
+                    put(MediaStore.MediaColumns.RELATIVE_PATH, RELATIVE_EXPORT_DIR)
+                }
+                val uri = context.contentResolver.insert(MediaStore.Files.getContentUri("external"), values)
+                val outStream = if (uri != null) context.contentResolver.openOutputStream(uri) else null
+                if (outStream != null) {
+                    outStream.use { dst ->
+                        FileInputStream(src).use { inp -> inp.copyTo(dst) }
+                    }
+                    return@runCatching "$RELATIVE_EXPORT_DIR/$exportName"
+                }
+            }
+            val fallbackDir = File(context.getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS), "DebugLogs").apply { mkdirs() }
+            val dstFile = File(fallbackDir, exportName)
+            src.copyTo(dstFile, overwrite = true)
+            dstFile.absolutePath
+        }.getOrNull()
+    }
+
+    fun createShareIntent(context: Context): Intent? {
+        val w = writer ?: return null
+        w.flushBlocking()
+        val src = w.currentFile() ?: return null
+        if (!src.exists()) return null
+        return runCatching {
+            val shareDir = File(context.cacheDir, "shared_cards").apply { mkdirs() }
+            val dst = File(shareDir, src.name)
+            src.copyTo(dst, overwrite = true)
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", dst)
+            Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                putExtra(Intent.EXTRA_SUBJECT, "Jumpvex Dev Black-Box (${src.name})")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+        }.getOrNull()
+    }
+
+    internal fun formatJsonLine(
+        tsMs: Long,
+        pipe: String,
+        event: String,
+        details: Map<String, Any?>
+    ): String {
+        val sb = StringBuilder(128 + details.size * 24)
+        sb.append("{\"t\":").append(tsMs)
+            .append(",\"p\":\"").append(escapeJson(pipe))
+            .append("\",\"e\":\"").append(escapeJson(event))
+            .append("\",\"d\":{")
+        var first = true
+        for ((k, v) in details) {
+            appendKv(sb, k, v, first)
+            first = false
+        }
+        sb.append("}}")
+        return sb.toString()
+    }
+
+    private fun appendKv(sb: StringBuilder, key: String, value: Any?, first: Boolean) {
+        if (!first) sb.append(',')
+        sb.append('"').append(escapeJson(key)).append("\":")
+        when (value) {
+            null -> sb.append("null")
+            is Boolean -> sb.append(value)
+            is Int, is Long, is Short, is Byte -> sb.append(value)
+            is Float -> sb.append(if (value.isFinite()) fmt3(value) else "null")
+            is Double -> sb.append(if (value.isFinite()) String.format(Locale.US, "%.4f", value) else "null")
+            else -> sb.append('"').append(escapeJson(value.toString())).append('"')
+        }
+    }
+
+    private fun fmt2(v: Float): String = if (v.isFinite()) String.format(Locale.US, "%.2f", v) else "0.00"
+    private fun fmt3(v: Float): String = if (v.isFinite()) String.format(Locale.US, "%.3f", v) else "0.000"
+
+    internal fun escapeJson(raw: String): String {
+        val sb = StringBuilder(raw.length + 8)
+        for (i in raw.indices) {
+            when (val c = raw[i]) {
+                '\\' -> sb.append("\\\\")
+                '"' -> sb.append("\\\"")
+                '\n' -> sb.append("\\n")
+                '\r' -> sb.append("\\r")
+                '\t' -> sb.append("\\t")
+                else -> if (c.code < 0x20) sb.append(' ') else sb.append(c)
+            }
+        }
+        return sb.toString()
+    }
+}

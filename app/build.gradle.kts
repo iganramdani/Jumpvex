@@ -95,6 +95,22 @@ android {
                 "proguard-rules.pro"
             )
         }
+        create("devRelease") {
+            initWith(getByName("release"))
+            applicationIdSuffix = ".dev"
+            versionNameSuffix = "-dev"
+            signingConfig = when {
+                hasReleaseKeystore -> signingConfigs.getByName("release")
+                ossKeystoreFile.exists() -> signingConfigs.getByName("ossBenchmark")
+                else -> signingConfigs.getByName("debug")
+            }
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+                "proguard-devrelease.pro"
+            )
+            matchingFallbacks += listOf("release")
+        }
         create("ossBenchmark") {
             initWith(getByName("release"))
             applicationIdSuffix = ".bench"
@@ -106,6 +122,12 @@ android {
             }
             matchingFallbacks += listOf("release")
         }
+    }
+
+    sourceSets {
+        getByName("debug").java.srcDir("src/devBlackbox/java")
+        getByName("devRelease").java.srcDir("src/devBlackbox/java")
+        getByName("ossBenchmark").java.srcDir("src/release/java")
     }
 
     compileOptions {

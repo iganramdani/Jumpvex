@@ -183,6 +183,7 @@ class StudioPoseProvider(
         try {
             initFuture.get(15L, TimeUnit.SECONDS)
         } catch (t: Throwable) {
+            closed.set(true)
             executor.shutdownNow()
             throw RuntimeException("Failed to initialize StudioPoseProvider: ${t.message}", t)
         }

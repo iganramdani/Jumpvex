@@ -440,6 +440,7 @@ class KinematicSignalExtractor {
             val dtNs = timestampNs - lastTimestampNs
             if (dtNs >= MAX_DERIVATIVE_DT_NS || dtNs <= 0L) {
                 footCounts.fill(0)
+                hasBaseline = false
                 prevAnkMidY = Float.NaN
                 prevHipMidX = Float.NaN
                 prevHipMidY = Float.NaN
@@ -469,12 +470,15 @@ class KinematicSignalExtractor {
             smAnkleY = ankMidY
             hasBaseline = true
         } else {
-            smTorso = smTorso * 0.92f + rawTorso * 0.08f
-            smLeg = smLeg * 0.92f + rawLeg * 0.08f
-            // Slow baseline tracker (~1.2s EMA) so high-frequency jump/sprint AC oscillation is preserved
-            smHipY = smHipY * 0.96f + hipMidY * 0.04f
-            smShoulderY = smShoulderY * 0.96f + shMidY * 0.04f
-            smAnkleY = smAnkleY * 0.96f + ankMidY * 0.04f
+            // [AI-21] dtSec-invariant EMA (matches 0.08 / 0.04 at nominal 33.3 ms 30 FPS)
+            val aScale = (1.0 - kotlin.math.exp((-filterDtSec / 0.40f).toDouble())).toFloat().coerceIn(0.02f, 0.35f)
+            val aBase = (1.0 - kotlin.math.exp((-filterDtSec / 0.80f).toDouble())).toFloat().coerceIn(0.01f, 0.25f)
+            smTorso = smTorso * (1f - aScale) + rawTorso * aScale
+            smLeg = smLeg * (1f - aScale) + rawLeg * aScale
+            // Slow baseline tracker (~0.8-1.2s EMA) so high-frequency jump/sprint AC oscillation is preserved
+            smHipY = smHipY * (1f - aBase) + hipMidY * aBase
+            smShoulderY = smShoulderY * (1f - aBase) + shMidY * aBase
+            smAnkleY = smAnkleY * (1f - aBase) + ankMidY * aBase
         }
 
         val scale = max(smTorso, PoseFrame.MIN_TORSO_PX)

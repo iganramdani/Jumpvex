@@ -5,6 +5,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import com.jumpropeai.debug.DevBlackBox
 import com.jumpropeai.ui.JumpRopeScreen
 import com.jumpropeai.ui.JumpRopeViewModel
 import com.jumpropeai.ui.theme.JumpRopeAITheme
@@ -15,6 +16,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        DevBlackBox.init(applicationContext)
         enableEdgeToEdge()
 
         setContent {
@@ -26,11 +28,13 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        DevBlackBox.logQuick("SYS", "lifecycle", "state", "onStart")
         viewModel.onAppForegrounded()
     }
 
     override fun onStop() {
         super.onStop()
+        DevBlackBox.logQuick("SYS", "lifecycle", "state", "onStop", "configChange", isChangingConfigurations, urgentFlush = true)
         if (!isChangingConfigurations) {
             // Auto-save active workout and release non-FGS background sensors cleanly
             viewModel.onAppBackgrounded()

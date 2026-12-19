@@ -39,6 +39,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import com.jumpropeai.debug.DevBlackBox
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -76,6 +78,8 @@ fun LiveLogDialog(
     var autoScroll by remember { mutableStateOf(true) }
     var refreshNonce by remember { mutableIntStateOf(0) }
     var copiedBanner by remember { mutableStateOf(false) }
+    var blackBoxStatus by remember { mutableStateOf<String?>(null) }
+    val dialogContext = LocalContext.current
 
     LaunchedEffect(refreshNonce, isSessionRunning) {
         suspend fun pollOnce() {
@@ -243,6 +247,68 @@ fun LiveLogDialog(
                         Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
                         Text("Share CSV", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    }
+                }
+
+                if (DevBlackBox.isEnabled) {
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                val text = DevBlackBox.copyLastEventsText(100)
+                                val ok = text.isNotEmpty() && runCatching {
+                                    clipboard.setText(AnnotatedString(text))
+                                }.isSuccess
+                                blackBoxStatus = if (ok) "Copied last 100 JSONL events" else "No Black-Box events yet"
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Copy 100", fontSize = 11.sp)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                val saved = DevBlackBox.saveToDocuments(dialogContext)
+                                blackBoxStatus = if (saved != null) "Saved: $saved" else "Save failed"
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Save JSONL", fontSize = 11.sp)
+                        }
+                        Button(
+                            onClick = {
+                                val intent = DevBlackBox.createShareIntent(dialogContext)
+                                if (intent != null) {
+                                    runCatching {
+                                        dialogContext.startActivity(
+                                            android.content.Intent.createChooser(intent, "Share Dev Black-Box")
+                                        )
+                                    }
+                                } else {
+                                    blackBoxStatus = "No Black-Box file ready"
+                                }
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = IceMintSoft,
+                                contentColor = IceMint
+                            ),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Share JSONL", fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                        }
+                    }
+                    blackBoxStatus?.let { msg ->
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = msg,
+                            color = IceMint,
+                            fontSize = 10.5.sp
+                        )
                     }
                 }
             }

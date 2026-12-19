@@ -113,7 +113,14 @@ class MiniVarEvidenceCollector(
         val effW = max(1, poseFrame.imageWidth).toFloat()
         val effH = max(1, poseFrame.imageHeight).toFloat()
         val torsoPx = estimateTorsoPx(lSh, rSh, lHip, rHip, effW, effH)
-        val scaleConf = computeEyeScaleConfidence(torsoPx, effH)
+        val scaleToBmp = min(wBmp.toFloat() / effW, hBmp.toFloat() / effH).coerceAtLeast(0.25f)
+        val sidePx = (torsoPx * scaleToBmp * 0.42f).coerceIn(24f, min(wBmp, hBmp) * 0.45f)
+        val scaleConf = computeResolutionAwareEyeScaleConfidence(
+            torsoPx = torsoPx,
+            frameHeightPx = effH,
+            rawBitmapMinDimPx = min(wBmp, hBmp),
+            rawCropSidePx = sidePx
+        )
         if (!torsoPx.isFinite() || !scaleConf.isFinite()) return
 
         val shouldCapture: Boolean
@@ -130,9 +137,14 @@ class MiniVarEvidenceCollector(
         val normY = (bestWrist.y / effH).coerceIn(0f, 1f)
         val (rawX, rawY) = mapUprightNormToRawBitmap(normX, normY, wBmp, hBmp, rotationDegrees)
 
-        val scaleToBmp = min(wBmp.toFloat() / effW, hBmp.toFloat() / effH).coerceAtLeast(0.25f)
-        val sidePx = (torsoPx * scaleToBmp * 0.42f).coerceIn(24f, min(wBmp, hBmp) * 0.45f)
-        val patch = cropSquareRgbU8(unrotatedBmp, rawX, rawY, sidePx, CROP_SIZE) ?: return
+        val patch = cropSquareRgbU8(
+            bmp = unrotatedBmp,
+            cx = rawX,
+            cy = rawY,
+            sidePx = sidePx,
+            outSize = CROP_SIZE,
+            rotationDegrees = rotationDegrees
+        ) ?: return
 
         synchronized(lock) {
             if (cropsRgbU8.size < maxCrops) {
@@ -237,6 +249,25 @@ class MiniVarEvidenceCollector(
             return ((normTorsoPx - 48f) / 140f).coerceIn(0f, 1f)
         }
 
+        /**
+         * [AI-21] Guards Eyes strong-override confidence against heavily downsampled pose bitmaps
+         * (e.g., 180x320 where a 2-3 px rope handle blurs out when upscaled to 96x96).
+         * Preserves full Eyes authority on native >= 360p-short-edge frames while capping blurry
+         * low-res pose bitmaps below `miniVarStrongEyesOverrideMinScale` (0.40f).
+         */
+        internal fun computeResolutionAwareEyeScaleConfidence(
+            torsoPx: Float,
+            frameHeightPx: Float,
+            rawBitmapMinDimPx: Int,
+            rawCropSidePx: Float
+        ): Float {
+            val geomConf = computeEyeScaleConfidence(torsoPx, frameHeightPx)
+            if (geomConf <= 0f || !rawCropSidePx.isFinite() || rawBitmapMinDimPx <= 0) return 0f
+            val cropClarity = (rawCropSidePx / 64f).coerceIn(0.35f, 1.0f)
+            val scaled = (geomConf * cropClarity).coerceIn(0f, 1f)
+            return if (rawBitmapMinDimPx < 360) min(scaled, 0.36f) else scaled
+        }
+
         internal fun estimateTorsoPx(
             lSh: com.jumpropeai.ai.LandmarkPoint?,
             rSh: com.jumpropeai.ai.LandmarkPoint?,
@@ -276,7 +307,8 @@ class MiniVarEvidenceCollector(
             cx: Float,
             cy: Float,
             sidePx: Float,
-            outSize: Int
+            outSize: Int,
+            rotationDegrees: Int = 0
         ): ByteArray? {
             if (!cx.isFinite() || !cy.isFinite() || !sidePx.isFinite() || sidePx <= 0f) return null
             val w = bmp.width
@@ -285,12 +317,11 @@ class MiniVarEvidenceCollector(
             val half = sidePx * 0.5f
             val x0 = cx - half
             val y0 = cy - half
-            val step = sidePx / outSize.toFloat()
 
-            val minX = x0.toInt().coerceIn(0, w - 1)
-            val minY = y0.toInt().coerceIn(0, h - 1)
-            val maxX = (x0 + sidePx).roundToInt().coerceIn(minX + 1, w)
-            val maxY = (y0 + sidePx).roundToInt().coerceIn(minY + 1, h)
+            val minX = kotlin.math.floor(x0.toDouble()).toInt().coerceIn(0, w - 1)
+            val minY = kotlin.math.floor(y0.toDouble()).toInt().coerceIn(0, h - 1)
+            val maxX = (kotlin.math.ceil((x0 + sidePx).toDouble()).toInt() + 1).coerceIn(minX + 1, w)
+            val maxY = (kotlin.math.ceil((y0 + sidePx).toDouble()).toInt() + 1).coerceIn(minY + 1, h)
             val roiW = maxX - minX
             val roiH = maxY - minY
             if (roiW <= 0 || roiH <= 0) return null
@@ -302,19 +333,68 @@ class MiniVarEvidenceCollector(
                 return null
             }
 
+            val rot = ((rotationDegrees % 360) + 360) % 360
+            val maxRoiX = (roiW - 1).toFloat()
+            val maxRoiY = (roiH - 1).toFloat()
+            val invOut = 1f / outSize.toFloat()
             val plane = outSize * outSize
             val out = ByteArray(3 * plane)
             for (oy in 0 until outSize) {
-                val sy = (y0 + (oy + 0.5f) * step).toInt().coerceIn(minY, maxY - 1) - minY
-                val srcRow = sy * roiW
+                val v = ((oy + 0.5f) * invOut - 0.5f) * sidePx
                 val dstRow = oy * outSize
                 for (ox in 0 until outSize) {
-                    val sx = (x0 + (ox + 0.5f) * step).toInt().coerceIn(minX, maxX - 1) - minX
-                    val argb = roiPixels[srcRow + sx]
+                    val u = ((ox + 0.5f) * invOut - 0.5f) * sidePx
+                    val rawSampleX: Float
+                    val rawSampleY: Float
+                    when (rot) {
+                        90 -> {
+                            rawSampleX = cx + v
+                            rawSampleY = cy - u
+                        }
+                        180 -> {
+                            rawSampleX = cx - u
+                            rawSampleY = cy - v
+                        }
+                        270 -> {
+                            rawSampleX = cx - v
+                            rawSampleY = cy + u
+                        }
+                        else -> {
+                            rawSampleX = cx + u
+                            rawSampleY = cy + v
+                        }
+                    }
+                    val fx = (rawSampleX - minX).coerceIn(0f, maxRoiX)
+                    val fy = (rawSampleY - minY).coerceIn(0f, maxRoiY)
+                    val ix0 = fx.toInt()
+                    val iy0 = fy.toInt()
+                    val ix1 = min(ix0 + 1, roiW - 1)
+                    val iy1 = min(iy0 + 1, roiH - 1)
+                    val wx = fx - ix0
+                    val wy = fy - iy0
+                    val w00 = (1f - wx) * (1f - wy)
+                    val w10 = wx * (1f - wy)
+                    val w01 = (1f - wx) * wy
+                    val w11 = wx * wy
+
+                    val row0 = iy0 * roiW
+                    val row1 = iy1 * roiW
+                    val p00 = roiPixels[row0 + ix0]
+                    val p10 = roiPixels[row0 + ix1]
+                    val p01 = roiPixels[row1 + ix0]
+                    val p11 = roiPixels[row1 + ix1]
+
+                    val r = (((p00 ushr 16) and 0xFF) * w00 + ((p10 ushr 16) and 0xFF) * w10 +
+                        ((p01 ushr 16) and 0xFF) * w01 + ((p11 ushr 16) and 0xFF) * w11).roundToInt().coerceIn(0, 255)
+                    val g = (((p00 ushr 8) and 0xFF) * w00 + ((p10 ushr 8) and 0xFF) * w10 +
+                        ((p01 ushr 8) and 0xFF) * w01 + ((p11 ushr 8) and 0xFF) * w11).roundToInt().coerceIn(0, 255)
+                    val b = ((p00 and 0xFF) * w00 + (p10 and 0xFF) * w10 +
+                        (p01 and 0xFF) * w01 + (p11 and 0xFF) * w11).roundToInt().coerceIn(0, 255)
+
                     val idx = dstRow + ox
-                    out[idx] = ((argb ushr 16) and 0xFF).toByte()
-                    out[plane + idx] = ((argb ushr 8) and 0xFF).toByte()
-                    out[2 * plane + idx] = (argb and 0xFF).toByte()
+                    out[idx] = r.toByte()
+                    out[plane + idx] = g.toByte()
+                    out[2 * plane + idx] = b.toByte()
                 }
             }
             return out

@@ -66,6 +66,7 @@ import com.jumpropeai.audio.BeatSyncEngine
 import com.jumpropeai.audio.FluxSample
 import com.jumpropeai.audio.NeuralAudioRopeIsolator
 import com.jumpropeai.audio.StftAudioEngine
+import com.jumpropeai.debug.DevBlackBox
 import com.jumpropeai.debug.SessionDiagnosticLogger
 import com.jumpropeai.metrics.MetricsTracker
 import com.jumpropeai.metrics.RopeType
@@ -323,7 +324,10 @@ private class TopologyAwareOnnxRunner(
                                 val w = min(wLeft, wRight)
                                 val dst = accum[globalIdx]
                                 val base = i * cOut
-                                for (k in 0 until cOut) dst[k] += outBuf.get(base + k) * w
+                                for (k in 0 until cOut) {
+                                    val v = outBuf.get(base + k)
+                                    if (v.isFinite()) dst[k] += v * w
+                                }
                                 weights[globalIdx] += w
                             }
                             if (results.size() >= 2) {
@@ -882,8 +886,14 @@ class VideoJumpAnalyzer(private val context: Context) {
             var activeTurboWorkers = 1
 
             fun currentAnalyzingStage(): String {
-                if (!useHeavyVar) return "Analyzing Video..."
                 val avgMs = if (poseInferredFrames > 0) sumPoseMs / poseInferredFrames.toFloat() else 0f
+                if (!useHeavyVar) {
+                    return if (poseInferredFrames > 0) {
+                        "Quick Scan (${String.format(Locale.US, "%.1f", avgMs)} ms/f)"
+                    } else {
+                        "Analyzing Video..."
+                    }
+                }
                 return StudioTurboPolicy.formatAnalyzingStage(
                     isCpuFallback = studioProvider?.isGpuFallback == true,
                     workerCount = activeTurboWorkers,
@@ -1242,6 +1252,7 @@ class VideoJumpAnalyzer(private val context: Context) {
                         val inferredAtomic = AtomicInteger(0)
                         val sumPoseUsAtomic = AtomicLong(0L)
                         val lastEmitWallAtomic = AtomicLong(0L)
+                        val turboJumpsAtomic = AtomicInteger(0)
                         val cancelledAtomic = AtomicBoolean(false)
                         val workerPool = Executors.newFixedThreadPool(plannedTurboWorkers) { runnable ->
                             Thread(runnable, "Jumpvex-Turbo-CPU").apply { isDaemon = true }
@@ -1459,6 +1470,7 @@ class VideoJumpAnalyzer(private val context: Context) {
                                                                     wasIdle = false
                                                                 }
                                                                 val localDet = localJumpDetector.processFrame(poseFrame, isCountingActive = true)
+                                                                if (localDet.jumpDetected) turboJumpsAtomic.incrementAndGet()
                                                                 localRopeTracker.processNv21Frame(
                                                                     nv21 = nv21Buf,
                                                                     imgW = dsW,
@@ -1499,7 +1511,7 @@ class VideoJumpAnalyzer(private val context: Context) {
                                                                     avgPoseMs = avgMs
                                                                 ),
                                                                 fraction = frac,
-                                                                currentJumps = 0,
+                                                                currentJumps = turboJumpsAtomic.get(),
                                                                 currentTimeMs = ((frac - 0.10f) / 0.80f * durationMs).toLong().coerceIn(0L, durationMs),
                                                                 durationMs = durationMs
                                                             )
@@ -1518,7 +1530,7 @@ class VideoJumpAnalyzer(private val context: Context) {
                                                 previewBitmap = localPreviewBmp
                                             )
                                         } finally {
-                                            if (safeToRecyclePoseBmp && !Thread.currentThread().isInterrupted) {
+                                            if (safeToRecyclePoseBmp) {
                                                 runCatching { poseBmp?.recycle() }
                                             }
                                             poseBmp = null
@@ -2507,7 +2519,10 @@ class VideoJumpAnalyzer(private val context: Context) {
                         scoreThreshold = calibMeta.threshold,
                         activeWeight = activeW,
                         minRefractoryMs = calibMeta.minRefractoryMs,
-                        minWristActivity = calibMeta.minWristActivity
+                        minWristActivity = calibMeta.minWristActivity,
+                        minKinematicLift = calibMeta.minKinematicLift,
+                        minHipLift = calibMeta.minHipLift,
+                        minDistalConf = calibMeta.minDistalConf
                     )
                     val onnxPeaks = ArrayList<Long>(decoded.size)
                     val subPeaks = ArrayList<Double>(decoded.size)
@@ -2645,6 +2660,8 @@ class VideoJumpAnalyzer(private val context: Context) {
                         }
                         val (handleProb, whipProb) = if (calibMeta.miniVarEnabled) {
                             ensureActive()
+                            // [AI-21] Close Studio ONNX (2.5 MB) before loading Mini-VAR Eyes (4.0 MB) on 4 GB RAM devices
+                            releaseStudioSession()
                             NativeRuntimeGuard.withNativeLock("STUDIO_MINIVAR_ONNX") {
                                 val hProb = MiniVarOnnxRunner.inferHandleProb(
                                     context,
@@ -2682,12 +2699,16 @@ class VideoJumpAnalyzer(private val context: Context) {
                         evaluated
                     }
 
-                    if (miniVarSummary.ropelessVeto && jumpTimestamps.isNotEmpty()) {
-                        metricsTracker.reset()
-                        metricsTracker.start(0L)
-                        jumpTimestamps.clear()
-                        telemetryEvents.clear()
-                        metricsTracker.pause(finalDur)
+                    if (miniVarSummary.ropelessVeto) {
+                        if (jumpTimestamps.isNotEmpty()) {
+                            metricsTracker.reset()
+                            metricsTracker.start(0L)
+                            jumpTimestamps.clear()
+                            telemetryEvents.clear()
+                            metricsTracker.pause(finalDur)
+                        }
+                        neuralTripCount = 0
+                        visualPassTimestamps.clear()
                     }
                 }
             }
@@ -2746,7 +2767,7 @@ class VideoJumpAnalyzer(private val context: Context) {
                 useHeavyVar -> "Heavy-VAR-v18.1 (${resolvedCaps.backendName})"
                 else -> "Fast-Hybrid-v18.1 (${resolvedCaps.backendName})"
             }
-            val finalTrips = max(fusionEngine.totalTrips, neuralTripCount)
+            val finalTrips = if (miniVarSummary.ropelessVeto) 0 else max(fusionEngine.totalTrips, neuralTripCount)
             val wallTimeMs = ((System.nanoTime() - wallStartNs) / 1_000_000L).coerceAtLeast(1L)
             val realtimeFactor = wallTimeMs.toFloat() / finalDur.toFloat()
             val meanPoseMs = if (poseInferredFrames > 0) sumPoseMs / poseInferredFrames else 0f
@@ -2772,6 +2793,35 @@ class VideoJumpAnalyzer(private val context: Context) {
             )
             val savedLogPath = videoLogger?.autoSaveToDebugFolder(context)
             val savedLogFile = videoLogger?.exportToFile(context)
+            DevBlackBox.log(
+                pipe = "STUDIO",
+                event = "analysis_complete",
+                details = mapOf(
+                    "file" to fileName,
+                    "durMs" to finalDur,
+                    "rotDeg" to rotationDegrees,
+                    "backend" to resolvedCaps.backendName,
+                    "sidecarHit" to usedSidecarFastPath,
+                    "meanPoseMs" to meanPoseMs,
+                    "wallMs" to wallTimeMs,
+                    "rtf" to realtimeFactor,
+                    "jumps" to totalJumpsFinal,
+                    "trips" to finalTrips,
+                    "mvStatus" to miniVarSummary.status.name,
+                    "mvVeto" to miniVarSummary.ropelessVeto,
+                    "mvReason" to miniVarSummary.vetoReason,
+                    "pPose" to miniVarSummary.poseProb,
+                    "pEyes" to miniVarSummary.handleProb,
+                    "cEyes" to miniVarSummary.eyeScaleConfidence,
+                    "crops" to miniVarSummary.cropsSampled,
+                    "pEars" to miniVarSummary.whipProb,
+                    "cEars" to miniVarSummary.audioConfidence,
+                    "gateProb" to miniVarSummary.globalGateProb,
+                    "heapMb" to ((Runtime.getRuntime().totalMemory() - Runtime.getRuntime().freeMemory()) / (1024L * 1024L)),
+                    "nativeMb" to (android.os.Debug.getNativeHeapAllocatedSize() / (1024L * 1024L))
+                ),
+                urgentFlush = true
+            )
 
             val result = VideoAnalysisResult(
                 fileName = fileName,
@@ -2792,7 +2842,7 @@ class VideoJumpAnalyzer(private val context: Context) {
                 formTip = formSnap.coachingTip,
                 detectedBpm = finalBeatSnap.detectedBpm,
                 beatSyncScore = finalBeatSnap.beatSyncScore,
-                comboCount = kineticTrickCoach.comboCount,
+                comboCount = if (miniVarSummary.ropelessVeto) 0 else kineticTrickCoach.comboCount,
                 moveCounts = finalMoveCounts,
                 telemetryEvents = telemetryEvents,
                 telemetrySeries = richSeries,
