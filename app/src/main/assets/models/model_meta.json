@@ -1,0 +1,23 @@
+{
+  "model_version": "v22",
+  "experiment_id": "exp-075a",
+  "studio_arch": "v22_moderntcn_gru",
+  "live_arch": "jvx10_rglru",
+  "threshold": 0.55,
+  "active_weight": 0.65,
+  "min_refractory_ms": 100.0,
+  "min_kinematic_lift": 0.012,
+  "min_hip_lift": 0.012,
+  "min_distal_conf": 0.3,
+  "min_wrist_activity": 0.0,
+  "shuffle_veto_score_threshold": 5.5,
+  "shuffle_veto_min_ratio": 0.35,
+  "mini_var_enabled": true,
+  "mini_var_ropeless_veto_threshold": 0.18,
+  "mini_var_min_eye_scale_confidence": 0.35,
+  "mini_var_max_ears_for_veto": 0.35,
+  "mini_var_strong_eyes_override_threshold": 0.12,
+  "mini_var_strong_eyes_override_min_scale": 0.4,
+  "channel_schema_sha256": "2586920bb8dbc29e",
+  "studio_global_gate_threshold": 0.5
+}
