@@ -1073,7 +1073,7 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
                     pJump = liveNeural.jumpPeakProb,
                     pActive = liveNeural.activeSkippingProb,
                     jumps = metricsTracker.jumpCount,
-                    rpm = currentState.currentRpm,
+                    rpm = metricsTracker.getCurrentRpm(nowMs),
                     heapMb = heapMb,
                     nativeMb = nativeMb
                 )
