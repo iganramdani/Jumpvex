@@ -223,9 +223,9 @@ class Wave4AiHardeningTest {
         val d1 = engine.evaluateCandidate(
             candidate = JumpCandidate(peakTimeMs = 500L, landTimeMs = 620L, amplitude = 0.22f, ankleAlternation = 0.05f),
             audioHistory = audio,
-            hasAudio = true
+            useAudioFusion = true
         )
-        assertTrue(d1.acceptedCount >= 0)
+        assertTrue(d1.acceptedJumps >= 0)
     }
 
     @Test
