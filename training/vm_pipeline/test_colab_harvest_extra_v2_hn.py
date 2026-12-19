@@ -152,5 +152,27 @@ class TestKaggle5JobParallelHarvestV2(unittest.TestCase):
             loaded = tv.load_features_v18(out_dir / "extra_train_v2_hn_jvf8_24ch.jvxbin")
             self.assertEqual(len(loaded), 5)
 
+    def test_ai_global_var_quarantine_gate_and_onnx_sessions(self) -> None:
+        import kaggle_harvest_extra_v2_hn_shard as sh
+        # Strong Eyes suspect -> quarantined
+        q, reason = sh.should_quarantine_hard_neg(0.62, 0.85, 0.10, 0.50)
+        self.assertTrue(q)
+        self.assertIn("REF2_EYES", reason)
+        # Joint Eyes+Ears suspect -> quarantined
+        q, reason = sh.should_quarantine_hard_neg(0.45, 0.80, 0.55, 0.40)
+        self.assertTrue(q)
+        self.assertIn("REF2_REF3_JOINT", reason)
+        # Clean boxing/dance clip -> passes VAR
+        q, _ = sh.should_quarantine_hard_neg(0.12, 0.90, 0.08, 0.70)
+        self.assertFalse(q)
+        # Verify real repo ONNX Ref2 & Ref3 models load and run cleanly
+        s2, s3 = sh._get_worker_onnx_sessions(sh.DEFAULT_REF2_ONNX, sh.DEFAULT_REF3_ONNX)
+        self.assertIsNotNone(s2)
+        self.assertIsNotNone(s3)
+        out2 = s2.run(None, {s2.get_inputs()[0].name: np.zeros((2, 3, 96, 96), dtype=np.float32)})[0]
+        out3 = s3.run(None, {s3.get_inputs()[0].name: np.zeros((2, 2, 64, 64), dtype=np.float32)})[0]
+        self.assertEqual(out2.shape, (2, 1))
+        self.assertEqual(out3.shape, (2, 1))
+
 if __name__ == "__main__":
     unittest.main()

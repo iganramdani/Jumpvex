@@ -71,7 +71,7 @@ def build_shard_payload(username: str, shard_id: int, max_per_dataset: int = 300
     _, slug, title = SHARD_SPECS[shard_id]
     wrapper = (
         "import pathlib, subprocess, sys\n"
-        "subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', 'mediapipe', 'opencv-python-headless'], check=True)\n"
+        "subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', 'mediapipe', 'opencv-python-headless', 'onnxruntime'], check=True)\n"
         "repo = pathlib.Path('/tmp/Jumpvex')\n"
         f"subprocess.run(['git', 'clone', '--depth', '1', '{REPO_URL}', str(repo)], check=True)\n"
         f"subprocess.run([sys.executable, '-u', str(repo / 'training/vm_pipeline/kaggle_harvest_extra_v2_hn_shard.py'), "

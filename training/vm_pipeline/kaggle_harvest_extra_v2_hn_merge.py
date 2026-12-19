@@ -1,8 +1,12 @@
 #!/usr/bin/env python3
 """
 Merge 5 Kaggle CPU Shard Outputs (`shard_0..4_jvf8_24ch.jvxbin`) into one unified
-24-ch JVF8 Hard Negative v2 bundle (`extra_train_v2_hn_jvf8_24ch.jvxbin`,
-`extra_train_v2_hn_manifest.json`, `extra_train_v2_hn_targets.npz`).
+AI-Global-VAR-verified 24-ch JVF8 Hard Negative v2 bundle:
+  - `extra_train_v2_hn_jvf8_24ch.jvxbin`
+  - `extra_train_v2_hn_manifest.json`
+  - `extra_train_v2_hn_targets.npz`
+  - `extra_train_v2_hn_quarantine.json`
+  - `harvest_summary.json`
 """
 
 from __future__ import annotations
@@ -27,16 +31,24 @@ def merge_shard_directories(
     out_dir: Path,
     dataset_dir: Path | None = None,
 ) -> dict[str, Any]:
-    """Merge all discovered `shard_*_jvf8_24ch.jvxbin` files with 0-dup & 0-leak guards."""
+    """Merge all discovered `shard_*_jvf8_24ch.jvxbin` + quarantine logs with 0-dup & 0-leak guards."""
     forbidden = hv2.load_forbidden_stems(dataset_dir) if dataset_dir and dataset_dir.is_dir() else set()
     seen_stems: set[str] = set()
     records: list[dict[str, Any]] = []
     manifest_clips: list[dict[str, Any]] = []
+    quarantined_all: list[dict[str, Any]] = []
     source_stats: dict[str, int] = {}
 
     bin_files = sorted(search_root.rglob("shard_*_jvf8_24ch.jvxbin"))
     if not bin_files:
         raise FileNotFoundError(f"No shard_*_jvf8_24ch.jvxbin found under {search_root}")
+
+    for qf in sorted(search_root.rglob("shard_*_quarantine.json")):
+        try:
+            qdata = json.loads(qf.read_text(encoding="utf-8"))
+            quarantined_all.extend(qdata.get("clips", []))
+        except Exception:
+            pass
 
     for bf in bin_files:
         man_path = bf.with_name(bf.name.replace("_jvf8_24ch.jvxbin", "_manifest.json"))
@@ -72,10 +84,23 @@ def merge_shard_directories(
                     "ss_known": True,
                     "n_frames": int(len(r["ts"])),
                     "dur_s": dur_s,
+                    "ai_global_var_verified": bool(meta.get("ai_global_var_verified", False)),
+                    "ref2_handle_prob": meta.get("ref2_handle_prob"),
+                    "ref2_scale_conf": meta.get("ref2_scale_conf"),
+                    "ref3_whip_prob": meta.get("ref3_whip_prob"),
+                    "ref3_audio_conf": meta.get("ref3_audio_conf"),
                 }
             )
 
-    return hv2.pack_harvest_artifacts(out_dir, records, manifest_clips, source_stats)
+    summary = hv2.pack_harvest_artifacts(out_dir, records, manifest_clips, source_stats)
+    summary["quarantined_total"] = len(quarantined_all)
+    summary["ai_global_var_sop"] = "ref2_eyes_plus_ref3_ears_live_mp4"
+    hv2._atomic_write_json(
+        out_dir / "extra_train_v2_hn_quarantine.json",
+        {"quarantined_total": len(quarantined_all), "clips": quarantined_all},
+    )
+    hv2._atomic_write_json(out_dir / "harvest_summary.json", summary)
+    return summary
 
 
 def main(argv: list[str] | None = None) -> int:
