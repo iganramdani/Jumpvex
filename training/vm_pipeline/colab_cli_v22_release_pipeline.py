@@ -588,66 +588,72 @@ def main() -> int:
         tr_core = [core_records[i] for i in tr_idx]
         va_recs = [core_records[i] for i in va_idx]
         val_stems = {_norm_stem(r["name"]) for r in va_recs}
-        core_n_wins = len(tv.make_windows(tv.apply_reviewed_zero_jump_overrides(tr_core), neg_intervals=neg_intervals)[0])
-        ex_recs_fold, ex_tids_fold, ex_ws_fold = [], [], []
-        fold_jgt = dict(jgt_core_map)
-        for r, st_norm, t_id, sw, nw, canon, jgt_e in extra_items:
-            if st_norm in val_stems or st_norm in holdout_stems:
-                continue
-            ex_recs_fold.append(r)
-            ex_tids_fold.extend([t_id] * nw)
-            ex_ws_fold.extend([sw] * nw)
-            if jgt_e is not None and canon not in fold_jgt:
-                fold_jgt[canon] = jgt_e
-
         fold_tmp = tmp_root / f"fold_{fold_idx}"
         fold_tmp.mkdir(parents=True, exist_ok=True)
-        print(
-            f"\n--- Fold {fold_idx}/4 | Core={len(tr_core)} + ExtraClean={len(ex_recs_fold)} | "
-            f"Val={len(va_recs)} | epochs={ct['oof_epochs']} ---",
-            flush=True,
-        )
-        _, fold_studio, _, _ = tv.train(
-            tr_core + ex_recs_fold,
-            epochs=int(ct["oof_epochs"]),
-            seed=42 + fold_idx,
-            device="cuda",
-            val_records=va_recs,
-            neg_intervals=neg_intervals,
-            batch_size=int(ct["batch_size"]),
-            studio_only=True,
-            groups_map=groups_map,
-            jgt_distill_map=fold_jgt,
-            telemetry_dir=fold_tmp,
-            fold_index=fold_idx,
-            win_tier_ids=[0] * core_n_wins + ex_tids_fold,
-            win_tier_weights=[1.0] * core_n_wins + ex_ws_fold,
-            **hp,
-        )
-        fold_studio = fold_studio.eval().cpu()
+        if ckpt_p.is_file() and not oof_p.is_file():
+            print(f"[{time.time() - t0:5.1f}s] RESUME Fold {fold_idx} ckpt-only (computing missing OOF)", flush=True)
+            fold_studio = ese.load_studio_fold_model(ckpt_p, map_location="cpu", config_override=raw_cfg).eval().cpu()
+        else:
+            core_n_wins = len(tv.make_windows(tv.apply_reviewed_zero_jump_overrides(tr_core), neg_intervals=neg_intervals)[0])
+            ex_recs_fold, ex_tids_fold, ex_ws_fold = [], [], []
+            fold_jgt = dict(jgt_core_map)
+            for r, st_norm, t_id, sw, nw, canon, jgt_e in extra_items:
+                if st_norm in val_stems or st_norm in holdout_stems:
+                    continue
+                ex_recs_fold.append(r)
+                ex_tids_fold.extend([t_id] * nw)
+                ex_ws_fold.extend([sw] * nw)
+                if jgt_e is not None and canon not in fold_jgt:
+                    fold_jgt[canon] = jgt_e
 
-        local_ckpt = fold_tmp / f"studio_fold{fold_idx}.pt"
-        torch.save(
-            {
-                "fold_index": fold_idx,
-                "studio_state_dict": {k: v.detach().cpu() for k, v in fold_studio.state_dict().items()},
-                "model_config": {
-                    "in_ch": tv.NUM_CHANNELS,
-                    "out_ch": tv.NUM_OUTPUTS,
-                    "hidden": int(cm["studio_hidden"]),
-                    "studio_arch": str(cm["studio_arch"]),
-                    "use_top_gru": (str(cm["studio_arch"]) == "v22_moderntcn_gru"),
-                    "shuffle_veto_scale": float(cm["shuffle_veto_scale"]),
-                    "shuffle_veto_thresh": float(cm["shuffle_veto_thresh"]),
-                    "head_dropout": float(cm["head_dropout"]),
-                    "global_gatekeeper": bool(cm["global_gatekeeper"]),
-                    "gate_bias_scale": float(cm["gate_bias_scale"]),
-                    "studio_tslib_enhance": bool(cm["studio_tslib_enhance"]),
+            fold_tmp = tmp_root / f"fold_{fold_idx}"
+            fold_tmp.mkdir(parents=True, exist_ok=True)
+            print(
+                f"\n--- Fold {fold_idx}/4 | Core={len(tr_core)} + ExtraClean={len(ex_recs_fold)} | "
+                f"Val={len(va_recs)} | epochs={ct['oof_epochs']} ---",
+                flush=True,
+            )
+            _, fold_studio, _, _ = tv.train(
+                tr_core + ex_recs_fold,
+                epochs=int(ct["oof_epochs"]),
+                seed=42 + fold_idx,
+                device="cuda",
+                val_records=va_recs,
+                neg_intervals=neg_intervals,
+                batch_size=int(ct["batch_size"]),
+                studio_only=True,
+                groups_map=groups_map,
+                jgt_distill_map=fold_jgt,
+                telemetry_dir=fold_tmp,
+                fold_index=fold_idx,
+                win_tier_ids=[0] * core_n_wins + ex_tids_fold,
+                win_tier_weights=[1.0] * core_n_wins + ex_ws_fold,
+                **hp,
+            )
+            fold_studio = fold_studio.eval().cpu()
+
+            local_ckpt = fold_tmp / f"studio_fold{fold_idx}.pt"
+            torch.save(
+                {
+                    "fold_index": fold_idx,
+                    "studio_state_dict": {k: v.detach().cpu() for k, v in fold_studio.state_dict().items()},
+                    "model_config": {
+                        "in_ch": tv.NUM_CHANNELS,
+                        "out_ch": tv.NUM_OUTPUTS,
+                        "hidden": int(cm["studio_hidden"]),
+                        "studio_arch": str(cm["studio_arch"]),
+                        "use_top_gru": (str(cm["studio_arch"]) == "v22_moderntcn_gru"),
+                        "shuffle_veto_scale": float(cm["shuffle_veto_scale"]),
+                        "shuffle_veto_thresh": float(cm["shuffle_veto_thresh"]),
+                        "head_dropout": float(cm["head_dropout"]),
+                        "global_gatekeeper": bool(cm["global_gatekeeper"]),
+                        "gate_bias_scale": float(cm["gate_bias_scale"]),
+                        "studio_tslib_enhance": bool(cm["studio_tslib_enhance"]),
+                    },
                 },
-            },
-            local_ckpt,
-        )
-        _atomic_copy(local_ckpt, ckpt_p)
+                local_ckpt,
+            )
+            _atomic_copy(local_ckpt, ckpt_p)
 
         # Save raw OOF logits + length-weighted clip_gate_prob (Android StudioOnnxTemporalCore parity)
         local_logits: dict[str, np.ndarray] = {}
@@ -666,7 +672,7 @@ def main() -> int:
                     x_slice = torch.from_numpy(feats[None, lo:hi, :])
                     if getattr(fold_studio, "global_gatekeeper", False):
                         diag = fold_studio.forward_diagnostics(x_slice)
-                        logits[lo:hi] = diag["logits"][0].numpy().astype(np.float32)
+                        logits[lo:hi] = diag["final_logits"][0].numpy().astype(np.float32)
                         gp = diag.get("gate_prob")
                         if gp is not None:
                             g_val = float(gp.reshape(-1)[0].item())
@@ -732,8 +738,13 @@ def main() -> int:
         _atomic_write_json(oof_gate_path, {"schema_version": "jumpvex_oof_clip_gate_v1", "clip_gate_prob": oof_gate_map})
 
     jgt_root = jumpvex_drive_root / "jgt"
+    repo_var_oof = repo_dir / "training" / "experiments" / "logs" / "jgt_v13_var_oof"
     ref2_oof = jgt_root / "JGT_v13_Referee2_WristHandle_Out" / "jgt_v13_referee2_v2_oof.json"
+    if not ref2_oof.is_file():
+        ref2_oof = repo_var_oof / "jgt_v13_referee2_v2_oof.json"
     ref3_oof = jgt_root / "JGT_v13_Referee3_AudioWhip_Out" / "jgt_v13_referee3_oof.json"
+    if not ref3_oof.is_file():
+        ref3_oof = repo_var_oof / "jgt_v13_referee3_oof.json"
     dual_veto_oof = dvp.audit_oof_dual_veto(
         features_bin=core_bin,
         oof_scores_npz=oof_npz_path,
