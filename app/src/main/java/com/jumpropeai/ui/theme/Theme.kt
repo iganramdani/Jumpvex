@@ -48,7 +48,7 @@ private val JumpRopeDarkColorScheme = darkColorScheme(
     onSurfaceVariant = TextSecondary,
     outline = MidnightBorder,
     error = DangerSoft,
-    onError = Color.White
+    onError = DeepMidnight
 )
 
 @Composable

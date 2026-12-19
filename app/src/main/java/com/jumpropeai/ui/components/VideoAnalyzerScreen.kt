@@ -203,7 +203,6 @@ fun VideoAnalyzerScreen(
         label = "videoBadgeBounce"
     )
 
-    val hasCompletedPlayer = !isAnalyzing && result != null && result.sourceUri != null
 
     Column(
         modifier = modifier
@@ -382,9 +381,10 @@ fun VideoAnalyzerScreen(
                 }
             }
 
-            if (hasCompletedPlayer && result != null && result.sourceUri != null) {
+            val completedSourceUri = if (!isAnalyzing) result?.sourceUri else null
+            if (result != null && completedSourceUri != null) {
                 SyncedSlowMoVideoPlayer(
-                    sourceUri = result.sourceUri,
+                    sourceUri = completedSourceUri,
                     durationMs = result.durationMs,
                     poseFrames = result.poseFrames,
                     scrubTimeMs = scrubTimeMs,

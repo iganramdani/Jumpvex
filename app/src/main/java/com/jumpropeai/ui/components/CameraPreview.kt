@@ -105,6 +105,21 @@ fun CameraPreview(
         }
     }
 
+    // Release camera synchronously during composition commit when deactivated (e.g. OpticalHeartRateDialog opening)
+    DisposableEffect(isCameraActive) {
+        if (!isCameraActive) {
+            cameraHolder.guard.next()
+            cameraHolder.analysis?.clearAnalyzer()
+            cameraHolder.provider?.let { previous ->
+                cameraHolder.preview?.let { previous.unbind(it) }
+                cameraHolder.analysis?.let { previous.unbind(it) }
+            }
+            cameraHolder.preview = null
+            cameraHolder.analysis = null
+        }
+        onDispose { }
+    }
+
     LaunchedEffect(lensFacing, isCameraActive, isPreviewEnabled, lifecycleOwner) {
         val generation = cameraHolder.guard.next()
         val cameraProviderFuture = ProcessCameraProvider.getInstance(context)

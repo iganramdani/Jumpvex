@@ -38,6 +38,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -96,6 +97,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -123,6 +125,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.jumpropeai.BuildConfig
 import com.jumpropeai.ai.DetectorStatus
@@ -268,11 +273,30 @@ fun JumpRopeScreen(viewModel: JumpRopeViewModel) {
         }
     }
 
+    val lifecycleOwner = LocalLifecycleOwner.current
     var hasCameraPermission by remember {
         mutableStateOf(
             ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
                 PackageManager.PERMISSION_GRANTED
         )
+    }
+
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                hasCameraPermission = ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.CAMERA
+                ) == PackageManager.PERMISSION_GRANTED
+                val micGranted = ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.RECORD_AUDIO
+                ) == PackageManager.PERMISSION_GRANTED
+                viewModel.onAudioPermissionResult(micGranted)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     val permissionsLauncher = rememberLauncherForActivityResult(
@@ -702,21 +726,8 @@ private fun DynamicRingLiveHud(
                 if (mod == 0) 1f else mod.toFloat() / interval.toFloat()
             }
         }
-        else -> progress.progressFraction.coerceIn(0f, 1f)
+        else -> safeUnitFraction(progress.progressFraction)
     }
-    val animatedRingProgress by animateFloatAsState(
-        targetValue = rawRingProgress,
-        animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing),
-        label = "ringProgress"
-    )
-    val countScale by animateFloatAsState(
-        targetValue = if (metrics.isAirborne) 1.06f else 1f,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = Spring.StiffnessMedium
-        ),
-        label = "ringCountBounce"
-    )
 
     Box(
         modifier = Modifier
@@ -767,17 +778,18 @@ private fun DynamicRingLiveHud(
         }
 
         // 4. Subtle Top & Bottom Deep Midnight Vignette for crisp legibility
+        val hudVignetteBrush = remember {
+            Brush.verticalGradient(
+                0.0f to DeepMidnight.copy(alpha = 0.56f),
+                0.28f to Color.Transparent,
+                0.68f to Color.Transparent,
+                1.0f to DeepMidnight.copy(alpha = 0.72f)
+            )
+        }
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        0.0f to DeepMidnight.copy(alpha = 0.56f),
-                        0.28f to Color.Transparent,
-                        0.68f to Color.Transparent,
-                        1.0f to DeepMidnight.copy(alpha = 0.72f)
-                    )
-                )
+                .background(hudVignetteBrush)
         )
 
         // 5. Camera-Free Minimalist Backdrop (Audio-Only or Pocket IMU)
@@ -807,6 +819,7 @@ private fun DynamicRingLiveHud(
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
+                .displayCutoutPadding()
                 .padding(horizontal = 20.dp, vertical = 14.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
@@ -1035,7 +1048,7 @@ private fun DynamicRingLiveHud(
                             )
                             Spacer(Modifier.height(6.dp))
                             LinearProgressIndicator(
-                                progress = { uiState.gestureHoldProgress.coerceIn(0f, 1f) },
+                                progress = { safeUnitFraction(uiState.gestureHoldProgress) },
                                 color = IceMint,
                                 trackColor = MidnightElevated,
                                 strokeCap = StrokeCap.Round,
@@ -1096,10 +1109,9 @@ private fun DynamicRingLiveHud(
 
             DynamicProgressRingCounter(
                 jumpCount = metrics.jumpCount,
-                progress = animatedRingProgress,
+                targetProgress = rawRingProgress,
                 subLabel = ringSubLabel,
-                isAirborne = metrics.isAirborne,
-                scaleFactor = countScale
+                isAirborne = metrics.isAirborne
             )
 
             // Clean Two-Tone Live AI Trick, Form Coach & Beat-Sync Pill (visible once moving)
@@ -1298,7 +1310,7 @@ private fun DynamicRingLiveHud(
                 ) {
                     // Left slot: Reset (when paused with progress) OR quick 3s/5s/8s Countdown pill (when idle)
                     Box(
-                        modifier = Modifier.width(72.dp),
+                        modifier = Modifier.defaultMinSize(minWidth = 72.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         if (!uiState.isSessionRunning && uiState.hasActiveProgress) {
@@ -1338,7 +1350,8 @@ private fun DynamicRingLiveHud(
                                         },
                                         color = if (uiState.startCountdownDurationSec > 0) TextPrimary else TextSecondary,
                                         fontSize = 13.sp,
-                                        fontWeight = FontWeight.Bold
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1
                                     )
                                 }
                             }
@@ -1392,7 +1405,7 @@ private fun DynamicRingLiveHud(
             if (uiState.isSessionRunning && !uiState.isControlsVisible && !uiState.isCountingDown) {
                 Text(
                     text = "Tap screen to show toolbar",
-                    color = TextSecondary.copy(alpha = 0.65f),
+                    color = TextPrimary.copy(alpha = 0.82f),
                     fontSize = 12.sp,
                     modifier = Modifier
                         .navigationBarsPadding()
@@ -1412,14 +1425,29 @@ private fun DynamicRingLiveHud(
     }
 }
 
+internal fun safeUnitFraction(value: Float): Float =
+    if (value.isFinite()) value.coerceIn(0f, 1f) else 0f
+
 @Composable
 private fun DynamicProgressRingCounter(
     jumpCount: Int,
-    progress: Float,
+    targetProgress: Float,
     subLabel: String,
-    isAirborne: Boolean,
-    scaleFactor: Float
+    isAirborne: Boolean
 ) {
+    val progress by animateFloatAsState(
+        targetValue = safeUnitFraction(targetProgress),
+        animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing),
+        label = "ringProgress"
+    )
+    val scaleFactor by animateFloatAsState(
+        targetValue = if (isAirborne) 1.06f else 1f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMedium
+        ),
+        label = "ringCountBounce"
+    )
     val density = LocalDensity.current
     val strokePx = remember(density) { with(density) { 7.5.dp.toPx() } }
     val glowStrokePx = remember(density) { with(density) { 18.dp.toPx() } }
@@ -1460,7 +1488,7 @@ private fun DynamicProgressRingCounter(
                 style = ringStroke
             )
 
-            val sweep = (progress.coerceIn(0f, 1f) * 360f).coerceAtLeast(if (jumpCount > 0) 6f else 0f)
+            val sweep = (safeUnitFraction(progress) * 360f).coerceAtLeast(if (jumpCount > 0) 6f else 0f)
             if (sweep > 0f) {
                 // Soft Ice Mint outer halo on active arc
                 drawArc(
@@ -1565,8 +1593,10 @@ private fun LiveCoachingBanner(
     modifier: Modifier = Modifier
 ) {
     val lastCue = remember { mutableStateOf<LiveCoachingCue?>(null) }
-    if (cue != null) {
-        lastCue.value = cue
+    SideEffect {
+        if (cue != null) {
+            lastCue.value = cue
+        }
     }
     val displayCue = cue ?: lastCue.value
 
@@ -1814,7 +1844,7 @@ private fun EcoModeOverlay(
         ) {
             Text(
                 text = "AMOLED ECO MODE",
-                color = IceMint.copy(alpha = 0.55f),
+                color = IceMint.copy(alpha = 0.72f),
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Bold,
                 letterSpacing = 2.sp
@@ -1860,7 +1890,7 @@ private fun EcoModeOverlay(
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
                                 imageVector = if (uiState.isSessionRunning) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                contentDescription = "Pause",
+                                contentDescription = if (uiState.isSessionRunning) "Pause" else "Resume",
                                 tint = IceMint,
                                 modifier = Modifier.size(28.dp)
                             )
@@ -1906,7 +1936,7 @@ private fun EcoModeOverlay(
             Spacer(Modifier.height(22.dp))
             Text(
                 text = if (isEcoAwake) "Controls auto-hide in 4s" else "Tap screen to reveal controls",
-                color = TextSecondary.copy(alpha = 0.52f),
+                color = TextSecondary.copy(alpha = 0.82f),
                 fontSize = 12.sp
             )
         }
