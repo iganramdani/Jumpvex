@@ -1,7 +1,6 @@
 package com.jumpropeai.ai.signal
 
 import com.jumpropeai.ai.BodyLandmark
-import com.jumpropeai.ai.FeatureFrame
 import com.jumpropeai.ai.LandmarkPoint
 import com.jumpropeai.ai.PoseFrame
 import com.jumpropeai.ai.pose.GateDecision

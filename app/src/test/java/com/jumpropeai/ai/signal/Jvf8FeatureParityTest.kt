@@ -1,7 +1,6 @@
 package com.jumpropeai.ai.signal
 
 import com.jumpropeai.ai.BodyLandmark
-import com.jumpropeai.ai.FeatureFrame
 import com.jumpropeai.ai.LandmarkPoint
 import com.jumpropeai.ai.PoseFrame
 import com.jumpropeai.ai.pose.PoseCapabilities
@@ -104,7 +103,7 @@ class Jvf8FeatureParityTest {
                     val tol = if (ch in ONE_EURO_CHANNELS) ONE_EURO_REGIME_TOL else STRICT_TOL
                     val diff = abs(got - exp)
                     assertTrue(
-                        "Frame $frameCount ch[$ch] (${KinematicSignalExtractor.CHANNEL_NAMES[ch]}) parity drift: " +
+                        "Frame $frameCount ch[$ch] (${FeatureFrame.CHANNEL_NAMES[ch]}) parity drift: " +
                             "kotlin=$got python=$exp diff=$diff tol=$tol",
                         diff <= tol
                     )
