@@ -212,7 +212,7 @@ def stage_repcount_jumprope_only(
     work_dir.mkdir(parents=True, exist_ok=True)
     archive_path = work_dir / "repcount_pose_archive"
 
-    downloaded = gdown.download(id=gdrive_file_id, output=str(archive_path), quiet=False, fuzzy=True)
+    downloaded = gdown.download(f"https://drive.google.com/uc?id={gdrive_file_id}", str(archive_path), quiet=False)
     if not downloaded or not Path(downloaded).is_file():
         raise RuntimeError(f"gdown failed to download RepCount archive id={gdrive_file_id}")
     arc = Path(downloaded)

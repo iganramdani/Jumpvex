@@ -132,5 +132,48 @@ class TestGhaHarvestMultiPos4Ref(unittest.TestCase):
             self.assertIn(token, txt, f"Missing expected workflow token: {token}")
 
 
+    def test_stage_repcount_jumprope_only_filters_zip_and_avoids_fuzzy_kwarg(self) -> None:
+        import json
+        import sys
+        import zipfile
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            out_dir = root / "staged"
+            seen_kwargs: dict[str, object] = {}
+
+            def fake_download(url: str, output: str, quiet: bool = False, **kwargs: object) -> str:
+                seen_kwargs.update(kwargs)
+                self.assertIn("drive.google.com/uc?id=TEST_ID", url)
+                zip_out = Path(output)
+                with zipfile.ZipFile(zip_out, "w") as zf:
+                    zf.writestr(
+                        "RepCount_pose/annotation/video_train.csv",
+                        "type,name,L1,L2,L3,L4\njump_rope,jr_01.mp4,10,20,30,40\njump_jacks,jj_01.mp4,5,15,25,35\n",
+                    )
+                    zf.writestr("RepCount_pose/video/train/jr_01.mp4", b"fake-jr-mp4")
+                    zf.writestr("RepCount_pose/video/train/jj_01.mp4", b"fake-jj-mp4")
+                return str(zip_out)
+
+            fake_gdown = types.SimpleNamespace(download=fake_download)
+            prev = sys.modules.get("gdown")
+            sys.modules["gdown"] = fake_gdown  # type: ignore[assignment]
+            try:
+                idx_p = mp_mod.stage_repcount_jumprope_only(out_dir, gdrive_file_id="TEST_ID")
+            finally:
+                if prev is None:
+                    sys.modules.pop("gdown", None)
+                else:
+                    sys.modules["gdown"] = prev
+
+            self.assertEqual(seen_kwargs, {})
+            meta = json.loads(idx_p.read_text(encoding="utf-8"))
+            self.assertEqual(meta["total_jumprope_videos"], 1)
+            self.assertEqual(meta["clips"][0]["orig_name"], "jr_01.mp4")
+            self.assertEqual(meta["clips"][0]["rep_mid_frames"], [15.0, 35.0])
+            self.assertTrue((out_dir / "videos" / "jr_01.mp4").is_file())
+            self.assertFalse((out_dir / "videos" / "jj_01.mp4").exists())
+
+
 if __name__ == "__main__":
     unittest.main()
