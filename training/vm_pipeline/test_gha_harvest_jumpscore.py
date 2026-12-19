@@ -78,5 +78,22 @@ class TestGhaHarvestJumpScore4Ref(unittest.TestCase):
             self.assertIn(needle, txt)
 
 
+
+    def test_extract_matching_members_from_zip_handles_nested_paths(self) -> None:
+        import tempfile, zipfile
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            zp = td_p / "videos.zip"
+            with zipfile.ZipFile(zp, "w") as zf:
+                zf.writestr("JumpScore/videos/aaa111.mp4", b"video-a")
+                zf.writestr("videos/bbb222.mp4", b"video-b")
+                zf.writestr("videos/ccc333.mp4", b"video-c")
+            got = js_mod.extract_matching_members_from_zip(
+                zp, ["videos/aaa111.mp4", "videos/ccc333.mp4"], td_p / "out"
+            )
+            self.assertEqual(set(got.keys()), {"videos/aaa111.mp4", "videos/ccc333.mp4"})
+            self.assertEqual(got["videos/aaa111.mp4"].read_bytes(), b"video-a")
+            self.assertEqual(got["videos/ccc333.mp4"].read_bytes(), b"video-c")
+
 if __name__ == "__main__":
     unittest.main()

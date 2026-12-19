@@ -31,6 +31,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+import zipfile
 from pathlib import Path
 from typing import Any
 
@@ -178,6 +179,79 @@ def evaluate_jumpscore_binary_gate(
     return True, "GOLD_POSITIVE_4REF_JUMPSCORE_VERIFIED"
 
 
+
+def extract_matching_members_from_zip(
+    zip_path: Path,
+    wanted_rel_paths: list[str],
+    dest_dir: Path,
+) -> dict[str, Path]:
+    """Extract only this shard's wanted video files from a HuggingFace zip archive (exact or basename match)."""
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    wanted_by_norm = {p.lstrip("./"): p for p in wanted_rel_paths}
+    wanted_by_base = {Path(p).name: p for p in wanted_rel_paths}
+    extracted: dict[str, Path] = {}
+
+    with zipfile.ZipFile(zip_path, "r") as zf:
+        for info in zf.infolist():
+            if info.is_dir():
+                continue
+            norm = info.filename.lstrip("./")
+            base = Path(norm).name
+            orig_key = wanted_by_norm.get(norm) or wanted_by_base.get(base)
+            if orig_key is None or orig_key in extracted:
+                continue
+            out_p = dest_dir / base
+            with zf.open(info, "r") as src, open(out_p, "wb") as dst:
+                shutil.copyfileobj(src, dst)
+            extracted[orig_key] = out_p
+            if len(extracted) >= len(wanted_rel_paths):
+                break
+    return extracted
+
+
+def stage_shard_videos_from_hf(
+    repo_id: str,
+    shard_rows: list[dict[str, Any]],
+    stage_dir: Path,
+) -> dict[str, Path]:
+    """Stage only this shard's MP4 clips from HF (supports both loose files and zipped video archives)."""
+    from huggingface_hub import HfApi, hf_hub_download
+
+    stage_dir.mkdir(parents=True, exist_ok=True)
+    wanted = [str(r["video_path"]) for r in shard_rows if str(r.get("video_path", "")).strip()]
+    if not wanted:
+        return {}
+
+    repo_files = set(HfApi().list_repo_files(repo_id=repo_id, repo_type="dataset"))
+    staged: dict[str, Path] = {}
+
+    # Fast path: loose files exist directly in repo
+    loose_matches = [w for w in wanted if w in repo_files]
+    if loose_matches:
+        for w in loose_matches:
+            lp = Path(hf_hub_download(repo_id=repo_id, filename=w, repo_type="dataset", local_dir=str(stage_dir)))
+            staged[w] = lp
+        return staged
+
+    # Archive path: JumpScore stores videos inside a .zip archive (e.g. 3.64 GB zip)
+    zip_candidates = sorted(f for f in repo_files if f.lower().endswith(".zip"))
+    if not zip_candidates:
+        raise FileNotFoundError(f"No matching video files or .zip archives found in {repo_id}")
+
+    for zname in zip_candidates:
+        dl_dir = stage_dir / "_dl_zip"
+        dl_dir.mkdir(parents=True, exist_ok=True)
+        zpath = Path(hf_hub_download(repo_id=repo_id, filename=zname, repo_type="dataset", local_dir=str(dl_dir)))
+        try:
+            got = extract_matching_members_from_zip(zpath, [w for w in wanted if w not in staged], stage_dir)
+            staged.update(got)
+        finally:
+            shutil.rmtree(dl_dir, ignore_errors=True)
+        if len(staged) >= len(wanted):
+            break
+    return staged
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="GHA 20-Job CPU Swarm Full 4-Referee VAR JumpScore Harvester")
     parser.add_argument("--fetch-ref4-only", action="store_true")
@@ -248,6 +322,13 @@ def main(argv: list[str] | None = None) -> int:
         flush=True,
     )
 
+    stage_dir = tmp_root / "staged_mp4"
+    staged_videos = stage_shard_videos_from_hf(HF_REPO_ID, shard_rows, stage_dir)
+    print(
+        f"[{time.time() - t0:6.1f}s] Staged {len(staged_videos)}/{len(shard_rows)} shard MP4s from {HF_REPO_ID}",
+        flush=True,
+    )
+
     records: list[dict[str, Any]] = []
     targets_map: dict[str, np.ndarray] = {}
     quarantine_rows: list[dict[str, Any]] = []
@@ -263,15 +344,11 @@ def main(argv: list[str] | None = None) -> int:
 
         clip_tmp = tmp_root / f"c_{idx:04d}"
         clip_tmp.mkdir(parents=True, exist_ok=True)
+        local_mp4: Path | None = None
         try:
-            local_mp4 = Path(
-                hf_hub_download(
-                    repo_id=HF_REPO_ID,
-                    filename=rel_vpath,
-                    repo_type="dataset",
-                    local_dir=str(clip_tmp),
-                )
-            )
+            local_mp4 = staged_videos.get(rel_vpath)
+            if local_mp4 is None or not local_mp4.is_file():
+                raise FileNotFoundError(f"Staged video missing for {rel_vpath}")
             tsv_path = clip_tmp / f"{local_mp4.stem}.tsv"
             wav_path = clip_tmp / f"{local_mp4.stem}.wav"
 
@@ -363,6 +440,8 @@ def main(argv: list[str] | None = None) -> int:
                 sample_errors.append(msg)
                 print(f"[{time.time() - t0:6.1f}s] ERR: {msg}", flush=True)
         finally:
+            if local_mp4 is not None:
+                local_mp4.unlink(missing_ok=True)
             shutil.rmtree(clip_tmp, ignore_errors=True)
             if idx % 3 == 0:
                 gc.collect()
