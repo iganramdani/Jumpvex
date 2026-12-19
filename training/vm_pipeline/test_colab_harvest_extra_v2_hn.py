@@ -174,5 +174,69 @@ class TestKaggle5JobParallelHarvestV2(unittest.TestCase):
         self.assertEqual(out2.shape, (2, 1))
         self.assertEqual(out3.shape, (2, 1))
 
+    def test_discover_mounted_tasks_nested_kaggle_datasets_path(self) -> None:
+        import kaggle_harvest_extra_v2_hn_shard as sh
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            for rel in (
+                "datasets/hasyimabdillah/workoutfitness-video/jumping_jacks/a.mp4",
+                "datasets/hasyimabdillah/workoutfitness-video/jump_rope/skip.mp4",
+                "datasets/ziya07/multimodal-dance-motion-analysis-dataset/d1.mp4",
+                "datasets/piotrstefaskiue/olympic-boxing-punch-classification-video-dataset/b1.mp4",
+            ):
+                fp = root / rel
+                fp.parent.mkdir(parents=True, exist_ok=True)
+                fp.write_bytes(b"fake")
+            tasks = sh.discover_mounted_tasks(root, max_per_dataset=300)
+            tags = [t[0] for t in tasks]
+            self.assertEqual(sorted(tags), ["dance_footwork_hn", "olympic_boxing_hn", "workoutfitness_hn"])
+
+    def test_run_ai_global_var_on_mp4_end_to_end(self) -> None:
+        import cv2
+        import wave
+        import kaggle_harvest_extra_v2_hn_shard as sh
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            mp4_p = td_p / "synth_box.mp4"
+            fourcc = cv2.VideoWriter_fourcc(*"mp4v")
+            vw = cv2.VideoWriter(str(mp4_p), fourcc, 30.0, (160, 160))
+            for i in range(60):
+                frame = np.full((160, 160, 3), (i * 3) % 255, dtype=np.uint8)
+                vw.write(frame)
+            vw.release()
+
+            # Write matching 17-landmark TSV and 16 kHz WAV
+            tsv_lines = ["# synth tsv\n"]
+            for i in range(60):
+                ts_ms = int(round(i * 1000.0 / 30.0))
+                toks = [str(ts_ms)]
+                coords = {
+                    "LEFT_SHOULDER": (0.42, 0.30), "RIGHT_SHOULDER": (0.58, 0.30),
+                    "LEFT_ELBOW": (0.36, 0.45), "RIGHT_ELBOW": (0.64, 0.45),
+                    "LEFT_WRIST": (0.32, 0.56), "RIGHT_WRIST": (0.68, 0.56),
+                    "LEFT_HIP": (0.44, 0.62), "RIGHT_HIP": (0.56, 0.62),
+                }
+                for name, _ in hv2.LM_SPEC:
+                    lx, ly = coords.get(name, (0.50, 0.50))
+                    toks.append(f"{name}:{lx * 320.0:.2f},{ly * 240.0:.2f},0.950,0.00")
+                tsv_lines.append("\t".join(toks) + "\n")
+            (td_p / "synth_box.tsv").write_text("".join(tsv_lines), encoding="utf-8")
+
+            sr = 16000
+            t_arr = np.arange(sr * 2, dtype=np.float32) / sr
+            sig = (np.sin(2.0 * np.pi * 440.0 * t_arr) * 8000.0).astype(np.int16)
+            with wave.open(str(td_p / "synth_box.wav"), "wb") as wf:
+                wf.setnchannels(1)
+                wf.setsampwidth(2)
+                wf.setframerate(sr)
+                wf.writeframes(sig.tobytes())
+
+            res = sh.run_ai_global_var_on_mp4(mp4_p, td_p, sh.DEFAULT_REF2_ONNX, sh.DEFAULT_REF3_ONNX)
+            self.assertGreater(res["ref2_valid_crops"], 0)
+            self.assertIsNotNone(res["ref2_handle_prob"])
+            self.assertTrue(0.0 <= res["ref2_handle_prob"] <= 1.0)
+            self.assertIsNotNone(res["ref3_whip_prob"])
+            self.assertTrue(0.0 <= res["ref3_whip_prob"] <= 1.0)
+
 if __name__ == "__main__":
     unittest.main()

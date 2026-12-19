@@ -290,8 +290,11 @@ def extract_pose_tsv_from_video(
                 toks = [str(ts_ms)]
                 for name, idx in LM_SPEC:
                     lm = lms[idx]
-                    vis = float(getattr(lm, "visibility", 1.0) or 0.0)
-                    toks.append(f"{name}:{lm.x:.5f},{lm.y:.5f},{lm.z:.5f},{vis:.4f}")
+                    x_px = float(lm.x) * float(eff_w)
+                    y_px = float(lm.y) * float(eff_h)
+                    z_px = float(lm.z) * float(eff_w)
+                    vis = float(getattr(lm, "visibility", 0.0) or 0.0)
+                    toks.append(f"{name}:{x_px:.2f},{y_px:.2f},{vis:.3f},{z_px:.2f}")
                 lines.append("\t".join(toks) + "\n")
                 valid_frames += 1
             frame_idx += 1

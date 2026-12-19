@@ -117,7 +117,7 @@ def run_ai_global_var_on_mp4(
     if sess2 is not None:
         crop_res = r2_mod.extract_wrist_crops_for_video(vpath, poses_dir=tmp_dir)
         valid_crops = int(crop_res.crops_rgb.shape[0]) if crop_res.crops_rgb is not None else 0
-        scale_conf = float(crop_res.scale_confidence)
+        scale_conf = float(r2_mod.compute_scale_confidence(float(crop_res.wrist_crop_px_median)))
         if valid_crops > 0:
             x2 = np.transpose(crop_res.crops_rgb, (0, 3, 1, 2)).astype(np.float32) / 255.0
             in_name2 = sess2.get_inputs()[0].name
@@ -161,6 +161,23 @@ def select_shard_items(items: list[Any], shard_id: int, num_shards: int) -> list
     return [item for idx, item in enumerate(items) if idx % num_shards == shard_id]
 
 
+def _find_dataset_dirs_depth3(input_root: Path) -> list[Path]:
+    """Find mounted Kaggle dataset dirs at depth 1..3 (handles /kaggle/input/datasets/<owner>/<slug>)."""
+    found: list[Path] = []
+    for p1 in sorted(input_root.iterdir()):
+        if not p1.is_dir():
+            continue
+        found.append(p1)
+        for p2 in sorted(p1.iterdir()):
+            if not p2.is_dir():
+                continue
+            found.append(p2)
+            for p3 in sorted(p2.iterdir()):
+                if p3.is_dir():
+                    found.append(p3)
+    return found
+
+
 def discover_mounted_tasks(
     input_root: Path = KAGGLE_INPUT_ROOT,
     max_per_dataset: int = 300,
@@ -170,25 +187,26 @@ def discover_mounted_tasks(
     if not input_root.is_dir():
         return tasks
 
+    all_dirs = _find_dataset_dirs_depth3(input_root)
     matched_dirs: set[Path] = set()
     for folder_hint, tag, cap, max_dur in SOURCE_FOLDER_HINTS:
-        cand_dirs = [
-            d for d in sorted(input_root.iterdir())
-            if d.is_dir() and folder_hint in d.name.lower()
-        ]
+        cand_dirs = [d for d in all_dirs if folder_hint in d.name.lower()]
         for ds_dir in cand_dirs:
+            if any(ds_dir.is_relative_to(m) for m in matched_dirs):
+                continue
             matched_dirs.add(ds_dir)
             vids = hv2.discover_candidate_videos(ds_dir, max_clips=min(cap, max_per_dataset))
             for vp in vids:
                 tasks.append((tag, ds_dir, vp, max_dur))
 
-    for ds_dir in sorted(input_root.iterdir()):
-        if not ds_dir.is_dir() or ds_dir in matched_dirs:
-            continue
-        tag = f"kaggle_{ds_dir.name[:24].lower().replace('-', '_')}"
-        vids = hv2.discover_candidate_videos(ds_dir, max_clips=max_per_dataset)
-        for vp in vids:
-            tasks.append((tag, ds_dir, vp, 25.0))
+    if not matched_dirs:
+        for ds_dir in sorted(input_root.iterdir()):
+            if not ds_dir.is_dir():
+                continue
+            tag = f"kaggle_{ds_dir.name[:24].lower().replace('-', '_')}"
+            vids = hv2.discover_candidate_videos(ds_dir, max_clips=max_per_dataset)
+            for vp in vids:
+                tasks.append((tag, ds_dir, vp, 25.0))
 
     return tasks
 
@@ -310,6 +328,7 @@ def main(argv: list[str] | None = None) -> int:
     records: list[dict[str, Any]] = []
     manifest_clips: list[dict[str, Any]] = []
     quarantined_clips: list[dict[str, Any]] = []
+    sample_errors: list[str] = []
     stats_by_tag: dict[str, dict[str, int]] = {}
 
     with concurrent.futures.ProcessPoolExecutor(max_workers=max(1, args.workers)) as pool:
@@ -362,6 +381,10 @@ def main(argv: list[str] | None = None) -> int:
                 st["bad"] += 1
             else:
                 st["err"] += 1
+                if len(sample_errors) < 5:
+                    reason = str(res.get("reason", "unknown"))
+                    sample_errors.append(f"{res.get('stem')}: {reason}")
+                    print(f"[{time.time() - t0:6.1f}s] ERR sample: {res.get('stem')}: {reason}", flush=True)
 
             if idx % 20 == 0 or idx == len(jobs):
                 print(
@@ -415,6 +438,7 @@ def main(argv: list[str] | None = None) -> int:
         "jvxbin_bytes": bin_path.stat().st_size,
         "elapsed_s": round(time.time() - t0, 1),
         "stats_by_tag": stats_by_tag,
+        "sample_errors": sample_errors,
     }
     (args.out_dir / f"shard_{args.shard}_summary.json").write_text(
         json.dumps(summary, indent=2), encoding="utf-8"
