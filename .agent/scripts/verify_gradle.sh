@@ -44,7 +44,7 @@ trap 'rm -f "$TMP_LOG"' EXIT
 
 if command -v flock >/dev/null 2>&1; then
   REPO_HASH="$(printf '%s' "$PWD" | md5sum | cut -d' ' -f1)"
-  LOCK_FILE="${JUMPVEX_GRADLE_LOCK:-/tmp/jumpvex-gradle-${REPO_HASH}.lock}"
+  LOCK_FILE="${JUMPVEX_GRADLE_LOCK:-${TMPDIR:-/tmp}/jumpvex-gradle-${REPO_HASH}.lock}"
   exec 9>"$LOCK_FILE"
   flock 9
 fi

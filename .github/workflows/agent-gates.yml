@@ -8,12 +8,16 @@ on:
       - "training/vm_pipeline/**"
       - "app/src/main/java/**"
       - "app/src/main/rust/**"
+      - "app/src/main/assets/models/**"
+      - "app/src/test/**"
   pull_request:
     paths:
       - ".agent/**"
       - "training/vm_pipeline/**"
       - "app/src/main/java/**"
       - "app/src/main/rust/**"
+      - "app/src/main/assets/models/**"
+      - "app/src/test/**"
 
 jobs:
   agent-verification:
@@ -36,4 +40,4 @@ jobs:
       - name: Run Zero-GC & Schema Parity Gates
         run: |
           python3 .agent/scripts/check_zero_gc.py
-          python3 .agent/scripts/verify_schema_parity.py
+          python3 .agent/scripts/verify_schema_parity.py --check-map

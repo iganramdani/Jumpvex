@@ -27,7 +27,7 @@ android {
     }
 
     androidResources {
-        noCompress += listOf("task", "tflite", "onnx", "jvxmodel", "jvx8", "jvx9")
+        noCompress += listOf("task", "tflite", "onnx", "jvxmodel", "jvx8", "jvx9", "jvx10")
     }
 
     packaging {
@@ -193,7 +193,7 @@ val buildRustCoreArm64 by tasks.registering(Exec::class) {
     }
     environment(
         "RUSTFLAGS",
-        "-C link-arg=-Wl,-z,max-page-size=16384 -C target-feature=+neon,+fp-armv8"
+        "-C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,-z,relro,-z,now -C target-feature=+neon,+fp-armv8"
     )
     commandLine(
         "cargo", "ndk",

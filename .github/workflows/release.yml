@@ -15,6 +15,7 @@ jobs:
   build-and-test:
     name: Unit Tests & APK Build
     runs-on: ubuntu-latest
+    timeout-minutes: 30
 
     steps:
       - name: Checkout Repository
@@ -47,6 +48,7 @@ jobs:
 
       - name: Test Rust Core & Build arm64-v8a libjumpvex_core.so (16 KB Page Aligned)
         run: |
+          set -euo pipefail
           cargo test --manifest-path app/src/main/rust/Cargo.toml
           NDK_PATH="${ANDROID_NDK_HOME:-${ANDROID_NDK_LATEST_HOME:-}}"
           if [ -z "$NDK_PATH" ] && [ -n "${ANDROID_HOME:-}" ] && [ -d "${ANDROID_HOME}/ndk" ]; then
@@ -63,7 +65,7 @@ jobs:
           mkdir -p app/src/main/jniLibs/arm64-v8a
           CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CC_AARCH64" \
           CARGO_TARGET_AARCH64_LINUX_ANDROID_AR="$AR_AARCH64" \
-          CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384 -C target-feature=+neon,+fp-armv8" \
+          CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,-z,relro,-z,now -C target-feature=+neon,+fp-armv8" \
           CC_aarch64_linux_android="$CC_AARCH64" \
           AR_aarch64_linux_android="$AR_AARCH64" \
             cargo build \
@@ -76,7 +78,18 @@ jobs:
           test -f "$SO_PATH"
           ls -lh "$SO_PATH"
           if command -v readelf >/dev/null 2>&1; then
-            readelf -l "$SO_PATH" | grep -E "LOAD|0x4000" || true
+            PHDRS="$(readelf -lW "$SO_PATH")"
+            echo "$PHDRS" | grep -E "LOAD|GNU_RELRO|0x4000"
+            if ! echo "$PHDRS" | grep -q "GNU_RELRO"; then
+              echo "ERROR: libjumpvex_core.so missing GNU_RELRO hardening"
+              exit 1
+            fi
+            if echo "$PHDRS" | awk '/^[[:space:]]*LOAD/ { if ($NF != "0x4000") exit 1 }'; then
+              echo "ELF 16 KB (0x4000) LOAD alignment verified."
+            else
+              echo "ERROR: libjumpvex_core.so has LOAD segment not aligned to 16 KB (0x4000)"
+              exit 1
+            fi
           fi
 
       - name: Setup Gradle Cache
@@ -105,6 +118,7 @@ jobs:
 
       - name: Stage Release Artifacts & SHA-256 Checksums
         run: |
+          set -euo pipefail
           mkdir -p dist
           VERSION_TAG="${GITHUB_REF_NAME}"
           if [[ "$VERSION_TAG" != v* ]]; then

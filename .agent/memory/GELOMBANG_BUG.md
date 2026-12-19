@@ -76,6 +76,6 @@ Single source of truth for the MECE 8-wave full-app bug-hunting and zero-regress
 - [ ] **Wave 7C — Shared UI Components (~4,500-5,500 LOC — Gemini Carbon Sub-Wave):**
   - Scope: `ui/components/` (11 files).
   - Focus: Zero-GC Canvas animations, recomposition guards, and touch-target / lifecycle safety.
-- [ ] **Wave 8 — Build, ProGuard/R8, Manifest & CI/CD (1,232 LOC — Coordinator-Local):**
-  - Scope: `app/build.gradle.kts`, `app/proguard-rules.pro`, `app/src/main/AndroidManifest.xml`, `.github/workflows/*.yml`, `.agent/scripts/*.py`.
-  - Focus: R8 stripping JNI/ONNX/Parcelable classes, permission declarations, NTFS-safe artifact names, shell exit-code masking (`set -euo pipefail`), and GitHub Actions deprecations.
+- [x] **Wave 8 (pending CI) — Build, ProGuard/R8, Manifest & CI/CD (1,232 LOC, 6/6 fixes — Coordinator-Local):**
+  - Scope: `app/build.gradle.kts`, `app/proguard-rules.pro`, `app/src/main/AndroidManifest.xml`, `.github/workflows/release.yml`, `.github/workflows/agent-gates.yml`, `.agent/scripts/verify_gradle.sh`.
+  - Fixes (`W8-01..W8-06`): (1) OWASP MASVS `allowBackup="false"` & `usesCleartextTraffic="false"` in `AndroidManifest.xml`, (2) Full RELRO (`-Wl,-z,relro,-z,now`) in `release.yml` & `build.gradle.kts` plus strict `readelf -lW` 16 KB (`0x4000`) LOAD + `GNU_RELRO` CI gate replacing `|| true`, (3) `agent-gates.yml` `--check-map` enforcement + `app/src/test/**` and `app/src/main/assets/models/**` path triggers, (4) `timeout-minutes: 30` & `set -euo pipefail` in `release.yml`, (5) `${TMPDIR:-/tmp}` lock path in `verify_gradle.sh` for Termux compatibility, (6) `noCompress` `jvx10` + ProGuard keep for `BodyLandmark`.

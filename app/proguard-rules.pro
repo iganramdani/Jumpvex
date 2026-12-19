@@ -29,6 +29,7 @@
 -keep class com.jumpropeai.workout.** { *; }
 -keep class com.jumpropeai.metrics.RopeType { *; }
 -keep class com.jumpropeai.ai.KineticMove { *; }
+-keep class com.jumpropeai.ai.BodyLandmark { *; }
 
 # Rust exports Java_com_jumpropeai_nativebridge_JumpvexNativeBridge_* symbols by name.
 -keep,includedescriptorclasses class com.jumpropeai.nativebridge.JumpvexNativeBridge {
