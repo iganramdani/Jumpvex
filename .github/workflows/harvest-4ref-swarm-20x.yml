@@ -1,0 +1,189 @@
+name: Jumpvex 20-Job CPU Swarm Full 4-Referee VAR Harvest (JumpScore)
+
+on:
+  workflow_dispatch:
+    inputs:
+      raft_updates:
+        description: "RAFT-Small flow update iterations (default 6)"
+        required: false
+        default: "6"
+        type: string
+      max_duration_s:
+        description: "Max seconds extracted per JumpScore clip (default 95)"
+        required: false
+        default: "95"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  fetch-ref4:
+    name: Fetch Ref4 5-Fold Weights (Kaggle)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Sparse checkout JumpScore harvester
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            training/vm_pipeline/gha_harvest_jumpscore_4ref_shard.py
+            training/vm_pipeline/colab_harvest_extra_v2_hn.py
+            training/vm_pipeline/extract_poses.py
+            training/vm_pipeline/extract_jgt_sym108_raft_dino.py
+            training/vm_pipeline/jgt_referee2_wrist_handle.py
+            training/vm_pipeline/jgt_referee3_audio_whip.py
+            training/vm_pipeline/jgt_referee4_dinoraft.py
+            training/vm_pipeline/jgt_v13_var_3referee_panel.py
+            training/vm_pipeline/jgt_v13_var_4referee_panel.py
+            training/vm_pipeline/kaggle_harvest_extra_v2_hn_shard.py
+            training/vm_pipeline/kaggle_harvest_gold_pos_var_shard.py
+          sparse-checkout-cone-mode: false
+
+      - name: Setup Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install minimal NumPy for import
+        run: python3 -m pip install --quiet numpy
+
+      - name: Download Ref4 5-Fold zip once from Kaggle
+        env:
+          KAGGLE_USERNAME: ${{ secrets.KAGGLE_USERNAME }}
+          KAGGLE_KEY: ${{ secrets.KAGGLE_KEY }}
+        run: |
+          python3 training/vm_pipeline/gha_harvest_jumpscore_4ref_shard.py \
+            --fetch-ref4-only \
+            --ref4-dir /tmp/ref4_weights
+
+      - name: Upload Ref4 weights artifact for 20 workers
+        uses: actions/upload-artifact@v4
+        with:
+          name: ref4-5fold-weights
+          path: /tmp/ref4_weights/jgt_v13_referee4_folds.zip
+          retention-days: 1
+
+  harvest:
+    name: 4-Ref VAR Shard ${{ matrix.shard }}
+    needs: fetch-ref4
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
+    steps:
+      - name: Checkout Jumpvex (pipeline + ONNX Ref2/Ref3 + configs + manifests)
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            app/src/main/assets/models/jgt_v13_referee2_v2.onnx
+            app/src/main/assets/models/jgt_v13_referee3.onnx
+            training/configs/jgt_v13_var_4referee_config.json
+            training/dataset/manifest_all.tsv
+            training/dataset/manifest_holdout20.tsv
+            training/dataset/manifest64.tsv
+            training/vm_pipeline
+          sparse-checkout-cone-mode: false
+
+      - name: Setup Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Download Ref4 5-Fold weights artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: ref4-5fold-weights
+          path: /tmp/ref4_weights
+
+      - name: Install CPU-only PyTorch + MediaPipe + ONNX + HuggingFace deps
+        run: |
+          python3 -m pip install --quiet --index-url https://download.pytorch.org/whl/cpu torch torchvision
+          python3 -m pip install --quiet mediapipe opencv-python-headless onnxruntime scipy datasets huggingface_hub
+
+      - name: Run Full 4-Referee AI Global VAR on JumpScore Shard ${{ matrix.shard }}/20
+        run: |
+          mkdir -p /tmp/swarm_out
+          python3 -u training/vm_pipeline/gha_harvest_jumpscore_4ref_shard.py \
+            --shard-id "${{ matrix.shard }}" \
+            --num-shards 20 \
+            --ref4-dir /tmp/ref4_weights \
+            --out-dir /tmp/swarm_out \
+            --max-duration-s "${{ inputs.max_duration_s || '95' }}" \
+            --raft-updates "${{ inputs.raft_updates || '6' }}"
+
+      - name: Upload Shard ${{ matrix.shard }} 24-ch JVF8 + Targets + Manifest
+        uses: actions/upload-artifact@v4
+        with:
+          name: jumpscore-4ref-shard-${{ matrix.shard }}
+          path: /tmp/swarm_out/pos_shard_${{ matrix.shard }}_*
+          retention-days: 2
+
+  merge:
+    name: Merge 20 Shards into Unified JumpScore 4-Ref Master
+    needs: harvest
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout merger + manifests
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            training/dataset/manifest_all.tsv
+            training/dataset/manifest_holdout20.tsv
+            training/dataset/manifest64.tsv
+            training/vm_pipeline
+          sparse-checkout-cone-mode: false
+
+      - name: Setup Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install NumPy
+        run: python3 -m pip install --quiet numpy
+
+      - name: Download all 20 JumpScore shard artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: jumpscore-4ref-shard-*
+          path: /tmp/all_shards
+          merge-multiple: true
+
+      - name: Merge into extra_train_master.jvxbin (0% Silver, 0 Dup, 0 Leak)
+        run: |
+          mkdir -p /tmp/master_out
+          python3 -u training/vm_pipeline/kaggle_merge_extra_train_master.py \
+            --input-root /tmp/all_shards \
+            --out-dir /tmp/master_out
+
+      - name: Write GitHub Step Summary
+        run: |
+          python3 - << 'EOF'
+          import json, os
+          from pathlib import Path
+          mf = Path("/tmp/master_out/extra_train_master_manifest.json")
+          summary_p = Path(os.environ["GITHUB_STEP_SUMMARY"])
+          if mf.is_file():
+              d = json.loads(mf.read_text(encoding="utf-8"))
+              lines = [
+                  "## Jumpvex JumpScore Full 4-Referee AI Global VAR Master",
+                  f"- **Total Gold Clips:** `{d.get('total_clips', 0)}`",
+                  f"- **Gold Positive:** `{d.get('gold_positive_clips', 0)}`",
+                  f"- **Quarantined:** `{d.get('quarantined_total', 0)}`",
+                  f"- **Silver Tier Enabled:** `{d.get('silver_tier_enabled', False)}`",
+                  f"- **JVF8 Bytes:** `{d.get('jvxbin_bytes', 0):,}`",
+              ]
+              summary_p.write_text("\n".join(lines) + "\n", encoding="utf-8")
+          EOF
+
+      - name: Upload Unified JumpScore 4-Ref Master Artifact (30d)
+        uses: actions/upload-artifact@v4
+        with:
+          name: jumpvex-jumpscore-4ref-master
+          path: /tmp/master_out/extra_train_master*
+          retention-days: 30
