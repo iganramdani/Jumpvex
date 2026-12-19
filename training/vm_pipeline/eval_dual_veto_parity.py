@@ -207,8 +207,14 @@ def _load_ref_predictions(path: Path | None, prob_key: str, conf_key: str) -> di
         for key_field in ("filename", "stem"):
             val = row.get(key_field)
             if val:
-                out[str(val)] = (float(p), c_val)
-                out[_canonical_stem(str(val))] = (float(p), c_val)
+                sval = str(val)
+                cstem = _canonical_stem(sval)
+                out[sval] = (float(p), c_val)
+                out[cstem] = (float(p), c_val)
+                if len(cstem) > 64:
+                    trunc = cstem[:48] + "_" + cstem[-12:]
+                    out[trunc] = (float(p), c_val)
+                    out[trunc + ".mp4"] = (float(p), c_val)
     return out
 
 

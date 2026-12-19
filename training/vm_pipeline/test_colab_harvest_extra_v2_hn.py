@@ -1,0 +1,105 @@
+#!/usr/bin/env python3
+"""Unit tests for colab_harvest_extra_v2_hn.py and Ref2 truncated-stem matching."""
+
+from __future__ import annotations
+
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+import numpy as np
+
+VM_DIR = Path(__file__).resolve().parent
+if str(VM_DIR) not in sys.path:
+    sys.path.insert(0, str(VM_DIR))
+
+import colab_harvest_extra_v2_hn as hv2  # noqa: E402
+import eval_dual_veto_parity as dv  # noqa: E402
+import extract_poses as ep  # noqa: E402
+import train_v20 as tv  # noqa: E402
+
+
+class TestHarvestExtraV2HN(unittest.TestCase):
+    def test_drive_path_guard_enforces_inside_jumpvex(self) -> None:
+        root = Path("/content/drive/MyDrive/Jumpvex")
+        ok = hv2.assert_inside_jumpvex_drive(root / "datasets" / "extra_train_v2_hn", allowed_root=root)
+        self.assertTrue(str(ok).endswith("Jumpvex/datasets/extra_train_v2_hn"))
+
+        for bad in (
+            Path("/content/drive/MyDrive/Jumpvex_Extra_Out"),
+            Path("/content/drive/MyDrive/Outside"),
+            Path("/content/drive/MyDrive/Jumpvex/../Outside"),
+            root,
+        ):
+            with self.assertRaises(ValueError):
+                hv2.assert_inside_jumpvex_drive(bad, allowed_root=root)
+
+    def test_excluded_jump_rope_path_filter(self) -> None:
+        self.assertTrue(hv2.is_excluded_jump_rope_path(Path("workout/jump_rope/clip1.mp4")))
+        self.assertTrue(hv2.is_excluded_jump_rope_path(Path("cardio/Skipping-Fast/a.mp4")))
+        self.assertFalse(hv2.is_excluded_jump_rope_path(Path("workout/jumping_jacks/a.mp4")))
+        self.assertFalse(hv2.is_excluded_jump_rope_path(Path("boxing/jab_cross_footwork.mp4")))
+        self.assertFalse(hv2.is_excluded_jump_rope_path(Path("dance/shuffle_clip_01.mp4")))
+
+    def test_pack_harvest_artifacts_jvf8_roundtrip(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            out_dir = Path(td) / "Jumpvex" / "datasets" / "extra_train_v2_hn"
+            hv2.assert_inside_jumpvex_drive(out_dir, allowed_root=Path(td) / "Jumpvex")
+            ts = np.arange(0, 60 * 33, 33, dtype=np.int64)
+            feats = np.zeros((len(ts), ep.NUM_CHANNELS), dtype=np.float32)
+            records = [
+                {"name": "hn2_boxing_clip_1234567890", "ts": ts, "feats": feats, "gt_jumps": 0, "is_ijrc": 0, "has_3d": 0}
+            ]
+            clips = [
+                {
+                    "stem": "hn2_boxing_clip_1234567890",
+                    "tier": "tier_3c_pure_hard_neg",
+                    "sample_weight": 0.85,
+                    "source_dataset": "olympic_boxing_hn",
+                    "yt_id": "",
+                    "gt_jumps": 0,
+                    "gt_count": 0.0,
+                    "ss_known": True,
+                    "n_frames": len(ts),
+                    "dur_s": 1.95,
+                }
+            ]
+            summary = hv2.pack_harvest_artifacts(out_dir, records, clips, {"olympic_boxing_hn": {"extracted": 1}})
+            self.assertEqual(summary["total_clips"], 1)
+            loaded = tv.load_features_v18(out_dir / "extra_train_v2_hn_jvf8_24ch.jvxbin")
+            self.assertEqual(len(loaded), 1)
+            self.assertEqual(loaded[0]["name"], "hn2_boxing_clip_1234567890")
+            self.assertEqual(loaded[0]["feats"].shape, (len(ts), ep.NUM_CHANNELS))
+            with np.load(out_dir / "extra_train_v2_hn_targets.npz", allow_pickle=False) as z:
+                self.assertIn("hn2_boxing_clip_1234567890__rate", z)
+                self.assertEqual(z["hn2_boxing_clip_1234567890__rate"].shape, (len(ts),))
+
+    def test_ref2_truncated_snapvideo_stem_matching(self) -> None:
+        full_stem = "SnapVideo.app_AQMqPW4-gOXOSeO00b9LWCHzLJ04ESEcYDtxf9dxTeYtLjjB5d0VuwWd5eoA2IxPjCKYzWvsm0LatW_nKH5NYvNPHSs64WAEU76Gu7o"
+        trunc_stem = "SnapVideo.app_AQMqPW4-gOXOSeO00b9LWCHzLJ04ESEcYD_64WAEU76Gu7o"
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "ref2.json"
+            p.write_text(
+                json.dumps(
+                    {
+                        "predictions": [
+                            {
+                                "stem": full_stem,
+                                "filename": full_stem + ".mp4",
+                                "handle_prob": 0.82665,
+                                "scale_confidence": 1.0,
+                            }
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
+            rmap = dv._load_ref_predictions(p, "handle_prob", "scale_confidence")
+            self.assertIn(trunc_stem, rmap)
+            self.assertAlmostEqual(rmap[trunc_stem][0], 0.82665, places=5)
+
+
+if __name__ == "__main__":
+    unittest.main()
