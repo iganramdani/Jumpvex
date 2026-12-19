@@ -1,0 +1,706 @@
+#!/usr/bin/env python3
+"""1-Click Colab T4 2-Fold Screening Runner (exp-076a: Unified 1-Master 441-Clip 100% 4-Ref VAR v2 Gold-Only, Fold 0 + Fold 1).
+
+Designed for Colab VM background execution via Termux `colab exec -s jvx2 -f "$TMPDIR/go_exp076.py"`
+(`Popen` + Google Drive `run.log`). Auto-fetches `jumpvex-extra-train-master-unified` from GitHub Actions
+into `/content/drive/MyDrive/Jumpvex/ExtraTrain_Master/` when `GITHUB_TOKEN` is present and local Drive files
+are missing, then runs Fold 0 & Fold 1 on Tesla T4 GPU with atomic per-fold auto-save/auto-resume and exact
+`calibrate_ai08` 6-gate 2-fold scoring.
+"""
+
+from __future__ import annotations
+
+import base64
+import csv
+import json
+import os
+import pathlib
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import time
+import urllib.parse
+import urllib.request
+import zipfile
+from typing import Any
+
+os.environ["TORCH_COMPILE_DISABLE"] = "1"
+os.environ["PYTHONUNBUFFERED"] = "1"
+
+import numpy as np
+
+DEFAULT_REPO = "iganramdani/Jumpvex"
+MASTER_ARTIFACT_NAME = "jumpvex-extra-train-master-unified"
+TIER_ID_MAP: dict[str, int] = {
+    "GOLD_POSITIVE": 1,
+    "GOLD_HARD_NEGATIVE": 3,
+    "tier_3a_gold_human": 1,
+    "tier_3b_silver_teacher": 2,
+    "tier_3c_pure_hard_neg": 3,
+}
+TOP3_VILLAINS = ("112922_562", "071856_406", "041057_815")
+
+
+class _CrossHostNoAuthRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Strip Authorization header when redirecting across hosts (e.g. GitHub API -> Azure Blob SAS)."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        new_req = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new_req is None:
+            return None
+        old_host = urllib.parse.urlparse(req.full_url).netloc.lower()
+        new_host = urllib.parse.urlparse(new_req.full_url).netloc.lower()
+        if old_host != new_host:
+            new_req.headers.pop("Authorization", None)
+            new_req.unredirected_hdrs.pop("Authorization", None)
+        return new_req
+
+
+_SAFE_OPENER = urllib.request.build_opener(_CrossHostNoAuthRedirectHandler())
+
+
+def _norm_stem(s: str) -> str:
+    s = pathlib.Path(str(s)).name
+    for ext in (".mp4", ".mkv", ".webm", ".mov", ".tsv", ".wav"):
+        if s.lower().endswith(ext):
+            s = s[: -len(ext)]
+    return s.removesuffix("#mlkit").strip().lower()
+
+
+def _extract_ytid(s: str) -> str:
+    m = re.search(r"(?:^|_)([a-z0-9_-]{11})(?:_\d{6})?$", _norm_stem(s))
+    return m.group(1) if m else ""
+
+
+def _atomic_write_json(dst: pathlib.Path, obj: dict[str, Any]) -> None:
+    tmp = dst.with_suffix(dst.suffix + ".tmp")
+    with tmp.open("w", encoding="utf-8") as f:
+        json.dump(obj, f, indent=2)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, dst)
+
+
+def _atomic_copy(src: pathlib.Path, dst: pathlib.Path) -> None:
+    tmp = dst.with_suffix(dst.suffix + ".tmp")
+    shutil.copy2(src, tmp)
+    with tmp.open("rb+") as f:
+        os.fsync(f.fileno())
+    os.replace(tmp, dst)
+
+
+def _is_valid_24ch(fp: pathlib.Path, num_channels: int) -> bool:
+    if not fp.is_file() or fp.stat().st_size < 20:
+        return False
+    with fp.open("rb") as fh:
+        magic = fh.read(4)
+        ver, n_ch, _ = struct.unpack("<HHI", fh.read(8))
+    return magic == b"JVF8" and ver == 2 and n_ch == num_channels
+
+
+def ensure_extra_master_on_drive(
+    master_dir: pathlib.Path,
+    repo: str = DEFAULT_REPO,
+    artifact_name: str = MASTER_ARTIFACT_NAME,
+    github_token: str = "",
+) -> tuple[pathlib.Path, pathlib.Path, pathlib.Path]:
+    """Ensure `extra_train_master.{jvxbin,_targets.npz,_manifest.json}` exist in `master_dir`.
+
+    If missing and `github_token` is provided, fetches the latest non-expired GitHub Actions artifact
+    and atomically installs all extracted files into `master_dir`.
+    """
+    extra_bin = master_dir / "extra_train_master.jvxbin"
+    extra_npz = master_dir / "extra_train_master_targets.npz"
+    extra_man = master_dir / "extra_train_master_manifest.json"
+    if extra_bin.is_file() and extra_npz.is_file() and extra_man.is_file():
+        return extra_bin, extra_npz, extra_man
+
+    token = github_token.strip()
+    if not token:
+        raise FileNotFoundError(
+            f"Missing Unified 1-Master Extra Train files in {master_dir} and GITHUB_TOKEN is not set. "
+            f"Pass GITHUB_TOKEN (from `gh auth token`) or upload `{artifact_name}` to {master_dir}."
+        )
+
+    master_dir.mkdir(parents=True, exist_ok=True)
+    hdr = {
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+        "User-Agent": "JumpvexColabExp076/1.0",
+    }
+    list_url = f"https://api.github.com/repos/{repo}/actions/artifacts?name={artifact_name}&per_page=20"
+    with _SAFE_OPENER.open(urllib.request.Request(list_url, headers=hdr), timeout=60) as resp:
+        payload = json.loads(resp.read().decode("utf-8", errors="replace"))
+
+    candidates = [
+        a
+        for a in (payload.get("artifacts") or [])
+        if str(a.get("name", "")) == artifact_name
+        and not bool(a.get("expired", False))
+        and a.get("archive_download_url")
+    ]
+    if not candidates:
+        raise FileNotFoundError(f"No non-expired GitHub Actions artifact named '{artifact_name}' in {repo}")
+    candidates.sort(key=lambda a: (str(a.get("created_at", "")), int(a.get("id", 0))), reverse=True)
+    dl_url = str(candidates[0]["archive_download_url"])
+
+    tmp_zip = pathlib.Path("/tmp") / f"{artifact_name}.zip"
+    tmp_ext = pathlib.Path("/tmp") / f"{artifact_name}_ext"
+    if tmp_ext.exists():
+        shutil.rmtree(tmp_ext)
+    tmp_ext.mkdir(parents=True, exist_ok=True)
+
+    with _SAFE_OPENER.open(urllib.request.Request(dl_url, headers=hdr), timeout=180) as resp, tmp_zip.open("wb") as fh:
+        shutil.copyfileobj(resp, fh, length=1024 * 1024)
+    with zipfile.ZipFile(tmp_zip, "r") as zf:
+        zf.extractall(tmp_ext)
+    tmp_zip.unlink(missing_ok=True)
+
+    for src in sorted(tmp_ext.rglob("extra_train_master*")):
+        if src.is_file():
+            _atomic_copy(src, master_dir / src.name)
+    shutil.rmtree(tmp_ext, ignore_errors=True)
+
+    for p in (extra_bin, extra_npz, extra_man):
+        if not p.is_file():
+            raise FileNotFoundError(f"Artifact '{artifact_name}' did not contain required file: {p.name}")
+    return extra_bin, extra_npz, extra_man
+
+
+def load_extra_master_items(
+    extra_bin: pathlib.Path,
+    extra_npz: pathlib.Path,
+    extra_man: pathlib.Path,
+    holdout_stems: set[str],
+    holdout_ytids: set[str],
+    tv_mod: Any,
+) -> tuple[list[tuple[Any, ...]], dict[str, int]]:
+    """Load Unified 1-Master 4-Ref VAR v2 Extra Train with 0%-Silver and 0-HoldOut-Leak assertions."""
+    extra_raw_recs = tv_mod.load_features_v18(extra_bin)
+    man_obj = json.loads(extra_man.read_text(encoding="utf-8"))
+    if bool(man_obj.get("silver_tier_enabled", False)):
+        raise ValueError("Unified 1-Master manifest must have silver_tier_enabled == False (0% Silver)")
+
+    meta_by_stem: dict[str, dict[str, Any]] = {}
+    for c in man_obj.get("clips", []):
+        if not isinstance(c, dict):
+            continue
+        raw_key = str(c.get("name") or c.get("stem") or "").strip()
+        if raw_key:
+            meta_by_stem[_norm_stem(raw_key)] = c
+
+    extra_items: list[tuple[Any, ...]] = []
+    n_pos = 0
+    n_neg = 0
+    n_with_jgt = 0
+    with np.load(extra_npz, allow_pickle=False) as extra_npz_obj:
+        npz_files = set(extra_npz_obj.files)
+        for r in extra_raw_recs:
+            st_raw = str(r["name"])
+            st_norm = _norm_stem(st_raw)
+            yt = _extract_ytid(st_norm)
+            if st_norm in holdout_stems or (yt and yt in holdout_ytids):
+                raise AssertionError(f"Hold-Out 26 leak detected in Extra Train Master: {st_raw}")
+
+            meta = meta_by_stem.get(st_norm, {})
+            tier_str = str(meta.get("tier") or "")
+            gt_j = int(r["gt_jumps"])
+            t_id = int(TIER_ID_MAP.get(tier_str, 3 if gt_j == 0 else 1))
+            if t_id == 2:
+                raise AssertionError(f"Silver tier clip forbidden in 0%-Silver Unified Master: {st_raw}")
+            if t_id == 3:
+                n_neg += 1
+            else:
+                n_pos += 1
+
+            sw = float(meta.get("sample_weight", 1.0))
+            nw = len(tv_mod.make_windows([r], neg_intervals=None)[0])
+            jgt_e = None
+            rate_arr: np.ndarray | None = None
+            if st_raw in npz_files:
+                rate_arr = np.asarray(extra_npz_obj[st_raw], dtype=np.float32)
+            elif f"{st_raw}__rate" in npz_files:
+                rate_arr = np.asarray(extra_npz_obj[f"{st_raw}__rate"], dtype=np.float32)
+
+            if rate_arr is not None and len(rate_arr) == len(r["ts"]):
+                amask_arr = (
+                    np.asarray(extra_npz_obj[f"{st_raw}__amask"], dtype=np.float32)
+                    if f"{st_raw}__amask" in npz_files
+                    else np.ones_like(rate_arr, dtype=np.float32)
+                )
+                ss_arr = (
+                    np.asarray(extra_npz_obj[f"{st_raw}__ss"], dtype=np.float32)
+                    if f"{st_raw}__ss" in npz_files
+                    else np.ones_like(rate_arr, dtype=np.float32)
+                )
+                jgt_e = {"rate": rate_arr, "amask": amask_arr, "ss_gate": ss_arr, "weight": 1.0}
+                n_with_jgt += 1
+
+            extra_items.append((r, st_norm, t_id, sw, nw, tv_mod.normalize_video_stem(st_raw), jgt_e))
+
+    stats = {
+        "total_clips": len(extra_items),
+        "gold_positive": n_pos,
+        "gold_hard_negative": n_neg,
+        "with_jgt_targets": n_with_jgt,
+    }
+    return extra_items, stats
+
+
+def main() -> int:
+    import torch
+
+    t0 = time.time()
+    print("=== [1/5] FAIL-FAST GPU + DRIVE + MASTER SYNC SELF-TEST ===", flush=True)
+    assert torch.cuda.is_available(), "CUDA GPU not available! Start session with: colab new -s jvx2 --gpu T4"
+    with torch.no_grad():
+        _a = torch.randn(128, 128, device="cuda")
+        _b = (_a @ _a.T).sum().item()
+    assert np.isfinite(_b), "CUDA matmul self-test produced non-finite value"
+    gpu_name = torch.cuda.get_device_name(0)
+    print(f"[{time.time() - t0:5.1f}s] GPU OK: {gpu_name} | torch={torch.__version__}", flush=True)
+
+    drive_root = pathlib.Path("/content/drive/MyDrive")
+    assert drive_root.is_dir(), "Google Drive not mounted! Run: colab drivemount -s jvx2"
+
+    jumpvex_drive_root = drive_root / "Jumpvex"
+    master_dir = jumpvex_drive_root / "ExtraTrain_Master"
+    gh_token = os.environ.get("GITHUB_TOKEN", os.environ.get("GH_TOKEN", "")).strip()
+    extra_bin, extra_npz, extra_man = ensure_extra_master_on_drive(
+        master_dir=master_dir,
+        repo=os.environ.get("GITHUB_REPOSITORY", DEFAULT_REPO),
+        artifact_name=MASTER_ARTIFACT_NAME,
+        github_token=gh_token,
+    )
+    print(
+        f"[{time.time() - t0:5.1f}s] Unified 1-Master ready on Drive: "
+        f"{extra_bin.name} ({extra_bin.stat().st_size / 1e6:.2f} MB)",
+        flush=True,
+    )
+
+    kaggle_candidates = [
+        drive_root / "kaggle.json",
+        drive_root / "Colab Notebooks" / "kaggle.json",
+        pathlib.Path.home() / ".kaggle" / "kaggle.json",
+    ]
+    kaggle_json = next((p for p in kaggle_candidates if p.is_file()), None)
+    kaggle_user = ""
+    kaggle_key = ""
+    k_headers: dict[str, str] = {}
+    if kaggle_json is not None:
+        _kd = json.loads(kaggle_json.read_text(encoding="utf-8"))
+        kaggle_user = str(_kd["username"]).strip()
+        kaggle_key = str(_kd["key"]).strip()
+        k_headers = {
+            "Authorization": "Basic " + base64.b64encode(f"{kaggle_user}:{kaggle_key}".encode()).decode("ascii"),
+            "User-Agent": "Mozilla/5.0 (compatible; Jumpvex-ColabCLI/1.0)",
+        }
+
+    out_root = jumpvex_drive_root / "experiments" / "exp076"
+    out_root.mkdir(parents=True, exist_ok=True)
+    tmp_root = pathlib.Path("/tmp/jumpvex_exp076_master441")
+    tmp_root.mkdir(parents=True, exist_ok=True)
+    repo_dir = tmp_root / "Jumpvex"
+
+    print("=== [2/5] SYNC JUMPVEX REPO + FETCH CORE 24-CH DATASET TO /tmp/ ===", flush=True)
+    if not (repo_dir / ".git").is_dir():
+        subprocess.run(
+            ["git", "clone", "--depth", "1", "https://github.com/iganramdani/Jumpvex.git", str(repo_dir)],
+            check=True,
+        )
+    else:
+        subprocess.run(["git", "-C", str(repo_dir), "pull", "--ff-only"], check=True)
+
+    pipe_dir = repo_dir / "training" / "vm_pipeline"
+    ds_dir = repo_dir / "training" / "dataset"
+    if str(pipe_dir) not in sys.path:
+        sys.path.insert(0, str(pipe_dir))
+
+    import calibrate_ai08 as cal
+    import train_v20 as tv
+
+    def _kaggle_fetch_kernel_file(slug: str, filename: str, dst: pathlib.Path) -> pathlib.Path:
+        if dst.is_file():
+            return dst
+        by_name: dict[str, str] = {}
+        page_token = ""
+        for _ in range(25):
+            params = {"userName": kaggle_user, "kernelSlug": slug}
+            if page_token:
+                params["pageToken"] = page_token
+            url = f"https://www.kaggle.com/api/v1/kernels/output?{urllib.parse.urlencode(params)}"
+            with _SAFE_OPENER.open(urllib.request.Request(url, headers=k_headers), timeout=45) as resp:
+                meta = json.loads(resp.read().decode("utf-8"))
+            batch = meta.get("files") or []
+            for f_entry in batch:
+                by_name[str(f_entry["fileName"])] = str(f_entry["url"])
+            page_token = str(meta.get("nextPageToken") or "").strip()
+            if not page_token or not batch:
+                break
+        if filename not in by_name:
+            raise FileNotFoundError(f"Missing {filename} in {kaggle_user}/{slug}")
+        tmp = dst.with_suffix(dst.suffix + ".tmp")
+        with _SAFE_OPENER.open(urllib.request.Request(by_name[filename], headers=k_headers), timeout=180) as resp, tmp.open("wb") as out:
+            shutil.copyfileobj(resp, out, length=1024 * 1024)
+        os.replace(tmp, dst)
+        return dst
+
+    core_cache_dir = jumpvex_drive_root / "cache"
+    core_drive_candidates = [
+        core_cache_dir / "features_v19_core_24ch.jvxbin",
+        drive_root / "Jumpvex_Core_Cache" / "features_v19_core_24ch.jvxbin",
+    ]
+    core_bin = tmp_root / "features_v19_core_24ch.jvxbin"
+    if not _is_valid_24ch(core_bin, tv.NUM_CHANNELS):
+        for _cand in core_drive_candidates:
+            if _is_valid_24ch(_cand, tv.NUM_CHANNELS):
+                shutil.copy2(_cand, core_bin)
+                print(f"[{time.time() - t0:5.1f}s] Core 24-ch HIT Drive cache: {_cand}", flush=True)
+                break
+    if not _is_valid_24ch(core_bin, tv.NUM_CHANNELS):
+        assert kaggle_json is not None, "Core cache not in Drive and kaggle.json not found in MyDrive or ~/.kaggle"
+        core_zip = _kaggle_fetch_kernel_file(
+            "jumpvex-core-dataset-cpu", "jumpvex_core_dataset.zip", tmp_root / "jumpvex_core_dataset.zip"
+        )
+        core_ext = tmp_root / "core_ext"
+        core_ext.mkdir(parents=True, exist_ok=True)
+        with zipfile.ZipFile(core_zip, "r") as zf:
+            zf.extractall(core_ext)
+        cands = [c for c in sorted(core_ext.rglob("*.jvxbin")) if _is_valid_24ch(c, tv.NUM_CHANNELS)]
+        assert cands, f"No valid 24-ch .jvxbin in {core_zip}"
+        shutil.copy2(cands[0], core_bin)
+    assert _is_valid_24ch(core_bin, tv.NUM_CHANNELS), f"Core features invalid: {core_bin}"
+    print(f"[{time.time() - t0:5.1f}s] Core 24-ch JVF8 ready: {core_bin.stat().st_size / 1e6:.2f} MB", flush=True)
+
+    print("=== [3/5] LOAD CORE PF + UNIFIED 1-MASTER 441 GOLD EXTRA TRAIN (0% SILVER, 0 LEAK) ===", flush=True)
+    core_records = tv.load_features_v18(core_bin)
+    core_records, n_ijrc = tv.filter_ijrc_records(core_records, exclude_ijrc=True)
+    groups_map = tv.load_verified_groups_map(ds_dir / "verified_groups.csv")
+    folds = tv.validate_training_sources(core_records, groups_map, ds_dir)
+    neg_intervals = tv.load_negative_intervals_map(ds_dir / "intervals.csv")
+    jgt_core_npz = ds_dir / "jgt_v12_full_30hz_distill.npz"
+    core_jgt_map = tv.load_jgt_distill_npz(jgt_core_npz, ds_dir, tier1_boost=1.35) if jgt_core_npz.exists() else {}
+
+    holdout_stems: set[str] = set()
+    holdout_ytids: set[str] = set()
+    for line in (ds_dir / "manifest_holdout20.tsv").read_text(encoding="utf-8").splitlines():
+        parts = line.strip().split("\t")
+        if parts and parts[0]:
+            holdout_stems.add(_norm_stem(parts[0]))
+    with (ds_dir / "ground_truth_holdout20.csv").open(encoding="utf-8") as f:
+        for row in csv.DictReader(f):
+            if row.get("filename"):
+                holdout_stems.add(_norm_stem(row["filename"]))
+    for st in list(holdout_stems):
+        yt = _extract_ytid(st)
+        if yt:
+            holdout_ytids.add(yt)
+
+    # Copy Master files to local /tmp for fast I/O during loading
+    local_ex_bin = tmp_root / extra_bin.name
+    local_ex_npz = tmp_root / extra_npz.name
+    local_ex_man = tmp_root / extra_man.name
+    shutil.copy2(extra_bin, local_ex_bin)
+    shutil.copy2(extra_npz, local_ex_npz)
+    shutil.copy2(extra_man, local_ex_man)
+
+    extra_items, ex_stats = load_extra_master_items(
+        local_ex_bin, local_ex_npz, local_ex_man, holdout_stems, holdout_ytids, tv
+    )
+    print(
+        f"[{time.time() - t0:5.1f}s] Loaded Core={len(core_records)} (excl IJRC={n_ijrc}) | "
+        f"ExtraMaster={ex_stats['total_clips']} (GoldPos={ex_stats['gold_positive']}, "
+        f"GoldHN={ex_stats['gold_hard_negative']}, JGT={ex_stats['with_jgt_targets']}, 0% Silver, 0 Hold-Out leaks)",
+        flush=True,
+    )
+
+    arms = [("exp076a", repo_dir / "training" / "configs" / "exp076a_config.json")]
+    fast_fail_folds = [int(x) for x in os.environ.get("JUMPVEX_SCREEN_FOLDS", "0,1").split(",") if x.strip()]
+
+    print("=== [4/5] RUN FAST-FAIL 2-FOLD SCREENING (exp-076a: Fold 0 + Fold 1) ON T4 GPU ===", flush=True)
+    verdict_all: dict[str, dict[str, Any]] = {}
+
+    for arm_name, cfg_path in arms:
+        arm_out = out_root / arm_name
+        arm_out.mkdir(parents=True, exist_ok=True)
+        arm_tmp = tmp_root / arm_name
+        arm_tmp.mkdir(parents=True, exist_ok=True)
+        raw_cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+        cm = raw_cfg["model"]
+        ct = raw_cfg["training"]
+
+        hp = {
+            "lr": float(ct["lr"]),
+            "warmup_epochs": int(ct["warmup_epochs"]),
+            "pos_weight": float(ct["pos_weight"]),
+            "focal_gamma": float(ct["focal_gamma"]),
+            "count_loss_weight": float(ct["count_loss_weight"]),
+            "studio_arch": str(cm["studio_arch"]),
+            "use_ema": True,
+            "hard_neg_mult": float(ct["hard_neg_mult"]),
+            "margin_weight": float(cm["margin_weight"]),
+            "shuffle_loss_weight": float(cm["shuffle_loss_weight"]),
+            "shuffle_veto_scale": float(cm["shuffle_veto_scale"]),
+            "shuffle_veto_thresh": float(cm["shuffle_veto_thresh"]),
+            "weight_decay": float(ct["weight_decay"]),
+            "p_audio_dropout": float(ct["p_audio_dropout"]),
+            "p_ch19_drop": float(ct["p_ch19_drop"]),
+            "head_dropout": float(cm["head_dropout"]),
+            "studio_hidden": int(cm["studio_hidden"]),
+            "feature_noise_std": float(ct["feature_noise_std"]),
+            "time_mask_prob": float(ct["time_mask_prob"]),
+            "p_wrist_y_drop": float(ct["p_wrist_y_drop"]),
+            "p_extra24_drop": float(ct["p_extra24_drop"]),
+            "p_low_lift_aug": float(ct["p_low_lift_aug"]),
+            "ckpt_min_agg80": float(ct["ckpt_min_agg80"]),
+            "p_time_stretch": float(ct["p_time_stretch"]),
+            "valley_weight": float(ct["valley_weight"]),
+            "ohem_top_frac": float(ct["ohem_top_frac"]),
+            "supcon_weight": float(ct["supcon_weight"]),
+            "supcon_temp": float(ct["supcon_temp"]),
+            "supcon_proj_dim": int(ct["supcon_proj_dim"]),
+            "group_dro_eta": float(ct["group_dro_eta"]),
+            "swa_start_frac": float(ct["swa_start_frac"]),
+            "soup_top_k": int(ct["soup_top_k"]),
+            "low_lift_scale_min": float(ct["low_lift_scale_min"]),
+            "expected_count_weight": float(ct["expected_count_weight"]),
+            "global_gatekeeper": bool(cm["global_gatekeeper"]),
+            "clip_gate_weight": float(cm["clip_gate_weight"]),
+            "gate_bias_scale": float(cm["gate_bias_scale"]),
+            "ssl_pretrain_epochs": int(ct["ssl_pretrain_epochs"]),
+            "ssl_mask_ratio": float(ct["ssl_mask_ratio"]),
+            "distill_alpha": float(ct["distill_alpha"]),
+            "distill_temp": float(ct["distill_temp"]),
+            "jgt_distill_weight": float(ct["jgt_distill_weight"]),
+            "jgt_distill_amask_weight": float(ct["jgt_distill_amask_weight"]),
+            "jgt_distill_ss_veto_weight": float(ct["jgt_distill_ss_veto_weight"]),
+            "jgt_window_sec": float(ct["jgt_window_sec"]),
+            "jgt_warmup_epochs": int(ct["jgt_warmup_epochs"]),
+            "jgt_peak_mass": float(ct["jgt_peak_mass"]),
+            "neg_lse_weight": float(ct["neg_lse_weight"]),
+            "neg_lse_beta": float(ct["neg_lse_beta"]),
+            "neg_lse_margin": float(ct["neg_lse_margin"]),
+            "neg_lse_topk_frac": float(ct["neg_lse_topk_frac"]),
+            "preveto_nlse_weight": float(ct["preveto_nlse_weight"]),
+            "shuf_fp_boost": float(ct["shuf_fp_boost"]),
+            "pause_boundary_weight": float(ct["pause_boundary_weight"]),
+            "pause_suppress_ch3": bool(ct["pause_suppress_ch3"]),
+            "ckpt_max_epoch": int(ct["ckpt_max_epoch"]),
+            "extra_loss_weighting": bool(ct["extra_loss_weighting"]),
+            "extra_max_windows": int(ct["extra_max_windows"]),
+            "extra_neg_ratio": float(ct["extra_neg_ratio"]),
+            "studio_tslib_enhance": bool(cm["studio_tslib_enhance"]),
+            "p_mag_warp": float(ct["p_mag_warp"]),
+            "p_win_warp": float(ct["p_win_warp"]),
+            "live_tslib_aux_weight": float(ct["live_tslib_aux_weight"]),
+            "focal_gamma_pos": ct.get("focal_gamma_pos", 0.0),
+            "ema_margin_weight": float(ct["ema_margin_weight"]),
+            "ema_margin_gap": float(ct["ema_margin_gap"]),
+            "ema_margin_momentum": float(ct["ema_margin_momentum"]),
+            "ckpt_val_weight": float(ct["ckpt_val_weight"]),
+            "ckpt_agg80_weight": float(ct["ckpt_agg80_weight"]),
+            "ckpt_agg80_cap": float(ct["ckpt_agg80_cap"]),
+            "ckpt_neg_max_weight": float(ct["ckpt_neg_max_weight"]),
+            "ckpt_neg_max_thresh": float(ct["ckpt_neg_max_thresh"]),
+            "loss_mode": str(ct.get("loss_mode", "legacy")),
+            "clean4_tversky_weight": float(ct.get("clean4_tversky_weight", 0.35)),
+            "clean4_tversky_delta": float(ct.get("clean4_tversky_delta", 0.60)),
+            "clean4_smooth_weight": float(ct.get("clean4_smooth_weight", 0.15)),
+            "clean4_smooth_tau": float(ct.get("clean4_smooth_tau", 4.0)),
+            "clean4_hn_weight": float(ct.get("clean4_hn_weight", 1.25)),
+            "clean4_hn_topk_frac": float(ct.get("clean4_hn_topk_frac", 0.10)),
+            "clean4_hn_margin": (None if ct.get("clean4_hn_margin") is None else float(ct["clean4_hn_margin"])),
+            "clean4_count_weight": float(ct.get("clean4_count_weight", 0.35)),
+            "clean4_count_delta": float(ct.get("clean4_count_delta", 1.5)),
+        }
+
+        arm_oof_logits: dict[str, np.ndarray] = {}
+        arm_val_recs: list[dict[str, Any]] = []
+        fold_reports: dict[str, dict[str, Any]] = {}
+
+        for fold_idx in fast_fail_folds:
+            tr_idx, va_idx = folds[fold_idx]
+            tr_core = [core_records[i] for i in tr_idx]
+            va_recs = [core_records[i] for i in va_idx]
+            arm_val_recs.extend([r for r in va_recs if not str(r["name"]).endswith("#mlkit")])
+
+            saved_oof = arm_out / f"oof_fold_{fold_idx}.npz"
+            saved_sum = arm_out / f"fold_{fold_idx}_summary.json"
+            if saved_oof.is_file() and saved_sum.is_file():
+                print(f"[{time.time() - t0:5.1f}s] RESUME {arm_name} Fold {fold_idx} from Drive", flush=True)
+                with np.load(saved_oof, allow_pickle=False) as zf:
+                    for k in zf.files:
+                        arm_oof_logits[k] = np.asarray(zf[k], dtype=np.float32)
+                fold_reports[f"fold_{fold_idx}"] = json.loads(saved_sum.read_text(encoding="utf-8"))
+                continue
+
+            ft0 = time.time()
+            val_stems = {_norm_stem(r["name"]) for r in va_recs}
+            core_n_wins = len(
+                tv.make_windows(tv.apply_reviewed_zero_jump_overrides(tr_core), neg_intervals=neg_intervals)[0]
+            )
+            ex_recs_fold, ex_tids_fold, ex_ws_fold = [], [], []
+            jgt_fold = dict(core_jgt_map)
+            for r, st_norm, t_id, sw, nw, canon, jgt_e in extra_items:
+                if st_norm in val_stems:
+                    continue
+                ex_recs_fold.append(r)
+                ex_tids_fold.extend([t_id] * nw)
+                ex_ws_fold.extend([sw] * nw)
+                if jgt_e is not None:
+                    jgt_fold[canon] = jgt_e
+
+            print(
+                f"\n--- [{arm_name}] Fold {fold_idx} | Core={len(tr_core)} + ExtraMaster={len(ex_recs_fold)} | "
+                f"Val={len(va_recs)} | oof_epochs={ct['oof_epochs']} ---",
+                flush=True,
+            )
+            _, fold_studio, _, _ = tv.train(
+                tr_core + ex_recs_fold,
+                epochs=int(ct["oof_epochs"]),
+                seed=42 + fold_idx,
+                device="cuda",
+                val_records=va_recs,
+                neg_intervals=neg_intervals,
+                batch_size=int(ct["batch_size"]),
+                studio_only=True,
+                groups_map=groups_map,
+                jgt_distill_map=jgt_fold,
+                telemetry_dir=arm_tmp,
+                fold_index=fold_idx,
+                win_tier_ids=[0] * core_n_wins + ex_tids_fold,
+                win_tier_weights=[1.0] * core_n_wins + ex_ws_fold,
+                **hp,
+            )
+            fold_studio = fold_studio.eval().cpu()
+
+            local_ckpt = arm_tmp / f"studio_fold{fold_idx}.pt"
+            torch.save(
+                {
+                    "arm": arm_name,
+                    "fold_index": fold_idx,
+                    "studio_state_dict": {k: v.detach().cpu() for k, v in fold_studio.state_dict().items()},
+                    "hp": hp,
+                },
+                local_ckpt,
+            )
+            _atomic_copy(local_ckpt, arm_out / local_ckpt.name)
+
+            local_scores: dict[str, np.ndarray] = {}
+            with torch.no_grad():
+                for rec in va_recs:
+                    name = str(rec["name"])
+                    if name.endswith("#mlkit"):
+                        continue
+                    feats = np.nan_to_num(np.asarray(rec["feats"], dtype=np.float32), nan=0.0, posinf=8.0, neginf=-8.0)
+                    logits = np.full((len(feats), tv.NUM_OUTPUTS), -16.0, dtype=np.float32)
+                    for lo, hi in tv.studio_session_ranges(rec["ts"], features=feats):
+                        if hi - lo < 3:
+                            continue
+                        logits[lo:hi] = fold_studio(torch.from_numpy(feats[None, lo:hi, :]))[0].numpy().astype(np.float32)
+                    local_scores[name] = logits
+                    arm_oof_logits[name] = logits
+
+            local_oof = arm_tmp / f"oof_fold_{fold_idx}.npz"
+            np.savez_compressed(local_oof, **local_scores)
+            _atomic_copy(local_oof, saved_oof)
+
+            for fn in (f"fold_{fold_idx}_summary.json", f"oof_diag_fold_{fold_idx}.json"):
+                fp = arm_tmp / fn
+                if fp.is_file():
+                    _atomic_copy(fp, arm_out / fn)
+            fold_reports[f"fold_{fold_idx}"] = (
+                json.loads(saved_sum.read_text(encoding="utf-8")) if saved_sum.is_file() else {}
+            )
+            print(
+                f"[{time.time() - t0:5.1f}s] SAVED {arm_name} Fold {fold_idx} in {(time.time() - ft0) / 60:.2f} min",
+                flush=True,
+            )
+
+        prepared = cal.prepare_records(arm_val_recs, session=None, oof_logits=arm_oof_logits)
+        all_idx = list(range(len(prepared)))
+        ub_best = None
+        fp2_best = None
+        for cand in cal.candidate_grid():
+            res = cal.score_records(prepared, all_idx, cand, neg_intervals)
+            row = {
+                "strict_acc": round(float(res["strict_acc"]), 2),
+                "vol_acc": round(float(res["vol_acc"]), 2),
+                "negative_fp": int(res["negative_fp"]),
+                "threshold": round(float(cand.threshold), 2),
+                "offenders": res.get("offending_intervals", res.get("offenders", [])),
+            }
+            if ub_best is None or (row["strict_acc"], -row["negative_fp"]) > (
+                ub_best["strict_acc"],
+                -ub_best["negative_fp"],
+            ):
+                ub_best = row
+            if row["negative_fp"] <= 2 and row["threshold"] <= 0.85:
+                if fp2_best is None or (row["strict_acc"], -row["negative_fp"]) > (
+                    fp2_best["strict_acc"],
+                    -fp2_best["negative_fp"],
+                ):
+                    fp2_best = row
+
+        villain_fp = {v: 0 for v in TOP3_VILLAINS}
+        for off in (ub_best or {}).get("offenders", []):
+            fn = str(off.get("filename", ""))
+            for v in TOP3_VILLAINS:
+                if v in fn:
+                    villain_fp[v] += int(off.get("false_peaks", off.get("fp", 0)))
+        villain_fp["combined"] = sum(villain_fp[v] for v in TOP3_VILLAINS)
+
+        agg80s = [float(fold_reports[f"fold_{k}"].get("best_agg80", 0.0)) for k in fast_fail_folds]
+        corrs = [
+            float(
+                (fold_reports[f"fold_{k}"].get("val_diag") or fold_reports[f"fold_{k}"].get("best_val_diag") or {}).get(
+                    "val_corr_p0_p3", 0.0
+                )
+            )
+            for k in fast_fail_folds
+        ]
+        b_eps = [int(fold_reports[f"fold_{k}"].get("selected_best_epoch", 0)) for k in fast_fail_folds]
+        gates = {
+            "A_val_agg80_ge_050": all(x >= 0.50 for x in agg80s),
+            "B_corr_p0_p3_gt_020": all(x > 0.20 for x in corrs),
+            "C_best_epoch_lt_62": all(0 < e < 62 for e in b_eps),
+            "D_ub_strict_ge_79": bool(ub_best and ub_best["strict_acc"] >= 79.0),
+            "E_fp2_strict_ge_74": bool(fp2_best and fp2_best["strict_acc"] >= 74.0),
+            "F_villain_fp_le_6": villain_fp["combined"] <= 6,
+        }
+        verdict_all[arm_name] = {
+            "videos_scored": len(prepared),
+            "ub_best": {k: v for k, v in (ub_best or {}).items() if k != "offenders"},
+            "fp_le_2_best": {k: v for k, v in fp2_best.items() if k != "offenders"} if fp2_best else None,
+            "villain_fp": villain_fp,
+            "fold_agg80": [round(x, 4) for x in agg80s],
+            "fold_corr_p0_p3": [round(x, 4) for x in corrs],
+            "fold_best_epoch": b_eps,
+            "gates": gates,
+            "gates_passed": sum(1 for v in gates.values() if v),
+        }
+
+    verdict_path = out_root / "exp076_master441_2fold_verdict.json"
+    _atomic_write_json(
+        verdict_path,
+        {
+            "gpu": gpu_name,
+            "elapsed_min": round((time.time() - t0) / 60.0, 2),
+            "extra_master_stats": ex_stats,
+            "arms": verdict_all,
+        },
+    )
+
+    print("\n" + "=" * 72, flush=True)
+    print(f"=== [5/5] ALL DONE in {(time.time() - t0) / 60.0:.2f} min on {gpu_name}! ===", flush=True)
+    print(f"Saved to: {out_root}", flush=True)
+    print(json.dumps(verdict_all, indent=2), flush=True)
+    print("=" * 72, flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

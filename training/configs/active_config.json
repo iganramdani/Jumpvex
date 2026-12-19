@@ -1,9 +1,9 @@
 {
-  "experiment_id": "exp-075a",
-  "parent_run_id": "exp-074a",
+  "experiment_id": "exp-076a",
+  "parent_run_id": "exp-075a",
   "author": "agent",
-  "hypothesis": "Isolating pure Gate 0 ExtraClean (2,959 clips, 659 quarantined) on the proven exp-073a global_gatekeeper + Top-5% Sniper balance (clean4_hn_weight=0.35, extra_neg_ratio=0.48, pause_boundary_weight=0.60, ckpt_neg_max_weight=1.00) while breaking the soft_count_huber_loss (~2.2 target mass) vs jgt_30hz_distillation_loss (3.95 peak_mass) tug-of-war (clean4_count_weight 0.45->0.05) will restore sum(p0)/GT >= 2.75 and fold_agg80 >= 0.58 on both folds (0 Goodhart fallback), re-suppress Dd2HPX1gfmh_0jump and 112005_510 to <= 2 FP, and push 2-Fold UB StrictAcc > 76.5% with NegFP < 34.",
-  "code_diff_summary": "Logged exp-072a/073a/074a 2-Fold forensic verdicts and newly retired dead ends (clean4_count_weight>=0.45, clean4_hn_weight<=0.18 with extra_neg_ratio<=0.30) to .agent/memory/TRAINING_LOG.md and .agent/STATE.md; staged exp-075a Pure Gate 0 Control config (active_config.json + exp075a_config.json: clean4_count_weight=0.05, clean4_hn_weight=0.35, extra_neg_ratio=0.48, pause_boundary_weight=0.60, ckpt_neg_max_weight=1.00) and colab_cli_exp075_2fold.py wired to load_gate0_quarantine_stems().",
+  "hypothesis": "Replacing the legacy 2,959-clip ExtraClean set with the new Unified 1-Master 441-clip 100% 4-Referee AI Global VAR v2 Gold-Only Extra Train (384 Gold Positive + 57 Gold Hard Negative, 273,582 frames, 0% Silver, 0 leak) under identical exp-075a v22_moderntcn_gru + clean4 hyperparameters provides a clean apple-to-apple 2-Fold screening signal (Fold 0 & 1) to test whether pure 4-Ref Gold label precision improves OOF StrictAcc >= 79.0% and reveals whether 57 Gold Hard Negatives suffice for NegFP control.",
+  "code_diff_summary": "Staged exp-076a Unified 1-Master 441-clip 4-Ref VAR v2 Gold-Only 2-Fold screening config (training/configs/exp076a_config.json + active_config.json) with identical exp-075a hyperparameters, colab_cli_exp076_2fold.py (auto-fetches jumpvex-extra-train-master-unified to MyDrive/Jumpvex/ExtraTrain_Master/ and loads jumpvex_extra_train_master_jvf8_v1 schema with 0% Silver and 0 Hold-Out leak guards), and unit tests.",
   "model": {
     "studio_arch": "v22_moderntcn_gru",
     "studio_hidden": 64,
