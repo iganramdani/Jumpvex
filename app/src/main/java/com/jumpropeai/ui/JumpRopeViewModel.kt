@@ -257,6 +257,8 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
     private val videoRunToken = AtomicLong(0L)
     private val videoMutex = Mutex()
     private val historyMutex = Mutex()
+    private val isExportingBackup = AtomicBoolean(false)
+    private val isExportingDiagnostic = AtomicBoolean(false)
 
     private val liveTrickClassifierV18 = TrickClassifier()
     private val liveV18MoveCounts = LinkedHashMap<KineticMove, Int>()
@@ -746,7 +748,16 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun exportHistoryBackup(context: Context): Boolean {
-        return historyRepository.exportBackupCsvAndShare(context)
+        if (!isExportingBackup.compareAndSet(false, true)) return false
+        val appCtx = context.applicationContext
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                historyRepository.exportBackupCsvAndShare(appCtx)
+            } finally {
+                isExportingBackup.set(false)
+            }
+        }
+        return true
     }
 
     @Volatile private var lastSecondaryPoseRenderMs = Long.MIN_VALUE
@@ -2089,11 +2100,16 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
 
     fun exportAndShareDiagnosticLog(context: Context): Boolean {
         if (diagnosticLogger.loggedRowCount() <= 0) return false
+        if (!isExportingDiagnostic.compareAndSet(false, true)) return false
         val appCtx = context.applicationContext
         viewModelScope.launch(Dispatchers.IO) {
-            val file = diagnosticLogger.exportToFile(appCtx) ?: return@launch
-            withContext(Dispatchers.Main.immediate) {
-                diagnosticLogger.shareLogFile(appCtx, file)
+            try {
+                val file = diagnosticLogger.exportToFile(appCtx) ?: return@launch
+                withContext(Dispatchers.Main.immediate) {
+                    diagnosticLogger.shareLogFile(appCtx, file)
+                }
+            } finally {
+                isExportingDiagnostic.set(false)
             }
         }
         return true

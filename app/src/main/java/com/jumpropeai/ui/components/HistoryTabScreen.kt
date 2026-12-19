@@ -61,9 +61,9 @@ import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
-private data class DayBarData(
+internal data class DayBarData(
     val label: String,
-    val jumps: Int,
+    val jumps: Long,
     val isToday: Boolean
 )
 
@@ -83,7 +83,7 @@ fun HistoryTabScreen(
 ) {
     val numberFmt = remember { NumberFormat.getIntegerInstance(Locale.US) }
     val weeklyBars = remember(sessions) { computeLast7DaysBars(sessions) }
-    val maxDayJumps = remember(weeklyBars) { (weeklyBars.maxOfOrNull { it.jumps } ?: 0).coerceAtLeast(1) }
+    val maxDayJumps = remember(weeklyBars) { (weeklyBars.maxOfOrNull { it.jumps } ?: 0L).coerceAtLeast(1L) }
 
     LazyColumn(
         modifier = modifier
@@ -308,7 +308,7 @@ fun HistoryTabScreen(
                         )
                         MiniSummaryChip(
                             label = "Calories",
-                            value = "${stats.totalCalories.toInt()} kcal",
+                            value = "${stats.totalCalories.takeIf { it.isFinite() }?.coerceAtLeast(0.0)?.toLong() ?: 0L} kcal",
                             modifier = Modifier.weight(1f)
                         )
                     }
@@ -323,7 +323,7 @@ fun HistoryTabScreen(
                         verticalAlignment = Alignment.Bottom
                     ) {
                         weeklyBars.forEach { bar ->
-                            val frac = if (bar.jumps <= 0) 0.08f else (bar.jumps.toFloat() / maxDayJumps).coerceIn(0.14f, 1f)
+                            val frac = if (bar.jumps <= 0L) 0.08f else (bar.jumps.toDouble() / maxDayJumps.toDouble()).toFloat().coerceIn(0.14f, 1f)
                             Column(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 modifier = Modifier.weight(1f)
@@ -619,7 +619,7 @@ private fun HistorySessionCard(
                     Icon(
                         imageVector = Icons.Rounded.DeleteOutline,
                         contentDescription = "Delete",
-                        tint = TextSecondary.copy(alpha = 0.7f),
+                        tint = TextSecondary.copy(alpha = 0.85f),
                         modifier = Modifier.size(20.dp)
                     )
                 }
@@ -703,7 +703,7 @@ private fun HistorySessionCard(
     }
 }
 
-private fun computeLast7DaysBars(sessions: List<WorkoutSession>): List<DayBarData> {
+internal fun computeLast7DaysBars(sessions: List<WorkoutSession>): List<DayBarData> {
     val dayLabels = arrayOf("Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat")
     val cal = Calendar.getInstance()
     cal.set(Calendar.HOUR_OF_DAY, 0)
@@ -721,11 +721,11 @@ private fun computeLast7DaysBars(sessions: List<WorkoutSession>): List<DayBarDat
     }
     val tomorrowStart = (cal.clone() as Calendar).apply { add(Calendar.DAY_OF_YEAR, 1) }.timeInMillis
     val dayEnds = LongArray(7) { i -> if (i < 6) dayStarts[i + 1] else tomorrowStart }
-    val totals = IntArray(7)
+    val totals = LongArray(7)
     for (s in sessions) {
         for (i in 0 until 7) {
             if (s.timestampMillis >= dayStarts[i] && s.timestampMillis < dayEnds[i]) {
-                totals[i] += s.jumpCount
+                totals[i] += s.jumpCount.coerceAtLeast(0).toLong()
                 break
             }
         }

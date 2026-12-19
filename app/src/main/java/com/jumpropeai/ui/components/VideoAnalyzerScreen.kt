@@ -364,7 +364,7 @@ fun VideoAnalyzerScreen(
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Bold,
                                     maxLines = 1,
-                                    softWrap = false
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
@@ -376,7 +376,7 @@ fun VideoAnalyzerScreen(
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
-                        softWrap = false
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
@@ -1075,7 +1075,7 @@ fun VideoAnalyzerScreen(
                                                                 fontWeight = FontWeight.SemiBold
                                                             ),
                                                             maxLines = 1,
-                                                            softWrap = false
+                                                            overflow = TextOverflow.Ellipsis
                                                         )
                                                     }
                                                 }
@@ -1108,7 +1108,7 @@ fun VideoAnalyzerScreen(
                                                                 fontWeight = FontWeight.Bold
                                                             ),
                                                             maxLines = 1,
-                                                            softWrap = false
+                                                            overflow = TextOverflow.Ellipsis
                                                         )
                                                     }
                                                 }
@@ -1424,7 +1424,7 @@ private fun StudioNeuralAnalysisVisualizer(
     val durationMs = progress?.durationMs ?: 0L
 
     val infiniteTransition = rememberInfiniteTransition(label = "studioNeuralScanner")
-    val orbitAngle by infiniteTransition.animateFloat(
+    val orbitAngleState = infiniteTransition.animateFloat(
         initialValue = 0f,
         targetValue = 360f,
         animationSpec = infiniteRepeatable(
@@ -1433,7 +1433,7 @@ private fun StudioNeuralAnalysisVisualizer(
         ),
         label = "neuralOrbitAngle"
     )
-    val wavePhase by infiniteTransition.animateFloat(
+    val wavePhaseState = infiniteTransition.animateFloat(
         initialValue = 0f,
         targetValue = (2.0 * PI).toFloat(),
         animationSpec = infiniteRepeatable(
@@ -1442,7 +1442,7 @@ private fun StudioNeuralAnalysisVisualizer(
         ),
         label = "neuralWavePhase"
     )
-    val pulseRadiusFrac by infiniteTransition.animateFloat(
+    val pulseRadiusFracState = infiniteTransition.animateFloat(
         initialValue = 0.72f,
         targetValue = 1.18f,
         animationSpec = infiniteRepeatable(
@@ -1455,6 +1455,8 @@ private fun StudioNeuralAnalysisVisualizer(
     val skyMint = Color(0xFF38BDF8)
     val deepPanel = Color(0xFF0A101D)
     val density = LocalDensity.current
+    val panelShape = remember { RoundedCornerShape(16.dp) }
+    val panelBgBrush = remember { Brush.radialGradient(colors = listOf(Color(0xFF132238), deepPanel)) }
     val progressBrush = remember { Brush.sweepGradient(listOf(IceMint, skyMint, IceMint)) }
     val pulseStroke = remember(density) { with(density) { Stroke(width = 1.5.dp.toPx()) } }
     val trackStroke = remember(density) { with(density) { Stroke(width = 5.dp.toPx()) } }
@@ -1463,12 +1465,8 @@ private fun StudioNeuralAnalysisVisualizer(
 
     Box(
         modifier = modifier
-            .clip(RoundedCornerShape(16.dp))
-            .background(
-                Brush.radialGradient(
-                    colors = listOf(Color(0xFF132238), deepPanel)
-                )
-            )
+            .clip(panelShape)
+            .background(panelBgBrush)
     ) {
         // Pure-Canvas animated radar ring + 24-ch live telemetry waveform (zero bitmap allocations)
         Canvas(modifier = Modifier.fillMaxSize()) {
@@ -1491,6 +1489,7 @@ private fun StudioNeuralAnalysisVisualizer(
             }
 
             // Expanding sonar pulse ring
+            val pulseRadiusFrac = pulseRadiusFracState.value
             val pulseAlpha = ((1.18f - pulseRadiusFrac) / 0.46f).coerceIn(0f, 1f) * 0.28f
             drawCircle(
                 color = IceMint.copy(alpha = pulseAlpha),
@@ -1524,7 +1523,7 @@ private fun StudioNeuralAnalysisVisualizer(
             val outerR = baseRadius + 9.dp.toPx()
             drawArc(
                 color = skyMint.copy(alpha = 0.55f),
-                startAngle = orbitAngle,
+                startAngle = orbitAngleState.value,
                 sweepAngle = 54f,
                 useCenter = false,
                 topLeft = Offset(cx - outerR, cy - outerR),
@@ -1543,6 +1542,7 @@ private fun StudioNeuralAnalysisVisualizer(
             val barBottomY = size.height - 28.dp.toPx()
             val energyBoost = if (currentRpm > 0) (currentRpm / 180f).coerceIn(0.45f, 1.0f) else 0.55f
 
+            val wavePhase = wavePhaseState.value
             for (i in 0 until barCount) {
                 val centerWeight = 1f - kotlin.math.abs((i - (barCount - 1) * 0.5f) / (barCount * 0.5f)) * 0.45f
                 val wave = 0.5f + 0.5f * sin(wavePhase + i * 0.62f)

@@ -123,10 +123,11 @@ fun OpticalHeartRateDialog(
     var waveHead by remember { mutableIntStateOf(0) }
     var waveTick by remember { mutableIntStateOf(0) }
     var cameraRef by remember { mutableStateOf<Camera?>(null) }
+    var stopOpticalAnalysis by remember { mutableStateOf<(() -> Unit)?>(null) }
     var rppgScanState by remember { mutableStateOf(RppgScanState.INITIALIZING) }
 
     val stabilityColor = when (snapshot.signalStability) {
-        RppgSignalStability.NO_SIGNAL -> Color(0xFFEF4444)
+        RppgSignalStability.NO_SIGNAL -> Color(0xFFFF7A85)
         RppgSignalStability.ADJUST_PRESSURE -> Color(0xFFF59E0B)
         RppgSignalStability.OPTIMAL -> IceMint
     }
@@ -147,6 +148,7 @@ fun OpticalHeartRateDialog(
         val cam = cameraRef ?: return@LaunchedEffect
         delay(OpticalHeartRateScanner.TORCH_AUTO_OFF_MS)
         runCatching { cam.cameraControl.enableTorch(false) }
+        stopOpticalAnalysis?.invoke()
         if (rppgScanState == RppgScanState.SCANNING) {
             rppgScanState = RppgScanState.COMPLETED
         }
@@ -156,6 +158,7 @@ fun OpticalHeartRateDialog(
     LaunchedEffect(snapshot.isTorchAutoOff, cameraRef) {
         if (snapshot.isTorchAutoOff) {
             runCatching { cameraRef?.cameraControl?.enableTorch(false) }
+            stopOpticalAnalysis?.invoke()
             rppgScanState = RppgScanState.COMPLETED
         }
     }
@@ -169,6 +172,13 @@ fun OpticalHeartRateDialog(
         val bindingGuard = CameraBindingGuard()
         val token = bindingGuard.next()
         val mainExecutor = ContextCompat.getMainExecutor(context)
+        stopOpticalAnalysis = {
+            ownedAnalysis?.let { analysis ->
+                runCatching { analysis.clearAnalyzer() }
+                runCatching { boundProvider?.unbind(analysis) }
+            }
+            ownedAnalysis = null
+        }
 
         providerFuture.addListener({
             runCatching {
@@ -228,6 +238,7 @@ fun OpticalHeartRateDialog(
 
         onDispose {
             bindingGuard.dispose()
+            stopOpticalAnalysis = null
             runCatching { cameraRef?.cameraControl?.enableTorch(false) }
             cameraRef = null
             rppgScanState = RppgScanState.INITIALIZING
@@ -291,7 +302,7 @@ fun OpticalHeartRateDialog(
                         RppgScanState.INITIALIZING -> TextSecondary
                         RppgScanState.SCANNING -> IceMint
                         RppgScanState.COMPLETED -> Color(0xFFF59E0B)
-                        RppgScanState.ERROR -> Color(0xFFEF4444)
+                        RppgScanState.ERROR -> Color(0xFFFF7A85)
                     },
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -669,7 +680,7 @@ fun SkillAcademyDialog(
                             )
                             Spacer(Modifier.height(8.dp))
                             LinearProgressIndicator(
-                                progress = { node.progressPct / 100f },
+                                progress = { (node.progressPct / 100f).let { if (it.isFinite()) it.coerceIn(0f, 1f) else 0f } },
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .height(6.dp)

@@ -54,6 +54,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -170,12 +171,16 @@ fun ShareCardDialog(
     var exportProgress by remember { mutableIntStateOf(0) }
     var exportedVideoFile by remember { mutableStateOf<File?>(null) }
     var exportError by remember { mutableStateOf<String?>(null) }
+    var exportRunToken by remember { mutableIntStateOf(0) }
+    var photoDecodeJob by remember { mutableStateOf<Job?>(null) }
+    var isSavingOrSharing by remember { mutableStateOf(false) }
 
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
         if (uri != null) {
-            dialogScope.launch {
+            photoDecodeJob?.cancel()
+            photoDecodeJob = dialogScope.launch {
                 val loaded = withContext(Dispatchers.IO) { context.decodeSampledBitmap(uri, maxDim = 1440) }
                 if (loaded != null) {
                     ownedPickedPhoto = loaded
@@ -336,7 +341,7 @@ fun ShareCardDialog(
                                     fontSize = 11.5.sp,
                                     fontWeight = FontWeight.Bold,
                                     maxLines = 1,
-                                    softWrap = false
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
@@ -377,7 +382,7 @@ fun ShareCardDialog(
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.ExtraBold,
                                     maxLines = 1,
-                                    softWrap = false
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
@@ -476,16 +481,23 @@ fun ShareCardDialog(
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         OutlinedButton(
+                            enabled = !isSavingOrSharing,
                             onClick = {
+                                if (isSavingOrSharing) return@OutlinedButton
                                 val bitmap = renderedBitmap ?: return@OutlinedButton
+                                isSavingOrSharing = true
                                 dialogScope.launch {
-                                    val ok = withContext(Dispatchers.IO) {
-                                        WorkoutCardRenderer.saveToGallery(context, bitmap, "Jumpvex")
+                                    try {
+                                        val ok = withContext(Dispatchers.IO) {
+                                            WorkoutCardRenderer.saveToGallery(context, bitmap, "Jumpvex")
+                                        }
+                                        savedSuccess = ok
+                                        Toast.makeText(context,
+                                            if (ok) "Saved to Gallery (Pictures/Jumpvex)" else "Failed to save image",
+                                            Toast.LENGTH_SHORT).show()
+                                    } finally {
+                                        isSavingOrSharing = false
                                     }
-                                    savedSuccess = ok
-                                    Toast.makeText(context,
-                                        if (ok) "Saved to Gallery (Pictures/Jumpvex)" else "Failed to save image",
-                                        Toast.LENGTH_SHORT).show()
                                 }
                             },
                             shape = CircleShape,
@@ -507,18 +519,25 @@ fun ShareCardDialog(
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 12.sp,
                                 maxLines = 1,
-                                softWrap = false
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
 
                         Button(
+                            enabled = !isSavingOrSharing,
                             onClick = {
+                                if (isSavingOrSharing) return@Button
                                 renderedBitmap?.let { bitmap ->
+                                    isSavingOrSharing = true
                                     dialogScope.launch {
-                                        val intent = withContext(Dispatchers.IO) {
-                                            WorkoutCardRenderer.prepareShareBitmap(context, bitmap, "Jumpvex")
+                                        try {
+                                            val intent = withContext(Dispatchers.IO) {
+                                                WorkoutCardRenderer.prepareShareBitmap(context, bitmap, "Jumpvex")
+                                            }
+                                            if (intent != null) context.startActivity(intent)
+                                        } finally {
+                                            isSavingOrSharing = false
                                         }
-                                        if (intent != null) context.startActivity(intent)
                                     }
                                 }
                             },
@@ -538,7 +557,7 @@ fun ShareCardDialog(
                                 fontWeight = FontWeight.ExtraBold,
                                 fontSize = 12.sp,
                                 maxLines = 1,
-                                softWrap = false
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
@@ -592,7 +611,7 @@ fun ShareCardDialog(
                                         fontWeight = FontWeight.Black,
                                         style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = "tnum"),
                                         maxLines = 1,
-                                        softWrap = false
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                     LinearProgressIndicator(
                                         progress = { (exportProgress / 100f).coerceIn(0f, 1f) },
@@ -609,7 +628,7 @@ fun ShareCardDialog(
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.Bold,
                                         maxLines = 1,
-                                        softWrap = false
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
                             }
@@ -693,14 +712,14 @@ fun ShareCardDialog(
                                                 fontSize = 11.sp,
                                                 fontWeight = FontWeight.Bold,
                                                 maxLines = 1,
-                                                softWrap = false
+                                                overflow = TextOverflow.Ellipsis
                                             )
                                             Text(
                                                 text = "Est. $etaLabel",
                                                 color = if (selected) IceMint.copy(alpha = 0.85f) else TextSecondary,
                                                 fontSize = 10.sp,
                                                 maxLines = 1,
-                                                softWrap = false
+                                                overflow = TextOverflow.Ellipsis
                                             )
                                         }
                                     }
@@ -745,7 +764,7 @@ fun ShareCardDialog(
                                                 fontSize = 10.5.sp,
                                                 fontWeight = FontWeight.Bold,
                                                 maxLines = 1,
-                                                softWrap = false
+                                                overflow = TextOverflow.Ellipsis
                                             )
                                         }
                                     }
@@ -776,7 +795,7 @@ fun ShareCardDialog(
                                                     fontSize = 10.sp,
                                                     fontWeight = FontWeight.Bold,
                                                     maxLines = 1,
-                                                    softWrap = false
+                                                    overflow = TextOverflow.Ellipsis
                                                 )
                                             }
                                         }
@@ -806,7 +825,7 @@ fun ShareCardDialog(
                                                         fontSize = 11.sp,
                                                         fontWeight = FontWeight.Bold,
                                                         maxLines = 1,
-                                                        softWrap = false
+                                                        overflow = TextOverflow.Ellipsis
                                                     )
                                                 }
                                             }
@@ -836,7 +855,7 @@ fun ShareCardDialog(
                                                             fontSize = 10.5.sp,
                                                             fontWeight = FontWeight.Bold,
                                                             maxLines = 1,
-                                                            softWrap = false
+                                                            overflow = TextOverflow.Ellipsis
                                                         )
                                                     }
                                                 }
@@ -868,7 +887,7 @@ fun ShareCardDialog(
                                                         fontSize = 10.5.sp,
                                                         fontWeight = FontWeight.Bold,
                                                         maxLines = 1,
-                                                        softWrap = false
+                                                        overflow = TextOverflow.Ellipsis
                                                     )
                                                 }
                                             }
@@ -898,7 +917,7 @@ fun ShareCardDialog(
                                             fontSize = 11.sp,
                                             fontWeight = FontWeight.Bold,
                                             maxLines = 1,
-                                            softWrap = false
+                                            overflow = TextOverflow.Ellipsis
                                         )
                                     }
                                 }
@@ -918,7 +937,7 @@ fun ShareCardDialog(
                                             fontSize = 11.sp,
                                             fontWeight = FontWeight.Bold,
                                             maxLines = 1,
-                                            softWrap = false
+                                            overflow = TextOverflow.Ellipsis
                                         )
                                     }
                                 }
@@ -987,6 +1006,7 @@ fun ShareCardDialog(
                                 exportProgress = 0
                                 exportedVideoFile = null
                                 exportError = null
+                                val activeToken = ++exportRunToken
                                 exportHandle = VideoWatermarkExporter.exportDynamicTelemetryVideo(
                                     context = context,
                                     sourceVideoUri = targetUri,
@@ -997,21 +1017,27 @@ fun ShareCardDialog(
                                     overlayScale = watermarkScale,
                                     poseFrames = poseFrames,
                                     exportConfig = videoPreviewConfig,
-                                    onProgress = { pct -> exportProgress = pct },
+                                    onProgress = { pct ->
+                                        if (exportRunToken == activeToken) exportProgress = pct
+                                    },
                                     onSuccess = { outFile, savedToGallery ->
-                                        exportHandle = null
-                                        isExportingVideo = false
-                                        exportedVideoFile = outFile
-                                        Toast.makeText(
-                                            context,
-                                            if (savedToGallery) "Exported video saved to Movies/Jumpvex!" else "Exported video ready!",
-                                            Toast.LENGTH_LONG
-                                        ).show()
+                                        if (exportRunToken == activeToken) {
+                                            exportHandle = null
+                                            isExportingVideo = false
+                                            exportedVideoFile = outFile
+                                            Toast.makeText(
+                                                context,
+                                                if (savedToGallery) "Exported video saved to Movies/Jumpvex!" else "Exported video ready!",
+                                                Toast.LENGTH_LONG
+                                            ).show()
+                                        }
                                     },
                                     onError = { err ->
-                                        exportHandle = null
-                                        isExportingVideo = false
-                                        exportError = err
+                                        if (exportRunToken == activeToken) {
+                                            exportHandle = null
+                                            isExportingVideo = false
+                                            exportError = err
+                                        }
                                     }
                                 )
                             },
@@ -1031,7 +1057,7 @@ fun ShareCardDialog(
                                 fontSize = 12.5.sp,
                                 fontWeight = FontWeight.ExtraBold,
                                 maxLines = 1,
-                                softWrap = false
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
@@ -1058,6 +1084,7 @@ fun ShareCardDialog(
                             }
                             OutlinedButton(
                                 onClick = {
+                                    exportRunToken++
                                     exportHandle?.cancel()
                                     exportHandle = null
                                     isExportingVideo = false
@@ -1066,7 +1093,7 @@ fun ShareCardDialog(
                                 modifier = Modifier.defaultMinSize(minHeight = 48.dp)
                             ) { Text("Cancel export") }
                             LinearProgressIndicator(
-                                progress = { exportProgress / 100f },
+                                progress = { (exportProgress / 100f).let { if (it.isFinite()) it.coerceIn(0f, 1f) else 0f } },
                                 color = IceMint,
                                 trackColor = MidnightElevated,
                                 modifier = Modifier

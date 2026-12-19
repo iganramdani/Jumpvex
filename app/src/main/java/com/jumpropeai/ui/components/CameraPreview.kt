@@ -211,6 +211,13 @@ fun CameraPreview(
                     }
                 } catch (e: Exception) {
                     Log.e(TAG, "Failed to bind CameraX use cases", e)
+                    cameraHolder.analysis?.clearAnalyzer()
+                    cameraHolder.provider?.let { provider ->
+                        cameraHolder.preview?.let { runCatching { provider.unbind(it) } }
+                        cameraHolder.analysis?.let { runCatching { provider.unbind(it) } }
+                    }
+                    cameraHolder.preview = null
+                    cameraHolder.analysis = null
                 }
             },
             ContextCompat.getMainExecutor(context)

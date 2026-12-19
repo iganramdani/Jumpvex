@@ -135,9 +135,10 @@ fun CategorizedWorkoutSettingsSheet(
     var selectedCategory by remember(initialCategory) { mutableStateOf(initialCategory) }
     var ropeDropdownOpen by remember { mutableStateOf(false) }
     var goalDropdownOpen by remember { mutableStateOf(false) }
-    var paceInputText by remember(uiState.pacemakerRpm) {
+    var paceInputText by remember {
         mutableStateOf(uiState.pacemakerRpm.toString())
     }
+    var logExportNote by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(uiState.pacemakerRpm) {
         paceInputText = uiState.pacemakerRpm.toString()
     }
@@ -204,7 +205,7 @@ fun CategorizedWorkoutSettingsSheet(
                             fontSize = 11.5.sp,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
-                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                         )
                     }
@@ -871,7 +872,6 @@ fun CategorizedWorkoutSettingsSheet(
                                 fontWeight = FontWeight.Bold
                             )
                         }
-                        var logExportNote by remember { mutableStateOf<String?>(null) }
                         Surface(
                             onClick = {
                                 val ok = onExportDiagnosticLog()

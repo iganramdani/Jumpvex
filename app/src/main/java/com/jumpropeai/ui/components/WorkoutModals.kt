@@ -67,16 +67,16 @@ fun WorkoutModeSheet(
     onApply: (WorkoutConfig) -> Unit,
     onDismiss: () -> Unit
 ) {
-    var draft by remember(currentConfig) { mutableStateOf(currentConfig) }
+    var draft by remember { mutableStateOf(currentConfig) }
 
-    var freeLabelText by remember(currentConfig) { mutableStateOf(currentConfig.customLabel) }
-    var milestoneText by remember(currentConfig) { mutableStateOf(currentConfig.milestoneInterval.toString()) }
-    var targetJumpsText by remember(currentConfig) { mutableStateOf(currentConfig.targetJumps.toString()) }
-    var targetMinText by remember(currentConfig) { mutableStateOf((currentConfig.targetTimeSeconds / 60).toString()) }
-    var targetSecText by remember(currentConfig) { mutableStateOf((currentConfig.targetTimeSeconds % 60).toString()) }
-    var hiitWorkText by remember(currentConfig) { mutableStateOf(currentConfig.hiitWorkSeconds.toString()) }
-    var hiitRestText by remember(currentConfig) { mutableStateOf(currentConfig.hiitRestSeconds.toString()) }
-    var hiitRoundsText by remember(currentConfig) { mutableStateOf(currentConfig.hiitRounds.toString()) }
+    var freeLabelText by remember { mutableStateOf(currentConfig.customLabel) }
+    var milestoneText by remember { mutableStateOf(currentConfig.milestoneInterval.toString()) }
+    var targetJumpsText by remember { mutableStateOf(currentConfig.targetJumps.toString()) }
+    var targetMinText by remember { mutableStateOf((currentConfig.targetTimeSeconds / 60).toString()) }
+    var targetSecText by remember { mutableStateOf((currentConfig.targetTimeSeconds % 60).toString()) }
+    var hiitWorkText by remember { mutableStateOf(currentConfig.hiitWorkSeconds.toString()) }
+    var hiitRestText by remember { mutableStateOf(currentConfig.hiitRestSeconds.toString()) }
+    var hiitRoundsText by remember { mutableStateOf(currentConfig.hiitRounds.toString()) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -427,10 +427,14 @@ fun WorkoutModeSheet(
                         customLabel = freeLabelText.trim(),
                         milestoneInterval = (milestoneText.toIntOrNull() ?: draft.milestoneInterval).coerceIn(5, 1000),
                         targetJumps = (targetJumpsText.toIntOrNull() ?: draft.targetJumps).coerceIn(1, 99999),
-                        targetTimeSeconds = (
-                            (targetMinText.toIntOrNull() ?: 0).coerceIn(0, 180) * 60 +
-                                (targetSecText.toIntOrNull() ?: 0).coerceIn(0, 59)
-                            ).coerceAtLeast(10),
+                        targetTimeSeconds = if (targetMinText.isBlank() && targetSecText.isBlank()) {
+                            draft.targetTimeSeconds.coerceAtLeast(10)
+                        } else {
+                            (
+                                (targetMinText.toIntOrNull() ?: 0).coerceIn(0, 180) * 60 +
+                                    (targetSecText.toIntOrNull() ?: 0).coerceIn(0, 59)
+                                ).coerceAtLeast(10)
+                        },
                         hiitWorkSeconds = (hiitWorkText.toIntOrNull() ?: draft.hiitWorkSeconds).coerceIn(5, 600),
                         hiitRestSeconds = (hiitRestText.toIntOrNull() ?: draft.hiitRestSeconds).coerceIn(5, 300),
                         hiitRounds = (hiitRoundsText.toIntOrNull() ?: draft.hiitRounds).coerceIn(1, 50)
@@ -470,7 +474,7 @@ private fun CustomInputTextField(
         value = value,
         onValueChange = onValueChange,
         label = { Text(label, fontSize = 12.sp) },
-        placeholder = { Text(placeholder, color = TextSecondary.copy(alpha = 0.6f), fontSize = 13.sp) },
+        placeholder = { Text(placeholder, color = TextSecondary, fontSize = 13.sp) },
         singleLine = true,
         keyboardOptions = KeyboardOptions(
             keyboardType = if (isNumeric) KeyboardType.Number else KeyboardType.Text
@@ -544,9 +548,10 @@ fun SessionSummaryDialog(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceEvenly
                 ) {
-                    SummaryStat("Jumps", "${session.jumpCount}", IceMint)
-                    SummaryStat("Duration", formatMillis(session.durationMs), TextPrimary)
-                    SummaryStat("Calories", String.format(Locale.US, "%.1f", session.estimatedCalories), IceMint)
+                    SummaryStat("Jumps", "${session.jumpCount}", IceMint, Modifier.weight(1f))
+                    SummaryStat("Duration", formatMillis(session.durationMs), TextPrimary, Modifier.weight(1f))
+                    val safeKcal = if (session.estimatedCalories.isFinite()) session.estimatedCalories.coerceAtLeast(0.0) else 0.0
+                    SummaryStat("Calories", String.format(Locale.US, "%.1f", safeKcal), IceMint, Modifier.weight(1f))
                 }
 
                 HorizontalDivider(color = MidnightBorder)
@@ -555,12 +560,13 @@ fun SessionSummaryDialog(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceEvenly
                 ) {
-                    SummaryStat("Avg RPM", "${session.averageRpm}", TextPrimary)
-                    SummaryStat("Peak RPM", "${session.peakRpm}", IceMint)
+                    SummaryStat("Avg RPM", "${session.averageRpm}", TextPrimary, Modifier.weight(1f))
+                    SummaryStat("Peak RPM", "${session.peakRpm}", IceMint, Modifier.weight(1f))
                     SummaryStat(
                         if (session.formScore > 0) "AI Form" else "Best Streak",
                         if (session.formScore > 0) "${session.formScore}%" else "${session.bestStreak}",
-                        IceMint
+                        IceMint,
+                        Modifier.weight(1f)
                     )
                 }
 
@@ -697,8 +703,8 @@ fun SessionSummaryDialog(
 }
 
 @Composable
-private fun SummaryStat(label: String, value: String, valueColor: Color) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+private fun SummaryStat(label: String, value: String, valueColor: Color, modifier: Modifier = Modifier) {
+    Column(modifier = modifier, horizontalAlignment = Alignment.CenterHorizontally) {
         Text(
             text = value,
             color = valueColor,
@@ -720,8 +726,8 @@ private fun SummaryStat(label: String, value: String, valueColor: Color) {
     }
 }
 
-private fun formatMillis(ms: Long): String {
-    val totalSec = ms / 1000L
+internal fun formatMillis(ms: Long): String {
+    val totalSec = (ms / 1000L).coerceAtLeast(0L)
     val min = totalSec / 60L
     val sec = totalSec % 60L
     return String.format(Locale.US, "%02d:%02d", min, sec)

@@ -53,6 +53,7 @@ import com.jumpropeai.ui.theme.MidnightBorder
 import com.jumpropeai.ui.theme.MidnightSurface
 import com.jumpropeai.ui.theme.TextPrimary
 import com.jumpropeai.ui.theme.TextSecondary
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 
 /**
@@ -77,16 +78,22 @@ fun LiveLogDialog(
     var copiedBanner by remember { mutableStateOf(false) }
 
     LaunchedEffect(refreshNonce, isSessionRunning) {
-        lines = loadTailLines()
-        if (autoScroll && lines.isNotEmpty()) {
-            listState.scrollToItem(lines.lastIndex)
+        suspend fun pollOnce() {
+            try {
+                lines = loadTailLines()
+                if (autoScroll && lines.isNotEmpty()) {
+                    listState.scrollToItem(lines.lastIndex)
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                // Keep polling alive across transient file rotation/read errors
+            }
         }
+        pollOnce()
         while (isSessionRunning) {
             delay(1_000L)
-            lines = loadTailLines()
-            if (autoScroll && lines.isNotEmpty()) {
-                listState.scrollToItem(lines.lastIndex)
-            }
+            pollOnce()
         }
     }
 
@@ -175,7 +182,7 @@ fun LiveLogDialog(
                             Spacer(Modifier.height(4.dp))
                             Text(
                                 text = "Start a Live Workout to stream frame-by-frame diagnostics.",
-                                color = TextSecondary.copy(alpha = 0.75f),
+                                color = TextSecondary,
                                 fontSize = 11.sp
                             )
                         }
@@ -188,8 +195,7 @@ fun LiveLogDialog(
                             verticalArrangement = Arrangement.spacedBy(3.dp)
                         ) {
                             itemsIndexed(
-                                items = lines,
-                                key = { index, _ -> index }
+                                items = lines
                             ) { _, line ->
                                 Text(
                                     text = line,
