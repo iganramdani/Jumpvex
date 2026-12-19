@@ -125,7 +125,7 @@ jobs:
   merge:
     name: Merge 20 Shards into Unified JumpScore 4-Ref Master
     needs: harvest
-    if: always()
+    if: ${{ !cancelled() && (needs.harvest.result == 'success' || needs.harvest.result == 'failure') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:

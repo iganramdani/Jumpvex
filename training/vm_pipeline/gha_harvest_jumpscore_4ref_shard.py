@@ -41,11 +41,7 @@ REPO_ROOT = SCRIPT_DIR.parents[1]
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-import colab_harvest_extra_v2_hn as base_h  # noqa: E402
-import extract_poses as ep  # noqa: E402
-import jgt_v13_var_4referee_panel as var4_mod  # noqa: E402
-import kaggle_harvest_extra_v2_hn_shard as hn_shard  # noqa: E402
-import kaggle_harvest_gold_pos_var_shard as pos_shard  # noqa: E402
+# Heavy CV/ML modules are imported lazily inside main() so --fetch-ref4-only runs on pure stdlib.
 
 HF_REPO_ID = "lmms-lab-encoder/JumpScore"
 REF4_KERNEL_SLUG = "jumpvex-ref4-dinoraft-train"
@@ -162,7 +158,7 @@ def make_jumpscore_clip_stem(clip_id: str, video_path: str) -> str:
 
 
 def evaluate_jumpscore_binary_gate(
-    var_dec: var4_mod.Var4Decision,
+    var_dec: Any,
     dinoraft_prob: float | None,
     valid_gt_count: int,
     min_jumps: int = 3,
@@ -208,6 +204,11 @@ def main(argv: list[str] | None = None) -> int:
     from datasets import load_dataset
     from huggingface_hub import hf_hub_download
     from torchvision.models.optical_flow import Raft_Small_Weights, raft_small
+    import colab_harvest_extra_v2_hn as base_h
+    import extract_poses as ep
+    import jgt_v13_var_4referee_panel as var4_mod
+    import kaggle_harvest_extra_v2_hn_shard as hn_shard
+    import kaggle_harvest_gold_pos_var_shard as pos_shard
 
     torch.set_num_threads(max(1, min(4, os.cpu_count() or 4)))
 

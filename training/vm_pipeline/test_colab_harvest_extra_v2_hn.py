@@ -288,6 +288,8 @@ class TestKaggle5JobParallelHarvestV2(unittest.TestCase):
         for fname, alias in (
             ("kaggle_harvest_gold_pos_var_shard.py", "base_h"),
             ("kaggle_harvest_extra_v2_hn_shard.py", "hv2"),
+            ("kaggle_merge_extra_train_master.py", "base_h"),
+            ("gha_harvest_jumpscore_4ref_shard.py", "base_h"),
         ):
             src = (VM_DIR / fname).read_text(encoding="utf-8")
             tree = ast.parse(src)

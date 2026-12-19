@@ -276,8 +276,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     t0 = time.time()
-    forbidden = base_h.load_existing_stems(REPO_ROOT / "training/dataset/manifest_all.tsv")
-    forbidden |= base_h.load_existing_stems(REPO_ROOT / "training/dataset/manifest_holdout20.tsv")
+    forbidden = base_h.load_forbidden_stems(REPO_ROOT / "training/dataset", existing_extra_manifest=None)
     manifest = merge_into_extra_train_master(args.input_root, args.out_dir, forbidden_stems=forbidden)
     summary = {k: v for k, v in manifest.items() if k != "clips"}
     print(f"[{time.time()-t0:5.1f}s] EXTRA TRAIN MASTER MERGE COMPLETE: {json.dumps(summary)}", flush=True)
