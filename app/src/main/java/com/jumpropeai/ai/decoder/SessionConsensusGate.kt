@@ -126,7 +126,7 @@ class SessionConsensusGate(capacity: Int) {
         c[16].toDouble() >= 0.60 && c[17].toDouble() >= 1.50
 
     /** Both signs are supported. Strict comparisons select the earliest tied extremum, as Python does. */
-    private fun prominence(f: List<FeatureFrame>, start: Int, end: Int, channel: Int): Double {
+    internal fun prominence(f: List<FeatureFrame>, start: Int, end: Int, channel: Int): Double {
         var minIndex = start
         var maxIndex = start
         var i = start + 1

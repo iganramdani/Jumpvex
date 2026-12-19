@@ -256,6 +256,7 @@ class LiveCausalJvx10Core(
         convOutBuf = FloatArray(h)
     }
 
+    @Synchronized
     override fun reset() {
         stepIdx = 0
         for (r in convRings) r.fill(0f)
@@ -263,11 +264,24 @@ class LiveCausalJvx10Core(
     }
 
     private fun sigmoidFast(x: Float): Float {
+        if (!x.isFinite()) {
+            return when {
+                x.isNaN() -> 0.5f
+                x < 0f -> 0f
+                else -> 1f
+            }
+        }
         val xc = x.coerceIn(-30f, 30f)
         return (1.0 / (1.0 + exp(-xc.toDouble()))).toFloat()
     }
 
-    private fun siluFast(x: Float): Float = x * sigmoidFast(x)
+    private fun siluFast(x: Float): Float {
+        if (!x.isFinite()) {
+            return if (x == Float.POSITIVE_INFINITY) 1e6f else 0f
+        }
+        val out = x * sigmoidFast(x)
+        return if (out.isFinite()) out.coerceIn(-1e6f, 1e6f) else 0f
+    }
 
     private fun rmsNormInto(src: FloatArray, gamma: FloatArray, dst: FloatArray, h: Int) {
         var sumSq = 0.0
@@ -412,6 +426,7 @@ class LiveCausalJvx10Core(
         return false
     }
 
+    @Synchronized
     override fun step(feature: FeatureFrame): TemporalOutput {
         val isDegraded = computeForwardIntoOutBuf(feature)
         return TemporalOutput.fromRawOutputsInto(
@@ -419,6 +434,7 @@ class LiveCausalJvx10Core(
         )
     }
 
+    @Synchronized
     override fun analyzeSequence(features: List<FeatureFrame>): List<TemporalOutput> {
         reset()
         val out = ArrayList<TemporalOutput>(features.size)

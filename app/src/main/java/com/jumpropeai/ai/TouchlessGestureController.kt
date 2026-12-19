@@ -54,6 +54,7 @@ class TouchlessGestureController {
     private var candidateFraming: FramingStatus = FramingStatus.NO_PERSON
     private var candidateFramingSinceMs: Long = 0L
 
+    @Synchronized
     fun reset() {
         holdStartMs = -1L
         lastValidRaiseMs = -1L
@@ -65,6 +66,7 @@ class TouchlessGestureController {
         candidateFramingSinceMs = 0L
     }
 
+    @Synchronized
     fun evaluate(
         frame: PoseFrame,
         isSessionRunning: Boolean,
@@ -74,6 +76,15 @@ class TouchlessGestureController {
         gestureEnabled: Boolean
     ): TouchlessFrameState {
         val nowMs = frame.timestampMs
+        if (nowMs < candidateFramingSinceMs) {
+            candidateFramingSinceMs = nowMs
+        }
+        if (holdStartMs > nowMs) {
+            clearHold()
+        }
+        if (cooldownUntilMs > nowMs + COOLDOWN_MS * 2L) {
+            cooldownUntilMs = 0L
+        }
         val rawFraming = assessFraming(frame)
         if (rawFraming != candidateFraming) {
             candidateFraming = rawFraming
@@ -202,7 +213,12 @@ class TouchlessGestureController {
         val rHip = lm[BodyLandmark.RIGHT_HIP]
 
         if (lShoulder == null || rShoulder == null || lHip == null || rHip == null ||
-            lShoulder.confidence < MIN_TORSO_CONF || rShoulder.confidence < MIN_TORSO_CONF
+            !lShoulder.confidence.isFinite() || !rShoulder.confidence.isFinite() ||
+            !lHip.confidence.isFinite() || !rHip.confidence.isFinite() ||
+            !lShoulder.x.isFinite() || !rShoulder.x.isFinite() ||
+            !lHip.x.isFinite() || !rHip.x.isFinite() ||
+            lShoulder.confidence < MIN_TORSO_CONF || rShoulder.confidence < MIN_TORSO_CONF ||
+            lHip.confidence < MIN_TORSO_CONF || rHip.confidence < MIN_TORSO_CONF
         ) {
             return FramingStatus.LOW_CONFIDENCE
         }
@@ -210,18 +226,22 @@ class TouchlessGestureController {
         val w = frame.imageWidth.toFloat()
         val h = frame.imageHeight.toFloat()
         val midX = (lShoulder.x + rShoulder.x + lHip.x + rHip.x) * 0.25f
-        if (midX < w * 0.14f || midX > w * 0.86f) {
+        if (!midX.isFinite() || midX < w * 0.14f || midX > w * 0.86f) {
             return FramingStatus.OFF_CENTER
         }
 
         val nose = lm[BodyLandmark.NOSE]
-        if (nose == null || nose.confidence < MIN_TORSO_CONF || nose.y < h * 0.035f) {
+        if (nose == null || !nose.confidence.isFinite() || !nose.y.isFinite() ||
+            nose.confidence < MIN_TORSO_CONF || nose.y < h * 0.035f
+        ) {
             return FramingStatus.HEAD_CUT_OFF
         }
 
         val lAnkle = lm[BodyLandmark.LEFT_ANKLE]
         val rAnkle = lm[BodyLandmark.RIGHT_ANKLE]
         if (lAnkle == null || rAnkle == null ||
+            !lAnkle.confidence.isFinite() || !rAnkle.confidence.isFinite() ||
+            !lAnkle.y.isFinite() || !rAnkle.y.isFinite() ||
             lAnkle.confidence < MIN_ANKLE_CONF || rAnkle.confidence < MIN_ANKLE_CONF ||
             max(lAnkle.y, rAnkle.y) > h * 0.965f
         ) {

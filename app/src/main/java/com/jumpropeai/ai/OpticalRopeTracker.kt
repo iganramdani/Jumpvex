@@ -93,6 +93,7 @@ class OpticalRopeTracker {
     var verifiedPassCount: Int = 0
         private set
 
+    @Synchronized
     fun reset() {
         hasPrev = false
         hasPrev2 = false
@@ -121,6 +122,7 @@ class OpticalRopeTracker {
     }
 
     /** Clears only the previous ROI luma snapshot on IDLE -> ACTIVE wake so stale luma is never diffed. */
+    @Synchronized
     fun resetPrevFrame() {
         hasPrev = false
         hasPrev2 = false
@@ -132,6 +134,7 @@ class OpticalRopeTracker {
      * Extracts rotation-corrected Heel-Tracked & Overhead-Arc Y-luma patches directly from an `NV21`
      * frame buffer and evaluates visual cable pass events in Rust/DirectByteBuffer with Zero-GC!
      */
+    @Synchronized
     fun processNv21Frame(
         nv21: ByteArray,
         imgW: Int,
@@ -152,12 +155,15 @@ class OpticalRopeTracker {
             return OpticalRopeSignal(verifiedPassCount = verifiedPassCount)
         }
 
-        val lHeel = poseFrame.landmarks[BodyLandmark.LEFT_HEEL]
-        val lFootIndex = poseFrame.landmarks[BodyLandmark.LEFT_FOOT_INDEX]
-        val lAnkle = poseFrame.landmarks[BodyLandmark.LEFT_ANKLE]
-        val rHeel = poseFrame.landmarks[BodyLandmark.RIGHT_HEEL]
-        val rFootIndex = poseFrame.landmarks[BodyLandmark.RIGHT_FOOT_INDEX]
-        val rAnkle = poseFrame.landmarks[BodyLandmark.RIGHT_ANKLE]
+        fun validFoot(lm: BodyLandmark) = poseFrame.landmarks[lm]?.takeIf {
+            it.confidence.isFinite() && it.confidence >= 0.35f && it.x.isFinite() && it.y.isFinite()
+        }
+        val lHeel = validFoot(BodyLandmark.LEFT_HEEL)
+        val lFootIndex = validFoot(BodyLandmark.LEFT_FOOT_INDEX)
+        val lAnkle = validFoot(BodyLandmark.LEFT_ANKLE)
+        val rHeel = validFoot(BodyLandmark.RIGHT_HEEL)
+        val rFootIndex = validFoot(BodyLandmark.RIGHT_FOOT_INDEX)
+        val rAnkle = validFoot(BodyLandmark.RIGHT_ANKLE)
         val lAnchor = lHeel ?: lFootIndex ?: lAnkle
         val rAnchor = rHeel ?: rFootIndex ?: rAnkle
         if (lAnchor == null && rAnchor == null) {
@@ -305,6 +311,7 @@ class OpticalRopeTracker {
     /**
      * Direct entry point for unit tests & pre-cropped grayscale `ROI_W x ROI_H` sub-heel buffers.
      */
+    @Synchronized
     fun processSubToeLumaRoi(
         lumaRoi: ByteArray,
         timestampMs: Long,
@@ -355,6 +362,11 @@ class OpticalRopeTracker {
             return OpticalRopeSignal(verifiedPassCount = verifiedPassCount)
         }
 
+        if (lastTimestampMs != Long.MIN_VALUE && timestampMs < lastTimestampMs) {
+            lastPassMs = Long.MIN_VALUE
+            lastOverheadPeakMs = Long.MIN_VALUE
+            staticCalibStartMs = timestampMs
+        }
         val dtMs = if (lastTimestampMs != Long.MIN_VALUE && timestampMs > lastTimestampMs) {
             (timestampMs - lastTimestampMs).toFloat().coerceIn(5f, 200f)
         } else {
@@ -397,6 +409,7 @@ class OpticalRopeTracker {
         val flickerSuppressed = evalOk &&
             subFootStateDirect.getFloat(JumpvexNativeBridge.OPTICAL_OUT_FLICKER_SUPPRESSED_OFFSET) > 0.5f
         val isUncertain = !evalOk ||
+            !streakScore.isFinite() ||
             !meanLuma.isFinite() ||
             !edgeContrast.isFinite() ||
             meanLuma < MIN_VALID_LUMA ||
@@ -433,7 +446,7 @@ class OpticalRopeTracker {
             !flickerSuppressed &&
             heelPhaseOk &&
             (subPass || arcAssist) &&
-            (timestampMs - lastPassMs) >= REFRACTORY_MS
+            (lastPassMs == Long.MIN_VALUE || (timestampMs - lastPassMs) >= REFRACTORY_MS)
 
         if (passDetected) {
             lastPassMs = timestampMs
@@ -555,6 +568,7 @@ class OpticalRopeTracker {
      * Reads only the heel-anchored `80x24` and overhead `64x20` luma patches directly from the plane
      * `ByteBuffer` without allocating an NV21 array or RGB Bitmap.
      */
+    @Synchronized
     fun processLumaPlane(
         yBuffer: ByteBuffer,
         rowStride: Int,
@@ -572,12 +586,15 @@ class OpticalRopeTracker {
         if (imgW <= 8 || imgH <= 8 || effW <= 8 || effH <= 8 || rowStride <= 0 || pixelStride <= 0) {
             return OpticalRopeSignal(verifiedPassCount = verifiedPassCount)
         }
-        val lHeel = poseFrame.landmarks[BodyLandmark.LEFT_HEEL]
-        val lFootIndex = poseFrame.landmarks[BodyLandmark.LEFT_FOOT_INDEX]
-        val lAnkle = poseFrame.landmarks[BodyLandmark.LEFT_ANKLE]
-        val rHeel = poseFrame.landmarks[BodyLandmark.RIGHT_HEEL]
-        val rFootIndex = poseFrame.landmarks[BodyLandmark.RIGHT_FOOT_INDEX]
-        val rAnkle = poseFrame.landmarks[BodyLandmark.RIGHT_ANKLE]
+        fun validFootLuma(lm: BodyLandmark) = poseFrame.landmarks[lm]?.takeIf {
+            it.confidence.isFinite() && it.confidence >= 0.35f && it.x.isFinite() && it.y.isFinite()
+        }
+        val lHeel = validFootLuma(BodyLandmark.LEFT_HEEL)
+        val lFootIndex = validFootLuma(BodyLandmark.LEFT_FOOT_INDEX)
+        val lAnkle = validFootLuma(BodyLandmark.LEFT_ANKLE)
+        val rHeel = validFootLuma(BodyLandmark.RIGHT_HEEL)
+        val rFootIndex = validFootLuma(BodyLandmark.RIGHT_FOOT_INDEX)
+        val rAnkle = validFootLuma(BodyLandmark.RIGHT_ANKLE)
         val lAnchor = lHeel ?: lFootIndex ?: lAnkle
         val rAnchor = rHeel ?: rFootIndex ?: rAnkle
         if (lAnchor == null && rAnchor == null) {

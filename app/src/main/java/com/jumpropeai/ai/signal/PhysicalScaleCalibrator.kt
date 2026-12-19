@@ -89,6 +89,7 @@ class PhysicalScaleCalibrator {
     private var prevAnkleY: Float = Float.NaN
     private var prevAnkleNs: Long = Long.MIN_VALUE
 
+    @Synchronized
     fun reset() {
         pitchRad = 0f
         pitchCompensationFactor = 1.0f
@@ -120,6 +121,7 @@ class PhysicalScaleCalibrator {
      * Updates camera pitch from Android `Sensor.TYPE_GRAVITY` (m/s^2).
      * Assumes `gz` is perpendicular to the screen plane; upright phone has `gz ~= 0`.
      */
+    @Synchronized
     fun updateGravity(gx: Float, gy: Float, gz: Float) {
         if (!gx.isFinite() || !gy.isFinite() || !gz.isFinite()) return
         val inPlane = hypot(gx.toDouble(), gy.toDouble())
@@ -185,6 +187,7 @@ class PhysicalScaleCalibrator {
      *
      * @return `true` if the frame was accepted as a valid grounded sample, `false` otherwise.
      */
+    @Synchronized
     fun observeRigidBonesFrame(
         shoulderMidX: Float,
         shoulderMidY: Float,
@@ -377,6 +380,7 @@ class PhysicalScaleCalibrator {
      * Checks framing distance (`< 35%` warning) and locks pixel-to-mm scale after 1 second
      * of stable standing frames.
      */
+    @Synchronized
     fun observeStandingFrame(
         noseY: Float,
         ankleMidY: Float,
@@ -428,6 +432,7 @@ class PhysicalScaleCalibrator {
         }
     }
 
+    @Synchronized
     fun pixelsToMm(deltaPx: Float): Float {
         if (!deltaPx.isFinite() || !mmPerPixel.isFinite()) return 0f
         return deltaPx * mmPerPixel

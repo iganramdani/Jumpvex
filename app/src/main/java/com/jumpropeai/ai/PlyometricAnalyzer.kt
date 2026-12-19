@@ -122,6 +122,7 @@ class PlyometricAnalyzer {
     private var lastGctMs = 0
     private var cachedSnapshot = PlyometricSnapshot()
 
+    @Synchronized
     fun reset() {
         wasAirborne = false
         takeoffMs = -1.0
@@ -170,6 +171,7 @@ class PlyometricAnalyzer {
     /**
      * Convenience Zero-GC entry point extracting normalized Left/Right ankle & wrist coordinates from [PoseFrame].
      */
+    @Synchronized
     fun processPoseFrame(
         timestampMs: Long,
         isAirborne: Boolean,
@@ -254,6 +256,7 @@ class PlyometricAnalyzer {
     /**
      * Feeds airborne state & left/right ankle and wrist positions per frame (Zero-GC).
      */
+    @Synchronized
     fun processFrame(
         timestampMs: Long,
         isAirborne: Boolean,
@@ -381,7 +384,7 @@ class PlyometricAnalyzer {
                     snapshotDirty = true
                 }
             }
-        } else if (!isAirborne && wasAirborne && takeoffMs > 0.0) {
+        } else if (!isAirborne && wasAirborne && takeoffMs >= 0.0) {
             // Landing edge with sub-frame parabolic refinement + optional 100 Hz audio-fused snap
             var refinedLanding = refineEdgeSubFrameMs(timestampMs, isTakeoff = false)
             if (audioLandingTimestampMs > 0L && abs(audioLandingTimestampMs.toDouble() - refinedLanding) <= AUDIO_SNAP_WINDOW_MS) {
@@ -490,6 +493,7 @@ class PlyometricAnalyzer {
         return cachedSnapshot
     }
 
+    @Synchronized
     fun snapshot(): PlyometricSnapshot = cachedSnapshot
 
     private fun buildSnapshot(): PlyometricSnapshot {

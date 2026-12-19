@@ -752,11 +752,12 @@ class TrickClassifier {
         if (isTripleUnder) {
             consider(KineticMove.TRIPLE_UNDER, max(0.94f, sigmoid(multLogOdds[2])))
         }
+        val duScore = max(0.90f, sigmoid(multLogOdds[1]).coerceAtMost(0.98f))
         if (isDoubleUnder && anyCross) {
-            consider(KineticMove.DOUBLE_UNDER_CROSS, 0.92f)
+            consider(KineticMove.DOUBLE_UNDER_CROSS, max(0.92f, duScore + 0.015f).coerceAtMost(0.995f))
         }
         if (isDoubleUnder) {
-            consider(KineticMove.DOUBLE_UNDER, max(0.90f, sigmoid(multLogOdds[1])))
+            consider(KineticMove.DOUBLE_UNDER, duScore)
         }
         if (hadToad) {
             consider(KineticMove.TOAD, max(0.88f, sigmoid(armLogOdds[ArmFactor.TOAD_ARM.ordinal])))

@@ -144,6 +144,7 @@ class AiEngineSession(
             trickClassifier.observeFrame(poses[i], features[i])
         }
         val temporals = temporalCore.analyzeSequence(features.subList(0, n))
+        if (temporals.isEmpty()) return emptyList()
         val decodedEvents = decoder.finalizeBatch(features.subList(0, n), temporals)
 
         val out = ArrayList<SessionEvent>(decodedEvents.size)
@@ -151,7 +152,7 @@ class AiEngineSession(
             if (!ev.isTrip) totalEvents++
             // Locate nearest temporal frame for trick primitive logits
             val nearestIdx = findNearestIndex(features, ev.timestampMs)
-            val temporal = temporals[nearestIdx]
+            val temporal = temporals[nearestIdx.coerceIn(0, temporals.size - 1)]
             var audioBursts = 0
             var visualPasses = 0
             val halfWinMs = (ev.flightMs * 0.6f).toLong().coerceIn(80L, 350L)
@@ -196,7 +197,13 @@ class AiEngineSession(
             val mid = (lo + hi) ushr 1
             if (features[mid].timestampMs < tsMs) lo = mid + 1 else hi = mid
         }
-        return lo.coerceIn(0, features.size - 1)
+        val idx = lo.coerceIn(0, features.size - 1)
+        if (idx > 0) {
+            val dCurr = kotlin.math.abs(features[idx].timestampMs - tsMs)
+            val dPrev = kotlin.math.abs(features[idx - 1].timestampMs - tsMs)
+            if (dPrev <= dCurr) return idx - 1
+        }
+        return idx
     }
 
     override fun close() {

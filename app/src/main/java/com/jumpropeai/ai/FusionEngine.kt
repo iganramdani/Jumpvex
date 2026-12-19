@@ -83,6 +83,7 @@ class FusionEngine {
     var latestStyle: JumpStyle = JumpStyle.REGULAR
         private set
 
+    @Synchronized
     fun reset() {
         activeBand = AcousticBand.WIDE_HIGH
         learnedLagMs = 80f
@@ -103,6 +104,7 @@ class FusionEngine {
         latestStyle = JumpStyle.REGULAR
     }
 
+    @Synchronized
     fun currentFingerprint(): AcousticFingerprint = AcousticFingerprint(
         band = activeBand,
         lagMs = learnedLagMs.roundToInt().toLong(),
@@ -111,6 +113,7 @@ class FusionEngine {
         audioWeight = lastAudioWeight
     )
 
+    @Synchronized
     fun evaluateCandidate(
         candidate: JumpCandidate,
         audioHistory: List<FluxSample>,
@@ -128,7 +131,7 @@ class FusionEngine {
         // During bent-over competition speed sprints (>270 RPM), 100 Hz STFT audio resolves every
         // rope+foot slap uniformly across Flagship (30 FPS) to Low-End (10 FPS) with zero Nyquist aliasing.
         if (candidate.isSpeedSprint && hasAudio) {
-            if (lastSprintAudioTimeMs < 0L || (pt - lastSprintAudioTimeMs) > 1500L) {
+            if (lastSprintAudioTimeMs < 0L || pt < lastSprintAudioTimeMs || (pt - lastSprintAudioTimeMs) > 1500L) {
                 var baseStart = if (candidate.sprintStartMs > 0L) candidate.sprintStartMs else (pt - 1200L)
                 lastAcceptedTimeMs?.let { lastAcc ->
                     baseStart = maxOf(baseStart, lastAcc + 120L)
@@ -213,7 +216,7 @@ class FusionEngine {
         var prevT = lastAcceptedTimeMs
 
         // 3. Starting a new streak (first jump or after >1250ms pause): hold in pending until 2nd rhythmic jump confirms!
-        if (prevT == null || (pt - prevT) > 1250L) {
+        if (prevT == null || pt < prevT || (pt - prevT) > 1250L) {
             if (prevT != null && currentStreakInEngine >= 4) {
                 tripDetected = true
                 totalTrips++
@@ -474,7 +477,7 @@ class FusionEngine {
         var peakVal = 0f
         for (i in pStart until pEnd) {
             val v = audioHistory[i].valueFor(activeBand)
-            if (v > peakVal) peakVal = v
+            if (v.isFinite() && v > peakVal) peakVal = v
         }
         val z = (peakVal - med) / mad
         return z >= zThr && (peakVal / med) >= ratioThr && peakVal >= 0.004f
@@ -490,14 +493,17 @@ class FusionEngine {
         if (n <= 0) return 1e-5f to 1e-5f
         if (scratchBuf.size < n) scratchBuf = FloatArray(n * 2)
         for (i in 0 until n) {
-            scratchBuf[i] = audioHistory[startIdx + i].valueFor(band)
+            val v = audioHistory[startIdx + i].valueFor(band)
+            scratchBuf[i] = if (v.isFinite()) v else 0f
         }
         java.util.Arrays.sort(scratchBuf, 0, n)
         val mid = n / 2
         val rawMed = if (n % 2 == 1) scratchBuf[mid] else 0.5f * (scratchBuf[mid - 1] + scratchBuf[mid])
         val med = rawMed + 1e-5f
         for (i in 0 until n) {
-            scratchBuf[i] = abs(audioHistory[startIdx + i].valueFor(band) - med)
+            val v = audioHistory[startIdx + i].valueFor(band)
+            val safeV = if (v.isFinite()) v else 0f
+            scratchBuf[i] = abs(safeV - med)
         }
         java.util.Arrays.sort(scratchBuf, 0, n)
         val rawMad = if (n % 2 == 1) scratchBuf[mid] else 0.5f * (scratchBuf[mid - 1] + scratchBuf[mid])

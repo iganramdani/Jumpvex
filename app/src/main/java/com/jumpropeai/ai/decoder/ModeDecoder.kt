@@ -153,9 +153,17 @@ object RopeToLandingEstimator {
                 val sPrev = audioFlux200Hz[j - 1]
                 val sCurr = audioFlux200Hz[j]
                 val sNext = audioFlux200Hz[j + 1]
-                val ePrev = if (hasCoincident) sPrev.coincidentJumpEnergy else max(sPrev.whooshHigh, sPrev.wideHigh)
-                val eCurr = if (hasCoincident) sCurr.coincidentJumpEnergy else max(sCurr.whooshHigh, sCurr.wideHigh)
-                val eNext = if (hasCoincident) sNext.coincidentJumpEnergy else max(sNext.whooshHigh, sNext.wideHigh)
+                fun safeE(s: FluxSample): Float {
+                    val raw = if (hasCoincident) {
+                        s.coincidentJumpEnergy
+                    } else {
+                        max(if (s.whooshHigh.isFinite()) s.whooshHigh else 0f, if (s.wideHigh.isFinite()) s.wideHigh else 0f)
+                    }
+                    return if (raw.isFinite()) raw else 0f
+                }
+                val ePrev = safeE(sPrev)
+                val eCurr = safeE(sCurr)
+                val eNext = safeE(sNext)
                 if (eCurr > 0f && eCurr >= ePrev && eCurr > eNext && eCurr > bestAudioEnergy) {
                     bestAudioEnergy = eCurr
                     bestAudioIdx = j
@@ -610,6 +618,7 @@ class StandardSkipDecoder(
         ) {
             // Capture sessions are independent; never carry a peak or refractory state across a gap.
             lastJumpMs = Long.MIN_VALUE
+            lastTripMs = Long.MIN_VALUE
             prevProb = 0f
             prevPrevProb = 0f
             prevPrevTs = Long.MIN_VALUE
@@ -655,9 +664,10 @@ class StandardSkipDecoder(
             airborneStartMs = -1L
         }
 
+        val audioZ = if (feature.channels.size > 17 && feature.channels[17].isFinite()) feature.channels[17] else 0f
         val p = if (temporal.isDegradedFallback) {
             // Deterministic fallback combines hip lift + audio MAD
-            (temporal.pJump * 0.7f + (if (feature.channels[17] > 1.5f) 0.3f else 0f)).coerceIn(0f, 1f)
+            (temporal.pJump * 0.7f + (if (audioZ > 1.5f) 0.3f else 0f)).coerceIn(0f, 1f)
         } else {
             temporal.pJump * (0.35f + 0.65f * temporal.pActive)
         }
@@ -702,12 +712,13 @@ class StandardSkipDecoder(
                 frameTimestampMs = prevTs.toDouble(),
                 frameStepMs = stepMs
             )
-            val roundedMs = refinedMs.roundToLong()
+            val safeRefinedMs = if (refinedMs.isFinite()) refinedMs else prevTs.toDouble()
+            val roundedMs = safeRefinedMs.roundToLong()
             if (lastJumpMs == Long.MIN_VALUE || (roundedMs - lastJumpMs) >= MIN_JUMP_REFRACTORY_MS) {
                 lastJumpMs = roundedMs
                 val src = when {
-                    feature.channels[17] > 1.4f && prevHipLift > 0.06f -> StepSource.FUSED
-                    feature.channels[17] > 1.6f -> StepSource.AUDIO
+                    audioZ > 1.4f && prevHipLift > 0.06f -> StepSource.FUSED
+                    audioZ > 1.6f -> StepSource.AUDIO
                     else -> StepSource.VISION
                 }
                 event = DecodedEvent(
@@ -860,11 +871,12 @@ class StandardSkipDecoder(
                     if (maxOf(liftPrev, liftCur, liftNext) < MIN_CALIBRATED_LIFT_MM) {
                         continue
                     }
-                    if (minWristActivity > 0f && f.channels.size > 6) {
-                        val wPrev = features[i - 1].channels[6]
-                        val wCur = f.channels[6]
-                        val wNext = features[i + 1].channels[6]
-                        if (maxOf(wPrev, wCur, wNext) < minWristActivity) {
+                    if (minWristActivity > 0f && f.channels.size > 11) {
+                        val wStart = maxOf(segStart, i - 4)
+                        val wEnd = minOf(segEnd, i + 5)
+                        val wristSpanProm = SessionConsensusGate.prominence(features, wStart, wEnd, 10)
+                        val wristCrossProm = SessionConsensusGate.prominence(features, wStart, wEnd, 11)
+                        if (max(wristSpanProm, wristCrossProm) < minWristActivity.toDouble()) {
                             continue
                         }
                     }
@@ -884,10 +896,11 @@ class StandardSkipDecoder(
                             frameTimestampMs = f.timestampMs.toDouble(),
                             frameStepMs = stepMs
                         )
-                        val roundedMs = refinedMs.roundToLong()
+                        val safeRefinedMs = if (refinedMs.isFinite()) refinedMs else f.timestampMs.toDouble()
+                        val roundedMs = safeRefinedMs.roundToLong()
                         candFrameIdx[candCount] = i
                         candTsMs[candCount] = roundedMs
-                        candSubMs[candCount] = refinedMs
+                        candSubMs[candCount] = safeRefinedMs
                         candScores[candCount] = pCur
                         candFlightMs[candCount] = if (batchAirborneStartMs >= 0L) {
                             (f.timestampMs - batchAirborneStartMs).coerceIn(40L, 900L)
@@ -919,9 +932,11 @@ class StandardSkipDecoder(
                     val cIdx = selectedBuf[k]
                     val fIdx = candFrameIdx[cIdx]
                     val f = features[fIdx]
+                    val fAudioZ = if (f.channels.size > 17 && f.channels[17].isFinite()) f.channels[17] else 0f
+                    val fHipLift = if (f.channels.isNotEmpty() && f.channels[0].isFinite()) f.channels[0] else 0f
                     val src = when {
-                        f.channels[17] > 1.3f && f.channels[0] > 0.05f -> StepSource.FUSED
-                        f.channels[17] > 1.5f -> StepSource.AUDIO
+                        fAudioZ > 1.3f && fHipLift > 0.05f -> StepSource.FUSED
+                        fAudioZ > 1.5f -> StepSource.AUDIO
                         else -> StepSource.VISION
                     }
                     events.add(
@@ -1044,7 +1059,11 @@ class StandardSkipDecoder(
                         val windowEnd = minOf(end, i + 8)
                         while (j < windowEnd) {
                             val channels = features[j].channels
-                            if (channels[16] >= 0.60f && channels[17] >= 1.50f) audioSupported = true
+                            if (channels.size > 17 && channels[16].isFinite() && channels[17].isFinite() &&
+                                channels[16] >= 0.60f && channels[17] >= 1.50f
+                            ) {
+                                audioSupported = true
+                            }
                             j++
                         }
                         val stepMs = ((features[i + 1].timestampMs - features[i - 1].timestampMs) * 0.5)

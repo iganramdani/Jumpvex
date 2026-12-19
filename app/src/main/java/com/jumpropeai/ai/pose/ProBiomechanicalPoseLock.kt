@@ -595,7 +595,7 @@ object ProBiomechanicalPoseLock {
                 val p = updated[seg.proximal] ?: continue
                 val d = updated[seg.distal] ?: continue
                 if (!p.x.isFinite() || !p.y.isFinite() || !d.x.isFinite() || !d.y.isFinite()) continue
-                if (p.confidence < 0.35f) continue
+                if (!p.confidence.isFinite() || p.confidence < 0.35f) continue
 
                 val dx = d.x - p.x
                 val dy = d.y - p.y
@@ -608,7 +608,8 @@ object ProBiomechanicalPoseLock {
                 if (!isLowConf && !isOutlier) continue
 
                 // Gentle projection for mild low-conf drift; full clamp to locked length on >30% outlier
-                val blend = if (isOutlier) 1.0f else (1f - (d.confidence / calibrationMinConf).coerceIn(0f, 1f)).coerceIn(0.35f, 1.0f)
+                val safeDistalConf = if (d.confidence.isFinite()) d.confidence else 0f
+                val blend = if (isOutlier) 1.0f else (1f - (safeDistalConf / calibrationMinConf).coerceIn(0f, 1f)).coerceIn(0.35f, 1.0f)
                 val projLen = curLen + blend * (targetLen - curLen)
                 val invLen = 1f / curLen
                 val newX = p.x + dx * invLen * projLen
@@ -771,7 +772,7 @@ object ProBiomechanicalPoseLock {
         var applied = false
 
         for (k in 0 until occludedCount) {
-            if (outStatus[k] < 0.5f) continue
+            if (!outStatus[k].isFinite() || outStatus[k] < 0.5f) continue
             val lmOrd = occludedIndices[k]
             val lm = ALL_LANDMARKS[lmOrd]
             val prevPt = prevFrame.landmarks[lm] ?: continue

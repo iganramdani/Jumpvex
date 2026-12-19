@@ -322,8 +322,17 @@ class StudioOnnxTemporalCore private constructor(
                                 val w = min(wLeft, wRight)
                                 val dst = accum[globalIdx]
                                 val base = i * cOut
-                                for (k in 0 until cOut) dst[k] += outBuf.get(base + k) * w
-                                weights[globalIdx] += w
+                                var allFinite = true
+                                for (k in 0 until cOut) {
+                                    if (!outBuf.get(base + k).isFinite()) {
+                                        allFinite = false
+                                        break
+                                    }
+                                }
+                                if (allFinite) {
+                                    for (k in 0 until cOut) dst[k] += outBuf.get(base + k) * w
+                                    weights[globalIdx] += w
+                                }
                             }
                             if (results.size() >= 2) {
                                 val gateTensor = results[1] as? OnnxTensor

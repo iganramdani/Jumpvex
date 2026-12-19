@@ -74,6 +74,7 @@ class MiniVarEvidenceCollector(
     private val sampleStrideFrames: Int = DEFAULT_SAMPLE_STRIDE_FRAMES
 ) {
     private val lock = Any()
+    private val safeSampleStride: Int = sampleStrideFrames.coerceAtLeast(1)
     private val cropsRgbU8 = ArrayList<ByteArray>(maxCrops)
     private var observedActiveFrames = 0
     private var sumScaleConf = 0f
@@ -121,7 +122,7 @@ class MiniVarEvidenceCollector(
             sumScaleConf += scaleConf
             scaleConfCount++
             shouldCapture = cropsRgbU8.size < maxCrops &&
-                (observedActiveFrames == 1 || (observedActiveFrames % sampleStrideFrames) == 0)
+                (observedActiveFrames == 1 || (observedActiveFrames % safeSampleStride) == 0)
         }
         if (!shouldCapture) return
 

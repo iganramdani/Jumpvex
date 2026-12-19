@@ -350,7 +350,7 @@ class KineticTrickCoach {
             airborneStartMs = -1L
         }
         val activeFlightMs = if (isAirborne && airborneStartMs >= 0L) {
-            max(lastAirborneDurationMs, nowMs - airborneStartMs)
+            (nowMs - airborneStartMs).coerceAtLeast(0L)
         } else {
             lastAirborneDurationMs
         }
@@ -626,6 +626,7 @@ class KineticTrickCoach {
             } else {
                 MultFactor.SINGLE_UNDER
             }
+            lastAirborneDurationMs = 0L
             val isTripleUnder = multFactor == MultFactor.TRIPLE_UNDER && cycleDtMs >= 580L
             val isDoubleUnder = !isTripleUnder && multFactor == MultFactor.DOUBLE_UNDER
 
@@ -674,8 +675,8 @@ class KineticTrickCoach {
             val recentShuffleHold = isShuffleMode && (nowMs - lastShuffleStepMs) <= 650L && pendingShuffleMove != null
             val isDoubleUnderCross = isDoubleUnder && isCrissCross
             // True arm-under-leg TOAD geometry (wrist Y below raised knee Y)
-            val lKneeLm = frame.landmarks[BodyLandmark.LEFT_KNEE]
-            val rKneeLm = frame.landmarks[BodyLandmark.RIGHT_KNEE]
+            val lKneeLm = frame.landmarks[BodyLandmark.LEFT_KNEE]?.takeIf { it.confidence.isFinite() && it.confidence >= MIN_CONF && it.x.isFinite() && it.y.isFinite() }
+            val rKneeLm = frame.landmarks[BodyLandmark.RIGHT_KNEE]?.takeIf { it.confidence.isFinite() && it.confidence >= MIN_CONF && it.x.isFinite() && it.y.isFinite() }
             val hasArmUnderLeg = lWrist != null && rWrist != null && (
                 (rKneeLm != null && lWrist.y >= rKneeLm.y - torsoH * 0.12f) ||
                     (lKneeLm != null && rWrist.y >= lKneeLm.y - torsoH * 0.12f)
@@ -941,7 +942,7 @@ class KineticTrickCoach {
         val torsoTilt = abs(shoulderMidX - hipMidX) / torsoH
         val headForward = if (nose != null && isFrontFacing) abs(nose.x - shoulderMidX) / torsoH else 0f
         // Incorporate 3D forward lean (Z depth normalized by torsoH) strictly when verified World-3D is present
-        val forwardLean3d = if (hasWorld3D && (shoulderMidZ != 0f || hipMidZ != 0f)) {
+        val forwardLean3d = if (hasWorld3D && shoulderMidZ.isFinite() && hipMidZ.isFinite() && (shoulderMidZ != 0f || hipMidZ != 0f)) {
             max(0f, (abs(shoulderMidZ - hipMidZ) / torsoH) - 0.18f) * 55f
         } else {
             0f
@@ -1010,8 +1011,11 @@ class KineticTrickCoach {
         }
         var idx = lo
         while (idx < audioHistory.size && audioHistory[idx].timestampMs <= endMs) {
-            mean += audioHistory[idx].wideHigh
-            count++
+            val wh = audioHistory[idx].wideHigh
+            if (wh.isFinite()) {
+                mean += wh
+                count++
+            }
             idx++
         }
         if (count < 6) return 0
@@ -1020,7 +1024,9 @@ class KineticTrickCoach {
         val endIdx = min(audioHistory.size - 2, lo + count - 2)
         while (idx <= endIdx) {
             val v = audioHistory[idx].wideHigh
-            if (v > thresh && v >= audioHistory[idx - 1].wideHigh && v >= audioHistory[idx + 1].wideHigh) {
+            val vPrev = audioHistory[idx - 1].wideHigh
+            val vNext = audioHistory[idx + 1].wideHigh
+            if (v.isFinite() && v > thresh && (!vPrev.isFinite() || v >= vPrev) && (!vNext.isFinite() || v >= vNext)) {
                 val ts = audioHistory[idx].timestampMs
                 if (lastPeakMs < 0L || (ts - lastPeakMs) >= 65L) {
                     peaks++
@@ -1064,7 +1070,7 @@ class KineticTrickCoach {
         var i = lo
         while (i < audioHistory.size && audioHistory[i].timestampMs <= nowMs + 60L) {
             val v = audioHistory[i].mid
-            if (v > peak) peak = v
+            if (v.isFinite() && v > peak) peak = v
             i++
         }
         return peak

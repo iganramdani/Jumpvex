@@ -186,7 +186,10 @@ class IdleFrameGate(
         var idx = audioCursor
         while (idx < n && samples[idx].timestampMs <= winEnd) {
             val s = samples[idx]
-            val v = maxOf(s.wideHigh, s.high1, s.mid)
+            val wh = if (s.wideHigh.isFinite()) s.wideHigh else 0f
+            val h1 = if (s.high1.isFinite()) s.high1 else 0f
+            val md = if (s.mid.isFinite()) s.mid else 0f
+            val v = maxOf(wh, h1, md)
             if (v > peak) peak = v
             idx++
         }

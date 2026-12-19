@@ -195,8 +195,12 @@ class KinematicSignalExtractor {
                     ((targetMsDouble - f0.timestampMs.toDouble()) / span).toFloat().coerceIn(0f, 1f)
                 } else 0f
                 val ch = FloatArray(FeatureFrame.NUM_CHANNELS)
+                val s0 = f0.channels
+                val s1 = f1.channels
                 for (c in 0 until FeatureFrame.NUM_CHANNELS) {
-                    ch[c] = f0.channels[c] + alpha * (f1.channels[c] - f0.channels[c])
+                    val v0 = if (c < s0.size && s0[c].isFinite()) s0[c] else 0f
+                    val v1 = if (c < s1.size && s1[c].isFinite()) s1[c] else v0
+                    ch[c] = v0 + alpha * (v1 - v0)
                 }
                 out.add(
                     FeatureFrame(
@@ -311,6 +315,7 @@ class KinematicSignalExtractor {
     private val hasLastValid = BooleanArray(BodyLandmark.entries.size)
     private val dropoutFrames = IntArray(BodyLandmark.entries.size)
 
+    @Synchronized
     fun reset() {
         smTorso = 120f
         smLeg = 140f
@@ -394,6 +399,7 @@ class KinematicSignalExtractor {
         return (26f * hist[0] - 27f * hist[1] - 40f * hist[2] - 13f * hist[3] + 54f * hist[4]) / (70f * dtSec)
     }
 
+    @Synchronized
     fun extract(
         frame: PoseFrame,
         audioHpssWhipFlux: Float = 0f,
@@ -731,6 +737,7 @@ class KinematicSignalExtractor {
      * linearly interpolates the 24-channel feature vector onto uniform 33.333 ms ticks so
      * JVX9/JVX8/ONNX MS-TCN/BiGRU receptive fields stay time-invariant.
      */
+    @Synchronized
     fun extractResampledTo30Fps(
         frame: PoseFrame,
         timestampNs: Long = frame.timestampMs * 1_000_000L,
@@ -761,7 +768,14 @@ class KinematicSignalExtractor {
         }
 
         val dtNs = timestampNs - prevRawTimestampNs
-        if (dtNs <= 0L) return 0
+        if (dtNs == 0L) return 0
+        if (dtNs < 0L) {
+            prevRawTimestampNs = timestampNs
+            prevGridTimestampNs = timestampNs
+            System.arraycopy(ch, 0, prevChannels, 0, FeatureFrame.NUM_CHANNELS)
+            onGridFrame(timestampNs, ch)
+            return 1
+        }
 
         val relDev = abs(dtNs - NOMINAL_DT_NS).toFloat() / NOMINAL_DT_NS.toFloat()
         if (relDev <= DT_DEVIATION_THRESHOLD || dtNs > NOMINAL_DT_NS * (MAX_RESAMPLE_STEPS + 1)) {

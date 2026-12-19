@@ -150,10 +150,16 @@ object RopeAngularVelocityEngine {
             if (neuralPredictions != null && neuralPredictions.size == poseFrames.size && poseFrames.isNotEmpty()) {
                 var pk = poseIdx
                 while (pk < poseFrames.size && poseFrames[pk].timestampMs <= tCenter + 110L) {
-                    val np = neuralPredictions[pk]
-                    if (np.combinedVarProb > localNeuralProb) localNeuralProb = np.combinedVarProb
-                    val cw = (np.cleanWhipEnergy * 0.65f).coerceIn(0f, 1f)
-                    if (cw > localCleanWhip) localCleanWhip = cw
+                    if (poseFrames[pk].timestampMs >= tCenter - 110L) {
+                        val np = neuralPredictions[pk]
+                        if (np.combinedVarProb.isFinite() && np.combinedVarProb > localNeuralProb) {
+                            localNeuralProb = np.combinedVarProb
+                        }
+                        if (np.cleanWhipEnergy.isFinite()) {
+                            val cw = (np.cleanWhipEnergy * 0.65f).coerceIn(0f, 1f)
+                            if (cw > localCleanWhip) localCleanWhip = cw
+                        }
+                    }
                     pk++
                 }
             } else if (stepsInWin > 0.5f) {

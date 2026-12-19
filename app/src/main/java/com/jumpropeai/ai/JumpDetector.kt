@@ -109,6 +109,7 @@ class JumpDetector(
     private var poolCursor = 0
     private val ring = ArrayDeque<FrameSample>(ringCapacity)
 
+    @Synchronized
     fun reset() {
         warmupFrames = 0
         prevFrameMs = null
@@ -128,10 +129,15 @@ class JumpDetector(
         ring.clear()
     }
 
+    @Synchronized
     fun processFrame(frame: PoseFrame, isCountingActive: Boolean): JumpDetectionResult {
         prevFrameMs?.let { pMs ->
-            val dtFrame = (frame.timestampMs - pMs).coerceIn(16L, 300L).toFloat()
-            avgFrameDtMs = avgFrameDtMs * 0.85f + dtFrame * 0.15f
+            if (frame.timestampMs < pMs) {
+                reset()
+            } else {
+                val dtFrame = (frame.timestampMs - pMs).coerceIn(16L, 300L).toFloat()
+                avgFrameDtMs = avgFrameDtMs * 0.85f + dtFrame * 0.15f
+            }
         }
         prevFrameMs = frame.timestampMs
 
@@ -144,13 +150,13 @@ class JumpDetector(
             )
         }
 
-        val nose = frame.landmarks[BodyLandmark.NOSE]?.takeIf { it.confidence >= minLandmarkConfidence }
-        val leftShoulder = frame.landmarks[BodyLandmark.LEFT_SHOULDER]?.takeIf { it.confidence >= minLandmarkConfidence }
-        val rightShoulder = frame.landmarks[BodyLandmark.RIGHT_SHOULDER]?.takeIf { it.confidence >= minLandmarkConfidence }
-        val leftHip = frame.landmarks[BodyLandmark.LEFT_HIP]?.takeIf { it.confidence >= minLandmarkConfidence }
-        val rightHip = frame.landmarks[BodyLandmark.RIGHT_HIP]?.takeIf { it.confidence >= minLandmarkConfidence }
-        val leftAnkle = frame.landmarks[BodyLandmark.LEFT_ANKLE]?.takeIf { it.confidence >= minLandmarkConfidence }
-        val rightAnkle = frame.landmarks[BodyLandmark.RIGHT_ANKLE]?.takeIf { it.confidence >= minLandmarkConfidence }
+        val nose = frame.landmarks[BodyLandmark.NOSE]?.takeIf { it.confidence.isFinite() && it.confidence >= minLandmarkConfidence && it.x.isFinite() && it.y.isFinite() }
+        val leftShoulder = frame.landmarks[BodyLandmark.LEFT_SHOULDER]?.takeIf { it.confidence.isFinite() && it.confidence >= minLandmarkConfidence && it.x.isFinite() && it.y.isFinite() }
+        val rightShoulder = frame.landmarks[BodyLandmark.RIGHT_SHOULDER]?.takeIf { it.confidence.isFinite() && it.confidence >= minLandmarkConfidence && it.x.isFinite() && it.y.isFinite() }
+        val leftHip = frame.landmarks[BodyLandmark.LEFT_HIP]?.takeIf { it.confidence.isFinite() && it.confidence >= minLandmarkConfidence && it.x.isFinite() && it.y.isFinite() }
+        val rightHip = frame.landmarks[BodyLandmark.RIGHT_HIP]?.takeIf { it.confidence.isFinite() && it.confidence >= minLandmarkConfidence && it.x.isFinite() && it.y.isFinite() }
+        val leftAnkle = frame.landmarks[BodyLandmark.LEFT_ANKLE]?.takeIf { it.confidence.isFinite() && it.confidence >= minLandmarkConfidence && it.x.isFinite() && it.y.isFinite() }
+        val rightAnkle = frame.landmarks[BodyLandmark.RIGHT_ANKLE]?.takeIf { it.confidence.isFinite() && it.confidence >= minLandmarkConfidence && it.x.isFinite() && it.y.isFinite() }
 
         val shoulderMidY = averageY(leftShoulder, rightShoulder)
         val hipMidY = averageY(leftHip, rightHip)
@@ -171,7 +177,7 @@ class JumpDetector(
             hipMidY = hipMidY,
             imageHeight = frame.imageHeight
         )
-        if (rawScale <= 1f) {
+        if (!rawScale.isFinite() || rawScale <= 1f) {
             if (isCountingActive) droppedSinceLastCandidate++
             return JumpDetectionResult(
                 jumpDetected = false,

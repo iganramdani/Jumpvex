@@ -347,10 +347,16 @@ object NeuralVarEngine {
                 var k = lo
                 while (k < recentAudioFlux.size && recentAudioFlux[k].timestampMs <= tMs + 45L) {
                     val fs = recentAudioFlux[k]
-                    val whip = max(0f, fs.wideHigh * 0.6f + fs.high2 * 0.4f - fs.bass * 0.3f) / 10f
-                    if (whip > wMax) wMax = whip.coerceAtMost(1.5f)
-                    val midV = (fs.mid / 12f).coerceIn(0f, 1.5f)
-                    if (midV > mMax) mMax = midV
+                    if (fs.timestampMs >= tMs - 45L) {
+                        val wh = if (fs.wideHigh.isFinite()) fs.wideHigh else 0f
+                        val h2 = if (fs.high2.isFinite()) fs.high2 else 0f
+                        val bs = if (fs.bass.isFinite()) fs.bass else 0f
+                        val md = if (fs.mid.isFinite()) fs.mid else 0f
+                        val whip = max(0f, wh * 0.6f + h2 * 0.4f - bs * 0.3f) / 10f
+                        if (whip.isFinite() && whip > wMax) wMax = whip.coerceAtMost(1.5f)
+                        val midV = (md / 12f).coerceIn(0f, 1.5f)
+                        if (midV.isFinite() && midV > mMax) mMax = midV
+                    }
                     k++
                 }
             }
@@ -479,8 +485,8 @@ object NeuralVarEngine {
             val nose = lm[BodyLandmark.NOSE]
 
             var shSum = 0f; var shCnt = 0
-            if (ls != null && ls.confidence >= 0.35f) { shSum += ls.y; shCnt++ }
-            if (rs != null && rs.confidence >= 0.35f) { shSum += rs.y; shCnt++ }
+            if (ls != null && ls.confidence.isFinite() && ls.confidence >= 0.35f && ls.x.isFinite() && ls.y.isFinite()) { shSum += ls.y; shCnt++ }
+            if (rs != null && rs.confidence.isFinite() && rs.confidence >= 0.35f && rs.x.isFinite() && rs.y.isFinite()) { shSum += rs.y; shCnt++ }
             if (shCnt == 0) {
                 for (k in 0 until IN_CHANNELS) out[offset + k] *= 0.5f
                 return
@@ -488,13 +494,16 @@ object NeuralVarEngine {
             val shY = shSum / shCnt
 
             var hipSum = 0f; var hipCnt = 0
-            if (lh != null && lh.confidence >= 0.35f) { hipSum += lh.y; hipCnt++ }
-            if (rh != null && rh.confidence >= 0.35f) { hipSum += rh.y; hipCnt++ }
+            if (lh != null && lh.confidence.isFinite() && lh.confidence >= 0.35f && lh.x.isFinite() && lh.y.isFinite()) { hipSum += lh.y; hipCnt++ }
+            if (rh != null && rh.confidence.isFinite() && rh.confidence >= 0.35f && rh.x.isFinite() && rh.y.isFinite()) { hipSum += rh.y; hipCnt++ }
             val hImg = max(pf.imageHeight, 1).toFloat()
             val wImg = max(pf.imageWidth, 1).toFloat()
             val hipY = if (hipCnt > 0) hipSum / hipCnt else shY + 0.22f * hImg
 
-            val shW = if (ls != null && rs != null && ls.confidence >= 0.35f && rs.confidence >= 0.35f) {
+            val shW = if (ls != null && rs != null &&
+                ls.confidence.isFinite() && ls.confidence >= 0.35f && ls.x.isFinite() &&
+                rs.confidence.isFinite() && rs.confidence >= 0.35f && rs.x.isFinite()
+            ) {
                 abs(ls.x - rs.x)
             } else 0f
             val rawSc = max(max(abs(hipY - shY), shW * 1.15f), hImg * 0.06f)
@@ -503,7 +512,7 @@ object NeuralVarEngine {
 
             var ubSum = 0f; var ubCnt = 0
             for (p in arrayOf(nose, ls, rs, lh, rh)) {
-                if (p != null && p.confidence >= 0.35f) { ubSum += p.y; ubCnt++ }
+                if (p != null && p.confidence.isFinite() && p.confidence >= 0.35f && p.y.isFinite()) { ubSum += p.y; ubCnt++ }
             }
             val ry = if (ubCnt > 0) ubSum / ubCnt else shY
             emaY = if (emaY.isNaN()) ry else (emaY + 0.14f * (ry - emaY))
@@ -596,7 +605,7 @@ object NeuralVarEngine {
     private fun normalizeMidFlux200(flux: List<FluxSample>): FloatArray {
         val n = flux.size
         if (n == 0) return FloatArray(0)
-        val out = FloatArray(n) { flux[it].mid }
+        val out = FloatArray(n) { val v = flux[it].mid; if (v.isFinite()) v else 0f }
         val step = max(1, n / 512)
         val sub = FloatArray((n + step - 1) / step)
         var sc = 0
@@ -705,6 +714,13 @@ object NeuralVarEngine {
     }
 
     private fun sigmoid(x: Float): Float {
+        if (!x.isFinite()) {
+            return when {
+                x.isNaN() -> 0.5f
+                x < 0f -> 0f
+                else -> 1f
+            }
+        }
         val c = x.coerceIn(-15f, 15f)
         return (1.0f / (1.0f + exp(-c)))
     }

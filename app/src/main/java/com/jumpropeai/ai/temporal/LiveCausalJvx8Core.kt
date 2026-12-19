@@ -213,6 +213,7 @@ class LiveCausalJvx8Core(
         tmpBuf = FloatArray(h)
     }
 
+    @Synchronized
     override fun reset() {
         stepIdx = 0
         for (r in rings) r.fill(0f)
@@ -220,6 +221,7 @@ class LiveCausalJvx8Core(
 
     private fun safeRelu(x: Float): Float = if (x.isFinite() && x > 0f) x.coerceAtMost(1e6f) else 0f
 
+    @Synchronized
     override fun step(feature: FeatureFrame): TemporalOutput {
         val w = weights ?: return deterministicFallback(feature)
         val h = w.hiddenDim
@@ -299,6 +301,7 @@ class LiveCausalJvx8Core(
         )
     }
 
+    @Synchronized
     override fun analyzeSequence(features: List<FeatureFrame>): List<TemporalOutput> {
         reset()
         val out = ArrayList<TemporalOutput>(features.size)

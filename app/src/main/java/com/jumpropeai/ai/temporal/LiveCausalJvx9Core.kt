@@ -243,6 +243,7 @@ class LiveCausalJvx9Core(
         tmpBuf = FloatArray(h)
     }
 
+    @Synchronized
     override fun reset() {
         stepIdx = 0
         for (r in rings) r.fill(0f)
@@ -352,6 +353,7 @@ class LiveCausalJvx9Core(
         return false
     }
 
+    @Synchronized
     override fun step(feature: FeatureFrame): TemporalOutput {
         val isDegraded = computeForwardIntoOutBuf(feature)
         return TemporalOutput.fromRawOutputsInto(
@@ -359,6 +361,7 @@ class LiveCausalJvx9Core(
         )
     }
 
+    @Synchronized
     override fun analyzeSequence(features: List<FeatureFrame>): List<TemporalOutput> {
         reset()
         val out = ArrayList<TemporalOutput>(features.size)

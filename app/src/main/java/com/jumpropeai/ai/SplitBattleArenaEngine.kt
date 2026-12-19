@@ -38,12 +38,17 @@ class SplitBattleArenaEngine {
     private var p2Alive = true
     private var syncMatchCount = 0
     private var lastSyncPairMs = -10_000L
+    private var p1SyncMatchedTs = Long.MIN_VALUE
+    private var p2SyncMatchedTs = Long.MIN_VALUE
     private var mode = BattleMode.SPEED_DUEL_30S
     private var active = false
+    private var finalState: BattleArenaState? = null
 
+    @Synchronized
     fun start(battleMode: BattleMode) {
         mode = battleMode
         active = true
+        finalState = null
         frameParity = 0
         p1Jumps = 0
         p2Jumps = 0
@@ -53,10 +58,13 @@ class SplitBattleArenaEngine {
         p2Alive = true
         syncMatchCount = 0
         lastSyncPairMs = -10_000L
+        p1SyncMatchedTs = Long.MIN_VALUE
+        p2SyncMatchedTs = Long.MIN_VALUE
         p1Detector.reset()
         p2Detector.reset()
     }
 
+    @Synchronized
     fun stop() {
         active = false
     }
@@ -65,13 +73,15 @@ class SplitBattleArenaEngine {
      * Returns which half-frame ROI (`1` = Left Player 1, `2` = Right Player 2) should be cropped
      * for the next camera frame, toggling every frame.
      */
+    @Synchronized
     fun nextInterleavedPlayerSlot(): Int {
         frameParity = (frameParity + 1) and 1
         return if (frameParity == 1) 1 else 2
     }
 
+    @Synchronized
     fun processPlayerFrame(playerSlot: Int, poseFrame: PoseFrame, elapsedMs: Long): BattleArenaState {
-        if (!active) return BattleArenaState()
+        if (!active) return finalState ?: BattleArenaState()
 
         if (playerSlot == 1 && p1Alive) {
             val res = p1Detector.processFrame(poseFrame, isCountingActive = true)
@@ -79,11 +89,14 @@ class SplitBattleArenaEngine {
                 p1Jumps++
                 p1LastJumpMs = poseFrame.timestampMs
                 if (mode == BattleMode.SYNC_BATTLE &&
+                    p2LastJumpMs > p2SyncMatchedTs &&
                     kotlin.math.abs(p1LastJumpMs - p2LastJumpMs) <= 220L &&
                     (poseFrame.timestampMs - lastSyncPairMs) >= 180L
                 ) {
                     syncMatchCount++
                     lastSyncPairMs = poseFrame.timestampMs
+                    p1SyncMatchedTs = p1LastJumpMs
+                    p2SyncMatchedTs = p2LastJumpMs
                 }
             }
             if (mode == BattleMode.LAST_JUMPER_STANDING && p1Jumps >= 3 &&
@@ -97,11 +110,14 @@ class SplitBattleArenaEngine {
                 p2Jumps++
                 p2LastJumpMs = poseFrame.timestampMs
                 if (mode == BattleMode.SYNC_BATTLE &&
+                    p1LastJumpMs > p1SyncMatchedTs &&
                     kotlin.math.abs(p2LastJumpMs - p1LastJumpMs) <= 220L &&
                     (poseFrame.timestampMs - lastSyncPairMs) >= 180L
                 ) {
                     syncMatchCount++
                     lastSyncPairMs = poseFrame.timestampMs
+                    p1SyncMatchedTs = p1LastJumpMs
+                    p2SyncMatchedTs = p2LastJumpMs
                 }
             }
             if (mode == BattleMode.LAST_JUMPER_STANDING && p2Jumps >= 3 &&
@@ -134,7 +150,7 @@ class SplitBattleArenaEngine {
         }
         if (winner != null) active = false
 
-        return BattleArenaState(
+        val state = BattleArenaState(
             isActive = active,
             mode = mode,
             player1Jumps = p1Jumps,
@@ -144,5 +160,7 @@ class SplitBattleArenaEngine {
             activeSlot = playerSlot,
             winnerLabel = winner
         )
+        if (winner != null) finalState = state
+        return state
     }
 }
