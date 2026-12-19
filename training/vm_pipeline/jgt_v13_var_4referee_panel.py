@@ -174,8 +174,24 @@ def _load_ref1_map(ref1_oof_path: pathlib.Path | None) -> dict[str, float]:
 
 def _load_ref2_map(ref2_dir: pathlib.Path) -> dict[str, dict[str, Any]]:
     out: dict[str, dict[str, Any]] = {}
+    if ref2_dir.is_file():
+        raw = json.loads(ref2_dir.read_text(encoding="utf-8"))
+        rows = raw if isinstance(raw, list) else raw.get("predictions", raw.get("val_predictions", []))
+        for r in rows:
+            if isinstance(r, dict) and "stem" in r:
+                out[str(r["stem"])] = r
+        return out
     if not ref2_dir.is_dir():
         return out
+    unified = ref2_dir / "jgt_v13_referee2_v2_oof.json"
+    if unified.is_file():
+        raw = json.loads(unified.read_text(encoding="utf-8"))
+        rows = raw if isinstance(raw, list) else raw.get("predictions", raw.get("val_predictions", []))
+        for r in rows:
+            if isinstance(r, dict) and "stem" in r:
+                out[str(r["stem"])] = r
+        if out:
+            return out
     for f in range(5):
         fp = ref2_dir / f"fold_{f}_oof.json"
         if fp.is_file():
@@ -186,7 +202,12 @@ def _load_ref2_map(ref2_dir: pathlib.Path) -> dict[str, dict[str, Any]]:
 
 def _load_ref3_map(ref3_oof_path: pathlib.Path | None, ref2_dir: pathlib.Path) -> dict[str, dict[str, Any]]:
     out: dict[str, dict[str, Any]] = {}
-    r3_file = ref3_oof_path if (ref3_oof_path and ref3_oof_path.is_file()) else (ref2_dir / "ref3_audio_oof.json")
+    if ref3_oof_path and ref3_oof_path.is_file():
+        r3_file = ref3_oof_path
+    elif (ref2_dir / "jgt_v13_referee3_oof.json").is_file():
+        r3_file = ref2_dir / "jgt_v13_referee3_oof.json"
+    else:
+        r3_file = ref2_dir / "ref3_audio_oof.json"
     if r3_file.is_file():
         raw = json.loads(r3_file.read_text(encoding="utf-8"))
         rows = raw if isinstance(raw, list) else raw.get("predictions", [])
@@ -395,20 +416,20 @@ def main() -> int:
     ap.add_argument(
         "--ref4-oof",
         type=pathlib.Path,
-        default=pathlib.Path("training/experiments/logs/jgt_ref4_cpu/jgt_v13_referee4_oof.json"),
+        default=pathlib.Path("training/experiments/logs/jgt_v13_var_oof/jgt_v13_referee4_oof.json"),
     )
     ap.add_argument(
         "--ref2-dir",
         type=pathlib.Path,
-        default=pathlib.Path("training/experiments/logs/ref23_kaggle_cpu"),
+        default=pathlib.Path("training/experiments/logs/jgt_v13_var_oof"),
     )
     ap.add_argument("--ref3-oof", type=pathlib.Path, default=None)
-    ap.add_argument("--ref1-oof", type=pathlib.Path, default=pathlib.Path("training/experiments/logs/jgt_ref1_cpu/jgt_v13_referee1_oof.json"))
+    ap.add_argument("--ref1-oof", type=pathlib.Path, default=pathlib.Path("training/experiments/logs/jgt_v13_var_oof/jgt_v13_referee1_oof.json"))
     ap.add_argument("--config", type=pathlib.Path, default=None)
     ap.add_argument(
         "--out",
         type=pathlib.Path,
-        default=pathlib.Path("training/experiments/logs/jgt_ref4_cpu/jgt_v13_var_4referee_audit.json"),
+        default=pathlib.Path("training/experiments/logs/jgt_v13_var_oof/jgt_v13_var_4referee_audit.json"),
     )
     args = ap.parse_args()
 
