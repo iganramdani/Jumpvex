@@ -1,0 +1,125 @@
+#!/usr/bin/env python3
+"""Unit & parity catching tests for eval_dual_veto_parity.py (Android Mini-VAR + global_gatekeeper)."""
+from __future__ import annotations
+
+import math
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+import numpy as np
+import onnxruntime as ort
+import torch
+
+PIPE_DIR = Path(__file__).resolve().parent
+if str(PIPE_DIR) not in sys.path:
+    sys.path.insert(0, str(PIPE_DIR))
+
+import eval_dual_veto_parity as dvp
+import export_studio_ensemble as ese
+import train_v20 as tv
+
+
+class TestEvalDualVetoParity(unittest.TestCase):
+    def test_select_safe_threshold_blocks_degenerate_098_poisoning(self) -> None:
+        # Exact exp-075a failure mode: pose-only calibrate_ai08 returns promoted=None and best.threshold=0.98
+        cal_data = {
+            "promoted": None,
+            "best": {"parameters": {"threshold": 0.98, "min_kinematic_lift": 0.012}},
+        }
+        # Without dual_veto_audit: must fall back to safe default 0.60, NEVER 0.98
+        thr, src, params = dvp.select_safe_threshold(cal_data, dual_veto_audit=None)
+        self.assertEqual(thr, 0.60)
+        self.assertEqual(src, "safe_default_fallback")
+        self.assertEqual(params["threshold"], 0.60)
+
+        # With dual_veto_audit: picks dual_veto_calibrated threshold
+        dv_audit = {"recommended_threshold": 0.55, "recommended_parameters": {"threshold": 0.55}}
+        thr2, src2, _ = dvp.select_safe_threshold(cal_data, dual_veto_audit=dv_audit)
+        self.assertEqual(thr2, 0.55)
+        self.assertEqual(src2, "dual_veto_calibrated")
+
+        # When pose-only promoted is valid (<= 0.85), promoted takes priority
+        cal_promoted = {"promoted": {"parameters": {"threshold": 0.70}}}
+        thr3, src3, _ = dvp.select_safe_threshold(cal_promoted, dual_veto_audit=dv_audit)
+        self.assertEqual(thr3, 0.70)
+        self.assertEqual(src3, "pose_only_promoted")
+
+    def test_mini_var_dual_veto_kotlin_parity_and_complementarity(self) -> None:
+        # 1. Handle-holding non-jump (julia.the.skiing.rabbit): Ref2 sees handle (0.95), but global_gatekeeper vetoes (0.2714 < 0.50)
+        v_handle = dvp.evaluate_mini_var_dual_veto(
+            pose_prob=0.80,
+            handle_prob=0.95,
+            eye_scale_confidence=0.85,
+            whip_prob=0.10,
+            audio_confidence=0.60,
+            global_gate_prob=0.2714,
+        )
+        self.assertTrue(v_handle["ropeless_veto"])
+        self.assertTrue(v_handle["global_gate_veto"])
+        self.assertFalse(v_handle["eyes_veto"])
+        self.assertEqual(v_handle["reason"], "global_gate_veto")
+
+        # 2. Ropeless boxing (VID_20261211_115633_422): global_gatekeeper fooled (0.9293), but Strong-Eyes vetoes (0.04 <= 0.12)
+        v_boxing = dvp.evaluate_mini_var_dual_veto(
+            pose_prob=0.90,
+            handle_prob=0.04,
+            eye_scale_confidence=0.75,
+            whip_prob=0.60,  # noisy audio overridden by strong close-up eyes
+            audio_confidence=0.50,
+            global_gate_prob=0.9293,
+        )
+        self.assertTrue(v_boxing["ropeless_veto"])
+        self.assertFalse(v_boxing["global_gate_veto"])
+        self.assertTrue(v_boxing["eyes_veto"])
+        self.assertEqual(v_boxing["reason"], "eyes_strong_override")
+
+        # 3. Real jump-rope positive: both global_gatekeeper (0.95) and eyes (0.92) confirm active jump rope
+        v_pos = dvp.evaluate_mini_var_dual_veto(
+            pose_prob=0.91,
+            handle_prob=0.92,
+            eye_scale_confidence=0.80,
+            whip_prob=0.85,
+            audio_confidence=0.70,
+            global_gate_prob=0.95,
+        )
+        self.assertFalse(v_pos["ropeless_veto"])
+        self.assertEqual(v_pos["reason"], "")
+
+        # 4. Non-finite inputs must sanitize safely without raising or NaN output
+        v_nan = dvp.evaluate_mini_var_dual_veto(
+            pose_prob=float("nan"),
+            handle_prob=float("nan"),
+            global_gate_prob=float("nan"),
+        )
+        self.assertFalse(v_nan["ropeless_veto"])
+        self.assertTrue(math.isfinite(v_nan["fused_prob"]))
+
+    def test_aggregate_chunk_gate_prob_and_onnx_two_output_extraction(self) -> None:
+        self.assertIsNone(dvp.aggregate_chunk_gate_prob(0.0, 0))
+        self.assertAlmostEqual(dvp.aggregate_chunk_gate_prob(0.9 * 900 + 0.1 * 100, 1000), 0.82, places=6)
+
+        # Real PyTorch -> ONNX 2-output export and run_studio_onnx_with_gate verification
+        torch.manual_seed(7)
+        m = tv.StudioMultiScaleGru(
+            in_ch=tv.NUM_CHANNELS,
+            out_ch=tv.NUM_OUTPUTS,
+            hidden=16,
+            global_gatekeeper=True,
+            gate_bias_scale=0.0,
+        ).eval()
+        with tempfile.TemporaryDirectory() as td:
+            onnx_path = Path(td) / "studio_test_2out.onnx"
+            ese.export_fused_ensemble_onnx([m, m], onnx_path, mode="logit_avg", verify=False, max_mb=5.0)
+            sess = ort.InferenceSession(str(onnx_path), providers=["CPUExecutionProvider"])
+            x = np.zeros((32, tv.NUM_CHANNELS), dtype=np.float32)
+            logits, gate_prob = dvp.run_studio_onnx_with_gate(sess, x)
+            self.assertEqual(logits.shape, (32, tv.NUM_OUTPUTS))
+            self.assertIsNotNone(gate_prob)
+            self.assertGreaterEqual(gate_prob, 0.0)
+            self.assertLessEqual(gate_prob, 1.0)
+
+
+if __name__ == "__main__":
+    unittest.main()

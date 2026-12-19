@@ -145,6 +145,7 @@ def main() -> int:
         sys.path.insert(0, str(pipe_dir))
 
     import export_and_verify as ev
+    import eval_dual_veto_parity as dvp
     import export_studio_ensemble as ese
     import extra_train_gate0_filter as g0
     import train_v20 as tv
@@ -452,6 +453,7 @@ def main() -> int:
 
     print("=== [2/5] FULL 5-FOLD STUDIO OOF (WITH ATOMIC DRIVE AUTO-RESUME + SEED REUSE) ===", flush=True)
     oof_logits_map: dict[str, np.ndarray] = {}
+    oof_gate_map: dict[str, float] = {}
     fold_ckpts: list[pathlib.Path] = []
     for fold_idx, (tr_idx, va_idx) in enumerate(folds):
         ckpt_p = args.out_dir / f"studio_fold{fold_idx}.pt"
@@ -544,7 +546,7 @@ def main() -> int:
         )
         _atomic_copy(local_ckpt, ckpt_p)
 
-        # Save raw OOF logits (session-sliced identically to calibrate_ai08 & exp075 runner)
+        # Save raw OOF logits + length-weighted clip_gate_prob (Android StudioOnnxTemporalCore parity)
         local_logits: dict[str, np.ndarray] = {}
         with torch.no_grad():
             for vr in va_recs:
@@ -553,12 +555,28 @@ def main() -> int:
                     continue
                 feats = np.nan_to_num(np.asarray(vr["feats"], dtype=np.float32), nan=0.0, posinf=8.0, neginf=-8.0)
                 logits = np.full((len(feats), tv.NUM_OUTPUTS), -16.0, dtype=np.float32)
+                gate_wsum = 0.0
+                gate_wtot = 0
                 for lo, hi in tv.studio_session_ranges(vr["ts"], features=feats):
                     if hi - lo < 3:
                         continue
-                    logits[lo:hi] = fold_studio(torch.from_numpy(feats[None, lo:hi, :]))[0].numpy().astype(np.float32)
+                    x_slice = torch.from_numpy(feats[None, lo:hi, :])
+                    if getattr(fold_studio, "global_gatekeeper", False):
+                        diag = fold_studio.forward_diagnostics(x_slice)
+                        logits[lo:hi] = diag["logits"][0].numpy().astype(np.float32)
+                        gp = diag.get("gate_prob")
+                        if gp is not None:
+                            g_val = float(gp.reshape(-1)[0].item())
+                            if np.isfinite(g_val):
+                                gate_wsum += max(0.0, min(1.0, g_val)) * float(hi - lo)
+                                gate_wtot += int(hi - lo)
+                    else:
+                        logits[lo:hi] = fold_studio(x_slice)[0].numpy().astype(np.float32)
                 local_logits[name] = logits
                 oof_logits_map[name] = logits
+                agg_gate = dvp.aggregate_chunk_gate_prob(gate_wsum, gate_wtot)
+                if agg_gate is not None:
+                    oof_gate_map[name] = round(agg_gate, 6)
         local_oof = fold_tmp / f"oof_fold_{fold_idx}.npz"
         np.savez_compressed(local_oof, **local_logits)
         _atomic_copy(local_oof, oof_p)
@@ -602,16 +620,42 @@ def main() -> int:
         ],
         check=True,
     )
+    oof_gate_path = args.out_dir / "oof_clip_gate_v22.json"
+    if len(oof_gate_map) < len(oof_logits_map) and bool(cm.get("global_gatekeeper", False)):
+        oof_gate_map = dvp.extract_oof_clip_gate_from_checkpoints(
+            args.out_dir / "checkpoints", core_bin, ds_dir / "verified_groups.csv", cfg_path, oof_gate_path, n_folds=5
+        )
+    else:
+        _atomic_write_json(oof_gate_path, {"schema_version": "jumpvex_oof_clip_gate_v1", "clip_gate_prob": oof_gate_map})
+
+    jgt_root = args.drive_root / "jgt"
+    ref2_oof = jgt_root / "JGT_v13_Referee2_WristHandle_Out" / "jgt_v13_referee2_v2_oof.json"
+    ref3_oof = jgt_root / "JGT_v13_Referee3_AudioWhip_Out" / "jgt_v13_referee3_oof.json"
+    dual_veto_oof = dvp.audit_oof_dual_veto(
+        features_bin=core_bin,
+        oof_scores_npz=oof_npz_path,
+        oof_gate_json=oof_gate_path if oof_gate_path.is_file() else None,
+        ref2_oof_json=ref2_oof if ref2_oof.is_file() else None,
+        ref3_oof_json=ref3_oof if ref3_oof.is_file() else None,
+    )
+    dual_veto_path = args.out_dir / "dual_veto_audit_v22.json"
+    _atomic_write_json(dual_veto_path, {"schema_version": "jumpvex_dual_veto_audit_v1", "oof": dual_veto_oof})
+
     cal_data = json.loads(cal_summary_path.read_text(encoding="utf-8"))
-    best_cand = cal_data.get("promoted") or cal_data.get("best") or {}
-    promoted_params = best_cand.get("parameters") or {}
-    promoted_thr = float(promoted_params.get("threshold", 0.65))
+    promoted_thr, threshold_source, promoted_params = dvp.select_safe_threshold(
+        cal_data, dual_veto_audit=dual_veto_oof, default_threshold=0.60
+    )
+    print(
+        f"[{time.time() - t0:5.1f}s] Selected safe threshold={promoted_thr:.4f} (source={threshold_source})",
+        flush=True,
+    )
     model_meta = {
         "model_version": "v22",
         "experiment_id": str(raw_cfg["experiment_id"]),
         "studio_arch": str(cm["studio_arch"]),
         "live_arch": str(args.live_arch),
         "threshold": promoted_thr,
+        "threshold_source": threshold_source,
         "active_weight": 0.65,
         "min_refractory_ms": 100.0,
         "min_kinematic_lift": float(promoted_params.get("min_kinematic_lift", 0.012)),
@@ -721,10 +765,36 @@ def main() -> int:
         _atomic_write_json(ho_json, {"returncode": -1, "passed": False, "note": msg})
         print(f"[{time.time() - t0:5.1f}s] {msg}", flush=True)
 
+    if _is_valid_24ch(holdout_bin, tv.NUM_CHANNELS):
+        ho_dv = dvp.audit_holdout_dual_veto(
+            dataset_dir=ds_dir,
+            studio_onnx=studio_onnx,
+            features_bin=holdout_bin,
+            threshold=promoted_thr,
+            min_kinematic_lift=model_meta["min_kinematic_lift"],
+            min_hip_lift=model_meta["min_hip_lift"],
+            min_distal_conf=model_meta["min_distal_conf"],
+            min_wrist_activity=model_meta["min_wrist_activity"],
+        )
+        _atomic_write_json(
+            dual_veto_path,
+            {"schema_version": "jumpvex_dual_veto_audit_v1", "oof": dual_veto_oof, "holdout": ho_dv},
+        )
+        print(f"[{time.time() - t0:5.1f}s] Hold-Out Dual-Veto summary: {ho_dv['summary']}", flush=True)
+
     bundle_zip = args.out_dir / "release_bundle_v22.zip"
     local_zip = tmp_root / "release_bundle_v22.zip"
     with zipfile.ZipFile(local_zip, "w", zipfile.ZIP_DEFLATED) as zf:
-        for fp in (studio_onnx, jvx10_out, models_out / "model_meta.json", cal_summary_path, ho_log, ho_json):
+        for fp in (
+            studio_onnx,
+            jvx10_out,
+            models_out / "model_meta.json",
+            cal_summary_path,
+            oof_gate_path,
+            dual_veto_path,
+            ho_log,
+            ho_json,
+        ):
             if fp.is_file():
                 zf.write(fp, fp.name)
     _atomic_copy(local_zip, bundle_zip)
