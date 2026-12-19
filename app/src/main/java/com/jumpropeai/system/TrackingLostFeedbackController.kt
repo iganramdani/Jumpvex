@@ -43,7 +43,7 @@ class TrackingLostFeedbackController(
             return null
         }
 
-        if (lastAlertMs != Long.MIN_VALUE && (nowMs - lastAlertMs) < effectiveCooldownMs) {
+        if (lastAlertMs != Long.MIN_VALUE && nowMs >= lastAlertMs && (nowMs - lastAlertMs) < effectiveCooldownMs) {
             return null
         }
 

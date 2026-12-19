@@ -515,7 +515,7 @@ class StftAudioEngine(
             if (safeLen <= 0) return
             if (inSr == sampleRate) {
                 for (i in 0 until safeLen) {
-                    appendStreamSample(chunk[i])
+                    appendStreamSample(finiteOrZero(chunk[i]))
                 }
                 return
             }
@@ -524,7 +524,7 @@ class StftAudioEngine(
                     val idx = srcPos.toInt().coerceIn(0, safeLen - 1)
                     val nextIdx = (idx + 1).coerceAtMost(safeLen - 1)
                     val frac = (srcPos - idx).toFloat()
-                    appendStreamSample(chunk[idx] * (1f - frac) + chunk[nextIdx] * frac)
+                    appendStreamSample(finiteOrZero(chunk[idx]) * (1f - frac) + finiteOrZero(chunk[nextIdx]) * frac)
                     srcPos += step
                 }
                 srcPos -= safeLen.toDouble()
@@ -533,6 +533,8 @@ class StftAudioEngine(
             }
 
             // [SIG-12] Zero-GC 15-tap Blackman-windowed sinc FIR decimation with chunk overlap history
+            val firstClean = finiteOrZero(chunk[0])
+            val lastClean = finiteOrZero(chunk[safeLen - 1])
             while (srcPos < safeLen) {
                 val center = srcPos.toInt().coerceIn(0, safeLen - 1)
                 var acc = 0f
@@ -540,35 +542,40 @@ class StftAudioEngine(
                 for (tap in 0 until FIR_TAPS) {
                     val k = center + tap - FIR_HALF
                     val sampleVal = when {
-                        k >= 0 && k < safeLen -> chunk[k]
+                        k >= 0 && k < safeLen -> finiteOrZero(chunk[k])
                         k < 0 -> {
                             val histIdx = firHistoryLen + k
-                            if (histIdx in 0 until firHistoryLen) firHistory[histIdx] else chunk[0]
+                            if (histIdx in 0 until firHistoryLen) firHistory[histIdx] else firstClean
                         }
-                        else -> chunk[safeLen - 1]
+                        else -> lastClean
                     }
                     val w = firKernel[tap]
                     acc += sampleVal * w
                     wSum += w
                 }
-                val filtered = if (wSum > 0f) acc / wSum else chunk[center]
+                val filtered = if (wSum > 0f && acc.isFinite()) acc / wSum else finiteOrZero(chunk[center])
                 appendStreamSample(filtered)
                 srcPos += step
             }
             srcPos -= safeLen.toDouble()
             if (srcPos < 0.0) srcPos = 0.0
 
-            // Maintain trailing (FIR_TAPS - 1) samples for seamless next-chunk convolution
+            // Maintain trailing (FIR_TAPS - 1) sanitized samples for seamless next-chunk convolution
             val keep = FIR_TAPS - 1
             if (safeLen >= keep) {
-                System.arraycopy(chunk, safeLen - keep, firHistory, 0, keep)
+                val base = safeLen - keep
+                for (i in 0 until keep) {
+                    firHistory[i] = finiteOrZero(chunk[base + i])
+                }
                 firHistoryLen = keep
             } else {
                 val shift = min(firHistoryLen, keep - safeLen)
                 if (shift > 0) {
                     System.arraycopy(firHistory, firHistoryLen - shift, firHistory, 0, shift)
                 }
-                System.arraycopy(chunk, 0, firHistory, shift, safeLen)
+                for (i in 0 until safeLen) {
+                    firHistory[shift + i] = finiteOrZero(chunk[i])
+                }
                 firHistoryLen = shift + safeLen
             }
         }
@@ -699,7 +706,7 @@ class StftAudioEngine(
      */
     internal fun processFftFrame(samples: FloatArray, timestampMs: Long, skipNoiseFloorUpdate: Boolean = false): FluxSample {
         for (i in 0 until fftSize) {
-            fftRe[i] = samples[i] * hannWindow[i]
+            fftRe[i] = finiteOrZero(samples[i]) * hannWindow[i]
             fftIm[i] = 0f
         }
         fftRadix2(fftRe, fftIm)
@@ -798,10 +805,11 @@ class StftAudioEngine(
         val rawDualPath = max(rawCoincident, decoupledWhoosh)
 
         // [SIG-03] 2-second adaptive noise floor estimation & wind gust suppression
-        val floorSignal = if (hadPrev) max(rawDualPath, 0.35f * (impPerc + whoPerc)) else 0f
+        val rawFloorSignal = if (hadPrev) max(rawDualPath, 0.35f * (impPerc + whoPerc)) else 0f
+        val floorSignal = if (rawFloorSignal.isFinite()) rawFloorSignal else 0f
         val curThresh = if (noiseFloorSamplesSeen == 0) 0f else (noiseFloorMean + 3.0f * noiseFloorDevEma).coerceAtLeast(0f)
         val isTransientSpike = noiseFloorSamplesSeen >= 25 && floorSignal > (curThresh * 2.5f + 0.05f)
-        if (hadPrev && !isTransientSpike && !skipNoiseFloorUpdate) {
+        if (hadPrev && !isTransientSpike && !skipNoiseFloorUpdate && floorSignal.isFinite()) {
             if (noiseFloorSamplesSeen < noiseFloorCalibFrames) {
                 val nSeen = (noiseFloorSamplesSeen + 1).toFloat()
                 val delta = floorSignal - noiseFloorMean
@@ -893,6 +901,12 @@ class StftAudioEngine(
         val mad = rawMad + 1e-5f
 
         val nowMs = sample.timestampMs
+        if (nowMs < audioOnlyLastJumpMs) {
+            audioOnlyLastJumpMs = -10_000L
+            audioOnlyPendingFirstMs = Long.MIN_VALUE
+            audioOnlyIntervalHead = 0
+            audioOnlyIntervalCount = 0
+        }
         val dt = nowMs - audioOnlyLastJumpMs
         val inBeat: Boolean
         val refractory: Long
@@ -947,6 +961,8 @@ class StftAudioEngine(
         internal const val SFM_BROADBAND_THRESHOLD = 0.42f
         internal const val DECOUPLED_WHOOSH_MIN_PERC = 0.040f
         internal const val DECOUPLED_WHOOSH_MIN_LIN_MAG = 0.0020f
+
+        internal fun finiteOrZero(v: Float): Float = if (v.isFinite()) v else 0f
 
         /**
          * Pre-computes a normalized 15-tap Blackman-windowed sinc FIR low-pass kernel
@@ -1033,7 +1049,7 @@ class StftAudioEngine(
          * downsampling 44.1/48 kHz video audio to 16 kHz.
          */
         internal fun resampleAntiAliased(input: FloatArray, fromSr: Int, toSr: Int): FloatArray {
-            if (input.isEmpty() || fromSr <= 0) return FloatArray(0)
+            if (input.isEmpty() || fromSr <= 0 || toSr <= 0) return FloatArray(0)
             val ratio = fromSr.toDouble() / toSr.toDouble()
             val outLen = (input.size / ratio).toInt().coerceAtLeast(1)
             val out = FloatArray(outLen)
@@ -1043,7 +1059,7 @@ class StftAudioEngine(
                     val idx = srcPos.toInt().coerceIn(0, input.lastIndex)
                     val nextIdx = (idx + 1).coerceAtMost(input.lastIndex)
                     val frac = (srcPos - idx).toFloat()
-                    out[i] = input[idx] * (1f - frac) + input[nextIdx] * frac
+                    out[i] = finiteOrZero(input[idx]) * (1f - frac) + finiteOrZero(input[nextIdx]) * frac
                 }
                 return out
             }
@@ -1057,10 +1073,10 @@ class StftAudioEngine(
                 for (tap in 0 until FIR_TAPS) {
                     val k = (center + tap - FIR_HALF).coerceIn(0, lastIdx)
                     val w = kernel[tap]
-                    sum += input[k] * w
+                    sum += finiteOrZero(input[k]) * w
                     wSum += w
                 }
-                out[i] = if (wSum > 0f) sum / wSum else input[center]
+                out[i] = if (wSum > 0f && sum.isFinite()) sum / wSum else finiteOrZero(input[center])
             }
             return out
         }

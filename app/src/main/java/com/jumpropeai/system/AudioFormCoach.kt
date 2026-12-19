@@ -21,7 +21,7 @@ class AudioFormCoach(
         lowRopeContrast: Boolean = false
     ): String? {
         if (nowMs < 0L) return null
-        if (lastCueTimestampMs != Long.MIN_VALUE && (nowMs - lastCueTimestampMs) < effectiveCooldownMs) {
+        if (lastCueTimestampMs != Long.MIN_VALUE && nowMs >= lastCueTimestampMs && (nowMs - lastCueTimestampMs) < effectiveCooldownMs) {
             return null
         }
 

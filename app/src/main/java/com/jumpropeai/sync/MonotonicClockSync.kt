@@ -93,12 +93,19 @@ class MonotonicClockSync {
         fallbackElapsedNs: Long
     ): Long {
         val candidateNs = if (hwValid && hwNanoTime > 0L && sampleRate > 0) {
+            val sr = sampleRate.toLong()
             val frameDelta = totalFramesRead - hwFramePosition
-            val deltaNs = (frameDelta * 1_000_000_000L) / sampleRate.toLong()
-            val projectedNs = hwNanoTime + deltaNs
-            // Sanity-guard against wildly corrupted HAL timestamps (> 2 s away from fallback)
-            if (abs(fallbackElapsedNs - projectedNs) <= MAX_HW_SANITY_DRIFT_NS) {
-                projectedNs
+            val wholeSec = frameDelta / sr
+            if (abs(wholeSec) <= MAX_FRAME_DELTA_SEC) {
+                val remFrames = frameDelta % sr
+                val deltaNs = wholeSec * 1_000_000_000L + (remFrames * 1_000_000_000L) / sr
+                val projectedNs = hwNanoTime + deltaNs
+                // Sanity-guard against wildly corrupted HAL timestamps (> 2 s away from fallback)
+                if (abs(fallbackElapsedNs - projectedNs) <= MAX_HW_SANITY_DRIFT_NS) {
+                    projectedNs
+                } else {
+                    fallbackElapsedNs
+                }
             } else {
                 fallbackElapsedNs
             }
@@ -121,5 +128,6 @@ class MonotonicClockSync {
         private const val DOMAIN_CONSISTENCY_TOLERANCE_NS = 150_000_000L // 150 ms
         private const val DOMAIN_LOCK_CONFIRM_FRAMES = 3
         private const val MAX_HW_SANITY_DRIFT_NS = 2_000_000_000L // 2 s
+        private const val MAX_FRAME_DELTA_SEC = 60L
     }
 }

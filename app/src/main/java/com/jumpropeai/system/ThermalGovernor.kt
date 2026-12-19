@@ -37,34 +37,44 @@ enum class ThermalTier(
 class ThermalGovernor(context: Context?) {
 
     private val powerManager = context?.getSystemService(Context.POWER_SERVICE) as? PowerManager
+
+    @Volatile
     private var listener: PowerManager.OnThermalStatusChangedListener? = null
 
     @Volatile
     var currentTier: ThermalTier = ThermalTier.COOL
         private set
 
+    @Synchronized
     fun start(onTierChanged: (ThermalTier) -> Unit) {
         stop()
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
         val pm = powerManager ?: return
         currentTier = mapAndroidThermalStatus(pm.currentThermalStatus)
         onTierChanged(currentTier)
-        val l = PowerManager.OnThermalStatusChangedListener { status ->
+        lateinit var registered: PowerManager.OnThermalStatusChangedListener
+        registered = PowerManager.OnThermalStatusChangedListener { status ->
+            if (listener !== registered) return@OnThermalStatusChangedListener
             val mapped = mapAndroidThermalStatus(status)
             if (mapped != currentTier) {
                 currentTier = mapped
                 onTierChanged(mapped)
             }
         }
-        listener = l
-        runCatching { pm.addThermalStatusListener(l) }
+        listener = registered
+        val added = runCatching { pm.addThermalStatusListener(registered) }.isSuccess
+        if (!added) {
+            listener = null
+        }
     }
 
+    @Synchronized
     fun stop() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
         val pm = powerManager ?: return
-        listener?.let { runCatching { pm.removeThermalStatusListener(it) } }
+        val active = listener
         listener = null
+        active?.let { runCatching { pm.removeThermalStatusListener(it) } }
     }
 
     companion object {

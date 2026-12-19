@@ -8,11 +8,7 @@ import android.os.Environment
 import android.provider.MediaStore
 import androidx.core.content.FileProvider
 import com.jumpropeai.BuildConfig
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.asCoroutineDispatcher
-import kotlinx.coroutines.launch
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -48,6 +44,24 @@ class SessionDiagnosticLogger {
             "ts_ms,fps,ai_us,heap_mb,jumps,airborne,move,form_score,bpm,sync_pct," +
                 "sh_ratio,ank_sep,ank_dy,kn_asym,vlx_vrx,hip_vx,hip_std,l_pitch,r_pitch,v_yaw_l,v_yaw_r," +
                 "neural_prob,rope_vis,clean_whip,pose_ms"
+
+        private const val IO_THREAD_NAME = "JumpvexDiagLog"
+        private val sharedIoExecutor = Executors.newSingleThreadExecutor { r ->
+            Thread(r, IO_THREAD_NAME).apply { isDaemon = true }
+        }
+
+        internal fun uniqueZipEntryName(rawName: String, usedNames: MutableSet<String>): String {
+            if (usedNames.add(rawName)) return rawName
+            val dot = rawName.lastIndexOf('.')
+            val base = if (dot > 0) rawName.substring(0, dot) else rawName
+            val ext = if (dot > 0) rawName.substring(dot) else ""
+            var suffix = 1
+            while (true) {
+                val candidate = "${base}_${suffix}${ext}"
+                if (usedNames.add(candidate)) return candidate
+                suffix++
+            }
+        }
 
         fun pruneStaleSharedCache(context: Context) {
             runCatching {
@@ -125,8 +139,9 @@ class SessionDiagnosticLogger {
                     val zipFile = File(outDir, "Jumpvex_BatchLogs_${valid.size}videos_${stamp}.zip")
                     java.util.zip.ZipOutputStream(FileOutputStream(zipFile)).use { zos ->
                         val buf = ByteArray(8192)
+                        val usedNames = HashSet<String>(valid.size)
                         for (f in valid) {
-                            zos.putNextEntry(java.util.zip.ZipEntry(f.name))
+                            zos.putNextEntry(java.util.zip.ZipEntry(uniqueZipEntryName(f.name, usedNames)))
                             FileInputStream(f).use { fis ->
                                 var n: Int
                                 while (fis.read(buf).also { n = it } > 0) {
@@ -167,10 +182,6 @@ class SessionDiagnosticLogger {
         }
     }
 
-    private val ioDispatcher = Executors.newSingleThreadExecutor { r ->
-        Thread(r, "JumpvexDiagLog").apply { isDaemon = true }
-    }.asCoroutineDispatcher()
-    private val ioScope = CoroutineScope(SupervisorJob() + ioDispatcher)
     private val fileLock = Any()
     private val bufferLock = Any()
     private val chunkBuffer = StringBuilder(8192)
@@ -215,7 +226,7 @@ class SessionDiagnosticLogger {
             append(HEADER).append('\n')
         }
         val appCtx = context.applicationContext
-        ioScope.launch {
+        sharedIoExecutor.execute {
             synchronized(fileLock) {
                 runCatching { file.writeText(headerBlock) }
             }
@@ -296,7 +307,7 @@ class SessionDiagnosticLogger {
         val flushFile = fileToFlush
         val flushPayload = payloadToFlush
         if (flushFile != null && flushPayload != null) {
-            ioScope.launch {
+            sharedIoExecutor.execute {
                 synchronized(fileLock) {
                     runCatching {
                         FileOutputStream(flushFile, true).use { fos ->
@@ -371,7 +382,16 @@ class SessionDiagnosticLogger {
         }
     }
 
+    private fun drainPendingAsyncWrites() {
+        if (Thread.currentThread().name == IO_THREAD_NAME) return
+        runCatching {
+            sharedIoExecutor.submit { }.get()
+        }
+    }
+
     private fun flushChunkSync() {
+        // Drain any queued header/chunk tasks on sharedIoExecutor first so FIFO write order is preserved.
+        drainPendingAsyncWrites()
         var file: File? = null
         var pending: String? = null
         synchronized(bufferLock) {

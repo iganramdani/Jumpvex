@@ -300,6 +300,8 @@ class OpticalHeartRateScanner {
             prevPrevTimestampMs = -1L
             waveHead = 0
             waveCount = 0
+            ibiHead = 0
+            ibiCount = 0
             autocorrelationSqi = 0f
             val noFingerMsg = if (isTorchAutoOff) {
                 "Torch auto-off after 15s for LED safety"
@@ -335,6 +337,7 @@ class OpticalHeartRateScanner {
             smoothSignal = 0f
             prevSignal = 0f
             prevPrevSignal = 0f
+            signalVarEma = 0.0001f
             prevTimestampMs = timestampMs
             prevPrevTimestampMs = -1L
             waveHead = 0

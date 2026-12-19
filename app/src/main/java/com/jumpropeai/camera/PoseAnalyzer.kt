@@ -14,6 +14,7 @@ import com.jumpropeai.ai.pose.PoseProfile
 import com.jumpropeai.ai.pose.PoseProvider
 import com.jumpropeai.ai.pose.PoseProviderFactory
 import com.jumpropeai.sync.MonotonicClockSync
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * AI Engine v18.1 — Zero-Copy CameraX `ImageAnalysis.Analyzer` backed by `MlKitFastPoseProvider`
@@ -32,6 +33,7 @@ class PoseAnalyzer(
     private val provider: PoseProvider = PoseProviderFactory.create(context.applicationContext, PoseProfile.LIVE_FAST)
     private val clockSync = MonotonicClockSync()
     private val opticalRopeTracker = OpticalRopeTracker()
+    private val closed = AtomicBoolean(false)
     private var lastMirrored: Boolean? = null
 
     @Volatile
@@ -41,6 +43,7 @@ class PoseAnalyzer(
     @OptIn(ExperimentalGetImage::class)
     override fun analyze(imageProxy: ImageProxy) {
         try {
+            if (closed.get()) return
             val mediaImage = imageProxy.image ?: return
             val rotationDegrees = imageProxy.imageInfo.rotationDegrees
             val rawW = imageProxy.width
@@ -73,13 +76,15 @@ class PoseAnalyzer(
 
             val t0 = System.nanoTime()
             val frame = NativeRuntimeGuard.withNativeLock("LIVE_MLKIT") {
+                if (closed.get()) return@withNativeLock null
                 provider.detect(frameInput)
-            }
+            } ?: return
+            if (closed.get()) return
             val dtMs = (System.nanoTime() - t0) / 1_000_000f
             lastPoseInferenceMs = dtMs
             val enrichedFrame = if (frame.inferenceMs <= 0f) frame.copy(inferenceMs = dtMs) else frame
             val optCb = onOpticalRopeEnergy
-            if (optCb != null && enrichedFrame.landmarks.isNotEmpty() && mediaImage.planes.isNotEmpty()) {
+            if (optCb != null && !closed.get() && enrichedFrame.landmarks.isNotEmpty() && mediaImage.planes.isNotEmpty()) {
                 val yPlane = mediaImage.planes[0]
                 val optSig = opticalRopeTracker.processLumaPlane(
                     yBuffer = yPlane.buffer,
@@ -98,13 +103,16 @@ class PoseAnalyzer(
                 )
                 optCb(0f, OpticalRopeTracker.normalizedCh19Energy(optSig))
             }
-            onPoseFrame(enrichedFrame)
+            if (!closed.get()) {
+                onPoseFrame(enrichedFrame)
+            }
         } finally {
             imageProxy.close()
         }
     }
 
     fun close() {
+        if (!closed.compareAndSet(false, true)) return
         NativeRuntimeGuard.withNativeLock("LIVE_MLKIT_CLOSE") {
             provider.close()
         }

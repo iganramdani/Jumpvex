@@ -18,13 +18,18 @@ enum class RopeType(val label: String, val metMultiplier: Double) {
  */
 class MetricsTracker(
     userWeightKg: Double = 65.0,
-    private val rpmWindowMs: Long = 10_000L,
-    private val streakTimeoutMs: Long = 2_200L
+    rpmWindowMs: Long = 10_000L,
+    streakTimeoutMs: Long = 2_200L
 ) {
+    private val rpmWindowMs: Long = rpmWindowMs.coerceAtLeast(1_000L)
+    private val streakTimeoutMs: Long = streakTimeoutMs.coerceAtLeast(100L)
     private val jumpTimestamps = ArrayDeque<Long>()
 
+    private fun sanitizeWeightKg(raw: Double): Double =
+        if (raw.isFinite()) raw.coerceIn(30.0, 200.0) else 65.0
+
     @Volatile
-    private var weightKg: Double = userWeightKg.coerceIn(30.0, 200.0)
+    private var weightKg: Double = sanitizeWeightKg(userWeightKg)
     @Volatile
     private var ropeType: RopeType = RopeType.SPEED_CABLE
 
@@ -54,7 +59,7 @@ class MetricsTracker(
 
     @Synchronized
     fun updateAthleteProfile(newWeightKg: Double, newRopeType: RopeType) {
-        weightKg = newWeightKg.coerceIn(30.0, 200.0)
+        weightKg = sanitizeWeightKg(newWeightKg)
         ropeType = newRopeType
     }
 

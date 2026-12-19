@@ -63,6 +63,7 @@ object WorkoutModeEvaluator {
         jumpCount: Int,
         elapsedMs: Long
     ): WorkoutProgress {
+        val safeElapsedMs = elapsedMs.coerceAtLeast(0L)
         return when (config.mode) {
             WorkoutModeType.FREE, WorkoutModeType.FREESTYLE_SHUFFLE -> WorkoutProgress(
                 progressFraction = 0f,
@@ -84,7 +85,7 @@ object WorkoutModeEvaluator {
 
             WorkoutModeType.TARGET_TIME -> evaluateFixedDuration(
                 targetSeconds = config.targetTimeSeconds.coerceAtLeast(1),
-                elapsedMs = elapsedMs
+                elapsedMs = safeElapsedMs
             )
 
             WorkoutModeType.HIIT -> {
@@ -94,7 +95,7 @@ object WorkoutModeEvaluator {
                 val cycleMs = workMs + restMs
                 val totalMs = rounds * workMs + (rounds - 1) * restMs
 
-                if (elapsedMs >= totalMs) {
+                if (safeElapsedMs >= totalMs) {
                     return WorkoutProgress(
                         progressFraction = 1f,
                         remainingMs = 0L,
@@ -106,15 +107,15 @@ object WorkoutModeEvaluator {
                     )
                 }
 
-                val roundIndex = (elapsedMs / cycleMs).toInt().coerceIn(0, rounds - 1)
-                val inCycleMs = elapsedMs % cycleMs
+                val roundIndex = (safeElapsedMs / cycleMs).toInt().coerceIn(0, rounds - 1)
+                val inCycleMs = safeElapsedMs % cycleMs
                 val isWork = inCycleMs < workMs
                 val phaseRemainingMs = if (isWork) {
                     workMs - inCycleMs
                 } else {
                     cycleMs - inCycleMs
                 }
-                val fraction = (elapsedMs.toFloat() / totalMs).coerceIn(0f, 1f)
+                val fraction = (safeElapsedMs.toFloat() / totalMs).coerceIn(0f, 1f)
 
                 WorkoutProgress(
                     progressFraction = fraction,

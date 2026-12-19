@@ -83,7 +83,8 @@ class BeatSyncEngine {
      */
     @Synchronized
     fun updateFromAudio(audioHistory: List<FluxSample>, nowMs: Long): BeatSyncSnapshot {
-        if (audioHistory.size < 180 || (nowMs - lastUpdateMs) < 500L) {
+        val elapsedSinceUpdate = nowMs - lastUpdateMs
+        if (audioHistory.size < 180 || (elapsedSinceUpdate in 0L until 500L)) {
             return snapshot()
         }
         lastUpdateMs = nowMs

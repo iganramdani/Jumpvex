@@ -21,6 +21,8 @@ object NeuralAudioRopeIsolator {
     private const val HPSS_WINDOW = JumpvexNativeBridge.HPSS_MAX_WINDOW // 11 frames
     private const val HPSS_HALF = HPSS_WINDOW / 2 // 5 frames
 
+    private fun finiteOrZero(v: Float): Float = if (v.isFinite()) v else 0f
+
     /**
      * Computes a normalized percussive-isolated rope-whip curve (`[0.0 .. 2.0]`) aligned 1:1
      * with the input `fluxSamples` (100 Hz or 200 Hz).
@@ -38,9 +40,10 @@ object NeuralAudioRopeIsolator {
         // Step 1: Broadband high-whip vs low-bass harmonic suppression per frame
         for (i in 0 until n) {
             val s = fluxSamples[i]
-            val highWhip = s.wideHigh * 0.60f + s.high2 * 0.25f + s.high1 * 0.15f
-            val bassBleed = s.bass * 0.32f
-            rawPerc[i] = max(0f, highWhip - bassBleed)
+            val highWhip = finiteOrZero(s.wideHigh) * 0.60f + finiteOrZero(s.high2) * 0.25f + finiteOrZero(s.high1) * 0.15f
+            val bassBleed = finiteOrZero(s.bass) * 0.32f
+            val diff = highWhip - bassBleed
+            rawPerc[i] = if (diff.isFinite() && diff > 0f) diff else 0f
         }
 
         // Step 2: Subtract 11-frame (55 ms @ 200 Hz) horizontal harmonic median floor
@@ -72,8 +75,8 @@ object NeuralAudioRopeIsolator {
         val mad = quickMedian(sub, sc) + 1e-4f
 
         for (i in 0 until n) {
-            val z = ((isolated[i] - med) / mad).coerceIn(0f, 12f) / 6f
-            isolated[i] = z
+            val rawZ = (isolated[i] - med) / mad
+            isolated[i] = if (rawZ.isFinite()) rawZ.coerceIn(0f, 12f) / 6f else 0f
         }
         return isolated
     }
@@ -100,8 +103,8 @@ object NeuralAudioRopeIsolator {
 
         for (i in 0 until n) {
             val s = fluxSamples[i]
-            impBuf.putFloat(i * 4, s.bass)
-            whoBuf.putFloat(i * 4, s.whooshHigh)
+            impBuf.putFloat(i * 4, finiteOrZero(s.bass))
+            whoBuf.putFloat(i * 4, finiteOrZero(s.whooshHigh))
         }
 
         val ok = JumpvexNativeBridge.hpssSubBandIsolateDirect(
@@ -118,7 +121,7 @@ object NeuralAudioRopeIsolator {
         )
         if (!ok) return FloatArray(n)
 
-        val isolated = FloatArray(n) { i -> outGated.getFloat(i * 4) }
+        val isolated = FloatArray(n) { i -> finiteOrZero(outGated.getFloat(i * 4)) }
         val sampleStep = max(1, n / 512)
         val sub = FloatArray((n + sampleStep - 1) / sampleStep)
         var sc = 0
@@ -137,7 +140,8 @@ object NeuralAudioRopeIsolator {
             isolated[i] = if (isolated[i] <= 0f) {
                 0f
             } else {
-                ((isolated[i] - med) / mad).coerceIn(0f, 12f) / 6f
+                val rawZ = (isolated[i] - med) / mad
+                if (rawZ.isFinite()) rawZ.coerceIn(0f, 12f) / 6f else 0f
             }
         }
         return isolated
@@ -155,8 +159,9 @@ object NeuralAudioRopeIsolator {
         val scratchWin = FloatArray(HPSS_WINDOW)
         for (i in 0 until n) {
             val s = fluxSamples[i]
-            val highWhip = s.wideHigh * 0.60f + s.high2 * 0.25f + s.high1 * 0.15f
-            rawPerc[i] = max(0f, highWhip - s.bass * 0.32f)
+            val highWhip = finiteOrZero(s.wideHigh) * 0.60f + finiteOrZero(s.high2) * 0.25f + finiteOrZero(s.high1) * 0.15f
+            val diff = highWhip - finiteOrZero(s.bass) * 0.32f
+            rawPerc[i] = if (diff.isFinite() && diff > 0f) diff else 0f
         }
         val isolated = FloatArray(n)
         for (i in 0 until n) {
@@ -184,7 +189,8 @@ object NeuralAudioRopeIsolator {
             val med = quickMedian(sub, sc) + 1e-5f
             for (k in 0 until sc) sub[k] = abs(sub[k] - med)
             val mad = quickMedian(sub, sc) + 1e-4f
-            zOut[i] = ((isolated[i] - med) / mad).coerceIn(-2f, 6f)
+            val rawZ = (isolated[i] - med) / mad
+            zOut[i] = if (rawZ.isFinite()) rawZ.coerceIn(-2f, 6f) else 0f
         }
         return zOut
     }
@@ -200,20 +206,23 @@ object NeuralAudioRopeIsolator {
         var peak = 0f
         for (i in 0 until n) {
             val s = fluxSamples[i]
-            val v = max(0f, s.wideHigh * 0.60f + s.high2 * 0.25f + s.high1 * 0.15f)
-            sumSq += (v * v).toDouble()
+            val raw = finiteOrZero(s.wideHigh) * 0.60f + finiteOrZero(s.high2) * 0.25f + finiteOrZero(s.high1) * 0.15f
+            val v = if (raw.isFinite() && raw > 0f) raw else 0f
+            sumSq += (v.toDouble() * v.toDouble())
             if (v > peak) peak = v
         }
         val rms = kotlin.math.sqrt(sumSq / n).toFloat()
-        if (peak < 1e-5f || rms < 1e-6f) return 0f
-        return (20.0 * kotlin.math.log10((peak / rms).toDouble().coerceAtLeast(1.0))).toFloat()
+        if (!rms.isFinite() || peak < 1e-5f || rms < 1e-6f) return 0f
+        val snr = (20.0 * kotlin.math.log10((peak.toDouble() / rms.toDouble()).coerceAtLeast(1.0))).toFloat()
+        return if (snr.isFinite()) snr else 0f
     }
 
     private fun quickMedian(buf: FloatArray, len: Int): Float {
         if (len <= 0) return 0f
         // Insertion sort on tiny stack-like reusable array (len <= 512) — zero allocations!
+        if (!buf[0].isFinite()) buf[0] = 0f
         for (i in 1 until len) {
-            val v = buf[i]
+            val v = finiteOrZero(buf[i])
             var j = i - 1
             while (j >= 0 && buf[j] > v) {
                 buf[j + 1] = buf[j]

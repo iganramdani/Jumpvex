@@ -50,6 +50,12 @@ class DoubleClapDetector {
             return false
         }
 
+        if (ts < lastTriggerMs) {
+            lastTriggerMs = -10_000L
+        }
+        if (ts < lastClapMs) {
+            lastClapMs = -10_000L
+        }
         if (ts - lastTriggerMs < TRIGGER_COOLDOWN_MS) return false
         if (ts - lastClapMs < SINGLE_CLAP_REFRACTORY_MS) return false
 

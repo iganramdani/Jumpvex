@@ -69,6 +69,7 @@ class AudioFeedbackManager(context: Context) {
     private var lastFormCueMs = 0L
     private var lastComboCueMs = 0L
     private var lastTripCueMs = 0L
+    private var speechStartedMs = 0L
     private var pendingText: String? = null
     private var pendingPriority = 0
     private var pendingEnqueuedMs = 0L
@@ -132,17 +133,20 @@ class AudioFeedbackManager(context: Context) {
 
     init {
         tts = TextToSpeech(appContext) { status ->
-            if (released.get()) return@TextToSpeech
-            if (status == TextToSpeech.SUCCESS) {
-                val engine = tts ?: return@TextToSpeech
-                val result = engine.setLanguage(Locale.US)
-                if (result == TextToSpeech.LANG_MISSING_DATA || result == TextToSpeech.LANG_NOT_SUPPORTED) {
-                    engine.setLanguage(Locale.getDefault())
-                }
-                engine.setSpeechRate(1.08f)
-                runCatching { engine.setAudioAttributes(speechAudioAttributes) }
-                runCatching { engine.setOnUtteranceProgressListener(utteranceListener) }
-                if (!released.get()) {
+            if (status != TextToSpeech.SUCCESS) return@TextToSpeech
+            synchronized(coachLock) {
+                if (released.get()) return@synchronized
+                val engine = tts ?: return@synchronized
+                val ok = runCatching {
+                    val result = engine.setLanguage(Locale.US)
+                    if (result == TextToSpeech.LANG_MISSING_DATA || result == TextToSpeech.LANG_NOT_SUPPORTED) {
+                        engine.setLanguage(Locale.getDefault())
+                    }
+                    engine.setSpeechRate(1.08f)
+                    engine.setAudioAttributes(speechAudioAttributes)
+                    engine.setOnUtteranceProgressListener(utteranceListener)
+                }.isSuccess
+                if (ok && !released.get()) {
                     isTtsReady = true
                 }
             }
@@ -259,6 +263,14 @@ class AudioFeedbackManager(context: Context) {
 
         synchronized(coachLock) {
             if (!isTtsReady || released.get()) return
+            // Watchdog self-recovery if OEM TTS drops onDone/onError callbacks
+            if (isSpeaking && speechStartedMs > 0L && (nowMs < speechStartedMs || (nowMs - speechStartedMs) >= SPEECH_WATCHDOG_MS)) {
+                isSpeaking = false
+                activeSpeechPriority = 0
+                activeUtteranceId = null
+                speechStartedMs = 0L
+                shouldAbandonFocus = true
+            }
             if (!passesCooldownLocked(priority, nowMs)) return
 
             if (!isSpeaking || priority.level > activeSpeechPriority) {
@@ -267,6 +279,8 @@ class AudioFeedbackManager(context: Context) {
                 isSpeaking = true
                 activeSpeechPriority = priority.level
                 activeUtteranceId = id
+                speechStartedMs = nowMs
+                shouldAbandonFocus = false
                 if (priority == VoiceCuePriority.SESSION_CRITICAL) {
                     clearPendingLocked()
                 }
@@ -335,6 +349,7 @@ class AudioFeedbackManager(context: Context) {
                     isSpeaking = true
                     activeSpeechPriority = queuedPriority
                     activeUtteranceId = newId
+                    speechStartedMs = nowMs
                     if (!dispatchSpeakLocked(queued, newId)) {
                         shouldAbandonFocus = true
                     }
@@ -362,6 +377,7 @@ class AudioFeedbackManager(context: Context) {
             isSpeaking = false
             activeSpeechPriority = 0
             activeUtteranceId = null
+            speechStartedMs = 0L
         }
     }
 
@@ -439,6 +455,7 @@ class AudioFeedbackManager(context: Context) {
             isSpeaking = false
             activeSpeechPriority = 0
             activeUtteranceId = null
+            speechStartedMs = 0L
             clearPendingLocked()
             engine = tts
             tts = null
@@ -455,5 +472,6 @@ class AudioFeedbackManager(context: Context) {
         private const val COMBO_COOLDOWN_MS = 4_000L
         private const val TRIP_COOLDOWN_MS = 3_500L
         private const val PENDING_CUE_TTL_MS = 2_500L
+        private const val SPEECH_WATCHDOG_MS = 12_000L
     }
 }

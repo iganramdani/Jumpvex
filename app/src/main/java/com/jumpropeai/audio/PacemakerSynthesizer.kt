@@ -159,8 +159,8 @@ class PacemakerSynthesizer(
                     val visualDelayMs = computeVisualBeatDelayMs(bluetoothOffsetMs)
                     val currentBeat = beatIndex
                     if (visualDelayMs > 0L) {
-                        enqueueVisualBeat(currentBeat, isAccent, effectiveRpm, visualDelayMs)
-                    } else {
+                        enqueueVisualBeat(currentBeat, isAccent, effectiveRpm, visualDelayMs, myToken)
+                    } else if (sessionToken.get() == myToken) {
                         onVisualBeat(currentBeat, isAccent, effectiveRpm)
                     }
 
@@ -216,9 +216,16 @@ class PacemakerSynthesizer(
         scope.cancel()
     }
 
-    private fun enqueueVisualBeat(beatIndex: Int, isAccent: Boolean, effectiveRpm: Int, delayMs: Long) {
+    private fun enqueueVisualBeat(
+        beatIndex: Int,
+        isAccent: Boolean,
+        effectiveRpm: Int,
+        delayMs: Long,
+        token: Long
+    ) {
         val dueNs = System.nanoTime() + delayMs * 1_000_000L
         synchronized(visualLock) {
+            if (sessionToken.get() != token) return
             val tail = (visualHead + visualCount) % VISUAL_QUEUE_CAPACITY
             if (visualCount == VISUAL_QUEUE_CAPACITY) {
                 visualHead = (visualHead + 1) % VISUAL_QUEUE_CAPACITY
@@ -232,15 +239,15 @@ class PacemakerSynthesizer(
 
             if (visualBeatJob == null) {
                 visualBeatJob = scope.launch(Dispatchers.Default) {
-                    runVisualBeatLoop()
+                    runVisualBeatLoop(token)
                 }
             }
         }
     }
 
-    private suspend fun CoroutineScope.runVisualBeatLoop() {
+    private suspend fun CoroutineScope.runVisualBeatLoop(token: Long) {
         try {
-            while (isActive && mode != PacemakerMode.OFF && targetRpm > 0) {
+            while (isActive && sessionToken.get() == token && mode != PacemakerMode.OFF && targetRpm > 0) {
                 var waitMs = 0L
                 var hasReady = false
                 var beatIdx = 0
@@ -268,7 +275,7 @@ class PacemakerSynthesizer(
                 }
 
                 if (hasReady) {
-                    if (isActive && mode != PacemakerMode.OFF && targetRpm > 0) {
+                    if (isActive && sessionToken.get() == token && mode != PacemakerMode.OFF && targetRpm > 0) {
                         onVisualBeat(beatIdx, accent, rpm)
                     }
                 } else {
