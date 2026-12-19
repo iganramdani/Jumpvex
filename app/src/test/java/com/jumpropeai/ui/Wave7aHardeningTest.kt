@@ -75,7 +75,7 @@ class Wave7aHardeningTest {
                             meanGreen = 45f + (i % 5),
                             timestampMs = i * 33L
                         )
-                        assertTrue(snap.bpm >= 0)
+                        assertTrue(snap.currentBpm >= 0)
                     }
                 } catch (t: Throwable) {
                     failure.compareAndSet(null, t)
