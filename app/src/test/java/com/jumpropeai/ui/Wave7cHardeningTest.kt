@@ -3,6 +3,7 @@ package com.jumpropeai.ui
 import com.jumpropeai.data.WorkoutSession
 import com.jumpropeai.ui.components.computeLast7DaysBars
 import com.jumpropeai.ui.components.formatMillis
+import com.jumpropeai.workout.WorkoutModeType
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -27,38 +28,38 @@ class Wave7cHardeningTest {
             WorkoutSession(
                 id = "s1",
                 timestampMillis = now,
-                modeName = "Freestyle",
+                modeLabel = "Freestyle",
+                modeType = WorkoutModeType.FREE,
                 jumpCount = Int.MAX_VALUE - 5,
                 durationMs = 60_000L,
                 averageRpm = 120,
                 peakRpm = 140,
-                bestStreak = 100,
                 estimatedCalories = 50.0,
-                targetCompleted = true
+                bestStreak = 100
             ),
             WorkoutSession(
                 id = "s2",
                 timestampMillis = now,
-                modeName = "Freestyle",
+                modeLabel = "Freestyle",
+                modeType = WorkoutModeType.FREE,
                 jumpCount = 100,
                 durationMs = 60_000L,
                 averageRpm = 120,
                 peakRpm = 140,
-                bestStreak = 100,
                 estimatedCalories = 50.0,
-                targetCompleted = true
+                bestStreak = 100
             ),
             WorkoutSession(
                 id = "s3",
                 timestampMillis = now,
-                modeName = "Freestyle",
+                modeLabel = "Freestyle",
+                modeType = WorkoutModeType.FREE,
                 jumpCount = -50,
                 durationMs = 60_000L,
                 averageRpm = 0,
                 peakRpm = 0,
-                bestStreak = 0,
                 estimatedCalories = 0.0,
-                targetCompleted = false
+                bestStreak = 0
             )
         )
         val bars = computeLast7DaysBars(hugeSessions)
