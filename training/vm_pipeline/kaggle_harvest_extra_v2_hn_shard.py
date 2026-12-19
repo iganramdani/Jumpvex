@@ -155,6 +155,7 @@ def run_ai_global_var_on_mp4(
     sess2, sess3 = _get_worker_onnx_sessions(ref2_onnx, ref3_onnx)
 
     handle_prob: float | None = None
+    handle_topk_prob: float | None = None
     scale_conf = 0.0
     valid_crops = 0
     if sess2 is not None:
@@ -167,6 +168,8 @@ def run_ai_global_var_on_mp4(
             probs2 = np.asarray(sess2.run(None, {in_name2: x2})[0], dtype=np.float32).reshape(-1)
             if probs2.size > 0 and np.all(np.isfinite(probs2)):
                 handle_prob = float(np.mean(probs2))
+                k2 = max(1, min(int(probs2.size), max(2, int(math.ceil(0.35 * probs2.size)))))
+                handle_topk_prob = float(np.mean(np.sort(probs2)[-k2:]))
 
     whip_prob: float | None = None
     audio_conf = 0.0
@@ -185,6 +188,7 @@ def run_ai_global_var_on_mp4(
     quarantined, q_reason = should_quarantine_hard_neg(handle_prob, scale_conf, whip_prob, audio_conf)
     return {
         "ref2_handle_prob": round(handle_prob, 5) if handle_prob is not None else None,
+        "ref2_topk_prob": round(handle_topk_prob, 5) if handle_topk_prob is not None else None,
         "ref2_scale_conf": round(scale_conf, 4),
         "ref2_valid_crops": valid_crops,
         "ref3_whip_prob": round(whip_prob, 5) if whip_prob is not None else None,
@@ -360,6 +364,7 @@ def main(argv: list[str] | None = None) -> int:
             var_dec = var4_mod.evaluate_clip_4ref(
                 pose_prob=phys["pose_prob"],
                 handle_prob=var23["ref2_handle_prob"],
+                handle_topk_prob=var23.get("ref2_topk_prob"),
                 scale_confidence=var23["ref2_scale_conf"],
                 whip_prob=var23["ref3_whip_prob"],
                 audio_confidence=var23["ref3_audio_conf"],

@@ -1,6 +1,6 @@
 {
-  "version": "jgt_v13_var_4referee_panel_v1",
-  "description": "Single Source of Truth configuration for Jumpvex JGT-v13 Full 4-Referee Cloud VAR Panel (Pose + Wrist-Crop Handle Eyes + Audio Whip Ears + Full-Frame DINOv2+RAFT Wide Vision).",
+  "version": "jgt_v13_var_4referee_panel_v2",
+  "description": "Single Source of Truth configuration for Jumpvex JGT-v13 Full 4-Referee Cloud VAR Panel v2 (Pose + Wrist-Crop Handle Eyes with Temporal-Consistency Weighting + Audio Whip Ears + Full-Frame DINOv2+RAFT Wide Vision + 3-of-4 Supermajority Positive Rescue).",
   "referees": {
     "ref1_pose": {
       "name": "JGT-v13 Pose & Symmetry (37-ch)",
@@ -26,6 +26,20 @@
       "verified_pooled_oof_auroc": 0.975908,
       "base_weight": 0.30
     }
+  },
+  "ref2_temporal_consistency": {
+    "enabled": true,
+    "min_scale_floor": 0.35,
+    "gap_penalty_slope": 2.0
+  },
+  "supermajority_positive_rescue": {
+    "enabled": true,
+    "min_strong_votes": 3,
+    "pose_min": 0.85,
+    "eyes_min": 0.85,
+    "ears_min": 0.75,
+    "dinoraft_min": 0.85,
+    "rescue_prob_floor": 0.76
   },
   "ropeless_veto_guard": {
     "enabled": true,

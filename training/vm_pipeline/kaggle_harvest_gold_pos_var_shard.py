@@ -452,6 +452,7 @@ def main(argv: list[str] | None = None) -> int:
             var_dec = var4_mod.evaluate_clip_4ref(
                 pose_prob=phys["pose_prob"],
                 handle_prob=var23["ref2_handle_prob"],
+                handle_topk_prob=var23.get("ref2_topk_prob"),
                 scale_confidence=var23["ref2_scale_conf"],
                 whip_prob=var23["ref3_whip_prob"],
                 audio_confidence=var23["ref3_audio_conf"],

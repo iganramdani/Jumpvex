@@ -115,5 +115,72 @@ class TestJgtV13Var4RefereePanel(unittest.TestCase):
             self.assertEqual(summary["flip_audit"]["negative_flips_count"], 0)
 
 
+    def test_ref2_temporal_consistency_downweights_inconsistent_eyes(self) -> None:
+        consistent = evaluate_clip_4ref(
+            pose_prob=0.10,
+            handle_prob=0.55,
+            handle_topk_prob=0.56,
+            scale_confidence=0.90,
+            whip_prob=0.12,
+            audio_confidence=0.80,
+            dinoraft_prob=0.15,
+            config=self.cfg,
+        )
+        inconsistent = evaluate_clip_4ref(
+            pose_prob=0.10,
+            handle_prob=0.55,
+            handle_topk_prob=0.95,  # large temporal gap -> erratic false-alarm spikes
+            scale_confidence=0.90,
+            whip_prob=0.12,
+            audio_confidence=0.80,
+            dinoraft_prob=0.15,
+            config=self.cfg,
+        )
+        self.assertLess(inconsistent.eff_weights["eyes"], consistent.eff_weights["eyes"])
+        self.assertLess(inconsistent.var_prob, consistent.var_prob)
+        self.assertEqual(inconsistent.verdict, "GOLD_HARD_NEGATIVE")
+
+    def test_supermajority_3of4_rescues_single_referee_blindspot(self) -> None:
+        dec = evaluate_clip_4ref(
+            pose_prob=0.99,
+            handle_prob=0.95,
+            scale_confidence=0.90,
+            whip_prob=0.92,
+            audio_confidence=0.80,
+            dinoraft_prob=0.12,  # single referee miss pulls weighted average into quarantine
+            config=self.cfg,
+        )
+        self.assertFalse(dec.ropeless_veto)
+        self.assertEqual(dec.verdict, "GOLD_POSITIVE")
+        self.assertEqual(dec.reason, "supermajority_3of4_positive_consensus")
+        self.assertGreaterEqual(dec.var_prob, 0.76)
+
+    def test_supermajority_does_not_promote_with_only_2_strong_votes(self) -> None:
+        dec = evaluate_clip_4ref(
+            pose_prob=0.92,
+            handle_prob=0.90,
+            scale_confidence=0.80,
+            whip_prob=0.40,
+            audio_confidence=0.80,
+            dinoraft_prob=0.20,
+            config=self.cfg,
+        )
+        self.assertEqual(dec.verdict, "QUARANTINE")
+        self.assertEqual(dec.reason, "ambiguous_or_referee_disagreement")
+
+    def test_ropeless_veto_overrides_supermajority_guard(self) -> None:
+        dec = evaluate_clip_4ref(
+            pose_prob=0.98,
+            handle_prob=0.10,
+            scale_confidence=0.85,
+            whip_prob=0.20,
+            audio_confidence=0.50,
+            dinoraft_prob=0.10,
+            config=self.cfg,
+        )
+        self.assertTrue(dec.ropeless_veto)
+        self.assertEqual(dec.verdict, "GOLD_HARD_NEGATIVE")
+
+
 if __name__ == "__main__":
     unittest.main()

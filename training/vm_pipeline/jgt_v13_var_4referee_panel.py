@@ -53,6 +53,7 @@ def evaluate_clip_4ref(
     audio_confidence: float = 0.0,
     dinoraft_prob: float | None = None,
     config: dict[str, Any] | None = None,
+    handle_topk_prob: float | None = None,
 ) -> Var4Decision:
     """Evaluate a single clip through the confidence-gated 4-Referee VAR Panel."""
     cfg = config or load_4ref_config()
@@ -68,6 +69,18 @@ def evaluate_clip_4ref(
     p_pose = _clip01(pose_prob) if has_pose else 0.5
     p_eyes = _clip01(handle_prob) if has_eyes else 0.5
     c_eyes = _clip01(scale_confidence, default=0.5)
+    tc_cfg = cfg.get("ref2_temporal_consistency", {})
+    if (
+        bool(tc_cfg.get("enabled", True))
+        and has_eyes
+        and handle_topk_prob is not None
+        and math.isfinite(float(handle_topk_prob))
+    ):
+        p_eyes_topk = _clip01(handle_topk_prob)
+        tc_gap = abs(p_eyes - p_eyes_topk)
+        tc_floor = float(tc_cfg.get("min_scale_floor", 0.35))
+        tc_slope = float(tc_cfg.get("gap_penalty_slope", 2.0))
+        c_eyes = _clip01(c_eyes * max(tc_floor, 1.0 - tc_slope * tc_gap), default=c_eyes)
     p_ears = _clip01(whip_prob) if has_ears else 0.5
     c_ears = _clip01(audio_confidence, default=0.0)
     p_dr = _clip01(dinoraft_prob) if has_dr else 0.5
@@ -144,8 +157,20 @@ def evaluate_clip_4ref(
         verdict = "GOLD_HARD_NEGATIVE"
         reason = "high_confidence_4ref_consensus_negative"
     else:
-        verdict = "QUARANTINE"
-        reason = "ambiguous_or_referee_disagreement"
+        sm_cfg = cfg.get("supermajority_positive_rescue", {})
+        strong_pos_votes = (
+            int(has_pose and p_pose >= float(sm_cfg.get("pose_min", 0.85)))
+            + int(has_eyes and p_eyes >= float(sm_cfg.get("eyes_min", 0.85)))
+            + int(has_ears and c_ears > 0.0 and p_ears >= float(sm_cfg.get("ears_min", 0.75)))
+            + int(has_dr and p_dr >= float(sm_cfg.get("dinoraft_min", 0.85)))
+        )
+        if bool(sm_cfg.get("enabled", True)) and strong_pos_votes >= int(sm_cfg.get("min_strong_votes", 3)):
+            final_prob = max(final_prob, float(sm_cfg.get("rescue_prob_floor", 0.76)))
+            verdict = "GOLD_POSITIVE"
+            reason = "supermajority_3of4_positive_consensus"
+        else:
+            verdict = "QUARANTINE"
+            reason = "ambiguous_or_referee_disagreement"
 
     return Var4Decision(
         var_prob=round(float(final_prob), 6),
@@ -309,6 +334,7 @@ def audit_4ref_oof(
 
         lbl = int(r4["label"]) if r4 is not None else int(r2["label"])
         p2 = float(r2["handle_prob"]) if r2 is not None else None
+        p2_topk = float(r2["topk_prob"]) if r2 is not None and r2.get("topk_prob") is not None else None
         c2 = float(r2.get("scale_confidence", 1.0)) if r2 is not None else 0.0
         p3 = float(r3["whip_prob"]) if r3 is not None else None
         c3 = float(r3.get("audio_confidence", 0.0)) if r3 is not None else 0.0
@@ -330,6 +356,7 @@ def audit_4ref_oof(
             audio_confidence=c3,
             dinoraft_prob=p4,
             config=cfg4,
+            handle_topk_prob=p2_topk,
         )
 
         row = {
