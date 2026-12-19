@@ -97,3 +97,93 @@ class TestGhaHarvestJumpScore4Ref(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestCrossModuleHarvestContracts(unittest.TestCase):
+    def test_all_harvest_scripts_have_zero_missing_module_attributes(self) -> None:
+        import ast
+
+        vm_dir = Path(__file__).resolve().parent
+        exports: dict[str, set[str]] = {}
+        for py_file in vm_dir.glob("*.py"):
+            tree = ast.parse(py_file.read_text(encoding="utf-8"))
+            names: set[str] = set()
+            for node in tree.body:
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                    names.add(node.name)
+                elif isinstance(node, ast.Assign):
+                    for target in node.targets:
+                        if isinstance(target, ast.Name):
+                            names.add(target.id)
+                elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+                    names.add(node.target.id)
+                elif isinstance(node, ast.ImportFrom):
+                    for alias in node.names:
+                        names.add(alias.asname or alias.name)
+                elif isinstance(node, ast.Import):
+                    for alias in node.names:
+                        names.add(alias.asname or alias.name.split(".")[0])
+            exports[py_file.stem] = names
+
+        targets = [
+            "gha_harvest_jumpscore_4ref_shard.py",
+            "kaggle_harvest_gold_pos_var_shard.py",
+            "kaggle_harvest_extra_v2_hn_shard.py",
+            "kaggle_merge_extra_train_master.py",
+            "kaggle_harvest_extra_v2_hn_merge.py",
+        ]
+        missing: list[str] = []
+        for fname in targets:
+            tree = ast.parse((vm_dir / fname).read_text(encoding="utf-8"))
+            alias_to_mod: dict[str, str] = {}
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    for alias in node.names:
+                        if alias.name in exports:
+                            alias_to_mod[alias.asname or alias.name] = alias.name
+                elif isinstance(node, ast.ImportFrom) and node.module in exports:
+                    for alias in node.names:
+                        if alias.name not in exports[node.module]:
+                            missing.append(f"{fname}:{node.lineno} from {node.module} import {alias.name}")
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+                    mod = alias_to_mod.get(node.value.id)
+                    if mod and node.attr not in exports[mod]:
+                        missing.append(f"{fname}:{node.lineno} {node.value.id}.{node.attr} ({mod})")
+        self.assertEqual(missing, [], f"Missing cross-module symbols: {missing}")
+
+    def test_ref4_dinoraft_constants_and_inference_contract(self) -> None:
+        import jgt_referee4_dinoraft as r4_mod
+        import jgt_v13_var_4referee_panel as var4_mod
+        import torch
+
+        self.assertEqual(r4_mod.MAX_DINO_FRAMES, 256)
+        self.assertEqual(r4_mod.MAX_RAFT_FRAMES, 768)
+
+        dino_arr = np.random.default_rng(0).standard_normal((12, r4_mod.DINO_DIM)).astype(np.float32)
+        raft_arr = np.abs(np.random.default_rng(1).standard_normal((36, r4_mod.RAFT_CHANNELS))).astype(np.float32)
+        dino_clean, d_len = r4_mod.sanitize_sequence(dino_arr, r4_mod.DINO_DIM, r4_mod.MAX_DINO_FRAMES)
+        raft_clean, r_len = r4_mod.sanitize_sequence(raft_arr, r4_mod.RAFT_CHANNELS, r4_mod.MAX_RAFT_FRAMES)
+        r_stats = r4_mod.extract_raft_physics_stats(raft_clean[:r_len])
+
+        model = r4_mod.DinoRaftFusionNet().eval()
+        with torch.no_grad():
+            out = model(
+                torch.from_numpy(dino_clean[:d_len]).unsqueeze(0),
+                torch.ones((1, d_len), dtype=torch.bool),
+                torch.from_numpy(raft_clean[:r_len]).unsqueeze(0),
+                torch.ones((1, r_len), dtype=torch.bool),
+                torch.from_numpy(r_stats).unsqueeze(0),
+            )
+        prob = float(torch.sigmoid(out["fused_logit"]).item())
+        self.assertTrue(0.0 <= prob <= 1.0)
+
+        dec = var4_mod.evaluate_clip_4ref(
+            pose_prob=0.95,
+            handle_prob=0.90,
+            scale_confidence=1.0,
+            whip_prob=0.80,
+            audio_confidence=1.0,
+            dinoraft_prob=prob,
+        )
+        self.assertIn(dec.verdict, {"GOLD_POSITIVE", "GOLD_HARD_NEGATIVE", "QUARANTINE"})

@@ -21,6 +21,8 @@ import torch.nn.functional as F
 DINO_DIM = 384
 RAFT_CHANNELS = 4
 RAFT_STATS_DIM = 16
+MAX_DINO_FRAMES = 256
+MAX_RAFT_FRAMES = 768
 
 
 def sanitize_sequence(arr: np.ndarray, expected_dim: int, max_len: int) -> tuple[np.ndarray, int]:
