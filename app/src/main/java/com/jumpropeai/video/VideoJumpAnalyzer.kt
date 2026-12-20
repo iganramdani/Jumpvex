@@ -544,6 +544,16 @@ class VideoJumpAnalyzer(private val context: Context) {
     ): VideoAnalysisResult = withContext(Dispatchers.Default) {
         val effectiveShuffle = isShuffleMode || studioMode == VideoStudioMode.SHUFFLE_FOOTWORK
         val useHeavyVar = precisionTier == StudioPrecisionTier.HEAVY_VAR
+        if (DevBlackBox.isEnabled) {
+            DevBlackBox.logQuick(
+                pipe = "STUDIO",
+                event = "analysis_start",
+                k1 = "file", v1 = fileName,
+                k2 = "tier", v2 = precisionTier.name,
+                k3 = "mode", v3 = studioMode.name,
+                urgentFlush = true
+            )
+        }
         onProgress(
             VideoAnalysisProgress(
                 stage = if (useHeavyVar) {

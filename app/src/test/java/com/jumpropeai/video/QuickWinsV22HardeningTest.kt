@@ -1,9 +1,14 @@
 package com.jumpropeai.video
 
+import com.jumpropeai.ai.KineticMove
+import com.jumpropeai.ai.NeuralFramePrediction
+import com.jumpropeai.ai.PoseFrame
+import com.jumpropeai.ai.RopeAngularVelocityEngine
 import com.jumpropeai.ai.decoder.SessionConsensusGate
 import com.jumpropeai.ai.signal.FeatureFrame
 import com.jumpropeai.ai.temporal.MiniVarEvidenceCollector
 import com.jumpropeai.ai.temporal.ModelCalibrationMeta
+import com.jumpropeai.audio.FluxSample
 import com.jumpropeai.debug.BlackBoxQueueWriter
 import com.jumpropeai.debug.DevBlackBox
 import org.junit.Assert.assertEquals
@@ -11,6 +16,8 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.nio.file.Files
+import kotlin.math.PI
+import kotlin.math.sin
 
 class QuickWinsV22HardeningTest {
 
@@ -115,5 +122,111 @@ class QuickWinsV22HardeningTest {
         } finally {
             tempDir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun miniVarRef3LogMelMatchesPythonPowerLog1pAndTimeResize() {
+        // 2.0s window (32,000 samples @ 16 kHz -> 124 STFT frames resized linearly to 64 columns).
+        // First 1.0s is silence; second 1.0s carries a 4.5 kHz whip-band tone.
+        // Under the legacy truncated STFT (min(64, rawFrames)), the second half was dropped completely.
+        val sr = 16000
+        val pcm = FloatArray(sr * 2) { i ->
+            if (i >= sr) (0.25 * sin(2.0 * PI * 4500.0 * i / sr)).toFloat() else 0f
+        }
+        val spec = MiniVarEvidenceCollector.computeLogMel2Ch(pcm, 0, pcm.size)
+        assertEquals(2 * 64 * 64, spec.size)
+        assertTrue("All Ref3 spectrogram values must be finite", spec.all { it.isFinite() })
+
+        var firstHalfSum = 0.0
+        var secondHalfSum = 0.0
+        var count = 0
+        for (m in 44..58) {
+            for (t in 2..26) {
+                firstHalfSum += spec[m * 64 + t]
+                secondHalfSum += spec[m * 64 + (t + 34)]
+                count++
+            }
+        }
+        val firstMean = firstHalfSum / count
+        val secondMean = secondHalfSum / count
+        assertTrue(
+            "Linear time-axis resize (124->64) must preserve second-half 4.5 kHz burst: first=$firstMean second=$secondMean",
+            secondMean > firstMean + 0.8
+        )
+    }
+
+    @Test
+    fun ropeAngularVelocityDoesNotFabricateTripsWhenNeuralConfirmsActiveJumping() {
+        val durationMs = 10_000L
+        val poseFrames = List(101) { i ->
+            PoseFrame(
+                landmarks = emptyMap(),
+                timestampMs = i * 100L,
+                imageWidth = 180,
+                imageHeight = 320,
+                isMirrored = false
+            )
+        }
+        // Outdoor quiet audio flux (60 samples >= 40) with one initial spike so normalized whipPeak stays < 0.06f
+        val audioFlux = List(60) { i ->
+            FluxSample(
+                timestampMs = i * 160L,
+                mid = 0.01f,
+                high1 = 0.01f,
+                high2 = 0.01f,
+                wideHigh = if (i == 0) 1.0f else 0.01f
+            )
+        }
+        // Continuous 120 RPM basic jumps (2.0 jumps/sec)
+        val events = List(19) { idx ->
+            VideoTelemetryEvent(
+                timestampMs = 500L + idx * 500L,
+                jumpNumber = idx + 1,
+                currentRpm = 120,
+                currentStreak = idx + 1,
+                move = KineticMove.REGULAR,
+                calories = idx * 0.12
+            )
+        }
+
+        // Case 1: ONNX neural VAR confirms active jumping (combinedVarProb = 0.85f) -> 0 fabricated trips
+        val activeNeural = Array(poseFrames.size) {
+            NeuralFramePrediction(jumpPeakProb = 0.85f, activeSkippingProb = 0.90f, combinedVarProb = 0.85f)
+        }
+        val activeSeries = RopeAngularVelocityEngine.buildTelemetrySeries(
+            durationMs = durationMs,
+            poseFrames = poseFrames,
+            audioFlux = audioFlux,
+            telemetryEvents = events,
+            neuralPredictions = activeNeural,
+            visualPassTimestampsMs = null
+        )
+        assertTrue("Telemetry points must be populated", activeSeries.points.isNotEmpty())
+        assertEquals(
+            "Active neural jumping must not fabricate outdoor trip zones",
+            0,
+            activeSeries.points.count { it.isTripZone }
+        )
+        assertTrue(
+            "Active neural jumping must not dampen peakRopeRps by 0.45x, got ${activeSeries.peakRopeRps}",
+            activeSeries.peakRopeRps >= 1.5f
+        )
+
+        // Case 2: Low neural confidence (combinedVarProb = 0.10f) + silent audio/vision still flags genuine trips
+        val lowNeural = Array(poseFrames.size) {
+            NeuralFramePrediction(jumpPeakProb = 0.10f, activeSkippingProb = 0.15f, combinedVarProb = 0.10f)
+        }
+        val tripSeries = RopeAngularVelocityEngine.buildTelemetrySeries(
+            durationMs = durationMs,
+            poseFrames = poseFrames,
+            audioFlux = audioFlux,
+            telemetryEvents = events,
+            neuralPredictions = lowNeural,
+            visualPassTimestampsMs = null
+        )
+        assertTrue(
+            "Silent audio/vision with low neural confidence must still detect trip zones",
+            tripSeries.points.any { it.isTripZone }
+        )
     }
 }

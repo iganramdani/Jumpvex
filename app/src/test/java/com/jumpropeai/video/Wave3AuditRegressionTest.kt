@@ -227,9 +227,10 @@ class Wave3AuditRegressionTest {
         }
         val highMean = highBandSum / highCount
         val lowMean = lowBandSum / lowCount
+        // Under exact Python-parity log1p(1000*power) scaling, a pure 6 kHz tone illuminates ~2 bins in 52..63 (diff ~0.91)
         assertTrue(
             "6 kHz tone must peak in high mel bins (>=52), not alias into low bins: high=$highMean low=$lowMean",
-            highMean > lowMean + 1.0
+            highMean > lowMean + 0.7
         )
 
         // Short 0.6s clip (< 1.5s -> nFrames < 64): trailing padded frames must be exact 0f

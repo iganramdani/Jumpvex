@@ -595,8 +595,6 @@ class KineticTrickCoach {
                         if (!jumpAccepted) {
                             recordMoveAndInterval(candidateMove, nowMs)
                         }
-                    } else {
-                        currentMove = candidateMove
                     }
                 } else if (sincePrevBeat >= 200L) {
                     pendingShuffleMove = candidateMove
@@ -702,7 +700,7 @@ class KineticTrickCoach {
                 isHighKnees -> KineticMove.HIGH_KNEES
                 isHeelToe -> KineticMove.HEEL_TOE
                 isShuffleMode && detectedShuffleMove != null -> detectedShuffleMove
-                recentShuffleHold && pendingShuffleMove != null -> pendingShuffleMove ?: KineticMove.REGULAR
+                isShuffleMode && recentShuffleHold && pendingShuffleMove != null -> pendingShuffleMove ?: KineticMove.REGULAR
                 isSkiers -> KineticMove.SKIERS
                 isBoxerStep -> KineticMove.BOXER_STEP
                 else -> KineticMove.REGULAR

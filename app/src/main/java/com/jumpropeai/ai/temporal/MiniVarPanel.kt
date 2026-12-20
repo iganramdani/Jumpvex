@@ -423,14 +423,35 @@ class MiniVarEvidenceCollector(
             (-sin(2.0 * PI * k / AUDIO_N_FFT)).toFloat()
         }
 
-        private val MEL_BIN_EDGES: IntArray = run {
+        // 2nd-order Butterworth 60 Hz high-pass filter at 16 kHz (matches scipy.signal.butter(2, 60/8000, 'highpass', output='sos'))
+        private const val HPF_B0 = 0.9834772f
+        private const val HPF_B1 = -1.9669544f
+        private const val HPF_B2 = 0.9834772f
+        private const val HPF_A1 = -1.9666814f
+        private const val HPF_A2 = 0.9672274f
+
+        // Exact continuous triangular Mel filterbank [AUDIO_N_MELS, AUDIO_N_FFT/2 + 1] matching jgt_referee3_audio_whip.build_mel_filterbank()
+        private val MEL_FILTERBANK: Array<FloatArray> = run {
             val nBins = AUDIO_N_FFT / 2 + 1
+            val nyq = AUDIO_SR * 0.5
             val melLow = 2595.0 * ln(1.0 + 60.0 / 700.0) / ln(10.0)
-            val melHigh = 2595.0 * ln(1.0 + (AUDIO_SR * 0.5) / 700.0) / ln(10.0)
-            IntArray(AUDIO_N_MELS + 2) { m ->
+            val melHigh = 2595.0 * ln(1.0 + nyq / 700.0) / ln(10.0)
+            val hzPts = DoubleArray(AUDIO_N_MELS + 2) { m ->
                 val mel = melLow + (melHigh - melLow) * m / (AUDIO_N_MELS + 1)
-                val hz = 700.0 * (10.0.pow(mel / 2595.0) - 1.0)
-                ((hz * AUDIO_N_FFT) / AUDIO_SR).roundToInt().coerceIn(0, nBins - 1)
+                700.0 * (10.0.pow(mel / 2595.0) - 1.0)
+            }
+            Array(AUDIO_N_MELS) { m ->
+                val fL = hzPts[m]
+                val fC = hzPts[m + 1]
+                val fR = hzPts[m + 2]
+                val denomL = max(1e-6, fC - fL)
+                val denomR = max(1e-6, fR - fC)
+                FloatArray(nBins) { k ->
+                    val freq = nyq * k / (nBins - 1)
+                    val up = (freq - fL) / denomL
+                    val down = (fR - freq) / denomR
+                    max(0.0, min(up, down)).toFloat()
+                }
             }
         }
 
@@ -503,102 +524,124 @@ class MiniVarEvidenceCollector(
 
         internal fun computeLogMel2Ch(pcm: FloatArray, offset: Int, length: Int): FloatArray {
             val out = FloatArray(2 * AUDIO_N_MELS * AUDIO_SPEC_TIME_BINS)
-            val nFrames = min(AUDIO_SPEC_TIME_BINS, max(1, (length - AUDIO_N_FFT) / AUDIO_HOP + 1))
-            val nBins = AUDIO_N_FFT / 2 + 1
+            val safeLen = min(length, (pcm.size - offset).coerceAtLeast(0))
+            if (safeLen <= 0) return out
 
-            // Full 512-pt radix-2 FFT + triangular mel filterbank (no 4-8 kHz aliasing)
-            val melGrid = FloatArray(AUDIO_N_MELS * nFrames)
+            // 1. Apply 2nd-order Butterworth 60 Hz HPF (exact parity with scipy.signal.sosfilt(_HPF_SOS, wav))
+            val hpf = FloatArray(safeLen)
+            var z1 = 0f
+            var z2 = 0f
+            for (i in 0 until safeLen) {
+                val raw = pcm[offset + i]
+                val x = if (raw.isFinite()) raw.coerceIn(-1f, 1f) else 0f
+                val y = HPF_B0 * x + z1
+                z1 = HPF_B1 * x - HPF_A1 * y + z2
+                z2 = HPF_B2 * x - HPF_A2 * y
+                hpf[i] = y
+            }
+
+            // 2. Full STFT power spectrum + continuous Mel filterbank + log1p(1000 * mel)
+            val rawFrames = max(1, (safeLen - AUDIO_N_FFT) / AUDIO_HOP + 1)
+            val nBins = AUDIO_N_FFT / 2 + 1
+            val rawMel = FloatArray(AUDIO_N_MELS * rawFrames)
             val reBuf = FloatArray(AUDIO_N_FFT)
             val imBuf = FloatArray(AUDIO_N_FFT)
-            val magSpec = FloatArray(nBins)
-            val invNorm = 1f / (AUDIO_N_FFT * 0.5f)
+            val powerSpec = FloatArray(nBins)
+            val invNfft = 1f / AUDIO_N_FFT.toFloat()
 
-            for (t in 0 until nFrames) {
-                val base = offset + t * AUDIO_HOP
-                var prev = 0f
+            for (t in 0 until rawFrames) {
+                val base = t * AUDIO_HOP
                 for (i in 0 until AUDIO_N_FFT) {
-                    val raw = if (base + i < pcm.size) pcm[base + i] else 0f
-                    val s = if (raw.isFinite()) raw.coerceIn(-1f, 1f) else 0f
-                    // 1st-order high-pass pre-emphasis matching 60 Hz HPF intent
-                    reBuf[i] = (s - 0.95f * prev) * HANN_512[i]
+                    val s = if (base + i < safeLen) hpf[base + i] else 0f
+                    reBuf[i] = s * HANN_512[i]
                     imBuf[i] = 0f
-                    prev = s
                 }
                 fft512InPlace(reBuf, imBuf)
                 for (k in 0 until nBins) {
-                    val r = reBuf[k]
-                    val im = imBuf[k]
-                    magSpec[k] = sqrt(r * r + im * im) * invNorm
+                    val r = reBuf[k] * invNfft
+                    val im = imBuf[k] * invNfft
+                    powerSpec[k] = r * r + im * im
                 }
                 for (m in 0 until AUDIO_N_MELS) {
-                    val b0 = MEL_BIN_EDGES[m]
-                    val bc = MEL_BIN_EDGES[m + 1]
-                    val b2 = MEL_BIN_EDGES[m + 2]
-                    val bandMag = if (b2 <= b0) {
-                        magSpec[bc]
-                    } else {
-                        var wSum = 0f
-                        var eSum = 0f
-                        for (k in b0..b2) {
-                            val w = when {
-                                k == bc -> 1f
-                                k < bc -> if (bc > b0) (k - b0).toFloat() / (bc - b0).toFloat() else 1f
-                                else -> if (b2 > bc) (b2 - k).toFloat() / (b2 - bc).toFloat() else 1f
-                            }
-                            if (w > 0f) {
-                                eSum += magSpec[k] * w
-                                wSum += w
-                            }
-                        }
-                        if (wSum > 1e-6f) eSum / wSum else magSpec[bc]
+                    val fbRow = MEL_FILTERBANK[m]
+                    var melPower = 0f
+                    for (k in 0 until nBins) {
+                        val w = fbRow[k]
+                        if (w > 0f) melPower += w * powerSpec[k]
                     }
-                    melGrid[m * nFrames + t] = ln(max(bandMag, 1e-6f))
+                    rawMel[m * rawFrames + t] = ln(1f + 1000f * max(0f, melPower))
                 }
             }
 
-            // Standardize channel 0 (log-mel) over active frames only so short clips (< 1.5s) pad with neutral 0f
-            val activeCount = AUDIO_N_MELS * nFrames
-            var sum = 0.0
-            for (i in 0 until activeCount) sum += melGrid[i]
-            val mean = (sum / activeCount.coerceAtLeast(1)).toFloat()
-            var varSum = 0.0
-            for (i in 0 until activeCount) {
-                val d = melGrid[i] - mean
-                varSum += d * d
-            }
-            val std = sqrt(varSum / activeCount.coerceAtLeast(1)).toFloat().coerceAtLeast(1e-4f)
-
-            // Compute and standardize channel 1 (positive temporal flux) over active frames only
-            val fluxGrid = FloatArray(activeCount)
-            var fluxSum = 0.0
+            // 3. Positive temporal flux on raw STFT grid (before time-axis resize, matching Python)
+            val rawFlux = FloatArray(AUDIO_N_MELS * rawFrames)
             for (m in 0 until AUDIO_N_MELS) {
-                val mOff = m * nFrames
-                fluxGrid[mOff] = 0f
-                for (t in 1 until nFrames) {
-                    val diff = max(0f, melGrid[mOff + t] - melGrid[mOff + t - 1])
-                    fluxGrid[mOff + t] = diff
-                    fluxSum += diff
+                val mOff = m * rawFrames
+                rawFlux[mOff] = 0f
+                for (t in 1 until rawFrames) {
+                    rawFlux[mOff + t] = max(0f, rawMel[mOff + t] - rawMel[mOff + t - 1])
                 }
             }
-            val fluxMean = (fluxSum / activeCount.coerceAtLeast(1)).toFloat()
-            var fluxVarSum = 0.0
-            for (i in 0 until activeCount) {
-                val d = fluxGrid[i] - fluxMean
-                fluxVarSum += d * d
+
+            // 4. Resize time axis to 64 columns when rawFrames > 64 (full 2.0s window -> 124 to 64 linear interp);
+            //    keep neutral 0f trailing padding for short clips (< 1.0s) so short-clip contract is preserved.
+            val activeTime = min(AUDIO_SPEC_TIME_BINS, rawFrames)
+            val activeCount = AUDIO_N_MELS * activeTime
+            val ch0 = FloatArray(activeCount)
+            val ch1 = FloatArray(activeCount)
+            if (rawFrames > AUDIO_SPEC_TIME_BINS) {
+                val scale = (rawFrames - 1).toFloat() / (AUDIO_SPEC_TIME_BINS - 1).toFloat()
+                for (m in 0 until AUDIO_N_MELS) {
+                    val srcOff = m * rawFrames
+                    val dstOff = m * AUDIO_SPEC_TIME_BINS
+                    for (t in 0 until AUDIO_SPEC_TIME_BINS) {
+                        val pos = t * scale
+                        val lo = pos.toInt().coerceIn(0, rawFrames - 1)
+                        val hi = (lo + 1).coerceAtMost(rawFrames - 1)
+                        val frac = pos - lo
+                        val invFrac = 1f - frac
+                        ch0[dstOff + t] = rawMel[srcOff + lo] * invFrac + rawMel[srcOff + hi] * frac
+                        ch1[dstOff + t] = rawFlux[srcOff + lo] * invFrac + rawFlux[srcOff + hi] * frac
+                    }
+                }
+            } else {
+                for (m in 0 until AUDIO_N_MELS) {
+                    val off = m * activeTime
+                    System.arraycopy(rawMel, off, ch0, off, activeTime)
+                    System.arraycopy(rawFlux, off, ch1, off, activeTime)
+                }
             }
-            val fluxStd = sqrt(fluxVarSum / activeCount.coerceAtLeast(1)).toFloat().coerceAtLeast(1e-4f)
+
+            // 5. Per-window standardization matching Python `(ch - mean) / (std + 1e-5)`
+            var sum0 = 0.0
+            var sum1 = 0.0
+            for (i in 0 until activeCount) {
+                sum0 += ch0[i]
+                sum1 += ch1[i]
+            }
+            val mean0 = (sum0 / activeCount.coerceAtLeast(1)).toFloat()
+            val mean1 = (sum1 / activeCount.coerceAtLeast(1)).toFloat()
+            var var0 = 0.0
+            var var1 = 0.0
+            for (i in 0 until activeCount) {
+                val d0 = ch0[i] - mean0
+                val d1 = ch1[i] - mean1
+                var0 += d0 * d0
+                var1 += d1 * d1
+            }
+            val denom0 = sqrt(var0 / activeCount.coerceAtLeast(1)).toFloat() + 1e-5f
+            val denom1 = sqrt(var1 / activeCount.coerceAtLeast(1)).toFloat() + 1e-5f
 
             val plane = AUDIO_N_MELS * AUDIO_SPEC_TIME_BINS
             for (m in 0 until AUDIO_N_MELS) {
-                val srcOff = m * nFrames
+                val srcOff = m * activeTime
                 val dstOff = m * AUDIO_SPEC_TIME_BINS
-                for (t in 0 until nFrames) {
-                    val z0 = ((melGrid[srcOff + t] - mean) / std).coerceIn(-6f, 6f)
-                    val z1 = ((fluxGrid[srcOff + t] - fluxMean) / fluxStd).coerceIn(-6f, 6f)
-                    out[dstOff + t] = if (z0.isFinite()) z0 else 0f
-                    out[plane + dstOff + t] = if (z1.isFinite()) z1 else 0f
+                for (t in 0 until activeTime) {
+                    val v0 = (ch0[srcOff + t] - mean0) / denom0
+                    val v1 = (ch1[srcOff + t] - mean1) / denom1
+                    out[dstOff + t] = if (v0.isFinite()) v0 else 0f
+                    out[plane + dstOff + t] = if (v1.isFinite()) v1 else 0f
                 }
-                // Trailing columns t in nFrames until AUDIO_SPEC_TIME_BINS remain neutral 0f
             }
             return out
         }
