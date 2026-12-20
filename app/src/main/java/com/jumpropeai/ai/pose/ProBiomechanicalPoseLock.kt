@@ -110,8 +110,8 @@ object ProBiomechanicalPoseLock {
             }
 
             val dist = hypot((hipX - emaHipX).toDouble(), (hipY - emaHipY).toDouble()).toFloat()
-            val frameDiag = max(frame.imageWidth, frame.imageHeight).coerceAtLeast(1).toFloat()
-            val allowedJump = max(emaTorsoPx * maxHipJumpTorsoRatio, frameDiag * maxHipJumpFrameRatio)
+            val frameShort = min(frame.imageWidth, frame.imageHeight).coerceAtLeast(1).toFloat()
+            val allowedJump = max(emaTorsoPx * maxHipJumpTorsoRatio, frameShort * maxHipJumpFrameRatio)
             val scaleRatio = max(torsoPx / max(emaTorsoPx, 1f), emaTorsoPx / max(torsoPx, 1f))
             val isTeleport = dist > allowedJump || scaleRatio > maxScaleRatio
 
