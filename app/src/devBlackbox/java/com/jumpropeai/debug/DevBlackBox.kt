@@ -4,6 +4,7 @@ import android.app.ActivityManager
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.os.Debug
 import android.os.Environment
@@ -19,6 +20,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
@@ -234,14 +236,25 @@ object DevBlackBox {
     const val isEnabled: Boolean = true
 
     private const val RELATIVE_EXPORT_DIR = "Documents/Jumpvex/DebugLogs"
+    private const val PUBLIC_SYNC_MIN_INTERVAL_MS = 2_000L
     private val initialized = AtomicBoolean(false)
+    @Volatile
+    private var appContext: Context? = null
     @Volatile
     private var writer: BlackBoxQueueWriter? = null
     private var lastHeartbeatWallMs = AtomicLong(0L)
+    private val lastPublicSyncWallMs = AtomicLong(0L)
+    private val publicSyncLock = Any()
+    private var activePublicUri: Uri? = null
+    private var activePublicSourceName: String? = null
+    private val publicSyncExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "JumpvexBlackBoxSync").apply { isDaemon = true }
+    }
 
     fun init(context: Context) {
         if (!initialized.compareAndSet(false, true)) return
         val appCtx = context.applicationContext
+        appContext = appCtx
         val dir = File(appCtx.filesDir, "blackbox")
         val w = BlackBoxQueueWriter(logDir = dir)
         writer = w
@@ -304,6 +317,7 @@ object DevBlackBox {
                     )
                 )
                 writer?.writeDirectAndFlush(line)
+                appContext?.let { saveToDocuments(it) }
             }
             prevHandler?.uncaughtException(thread, throwable)
         }
@@ -371,6 +385,7 @@ object DevBlackBox {
         val w = writer ?: return
         val line = formatJsonLine(System.currentTimeMillis(), pipe, event, details)
         w.offerLine(line, urgentFlush)
+        if (urgentFlush) schedulePublicDocumentsSync(force = true)
     }
 
     fun logQuick(
@@ -395,6 +410,7 @@ object DevBlackBox {
         if (k3 != null) appendKv(sb, k3, v3, first = false)
         sb.append("}}")
         w.offerLine(sb.toString(), urgentFlush)
+        if (urgentFlush) schedulePublicDocumentsSync(force = true)
     }
 
     fun logUiTap(target: String, detail: String? = null) {
@@ -461,33 +477,83 @@ object DevBlackBox {
         return lines.joinToString("\n")
     }
 
+    private fun schedulePublicDocumentsSync(force: Boolean = false) {
+        val ctx = appContext ?: return
+        val nowMs = System.currentTimeMillis()
+        val prevMs = lastPublicSyncWallMs.get()
+        if (!force && nowMs - prevMs < PUBLIC_SYNC_MIN_INTERVAL_MS) return
+        if (!lastPublicSyncWallMs.compareAndSet(prevMs, nowMs) && !force) return
+        runCatching {
+            publicSyncExecutor.execute {
+                runCatching { saveToDocuments(ctx) }
+            }
+        }
+    }
+
     fun saveToDocuments(context: Context): String? {
         val w = writer ?: return null
         w.flushBlocking()
         val src = w.currentFile() ?: return null
         if (!src.exists()) return null
-        val exportName = src.name
-        return runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                val values = ContentValues().apply {
-                    put(MediaStore.MediaColumns.DISPLAY_NAME, exportName)
-                    put(MediaStore.MediaColumns.MIME_TYPE, "application/octet-stream")
-                    put(MediaStore.MediaColumns.RELATIVE_PATH, RELATIVE_EXPORT_DIR)
-                }
-                val uri = context.contentResolver.insert(MediaStore.Files.getContentUri("external"), values)
-                val outStream = if (uri != null) context.contentResolver.openOutputStream(uri) else null
-                if (outStream != null) {
-                    outStream.use { dst ->
-                        FileInputStream(src).use { inp -> inp.copyTo(dst) }
+        val exportName = if (src.name.endsWith(".txt")) src.name else "${src.name}.txt"
+        return synchronized(publicSyncLock) {
+            runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    val resolver = context.contentResolver
+                    val existing = activePublicUri
+                    if (existing != null && activePublicSourceName == src.name) {
+                        val updated = runCatching {
+                            val outStream = resolver.openOutputStream(existing, "wt")
+                            if (outStream != null) {
+                                outStream.use { dst ->
+                                    FileInputStream(src).use { inp -> inp.copyTo(dst) }
+                                }
+                                true
+                            } else {
+                                false
+                            }
+                        }.getOrDefault(false)
+                        if (updated) {
+                            return@runCatching "$RELATIVE_EXPORT_DIR/$exportName"
+                        }
+                        activePublicUri = null
+                        activePublicSourceName = null
                     }
-                    return@runCatching "$RELATIVE_EXPORT_DIR/$exportName"
+                    val values = ContentValues().apply {
+                        put(MediaStore.MediaColumns.DISPLAY_NAME, exportName)
+                        put(MediaStore.MediaColumns.MIME_TYPE, "text/plain")
+                        put(MediaStore.MediaColumns.RELATIVE_PATH, RELATIVE_EXPORT_DIR)
+                        put(MediaStore.MediaColumns.IS_PENDING, 1)
+                    }
+                    val uri = resolver.insert(MediaStore.Files.getContentUri("external"), values)
+                    if (uri != null) {
+                        val outStream = resolver.openOutputStream(uri)
+                        if (outStream != null) {
+                            try {
+                                outStream.use { dst ->
+                                    FileInputStream(src).use { inp -> inp.copyTo(dst) }
+                                }
+                                values.clear()
+                                values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+                                resolver.update(uri, values, null, null)
+                                activePublicUri = uri
+                                activePublicSourceName = src.name
+                                return@runCatching "$RELATIVE_EXPORT_DIR/$exportName"
+                            } catch (t: Throwable) {
+                                runCatching { resolver.delete(uri, null, null) }
+                                throw t
+                            }
+                        } else {
+                            runCatching { resolver.delete(uri, null, null) }
+                        }
+                    }
                 }
-            }
-            val fallbackDir = File(context.getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS), "DebugLogs").apply { mkdirs() }
-            val dstFile = File(fallbackDir, exportName)
-            src.copyTo(dstFile, overwrite = true)
-            dstFile.absolutePath
-        }.getOrNull()
+                val fallbackDir = File(context.getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS), "DebugLogs").apply { mkdirs() }
+                val dstFile = File(fallbackDir, exportName)
+                src.copyTo(dstFile, overwrite = true)
+                dstFile.absolutePath
+            }.getOrNull()
+        }
     }
 
     fun createShareIntent(context: Context): Intent? {
@@ -495,9 +561,10 @@ object DevBlackBox {
         w.flushBlocking()
         val src = w.currentFile() ?: return null
         if (!src.exists()) return null
+        val shareName = if (src.name.endsWith(".txt")) src.name else "${src.name}.txt"
         return runCatching {
             val shareDir = File(context.cacheDir, "shared_cards").apply { mkdirs() }
-            val dst = File(shareDir, src.name)
+            val dst = File(shareDir, shareName)
             src.copyTo(dst, overwrite = true)
             val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", dst)
             Intent(Intent.ACTION_SEND).apply {

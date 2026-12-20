@@ -1,5 +1,7 @@
 package com.jumpropeai.ui.components
 
+import com.jumpropeai.debug.DevBlackBox
+
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -856,7 +858,7 @@ fun CategorizedWorkoutSettingsSheet(
                         }
                     )
 
-                    if (uiState.isDiagnosticsEnabled || uiState.perfStats.loggedRows > 0) {
+                    if (uiState.isDiagnosticsEnabled || uiState.perfStats.loggedRows > 0 || DevBlackBox.isEnabled) {
                         OutlinedButton(
                             onClick = onOpenLiveLog,
                             shape = RoundedCornerShape(14.dp),
