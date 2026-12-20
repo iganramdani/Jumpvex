@@ -62,6 +62,13 @@ object ProBiomechanicalPoseLock {
         val lockedHipY: Float get() = emaHipY
         val lockedTorsoPx: Float get() = emaTorsoPx
 
+        var framesProcessed: Int = 0
+            private set
+        var glitchesBlocked: Int = 0
+            private set
+        var relockCount: Int = 0
+            private set
+
         fun reset() {
             locked = false
             emaHipX = Float.NaN
@@ -69,13 +76,18 @@ object ProBiomechanicalPoseLock {
             emaTorsoPx = Float.NaN
             lastCleanFrame = null
             consecutiveGlitches = 0
+            framesProcessed = 0
+            glitchesBlocked = 0
+            relockCount = 0
         }
 
         fun filter(frame: PoseFrame): PoseFrame {
+            framesProcessed++
             if (frame.landmarks.isEmpty()) {
                 val prev = lastCleanFrame
                 if (locked && prev != null && consecutiveGlitches < maxHoldFrames) {
                     consecutiveGlitches++
+                    glitchesBlocked++
                     return prev.copy(
                         timestampMs = frame.timestampMs,
                         inferenceMs = frame.inferenceMs,
@@ -119,6 +131,7 @@ object ProBiomechanicalPoseLock {
                 consecutiveGlitches++
                 val prev = lastCleanFrame
                 if (consecutiveGlitches <= maxHoldFrames && prev != null) {
+                    glitchesBlocked++
                     return prev.copy(
                         timestampMs = frame.timestampMs,
                         inferenceMs = frame.inferenceMs,
@@ -126,6 +139,7 @@ object ProBiomechanicalPoseLock {
                     )
                 }
                 // Sustained repositioning (> maxHoldFrames): cleanly re-lock onto new athlete location
+                relockCount++
                 emaHipX = hipX
                 emaHipY = hipY
                 emaTorsoPx = torsoPx

@@ -15,6 +15,7 @@ import com.google.mediapipe.tasks.vision.core.ImageProcessingOptions
 import com.google.mediapipe.tasks.vision.core.RunningMode
 import com.google.mediapipe.tasks.vision.poselandmarker.PoseLandmarker
 import com.jumpropeai.ai.PoseFrame
+import com.jumpropeai.debug.DevBlackBox
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
@@ -478,13 +479,31 @@ class StudioPoseProvider(
     private fun releaseResourcesOnClose() {
         val lm: PoseLandmarker?
         val rtm: RtmPoseOnnxProvider?
+        val guardFrames: Int
+        val guardBlocked: Int
+        val guardRelocks: Int
         synchronized(closeLock) {
             lm = landmarker
             landmarker = null
             rtm = rtmPoseProvider
             rtmPoseProvider = null
+            guardFrames = subjectGuard.framesProcessed
+            guardBlocked = subjectGuard.glitchesBlocked
+            guardRelocks = subjectGuard.relockCount
             personCropper.reset()
             subjectGuard.reset()
+        }
+        if (guardFrames > 0) {
+            DevBlackBox.logQuick(
+                pipe = "STUDIO",
+                event = "subject_guard",
+                k1 = "frames",
+                v1 = guardFrames,
+                k2 = "glitchesBlocked",
+                v2 = guardBlocked,
+                k3 = "relocks",
+                v3 = guardRelocks
+            )
         }
         if (lm != null) {
             runCatching { lm.close() }

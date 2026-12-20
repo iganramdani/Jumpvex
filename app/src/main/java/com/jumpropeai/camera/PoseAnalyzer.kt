@@ -14,6 +14,7 @@ import com.jumpropeai.ai.pose.PoseProfile
 import com.jumpropeai.ai.pose.PoseProvider
 import com.jumpropeai.ai.pose.PoseProviderFactory
 import com.jumpropeai.ai.pose.ProBiomechanicalPoseLock
+import com.jumpropeai.debug.DevBlackBox
 import com.jumpropeai.sync.MonotonicClockSync
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -117,6 +118,19 @@ class PoseAnalyzer(
 
     fun close() {
         if (!closed.compareAndSet(false, true)) return
+        val guardFrames = subjectGuard.framesProcessed
+        if (guardFrames > 0) {
+            DevBlackBox.logQuick(
+                pipe = "LIVE",
+                event = "subject_guard",
+                k1 = "frames",
+                v1 = guardFrames,
+                k2 = "glitchesBlocked",
+                v2 = subjectGuard.glitchesBlocked,
+                k3 = "relocks",
+                v3 = subjectGuard.relockCount
+            )
+        }
         NativeRuntimeGuard.withNativeLock("LIVE_MLKIT_CLOSE") {
             provider.close()
         }
