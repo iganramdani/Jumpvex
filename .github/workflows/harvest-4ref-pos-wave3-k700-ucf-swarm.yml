@@ -1,0 +1,163 @@
+name: Jumpvex 20-Job CPU Swarm Full 4-Referee VAR v2 Harvest (Wave 3 Pos K700-2020 + UCF-101 + Wan)
+
+on:
+  workflow_dispatch:
+    inputs:
+      max_duration_s:
+        description: "Max seconds per clip (default 20)"
+        required: false
+        default: "20"
+      raft_updates:
+        description: "RAFT optical-flow update iterations for Ref4 (default 6)"
+        required: false
+        default: "6"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: harvest-4ref-pos-wave3-k700-ucf-swarm
+  cancel-in-progress: false
+
+jobs:
+  prep-index-and-ref4:
+    name: Fetch Ref4 Weights (Kaggle) + Build Deduplicated Wave 3 Pos Index
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Checkout Jumpvex (pipeline + manifests)
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            training/vm_pipeline
+            training/configs
+            training/dataset
+          sparse-checkout-cone-mode: true
+
+      - name: Setup Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Download Ref4 DINOv2+RAFT weights + Build Wave 3 Anti-Dup Index
+        env:
+          KAGGLE_USERNAME: ${{ secrets.KAGGLE_USERNAME }}
+          KAGGLE_KEY: ${{ secrets.KAGGLE_KEY }}
+        run: |
+          mkdir -p /tmp/prep_bundle/ref4_weights
+          python3 -u training/vm_pipeline/gha_harvest_jumpscore_4ref_shard.py \
+            --fetch-ref4-only \
+            --ref4-dir /tmp/prep_bundle/ref4_weights
+          python3 -u training/vm_pipeline/gha_harvest_pos_wave3_k700_ucf_4ref_shard.py \
+            --build-index-only \
+            --out-dir /tmp/prep_bundle
+          ls -lh /tmp/prep_bundle /tmp/prep_bundle/ref4_weights
+
+      - name: Upload Wave 3 Prep Bundle (Ref4 + Deduplicated Index)
+        uses: actions/upload-artifact@v4
+        with:
+          name: pos-wave3-k700-ucf-prep-bundle
+          path: /tmp/prep_bundle
+          retention-days: 3
+
+  harvest:
+    name: 4-Ref VAR v2 Wave 3 Pos Shard ${{ matrix.shard }}
+    needs: prep-index-and-ref4
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
+    steps:
+      - name: Checkout Jumpvex (pipeline + ONNX Ref2/Ref3 + configs + manifests)
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            training/vm_pipeline
+            training/configs
+            training/dataset
+            app/src/main/assets
+          sparse-checkout-cone-mode: true
+
+      - name: Setup Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Download Ref4 weights + Wave 3 deduplicated index artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: pos-wave3-k700-ucf-prep-bundle
+          path: /tmp/prep_bundle
+
+      - name: Install ffmpeg + CPU-only PyTorch + MediaPipe + ONNX deps
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg libgl1 libglib2.0-0 curl
+          pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu torch torchvision
+          pip install --no-cache-dir numpy opencv-python-headless onnxruntime "mediapipe<0.10.20" scipy scikit-learn
+
+      - name: Run Full 4-Referee VAR v2 Wave 3 Pos Shard ${{ matrix.shard }}/20
+        run: |
+          mkdir -p /tmp/shard_out
+          python3 -u training/vm_pipeline/gha_harvest_pos_wave3_k700_ucf_4ref_shard.py \
+            --shard-id ${{ matrix.shard }} \
+            --num-shards 20 \
+            --index-json /tmp/prep_bundle/wave3_pos_index.json \
+            --ref4-dir /tmp/prep_bundle/ref4_weights \
+            --out-dir /tmp/shard_out \
+            --max-duration-s "${{ github.event.inputs.max_duration_s || '20' }}" \
+            --raft-updates "${{ github.event.inputs.raft_updates || '6' }}"
+
+      - name: Upload Shard ${{ matrix.shard }} 24-ch JVF8 + Targets + Manifest
+        uses: actions/upload-artifact@v4
+        with:
+          name: pos-wave3-k700-ucf-shard-${{ matrix.shard }}
+          path: /tmp/shard_out
+          retention-days: 7
+
+  merge-master:
+    name: Merge 20 Wave 3 Pos Shards into jumpvex-pos-wave3-k700-ucf-4ref-master
+    needs: harvest
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Checkout Jumpvex (merge script + manifests)
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            training/vm_pipeline
+            training/configs
+            training/dataset
+          sparse-checkout-cone-mode: true
+
+      - name: Setup Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install numpy
+        run: pip install --no-cache-dir numpy
+
+      - name: Download all 20 Wave 3 Pos shard artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: pos-wave3-k700-ucf-shard-*
+          path: /tmp/all_shards
+
+      - name: Merge 20 Shards with Zero-Dup & Zero-Leakage Check
+        run: |
+          mkdir -p /tmp/master_out
+          python3 -u training/vm_pipeline/kaggle_merge_extra_train_master.py \
+            --input-root /tmp/all_shards \
+            --out-dir /tmp/master_out
+          ls -lh /tmp/master_out
+
+      - name: Upload Master 24-ch JVF8 Dataset Artifact (90-day)
+        uses: actions/upload-artifact@v4
+        with:
+          name: jumpvex-pos-wave3-k700-ucf-4ref-master
+          path: /tmp/master_out
+          retention-days: 90
