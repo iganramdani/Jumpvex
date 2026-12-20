@@ -1048,6 +1048,14 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
             repeat(totalMovesAccepted) {
                 metricsTracker.recordJump(nowMs)
             }
+            if (DevBlackBox.isEnabled) {
+                DevBlackBox.logQuick(
+                    "LIVE", "jump",
+                    "count", metricsTracker.jumpCount,
+                    "pVar", liveNeural.combinedVarProb,
+                    "style", latestStyle.name
+                )
+            }
             emitJumpCue(metricsTracker.jumpCount)
         }
 
@@ -1173,6 +1181,14 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
             neuralTripCount++
         }
         val currTrips = fusionTrips + neuralTripCount
+        if (DevBlackBox.isEnabled && (fusionTripTriggered || neuralTripTriggered)) {
+            DevBlackBox.logQuick(
+                "LIVE", "trip",
+                "source", if (fusionTripTriggered) "FUSION" else "NEURAL",
+                "trips", currTrips,
+                "jumps", metricsTracker.jumpCount
+            )
+        }
         val tripDetected = fusionTripTriggered || neuralTripTriggered
         val autopsy = if (tripDetected) {
             val diagnosed = kineticTrickCoach.diagnoseTrip(nowMs)

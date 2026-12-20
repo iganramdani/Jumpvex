@@ -1,5 +1,7 @@
 package com.jumpropeai.share
 
+import com.jumpropeai.debug.DevBlackBox
+
 import android.app.Activity
 import android.content.ClipData
 import android.content.ContentValues
@@ -401,6 +403,8 @@ object VideoWatermarkExporter {
         onError: (String) -> Unit,
         handle: ExportHandle
     ) {
+        val exportStartWallMs = System.currentTimeMillis()
+        DevBlackBox.logQuick("EXPORT", "watermark_start", "file", outFile.name)
         val progressHolder = ProgressHolder()
         var isFinished = false
         var pollRunnableRef: Runnable? = null
@@ -420,6 +424,13 @@ object VideoWatermarkExporter {
                         try {
                             if (handle.cancelled) return@launch
                             val savedToGallery = runCatching { saveVideoToGallery(context, outFile) }.getOrDefault(false)
+                            DevBlackBox.logQuick(
+                                "EXPORT", "watermark_done",
+                                "wallMs", System.currentTimeMillis() - exportStartWallMs,
+                                "bytes", outFile.length(),
+                                "gallery", savedToGallery,
+                                urgentFlush = true
+                            )
                             withContext(Dispatchers.Main) {
                                 if (handle.cancelled) return@withContext
                                 onProgress(100)
@@ -439,6 +450,7 @@ object VideoWatermarkExporter {
                     exportResult: ExportResult,
                     exportException: ExportException
                 ) {
+                    DevBlackBox.logError("EXPORT", "watermark_error", exportException)
                     isFinished = true
                     handle.cancelAction.set(null)
                     pollRunnableRef?.let { mainHandler.removeCallbacks(it) }

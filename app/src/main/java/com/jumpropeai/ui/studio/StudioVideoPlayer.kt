@@ -1,5 +1,7 @@
 package com.jumpropeai.ui.studio
 
+import com.jumpropeai.debug.DevBlackBox
+
 import android.graphics.RectF
 import android.net.Uri
 import android.os.SystemClock
@@ -304,12 +306,14 @@ fun StudioVideoPlayer(
         triggerTickHaptic()
         if (abLoopEnabled) {
             abLoopEnabled = false
+            DevBlackBox.logUiTap("studio_ab_loop", "off")
             return
         }
         val nearestMarker = findNearestMarker(currentMarkersState, displayTimeMs, maxDeltaMs = AB_LOOP_HALF_WINDOW_MS)
         val anchor = nearestMarker?.timestampMs ?: displayTimeMs
         configureAbLoopAround(anchor)
         abLoopEnabled = true
+        DevBlackBox.logUiTap("studio_ab_loop", "on")
         val startMs = abLoopStartMs
         displayTimeMs = startMs
         currentOnScrubChanged(startMs)
