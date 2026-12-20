@@ -39,6 +39,9 @@ jobs:
         with:
           python-version: "3.11"
 
+      - name: Install numpy for prep scripts
+        run: pip install --no-cache-dir numpy
+
       - name: Download Ref4 DINOv2+RAFT weights + Build Wave 3 Anti-Dup Index
         env:
           KAGGLE_USERNAME: ${{ secrets.KAGGLE_USERNAME }}
