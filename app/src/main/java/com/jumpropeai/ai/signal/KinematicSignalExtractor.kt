@@ -440,7 +440,9 @@ class KinematicSignalExtractor {
             val dtNs = timestampNs - lastTimestampNs
             if (dtNs >= MAX_DERIVATIVE_DT_NS || dtNs <= 0L) {
                 footCounts.fill(0)
-                hasBaseline = false
+                if (dtNs >= 2_000_000_000L || dtNs <= 0L) {
+                    hasBaseline = false
+                }
                 prevAnkMidY = Float.NaN
                 prevHipMidX = Float.NaN
                 prevHipMidY = Float.NaN
