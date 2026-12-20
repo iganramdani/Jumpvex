@@ -724,7 +724,7 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
             _uiState.update { state ->
                 state.copy(
                     workoutProgress = progress,
-                    currentMove = if (isDoubleUnder) KineticMove.DOUBLE_UNDER else KineticMove.REGULAR,
+                    currentMove = if (TrickClassifier.TRICKS_ENABLED && isDoubleUnder) KineticMove.DOUBLE_UNDER else KineticMove.REGULAR,
                     metrics = state.metrics.copy(
                         jumpCount = metricsTracker.jumpCount,
                         elapsedMs = elapsedMs,
@@ -1027,7 +1027,7 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
                     temporal = temporalV18,
                     hasWorld3D = frame.capabilities.hasWorld3D
                 )
-                val resolvedMove = v18Trick.top1
+                val resolvedMove = if (TrickClassifier.TRICKS_ENABLED) v18Trick.top1 else KineticMove.REGULAR
                 val (countsCopy, comboCopy) = synchronized(liveStateLock) {
                     liveV18MoveCounts[resolvedMove] = (liveV18MoveCounts[resolvedMove] ?: 0) + jumpsAccepted
                     if (resolvedMove != KineticMove.REGULAR) {
@@ -1567,7 +1567,7 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
             formScore = formSnap.overallScore,
             beatSyncScore = beatSnap.beatSyncScore,
             detectedBpm = beatSnap.detectedBpm,
-            comboCount = if (liveMovesSnap.isNotEmpty()) liveComboSnap else kineticTrickCoach.comboCount,
+            comboCount = if (!TrickClassifier.TRICKS_ENABLED) 0 else if (liveMovesSnap.isNotEmpty()) liveComboSnap else kineticTrickCoach.comboCount,
             ropeTypeLabel = state.ropeType.label,
             moveBreakdown = moveStrMap,
             avgJumpHeightCm = plyoSnap.avgJumpHeightCm,

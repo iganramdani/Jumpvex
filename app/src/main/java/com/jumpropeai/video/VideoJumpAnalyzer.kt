@@ -2701,11 +2701,13 @@ class VideoJumpAnalyzer(private val context: Context) {
                             ) {
                                 oldPtr++
                             }
-                            if (abs(oldEvents[oldPtr].timestampMs - tEv) <= 350L) {
+                            if (abs(oldEvents[oldPtr].timestampMs - tEv) <= 180L) {
                                 fallbackMove = oldEvents[oldPtr].move
                             }
                         }
-                        val matchedMove = if (studioOnnxPrimaryLoaded && onnxN > 0) {
+                        val matchedMove = if (!TrickClassifier.TRICKS_ENABLED) {
+                            KineticMove.REGULAR
+                        } else if (studioOnnxPrimaryLoaded && onnxN > 0) {
                             while (onnxPtr + 1 < onnxN &&
                                 abs(onnxInputFeatures[onnxPtr + 1].timestampMs - tEv) <= abs(onnxInputFeatures[onnxPtr].timestampMs - tEv)
                             ) {
@@ -3044,7 +3046,7 @@ class VideoJumpAnalyzer(private val context: Context) {
                 formTip = formSnap.coachingTip,
                 detectedBpm = finalBeatSnap.detectedBpm,
                 beatSyncScore = finalBeatSnap.beatSyncScore,
-                comboCount = if (miniVarSummary.ropelessVeto) 0 else kineticTrickCoach.comboCount,
+                comboCount = if (!TrickClassifier.TRICKS_ENABLED || miniVarSummary.ropelessVeto) 0 else kineticTrickCoach.comboCount,
                 moveCounts = finalMoveCounts,
                 telemetryEvents = telemetryEvents,
                 telemetrySeries = richSeries,
@@ -3703,7 +3705,7 @@ class VideoJumpAnalyzer(private val context: Context) {
             val safeFallback = when {
                 cycleDtMs in 1L..579L && fallbackMove == KineticMove.TRIPLE_UNDER -> KineticMove.REGULAR
                 cycleDtMs in 1L..489L && fallbackMove == KineticMove.DOUBLE_UNDER -> KineticMove.REGULAR
-                cycleDtMs in 1L..489L && fallbackMove == KineticMove.DOUBLE_UNDER_CROSS -> KineticMove.CRISS_CROSS
+                cycleDtMs in 1L..489L && fallbackMove == KineticMove.DOUBLE_UNDER_CROSS -> KineticMove.REGULAR
                 else -> fallbackMove
             }
             if (temporal.isDegradedFallback) return safeFallback

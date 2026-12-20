@@ -1,6 +1,7 @@
 package com.jumpropeai.video
 
 import com.jumpropeai.ai.KineticMove
+import com.jumpropeai.ai.trick.TrickClassifier
 import com.jumpropeai.ai.NeuralFramePrediction
 import com.jumpropeai.ai.BodyLandmark
 import com.jumpropeai.ai.LandmarkPoint
@@ -357,10 +358,12 @@ class QuickWinsV22HardeningTest {
             KineticMove.REGULAR,
             VideoJumpAnalyzer.resolveStudioOnnxMove(highDuTemporal, KineticMove.DOUBLE_UNDER, cycleDtMs = 465L)
         )
+        // Downgrades unverified DOUBLE_UNDER_CROSS to REGULAR so wrist-cross false positives cannot leak
         assertEquals(
-            KineticMove.CRISS_CROSS,
+            KineticMove.REGULAR,
             VideoJumpAnalyzer.resolveStudioOnnxMove(highDuTemporal, KineticMove.DOUBLE_UNDER_CROSS, cycleDtMs = 465L)
         )
+        assertEquals(false, TrickClassifier.TRICKS_ENABLED)
 
         // Real slow-flight DU (540 ms) and TU (640 ms) remain accepted
         assertEquals(
