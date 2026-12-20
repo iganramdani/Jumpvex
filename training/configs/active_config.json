@@ -1,9 +1,9 @@
 {
-  "experiment_id": "exp-076a",
+  "experiment_id": "exp-077a",
   "parent_run_id": "exp-075a",
   "author": "agent",
-  "hypothesis": "Replacing the legacy 2,959-clip ExtraClean set with the new Unified 1-Master 441-clip 100% 4-Referee AI Global VAR v2 Gold-Only Extra Train (384 Gold Positive + 57 Gold Hard Negative, 273,582 frames, 0% Silver, 0 leak) under identical exp-075a v22_moderntcn_gru + clean4 hyperparameters provides a clean apple-to-apple 2-Fold screening signal (Fold 0 & 1) to test whether pure 4-Ref Gold label precision improves OOF StrictAcc >= 79.0% and reveals whether 57 Gold Hard Negatives suffice for NegFP control.",
-  "code_diff_summary": "Staged exp-076a Unified 1-Master 441-clip 4-Ref VAR v2 Gold-Only 2-Fold screening config (training/configs/exp076a_config.json + active_config.json) with identical exp-075a hyperparameters, colab_cli_exp076_2fold.py (auto-fetches jumpvex-extra-train-master-unified to MyDrive/Jumpvex/ExtraTrain_Master/ and loads jumpvex_extra_train_master_jvf8_v1 schema with 0% Silver and 0 Hold-Out leak guards), and unit tests.",
+  "hypothesis": "Additive dataset upgrade on top of reigning champion exp-075a: retaining the full 2,959-clip Gate 0 ExtraClean base and appending +59 commercial-safe 4-Referee VAR v2 Gold Hard Negative Rope-In-Hand 0-Jump clips (jumpvex-jumpscore-gaps-4ref-master, plus optional +3 portrait HN clips from jumpvex-commercial-portrait-hn-4ref-master) under identical exp-075a v22_moderntcn_gru + clean4 hyperparameters directly targets exp-075a's #1 OOF failure mode (76.7% rope-in-hand 0-jump false positives) to reduce OOF negative_fp while maintaining OOF StrictAcc >= 79.0% on 2-Fold screening (Fold 0 & 1).",
+  "code_diff_summary": "Staged exp-077a additive Rope-In-Hand Gold Hard Negative 2-Fold screening config (training/configs/exp077a_config.json + active_config.json) with identical exp-075a hyperparameters, colab_cli_exp077_2fold.py (loads 2,959-clip Gate 0 ExtraClean base + auto-fetches jumpvex-jumpscore-gaps-4ref-master and optional jumpvex-commercial-portrait-hn-4ref-master with dedup, 0% Silver, and 0 Hold-Out leak guards), and unit tests.",
   "model": {
     "studio_arch": "v22_moderntcn_gru",
     "studio_hidden": 64,
