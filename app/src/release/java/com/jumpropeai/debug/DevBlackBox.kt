@@ -48,6 +48,10 @@ object DevBlackBox {
 
     fun logError(pipe: String, stage: String, throwable: Throwable) {}
 
+    fun logMemoryTrim(level: Int) {}
+
+    fun logWriterStats(pipe: String = "SYS") {}
+
     fun flushNow() {}
 
     fun droppedCount(): Long = 0L

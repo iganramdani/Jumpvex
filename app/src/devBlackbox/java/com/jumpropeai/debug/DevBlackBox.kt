@@ -111,6 +111,10 @@ internal class BlackBoxQueueWriter(
 
     fun droppedCount(): Long = droppedCounter.get()
 
+    fun queueSize(): Int = queue.size
+
+    fun currentBytes(): Long = activeBytes
+
     fun currentFile(): File? = activeFile
 
     fun snapshotRecentLines(maxLines: Int = RING_CAPACITY): List<String> = synchronized(ringLock) {
@@ -215,9 +219,9 @@ internal class BlackBoxQueueWriter(
     companion object {
         const val DEFAULT_MAX_FILE_BYTES = 5L * 1024L * 1024L
         const val DEFAULT_MAX_SESSION_FILES = 5
-        const val DEFAULT_QUEUE_CAPACITY = 2048
+        const val DEFAULT_QUEUE_CAPACITY = 4096
         const val DEFAULT_FLUSH_INTERVAL_MS = 1000L
-        const val RING_CAPACITY = 100
+        const val RING_CAPACITY = 500
 
         private fun formatStamp(): String =
             SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date())
@@ -461,6 +465,43 @@ object DevBlackBox {
                 "stage" to stage,
                 "exception" to throwable.javaClass.simpleName,
                 "message" to (throwable.message ?: "")
+            ),
+            urgentFlush = true
+        )
+    }
+
+    fun logMemoryTrim(level: Int) {
+        val rt = Runtime.getRuntime()
+        val heapMb = ((rt.totalMemory() - rt.freeMemory()) / (1024L * 1024L)).toInt()
+        val nativeMb = (Debug.getNativeHeapAllocatedSize() / (1024L * 1024L)).toInt()
+        log(
+            pipe = "SYS",
+            event = "memory_trim",
+            details = mapOf(
+                "level" to level,
+                "heapMb" to heapMb,
+                "nativeMb" to nativeMb,
+                "dropped" to droppedCount()
+            ),
+            urgentFlush = level >= 15
+        )
+    }
+
+    fun logWriterStats(pipe: String = "SYS") {
+        val w = writer ?: return
+        val rt = Runtime.getRuntime()
+        val heapMb = ((rt.totalMemory() - rt.freeMemory()) / (1024L * 1024L)).toInt()
+        val nativeMb = (Debug.getNativeHeapAllocatedSize() / (1024L * 1024L)).toInt()
+        log(
+            pipe = pipe,
+            event = "writer_stats",
+            details = mapOf(
+                "dropped" to w.droppedCount(),
+                "queueSize" to w.queueSize(),
+                "fileBytes" to w.currentBytes(),
+                "ringCap" to BlackBoxQueueWriter.RING_CAPACITY,
+                "heapMb" to heapMb,
+                "nativeMb" to nativeMb
             ),
             urgentFlush = true
         )

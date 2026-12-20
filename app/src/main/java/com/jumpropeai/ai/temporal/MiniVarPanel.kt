@@ -721,7 +721,33 @@ object MiniVarOnnxRunner {
                             val outBuf = outTensor.floatBuffer ?: return@use null
                             val probs = FloatArray(outBuf.remaining())
                             outBuf.get(probs)
-                            trimmedMeanProb(probs)
+                            val trimmed = trimmedMeanProb(probs)
+                            if (DevBlackBox.isEnabled && probs.isNotEmpty()) {
+                                var pMin = 1f
+                                var pMax = 0f
+                                val sb = StringBuilder(probs.size * 6)
+                                for (idx in probs.indices) {
+                                    val v = if (probs[idx].isFinite()) probs[idx].coerceIn(0f, 1f) else -1f
+                                    if (v >= 0f) {
+                                        if (v < pMin) pMin = v
+                                        if (v > pMax) pMax = v
+                                    }
+                                    if (idx > 0) sb.append(',')
+                                    sb.append(String.format(java.util.Locale.US, "%.3f", v))
+                                }
+                                DevBlackBox.log(
+                                    pipe = "AI",
+                                    event = "minivar_eyes_crops",
+                                    details = mapOf(
+                                        "count" to probs.size,
+                                        "min" to pMin,
+                                        "max" to pMax,
+                                        "trimmedMean" to (trimmed ?: -1f),
+                                        "probs" to sb.toString()
+                                    )
+                                )
+                            }
+                            trimmed
                         }
                     }
                 }
@@ -765,7 +791,33 @@ object MiniVarOnnxRunner {
                             val outBuf = outTensor.floatBuffer ?: return@use null
                             val probs = FloatArray(outBuf.remaining())
                             outBuf.get(probs)
-                            trimmedMeanProb(probs)
+                            val trimmed = trimmedMeanProb(probs)
+                            if (DevBlackBox.isEnabled && probs.isNotEmpty()) {
+                                var pMin = 1f
+                                var pMax = 0f
+                                val sb = StringBuilder(probs.size * 6)
+                                for (idx in probs.indices) {
+                                    val v = if (probs[idx].isFinite()) probs[idx].coerceIn(0f, 1f) else -1f
+                                    if (v >= 0f) {
+                                        if (v < pMin) pMin = v
+                                        if (v > pMax) pMax = v
+                                    }
+                                    if (idx > 0) sb.append(',')
+                                    sb.append(String.format(java.util.Locale.US, "%.3f", v))
+                                }
+                                DevBlackBox.log(
+                                    pipe = "AI",
+                                    event = "minivar_ears_windows",
+                                    details = mapOf(
+                                        "count" to probs.size,
+                                        "min" to pMin,
+                                        "max" to pMax,
+                                        "trimmedMean" to (trimmed ?: -1f),
+                                        "probs" to sb.toString()
+                                    )
+                                )
+                            }
+                            trimmed
                         }
                     }
                 }

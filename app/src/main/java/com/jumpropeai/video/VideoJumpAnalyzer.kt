@@ -2585,6 +2585,74 @@ class VideoJumpAnalyzer(private val context: Context) {
                                 "minWristAct" to calibMeta.minWristActivity
                             )
                         )
+                        if (neuralTripCount > 0) {
+                            val tripSummary = StringBuilder()
+                            var loggedTrips = 0
+                            for (ev in decoded) {
+                                if (!ev.isTrip) continue
+                                if (loggedTrips >= 40) break
+                                if (loggedTrips > 0) tripSummary.append(';')
+                                tripSummary.append(ev.timestampMs).append(':')
+                                    .append(String.format(java.util.Locale.US, "%.2f", ev.confidence)).append(':')
+                                    .append(String.format(java.util.Locale.US, "%.3f", ev.jumpAmplitude)).append(':')
+                                    .append(ev.flightMs)
+                                loggedTrips++
+                            }
+                            DevBlackBox.log(
+                                pipe = "STUDIO",
+                                event = "decoder_trip_detail",
+                                details = mapOf(
+                                    "totalTrips" to neuralTripCount,
+                                    "shown" to loggedTrips,
+                                    "fmt" to "tMs:conf:amp:flightMs",
+                                    "items" to tripSummary.toString()
+                                )
+                            )
+                        }
+                        if (onnxInputFeatures.isNotEmpty()) {
+                            val chCount = FeatureFrame.NUM_CHANNELS
+                            val chMin = FloatArray(chCount) { Float.POSITIVE_INFINITY }
+                            val chMax = FloatArray(chCount) { Float.NEGATIVE_INFINITY }
+                            val chSum = DoubleArray(chCount)
+                            var nonFiniteCount = 0
+                            var distalSum = 0.0
+                            for (ff in onnxInputFeatures) {
+                                distalSum += ff.meanDistalConf
+                                val arr = ff.channels
+                                val lim = minOf(chCount, arr.size)
+                                for (c in 0 until lim) {
+                                    val v = arr[c]
+                                    if (v.isFinite()) {
+                                        if (v < chMin[c]) chMin[c] = v
+                                        if (v > chMax[c]) chMax[c] = v
+                                        chSum[c] += v
+                                    } else {
+                                        nonFiniteCount++
+                                    }
+                                }
+                            }
+                            val nF = onnxInputFeatures.size.coerceAtLeast(1)
+                            val statsSb = StringBuilder(chCount * 20)
+                            for (c in 0 until chCount) {
+                                if (c > 0) statsSb.append(';')
+                                val mn = if (chMin[c].isFinite()) chMin[c] else 0f
+                                val mx = if (chMax[c].isFinite()) chMax[c] else 0f
+                                val av = (chSum[c] / nF).toFloat()
+                                statsSb.append("c").append(c).append('=')
+                                    .append(String.format(java.util.Locale.US, "%.2f/%.2f/%.2f", mn, av, mx))
+                            }
+                            DevBlackBox.log(
+                                pipe = "AI",
+                                event = "feature_24ch_stats",
+                                details = mapOf(
+                                    "frames" to onnxInputFeatures.size,
+                                    "nonFinite" to nonFiniteCount,
+                                    "meanDistalConf" to (distalSum / nF).toFloat(),
+                                    "fmt" to "min/mean/max",
+                                    "channels" to statsSb.toString()
+                                )
+                            )
+                        }
                     }
                     if (subPeaks.isNotEmpty()) onnxSubFramePeaks = subPeaks
                     onnxPeaks
@@ -2884,6 +2952,71 @@ class VideoJumpAnalyzer(private val context: Context) {
                 ),
                 urgentFlush = true
             )
+            if (DevBlackBox.isEnabled) {
+                val moveCountsStr = finalMoveCounts.entries.joinToString(",") { "${it.key.name}:${it.value}" }
+                val trickSb = StringBuilder()
+                var trickShown = 0
+                var nonRegularTotal = 0
+                for (ev in telemetryEvents) {
+                    if (ev.move == KineticMove.REGULAR) continue
+                    nonRegularTotal++
+                    if (trickShown < 60) {
+                        if (trickShown > 0) trickSb.append(';')
+                        trickSb.append(ev.timestampMs).append(':')
+                            .append(ev.jumpNumber).append(':')
+                            .append(ev.move.name).append(':')
+                            .append(ev.currentRpm)
+                        trickShown++
+                    }
+                }
+                DevBlackBox.log(
+                    pipe = "STUDIO",
+                    event = "tricks_breakdown",
+                    details = mapOf(
+                        "totalEvents" to telemetryEvents.size,
+                        "nonRegularTotal" to nonRegularTotal,
+                        "shown" to trickShown,
+                        "moveCounts" to moveCountsStr,
+                        "fmt" to "tMs:jump:move:rpm",
+                        "items" to trickSb.toString()
+                    )
+                )
+                val tripZoneSb = StringBuilder()
+                var tripZonesTotal = 0
+                var tripZonesShown = 0
+                for (pt in richSeries.points) {
+                    if (!pt.isTripZone) continue
+                    tripZonesTotal++
+                    if (tripZonesShown < 40) {
+                        if (tripZonesShown > 0) tripZoneSb.append(';')
+                        tripZoneSb.append(pt.timeMs).append(':')
+                            .append(String.format(java.util.Locale.US, "%.2f", pt.stepSps)).append(':')
+                            .append(String.format(java.util.Locale.US, "%.2f", pt.ropeRps)).append(':')
+                            .append(String.format(java.util.Locale.US, "%.2f", pt.whipEnergy)).append(':')
+                            .append(if (pt.visualRopePass) 1 else 0).append(':')
+                            .append(String.format(java.util.Locale.US, "%.2f", pt.neuralVarProb))
+                        tripZonesShown++
+                    }
+                }
+                DevBlackBox.log(
+                    pipe = "STUDIO",
+                    event = "trip_zones_detail",
+                    details = mapOf(
+                        "points" to richSeries.points.size,
+                        "tripZonesTotal" to tripZonesTotal,
+                        "shown" to tripZonesShown,
+                        "peakStepSps" to richSeries.peakStepSps,
+                        "peakRopeRps" to richSeries.peakRopeRps,
+                        "visPasses" to visPassArr.size,
+                        "neuralConfPct" to richSeries.meanNeuralConfidencePct,
+                        "r2lMeanMs" to (if (richSeries.meanRopeToLandingMs.isFinite()) richSeries.meanRopeToLandingMs else -1f),
+                        "r2lMedianMs" to (if (richSeries.medianRopeToLandingMs.isFinite()) richSeries.medianRopeToLandingMs else -1f),
+                        "fmt" to "tMs:stepSps:ropeRps:whip:vis:neural",
+                        "items" to tripZoneSb.toString()
+                    )
+                )
+                DevBlackBox.logWriterStats("STUDIO")
+            }
 
             val result = VideoAnalysisResult(
                 fileName = fileName,

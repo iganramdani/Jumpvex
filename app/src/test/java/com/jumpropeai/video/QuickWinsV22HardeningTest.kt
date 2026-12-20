@@ -229,4 +229,35 @@ class QuickWinsV22HardeningTest {
             tripSeries.points.any { it.isTripZone }
         )
     }
+
+    @Test
+    fun fullLogLevel2BurstZeroDropsUnder300Kb() {
+        val tempDir = Files.createTempDirectory("jvx_blackbox_l2_test").toFile()
+        try {
+            val writer = BlackBoxQueueWriter(
+                logDir = tempDir,
+                maxFileBytes = BlackBoxQueueWriter.DEFAULT_MAX_FILE_BYTES,
+                maxSessionFiles = BlackBoxQueueWriter.DEFAULT_MAX_SESSION_FILES,
+                queueCapacity = BlackBoxQueueWriter.DEFAULT_QUEUE_CAPACITY,
+                flushIntervalMs = 50L
+            )
+            writer.start("level2_forensic")
+            val t0 = System.nanoTime()
+            for (i in 0 until 600) {
+                writer.offerLine(
+                    """{"t":$i,"p":"STUDIO","e":"trick_detail","d":{"jump":$i,"move":"REGULAR","rpm":125,"neural":0.94}}"""
+                )
+            }
+            val elapsedMs = (System.nanoTime() - t0) / 1_000_000L
+            writer.stopAndFlush()
+
+            assertEquals("Level 2 forensic burst (600 events) must drop 0 lines", 0L, writer.droppedCount())
+            assertTrue("600 offerLine calls must complete in < 250 ms, took ${elapsedMs}ms", elapsedMs < 250L)
+            assertEquals(500, writer.snapshotRecentLines(500).size)
+            val totalBytes = tempDir.listFiles { f -> f.name.endsWith(".jsonl") }?.sumOf { it.length() } ?: 0L
+            assertTrue("Level 2 600-event log must stay < 300 KB, got $totalBytes bytes", totalBytes in 1L..300_000L)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
 }

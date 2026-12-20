@@ -40,4 +40,12 @@ class MainActivity : ComponentActivity() {
             viewModel.onAppBackgrounded()
         }
     }
+
+    @Deprecated("Overrides Android ComponentCallbacks2 memory pressure hook for dev telemetry")
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (DevBlackBox.isEnabled) {
+            DevBlackBox.logMemoryTrim(level)
+        }
+    }
 }
