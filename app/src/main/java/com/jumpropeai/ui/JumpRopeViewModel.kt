@@ -560,6 +560,7 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun cyclePacemakerMode() {
+        DevBlackBox.logUiTap("cycle_pacemaker")
         val modes = PacemakerMode.entries
         val next = modes[(_uiState.value.pacemakerMode.ordinal + 1) % modes.size]
         val currentRpm = _uiState.value.pacemakerRpm
@@ -751,6 +752,7 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun toggleVideoShuffleMode() {
+        DevBlackBox.logUiTap("studio_toggle_shuffle")
         _uiState.update {
             val nextShuffle = !it.isVideoShuffleMode
             it.copy(
@@ -761,6 +763,7 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun setVideoStudioMode(mode: VideoStudioMode) {
+        DevBlackBox.logUiTap("studio_mode", mode.name)
         _uiState.update {
             it.copy(
                 videoStudioMode = mode,
@@ -801,7 +804,7 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
             _latestPose.value = frame
         }
 
-        val tStartNs = if (currentState.isDiagnosticsEnabled) System.nanoTime() else 0L
+        val tStartNs = if (currentState.isDiagnosticsEnabled || DevBlackBox.isEnabled) System.nanoTime() else 0L
         val nowMs = frame.timestampMs
 
         val isCountingAllowed = currentState.isSessionRunning && currentState.workoutProgress.isCountingAllowed
@@ -1377,6 +1380,7 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
 
     fun toggleSession() {
         val state = _uiState.value
+        DevBlackBox.logQuick("LIVE", "toggle_session", "running", state.isSessionRunning, "countdown", state.isCountingDown)
         when {
             state.isCountingDown -> cancelPreStartCountdown()
             state.isSessionRunning -> pauseSession()
@@ -1605,6 +1609,7 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun finishAndSaveSession(completedByTarget: Boolean = false) {
+        DevBlackBox.logQuick("LIVE", "finish_session", "jumps", metricsTracker.jumpCount, "byTarget", completedByTarget, urgentFlush = true)
         cancelPreStartCountdown()
         val nowMs = SystemClock.elapsedRealtime()
         metricsTracker.pause(nowMs)
@@ -1796,6 +1801,7 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
     // --- Video Studio Analysis ---
 
     fun openVideoSheet() {
+        DevBlackBox.logUiTap("studio_open")
         cancelPreStartCountdown()
         if (_uiState.value.isSessionRunning) pauseSession()
         _uiState.update {
@@ -1813,6 +1819,7 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
      * so accidentally tapping Workout or History never cancels an in-progress VAR scan.
      */
     fun leaveVideoTab() {
+        DevBlackBox.logUiTap("studio_leave", "analyzing=${_uiState.value.isAnalyzingVideo}")
         val isRunning = videoJob?.isActive == true
         if (!isRunning) {
             videoAnalyzer.releaseStudioSession()
@@ -1839,6 +1846,7 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun toggleStudioPrecisionTier() {
+        DevBlackBox.logUiTap("studio_precision_tier", if (_uiState.value.studioPrecisionTier == StudioPrecisionTier.HEAVY_VAR) "FAST_HYBRID" else "HEAVY_VAR")
         _uiState.update { state ->
             val next = if (state.studioPrecisionTier == StudioPrecisionTier.HEAVY_VAR) {
                 StudioPrecisionTier.FAST_HYBRID
@@ -1850,6 +1858,7 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun cancelVideoAnalysis() {
+        DevBlackBox.logQuick("STUDIO", "analysis_cancel", "wasAnalyzing", _uiState.value.isAnalyzingVideo, urgentFlush = true)
         videoRunToken.incrementAndGet()
         videoJob?.cancel()
         videoJob = null
@@ -1863,6 +1872,7 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun shareVideoDebugLogs(context: Context): Boolean {
+        DevBlackBox.logUiTap("studio_share_debug_logs")
         val state = _uiState.value
         val files = buildList {
             for (r in state.batchCompletedResults) {
@@ -1901,6 +1911,7 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun analyzeMp4Video(uri: Uri, fileName: String) {
+        DevBlackBox.logQuick("STUDIO", "analysis_start", "file", fileName, "tier", _uiState.value.studioPrecisionTier.name, "mode", _uiState.value.videoStudioMode.name, urgentFlush = true)
         analyzeMultipleVideos(listOf(uri to fileName))
     }
 
@@ -2114,6 +2125,7 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun toggleEcoMode() {
+        DevBlackBox.logUiTap("toggle_eco_mode", (!_uiState.value.isEcoMode).toString())
         _uiState.update { state ->
             val nextEco = !state.isEcoMode
             if (nextEco) _latestPose.value = null
@@ -2122,6 +2134,7 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun toggleDiagnostics() {
+        DevBlackBox.logUiTap("toggle_diagnostics", (!_uiState.value.isDiagnosticsEnabled).toString())
         var enabledNow = false
         var modeLabel = ""
         var sensorLabel = ""

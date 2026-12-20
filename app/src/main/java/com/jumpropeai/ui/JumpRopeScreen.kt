@@ -1,5 +1,7 @@
 package com.jumpropeai.ui
 
+import com.jumpropeai.debug.DevBlackBox
+
 import android.Manifest
 import android.app.Activity
 import android.content.Context
@@ -388,7 +390,7 @@ fun JumpRopeScreen(viewModel: JumpRopeViewModel) {
                         DynamicRingLiveHud(
                             uiState = uiState,
                             latestPoseFlow = viewModel.latestPose,
-                            isCameraAllowedOnTab = hasCameraPermission,
+                            isCameraAllowedOnTab = hasCameraPermission && !uiState.isAnalyzingVideo,
                         onPoseFrame = viewModel::onPoseFrame,
                         onOpticalRopeEnergy = viewModel::updateLiveOpticalRopeEnergy,
                         onToggleSession = viewModel::toggleSession,
@@ -400,6 +402,7 @@ fun JumpRopeScreen(viewModel: JumpRopeViewModel) {
                                 8 -> 0
                                 else -> 3
                             }
+                            DevBlackBox.logUiTap("cycle_countdown", "${next}s")
                             viewModel.setStartCountdownDuration(next)
                         },
                         onFinishSession = { viewModel.finishAndSaveSession(completedByTarget = false) },
@@ -407,20 +410,22 @@ fun JumpRopeScreen(viewModel: JumpRopeViewModel) {
                         onToggleCamera = viewModel::toggleCamera,
                         onCycleSensorMode = viewModel::cycleSensorMode,
                         onCyclePacemakerMode = viewModel::cyclePacemakerMode,
-                        onOpenHeartRateScanner = { viewModel.setHeartRateDialogVisible(true) },
-                        onToggleSplitBattle = { viewModel.toggleBattleArena() },
+                        onOpenHeartRateScanner = { DevBlackBox.logUiTap("open_hr_scanner"); viewModel.setHeartRateDialogVisible(true) },
+                        onToggleSplitBattle = { DevBlackBox.logUiTap("toggle_battle_arena"); viewModel.toggleBattleArena() },
                         onToggleEcoMode = viewModel::toggleEcoMode,
                         onToggleControls = viewModel::toggleControlsVisibility,
-                        onOpenModeSheet = { viewModel.setShowModeSheet(true) },
+                        onOpenModeSheet = { DevBlackBox.logUiTap("open_mode_sheet"); viewModel.setShowModeSheet(true) },
                         onOpenSettings = {
+                            DevBlackBox.logUiTap("open_settings", "ATHLETE")
                             settingsInitialCategory = SettingsCategory.ATHLETE
                             showSettingsSheet = true
                         },
                         onOpenLabs = {
+                            DevBlackBox.logUiTap("open_settings", "LABS")
                             settingsInitialCategory = SettingsCategory.LABS
                             showSettingsSheet = true
                         },
-                        onOpenLiveLog = { showLiveLogDialog = true },
+                        onOpenLiveLog = { DevBlackBox.logUiTap("open_live_log"); showLiveLogDialog = true },
                         onCycleBattleMode = viewModel::cycleBattleArenaMode,
                             onResetBattle = viewModel::resetBattleArena,
                             onCloseBattle = { viewModel.toggleBattleArena() }
@@ -531,6 +536,7 @@ fun JumpRopeScreen(viewModel: JumpRopeViewModel) {
                 selectedTab = selectedTab,
                 onSelectTab = { nextTab ->
                     if (nextTab == selectedTab) return@TwoToneBottomNavBar
+                    DevBlackBox.logQuick("UI", "tab_switch", "from", selectedTab.name, "to", nextTab.name)
                     if (selectedTab == MainTab.LATIHAN && (uiState.isSessionRunning || uiState.isCountingDown)) {
                         viewModel.pauseSession()
                     }
