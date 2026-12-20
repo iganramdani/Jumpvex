@@ -6,6 +6,7 @@ import com.jumpropeai.ai.BodyLandmark
 import com.jumpropeai.ai.LandmarkPoint
 import com.jumpropeai.ai.PoseFrame
 import com.jumpropeai.ai.pose.ProBiomechanicalPoseLock
+import com.jumpropeai.ai.temporal.TemporalOutput
 import com.jumpropeai.ai.RopeAngularVelocityEngine
 import com.jumpropeai.ai.decoder.SessionConsensusGate
 import com.jumpropeai.ai.signal.FeatureFrame
@@ -329,5 +330,46 @@ class QuickWinsV22HardeningTest {
         }
         val relocked = guard.filter(poseAt(232L, 310f, 320f, 120f))
         assertEquals(290f, relocked.landmarks[BodyLandmark.LEFT_HIP]!!.x, 1e-3f)
+    }
+
+    @Test
+    fun studioOnnxMoveRejectsImpossibleMultiUnderAtBasicJumpCadenceAndAcceptsRealSlowFlight() {
+        val highTuTemporal = TemporalOutput(
+            timestampMs = 10_000L,
+            pJump = 0.95f,
+            pLeftStep = 0.05f,
+            pRightStep = 0.05f,
+            pActive = 0.95f,
+            pTrip = 0.01f,
+            armLogits = FloatArray(5),
+            legLogits = FloatArray(7),
+            ropeMultLogits = floatArrayOf(0.1f, 0.4f, 2.2f),
+            isDegradedFallback = false
+        )
+        val highDuTemporal = highTuTemporal.copy(ropeMultLogits = floatArrayOf(0.1f, 1.9f, 0.2f))
+
+        // At 129 RPM basic jump cadence (cycleDtMs = 465 ms), TU and DU are physically impossible
+        assertEquals(
+            KineticMove.REGULAR,
+            VideoJumpAnalyzer.resolveStudioOnnxMove(highTuTemporal, KineticMove.TRIPLE_UNDER, cycleDtMs = 465L)
+        )
+        assertEquals(
+            KineticMove.REGULAR,
+            VideoJumpAnalyzer.resolveStudioOnnxMove(highDuTemporal, KineticMove.DOUBLE_UNDER, cycleDtMs = 465L)
+        )
+        assertEquals(
+            KineticMove.CRISS_CROSS,
+            VideoJumpAnalyzer.resolveStudioOnnxMove(highDuTemporal, KineticMove.DOUBLE_UNDER_CROSS, cycleDtMs = 465L)
+        )
+
+        // Real slow-flight DU (540 ms) and TU (640 ms) remain accepted
+        assertEquals(
+            KineticMove.DOUBLE_UNDER,
+            VideoJumpAnalyzer.resolveStudioOnnxMove(highDuTemporal, KineticMove.REGULAR, cycleDtMs = 540L)
+        )
+        assertEquals(
+            KineticMove.TRIPLE_UNDER,
+            VideoJumpAnalyzer.resolveStudioOnnxMove(highTuTemporal, KineticMove.REGULAR, cycleDtMs = 640L)
+        )
     }
 }

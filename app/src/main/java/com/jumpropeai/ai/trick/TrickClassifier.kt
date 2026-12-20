@@ -648,8 +648,10 @@ class TrickClassifier {
             neuralRopeIdx = ropeIdx,
             neuralRopeLogit = ropeLogit
         )
-        val isTripleUnder = multFactor == MultFactor.TRIPLE_UNDER
-        val isDoubleUnder = multFactor == MultFactor.DOUBLE_UNDER
+        val isTripleUnder = multFactor == MultFactor.TRIPLE_UNDER &&
+            (jumpGapMs <= 0L || jumpGapMs >= 580L) && flightMs >= 420L
+        val isDoubleUnder = !isTripleUnder && multFactor == MultFactor.DOUBLE_UNDER &&
+            (jumpGapMs <= 0L || jumpGapMs >= 490L || flightMs >= 300L)
 
         // Freeze rollingJumpAmp during DU/TU streaks so consecutive reps never degrade
         if (isDoubleUnder || isTripleUnder) {

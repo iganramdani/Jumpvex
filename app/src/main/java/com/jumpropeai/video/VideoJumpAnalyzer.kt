@@ -2688,7 +2688,10 @@ class VideoJumpAnalyzer(private val context: Context) {
                     val oldN = oldEvents.size
                     var onnxPtr = 0
                     val onnxN = min(onnxInputFeatures.size, onnxTemporals.size)
+                    var prevEvTsMs = -1L
                     for (tEv in mergedTimestamps) {
+                        val cycleDtMs = if (prevEvTsMs > 0L) (tEv - prevEvTsMs) else -1L
+                        prevEvTsMs = tEv
                         metricsTracker.recordJump(tEv)
                         jumpTimestamps.add(tEv)
                         var fallbackMove = KineticMove.REGULAR
@@ -2708,7 +2711,7 @@ class VideoJumpAnalyzer(private val context: Context) {
                             ) {
                                 onnxPtr++
                             }
-                            resolveStudioOnnxMove(onnxTemporals[onnxPtr], fallbackMove)
+                            resolveStudioOnnxMove(onnxTemporals[onnxPtr], fallbackMove, cycleDtMs)
                         } else {
                             fallbackMove
                         }
@@ -2887,7 +2890,11 @@ class VideoJumpAnalyzer(private val context: Context) {
                 useHeavyVar -> "Heavy-VAR-v18.1 (${resolvedCaps.backendName})"
                 else -> "Fast-Hybrid-v18.1 (${resolvedCaps.backendName})"
             }
-            val finalTrips = if (miniVarSummary.ropelessVeto) 0 else max(fusionEngine.totalTrips, neuralTripCount)
+            val finalTrips = when {
+                miniVarSummary.ropelessVeto -> 0
+                studioOnnxPrimaryLoaded -> neuralTripCount
+                else -> max(fusionEngine.totalTrips, neuralTripCount)
+            }
             val wallTimeMs = ((System.nanoTime() - wallStartNs) / 1_000_000L).coerceAtLeast(1L)
             val realtimeFactor = wallTimeMs.toFloat() / finalDur.toFloat()
             val meanPoseMs = if (poseInferredFrames > 0) sumPoseMs / poseInferredFrames else 0f
@@ -3597,54 +3604,11 @@ class VideoJumpAnalyzer(private val context: Context) {
      * [AI-19] Wires Studio ONNX factorized trick logits (`ropeMultLogits`, `armLogits`, `legLogits`)
      * cleanly into telemetry events while preserving Pass-1 kinematic detections when ONNX logits are neutral.
      */
-    private fun resolveStudioOnnxMove(temporal: TemporalOutput, fallbackMove: KineticMove): KineticMove {
-        if (temporal.isDegradedFallback) return fallbackMove
-        val rope = temporal.ropeMultLogits
-        if (rope.size >= 3) {
-            val r0 = if (rope[0].isFinite()) rope[0] else 0f
-            val r1 = if (rope[1].isFinite()) rope[1] else 0f
-            val r2 = if (rope[2].isFinite()) rope[2] else 0f
-            if (r2 > 1.2f && r2 >= r1 && r2 >= r0) return KineticMove.TRIPLE_UNDER
-            if (r1 > 1.0f && r1 >= r0) return KineticMove.DOUBLE_UNDER
-        }
-        val arm = temporal.armLogits
-        val leg = temporal.legLogits
-        if (arm.size >= 4) {
-            val a0 = if (arm[0].isFinite()) arm[0] else 0f
-            val a1 = if (arm[1].isFinite()) arm[1] else 0f
-            val a2 = if (arm[2].isFinite()) arm[2] else 0f
-            val a3 = if (arm[3].isFinite()) arm[3] else 0f
-            val crossLogit = max(a1, a2)
-            if (crossLogit > 1.1f && crossLogit >= a0 && crossLogit >= a3) {
-                val toadLogit = if (leg.size >= 6 && leg[5].isFinite()) leg[5] else 0f
-                return if (toadLogit > 1.0f) KineticMove.TOAD else KineticMove.CRISS_CROSS
-            }
-            if (a3 > 1.1f && a3 >= a0) return KineticMove.SIDE_SWING
-        }
-        if (leg.size >= 6) {
-            val l0 = if (leg[0].isFinite()) leg[0] else 0f
-            var bestIdx = 0
-            var bestVal = l0
-            for (k in 1..5) {
-                val v = if (leg[k].isFinite()) leg[k] else Float.NEGATIVE_INFINITY
-                if (v > bestVal) {
-                    bestVal = v
-                    bestIdx = k
-                }
-            }
-            if (bestIdx != 0 && bestVal > 1.1f) {
-                return when (bestIdx) {
-                    5 -> KineticMove.TOAD
-                    3 -> KineticMove.HEEL_TOE
-                    2 -> KineticMove.HIGH_KNEES
-                    4 -> KineticMove.SKIERS
-                    1 -> KineticMove.BOXER_STEP
-                    else -> fallbackMove
-                }
-            }
-        }
-        return fallbackMove
-    }
+    private fun resolveStudioOnnxMove(
+        temporal: TemporalOutput,
+        fallbackMove: KineticMove,
+        cycleDtMs: Long = -1L
+    ): KineticMove = Companion.resolveStudioOnnxMove(temporal, fallbackMove, cycleDtMs)
 
     private fun sampleFluxMaxInWindow(flux: List<FluxSample>, tsMs: Long, halfWinMs: Long): Float {
         if (flux.isEmpty()) return 0f
@@ -3725,6 +3689,73 @@ class VideoJumpAnalyzer(private val context: Context) {
     }
 
     companion object {
+        /**
+         * [AI-19] Physics-guarded Studio ONNX trick resolution:
+         * - Blocks physically impossible TRIPLE_UNDER (< 580 ms inter-jump cycle) and
+         *   DOUBLE_UNDER (< 490 ms inter-jump cycle) on rapid basic-jump cadences (125-140 RPM),
+         *   including impossible Pass-1 fallback labels.
+         */
+        internal fun resolveStudioOnnxMove(
+            temporal: TemporalOutput,
+            fallbackMove: KineticMove,
+            cycleDtMs: Long = -1L
+        ): KineticMove {
+            val safeFallback = when {
+                cycleDtMs in 1L..579L && fallbackMove == KineticMove.TRIPLE_UNDER -> KineticMove.REGULAR
+                cycleDtMs in 1L..489L && fallbackMove == KineticMove.DOUBLE_UNDER -> KineticMove.REGULAR
+                cycleDtMs in 1L..489L && fallbackMove == KineticMove.DOUBLE_UNDER_CROSS -> KineticMove.CRISS_CROSS
+                else -> fallbackMove
+            }
+            if (temporal.isDegradedFallback) return safeFallback
+            val allowTu = cycleDtMs >= 580L
+            val allowDu = cycleDtMs >= 490L
+            val rope = temporal.ropeMultLogits
+            if (rope.size >= 3) {
+                val r0 = if (rope[0].isFinite()) rope[0] else 0f
+                val r1 = if (rope[1].isFinite()) rope[1] else 0f
+                val r2 = if (rope[2].isFinite()) rope[2] else 0f
+                if (allowTu && r2 > 1.2f && r2 >= r1 && r2 >= r0) return KineticMove.TRIPLE_UNDER
+                if (allowDu && r1 > 1.0f && r1 >= r0) return KineticMove.DOUBLE_UNDER
+            }
+            val arm = temporal.armLogits
+            val leg = temporal.legLogits
+            if (arm.size >= 4) {
+                val a0 = if (arm[0].isFinite()) arm[0] else 0f
+                val a1 = if (arm[1].isFinite()) arm[1] else 0f
+                val a2 = if (arm[2].isFinite()) arm[2] else 0f
+                val a3 = if (arm[3].isFinite()) arm[3] else 0f
+                val crossLogit = max(a1, a2)
+                if (crossLogit > 1.1f && crossLogit >= a0 && crossLogit >= a3) {
+                    val toadLogit = if (leg.size >= 6 && leg[5].isFinite()) leg[5] else 0f
+                    return if (toadLogit > 1.0f) KineticMove.TOAD else KineticMove.CRISS_CROSS
+                }
+                if (a3 > 1.1f && a3 >= a0) return KineticMove.SIDE_SWING
+            }
+            if (leg.size >= 6) {
+                val l0 = if (leg[0].isFinite()) leg[0] else 0f
+                var bestIdx = 0
+                var bestVal = l0
+                for (k in 1..5) {
+                    val v = if (leg[k].isFinite()) leg[k] else Float.NEGATIVE_INFINITY
+                    if (v > bestVal) {
+                        bestVal = v
+                        bestIdx = k
+                    }
+                }
+                if (bestIdx != 0 && bestVal > 1.1f) {
+                    return when (bestIdx) {
+                        5 -> KineticMove.TOAD
+                        3 -> KineticMove.HEEL_TOE
+                        2 -> KineticMove.HIGH_KNEES
+                        4 -> KineticMove.SKIERS
+                        1 -> KineticMove.BOXER_STEP
+                        else -> safeFallback
+                    }
+                }
+            }
+            return safeFallback
+        }
+
         internal fun copyYuv420PlanesToNv21(
             srcWidth: Int,
             srcHeight: Int,

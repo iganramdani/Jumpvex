@@ -199,7 +199,7 @@ class StudioPoseProvider(
         return PoseLandmarker.PoseLandmarkerOptions.builder()
             .setBaseOptions(baseOptions)
             .setRunningMode(RunningMode.VIDEO)
-            .setNumPoses(2)
+            .setNumPoses(if (delegate == Delegate.GPU) 2 else 1)
             .setMinPoseDetectionConfidence(0.45f)
             .setMinPosePresenceConfidence(0.45f)
             .setMinTrackingConfidence(0.45f)
