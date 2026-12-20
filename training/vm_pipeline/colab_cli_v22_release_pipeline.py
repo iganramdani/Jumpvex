@@ -116,6 +116,24 @@ def main() -> int:
         default=0,
         help="Optional fail-fast assertion on exact loaded Extra Train clip count (0 disables).",
     )
+    parser.add_argument(
+        "--additive-hn-dirs",
+        type=str,
+        default="",
+        help="Optional comma-separated Drive dirs with 0%-Silver Gold HN extra_train_master.* to append onto Base ExtraClean.",
+    )
+    parser.add_argument(
+        "--baseline-oof-npz",
+        type=pathlib.Path,
+        default=pathlib.Path("/content/drive/MyDrive/Jumpvex/experiments/exp075_5fold_release/oof_studio_scores_v22.npz"),
+        help="Optional champion 5-Fold OOF npz for Mandatory Post-Train X-Ray v2 paired bootstrap comparison.",
+    )
+    parser.add_argument(
+        "--baseline-label",
+        type=str,
+        default="exp075a",
+        help="Label for baseline champion in Mandatory Post-Train X-Ray v2.",
+    )
     args = parser.parse_args()
 
     t0 = time.time()
@@ -171,11 +189,13 @@ def main() -> int:
     if str(pipe_dir) not in sys.path:
         sys.path.insert(0, str(pipe_dir))
 
+    import calibrate_ai08 as cal
     import export_and_verify as ev
     import eval_dual_veto_parity as dvp
     import export_studio_ensemble as ese
     import extra_train_gate0_filter as g0
     import train_v20 as tv
+    import xray_oof as xoof
 
     cfg_path = args.config if args.config.is_absolute() else (repo_dir / args.config)
     raw_cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
@@ -463,9 +483,48 @@ def main() -> int:
                 jgt_e = {"rate": rate_arr, "amask": amask_arr, "ss_gate": ss_arr, "weight": 1.0}
             extra_items.append((r, st_norm, t_id, sw, nw, tv.normalize_video_stem(st_raw), jgt_e))
         extra_npz_obj.close()
+        seen_stems = {item[1] for item in extra_items}
+        n_add_total = 0
+        for raw_dir in [s.strip() for s in str(args.additive_hn_dirs or "").split(",") if s.strip()]:
+            add_dir = pathlib.Path(raw_dir)
+            add_bin = add_dir / "extra_train_master.jvxbin"
+            add_man = add_dir / "extra_train_master_manifest.json"
+            assert add_bin.is_file() and add_man.is_file(), f"Missing additive HN master in {add_dir}"
+            add_man_obj = json.loads(add_man.read_text(encoding="utf-8"))
+            assert not bool(add_man_obj.get("silver_tier_enabled", False)), (
+                f"Additive HN manifest must have silver_tier_enabled == False: {add_man}"
+            )
+            add_recs = tv.load_features_v18(add_bin)
+            n_dir_add = 0
+            n_dir_dup = 0
+            for r in add_recs:
+                st_raw = str(r["name"])
+                st_norm = _norm_stem(st_raw)
+                yt = _extract_ytid(st_norm)
+                assert st_norm not in holdout_stems and (not yt or yt not in holdout_ytids), (
+                    f"HOLD-OUT LEAK DETECTED in additive HN: {st_raw}"
+                )
+                assert int(r["gt_jumps"]) == 0, f"Non-zero gt_jumps forbidden in additive HN: {st_raw}"
+                if st_norm in seen_stems:
+                    n_dir_dup += 1
+                    continue
+                nw = len(tv.make_windows([r], neg_intervals=None)[0])
+                extra_items.append((r, st_norm, 3, 1.0, nw, tv.normalize_video_stem(st_raw), None))
+                seen_stems.add(st_norm)
+                n_dir_add += 1
+            n_add_total += n_dir_add
+            print(
+                f"[{time.time() - t0:5.1f}s]   + AdditiveHN {add_dir.name}: added={n_dir_add} dup={n_dir_dup}",
+                flush=True,
+            )
+        if int(args.expected_extra_clips) > 0:
+            assert len(extra_items) == int(args.expected_extra_clips), (
+                f"Expected exact {args.expected_extra_clips} Extra Train clips, got {len(extra_items)} "
+                f"(base={len(extra_items) - n_add_total}, additive={n_add_total})"
+            )
         print(
             f"[{time.time() - t0:5.1f}s] Core={len(core_records)} (excl IJRC={n_ijrc}) | "
-            f"ExtraClean={len(extra_items)} (Gate0Skipped={n_gate0_skipped}, 0 Hold-Out leaks)",
+            f"ExtraClean={len(extra_items)} (Gate0Skipped={n_gate0_skipped}, AdditiveHN={n_add_total}, 0 Hold-Out leaks)",
             flush=True,
         )
 
@@ -729,6 +788,26 @@ def main() -> int:
         ],
         check=True,
     )
+    val_recs_all = [r for r in core_records if not str(r["name"]).endswith("#mlkit")]
+    prepared_all = cal.prepare_records(val_recs_all, session=None, oof_logits=oof_logits_map)
+    baseline_prepared = None
+    if args.baseline_oof_npz is not None and args.baseline_oof_npz.is_file():
+        with np.load(args.baseline_oof_npz, allow_pickle=False) as bzf:
+            base_logits = {k: np.asarray(bzf[k], dtype=np.float32) for k in bzf.files}
+        needed_names = {str(r["name"]) for r in val_recs_all}
+        if needed_names.issubset(base_logits.keys()):
+            baseline_prepared = cal.prepare_records(val_recs_all, session=None, oof_logits=base_logits)
+    xray_v2 = xoof.compute_post_train_xray_v2(
+        prepared_all,
+        neg_intervals,
+        cal,
+        baseline_prepared=baseline_prepared,
+        baseline_label=str(args.baseline_label or "champion"),
+    )
+    xray_v2_path = args.out_dir / "xray_v2_report.json"
+    _atomic_write_json(xray_v2_path, xray_v2)
+    print("\n" + xoof.format_post_train_xray_v2(xray_v2), flush=True)
+
     oof_gate_path = args.out_dir / "oof_clip_gate_v22.json"
     if len(oof_gate_map) < len(oof_logits_map) and bool(cm.get("global_gatekeeper", False)):
         oof_gate_map = dvp.extract_oof_clip_gate_from_checkpoints(
@@ -904,6 +983,7 @@ def main() -> int:
             jvx10_out,
             models_out / "model_meta.json",
             cal_summary_path,
+            xray_v2_path,
             oof_gate_path,
             dual_veto_path,
             ho_log,
