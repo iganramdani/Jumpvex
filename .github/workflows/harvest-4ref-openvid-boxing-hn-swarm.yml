@@ -1,0 +1,175 @@
+name: Jumpvex 20-Job CPU Swarm Full 4-Referee VAR v2 Harvest (OpenVidHD Batch-A Boxing/Cardio HN)
+
+on:
+  workflow_dispatch:
+    inputs:
+      max_total_clips:
+        description: "Max balanced Batch-A candidate clips from OpenVidHD CC-BY-4.0 (default 300)"
+        required: false
+        default: "300"
+        type: string
+      max_duration_s:
+        description: "Max seconds extracted per clip (default 20)"
+        required: false
+        default: "20"
+        type: string
+      raft_updates:
+        description: "RAFT-Small flow update iterations (default 6)"
+        required: false
+        default: "6"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  prep-index-and-ref4:
+    name: Fetch Ref4 Weights (Kaggle) + Build OpenVidHD Batch-A Index
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Sparse checkout fetchers
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            training/vm_pipeline/gha_harvest_jumpscore_4ref_shard.py
+            training/vm_pipeline/gha_harvest_openvid_boxing_hn_4ref_shard.py
+          sparse-checkout-cone-mode: false
+
+      - name: Setup Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install minimal NumPy
+        run: python3 -m pip install --quiet numpy
+
+      - name: Download Ref4 5-Fold zip once from Kaggle
+        env:
+          KAGGLE_USERNAME: ${{ secrets.KAGGLE_USERNAME }}
+          KAGGLE_KEY: ${{ secrets.KAGGLE_KEY }}
+        run: |
+          python3 training/vm_pipeline/gha_harvest_jumpscore_4ref_shard.py \
+            --fetch-ref4-only \
+            --ref4-dir /tmp/ref4_weights
+
+      - name: Build OpenVidHD Batch-A HN Index (Zero API Key, CC BY 4.0)
+        run: |
+          python3 -u training/vm_pipeline/gha_harvest_openvid_boxing_hn_4ref_shard.py \
+            --build-index-only \
+            --max-total-clips "${{ inputs.max_total_clips || '300' }}" \
+            --index-out /tmp/ref4_weights/openvid_boxing_hn_index.json
+
+      - name: Upload Ref4 weights + OpenVidHD index artifact for 20 workers
+        uses: actions/upload-artifact@v4
+        with:
+          name: openvid-hn-prep-bundle
+          path: |
+            /tmp/ref4_weights/jgt_v13_referee4_folds.zip
+            /tmp/ref4_weights/openvid_boxing_hn_index.json
+          retention-days: 1
+
+  harvest:
+    name: 4-Ref VAR v2 OpenVidHD Batch-A HN Shard ${{ matrix.shard }}
+    needs: prep-index-and-ref4
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
+    steps:
+      - name: Checkout Jumpvex (pipeline + ONNX Ref2/Ref3 + configs + manifests)
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            app/src/main/assets/models/jgt_v13_referee2_v2.onnx
+            app/src/main/assets/models/jgt_v13_referee3.onnx
+            training/configs/jgt_v13_var_4referee_config.json
+            training/dataset/manifest_all.tsv
+            training/dataset/manifest_holdout20.tsv
+            training/dataset/manifest64.tsv
+            training/vm_pipeline
+          sparse-checkout-cone-mode: false
+
+      - name: Setup Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Download Ref4 weights + OpenVidHD index artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: openvid-hn-prep-bundle
+          path: /tmp/ref4_weights
+
+      - name: Install ffmpeg + CPU-only PyTorch + MediaPipe + ONNX deps
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg curl libegl1 libgles2 libgl1 libglib2.0-0
+          python3 -m pip install --quiet --index-url https://download.pytorch.org/whl/cpu torch torchvision
+          python3 -m pip install --quiet mediapipe opencv-python-headless onnxruntime scipy
+
+      - name: Run Full 4-Referee VAR v2 OpenVidHD Batch-A HN Shard ${{ matrix.shard }}/20
+        run: |
+          mkdir -p /tmp/swarm_out
+          python3 -u training/vm_pipeline/gha_harvest_openvid_boxing_hn_4ref_shard.py \
+            --shard-id "${{ matrix.shard }}" \
+            --num-shards 20 \
+            --index-path /tmp/ref4_weights/openvid_boxing_hn_index.json \
+            --ref4-dir /tmp/ref4_weights \
+            --out-dir /tmp/swarm_out \
+            --max-duration-s "${{ inputs.max_duration_s || '20' }}" \
+            --raft-updates "${{ inputs.raft_updates || '6' }}"
+
+      - name: Upload Shard ${{ matrix.shard }} 24-ch JVF8 + Targets + Manifest
+        uses: actions/upload-artifact@v4
+        with:
+          name: openvid-hn-4ref-shard-${{ matrix.shard }}
+          path: /tmp/swarm_out/shard_${{ matrix.shard }}_*
+          retention-days: 2
+
+  merge-master:
+    name: Merge 20 OpenVidHD Batch-A HN Shards into jumpvex-openvid-boxing-hn-4ref-master
+    needs: harvest
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Sparse checkout merger + manifests
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            training/dataset/manifest_all.tsv
+            training/dataset/manifest_holdout20.tsv
+            training/dataset/manifest64.tsv
+            training/vm_pipeline
+          sparse-checkout-cone-mode: false
+
+      - name: Setup Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install minimal NumPy
+        run: python3 -m pip install --quiet numpy
+
+      - name: Download all 20 shard artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: openvid-hn-4ref-shard-*
+          path: /tmp/all_shards
+
+      - name: Merge into extra_train_master.jvxbin (0% Silver, 0 Dup, 0 Leak)
+        run: |
+          mkdir -p /tmp/master_out
+          python3 -u training/vm_pipeline/kaggle_merge_extra_train_master.py \
+            --input-root /tmp/all_shards \
+            --out-dir /tmp/master_out
+
+      - name: Upload OpenVidHD Batch-A HN Master Artifact (90d)
+        uses: actions/upload-artifact@v4
+        with:
+          name: jumpvex-openvid-boxing-hn-4ref-master
+          path: /tmp/master_out/extra_train_master*
+          retention-days: 90
