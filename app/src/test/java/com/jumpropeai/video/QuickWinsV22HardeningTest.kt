@@ -2,7 +2,10 @@ package com.jumpropeai.video
 
 import com.jumpropeai.ai.KineticMove
 import com.jumpropeai.ai.NeuralFramePrediction
+import com.jumpropeai.ai.BodyLandmark
+import com.jumpropeai.ai.LandmarkPoint
 import com.jumpropeai.ai.PoseFrame
+import com.jumpropeai.ai.pose.ProBiomechanicalPoseLock
 import com.jumpropeai.ai.RopeAngularVelocityEngine
 import com.jumpropeai.ai.decoder.SessionConsensusGate
 import com.jumpropeai.ai.signal.FeatureFrame
@@ -259,5 +262,72 @@ class QuickWinsV22HardeningTest {
         } finally {
             tempDir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun ropeAngularVelocityUsesActiveSkippingProbBetweenJumpPeaks() {
+        val durationMs = 6_000L
+        val poseFrames = List(61) { i ->
+            PoseFrame(emptyMap(), i * 100L, 180, 320, false)
+        }
+        val audioFlux = List(60) { i ->
+            FluxSample(i * 100L, 0.01f, 0.01f, 0.01f, if (i == 0) 1.0f else 0.01f)
+        }
+        val events = List(11) { idx ->
+            VideoTelemetryEvent(500L + idx * 500L, idx + 1, 120, idx + 1, KineticMove.REGULAR, idx * 0.1)
+        }
+        // Between jump peaks: combinedVarProb drops to 0.02f, while activeSkippingProb stays 0.92f
+        val betweenPeakNeural = Array(poseFrames.size) {
+            NeuralFramePrediction(jumpPeakProb = 0.02f, activeSkippingProb = 0.92f, combinedVarProb = 0.02f)
+        }
+        val series = RopeAngularVelocityEngine.buildTelemetrySeries(
+            durationMs = durationMs,
+            poseFrames = poseFrames,
+            audioFlux = audioFlux,
+            telemetryEvents = events,
+            neuralPredictions = betweenPeakNeural,
+            visualPassTimestampsMs = null
+        )
+        assertEquals(
+            "High activeSkippingProb between jump peaks must produce 0 fabricated trip zones",
+            0,
+            series.points.count { it.isTripZone }
+        )
+    }
+
+    @Test
+    fun subjectIdentityGuardRejectsTransientBystanderTeleportAndRelocksWhenSustained() {
+        val guard = ProBiomechanicalPoseLock.SubjectIdentityGuard(maxHoldFrames = 3)
+        fun poseAt(ts: Long, hipX: Float, hipY: Float, torsoH: Float): PoseFrame {
+            val lms = mapOf(
+                BodyLandmark.LEFT_SHOULDER to LandmarkPoint(hipX - 25f, hipY - torsoH, 0.95f),
+                BodyLandmark.RIGHT_SHOULDER to LandmarkPoint(hipX + 25f, hipY - torsoH, 0.95f),
+                BodyLandmark.LEFT_HIP to LandmarkPoint(hipX - 20f, hipY, 0.95f),
+                BodyLandmark.RIGHT_HIP to LandmarkPoint(hipX + 20f, hipY, 0.95f)
+            )
+            return PoseFrame(lms, ts, 360, 640, false)
+        }
+
+        // Lock onto main athlete at x=180, y=320, torso=120
+        val clean = guard.filter(poseAt(0L, 180f, 320f, 120f))
+        assertEquals(160f, clean.landmarks[BodyLandmark.LEFT_HIP]!!.x, 1e-3f)
+
+        // Passing car/bystander teleports detection to x=310 for 2 frames -> guard holds athlete at x=180
+        val glitch1 = guard.filter(poseAt(33L, 310f, 320f, 120f))
+        val glitch2 = guard.filter(poseAt(66L, 310f, 320f, 120f))
+        assertEquals(160f, glitch1.landmarks[BodyLandmark.LEFT_HIP]!!.x, 1e-3f)
+        assertEquals(160f, glitch2.landmarks[BodyLandmark.LEFT_HIP]!!.x, 1e-3f)
+
+        // Main athlete returns -> stays cleanly locked
+        val back = guard.filter(poseAt(99L, 184f, 320f, 120f))
+        assertEquals(164f, back.landmarks[BodyLandmark.LEFT_HIP]!!.x, 1e-3f)
+
+        // Sustained genuine repositioning (> maxHoldFrames = 3 -> 4th frame) -> smoothly re-locks
+        for (k in 1..3) {
+            val held = guard.filter(poseAt(100L + k * 33L, 310f, 320f, 120f))
+            assertEquals(164f, held.landmarks[BodyLandmark.LEFT_HIP]!!.x, 1e-3f)
+        }
+        val relocked = guard.filter(poseAt(232L, 310f, 320f, 120f))
+        assertEquals(290f, relocked.landmarks[BodyLandmark.LEFT_HIP]!!.x, 1e-3f)
     }
 }

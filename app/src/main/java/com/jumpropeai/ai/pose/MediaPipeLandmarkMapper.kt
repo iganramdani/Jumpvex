@@ -80,21 +80,60 @@ object MediaPipeLandmarkMapper {
         isMirrored: Boolean,
         capabilities: PoseCapabilities,
         rotationDegrees: Int = 0,
-        inferenceMs: Float = 0f
+        inferenceMs: Float = 0f,
+        preferredHipX: Float = Float.NaN,
+        preferredHipY: Float = Float.NaN,
+        preferredTorsoPx: Float = Float.NaN
     ): PoseFrame {
         val map = EnumMap<BodyLandmark, LandmarkPoint>(BodyLandmark::class.java)
         val poseList = result?.landmarks()
         if (poseList.isNullOrEmpty()) {
             return PoseFrame(map, timestampMs, imageWidth, imageHeight, isMirrored, capabilities, false, inferenceMs)
         }
-        val lms = poseList[0]
-        if (lms.size < 33) {
-            return PoseFrame(map, timestampMs, imageWidth, imageHeight, isMirrored, capabilities, false, inferenceMs)
-        }
-
         val widthF = max(imageWidth, 1).toFloat()
         val heightF = max(imageHeight, 1).toFloat()
         val normRot = ((rotationDegrees % 360) + 360) % 360
+
+        var bestPoseIdx = 0
+        if (poseList.size > 1 && preferredHipX.isFinite() && preferredHipY.isFinite()) {
+            var bestCost = Float.POSITIVE_INFINITY
+            val refTorso = if (preferredTorsoPx.isFinite() && preferredTorsoPx > PoseFrame.MIN_TORSO_PX) {
+                preferredTorsoPx
+            } else {
+                max(heightF * 0.18f, PoseFrame.MIN_TORSO_PX)
+            }
+            for (pIdx in poseList.indices) {
+                val cand = poseList[pIdx]
+                if (cand.size < 33) continue
+                val cHipX = 0.5f * (
+                    rotateUprightX(cand[23].x(), cand[23].y(), normRot) +
+                    rotateUprightX(cand[24].x(), cand[24].y(), normRot)
+                ) * widthF
+                val cHipY = 0.5f * (
+                    rotateUprightY(cand[23].x(), cand[23].y(), normRot) +
+                    rotateUprightY(cand[24].x(), cand[24].y(), normRot)
+                ) * heightF
+                val cShY = 0.5f * (
+                    rotateUprightY(cand[11].x(), cand[11].y(), normRot) +
+                    rotateUprightY(cand[12].x(), cand[12].y(), normRot)
+                ) * heightF
+                if (!cHipX.isFinite() || !cHipY.isFinite() || !cShY.isFinite()) continue
+                val cTorso = max(abs(cHipY - cShY), PoseFrame.MIN_TORSO_PX)
+                val dx = cHipX - preferredHipX
+                val dy = cHipY - preferredHipY
+                val distCost = kotlin.math.sqrt((dx * dx + dy * dy).toDouble()).toFloat() / refTorso
+                val scaleCost = abs(cTorso - refTorso) / refTorso
+                val totalCost = distCost + 0.8f * scaleCost
+                if (totalCost < bestCost) {
+                    bestCost = totalCost
+                    bestPoseIdx = pIdx
+                }
+            }
+        }
+        val lms = poseList[bestPoseIdx]
+        if (lms.size < 33) {
+            return PoseFrame(map, timestampMs, imageWidth, imageHeight, isMirrored, capabilities, false, inferenceMs)
+        }
 
         val lShY = rotateUprightY(lms[11].x(), lms[11].y(), normRot) * heightF
         val rShY = rotateUprightY(lms[12].x(), lms[12].y(), normRot) * heightF

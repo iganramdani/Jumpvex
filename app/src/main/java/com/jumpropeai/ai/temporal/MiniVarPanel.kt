@@ -201,9 +201,9 @@ class MiniVarEvidenceCollector(
         const val DEFAULT_SAMPLE_STRIDE_FRAMES = 6
 
         const val AUDIO_SR = 16000
-        const val AUDIO_WINDOW_SAMPLES = 24000 // 1.5s matching jgt_referee3_audio_whip.py
+        const val AUDIO_WINDOW_SAMPLES = 32000 // 2.0s matching jgt_referee3_audio_whip.py
         const val AUDIO_N_FFT = 512
-        const val AUDIO_HOP = 372
+        const val AUDIO_HOP = 256
         const val AUDIO_N_MELS = 64
         const val AUDIO_SPEC_TIME_BINS = 64
         const val MAX_AUDIO_WINDOWS = 12

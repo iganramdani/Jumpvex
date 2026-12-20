@@ -963,6 +963,20 @@ class StandardSkipDecoder(
             segStart = segEnd
         }
 
+        // Drop pre-workout warm-up and post-workout wind-down trip jerks outside active jump span
+        var firstJumpMs = Long.MAX_VALUE
+        var lastJumpMs = Long.MIN_VALUE
+        for (ev in events) {
+            if (!ev.isTrip) {
+                if (ev.timestampMs < firstJumpMs) firstJumpMs = ev.timestampMs
+                if (ev.timestampMs > lastJumpMs) lastJumpMs = ev.timestampMs
+            }
+        }
+        if (firstJumpMs != Long.MAX_VALUE && lastJumpMs != Long.MIN_VALUE) {
+            events.removeAll { ev ->
+                ev.isTrip && (ev.timestampMs <= firstJumpMs || ev.timestampMs >= lastJumpMs)
+            }
+        }
         // Preserve chronological order when trip events and decoded jump events coexist
         if (events.size > 1) {
             events.sortBy { it.timestampMs }

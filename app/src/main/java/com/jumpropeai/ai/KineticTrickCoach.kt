@@ -403,7 +403,7 @@ class KineticTrickCoach {
         }
 
         // [AI-20] 2D-Live EB (Behind-the-Back Cross) geometry proxy
-        val eb2dCandidate = if (isFrontFacing && lWrist != null && rWrist != null && shoulderSpan > 1e-3f) {
+        val eb2dCandidate = if (isFrontFacing && shoulderSpan >= torsoH * 0.45f && lWrist != null && rWrist != null && shoulderSpan > 1e-3f) {
             val wristSpanNorm = abs(lWrist.x - rWrist.x) / shoulderSpan
             val bothSameSide = (lWrist.x > hipMidX && rWrist.x > hipMidX) ||
                 (lWrist.x < hipMidX && rWrist.x < hipMidX)
@@ -625,8 +625,9 @@ class KineticTrickCoach {
                 MultFactor.SINGLE_UNDER
             }
             lastAirborneDurationMs = 0L
-            val isTripleUnder = multFactor == MultFactor.TRIPLE_UNDER && cycleDtMs >= 580L
-            val isDoubleUnder = !isTripleUnder && multFactor == MultFactor.DOUBLE_UNDER
+            val isTripleUnder = lastEventTimeMs > 0L && multFactor == MultFactor.TRIPLE_UNDER && cycleDtMs >= 580L
+            val isDoubleUnder = !isTripleUnder && multFactor == MultFactor.DOUBLE_UNDER &&
+                (cycleDtMs >= 490L || activeFlightMs >= 300L)
 
             // Freeze rollingJumpAmp baseline during DU/TU streaks so consecutive reps do not degrade
             if (!isDoubleUnder && !isTripleUnder && jumpAmplitude.isFinite() && jumpAmplitude > 0.01f) {

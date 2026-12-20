@@ -148,6 +148,7 @@ class StudioPoseProvider(
     private var rtmPoseProvider: RtmPoseOnnxProvider? = null
 
     private val personCropper = ProBiomechanicalPoseLock.DynamicPersonCropper()
+    private val subjectGuard = ProBiomechanicalPoseLock.SubjectIdentityGuard()
 
     @Volatile
     private var activeCapabilities: PoseCapabilities
@@ -197,7 +198,7 @@ class StudioPoseProvider(
         return PoseLandmarker.PoseLandmarkerOptions.builder()
             .setBaseOptions(baseOptions)
             .setRunningMode(RunningMode.VIDEO)
-            .setNumPoses(1)
+            .setNumPoses(2)
             .setMinPoseDetectionConfidence(0.45f)
             .setMinPosePresenceConfidence(0.45f)
             .setMinTrackingConfidence(0.45f)
@@ -362,15 +363,23 @@ class StudioPoseProvider(
                 val remapped = ProBiomechanicalPoseLock.DynamicPersonCropper.remapPoseFrameToFullImage(
                     croppedPose, activeCrop, frame.width, frame.height
                 )
-                personCropper.update(remapped, frame.width, frame.height)
-                return remapped
+                val guarded = subjectGuard.filter(remapped)
+                personCropper.update(guarded, frame.width, frame.height)
+                return guarded
             }
             personCropper.reset()
             tsMs = lastTimestampMs + 1L
             lastTimestampMs = tsMs
         }
 
-        val fullPose = detectMediaPipeOnBitmap(frame, bmp, tsMs, rawTsMs, normRot, t0)
+        val fullPose = subjectGuard.filter(
+            detectMediaPipeOnBitmap(
+                frame, bmp, tsMs, rawTsMs, normRot, t0,
+                preferredHipX = subjectGuard.lockedHipX,
+                preferredHipY = subjectGuard.lockedHipY,
+                preferredTorsoPx = subjectGuard.lockedTorsoPx
+            )
+        )
         if (dynamicCropEnabled && normRot == 0 && fullPose.landmarks.isNotEmpty()) {
             personCropper.update(fullPose, frame.width, frame.height)
         }
@@ -399,7 +408,10 @@ class StudioPoseProvider(
         tsMs: Long,
         outputTsMs: Long,
         normRot: Int,
-        t0: Long
+        t0: Long,
+        preferredHipX: Float = Float.NaN,
+        preferredHipY: Float = Float.NaN,
+        preferredTorsoPx: Float = Float.NaN
     ): PoseFrame {
         val mpImage = BitmapImageBuilder(bmp).build()
         val imgOpts = getRotationOptions(normRot)
@@ -456,7 +468,10 @@ class StudioPoseProvider(
             isMirrored = frame.isMirrored,
             capabilities = activeCapabilities,
             rotationDegrees = normRot,
-            inferenceMs = dtMs
+            inferenceMs = dtMs,
+            preferredHipX = preferredHipX,
+            preferredHipY = preferredHipY,
+            preferredTorsoPx = preferredTorsoPx
         )
     }
 
@@ -469,6 +484,7 @@ class StudioPoseProvider(
             rtm = rtmPoseProvider
             rtmPoseProvider = null
             personCropper.reset()
+            subjectGuard.reset()
         }
         if (lm != null) {
             runCatching { lm.close() }

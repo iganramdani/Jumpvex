@@ -13,6 +13,7 @@ import com.jumpropeai.ai.pose.NativeRuntimeGuard
 import com.jumpropeai.ai.pose.PoseProfile
 import com.jumpropeai.ai.pose.PoseProvider
 import com.jumpropeai.ai.pose.PoseProviderFactory
+import com.jumpropeai.ai.pose.ProBiomechanicalPoseLock
 import com.jumpropeai.sync.MonotonicClockSync
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -33,6 +34,7 @@ class PoseAnalyzer(
     private val provider: PoseProvider = PoseProviderFactory.create(context.applicationContext, PoseProfile.LIVE_FAST)
     private val clockSync = MonotonicClockSync()
     private val opticalRopeTracker = OpticalRopeTracker()
+    private val subjectGuard = ProBiomechanicalPoseLock.SubjectIdentityGuard()
     private val closed = AtomicBoolean(false)
     private var lastMirrored: Boolean? = null
 
@@ -55,6 +57,7 @@ class PoseAnalyzer(
             val isMirrored = isFrontCameraProvider()
             if (lastMirrored != null && lastMirrored != isMirrored) {
                 opticalRopeTracker.reset()
+                subjectGuard.reset()
             }
             lastMirrored = isMirrored
             val timestampNs = clockSync.resolveCameraTimestampNs(
@@ -82,7 +85,8 @@ class PoseAnalyzer(
             if (closed.get()) return
             val dtMs = (System.nanoTime() - t0) / 1_000_000f
             lastPoseInferenceMs = dtMs
-            val enrichedFrame = if (frame.inferenceMs <= 0f) frame.copy(inferenceMs = dtMs) else frame
+            val rawEnriched = if (frame.inferenceMs <= 0f) frame.copy(inferenceMs = dtMs) else frame
+            val enrichedFrame = subjectGuard.filter(rawEnriched)
             val optCb = onOpticalRopeEnergy
             if (optCb != null && !closed.get() && enrichedFrame.landmarks.isNotEmpty() && mediaImage.planes.isNotEmpty()) {
                 val yPlane = mediaImage.planes[0]

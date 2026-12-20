@@ -38,6 +38,111 @@ object ProBiomechanicalPoseLock {
     const val DEFAULT_LK_OCCLUSION_CONF: Float = 0.30f
     const val DEFAULT_LK_MAX_CONSECUTIVE_FRAMES: Int = 5
 
+    /**
+     * Zero-GC stateful athlete identity & anti-teleport guard shared by Live Camera and Video Studio.
+     * Rejects transient background-bystander or passing-vehicle pose glitches (sudden hip center
+     * teleport or extreme torso scale jump) for up to `maxHoldFrames` while holding the last clean
+     * athlete pose, and smoothly re-locks if the athlete genuinely repositions.
+     */
+    class SubjectIdentityGuard(
+        private val maxHipJumpTorsoRatio: Float = 0.75f,
+        private val maxHipJumpFrameRatio: Float = 0.24f,
+        private val maxScaleRatio: Float = 1.60f,
+        private val maxHoldFrames: Int = 4,
+        private val emaAlpha: Float = 0.25f
+    ) {
+        private var locked: Boolean = false
+        private var emaHipX: Float = Float.NaN
+        private var emaHipY: Float = Float.NaN
+        private var emaTorsoPx: Float = Float.NaN
+        private var lastCleanFrame: PoseFrame? = null
+        private var consecutiveGlitches: Int = 0
+
+        val lockedHipX: Float get() = emaHipX
+        val lockedHipY: Float get() = emaHipY
+        val lockedTorsoPx: Float get() = emaTorsoPx
+
+        fun reset() {
+            locked = false
+            emaHipX = Float.NaN
+            emaHipY = Float.NaN
+            emaTorsoPx = Float.NaN
+            lastCleanFrame = null
+            consecutiveGlitches = 0
+        }
+
+        fun filter(frame: PoseFrame): PoseFrame {
+            if (frame.landmarks.isEmpty()) {
+                val prev = lastCleanFrame
+                if (locked && prev != null && consecutiveGlitches < maxHoldFrames) {
+                    consecutiveGlitches++
+                    return prev.copy(
+                        timestampMs = frame.timestampMs,
+                        inferenceMs = frame.inferenceMs,
+                        isIdleSkipped = false
+                    )
+                }
+                return frame
+            }
+            val lHip = frame.landmarks[BodyLandmark.LEFT_HIP]
+            val rHip = frame.landmarks[BodyLandmark.RIGHT_HIP]
+            val lSh = frame.landmarks[BodyLandmark.LEFT_SHOULDER]
+            val rSh = frame.landmarks[BodyLandmark.RIGHT_SHOULDER]
+            if (lHip == null || rHip == null || lSh == null || rSh == null ||
+                !lHip.x.isFinite() || !rHip.x.isFinite() || !lHip.y.isFinite() || !rHip.y.isFinite() ||
+                !lSh.y.isFinite() || !rSh.y.isFinite()
+            ) {
+                return frame
+            }
+            val hipX = 0.5f * (lHip.x + rHip.x)
+            val hipY = 0.5f * (lHip.y + rHip.y)
+            val shY = 0.5f * (lSh.y + rSh.y)
+            val torsoPx = max(abs(hipY - shY), PoseFrame.MIN_TORSO_PX)
+
+            if (!locked) {
+                emaHipX = hipX
+                emaHipY = hipY
+                emaTorsoPx = torsoPx
+                lastCleanFrame = frame
+                consecutiveGlitches = 0
+                locked = true
+                return frame
+            }
+
+            val dist = hypot((hipX - emaHipX).toDouble(), (hipY - emaHipY).toDouble()).toFloat()
+            val frameDiag = max(frame.imageWidth, frame.imageHeight).coerceAtLeast(1).toFloat()
+            val allowedJump = max(emaTorsoPx * maxHipJumpTorsoRatio, frameDiag * maxHipJumpFrameRatio)
+            val scaleRatio = max(torsoPx / max(emaTorsoPx, 1f), emaTorsoPx / max(torsoPx, 1f))
+            val isTeleport = dist > allowedJump || scaleRatio > maxScaleRatio
+
+            if (isTeleport) {
+                consecutiveGlitches++
+                val prev = lastCleanFrame
+                if (consecutiveGlitches <= maxHoldFrames && prev != null) {
+                    return prev.copy(
+                        timestampMs = frame.timestampMs,
+                        inferenceMs = frame.inferenceMs,
+                        isIdleSkipped = false
+                    )
+                }
+                // Sustained repositioning (> maxHoldFrames): cleanly re-lock onto new athlete location
+                emaHipX = hipX
+                emaHipY = hipY
+                emaTorsoPx = torsoPx
+                lastCleanFrame = frame
+                consecutiveGlitches = 0
+                return frame
+            }
+
+            consecutiveGlitches = 0
+            emaHipX = emaAlpha * hipX + (1f - emaAlpha) * emaHipX
+            emaHipY = emaAlpha * hipY + (1f - emaAlpha) * emaHipY
+            emaTorsoPx = emaAlpha * torsoPx + (1f - emaAlpha) * emaTorsoPx
+            lastCleanFrame = frame
+            return frame
+        }
+    }
+
     data class CropRect(
         val left: Int,
         val top: Int,

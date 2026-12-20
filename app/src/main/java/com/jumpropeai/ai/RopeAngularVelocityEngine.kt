@@ -146,6 +146,7 @@ object RopeAngularVelocityEngine {
             val legWave = if (activePose != null) computeLegPhaseAt(activePose) else 0f
 
             var localNeuralProb = 0f
+            var localActiveProb = 0f
             var localCleanWhip = whipPeak
             if (neuralPredictions != null && neuralPredictions.size == poseFrames.size && poseFrames.isNotEmpty()) {
                 var pk = poseIdx
@@ -154,6 +155,13 @@ object RopeAngularVelocityEngine {
                         val np = neuralPredictions[pk]
                         if (np.combinedVarProb.isFinite() && np.combinedVarProb > localNeuralProb) {
                             localNeuralProb = np.combinedVarProb
+                        }
+                        val actP = max(
+                            if (np.activeSkippingProb.isFinite()) np.activeSkippingProb else 0f,
+                            if (np.combinedVarProb.isFinite()) np.combinedVarProb else 0f
+                        )
+                        if (actP > localActiveProb) {
+                            localActiveProb = actP
                         }
                         if (np.cleanWhipEnergy.isFinite()) {
                             val cw = (np.cleanWhipEnergy * 0.65f).coerceIn(0f, 1f)
@@ -164,6 +172,7 @@ object RopeAngularVelocityEngine {
                 }
             } else if (stepsInWin > 0.5f) {
                 localNeuralProb = (0.72f + 0.24f * whipPeak).coerceIn(0f, 0.99f)
+                localActiveProb = localNeuralProb
             }
             if (localNeuralProb >= 0.45f) {
                 neuralPeakSum += localNeuralProb
@@ -183,7 +192,7 @@ object RopeAngularVelocityEngine {
             val stepSps = (stepsInWin / winSec).coerceAtLeast(0f)
             val rawRopeRps = (turnsInWin / winSec).coerceAtLeast(0f)
             // Only dampen ropeRps when audio/vision are silent AND neural VAR is NOT confirming active skipping
-            val ropeRps = if (audioFlux.size >= 40 && rawRopeRps > 0.5f && whipPeak < 0.06f && !hasVisPass && localNeuralProb < 0.45f) {
+            val ropeRps = if (audioFlux.size >= 40 && rawRopeRps > 0.5f && whipPeak < 0.06f && !hasVisPass && localActiveProb < 0.45f) {
                 rawRopeRps * 0.45f
             } else {
                 rawRopeRps
@@ -224,7 +233,7 @@ object RopeAngularVelocityEngine {
             if (stepSps > peakStepSps) peakStepSps = stepSps
             if (ropeRps > peakRopeRps) peakRopeRps = ropeRps
 
-            val isTrip = stepSps >= 1.5f && ropeRps < stepSps * 0.50f && localNeuralProb < 0.40f
+            val isTrip = stepSps >= 1.5f && ropeRps < stepSps * 0.50f && localActiveProb < 0.40f
             points.add(
                 TelemetryChartPoint(
                     timeMs = tCenter,
