@@ -54,6 +54,7 @@ import com.jumpropeai.debug.ActiveLearningFixExporter
 import com.jumpropeai.debug.CorrectionLabel
 import com.jumpropeai.debug.PerfStats
 import com.jumpropeai.debug.DevBlackBox
+import com.jumpropeai.nativebridge.JumpvexNativeBridge
 import com.jumpropeai.debug.SessionDiagnosticLogger
 import com.jumpropeai.metrics.MetricsTracker
 import com.jumpropeai.metrics.RopeType
@@ -228,10 +229,12 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
     }.getOrDefault(ModelCalibrationMeta()).also { meta ->
         fusionEngine.updateCalibrationMeta(meta.threshold, meta.activeWeight)
         DevBlackBox.log(
-            pipe = "AI",
+            pipe = "CONFIG",
             event = "model_meta_loaded",
             details = mapOf(
                 "version" to meta.modelVersion,
+                "schemaSha" to (meta.channelSchemaSha256?.take(12) ?: "none"),
+                "numChannels" to FeatureFrame.NUM_CHANNELS,
                 "threshold" to meta.threshold,
                 "activeWeight" to meta.activeWeight,
                 "minRefractoryMs" to meta.minRefractoryMs,
@@ -239,8 +242,15 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
                 "minHipLift" to meta.minHipLift,
                 "minDistalConf" to meta.minDistalConf,
                 "minWristAct" to meta.minWristActivity,
+                "shuffleVetoScore" to meta.shuffleVetoScoreThreshold,
+                "shuffleVetoRatio" to meta.shuffleVetoMinRatio,
                 "studioGateThr" to meta.studioGlobalGateThreshold,
-                "miniVarEnabled" to meta.miniVarEnabled
+                "miniVarEnabled" to meta.miniVarEnabled,
+                "mvRopelessThr" to meta.miniVarRopelessVetoThreshold,
+                "mvMinEyeScale" to meta.miniVarMinEyeScaleConfidence,
+                "mvMaxEarsVeto" to meta.miniVarMaxEarsForVeto,
+                "mvStrongEyesThr" to meta.miniVarStrongEyesOverrideThreshold,
+                "mvStrongEyesScale" to meta.miniVarStrongEyesOverrideMinScale
             ),
             urgentFlush = true
         )
@@ -248,7 +258,21 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
     private val liveTemporalCore: TemporalCore = LiveTemporalLoader.loadBestLiveCore(
         openAsset = { path -> runCatching { application.applicationContext.assets.open(path) }.getOrNull() },
         failLoudOnError = false
-    )
+    ).also { core ->
+        DevBlackBox.log(
+            pipe = "JNI",
+            event = "runtime_engines_init",
+            details = mapOf(
+                "rustJniAvailable" to JumpvexNativeBridge.isAvailable(),
+                "liveModelId" to core.loadStatus.modelId,
+                "liveLoaded" to core.loadStatus.loaded,
+                "liveLoadMs" to core.loadStatus.loadMs,
+                "liveSchemaSha" to core.loadStatus.schemaHashHex.take(12),
+                "liveErr" to (core.loadStatus.errorReason ?: "none")
+            ),
+            urgentFlush = true
+        )
+    }
     private val liveGridFeature = FeatureFrame(
         timestampMs = 0L,
         channels = FloatArray(FeatureFrame.NUM_CHANNELS),
@@ -262,6 +286,8 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
     private val liveScaleCalibrator = PhysicalScaleCalibrator()
     private val sensorManager = application.applicationContext.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
     private var gravityListenerRegistered = false
+    private var lastLiveCandidateRejectedLogMs = 0L
+    private var lastAudioCaptureLogged: Boolean? = null
     private val gravitySensorListener = object : SensorEventListener {
         override fun onSensorChanged(event: SensorEvent) {
             if (event.values.size >= 3) {
@@ -545,6 +571,7 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
             )
         }
         if (next == SensorMode.POCKET_IMU && _uiState.value.isSessionRunning) {
+            DevBlackBox.logQuick("SENSOR", "pocket_imu_start", "trigger", "setSensorMode")
             pocketImuHost.start()
         }
         syncAudioCapture()
@@ -570,8 +597,10 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
         }
         pacemakerSynthesizer.configure(next, nextRpm)
         if (_uiState.value.isSessionRunning && next != PacemakerMode.OFF && nextRpm > 0) {
+            DevBlackBox.logQuick("AUDIO", "pacemaker_state", "active", true, "mode", next.name, "rpm", nextRpm)
             pacemakerSynthesizer.start()
         } else {
+            DevBlackBox.logQuick("AUDIO", "pacemaker_state", "active", false, "mode", next.name, "rpm", nextRpm)
             pacemakerSynthesizer.stop()
         }
         _uiState.update { it.copy(pacemakerMode = next, pacemakerRpm = nextRpm) }
@@ -934,6 +963,19 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
                 jumpsAccepted = decision.acceptedJumps
                 latestStyle = decision.jumpStyle
                 latestFingerprint = decision.fingerprint
+                if (DevBlackBox.isEnabled && jumpsAccepted == 0 && (nowMs - lastLiveCandidateRejectedLogMs) >= 1_000L) {
+                    lastLiveCandidateRejectedLogMs = nowMs
+                    DevBlackBox.log(
+                        pipe = "LIVE",
+                        event = "candidate_rejected",
+                        details = mapOf(
+                            "pVar" to liveNeural.combinedVarProb,
+                            "pActive" to liveNeural.activeSkippingProb,
+                            "amp" to candidate.amplitude,
+                            "whip" to liveNeural.cleanWhipEnergy
+                        )
+                    )
+                }
             } else if (result.jumpDetected) {
                 jumpsAccepted = 1
             }
@@ -1471,9 +1513,11 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
         WorkoutForegroundService.start(getApplication())
         syncAudioCapture()
         if (_uiState.value.sensorMode == SensorMode.POCKET_IMU) {
+            DevBlackBox.logQuick("SENSOR", "pocket_imu_start", "trigger", "startSession")
             pocketImuHost.start()
         }
         if (_uiState.value.pacemakerMode != PacemakerMode.OFF && _uiState.value.pacemakerRpm > 0) {
+            DevBlackBox.logQuick("AUDIO", "pacemaker_state", "active", true, "mode", _uiState.value.pacemakerMode.name, "rpm", _uiState.value.pacemakerRpm)
             pacemakerSynthesizer.configure(_uiState.value.pacemakerMode, _uiState.value.pacemakerRpm)
             pacemakerSynthesizer.start()
         }
@@ -2305,11 +2349,19 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
             } else {
                 null
             }
+            if (lastAudioCaptureLogged != true) {
+                lastAudioCaptureLogged = true
+                DevBlackBox.logQuick("AUDIO", "mic_capture", "active", true, "mode", state.sensorMode.name, "clap", clapCallback != null)
+            }
             stftAudioEngine.startLiveCapture(
                 onAudioOnlyJump = audioOnlyCallback,
                 onDoubleClap = clapCallback
             )
         } else {
+            if (lastAudioCaptureLogged == true) {
+                lastAudioCaptureLogged = false
+                DevBlackBox.logQuick("AUDIO", "mic_capture", "active", false, "mode", state.sensorMode.name)
+            }
             stftAudioEngine.stopLiveCapture()
         }
     }

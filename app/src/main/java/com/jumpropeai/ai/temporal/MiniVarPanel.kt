@@ -8,6 +8,7 @@ import android.graphics.Bitmap
 import com.jumpropeai.ai.BodyLandmark
 import com.jumpropeai.ai.PoseFrame
 import com.jumpropeai.ai.signal.FeatureFrame
+import com.jumpropeai.debug.DevBlackBox
 import com.jumpropeai.video.VideoContentFingerprint
 import java.io.File
 import java.io.RandomAccessFile
@@ -771,24 +772,50 @@ object MiniVarDecisionGate {
 
         val activeRefs = 1 + (if (hasEyes) 1 else 0) + (if (hasAudibleEars) 1 else 0)
         if (!meta.miniVarEnabled || (!hasEyes && !hasAudibleEars)) {
+            val earlyStatus = if (globalGateVeto) MiniVarStatus.ROPELESS_VETO else MiniVarStatus.POSE_ONLY
+            val earlyFused = if (globalGateVeto) min(pPose, validGate!!) else pPose
+            val earlyReason = if (globalGateVeto) {
+                "Global Gatekeeper Veto: clip-level motion does not match active jump rope"
+            } else {
+                ""
+            }
+            if (DevBlackBox.isEnabled) {
+                DevBlackBox.log(
+                    pipe = "AI",
+                    event = "minivar_formula_eval",
+                    details = mapOf(
+                        "path" to "POSE_ONLY",
+                        "status" to earlyStatus.name,
+                        "miniVarEnabled" to meta.miniVarEnabled,
+                        "triggerVeto" to globalGateVeto,
+                        "pPose" to pPose,
+                        "cEyes" to cEyes,
+                        "cEars" to cEars,
+                        "fused" to earlyFused,
+                        "globalGateProb" to (validGate ?: -1f),
+                        "globalGateThr" to meta.studioGlobalGateThreshold,
+                        "globalGateVeto" to globalGateVeto,
+                        "crops" to cropsSampled,
+                        "audioWins" to audioWindowsSampled,
+                        "usedCache" to usedCache,
+                        "reason" to earlyReason
+                    )
+                )
+            }
             return MiniVarSummary(
-                status = if (globalGateVeto) MiniVarStatus.ROPELESS_VETO else MiniVarStatus.POSE_ONLY,
+                status = earlyStatus,
                 poseProb = pPose,
                 handleProb = handleProb?.takeIf { it.isFinite() }?.coerceIn(0f, 1f),
                 eyeScaleConfidence = cEyes,
                 whipProb = whipProb?.takeIf { it.isFinite() }?.coerceIn(0f, 1f),
                 audioConfidence = cEars,
-                fusedProb = if (globalGateVeto) min(pPose, validGate!!) else pPose,
+                fusedProb = earlyFused,
                 activeReferees = 1,
                 ropelessVeto = globalGateVeto,
                 cropsSampled = cropsSampled,
                 audioWindowsSampled = audioWindowsSampled,
                 usedCache = usedCache,
-                vetoReason = if (globalGateVeto) {
-                    "Global Gatekeeper Veto: clip-level motion does not match active jump rope"
-                } else {
-                    ""
-                },
+                vetoReason = earlyReason,
                 globalGateProb = validGate
             )
         }
@@ -829,6 +856,40 @@ object MiniVarDecisionGate {
         } else {
             ""
         }
+        val finalFused = if (globalGateVeto) min(fused, validGate!!) else fused
+        if (DevBlackBox.isEnabled) {
+            DevBlackBox.log(
+                pipe = "AI",
+                event = "minivar_formula_eval",
+                details = mapOf(
+                    "path" to "FUSED_PANEL",
+                    "status" to status.name,
+                    "triggerVeto" to triggerVeto,
+                    "pPose" to pPose,
+                    "pEyes" to pEyes,
+                    "cEyes" to cEyes,
+                    "pEars" to pEars,
+                    "cEars" to cEars,
+                    "wPose" to wPose,
+                    "wEyes" to wEyes,
+                    "wEars" to wEars,
+                    "totalW" to totalW,
+                    "fusedRaw" to fused,
+                    "fusedFinal" to finalFused,
+                    "globalGateProb" to (validGate ?: -1f),
+                    "globalGateThr" to meta.studioGlobalGateThreshold,
+                    "globalGateVeto" to globalGateVeto,
+                    "eyesClearRopeless" to eyesClearRopeless,
+                    "earsAgreeOrUnavail" to earsAgreeOrUnavailable,
+                    "strongEyesOverride" to strongEyesOverride,
+                    "eyesVeto" to eyesVeto,
+                    "crops" to cropsSampled,
+                    "audioWins" to audioWindowsSampled,
+                    "usedCache" to usedCache,
+                    "reason" to reason
+                )
+            )
+        }
         return MiniVarSummary(
             status = status,
             poseProb = pPose,
@@ -836,7 +897,7 @@ object MiniVarDecisionGate {
             eyeScaleConfidence = cEyes,
             whipProb = if (hasAudibleEars) pEars else null,
             audioConfidence = cEars,
-            fusedProb = if (globalGateVeto) min(fused, validGate!!) else fused,
+            fusedProb = finalFused,
             activeReferees = activeRefs,
             ropelessVeto = triggerVeto,
             cropsSampled = cropsSampled,

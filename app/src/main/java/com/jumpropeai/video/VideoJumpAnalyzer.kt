@@ -717,6 +717,21 @@ class VideoJumpAnalyzer(private val context: Context) {
             val hasMiniVarModels = MiniVarOnnxRunner.hasAnyModelAsset(context)
             val miniVarCacheReady = !hasMiniVarModels ||
                 MiniVarCacheStore.isValidForFingerprint(miniVarCacheFile, expectedFingerprint = videoFingerprint)
+            val sidecarHit = cachedSidecar != null && cachedSidecar.features.isNotEmpty() &&
+                cachedPoses != null && cachedPoses.isNotEmpty() &&
+                miniVarCacheReady
+            if (DevBlackBox.isEnabled) {
+                DevBlackBox.log(
+                    pipe = "STORAGE",
+                    event = "sidecar_cache",
+                    details = mapOf(
+                        "hit" to sidecarHit,
+                        "feat" to (cachedSidecar?.features?.size ?: 0),
+                        "poses" to (cachedPoses?.size ?: 0),
+                        "mvCacheReady" to miniVarCacheReady
+                    )
+                )
+            }
             if (cachedSidecar != null && cachedSidecar.features.isNotEmpty() &&
                 cachedPoses != null && cachedPoses.isNotEmpty() &&
                 miniVarCacheReady
@@ -2339,6 +2354,7 @@ class VideoJumpAnalyzer(private val context: Context) {
             var onnxTemporals: List<TemporalOutput> = emptyList()
             ensureActive()
             var studioGlobalGateProb: Float? = null
+            val onnxStageStartNs = if (DevBlackBox.isEnabled) System.nanoTime() else 0L
             val biNeuralPreds = if (!effectiveShuffle && useHeavyVar && collectedFeatures.isNotEmpty() &&
                 (collectedPoses.isNotEmpty() || usedSidecarFastPath)
             ) {
@@ -2533,6 +2549,32 @@ class VideoJumpAnalyzer(private val context: Context) {
                             onnxPeaks.add(ev.timestampMs)
                             subPeaks.add(ev.subFrameTimestampMs)
                         }
+                    }
+                    if (DevBlackBox.isEnabled) {
+                        val onnxWallMs = if (onnxStageStartNs > 0L) (System.nanoTime() - onnxStageStartNs) / 1_000_000L else 0L
+                        DevBlackBox.log(
+                            pipe = "STUDIO",
+                            event = "onnx_decoder_formula",
+                            details = mapOf(
+                                "onnxLoaded" to studioOnnxPrimaryLoaded,
+                                "onnxMs" to onnxWallMs,
+                                "ortThreads" to ortIntraThreads,
+                                "inFrames" to onnxInputFeatures.size,
+                                "outTemp" to onnxTemporals.size,
+                                "globalGateProb" to (studioGlobalGateProb ?: -1f),
+                                "gateThr" to calibMeta.studioGlobalGateThreshold,
+                                "scaleLocked" to studioScaleCalibrator.isLocked,
+                                "decodedJumps" to onnxPeaks.size,
+                                "decodedTrips" to neuralTripCount,
+                                "thr" to calibMeta.threshold,
+                                "activeW" to activeW,
+                                "minRefrMs" to calibMeta.minRefractoryMs,
+                                "minKinLift" to calibMeta.minKinematicLift,
+                                "minHipLift" to calibMeta.minHipLift,
+                                "minDistalConf" to calibMeta.minDistalConf,
+                                "minWristAct" to calibMeta.minWristActivity
+                            )
+                        )
                     }
                     if (subPeaks.isNotEmpty()) onnxSubFramePeaks = subPeaks
                     onnxPeaks
@@ -3372,7 +3414,8 @@ class VideoJumpAnalyzer(private val context: Context) {
             if (!currentCoroutineContext().isActive || totalMonoFrames < 1024L) emptyList() else (streamSession?.finish() ?: emptyList())
         } catch (ce: kotlinx.coroutines.CancellationException) {
             throw ce
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            DevBlackBox.logError("AUDIO", "video_audio_extract", e)
             emptyList()
         } finally {
             runCatching { codec?.stop() }
