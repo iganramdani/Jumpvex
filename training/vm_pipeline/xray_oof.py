@@ -509,6 +509,340 @@ def format_xray_table(report: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+
+DEFAULT_XRAY_THRESHOLDS: tuple[float, ...] = (0.45, 0.55, 0.65, 0.75, 0.80, 0.85)
+
+
+def paired_bootstrap_compare(
+    gt_counts: np.ndarray,
+    err_base: np.ndarray,
+    err_new: np.ndarray,
+    fp_base: np.ndarray,
+    fp_new: np.ndarray,
+    *,
+    n_bootstrap: int = 2000,
+    n_perm: int = 2000,
+    seed: int = 42,
+) -> dict[str, Any]:
+    """Paired non-parametric bootstrap 95% CI + sign-flip permutation test on per-video deltas.
+
+    Guards against small-N Winner's Curse and single-video seed luck when comparing a candidate
+    against the reigning champion on identical OOF videos.
+    """
+    gt = np.asarray(gt_counts, dtype=np.float64).ravel()
+    eb = np.asarray(err_base, dtype=np.float64).ravel()
+    en = np.asarray(err_new, dtype=np.float64).ravel()
+    fb = np.asarray(fp_base, dtype=np.float64).ravel()
+    fn = np.asarray(fp_new, dtype=np.float64).ravel()
+    n = int(gt.size)
+    if n == 0 or not (eb.size == en.size == fb.size == fn.size == n):
+        return {"videos": 0, "stat_verdict": "INSUFFICIENT_DATA"}
+
+    def _strict_pct(g_arr: np.ndarray, e_arr: np.ndarray) -> float:
+        s_gt = float(np.sum(g_arr))
+        if s_gt <= 0.0:
+            return 0.0
+        return max(0.0, 100.0 * (1.0 - float(np.sum(e_arr)) / s_gt))
+
+    obs_base_strict = _strict_pct(gt, eb)
+    obs_new_strict = _strict_pct(gt, en)
+    obs_d_strict = obs_new_strict - obs_base_strict
+    obs_d_fp = int(np.sum(fn) - np.sum(fb))
+
+    # Per-video paired error reduction: positive means new model has lower error than baseline.
+    per_vid_err_gain = eb - en
+    wins = int(np.sum(per_vid_err_gain > 0))
+    losses = int(np.sum(per_vid_err_gain < 0))
+    ties = n - wins - losses
+
+    rng = np.random.default_rng(int(seed))
+    boot_d_strict = np.empty(int(n_bootstrap), dtype=np.float64)
+    boot_d_fp = np.empty(int(n_bootstrap), dtype=np.float64)
+    for b in range(int(n_bootstrap)):
+        idx = rng.integers(0, n, size=n)
+        g_b = gt[idx]
+        s_gt = float(np.sum(g_b))
+        if s_gt > 0.0:
+            sb = max(0.0, 100.0 * (1.0 - float(np.sum(eb[idx])) / s_gt))
+            sn = max(0.0, 100.0 * (1.0 - float(np.sum(en[idx])) / s_gt))
+            boot_d_strict[b] = sn - sb
+        else:
+            boot_d_strict[b] = 0.0
+        boot_d_fp[b] = float(np.sum(fn[idx]) - np.sum(fb[idx]))
+
+    ci_lo, ci_hi = np.percentile(boot_d_strict, [2.5, 97.5])
+    fp_ci_lo, fp_ci_hi = np.percentile(boot_d_fp, [2.5, 97.5])
+    prob_win = float(np.mean(boot_d_strict > 0.0))
+
+    # Two-sided paired sign-flip permutation test on per-video error reduction.
+    obs_mean_gain = float(np.mean(per_vid_err_gain))
+    if np.all(per_vid_err_gain == 0.0):
+        perm_p = 1.0
+    else:
+        signs = rng.choice(np.array([-1.0, 1.0]), size=(int(n_perm), n))
+        perm_means = np.mean(signs * per_vid_err_gain[None, :], axis=1)
+        perm_p = float((1 + int(np.sum(np.abs(perm_means) >= abs(obs_mean_gain)))) / (1 + int(n_perm)))
+
+    if ci_lo > 0.0 and perm_p < 0.05:
+        verdict = "SIGNIFICANT_WIN"
+    elif ci_hi < 0.0 and perm_p < 0.05:
+        verdict = "SIGNIFICANT_REGRESSION"
+    elif obs_d_strict > 0.25 and prob_win >= 0.70:
+        verdict = "DIRECTIONAL_WIN"
+    elif obs_d_strict < -0.25 and prob_win <= 0.30:
+        verdict = "DIRECTIONAL_REGRESSION"
+    else:
+        verdict = "NOISE_TIE"
+
+    return {
+        "videos": n,
+        "base_strict_acc": round(obs_base_strict, 2),
+        "new_strict_acc": round(obs_new_strict, 2),
+        "delta_strict_pp": round(obs_d_strict, 2),
+        "delta_strict_ci95": [round(float(ci_lo), 2), round(float(ci_hi), 2)],
+        "prob_strict_win": round(prob_win, 4),
+        "perm_p_value": round(perm_p, 4),
+        "delta_fp": obs_d_fp,
+        "delta_fp_ci95": [round(float(fp_ci_lo), 1), round(float(fp_ci_hi), 1)],
+        "video_wtl": {"wins": wins, "ties": ties, "losses": losses},
+        "stat_verdict": verdict,
+    }
+
+
+def _eval_per_video_metrics(
+    prepared: list[Any],
+    candidate: Any,
+    neg_intervals: dict[str, list[tuple[int, int]]],
+    cal_mod: Any,
+) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    for rec in prepared:
+        peaks = cal_mod.accepted_peaks(rec, candidate)
+        pred = len(peaks)
+        gt = int(rec.gt_jumps)
+        err = abs(pred - gt)
+        base = str(rec.name).removesuffix("#mlkit")
+        windows = neg_intervals.get(base, [])
+        neg_fp = 0
+        for pk in peaks:
+            ts_ms = int(rec.timestamps[pk])
+            if any(s <= ts_ms < e for s, e in windows):
+                neg_fp += 1
+        sess_scores = [np.asarray(sc, dtype=np.float64) for _, _, sc in (rec.sessions or []) if len(sc) > 0]
+        if sess_scores:
+            all_sc = np.concatenate(sess_scores)
+            agg_p95 = float(np.percentile(all_sc, 95))
+            agg_max = float(np.max(all_sc))
+        else:
+            agg_p95 = 0.0
+            agg_max = 0.0
+        rows.append(
+            {
+                "filename": base,
+                "gt": gt,
+                "pred": pred,
+                "abs_err": err,
+                "signed_err": pred - gt,
+                "neg_fp": neg_fp,
+                "has_neg_intervals": bool(windows),
+                "agg_p95": round(agg_p95, 4),
+                "agg_max": round(agg_max, 4),
+            }
+        )
+    return rows
+
+
+def compute_post_train_xray_v2(
+    prepared: list[Any],
+    neg_intervals: dict[str, list[tuple[int, int]]],
+    cal_mod: Any,
+    *,
+    baseline_prepared: list[Any] | None = None,
+    baseline_label: str = "champion",
+    thresholds: tuple[float, ...] = DEFAULT_XRAY_THRESHOLDS,
+    focus_threshold: float = 0.75,
+    n_bootstrap: int = 2000,
+    seed: int = 42,
+) -> dict[str, Any]:
+    """Mandatory Big-Tech Post-Train X-Ray v2 (multi-threshold sweep, domain slices, margin, paired bootstrap)."""
+    idx = list(range(len(prepared)))
+    has_base = baseline_prepared is not None and len(baseline_prepared) == len(prepared)
+
+    sweep_rows: list[dict[str, Any]] = []
+    for thr in thresholds:
+        cand = cal_mod.Candidate(float(thr), 0.012, 0.008, 0.30, 0.0)
+        res = cal_mod.score_records(prepared, idx, cand, neg_intervals)
+        row: dict[str, Any] = {
+            "threshold": round(float(thr), 2),
+            "strict_acc": round(float(res["strict_acc"]), 2),
+            "vol_acc": round(float(res["vol_acc"]), 2),
+            "negative_fp": int(res["negative_fp"]),
+        }
+        if has_base:
+            bres = cal_mod.score_records(baseline_prepared, idx, cand, neg_intervals)
+            row["base_strict_acc"] = round(float(bres["strict_acc"]), 2)
+            row["base_vol_acc"] = round(float(bres["vol_acc"]), 2)
+            row["base_negative_fp"] = int(bres["negative_fp"])
+            row["delta_strict_pp"] = round(row["strict_acc"] - row["base_strict_acc"], 2)
+            row["delta_fp"] = row["negative_fp"] - row["base_negative_fp"]
+        sweep_rows.append(row)
+
+    focus_cand = cal_mod.Candidate(float(focus_threshold), 0.012, 0.008, 0.30, 0.0)
+    vid_rows = _eval_per_video_metrics(prepared, focus_cand, neg_intervals, cal_mod)
+
+    pos_rows = [r for r in vid_rows if r["gt"] > 0]
+    pos_high = [r for r in pos_rows if r["gt"] >= 40]
+    pos_short = [r for r in pos_rows if 0 < r["gt"] < 40]
+    neg_rows = [r for r in vid_rows if r["gt"] == 0]
+    pause_rows = [r for r in pos_rows if r["has_neg_intervals"]]
+
+    def _slice_acc(rows_in: list[dict[str, Any]]) -> dict[str, Any]:
+        s_gt = sum(r["gt"] for r in rows_in)
+        s_pr = sum(r["pred"] for r in rows_in)
+        s_err = sum(r["abs_err"] for r in rows_in)
+        strict, vol = cal_mod.count_accuracies(s_gt, s_pr, s_err)
+        return {
+            "videos": len(rows_in),
+            "total_gt": s_gt,
+            "total_pred": s_pr,
+            "strict_acc": round(float(strict), 2),
+            "vol_acc": round(float(vol), 2),
+        }
+
+    dead_positives = [
+        {"filename": r["filename"], "gt": r["gt"], "agg_p95": r["agg_p95"]}
+        for r in pos_rows
+        if r["gt"] >= 20 and r["pred"] == 0
+    ]
+    zero_fp_negs = sum(1 for r in neg_rows if r["neg_fp"] == 0 and r["pred"] == 0)
+    pos_agg95_med = _safe_median([r["agg_p95"] for r in pos_rows]) or 0.0
+    neg_aggmax_med = _safe_median([r["agg_max"] for r in neg_rows]) or 0.0
+
+    slices: dict[str, Any] = {
+        "positive_all": {**_slice_acc(pos_rows), "dead_positives_gt20": len(dead_positives)},
+        "positive_high_vol_ge40": _slice_acc(pos_high),
+        "positive_short_burst_lt40": _slice_acc(pos_short),
+        "zero_jump_neg_all": {
+            "videos": len(neg_rows),
+            "total_fp": sum(r["neg_fp"] for r in neg_rows),
+            "total_pred_peaks": sum(r["pred"] for r in neg_rows),
+            "zero_fp_videos": zero_fp_negs,
+            "zero_fp_rate_pct": round(100.0 * zero_fp_negs / max(1, len(neg_rows)), 1),
+            "worst_single_fp": max((r["neg_fp"] for r in neg_rows), default=0),
+        },
+        "pause_in_pos": {
+            "videos": len(pause_rows),
+            "total_pause_fp": sum(r["neg_fp"] for r in pause_rows),
+        },
+    }
+
+    margin_diag = {
+        "pos_agg_p95_median": pos_agg95_med,
+        "neg_agg_max_median": neg_aggmax_med,
+        "pos_neg_margin": round(pos_agg95_med - neg_aggmax_med, 4),
+    }
+
+    paired_stats: dict[str, Any] | None = None
+    top_offenders_delta: list[dict[str, Any]] = []
+    if has_base:
+        base_rows = _eval_per_video_metrics(baseline_prepared, focus_cand, neg_intervals, cal_mod)
+        paired_stats = paired_bootstrap_compare(
+            np.array([r["gt"] for r in vid_rows], dtype=np.float64),
+            np.array([r["abs_err"] for r in base_rows], dtype=np.float64),
+            np.array([r["abs_err"] for r in vid_rows], dtype=np.float64),
+            np.array([r["neg_fp"] for r in base_rows], dtype=np.float64),
+            np.array([r["neg_fp"] for r in vid_rows], dtype=np.float64),
+            n_bootstrap=n_bootstrap,
+            seed=seed,
+        )
+        b_map = {r["filename"]: r for r in base_rows}
+        n_map = {r["filename"]: r for r in vid_rows}
+        all_fns = sorted(
+            [fn for fn in (set(b_map) | set(n_map)) if b_map[fn]["neg_fp"] > 0 or n_map[fn]["neg_fp"] > 0],
+            key=lambda fn: -(b_map[fn]["neg_fp"] + n_map[fn]["neg_fp"]),
+        )[:12]
+        for fn in all_fns:
+            bf, nf = b_map[fn]["neg_fp"], n_map[fn]["neg_fp"]
+            top_offenders_delta.append({"filename": fn, "base_fp": bf, "new_fp": nf, "delta_fp": nf - bf})
+
+    top_pos_errors = sorted(pos_rows, key=lambda r: -r["abs_err"])[:8]
+    top_neg_offenders = sorted([r for r in vid_rows if r["neg_fp"] > 0], key=lambda r: -r["neg_fp"])[:10]
+
+    return {
+        "schema_version": "xray_v2.0",
+        "videos_scored": len(vid_rows),
+        "focus_threshold": round(float(focus_threshold), 2),
+        "baseline_label": baseline_label if has_base else None,
+        "threshold_sweep": sweep_rows,
+        "domain_slices": slices,
+        "confidence_margin": margin_diag,
+        "dead_positives": dead_positives,
+        "top_pos_errors": [
+            {"filename": r["filename"], "gt": r["gt"], "pred": r["pred"], "signed_err": r["signed_err"]}
+            for r in top_pos_errors
+        ],
+        "top_neg_offenders": [
+            {"filename": r["filename"], "neg_fp": r["neg_fp"], "gt": r["gt"], "agg_max": r["agg_max"]}
+            for r in top_neg_offenders
+        ],
+        "paired_bootstrap_at_focus": paired_stats,
+        "top_offenders_delta_at_focus": top_offenders_delta,
+    }
+
+
+def format_post_train_xray_v2(report: dict[str, Any]) -> str:
+    """Format compact Post-Train X-Ray v2 report for Colab/Kaggle stdout and run.log."""
+    n_vids = report.get("videos_scored", 0)
+    f_thr = report.get("focus_threshold", 0.75)
+    base_lbl = report.get("baseline_label")
+    lines = [f"=== MANDATORY POST-TRAIN X-RAY v2 ({n_vids} vids | focus@{f_thr:.2f}) ==="]
+    if base_lbl:
+        lines.append(f"thr  | {base_lbl[:8]:8s} Strict/FP | New Strict/Vol/FP     | dStrict   dFP")
+        for r in report.get("threshold_sweep", []):
+            lines.append(
+                f"{r['threshold']:.2f} | {r['base_strict_acc']:6.2f}% / {r['base_negative_fp']:3d}FP"
+                f" | {r['strict_acc']:5.2f}/{r['vol_acc']:5.2f}/{r['negative_fp']:3d}FP"
+                f" | {r['delta_strict_pp']:+6.2f}pp {r['delta_fp']:+4d}"
+            )
+    else:
+        lines.append("thr  | StrictAcc | VolAcc  | NegFP")
+        for r in report.get("threshold_sweep", []):
+            lines.append(f"{r['threshold']:.2f} | {r['strict_acc']:8.2f}% | {r['vol_acc']:6.2f}% | {r['negative_fp']:5d}")
+
+    sl = report.get("domain_slices", {})
+    pa = sl.get("positive_all", {})
+    ph = sl.get("positive_high_vol_ge40", {})
+    ps = sl.get("positive_short_burst_lt40", {})
+    zn = sl.get("zero_jump_neg_all", {})
+    pp = sl.get("pause_in_pos", {})
+    mg = report.get("confidence_margin", {})
+    lines.append(
+        f"-- SLICES @{f_thr:.2f}: PosAll={pa.get('strict_acc', 0):.2f}% (n={pa.get('videos', 0)}, dead={pa.get('dead_positives_gt20', 0)}) | "
+        f"HighVol>=40={ph.get('strict_acc', 0):.2f}% (n={ph.get('videos', 0)}) | "
+        f"Short<40={ps.get('strict_acc', 0):.2f}% (n={ps.get('videos', 0)})"
+    )
+    lines.append(
+        f"-- NEGATIVES @{f_thr:.2f}: ZeroJumpNeg={zn.get('total_fp', 0)}FP (0-FP={zn.get('zero_fp_videos', 0)}/{zn.get('videos', 0)}={zn.get('zero_fp_rate_pct', 0):.1f}%, max={zn.get('worst_single_fp', 0)}) | "
+        f"PauseInPos={pp.get('total_pause_fp', 0)}FP | Margin(PosP95-NegMax)={mg.get('pos_neg_margin', 0):+.4f}"
+    )
+
+    pb = report.get("paired_bootstrap_at_focus")
+    if pb:
+        ci = pb.get("delta_strict_ci95", [0.0, 0.0])
+        wtl = pb.get("video_wtl", {})
+        lines.append(
+            f"-- PAIRED BOOTSTRAP @{f_thr:.2f} vs {base_lbl}: dStrict={pb['delta_strict_pp']:+.2f}pp "
+            f"95%CI=[{ci[0]:+.2f}, {ci[1]:+.2f}] P(win)={pb['prob_strict_win']:.3f} p={pb['perm_p_value']:.4f} "
+            f"dFP={pb['delta_fp']:+d} W/T/L={wtl.get('wins', 0)}/{wtl.get('ties', 0)}/{wtl.get('losses', 0)} "
+            f"=> [{pb['stat_verdict']}]"
+        )
+    deltas = report.get("top_offenders_delta_at_focus") or []
+    if deltas:
+        lines.append(f"-- TOP OFFENDERS @{f_thr:.2f} ({base_lbl} -> New):")
+        for d in deltas[:8]:
+            lines.append(f"  {d['filename'][:38]:38s}: {d['base_fp']:2d} -> {d['new_fp']:2d} ({d['delta_fp']:+d})")
+    return "\n".join(lines)
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--oof-scores", type=Path, required=True)

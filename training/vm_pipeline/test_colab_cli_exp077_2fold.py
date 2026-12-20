@@ -165,14 +165,14 @@ class TestColabCliExp077(unittest.TestCase):
     def test_ast_cross_module_symbol_integrity(self) -> None:
         src_path = SCRIPT_DIR / "colab_cli_exp077_2fold.py"
         tree = ast.parse(src_path.read_text(encoding="utf-8"))
-        local_modules = {"calibrate_ai08", "extra_train_gate0_filter", "train_v20"}
+        local_modules = {"calibrate_ai08", "extra_train_gate0_filter", "train_v20", "xray_oof"}
         aliases: dict[str, str] = {}
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 for a in node.names:
                     if a.name in local_modules:
                         aliases[a.asname or a.name] = a.name
-        self.assertEqual(len(aliases), 3)
+        self.assertEqual(len(aliases), 4)
         for node in ast.walk(tree):
             if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
                 if node.value.id in aliases:

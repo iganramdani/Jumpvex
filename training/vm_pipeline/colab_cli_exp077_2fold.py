@@ -287,6 +287,34 @@ def merge_additive_hard_neg_items(
     return merged, updated_seen, stats
 
 
+def _load_champion_baseline_prepared(
+    jumpvex_drive_root: pathlib.Path,
+    fold_indices: list[int],
+    arm_val_recs: list[dict[str, Any]],
+    cal_mod: Any,
+) -> tuple[list[Any] | None, str]:
+    """Auto-locate reigning champion OOF on Drive for paired Post-Train X-Ray v2 comparison."""
+    candidates = [
+        ("exp075a", jumpvex_drive_root / "experiments" / "exp075" / "exp075a"),
+        ("exp075a", jumpvex_drive_root / "experiments" / "exp075_5fold_release"),
+    ]
+    needed_names = {str(r["name"]) for r in arm_val_recs if not str(r["name"]).endswith("#mlkit")}
+    if not needed_names:
+        return None, "champion"
+    for label, cand_dir in candidates:
+        fold_files = [cand_dir / f"oof_fold_{k}.npz" for k in fold_indices]
+        if not all(fp.is_file() for fp in fold_files):
+            continue
+        base_logits: dict[str, np.ndarray] = {}
+        for fp in fold_files:
+            with np.load(fp, allow_pickle=False) as zf:
+                for k in zf.files:
+                    base_logits[k] = np.asarray(zf[k], dtype=np.float32)
+        if needed_names.issubset(base_logits.keys()):
+            return cal_mod.prepare_records(arm_val_recs, session=None, oof_logits=base_logits), label
+    return None, "champion"
+
+
 def main() -> int:
     import torch
 
@@ -358,6 +386,7 @@ def main() -> int:
     import calibrate_ai08 as cal
     import extra_train_gate0_filter as g0
     import train_v20 as tv
+    import xray_oof as xoof
 
     def _kaggle_fetch_kernel_file(slug: str, filename: str, dst: pathlib.Path) -> pathlib.Path:
         if dst.is_file():
@@ -784,6 +813,19 @@ def main() -> int:
             "E_fp2_strict_ge_74": bool(fp2_best and fp2_best["strict_acc"] >= 74.0),
             "F_villain_fp_le_6": villain_fp["combined"] <= 6,
         }
+        baseline_prepared, baseline_label = _load_champion_baseline_prepared(
+            jumpvex_drive_root, fast_fail_folds, arm_val_recs, cal
+        )
+        xray_v2 = xoof.compute_post_train_xray_v2(
+            prepared,
+            neg_intervals,
+            cal,
+            baseline_prepared=baseline_prepared,
+            baseline_label=baseline_label,
+        )
+        _atomic_write_json(arm_out / "xray_v2_report.json", xray_v2)
+        print("\n" + xoof.format_post_train_xray_v2(xray_v2), flush=True)
+
         verdict_all[arm_name] = {
             "videos_scored": len(prepared),
             "ub_best": {k: v for k, v in (ub_best or {}).items() if k != "offenders"},
@@ -794,6 +836,13 @@ def main() -> int:
             "fold_best_epoch": b_eps,
             "gates": gates,
             "gates_passed": sum(1 for v in gates.values() if v),
+            "xray_v2_summary": {
+                "focus_threshold": xray_v2["focus_threshold"],
+                "baseline_label": xray_v2["baseline_label"],
+                "confidence_margin": xray_v2["confidence_margin"],
+                "dead_positives_count": len(xray_v2["dead_positives"]),
+                "paired_bootstrap_at_focus": xray_v2["paired_bootstrap_at_focus"],
+            },
         }
 
     verdict_path = out_root / "exp077a_additive_2fold_verdict.json"
