@@ -414,8 +414,8 @@ def main(argv: list[str] | None = None) -> int:
         clip_tmp = tmp_root / f"c_{idx:04d}"
         clip_tmp.mkdir(parents=True, exist_ok=True)
         try:
-            tsv_path = clip_tmp / f"{name}.tsv"
-            wav_path = clip_tmp / f"{name}.wav"
+            tsv_path = clip_tmp / f"{local_vid.stem}.tsv"
+            wav_path = clip_tmp / f"{local_vid.stem}.wav"
 
             base_h.extract_wav_16k(local_vid, wav_path, max_duration_s=args.max_duration_s)
             eff_w, eff_h, n_valid, valid_ratio = base_h.extract_pose_tsv_from_video(
@@ -447,6 +447,7 @@ def main(argv: list[str] | None = None) -> int:
                 whip_prob=var23["ref3_whip_prob"],
                 audio_confidence=var23["ref3_audio_conf"],
                 dinoraft_prob=dinoraft_prob,
+                require_mandatory_referees=True,
             )
 
             passed, gate_reason = hn_shard.evaluate_hard_negative_binary_gate(
