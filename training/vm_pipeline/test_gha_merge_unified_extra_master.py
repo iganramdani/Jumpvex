@@ -50,6 +50,13 @@ class TestGhaMergeUnifiedExtraMaster(unittest.TestCase):
                 {"name": "holdout_leak_clip", "ts": t, "feats": f, "gt_jumps": 8, "is_ijrc": 0, "has_3d": 0},
             ]
             ep.write_features_v18_jvxbin(root / "src_pos" / "extra_train_master.jvxbin", pos_recs)
+            (root / "src_pos" / "extra_train_master_manifest.json").write_text(
+                json.dumps({"clips": [
+                    {"name": "pos_clip_1", "var_audit": {"pose_prob": 0.92, "ref2_handle_prob": 0.87, "ref4_dinoraft_prob": 0.91, "verdict": "GOLD_POSITIVE"}},
+                    {"name": "holdout_leak_clip", "var_audit": {"pose_prob": 0.90, "ref2_handle_prob": 0.84, "ref4_dinoraft_prob": 0.90, "verdict": "GOLD_POSITIVE"}},
+                ]}),
+                encoding="utf-8",
+            )
             np.savez_compressed(
                 root / "src_pos" / "extra_train_master_targets.npz",
                 pos_clip_1=np.ones(60, dtype=np.float32) * 0.5,
@@ -61,6 +68,13 @@ class TestGhaMergeUnifiedExtraMaster(unittest.TestCase):
                 {"name": "pos_clip_1", "ts": t, "feats": f, "gt_jumps": 10, "is_ijrc": 0, "has_3d": 0},  # dup!
             ]
             ep.write_features_v18_jvxbin(root / "src_neg" / "extra_train_v2_hn_jvf8_24ch.jvxbin", neg_recs)
+            (root / "src_neg" / "extra_train_v2_hn_manifest.json").write_text(
+                json.dumps({"clips": [
+                    {"stem": "hn_clip_1", "ref1_pose_prob": 0.15, "ref2_handle_prob": 0.05, "ref4_dinoraft_prob": 0.06, "var_verdict": "GOLD_HARD_NEGATIVE"},
+                    {"stem": "pos_clip_1", "ref1_pose_prob": 0.92, "ref2_handle_prob": 0.87, "ref4_dinoraft_prob": 0.91, "var_verdict": "GOLD_POSITIVE"},
+                ]}),
+                encoding="utf-8",
+            )
             np.savez_compressed(
                 root / "src_neg" / "extra_train_v2_hn_targets.npz",
                 hn_clip_1=np.zeros(60, dtype=np.float32),

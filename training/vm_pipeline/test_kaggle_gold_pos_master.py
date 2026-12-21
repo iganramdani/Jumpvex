@@ -89,6 +89,19 @@ class TestGoldPosVarAndMasterMerger(unittest.TestCase):
         self.assertFalse(ok_veto)
         self.assertIn("VAR_", reason)
 
+        # Missing Ref2 (wrist handle) MUST fail binary gate even if Ref1 + Ref4 are high
+        dec_no_ref2 = var4_mod.evaluate_clip_4ref(
+            pose_prob=phys["pose_prob"],
+            handle_prob=None,
+            scale_confidence=0.0,
+            whip_prob=0.80,
+            audio_confidence=0.9,
+            dinoraft_prob=0.95,
+        )
+        ok_no_ref2, reason_no_ref2 = pos_shard.evaluate_gold_positive_binary_gate(dec_no_ref2, phys)
+        self.assertFalse(ok_no_ref2)
+        self.assertIn("MISSING_MANDATORY_REFEREE(ref2_handle)", reason_no_ref2)
+
     def test_unified_master_append_merge_dedup_and_zero_leak(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             inp = Path(td) / "kaggle_input"
@@ -109,6 +122,13 @@ class TestGoldPosVarAndMasterMerger(unittest.TestCase):
                     {"name": "holdout_secret.mp4", "ts": ts, "feats": feats, "gt_jumps": 0, "is_ijrc": 0, "has_3d": 1},
                 ],
             )
+            (hn_dir / "extra_train_v2_hn_manifest.json").write_text(
+                json.dumps({"clips": [
+                    {"stem": "dance_footwork_hn__c1.mp4", "ref1_pose_prob": 0.12, "ref2_handle_prob": 0.08, "ref4_dinoraft_prob": 0.05, "var_verdict": "GOLD_HARD_NEGATIVE"},
+                    {"stem": "holdout_secret.mp4", "ref1_pose_prob": 0.10, "ref2_handle_prob": 0.05, "ref4_dinoraft_prob": 0.04, "var_verdict": "GOLD_HARD_NEGATIVE"},
+                ]}),
+                encoding="utf-8",
+            )
             (hn_dir / "extra_train_v2_hn_quarantine.json").write_text(
                 json.dumps({"clips": [{"name": "workoutfitness_hn__q1.mp4", "reason": "REF2_EYES"}]}),
                 encoding="utf-8",
@@ -120,7 +140,16 @@ class TestGoldPosVarAndMasterMerger(unittest.TestCase):
                 [
                     {"name": "ucf101_jumprope_pos__g1.avi", "ts": ts, "feats": feats, "gt_jumps": 14, "is_ijrc": 0, "has_3d": 1},
                     {"name": "dance_footwork_hn__c1.mp4", "ts": ts, "feats": feats, "gt_jumps": 0, "is_ijrc": 0, "has_3d": 1},
+                    {"name": "k700_bad_no_ref2.mp4", "ts": ts, "feats": feats, "gt_jumps": 15, "is_ijrc": 0, "has_3d": 1},
                 ],
+            )
+            (pos_dir / "pos_shard_0_manifest.json").write_text(
+                json.dumps({"clips": [
+                    {"name": "ucf101_jumprope_pos__g1.avi", "var_audit": {"pose_prob": 0.94, "ref2_handle_prob": 0.89, "ref4_dinoraft_prob": 0.93, "verdict": "GOLD_POSITIVE"}},
+                    {"name": "dance_footwork_hn__c1.mp4", "var_audit": {"pose_prob": 0.12, "ref2_handle_prob": 0.08, "ref4_dinoraft_prob": 0.05, "verdict": "GOLD_HARD_NEGATIVE"}},
+                    {"name": "k700_bad_no_ref2.mp4", "var_audit": {"pose_prob": 0.95, "ref2_handle_prob": None, "ref4_dinoraft_prob": 0.92, "verdict": "GOLD_POSITIVE"}},
+                ]}),
+                encoding="utf-8",
             )
             np.savez_compressed(
                 pos_dir / "pos_shard_0_targets.npz",
@@ -134,7 +163,8 @@ class TestGoldPosVarAndMasterMerger(unittest.TestCase):
             self.assertEqual(mf["gold_hard_negative_clips"], 1)
             self.assertEqual(mf["skipped_dup"], 1)
             self.assertEqual(mf["skipped_leak"], 1)
-            self.assertEqual(mf["quarantined_total"], 1)
+            self.assertEqual(mf["skipped_missing_referee"], 1)
+            self.assertEqual(mf["quarantined_total"], 2)
 
             recs = master_merge.read_jvf8_24ch(out / "extra_train_master.jvxbin")
             self.assertEqual(len(recs), 2)

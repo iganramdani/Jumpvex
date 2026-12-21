@@ -118,10 +118,40 @@ def discover_master_input_bins(input_root: Path) -> list[Path]:
     return found
 
 
+def _check_mandatory_referees_meta(meta: dict[str, Any]) -> tuple[bool, str]:
+    """Fail-closed check requiring Ref1 (Pose) + Ref2 (Wrist Handle) + Ref4 (DINO+RAFT)."""
+    if not isinstance(meta, dict) or not meta:
+        return False, "MERGE_MISSING_VAR_AUDIT"
+    va = meta.get("var_audit")
+    if isinstance(va, dict):
+        p1 = va.get("pose_prob")
+        p2 = va.get("ref2_handle_prob")
+        p4 = va.get("ref4_dinoraft_prob")
+        verdict = va.get("verdict") or va.get("var_verdict")
+    else:
+        p1 = meta.get("ref1_pose_prob")
+        p2 = meta.get("ref2_handle_prob")
+        p4 = meta.get("ref4_dinoraft_prob")
+        verdict = meta.get("var_verdict") or meta.get("verdict")
+    missing = []
+    if p1 is None:
+        missing.append("ref1_pose")
+    if p2 is None:
+        missing.append("ref2_handle")
+    if p4 is None:
+        missing.append("ref4_dinoraft")
+    if missing:
+        return False, f"MERGE_MISSING_MANDATORY_REFEREE({','.join(missing)})"
+    if verdict is not None and str(verdict) not in ("GOLD_POSITIVE", "GOLD_HARD_NEGATIVE"):
+        return False, f"MERGE_NON_GOLD_VERDICT({verdict})"
+    return True, "OK"
+
+
 def merge_into_extra_train_master(
     input_root: Path,
     out_dir: Path,
     forbidden_stems: set[str] | None = None,
+    require_mandatory_referees: bool = True,
 ) -> dict[str, Any]:
     """Append-merge all discovered 100% SOP VAR bins & quarantine logs into extra_train_master.jvxbin."""
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -157,6 +187,7 @@ def merge_into_extra_train_master(
     skipped_dup = 0
     skipped_leak = 0
     skipped_quarantined = 0
+    skipped_missing_referee = 0
 
     for bp in bins:
         recs = read_jvf8_24ch(bp)
@@ -169,8 +200,10 @@ def merge_into_extra_train_master(
             try:
                 mf_raw = json.loads(mf_path.read_text(encoding="utf-8"))
                 for c in mf_raw.get("clips", []):
-                    if isinstance(c, dict) and c.get("name"):
-                        mf_by_name[str(c["name"])] = c
+                    if isinstance(c, dict):
+                        cname = c.get("name") or c.get("stem")
+                        if cname:
+                            mf_by_name[str(cname)] = c
             except Exception:
                 pass
 
@@ -186,6 +219,15 @@ def merge_into_extra_train_master(
             if name in quarantined_names:
                 skipped_quarantined += 1
                 continue
+
+            meta = mf_by_name.get(name, {})
+            if require_mandatory_referees:
+                ok_ref, ref_reason = _check_mandatory_referees_meta(meta)
+                if not ok_ref:
+                    skipped_missing_referee += 1
+                    quarantined_names.add(name)
+                    quarantined_clips.append({"name": name, "reason": ref_reason, "source_bin": bp.name})
+                    continue
 
             seen_names.add(name)
             gt_j = int(rec["gt_jumps"])
@@ -207,8 +249,7 @@ def merge_into_extra_train_master(
                 neg_clips += 1
                 tier = "GOLD_HARD_NEGATIVE"
 
-            meta = mf_by_name.get(name, {})
-            src_tag = str(meta.get("source_tag") or name.split("__", 1)[0])
+            src_tag = str(meta.get("source_tag") or meta.get("source_dataset") or name.split("__", 1)[0])
             source_counts[src_tag] = source_counts.get(src_tag, 0) + 1
             clip_meta_rows.append(
                 {
@@ -257,6 +298,8 @@ def merge_into_extra_train_master(
         "gold_hard_negative_clips": neg_clips,
         "total_frames": int(sum(len(r["ts"]) for r in merged_records)),
         "quarantined_total": len(quarantined_clips),
+        "require_mandatory_referees": bool(require_mandatory_referees),
+        "skipped_missing_referee": skipped_missing_referee,
         "skipped_dup": skipped_dup,
         "skipped_leak": skipped_leak,
         "skipped_quarantined": skipped_quarantined,

@@ -146,11 +146,31 @@ class TestKaggle5JobParallelHarvestV2(unittest.TestCase):
                     [{"name": stem, "ts": ts, "feats": feats, "gt_jumps": 0, "is_ijrc": 0, "has_3d": 0}],
                 )
                 (sdir / f"shard_{s}_manifest.json").write_text(
-                    json.dumps({"clips": [{"stem": stem, "source_dataset": "olympic_boxing_hn", "dur_s": 2.0}]}),
+                    json.dumps({"clips": [{
+                        "stem": stem,
+                        "source_dataset": "olympic_boxing_hn",
+                        "dur_s": 2.0,
+                        "ref1_pose_prob": 0.12,
+                        "ref2_handle_prob": 0.06,
+                        "ref4_dinoraft_prob": 0.04,
+                        "var_verdict": "GOLD_HARD_NEGATIVE",
+                    }]}),
                     encoding="utf-8",
                 )
+            # Add 1 shard with missing Ref2 to verify fail-closed blocking
+            bad_dir = in_root / "jumpvex-hn2-cpu-s5"
+            bad_dir.mkdir(parents=True, exist_ok=True)
+            ep.write_features_v18_jvxbin(
+                bad_dir / "shard_5_jvf8_24ch.jvxbin",
+                [{"name": "hn2_missing_ref2", "ts": ts, "feats": feats, "gt_jumps": 0, "is_ijrc": 0, "has_3d": 0}],
+            )
+            (bad_dir / "shard_5_manifest.json").write_text(
+                json.dumps({"clips": [{"stem": "hn2_missing_ref2", "ref1_pose_prob": 0.1, "ref2_handle_prob": None, "ref4_dinoraft_prob": 0.05}]}),
+                encoding="utf-8",
+            )
             summary = mg.merge_shard_directories(in_root, out_dir)
             self.assertEqual(summary["total_clips"], 5)
+            self.assertEqual(summary["skipped_missing_referee"], 1)
             loaded = tv.load_features_v18(out_dir / "extra_train_v2_hn_jvf8_24ch.jvxbin")
             self.assertEqual(len(loaded), 5)
 

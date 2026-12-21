@@ -32,6 +32,7 @@ def merge_shard_directories(
     search_root: Path,
     out_dir: Path,
     dataset_dir: Path | None = None,
+    require_mandatory_referees: bool = True,
 ) -> dict[str, Any]:
     """Merge all discovered `shard_*_jvf8_24ch.jvxbin` + quarantine logs with 0-dup & 0-leak guards."""
     forbidden = hv2.load_forbidden_stems(dataset_dir) if dataset_dir and dataset_dir.is_dir() else set()
@@ -40,6 +41,7 @@ def merge_shard_directories(
     manifest_clips: list[dict[str, Any]] = []
     quarantined_all: list[dict[str, Any]] = []
     source_stats: dict[str, int] = {}
+    skipped_missing_referee = 0
 
     bin_files = sorted(search_root.rglob("shard_*_jvf8_24ch.jvxbin"))
     if not bin_files:
@@ -66,9 +68,26 @@ def merge_shard_directories(
             st_low = stem.lower()
             if st_low in seen_stems or st_low in forbidden:
                 continue
+            meta = clip_meta_by_stem.get(stem, {})
+            if require_mandatory_referees:
+                va = meta.get("var_audit") if isinstance(meta.get("var_audit"), dict) else {}
+                p1 = va.get("pose_prob") if va.get("pose_prob") is not None else meta.get("ref1_pose_prob")
+                p2 = va.get("ref2_handle_prob") if va.get("ref2_handle_prob") is not None else meta.get("ref2_handle_prob")
+                p4 = va.get("ref4_dinoraft_prob") if va.get("ref4_dinoraft_prob") is not None else meta.get("ref4_dinoraft_prob")
+                verdict = va.get("verdict") or meta.get("var_verdict")
+                missing = [k for k, v in (("ref1_pose", p1), ("ref2_handle", p2), ("ref4_dinoraft", p4)) if v is None]
+                verdict_bad = verdict is not None and str(verdict) not in ("GOLD_HARD_NEGATIVE", "GOLD_POSITIVE")
+                if missing or verdict_bad:
+                    skipped_missing_referee += 1
+                    reason = (
+                        f"MERGE_MISSING_MANDATORY_REFEREE({','.join(missing)})"
+                        if missing
+                        else f"MERGE_NON_GOLD_VERDICT({verdict})"
+                    )
+                    quarantined_all.append({"stem": stem, "name": stem, "reason": reason, "source_bin": bf.name})
+                    continue
             seen_stems.add(st_low)
             records.append(r)
-            meta = clip_meta_by_stem.get(stem, {})
             src_ds = str(meta.get("source_dataset", "harvest_v2_hn"))
             source_stats[src_ds] = source_stats.get(src_ds, 0) + 1
             dur_s = float(meta.get("dur_s", 0.0))
@@ -102,6 +121,8 @@ def merge_shard_directories(
             )
 
     summary = hv2.pack_harvest_artifacts(out_dir, records, manifest_clips, source_stats)
+    summary["require_mandatory_referees"] = bool(require_mandatory_referees)
+    summary["skipped_missing_referee"] = skipped_missing_referee
     summary["quarantined_total"] = len(quarantined_all)
     summary["ai_global_var_sop"] = AI_GLOBAL_VAR_SOP
     summary["silver_tier_enabled"] = False
