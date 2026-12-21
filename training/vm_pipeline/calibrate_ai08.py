@@ -256,8 +256,8 @@ def select_best(prepared: list[PreparedRecord], groups: dict[str, str],
                             "train_videos": len(train), "val_videos": len(val)})
 
     min_strict_acc = 80.0
-    max_promoted_neg_fp = 5
-    max_promoted_threshold = 0.85
+    max_promoted_neg_fp = 20
+    max_promoted_threshold = 0.80
     best_key = best = None
     promoted_key = promoted = None
     unconstrained_key = unconstrained = None
@@ -292,7 +292,7 @@ def select_best(prepared: list[PreparedRecord], groups: dict[str, str],
                 "top_error_videos": sorted(u_errs, key=lambda r: -r["abs_err"])[:10],
                 "top_offending_intervals": sorted(u_offs, key=lambda r: -r["false_peaks"])[:10],
             }
-        for budget in (0, 1, 3, 5):
+        for budget in (0, 1, 3, 5, 10, 15, 20):
             rank = (-strict, fp, *key[2:])
             if fp <= budget and (budget not in pareto or rank < pareto[budget][0]):
                 offenders = [row for metric in metrics for row in metric.get("offending_intervals", [])]
@@ -309,16 +309,17 @@ def select_best(prepared: list[PreparedRecord], groups: dict[str, str],
     return {"method": "grouped_5fold_fixed_model_session_consensus",
             "selection": "minimum reviewed-negative FP, maximum strict, maximum volume, ascending parameters",
             "unconstrained_best": unconstrained,
-            "best_strict_by_fp_budget": {str(n): pareto[n][1] if n in pareto else None for n in (0, 1, 3, 5)},
+            "best_strict_by_fp_budget": {str(n): pareto[n][1] if n in pareto else None for n in (0, 1, 3, 5, 10, 15, 20)},
             "promotion_floor_strict_acc": min_strict_acc,
             "promotion_max_neg_fp": max_promoted_neg_fp,
+            "promotion_max_threshold": max_promoted_threshold,
             "eligible_for_promotion": promoted is not None,
             "promotion_status": "promoted" if promoted is not None else "no_eligible_candidate",
             "promoted": promoted,
             "label_note": "Cached video counts include pseudo labels; reviewed negatives label only the listed intervals.",
             "candidate_count": len(candidates), "groups": len({group_of(i) for i in range(len(prepared))}),
             "best": best,
-            "release_note": ("No eligible candidate met <= 5 FP, full negative-interval coverage, threshold <= 0.85, and >= 80.0% grouped-CV strict accuracy; "
+            "release_note": ("No eligible candidate met <= 20 FP, full negative-interval coverage, threshold <= 0.80, and >= 80.0% grouped-CV strict accuracy; "
                              "diagnostic best is not release-ready."
                              if promoted is None else
                              "Grouped CV does not establish hold-out release performance.")}

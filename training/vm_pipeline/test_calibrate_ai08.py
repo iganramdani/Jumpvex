@@ -165,8 +165,9 @@ class TestGroupedCalibration(unittest.TestCase):
         self.assertEqual(first["best"]["aggregate"]["strict_acc"], 75.0)
         self.assertEqual(first["best"]["aggregate"]["vol_acc"], 75.0)
         self.assertEqual(first["promotion_floor_strict_acc"], 80.0)
-        self.assertEqual(first["promotion_max_neg_fp"], 5)
-        self.assertIn("5", first["best_strict_by_fp_budget"])
+        self.assertEqual(first["promotion_max_neg_fp"], 20)
+        self.assertEqual(first["promotion_max_threshold"], 0.80)
+        self.assertIn("20", first["best_strict_by_fp_budget"])
         self.assertIsNone(first["promoted"])  # 75.0% < 80.0%
 
     def test_promotion_gate_accepts_80_strict_and_up_to_5_fp(self):

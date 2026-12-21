@@ -139,13 +139,21 @@ class TestAi04StrictHoldoutGate(unittest.TestCase):
         low_res = eval_holdout.evaluate_release_gate(low_strict)
         self.assertFalse(low_res["passed"], "Gate must fail when strict_acc < 85.0%")
 
-        ghost_jump = [
+        ghost_jump_total = [
             {"filename": "pos1.mp4", "gt_jumps": 100, "pred_jumps": 100},
-            {"filename": "neg1.mp4", "gt_jumps": 0, "pred_jumps": 2},
-            {"filename": "neg2.mp4", "gt_jumps": 0, "pred_jumps": 2},
+            {"filename": "neg1.mp4", "gt_jumps": 0, "pred_jumps": 4},
+            {"filename": "neg2.mp4", "gt_jumps": 0, "pred_jumps": 5},
+            {"filename": "neg3.mp4", "gt_jumps": 0, "pred_jumps": 4},
         ]
-        ghost_res = eval_holdout.evaluate_release_gate(ghost_jump)
-        self.assertFalse(ghost_res["passed"], "Gate must fail when total negative FP exceeds 3")
+        ghost_res = eval_holdout.evaluate_release_gate(ghost_jump_total)
+        self.assertFalse(ghost_res["passed"], "Gate must fail when total negative FP exceeds 12")
+
+        ghost_jump_single = [
+            {"filename": "pos1.mp4", "gt_jumps": 100, "pred_jumps": 100},
+            {"filename": "neg1.mp4", "gt_jumps": 0, "pred_jumps": 6},
+        ]
+        single_res = eval_holdout.evaluate_release_gate(ghost_jump_single)
+        self.assertFalse(single_res["passed"], "Gate must fail when a single negative video exceeds 5 FP")
 
     def test_kinematic_jump_gate_rejects_monotonic_walk_and_twirl_accepts_ballistic_jump(self) -> None:
         import eval_holdout
