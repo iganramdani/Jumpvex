@@ -121,5 +121,30 @@ class TestEvalDualVetoParity(unittest.TestCase):
             self.assertLessEqual(gate_prob, 1.0)
 
 
+    def test_strong_eyes_positive_shield_protects_borderline_positive_only(self) -> None:
+        cfg = dvp.DualVetoConfig(mini_var_strong_eyes_positive_shield=0.85)
+        # Borderline global_gate (0.4546) + strong Ref2 handle (0.9715) -> shielded (NOT vetoed)
+        v_saved = dvp.evaluate_mini_var_dual_veto(
+            pose_prob=0.82,
+            handle_prob=0.9715,
+            eye_scale_confidence=1.0,
+            global_gate_prob=0.4546,
+            cfg=cfg,
+        )
+        self.assertFalse(v_saved["ropeless_veto"])
+        self.assertFalse(v_saved["global_gate_veto"])
+
+        # Very low global_gate (0.20 < 0.30 floor) + handle (0.95) -> STILL vetoed (non-jumping holder)
+        v_holder = dvp.evaluate_mini_var_dual_veto(
+            pose_prob=0.80,
+            handle_prob=0.95,
+            eye_scale_confidence=1.0,
+            global_gate_prob=0.20,
+            cfg=cfg,
+        )
+        self.assertTrue(v_holder["ropeless_veto"])
+        self.assertTrue(v_holder["global_gate_veto"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -52,6 +52,9 @@ class DualVetoConfig:
     mini_var_strong_eyes_override_threshold: float = 0.12
     mini_var_strong_eyes_override_min_scale: float = 0.40
     studio_global_gate_threshold: float = 0.50
+    mini_var_strong_eyes_positive_shield: float = 1.01
+    mini_var_strong_eyes_positive_shield_min_scale: float = 0.50
+    mini_var_strong_eyes_positive_shield_min_gate: float = 0.30
 
 
 def aggregate_chunk_gate_prob(weighted_sum: float, weight_total: int) -> float | None:
@@ -118,21 +121,29 @@ def evaluate_mini_var_dual_veto(
         and (c_eyes >= c.mini_var_strong_eyes_override_min_scale)
     )
     eyes_veto = bool(eyes_clear_ropeless and (ears_agree_or_unavail or strong_eyes_override))
-    trigger_veto = bool(global_gate_veto or eyes_veto)
+    strong_eyes_pos_shield = bool(
+        has_eyes
+        and (p_eyes >= c.mini_var_strong_eyes_positive_shield)
+        and (c_eyes >= c.mini_var_strong_eyes_positive_shield_min_scale)
+        and (valid_gate is not None)
+        and (valid_gate >= c.mini_var_strong_eyes_positive_shield_min_gate)
+    )
+    eff_global_gate_veto = bool(global_gate_veto and not strong_eyes_pos_shield)
+    trigger_veto = bool(eff_global_gate_veto or eyes_veto)
 
-    if global_gate_veto and eyes_veto:
+    if eff_global_gate_veto and eyes_veto:
         reason = "dual_veto"
-    elif global_gate_veto:
+    elif eff_global_gate_veto:
         reason = "global_gate_veto"
     elif eyes_veto:
         reason = "eyes_strong_override" if (has_audible_ears and not ears_agree_or_unavail) else "eyes_veto"
     else:
         reason = ""
 
-    final_fused = min(fused, valid_gate) if (global_gate_veto and valid_gate is not None) else fused
+    final_fused = min(fused, valid_gate) if (eff_global_gate_veto and valid_gate is not None) else fused
     return {
         "ropeless_veto": trigger_veto,
-        "global_gate_veto": bool(global_gate_veto),
+        "global_gate_veto": bool(eff_global_gate_veto),
         "eyes_veto": bool(eyes_veto),
         "fused_prob": round(float(final_fused), 5),
         "global_gate_prob": round(valid_gate, 5) if valid_gate is not None else None,
@@ -631,10 +642,19 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--ref3-holdout", type=Path, default=None)
     ap.add_argument("--threshold", type=float, default=None)
     ap.add_argument("--global-gate-threshold", type=float, default=0.50)
+    ap.add_argument("--ropeless-veto-threshold", type=float, default=0.18)
+    ap.add_argument("--strong-eyes-override-threshold", type=float, default=0.12)
+    ap.add_argument("--strong-eyes-positive-shield", type=float, default=1.01)
+    ap.add_argument("--sweep-veto", action="store_true", help="Run calibrated Dual-Veto grid on OOF-170 and/or Hold-Out 26")
     ap.add_argument("--output", type=Path, required=True)
     args = ap.parse_args(argv)
 
-    cfg = DualVetoConfig(studio_global_gate_threshold=float(args.global_gate_threshold))
+    cfg = DualVetoConfig(
+        mini_var_ropeless_veto_threshold=float(args.ropeless_veto_threshold),
+        mini_var_strong_eyes_override_threshold=float(args.strong_eyes_override_threshold),
+        studio_global_gate_threshold=float(args.global_gate_threshold),
+        mini_var_strong_eyes_positive_shield=float(args.strong_eyes_positive_shield),
+    )
     report: dict[str, Any] = {"schema_version": "jumpvex_dual_veto_audit_v1", "global_gate_threshold": cfg.studio_global_gate_threshold}
 
     if args.extract_oof_gate_dir is not None:
@@ -645,7 +665,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         report["extracted_oof_gate_count"] = len(gate_map)
 
-    if args.oof_scores is not None and args.features_bin is not None:
+    if (not args.sweep_veto) and args.oof_scores is not None and args.features_bin is not None:
         oof_res = audit_oof_dual_veto(
             features_bin=args.features_bin,
             oof_scores_npz=args.oof_scores,
@@ -658,7 +678,7 @@ def main(argv: list[str] | None = None) -> int:
         report["recommended_threshold"] = oof_res["recommended_threshold"]
         report["recommended_parameters"] = oof_res["recommended_parameters"]
 
-    if args.holdout_onnx is not None and args.holdout_bin is not None:
+    if (not args.sweep_veto) and args.holdout_onnx is not None and args.holdout_bin is not None:
         ho_thr = float(args.threshold if args.threshold is not None else report.get("recommended_threshold", 0.60))
         report["holdout"] = audit_holdout_dual_veto(
             dataset_dir=args.dataset_dir,
@@ -670,8 +690,54 @@ def main(argv: list[str] | None = None) -> int:
             cfg=cfg,
         )
 
+    if args.sweep_veto:
+        grid = [
+            ("baseline_018", 0.18, 0.12, 1.01),
+            ("shield_018", 0.18, 0.12, 0.85),
+            ("cal_035_025", 0.35, 0.25, 0.85),
+            ("cal_045_035", 0.45, 0.35, 0.85),
+            ("cal_055_045", 0.55, 0.45, 0.85),
+            ("cal_060_050", 0.60, 0.50, 0.85),
+        ]
+        sweep_rows: list[dict[str, Any]] = []
+        ho_thr = float(args.threshold if args.threshold is not None else 0.65)
+        for label, rv, ov, sh in grid:
+            g_cfg = DualVetoConfig(
+                mini_var_ropeless_veto_threshold=rv,
+                mini_var_strong_eyes_override_threshold=ov,
+                studio_global_gate_threshold=float(args.global_gate_threshold),
+                mini_var_strong_eyes_positive_shield=sh,
+            )
+            row: dict[str, Any] = {"profile": label, "rv": rv, "ov": ov, "shield": sh}
+            if args.oof_scores is not None and args.features_bin is not None:
+                ores = audit_oof_dual_veto(
+                    features_bin=args.features_bin,
+                    oof_scores_npz=args.oof_scores,
+                    oof_gate_json=args.oof_gate_json,
+                    ref2_oof_json=args.ref2_oof,
+                    ref3_oof_json=args.ref3_oof,
+                    thresholds=(0.55, 0.65),
+                    cfg=g_cfg,
+                )
+                row["oof"] = {str(s["threshold"]): {"strict": s["strict_acc"], "fp": s["negative_fp"], "vPos": s["vetoed_pos"], "vNeg": s["vetoed_neg"]} for s in ores["sweep"]["dual_veto"]}
+            if args.holdout_onnx is not None and args.holdout_bin is not None:
+                hres = audit_holdout_dual_veto(
+                    dataset_dir=args.dataset_dir,
+                    studio_onnx=args.holdout_onnx,
+                    features_bin=args.holdout_bin,
+                    threshold=ho_thr,
+                    ref2_json=args.ref2_holdout,
+                    ref3_json=args.ref3_holdout,
+                    cfg=g_cfg,
+                )
+                row["holdout"] = hres["summary"]["dual_veto"]
+            sweep_rows.append(row)
+            print(json.dumps(row), flush=True)
+        report["veto_sweep"] = sweep_rows
+
     _atomic_write_json(args.output, report)
-    print(json.dumps({k: v for k, v in report.items() if k != "oof" or True}, indent=2)[:2500])
+    if not args.sweep_veto:
+        print(json.dumps({k: v for k, v in report.items() if k != "oof" or True}, indent=2)[:2500])
     return 0
 
 
