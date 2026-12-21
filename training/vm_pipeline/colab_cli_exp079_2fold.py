@@ -256,6 +256,7 @@ def merge_additive_gold_master_items(
     tv_mod: Any,
     source_label: str = "additive_gold",
     expected_polarity: str = "any",
+    require_verified_var: bool = True,
 ) -> tuple[list[tuple[Any, ...]], set[str], set[str], dict[str, Any]]:
     """Append 0%-Silver Gold Positive and/or Gold Hard Negative clips with dedup, polarity, and leak guards.
 
@@ -285,6 +286,7 @@ def merge_additive_gold_master_items(
     n_added_neg = 0
     n_with_jgt = 0
     n_dup = 0
+    n_missing_ref = 0
 
     npz_ctx = np.load(additive_npz, allow_pickle=False) if (additive_npz is not None and additive_npz.is_file()) else None
     try:
@@ -309,6 +311,26 @@ def merge_additive_gold_master_items(
             if st_norm in updated_seen or (yt and yt in updated_ytids):
                 n_dup += 1
                 continue
+
+            clip_meta = meta_by_name.get(st_norm, {})
+            var_audit = clip_meta.get("var_audit") if isinstance(clip_meta, dict) else None
+            if require_verified_var:
+                if isinstance(var_audit, dict):
+                    p1_v = var_audit.get("pose_prob")
+                    p2_v = var_audit.get("ref2_handle_prob")
+                    p4_v = var_audit.get("ref4_dinoraft_prob")
+                    verdict_v = var_audit.get("verdict") or var_audit.get("var_verdict")
+                elif isinstance(clip_meta, dict) and clip_meta.get("ref1_pose_prob") is not None:
+                    p1_v = clip_meta.get("ref1_pose_prob")
+                    p2_v = clip_meta.get("ref2_handle_prob")
+                    p4_v = clip_meta.get("ref4_dinoraft_prob")
+                    verdict_v = clip_meta.get("var_verdict") or clip_meta.get("verdict")
+                else:
+                    p1_v = p2_v = p4_v = verdict_v = None
+                verdict_bad = verdict_v is not None and str(verdict_v) not in ("GOLD_POSITIVE", "GOLD_HARD_NEGATIVE")
+                if p1_v is None or p2_v is None or p4_v is None or verdict_bad:
+                    n_missing_ref += 1
+                    continue
 
             meta = meta_by_name.get(st_norm, {})
             tier_str = str(meta.get("tier") or "")
@@ -359,9 +381,46 @@ def merge_additive_gold_master_items(
         "added_neg": n_added_neg,
         "added_with_jgt": n_with_jgt,
         "skipped_dup": n_dup,
+        "skipped_missing_referee": n_missing_ref,
         "total_after_merge": len(merged),
     }
     return merged, updated_seen, updated_ytids, stats
+
+
+def _load_champion_baseline_prepared_with_logits(
+    jumpvex_drive_root: pathlib.Path,
+    fold_indices: list[int],
+    arm_val_recs: list[dict[str, Any]],
+    cal_mod: Any,
+) -> tuple[list[Any] | None, str, dict[str, np.ndarray] | None]:
+    """Auto-locate reigning champion OOF + raw logits on Drive for paired Post-Train X-Ray v2 comparison."""
+    candidates = [
+        ("exp077a", jumpvex_drive_root / "experiments" / "exp077_5fold_release"),
+        ("exp077a", jumpvex_drive_root / "experiments" / "exp077" / "exp077a"),
+        ("exp075a", jumpvex_drive_root / "experiments" / "exp075_5fold_release"),
+    ]
+    needed_names = {str(r["name"]) for r in arm_val_recs if not str(r["name"]).endswith("#mlkit")}
+    if not needed_names:
+        return None, "champion", None
+    for label, cand_dir in candidates:
+        fold_files = [cand_dir / f"oof_fold_{k}.npz" for k in fold_indices]
+        base_logits: dict[str, np.ndarray] = {}
+        if all(fp.is_file() for fp in fold_files):
+            for fp in fold_files:
+                with np.load(fp, allow_pickle=False) as zf:
+                    for k in zf.files:
+                        base_logits[k] = np.asarray(zf[k], dtype=np.float32)
+        else:
+            merged_npz = cand_dir / "oof_studio_scores_v22.npz"
+            if merged_npz.is_file():
+                with np.load(merged_npz, allow_pickle=False) as zf:
+                    for k in zf.files:
+                        base_logits[k] = np.asarray(zf[k], dtype=np.float32)
+            else:
+                continue
+        if needed_names.issubset(base_logits.keys()):
+            return cal_mod.prepare_records(arm_val_recs, session=None, oof_logits=base_logits), label, base_logits
+    return None, "champion", None
 
 
 def _load_champion_baseline_prepared(
@@ -370,27 +429,11 @@ def _load_champion_baseline_prepared(
     arm_val_recs: list[dict[str, Any]],
     cal_mod: Any,
 ) -> tuple[list[Any] | None, str]:
-    """Auto-locate reigning champion OOF on Drive for paired Post-Train X-Ray v2 comparison."""
-    candidates = [
-        ("exp077a", jumpvex_drive_root / "experiments" / "exp077_5fold_release"),
-        ("exp077a", jumpvex_drive_root / "experiments" / "exp077" / "exp077a"),
-        ("exp075a", jumpvex_drive_root / "experiments" / "exp075_5fold_release"),
-    ]
-    needed_names = {str(r["name"]) for r in arm_val_recs if not str(r["name"]).endswith("#mlkit")}
-    if not needed_names:
-        return None, "champion"
-    for label, cand_dir in candidates:
-        fold_files = [cand_dir / f"oof_fold_{k}.npz" for k in fold_indices]
-        if not all(fp.is_file() for fp in fold_files):
-            continue
-        base_logits: dict[str, np.ndarray] = {}
-        for fp in fold_files:
-            with np.load(fp, allow_pickle=False) as zf:
-                for k in zf.files:
-                    base_logits[k] = np.asarray(zf[k], dtype=np.float32)
-        if needed_names.issubset(base_logits.keys()):
-            return cal_mod.prepare_records(arm_val_recs, session=None, oof_logits=base_logits), label
-    return None, "champion"
+    """Backward-compatible wrapper returning `(baseline_prepared, baseline_label)`."""
+    prep, lbl, _ = _load_champion_baseline_prepared_with_logits(
+        jumpvex_drive_root, fold_indices, arm_val_recs, cal_mod
+    )
+    return prep, lbl
 
 
 def main() -> int:
@@ -464,6 +507,7 @@ def main() -> int:
     import calibrate_ai08 as cal
     import extra_train_gate0_filter as g0
     import train_v20 as tv
+    import dataset_audit as da
     import xray_oof as xoof
 
     def _kaggle_fetch_kernel_file(slug: str, filename: str, dst: pathlib.Path) -> pathlib.Path:
@@ -726,6 +770,27 @@ def main() -> int:
     ]
     fast_fail_folds = [int(x) for x in os.environ.get("JUMPVEX_SCREEN_FOLDS", "0,1").split(",") if x.strip()]
 
+    source_audits = [
+        da.audit_manifest_file(gaps_man, source_label="jumpscore_gaps_hn", stats_override=additive_stats_list[0]),
+    ]
+    _idx_s = 1
+    if portrait_triple is not None:
+        source_audits.append(
+            da.audit_manifest_file(portrait_triple[2], source_label="commercial_portrait_hn", stats_override=additive_stats_list[_idx_s])
+        )
+        _idx_s += 1
+    source_audits.append(
+        da.audit_manifest_file(ov1m_man, source_label="openvid1m_boxing_cardio_hn", stats_override=additive_stats_list[_idx_s])
+    )
+    source_audits.append(
+        da.audit_manifest_file(w3_man, source_label="wave3_pos_k700_ucf_wan", stats_override=additive_stats_list[_idx_s + 1])
+    )
+    pre_audit = da.build_pre_train_dataset_audit(
+        core_records, extra_items, source_audits=source_audits, base_stats=base_stats
+    )
+    _atomic_write_json(out_root / "pre_train_dataset_audit.json", pre_audit)
+    print("\n" + da.format_pre_train_dataset_audit(pre_audit), flush=True)
+
     print("=== [4/5] RUN 2-FOLD SCREENING (exp-079a: Fold 0 + Fold 1 Additive +104 Pos + +23 HN) ON T4 GPU ===", flush=True)
     verdict_all: dict[str, dict[str, Any]] = {}
 
@@ -961,7 +1026,7 @@ def main() -> int:
             "E_fp2_strict_ge_74": bool(fp2_best and fp2_best["strict_acc"] >= 74.0),
             "F_villain_fp_le_6": villain_fp["combined"] <= 6,
         }
-        baseline_prepared, baseline_label = _load_champion_baseline_prepared(
+        baseline_prepared, baseline_label, baseline_logits = _load_champion_baseline_prepared_with_logits(
             jumpvex_drive_root, fast_fail_folds, arm_val_recs, cal
         )
         xray_v2 = xoof.compute_post_train_xray_v2(
@@ -970,6 +1035,9 @@ def main() -> int:
             cal,
             baseline_prepared=baseline_prepared,
             baseline_label=baseline_label,
+            raw_oof_logits=arm_oof_logits,
+            base_oof_logits=baseline_logits,
+            dataset_dir=ds_dir,
         )
         _atomic_write_json(arm_out / "xray_v2_report.json", xray_v2)
         print("\n" + xoof.format_post_train_xray_v2(xray_v2), flush=True)
