@@ -207,8 +207,8 @@ def load_clean_extra_items(
 
     recs = master_merger.read_jvf8_24ch(bin_path)
     items: list[tuple[Any, ...]] = []
-    seen_stems: set[str] = set()
-    seen_ytids: set[str] = set()
+    seen_stems = set() if seen_stems is None else seen_stems
+    seen_ytids = set() if seen_ytids is None else seen_ytids
     n_pos = 0
     n_neg = 0
     n_with_jgt = 0
@@ -472,8 +472,8 @@ def main(argv: list[str] | None = None) -> int:
 
     win_fn = lambda r: len(tv.make_windows([r], neg_intervals=None)[0])
     extra_items: list[tuple[Any, ...]] = []
-    seen_stems = set() if seen_stems is None else seen_stems
-    seen_ytids = set() if seen_ytids is None else seen_ytids
+    seen_stems: set[str] = set()
+    seen_ytids: set[str] = set()
     source_audits: list[dict[str, Any]] = []
     base_stats: dict[str, Any] = {}
     extra_stats: dict[str, Any] = {"added_clips": 0, "added_pos": 0, "added_neg": 0, "sources": []}
