@@ -252,5 +252,24 @@ class TestVerificationGates(unittest.TestCase):
             finally:
                 verify_schema_parity.CONTRACT_MAP_FILE = orig_map
 
+    def test_check_repo_sprawl_passes_on_clean_repo(self):
+        errs = verify_schema_parity.check_repo_sprawl(Path("."))
+        self.assertEqual(errs, [])
+
+    def test_check_repo_sprawl_blocks_exp_runner_and_extra_harvest_workflow(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".github/workflows").mkdir(parents=True)
+            (root / "training/vm_pipeline").mkdir(parents=True)
+            (root / ".github/workflows/harvest-4ref-new-oneoff.yml").write_text("name: test\n")
+            (root / "training/vm_pipeline/colab_cli_exp099_2fold.py").write_text("print(1)\n")
+            (root / "training/vm_pipeline/gha_merge_extra_master_v2.py").write_text("print(1)\n")
+            errs = verify_schema_parity.check_repo_sprawl(root)
+            joined = "\n".join(errs)
+            self.assertIn("AGENTS.md", joined)
+            self.assertIn("harvest-4ref-new-oneoff.yml", joined)
+            self.assertIn("colab_cli_exp099_2fold.py", joined)
+            self.assertIn("gha_merge_extra_master_v2.py", joined)
+
 if __name__ == "__main__":
     unittest.main()

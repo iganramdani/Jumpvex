@@ -676,12 +676,52 @@ def verify_model_meta_key_parity(errors: list[str]) -> int:
     return checked
 
 
+ALLOWED_HARVEST_WORKFLOWS = {"harvest-4ref-hn-wave3-swarm.yml"}
+ALLOWED_EXTRA_MERGERS = {"kaggle_merge_extra_train_master.py"}
+
+
+def check_repo_sprawl(repo_root: Path = Path(".")) -> list[str]:
+    """Deterministic Layer-2 Anti-Sprawl Gate (blocks per-exp runners & one-off harvest/merger sprawl)."""
+    sprawl_errors: list[str] = []
+    if not (repo_root / "AGENTS.md").is_file():
+        sprawl_errors.append("Anti-sprawl gate: root AGENTS.md entrypoint map is missing")
+
+    wf_dir = repo_root / ".github/workflows"
+    if wf_dir.is_dir():
+        for wf in sorted(wf_dir.glob("harvest-*.yml")):
+            if wf.name not in ALLOWED_HARVEST_WORKFLOWS:
+                sprawl_errors.append(
+                    f"Anti-sprawl gate: unapproved harvest workflow '.github/workflows/{wf.name}' "
+                    f"(parameterize harvest-4ref-hn-wave3-swarm.yml with --profile instead)"
+                )
+        for wf in sorted(wf_dir.glob("merge-*extra*.yml")):
+            sprawl_errors.append(
+                f"Anti-sprawl gate: unapproved duplicate merge workflow '.github/workflows/{wf.name}'"
+            )
+
+    vm_dir = repo_root / "training/vm_pipeline"
+    if vm_dir.is_dir():
+        for py in sorted(vm_dir.glob("colab_cli_exp*.py")):
+            sprawl_errors.append(
+                f"Anti-sprawl gate: per-experiment runner 'training/vm_pipeline/{py.name}' is forbidden "
+                f"(use jvx_train_runner.py --exp-id instead)"
+            )
+        for py in sorted(vm_dir.glob("*merge*extra*master*.py")):
+            if py.name not in ALLOWED_EXTRA_MERGERS:
+                sprawl_errors.append(
+                    f"Anti-sprawl gate: duplicate extra-train merger 'training/vm_pipeline/{py.name}' "
+                    f"(extend kaggle_merge_extra_train_master.py instead)"
+                )
+    return sprawl_errors
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Jumpvex Industrial Edge I/O Contract Verifier (Layers 1-4)")
     parser.add_argument("--write-map", action="store_true", help="Regenerate .agent/memory/AI_IO_CONTRACT_MAP.md")
     parser.add_argument("--check-map", action="store_true", help="Fail if .agent/memory/AI_IO_CONTRACT_MAP.md is stale")
     parser.add_argument("--json", action="store_true", help="Output machine-readable JSON summary")
     parser.add_argument("--strict-wiring", action="store_true", help="Fail on tracked baseline orphan debt fields")
+    parser.add_argument("--check-sprawl", action="store_true", help="Fail if forbidden per-exp runner or harvest/merger sprawl exists")
     args = parser.parse_args(argv if argv is not None else [])
 
     try:
@@ -744,7 +784,8 @@ def main(argv: list[str] | None = None) -> int:
     if readiness["pillars"]["layer_3_boundary_fuzz"] == "FAIL":
         layer23_errors.append("Layer 3 boundary fuzz test missing or empty")
 
-    all_errors = [*layer1_errors, *layer4_errors, *layer23_errors, *map_errors]
+    sprawl_errors = check_repo_sprawl(Path(".")) if args.check_sprawl else []
+    all_errors = [*layer1_errors, *layer4_errors, *layer23_errors, *map_errors, *sprawl_errors]
     if args.write_map and not layer1_errors:
         CONTRACT_MAP_FILE.write_text(rendered_map, encoding="utf-8")
 

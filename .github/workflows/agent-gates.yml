@@ -4,7 +4,9 @@ on:
   push:
     branches: [main]
     paths:
+      - "AGENTS.md"
       - ".agent/**"
+      - ".github/workflows/**"
       - "training/vm_pipeline/**"
       - "app/src/main/java/**"
       - "app/src/main/rust/**"
@@ -12,7 +14,9 @@ on:
       - "app/src/test/**"
   pull_request:
     paths:
+      - "AGENTS.md"
       - ".agent/**"
+      - ".github/workflows/**"
       - "training/vm_pipeline/**"
       - "app/src/main/java/**"
       - "app/src/main/rust/**"
@@ -37,7 +41,7 @@ jobs:
         run: |
           python3 -m unittest discover -s .agent/scripts -p "test_*.py" -v
 
-      - name: Run Zero-GC & Schema Parity Gates
+      - name: Run Zero-GC, Schema Parity & Anti-Sprawl Gates
         run: |
           python3 .agent/scripts/check_zero_gc.py
-          python3 .agent/scripts/verify_schema_parity.py --check-map
+          python3 .agent/scripts/verify_schema_parity.py --check-map --check-sprawl
