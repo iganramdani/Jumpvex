@@ -223,5 +223,55 @@ class TestColabCliExp079(unittest.TestCase):
             self.assertEqual(stats["skipped_missing_referee"], 3)
 
 
+    def test_rope_in_hand_zero_jump_hn_exception_requires_all_refs(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            b = root / "x.jvxbin"
+            b.write_bytes(b"placeholder")
+            man = root / "gaps.json"
+            man.write_text(
+                json.dumps(
+                    {
+                        "silver_tier_enabled": False,
+                        "clips": [
+                            {
+                                "name": "gap_ok",
+                                "tier": "GOLD_HARD_NEGATIVE",
+                                "var_audit": {
+                                    "pose_prob": 0.08,
+                                    "ref2_handle_prob": 0.91,
+                                    "ref4_dinoraft_prob": 0.88,
+                                    "verdict": "QUARANTINE",
+                                    "gate_reason": "GOLD_HN_ROPE_IN_HAND_ZERO_JUMP_VERIFIED",
+                                },
+                            },
+                            {
+                                "name": "gap_missing_ref2",
+                                "tier": "GOLD_HARD_NEGATIVE",
+                                "var_audit": {
+                                    "pose_prob": 0.08,
+                                    "ref2_handle_prob": None,
+                                    "ref4_dinoraft_prob": 0.88,
+                                    "verdict": "QUARANTINE",
+                                    "gate_reason": "GOLD_HN_ROPE_IN_HAND_ZERO_JUMP_VERIFIED",
+                                },
+                            },
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            tv = _FakeTV([
+                _make_rec("gap_ok", gt_jumps=0),
+                _make_rec("gap_missing_ref2", gt_jumps=0),
+            ])
+            merged, _, _, stats = mod.merge_additive_gold_master_items(
+                [], set(), set(), b, None, man, set(), set(), tv, source_label="gaps", expected_polarity="neg_only"
+            )
+            self.assertEqual(len(merged), 1)
+            self.assertEqual(stats["added_neg"], 1)
+            self.assertEqual(stats["skipped_missing_referee"], 1)
+
+
 if __name__ == "__main__":
     unittest.main()

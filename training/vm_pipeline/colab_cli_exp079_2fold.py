@@ -320,14 +320,23 @@ def merge_additive_gold_master_items(
                     p2_v = var_audit.get("ref2_handle_prob")
                     p4_v = var_audit.get("ref4_dinoraft_prob")
                     verdict_v = var_audit.get("verdict") or var_audit.get("var_verdict")
+                    gate_reason_v = var_audit.get("gate_reason")
                 elif isinstance(clip_meta, dict) and clip_meta.get("ref1_pose_prob") is not None:
                     p1_v = clip_meta.get("ref1_pose_prob")
                     p2_v = clip_meta.get("ref2_handle_prob")
                     p4_v = clip_meta.get("ref4_dinoraft_prob")
                     verdict_v = clip_meta.get("var_verdict") or clip_meta.get("verdict")
+                    gate_reason_v = clip_meta.get("gate_reason")
                 else:
-                    p1_v = p2_v = p4_v = verdict_v = None
-                verdict_bad = verdict_v is not None and str(verdict_v) not in ("GOLD_POSITIVE", "GOLD_HARD_NEGATIVE")
+                    p1_v = p2_v = p4_v = verdict_v = gate_reason_v = None
+                rope_in_hand_zero_ok = (
+                    gt_j == 0 and str(gate_reason_v or "") == "GOLD_HN_ROPE_IN_HAND_ZERO_JUMP_VERIFIED"
+                )
+                verdict_bad = (
+                    verdict_v is not None
+                    and str(verdict_v) not in ("GOLD_POSITIVE", "GOLD_HARD_NEGATIVE")
+                    and not rope_in_hand_zero_ok
+                )
                 if p1_v is None or p2_v is None or p4_v is None or verdict_bad:
                     n_missing_ref += 1
                     continue
