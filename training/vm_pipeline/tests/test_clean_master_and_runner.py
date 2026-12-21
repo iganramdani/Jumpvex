@@ -48,9 +48,11 @@ class TestCleanMasterAndRunner(unittest.TestCase):
         ok, reason = merger._check_mandatory_referees_meta(meta_ok, gt_jumps=0)
         self.assertTrue(ok, reason)
 
+        # Must reject if gt_jumps > 0
         ok_pos, _ = merger._check_mandatory_referees_meta(meta_ok, gt_jumps=5)
         self.assertFalse(ok_pos)
 
+        # Must reject if Ref2 is missing
         meta_missing_r2 = {
             "var_audit": {
                 "pose_prob": 0.05,
@@ -73,6 +75,7 @@ class TestCleanMasterAndRunner(unittest.TestCase):
             for d in (src_good, src_gaps, src_legacy):
                 d.mkdir(parents=True)
 
+            # Good source: 1 flat-schema positive + 1 YTID duplicate
             r_pos = _make_rec("k700__abc12345678", gt_jumps=12, n_frames=90)
             r_dup = _make_rec("ucf__abc12345678", gt_jumps=12, n_frames=90)
             r_bad = _make_rec("missing_ref2_clip", gt_jumps=8, n_frames=90)
@@ -120,6 +123,7 @@ class TestCleanMasterAndRunner(unittest.TestCase):
                 encoding="utf-8",
             )
 
+            # Gaps source: 1 rope-in-hand 0-jump HN vaccine clip
             r_hn = _make_rec("gaps__rope_in_hand_01", gt_jumps=0, n_frames=60)
             ep.write_features_v18_jvxbin(src_gaps / "gaps_jvf8_24ch.jvxbin", [r_hn])
             (src_gaps / "gaps_manifest.json").write_text(
@@ -144,6 +148,7 @@ class TestCleanMasterAndRunner(unittest.TestCase):
                 encoding="utf-8",
             )
 
+            # Legacy 3618 folder must be ignored completely
             ep.write_features_v18_jvxbin(
                 src_legacy / "extra_train_master.jvxbin",
                 [_make_rec("legacy_poison_01", gt_jumps=5, n_frames=60)],
@@ -156,14 +161,17 @@ class TestCleanMasterAndRunner(unittest.TestCase):
             self.assertEqual(mf["skipped_dup"], 1)
             self.assertEqual(mf["skipped_missing_referee"], 1)
 
+            # Flat schema must be normalized into canonical var_audit dict
             pos_row = next(c for c in mf["clips"] if c["name"] == "k700__abc12345678")
             self.assertIsInstance(pos_row["var_audit"], dict)
             self.assertAlmostEqual(pos_row["var_audit"]["ref2_handle_prob"], 0.88)
 
+            # Aux arrays preserved in NPZ
             with np.load(out_dir / "extra_train_master_targets.npz", allow_pickle=False) as zf:
                 self.assertIn("k700__abc12345678__amask", zf.files)
                 self.assertIn("k700__abc12345678__ss", zf.files)
 
+            # Runner dry-run end-to-end on the freshly built Clean Master
             run_out = root / "run_out"
             rc = runner.main(
                 [
@@ -196,6 +204,7 @@ class TestCleanMasterAndRunner(unittest.TestCase):
             rc_empty = merger.main(["--input-root", str(empty_in), "--out-dir", str(empty_out), "--fail-if-empty"])
             self.assertEqual(rc_empty, 1)
 
+            # Verify Hold-Out leak raises AssertionError
             leak_dir = root / "leak_master"
             leak_dir.mkdir()
             ep.write_features_v18_jvxbin(
@@ -230,6 +239,58 @@ class TestCleanMasterAndRunner(unittest.TestCase):
                     window_counter_fn=lambda r: 2,
                 )
 
+
+    def test_additive_weights_and_cross_source_dedup(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            d1 = root / "hn_box"
+            d2 = root / "hn_dance"
+            for d, stem in ((d1, "box_clip_01"), (d2, "dance_clip_01")):
+                d.mkdir()
+                ep.write_features_v18_jvxbin(
+                    d / "extra_train_master.jvxbin",
+                    [_make_rec(stem, gt_jumps=0, n_frames=60), _make_rec("shared_dup_clip", gt_jumps=0, n_frames=60)],
+                )
+                (d / "extra_train_master_manifest.json").write_text(
+                    json.dumps(
+                        {
+                            "silver_tier_enabled": False,
+                            "clips": [
+                                {
+                                    "name": stem,
+                                    "tier": "GOLD_HARD_NEGATIVE",
+                                    "var_audit": {"pose_prob": 0.1, "ref2_handle_prob": 0.05, "ref4_dinoraft_prob": 0.05, "verdict": "GOLD_HARD_NEGATIVE"},
+                                },
+                                {
+                                    "name": "shared_dup_clip",
+                                    "tier": "GOLD_HARD_NEGATIVE",
+                                    "var_audit": {"pose_prob": 0.1, "ref2_handle_prob": 0.05, "ref4_dinoraft_prob": 0.05, "verdict": "GOLD_HARD_NEGATIVE"},
+                                },
+                            ],
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+            seen_s, seen_y = set(), set()
+            items1, st1, _ = runner.load_clean_extra_items(
+                d1, set(), set(), window_counter_fn=lambda r: 2, source_label="hn_box",
+                seen_stems=seen_s, seen_ytids=seen_y, sample_weight=0.65,
+            )
+            items2, st2, _ = runner.load_clean_extra_items(
+                d2, set(), set(), window_counter_fn=lambda r: 2, source_label="hn_dance",
+                seen_stems=seen_s, seen_ytids=seen_y, sample_weight=0.35,
+            )
+            self.assertEqual(len(items1), 2)
+            self.assertEqual(len(items2), 1)
+            self.assertEqual(st2["skipped_dup"], 1)
+            self.assertAlmostEqual(items1[0][3], 0.65)
+            self.assertAlmostEqual(items2[0][3], 0.35)
+            self.assertAlmostEqual(st1["sample_weight"], 0.65)
+            self.assertAlmostEqual(st2["sample_weight"], 0.35)
+            args = runner.parse_args(["--exp-id", "exp082a", "--out-dir", str(root / "o"), "--additive-dirs", str(d1), str(d2), "--additive-weights", "0.65", "0.35"])
+            self.assertEqual(args.additive_weights, [0.65, 0.35])
+            with self.assertRaises(ValueError):
+                runner.load_clean_extra_items(d1, set(), set(), window_counter_fn=lambda r: 2, sample_weight=0.0)
 
 if __name__ == "__main__":
     unittest.main()

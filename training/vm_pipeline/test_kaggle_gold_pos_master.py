@@ -17,11 +17,8 @@ if str(SCRIPT_DIR) not in sys.path:
 
 import extract_poses as ep  # noqa: E402
 import jgt_v13_var_4referee_panel as var4_mod  # noqa: E402
-import kaggle_harvest_extra_v2_hn_merge as hn_merge  # noqa: E402
 import kaggle_harvest_gold_pos_var_shard as pos_shard  # noqa: E402
 import kaggle_merge_extra_train_master as master_merge  # noqa: E402
-import termux_kaggle_gold_pos_master as pos_cli  # noqa: E402
-import termux_kaggle_harvest_v2_hn as hn_cli  # noqa: E402
 
 
 class TestGoldPosVarAndMasterMerger(unittest.TestCase):
@@ -171,20 +168,6 @@ class TestGoldPosVarAndMasterMerger(unittest.TestCase):
             by_name = {r["name"]: r for r in recs}
             self.assertEqual(by_name["ucf101_jumprope_pos__g1.avi"]["gt_jumps"], 14)
             self.assertEqual(by_name["dance_footwork_hn__c1.mp4"]["gt_jumps"], 0)
-
-    def test_kaggle_payload_slug_parity_cpu_only_and_sources(self) -> None:
-        for s in range(pos_cli.NUM_SHARDS):
-            p = pos_cli.build_pos_shard_payload("iganramdani", s)
-            self.assertFalse(p["enableGpu"])
-            self.assertEqual(p["slug"].split("/", 1)[1], pos_cli.kebab_title(p["newTitle"]))
-            self.assertIn("iganramdani/jumpvex-ref4-dinoraft-train", p["kernelDataSources"])
-            self.assertIn("matthewjansen/ucf101-action-recognition", p["datasetDataSources"])
-
-        m = pos_cli.build_master_merge_payload("iganramdani")
-        self.assertFalse(m["enableGpu"])
-        self.assertEqual(m["slug"].split("/", 1)[1], pos_cli.kebab_title(m["newTitle"]))
-        self.assertIn("iganramdani/jumpvex-hn2-cpu-merge", m["kernelDataSources"])
-        self.assertEqual(len(m["kernelDataSources"]), 6)
 
 
 if __name__ == "__main__":

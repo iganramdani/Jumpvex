@@ -108,8 +108,10 @@ def load_base_extraclean_items(
     extra_meta_by_stem = {_norm_stem(c["stem"]): c for c in man_obj.get("clips", []) if c.get("stem")}
 
     items: list[tuple[Any, ...]] = []
-    seen_stems: set[str] = set()
-    seen_ytids: set[str] = set()
+    if seen_stems is None:
+        seen_stems = set()
+    if seen_ytids is None:
+        seen_ytids = set()
     n_gate0 = n_pos = n_neg = n_jgt = 0
 
     with np.load(extra_npz, allow_pickle=False) as extra_npz_obj:
@@ -175,6 +177,7 @@ def load_clean_extra_items(
     source_label: str = "extra_train_clean_v1",
     seen_stems: set[str] | None = None,
     seen_ytids: set[str] | None = None,
+    sample_weight: float = 1.0,
 ) -> tuple[list[tuple[Any, ...]], dict[str, Any], pathlib.Path]:
     """Load strictly verified 4-Ref Gold clips from a Clean Master directory.
 
@@ -207,8 +210,13 @@ def load_clean_extra_items(
 
     recs = master_merger.read_jvf8_24ch(bin_path)
     items: list[tuple[Any, ...]] = []
-    seen_stems = set() if seen_stems is None else seen_stems
-    seen_ytids = set() if seen_ytids is None else seen_ytids
+    sw = float(sample_weight)
+    if sw <= 0.0:
+        raise ValueError(f"sample_weight must be > 0.0 for '{source_label}', got {sw}")
+    if seen_stems is None:
+        seen_stems = set()
+    if seen_ytids is None:
+        seen_ytids = set()
     n_pos = 0
     n_neg = 0
     n_with_jgt = 0
@@ -263,7 +271,7 @@ def load_clean_extra_items(
                     jgt_e = {"rate": rate_arr, "amask": amask_arr, "ss_gate": ss_arr, "weight": 1.0}
                     n_with_jgt += 1
 
-            items.append((r, st_norm, t_id, 1.0, nw, st_norm, jgt_e))
+            items.append((r, st_norm, t_id, sw, nw, st_norm, jgt_e))
             seen_stems.add(st_norm)
             if yt:
                 seen_ytids.add(yt)
@@ -283,6 +291,7 @@ def load_clean_extra_items(
         "added_with_jgt": n_with_jgt,
         "skipped_dup": n_dup,
         "skipped_missing_referee": n_missing_ref,
+        "sample_weight": sw,
     }
     return items, stats, man_path
 
@@ -384,6 +393,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--clean-master-dir", type=pathlib.Path, default=None, help="Directory with clean 4-Ref extra_train_master.*")
     p.add_argument("--base-extraclean-dir", type=pathlib.Path, default=None, help="Optional Gate-0 3618 ExtraClean base dir (exp-077a base)")
     p.add_argument("--additive-dirs", type=pathlib.Path, nargs="+", default=None, help="Optional 4-Ref Gold dirs appended with stem+YTID dedup")
+    p.add_argument("--additive-weights", type=float, nargs="+", default=None, help="Optional per-dir sample weights matching --additive-dirs (default 1.0 each)")
     p.add_argument(
         "--rebuild-clean-from",
         type=pathlib.Path,
@@ -491,13 +501,25 @@ def main(argv: list[str] | None = None) -> int:
         extra_items.extend(b_items)
         extra_stats["sources"].append(base_stats)
 
-    clean_dirs: list[pathlib.Path] = []
+    clean_entries: list[tuple[pathlib.Path, float]] = []
     if args.clean_master_dir is not None:
-        clean_dirs.append(args.clean_master_dir)
+        clean_entries.append((args.clean_master_dir, 1.0))
     if args.additive_dirs:
-        clean_dirs.extend(args.additive_dirs)
+        if args.additive_weights is not None:
+            if len(args.additive_weights) != len(args.additive_dirs):
+                raise ValueError(
+                    f"--additive-weights count ({len(args.additive_weights)}) must match "
+                    f"--additive-dirs count ({len(args.additive_dirs)})"
+                )
+            add_weights = [float(w) for w in args.additive_weights]
+        else:
+            add_weights = [1.0] * len(args.additive_dirs)
+        for cdir, w in zip(args.additive_dirs, add_weights):
+            clean_entries.append((cdir, w))
+    elif args.additive_weights is not None:
+        raise ValueError("--additive-weights requires --additive-dirs")
 
-    for cdir in clean_dirs:
+    for cdir, sw_dir in clean_entries:
         c_items, c_stats, man_path = load_clean_extra_items(
             cdir,
             holdout_stems,
@@ -506,6 +528,7 @@ def main(argv: list[str] | None = None) -> int:
             source_label=cdir.name,
             seen_stems=seen_stems,
             seen_ytids=seen_ytids,
+            sample_weight=sw_dir,
         )
         extra_items.extend(c_items)
         extra_stats["sources"].append(c_stats)
@@ -519,7 +542,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     pre_audit = da.build_pre_train_dataset_audit(
-        core_records, extra_items, base_stats=base_stats or None, source_audits=source_audits
+        core_records, extra_items, base_extraclean_stats=base_stats or None, source_audits=source_audits
     )
     _atomic_write_json(args.out_dir / "pre_train_dataset_audit.json", pre_audit)
     print("\n" + da.format_pre_train_dataset_audit(pre_audit), flush=True)

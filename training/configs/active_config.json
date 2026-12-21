@@ -1,9 +1,9 @@
 {
-  "experiment_id": "exp-081a",
+  "experiment_id": "exp-082a",
   "parent_run_id": "exp-077a",
   "author": "agent",
-  "hypothesis": "Additive Gold HN4 upgrade on top of reigning champion exp-077a base (2,959 Gate-0 ExtraClean + 59 JumpScore Gaps Gold HN): appending +402 4-Ref VAR v2 Gold Hard Negative Cardio/Dance clips (ExtraTrain_HN4_Cardio_Dance, 0% Silver, 0 Hold-Out leak) under bit-exact exp-077a v22_moderntcn_gru + clean4 hyperparameters targets remaining cardio/dance/boxing FPs to cross the calibrated Paket B v9.0.0 release gates (OOF <=20 FP @thr<=0.80, Hold-Out <=12 total / <=5 single FP).",
-  "code_diff_summary": "Stage exp-081a additive config on top of exp-077a base; extend jvx_train_runner.py with optional --base-extraclean-dir and --additive-dirs (preserving 4-Ref Gold-only & stem+YTID dedup) and fix in-process Post-Train X-Ray v2 reporting.",
+  "hypothesis": "Balanced weighted additive HN5+HN4 screening on top of reigning champion exp-077a base (2,959 Gate-0 ExtraClean + 59 JumpScore Gaps @w=1.0): appending +286 4-Ref Gold HN5 Boxing/Footwork @w=0.65 and +402 4-Ref Gold HN4 Cardio/Dance @w=0.35 (~327 effective extra HN vs 402 in exp-081a) preserves exp-077a Hold-Out 26 recall (>=90%) while slashing sole Hold-Out offender boxing_neg_VID_20261211_115633_422.mp4 from 9-14 FP down to <=5 FP.",
+  "code_diff_summary": "Add --additive-weights per-source sample_weight support to jvx_train_runner.py (preserving anti-w^2 & cross-source dedup), stage exp-082a config metadata, and clean up 3 stale unit tests referencing archived harvest scripts so all 217 Python CI tests pass.",
   "model": {
     "studio_arch": "v22_moderntcn_gru",
     "studio_hidden": 64,

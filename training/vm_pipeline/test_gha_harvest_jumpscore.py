@@ -71,10 +71,10 @@ class TestGhaHarvestJumpScore4Ref(unittest.TestCase):
         self.assertIn("VAR_", reason_amb)
 
     def test_workflow_yaml_contains_20_parallel_swarm_and_3_jobs(self) -> None:
-        wf = REPO_ROOT / ".github/workflows/harvest-4ref-swarm-20x.yml"
+        wf = REPO_ROOT / ".github/workflows/harvest-4ref-hn-wave3-swarm.yml"
         self.assertTrue(wf.is_file())
         txt = wf.read_text(encoding="utf-8")
-        for needle in ("fetch-ref4:", "harvest:", "merge:", "max-parallel: 20", "kaggle_merge_extra_train_master.py"):
+        for needle in ("fetch-ref4:", "harvest:", "merge-master:", "max-parallel: 20", "kaggle_merge_extra_train_master.py"):
             self.assertIn(needle, txt)
 
 
@@ -127,10 +127,11 @@ class TestCrossModuleHarvestContracts(unittest.TestCase):
 
         targets = [
             "gha_harvest_jumpscore_4ref_shard.py",
+            "gha_harvest_hn_wave3_4ref_shard.py",
             "kaggle_harvest_gold_pos_var_shard.py",
             "kaggle_harvest_extra_v2_hn_shard.py",
             "kaggle_merge_extra_train_master.py",
-            "kaggle_harvest_extra_v2_hn_merge.py",
+            "jvx_train_runner.py",
         ]
         missing: list[str] = []
         for fname in targets:

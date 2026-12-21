@@ -112,68 +112,6 @@ class TestKaggle5JobParallelHarvestV2(unittest.TestCase):
             seen.extend(part)
         self.assertEqual(sorted(seen), items)
 
-    def test_kaggle_payload_slug_kebab_and_cpu_only(self) -> None:
-        import re
-        import termux_kaggle_harvest_v2_hn as tk
-        for s in range(5):
-            pl = tk.build_shard_payload("alice", s)
-            self.assertFalse(pl["enableGpu"])
-            self.assertFalse(pl["enableTpu"])
-            self.assertEqual(len(pl["datasetDataSources"]), 3)
-            self.assertEqual(pl["kernelDataSources"], ["alice/jumpvex-ref4-dinoraft-train"])
-            self.assertIn("scipy", pl["text"])
-            kebab = re.sub(r"[^a-z0-9]+", "-", pl["newTitle"].lower()).strip("-")
-            self.assertEqual(pl["slug"], f"alice/{kebab}")
-        mp = tk.build_merge_payload("alice")
-        self.assertFalse(mp["enableGpu"])
-        self.assertEqual(len(mp["kernelDataSources"]), 5)
-        mkebab = re.sub(r"[^a-z0-9]+", "-", mp["newTitle"].lower()).strip("-")
-        self.assertEqual(mp["slug"], f"alice/{mkebab}")
-
-    def test_merge_5_shards_roundtrip_and_dedup(self) -> None:
-        import kaggle_harvest_extra_v2_hn_merge as mg
-        with tempfile.TemporaryDirectory() as td:
-            in_root = Path(td) / "in"
-            out_dir = Path(td) / "out"
-            ts = np.arange(0, 60 * 33, 33, dtype=np.int64)
-            feats = np.zeros((len(ts), ep.NUM_CHANNELS), dtype=np.float32)
-            for s in range(5):
-                sdir = in_root / f"jumpvex-hn2-cpu-s{s}"
-                sdir.mkdir(parents=True, exist_ok=True)
-                stem = f"hn2_boxing_clip_{s}"
-                ep.write_features_v18_jvxbin(
-                    sdir / f"shard_{s}_jvf8_24ch.jvxbin",
-                    [{"name": stem, "ts": ts, "feats": feats, "gt_jumps": 0, "is_ijrc": 0, "has_3d": 0}],
-                )
-                (sdir / f"shard_{s}_manifest.json").write_text(
-                    json.dumps({"clips": [{
-                        "stem": stem,
-                        "source_dataset": "olympic_boxing_hn",
-                        "dur_s": 2.0,
-                        "ref1_pose_prob": 0.12,
-                        "ref2_handle_prob": 0.06,
-                        "ref4_dinoraft_prob": 0.04,
-                        "var_verdict": "GOLD_HARD_NEGATIVE",
-                    }]}),
-                    encoding="utf-8",
-                )
-            # Add 1 shard with missing Ref2 to verify fail-closed blocking
-            bad_dir = in_root / "jumpvex-hn2-cpu-s5"
-            bad_dir.mkdir(parents=True, exist_ok=True)
-            ep.write_features_v18_jvxbin(
-                bad_dir / "shard_5_jvf8_24ch.jvxbin",
-                [{"name": "hn2_missing_ref2", "ts": ts, "feats": feats, "gt_jumps": 0, "is_ijrc": 0, "has_3d": 0}],
-            )
-            (bad_dir / "shard_5_manifest.json").write_text(
-                json.dumps({"clips": [{"stem": "hn2_missing_ref2", "ref1_pose_prob": 0.1, "ref2_handle_prob": None, "ref4_dinoraft_prob": 0.05}]}),
-                encoding="utf-8",
-            )
-            summary = mg.merge_shard_directories(in_root, out_dir)
-            self.assertEqual(summary["total_clips"], 5)
-            self.assertEqual(summary["skipped_missing_referee"], 1)
-            loaded = tv.load_features_v18(out_dir / "extra_train_v2_hn_jvf8_24ch.jvxbin")
-            self.assertEqual(len(loaded), 5)
-
     def test_ai_global_var_quarantine_gate_and_onnx_sessions(self) -> None:
         import kaggle_harvest_extra_v2_hn_shard as sh
         # Strong Eyes suspect -> quarantined
