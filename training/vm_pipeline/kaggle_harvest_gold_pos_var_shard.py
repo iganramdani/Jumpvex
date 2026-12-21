@@ -357,6 +357,16 @@ def evaluate_gold_positive_binary_gate(
     """
     if var_dec.verdict != "GOLD_POSITIVE":
         return False, f"VAR_{var_dec.verdict}:{var_dec.reason}(p={var_dec.var_prob:.3f})"
+    eff_w = var_dec.eff_weights or {}
+    missing_refs = []
+    if float(eff_w.get("pose", 0.0)) <= 0.0:
+        missing_refs.append("ref1_pose")
+    if float(eff_w.get("eyes", 0.0)) <= 0.0:
+        missing_refs.append("ref2_handle")
+    if float(eff_w.get("dinoraft", 0.0)) <= 0.0:
+        missing_refs.append("ref4_dinoraft")
+    if missing_refs:
+        return False, f"MISSING_MANDATORY_REFEREE({','.join(missing_refs)})"
     if int(phys["est_jumps"]) < min_jumps:
         return False, f"TOO_FEW_JUMPS(n={phys['est_jumps']})"
     if not bool(phys["count_consistent"]) or float(phys["cadence_cv"]) > max_cadence_cv:
@@ -457,6 +467,7 @@ def main(argv: list[str] | None = None) -> int:
                 whip_prob=var23["ref3_whip_prob"],
                 audio_confidence=var23["ref3_audio_conf"],
                 dinoraft_prob=dinoraft_prob,
+                require_mandatory_referees=True,
             )
 
             passed, reason = evaluate_gold_positive_binary_gate(var_dec, phys)

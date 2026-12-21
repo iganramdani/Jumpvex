@@ -159,6 +159,13 @@ def run_ai_global_var_on_mp4(
     scale_conf = 0.0
     valid_crops = 0
     if sess2 is not None:
+        expected_tsv = tmp_dir / f"{vpath.stem}.tsv"
+        if not expected_tsv.is_file():
+            other_tsvs = sorted(p.name for p in tmp_dir.glob("*.tsv"))
+            if other_tsvs:
+                raise RuntimeError(
+                    f"Ref2 pose TSV stem mismatch: video={vpath.stem!r}, expected={expected_tsv.name!r}, found={other_tsvs}"
+                )
         crop_res = r2_mod.extract_wrist_crops_for_video(vpath, poses_dir=tmp_dir)
         valid_crops = int(crop_res.crops_rgb.shape[0]) if crop_res.crops_rgb is not None else 0
         scale_conf = float(r2_mod.compute_scale_confidence(float(crop_res.wrist_crop_px_median)))
@@ -369,6 +376,7 @@ def main(argv: list[str] | None = None) -> int:
                 whip_prob=var23["ref3_whip_prob"],
                 audio_confidence=var23["ref3_audio_conf"],
                 dinoraft_prob=dinoraft_prob,
+                require_mandatory_referees=True,
             )
             passed, gate_reason = evaluate_hard_negative_binary_gate(var_dec, var23, dinoraft_prob)
 
