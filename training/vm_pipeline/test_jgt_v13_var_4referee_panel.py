@@ -182,5 +182,20 @@ class TestJgtV13Var4RefereePanel(unittest.TestCase):
         self.assertEqual(dec.verdict, "GOLD_HARD_NEGATIVE")
 
 
+    def test_require_mandatory_referees_quarantines_missing_ref2_handle(self) -> None:
+        dec = evaluate_clip_4ref(
+            pose_prob=0.98,
+            handle_prob=None,
+            scale_confidence=0.0,
+            whip_prob=0.90,
+            audio_confidence=0.80,
+            dinoraft_prob=0.97,
+            config=self.cfg,
+            require_mandatory_referees=True,
+        )
+        self.assertEqual(dec.verdict, "QUARANTINE")
+        self.assertIn("missing_mandatory_referee:ref2_handle", dec.reason)
+
+
 if __name__ == "__main__":
     unittest.main()

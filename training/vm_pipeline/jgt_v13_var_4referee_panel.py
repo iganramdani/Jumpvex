@@ -54,6 +54,7 @@ def evaluate_clip_4ref(
     dinoraft_prob: float | None = None,
     config: dict[str, Any] | None = None,
     handle_topk_prob: float | None = None,
+    require_mandatory_referees: bool = False,
 ) -> Var4Decision:
     """Evaluate a single clip through the confidence-gated 4-Referee VAR Panel."""
     cfg = config or load_4ref_config()
@@ -105,6 +106,29 @@ def evaluate_clip_4ref(
             active_referees=0,
             eff_weights={"pose": 0.0, "eyes": 0.0, "ears": 0.0, "dinoraft": 0.0},
         )
+
+    if require_mandatory_referees:
+        missing_refs = []
+        if not has_pose:
+            missing_refs.append("ref1_pose")
+        if not has_eyes:
+            missing_refs.append("ref2_handle")
+        if not has_dr:
+            missing_refs.append("ref4_dinoraft")
+        if missing_refs:
+            return Var4Decision(
+                var_prob=0.5,
+                verdict="QUARANTINE",
+                reason=f"missing_mandatory_referee:{','.join(missing_refs)}",
+                ropeless_veto=False,
+                active_referees=active_refs,
+                eff_weights={
+                    "pose": round(w_pose / total_w, 4),
+                    "eyes": round(w_eyes / total_w, 4),
+                    "ears": round(w_ears / total_w, 4),
+                    "dinoraft": round(w_dr / total_w, 4),
+                },
+            )
 
     raw_prob = (w_pose * p_pose + w_eyes * p_eyes + w_ears * p_ears + w_dr * p_dr) / total_w
     eff_weights = {
