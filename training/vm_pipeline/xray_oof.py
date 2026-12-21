@@ -652,6 +652,131 @@ def _eval_per_video_metrics(
     return rows
 
 
+
+def _load_neg_category_metadata(dataset_dir: Path | None = None) -> dict[str, str]:
+    """Load filename -> combined group/notes metadata from dataset CSVs (dynamic, zero hardcoded IDs)."""
+    ds = dataset_dir if dataset_dir is not None else (Path(__file__).resolve().parent.parent / "dataset")
+    if not ds.is_dir():
+        return {}
+    meta: dict[str, list[str]] = {}
+    vg = ds / "verified_groups.csv"
+    if vg.is_file():
+        try:
+            with vg.open("r", encoding="utf-8", newline="") as fh:
+                for row in csv.DictReader(fh):
+                    fn = (row.get("filename") or "").strip().removesuffix("#mlkit")
+                    grp = (row.get("athlete_group") or "").strip()
+                    if fn and grp:
+                        meta.setdefault(fn, []).append(grp)
+        except OSError:
+            pass
+    for csv_name in ("ground_truth_all_videos.csv", "ground_truth_new51_pseudo.csv"):
+        fp = ds / csv_name
+        if not fp.is_file():
+            continue
+        try:
+            with fp.open("r", encoding="utf-8", newline="") as fh:
+                for row in csv.DictReader(fh):
+                    fn = (row.get("filename") or row.get("file_name") or "").strip().removesuffix("#mlkit")
+                    notes = (row.get("notes") or "").strip()
+                    if fn and notes:
+                        meta.setdefault(fn, []).append(notes)
+        except OSError:
+            pass
+    return {k: " ".join(v) for k, v in meta.items()}
+
+
+def _classify_neg_video_category(
+    filename: str,
+    is_pause_in_pos: bool = False,
+    *,
+    meta_map: dict[str, str] | None = None,
+) -> str:
+    """Group negative FP videos into readable motion categories from dataset metadata (with clean filename fallback)."""
+    if is_pause_in_pos:
+        return "pause_in_pos"
+    base = filename.removesuffix("#mlkit")
+    meta_txt = (meta_map or {}).get(base, "")
+    combined = f"{meta_txt} {base}".lower()
+    if any(k in combined for k in ("boxing", "shadowbox", "ladder footwork", "almaskhan", "farxod")):
+        return "boxing_or_footwork"
+    if any(k in combined for k in ("warmup", "warm-up", "jumping jack", "high knee", "squat", "burpee", "cardio", "aerobic", "hiit")):
+        return "cardio_or_warmup"
+    if any(k in combined for k in ("shuffle", "suffle")):
+        return "shuffle_dance"
+    if any(k in combined for k in ("house-step", "dance", "rhythm-training", "magda-wronka", "footwork", "step")):
+        return "dance_or_footwork"
+    if "_0jump" in base.lower() and not any(k in base.lower() for k in ("one_shot", "oneshot")):
+        return "shuffle_or_ig_0jump"
+    if any(k in base.lower() for k in ("saveinta", "batch_process")):
+        return "social_hard_neg"
+    return "zero_jump_other"
+
+
+def _compute_channel_logit_diagnostics(
+    vid_rows: list[dict[str, Any]],
+    raw_oof_logits: dict[str, np.ndarray] | None,
+    base_oof_logits: dict[str, np.ndarray] | None = None,
+) -> dict[str, Any] | None:
+    """Compute separate p0 (jump) and p3 (veto/shuffle) quantile summaries and baseline deltas."""
+    if not raw_oof_logits:
+        return None
+
+    def _stats_for_subset(fns: list[str], logits_map: dict[str, np.ndarray]) -> dict[str, Any]:
+        p0_p95s: list[float] = []
+        p0_p50s: list[float] = []
+        p3_p50s: list[float] = []
+        p3_p95s: list[float] = []
+        for fn in fns:
+            arr = logits_map.get(fn)
+            if arr is None:
+                continue
+            a = np.asarray(arr, dtype=np.float64)
+            if a.ndim != 2 or a.shape[0] == 0 or a.shape[1] < 4:
+                continue
+            probs = _sigmoid(a)
+            p0_p50s.append(float(np.percentile(probs[:, 0], 50)))
+            p0_p95s.append(float(np.percentile(probs[:, 0], 95)))
+            p3_p50s.append(float(np.percentile(probs[:, 3], 50)))
+            p3_p95s.append(float(np.percentile(probs[:, 3], 95)))
+        return {
+            "videos": len(p0_p95s),
+            "p0_p50_med": _safe_median(p0_p50s),
+            "p0_p95_med": _safe_median(p0_p95s),
+            "p3_p50_med": _safe_median(p3_p50s),
+            "p3_p95_med": _safe_median(p3_p95s),
+        }
+
+    pos_fns = [r["filename"] for r in vid_rows if r["gt"] > 0]
+    neg_fns = [r["filename"] for r in vid_rows if r["gt"] == 0]
+    dead_fns = [r["filename"] for r in vid_rows if r["gt"] >= 20 and r["pred"] == 0]
+
+    new_pos = _stats_for_subset(pos_fns, raw_oof_logits)
+    new_neg = _stats_for_subset(neg_fns, raw_oof_logits)
+    new_dead = _stats_for_subset(dead_fns, raw_oof_logits)
+    out: dict[str, Any] = {
+        "positive_all": new_pos,
+        "zero_jump_neg_all": new_neg,
+        "dead_positives": new_dead,
+    }
+    if base_oof_logits:
+        base_pos = _stats_for_subset(pos_fns, base_oof_logits)
+        base_neg = _stats_for_subset(neg_fns, base_oof_logits)
+
+        def _delta(new_d: dict[str, Any], base_d: dict[str, Any]) -> dict[str, float | None]:
+            res: dict[str, float | None] = {}
+            for k in ("p0_p50_med", "p0_p95_med", "p3_p50_med", "p3_p95_med"):
+                nv, bv = new_d.get(k), base_d.get(k)
+                res[f"delta_{k}"] = round(float(nv) - float(bv), 4) if (nv is not None and bv is not None) else None
+            return res
+
+        out["delta_vs_baseline"] = {
+            "positive_all": _delta(new_pos, base_pos),
+            "zero_jump_neg_all": _delta(new_neg, base_neg),
+        }
+    return out
+
+
 def compute_post_train_xray_v2(
     prepared: list[Any],
     neg_intervals: dict[str, list[tuple[int, int]]],
@@ -659,6 +784,9 @@ def compute_post_train_xray_v2(
     *,
     baseline_prepared: list[Any] | None = None,
     baseline_label: str = "champion",
+    raw_oof_logits: dict[str, np.ndarray] | None = None,
+    base_oof_logits: dict[str, np.ndarray] | None = None,
+    dataset_dir: Path | None = None,
     thresholds: tuple[float, ...] = DEFAULT_XRAY_THRESHOLDS,
     focus_threshold: float = 0.75,
     n_bootstrap: int = 2000,
@@ -667,6 +795,7 @@ def compute_post_train_xray_v2(
     """Mandatory Big-Tech Post-Train X-Ray v2 (multi-threshold sweep, domain slices, margin, paired bootstrap)."""
     idx = list(range(len(prepared)))
     has_base = baseline_prepared is not None and len(baseline_prepared) == len(prepared)
+    neg_meta_map = _load_neg_category_metadata(dataset_dir)
 
     sweep_rows: list[dict[str, Any]] = []
     for thr in thresholds:
@@ -763,8 +892,56 @@ def compute_post_train_xray_v2(
         )[:12]
         for fn in all_fns:
             bf, nf = b_map[fn]["neg_fp"], n_map[fn]["neg_fp"]
-            top_offenders_delta.append({"filename": fn, "base_fp": bf, "new_fp": nf, "delta_fp": nf - bf})
+            cat = _classify_neg_video_category(fn, is_pause_in_pos=(n_map[fn]["gt"] > 0), meta_map=neg_meta_map)
+            top_offenders_delta.append({"filename": fn, "category": cat, "base_fp": bf, "new_fp": nf, "delta_fp": nf - bf})
 
+        # Systematic score shift diagnostics (Pos vs Neg separately)
+        pos_fns = [r["filename"] for r in pos_rows if r["filename"] in b_map]
+        neg_fns = [r["filename"] for r in neg_rows if r["filename"] in b_map]
+        score_shift_vs_baseline = {
+            "pos_mean_d_agg_p95": round(float(np.mean([n_map[f]["agg_p95"] - b_map[f]["agg_p95"] for f in pos_fns])), 4) if pos_fns else 0.0,
+            "pos_mean_d_agg_max": round(float(np.mean([n_map[f]["agg_max"] - b_map[f]["agg_max"] for f in pos_fns])), 4) if pos_fns else 0.0,
+            "neg_mean_d_agg_p95": round(float(np.mean([n_map[f]["agg_p95"] - b_map[f]["agg_p95"] for f in neg_fns])), 4) if neg_fns else 0.0,
+            "neg_mean_d_agg_max": round(float(np.mean([n_map[f]["agg_max"] - b_map[f]["agg_max"] for f in neg_fns])), 4) if neg_fns else 0.0,
+        }
+
+        # Negative FP breakdown by motion category
+        cat_agg: dict[str, dict[str, int]] = {}
+        for fn in set(b_map) | set(n_map):
+            bf = b_map[fn]["neg_fp"] if fn in b_map else 0
+            nf = n_map[fn]["neg_fp"] if fn in n_map else 0
+            if bf == 0 and nf == 0:
+                continue
+            is_pip = (n_map[fn]["gt"] if fn in n_map else b_map[fn]["gt"]) > 0
+            cat = _classify_neg_video_category(fn, is_pause_in_pos=is_pip, meta_map=neg_meta_map)
+            entry = cat_agg.setdefault(cat, {"videos": 0, "base_fp": 0, "new_fp": 0, "delta_fp": 0})
+            entry["videos"] += 1
+            entry["base_fp"] += bf
+            entry["new_fp"] += nf
+            entry["delta_fp"] += (nf - bf)
+        neg_category_breakdown = dict(sorted(cat_agg.items(), key=lambda kv: -abs(kv[1]["delta_fp"])))
+
+        # Top positive regressions & wins vs baseline
+        pos_deltas = [
+            {
+                "filename": f,
+                "gt": n_map[f]["gt"],
+                "base_pred": b_map[f]["pred"],
+                "new_pred": n_map[f]["pred"],
+                "delta_abs_err": int(n_map[f]["abs_err"] - b_map[f]["abs_err"]),
+            }
+            for f in pos_fns
+            if n_map[f]["abs_err"] != b_map[f]["abs_err"]
+        ]
+        top_pos_regressions = sorted([d for d in pos_deltas if d["delta_abs_err"] > 0], key=lambda x: -x["delta_abs_err"])[:5]
+        top_pos_wins = sorted([d for d in pos_deltas if d["delta_abs_err"] < 0], key=lambda x: x["delta_abs_err"])[:5]
+    else:
+        score_shift_vs_baseline = None
+        neg_category_breakdown = {}
+        top_pos_regressions = []
+        top_pos_wins = []
+
+    channel_logit_diag = _compute_channel_logit_diagnostics(vid_rows, raw_oof_logits, base_oof_logits)
     top_pos_errors = sorted(pos_rows, key=lambda r: -r["abs_err"])[:8]
     top_neg_offenders = sorted([r for r in vid_rows if r["neg_fp"] > 0], key=lambda r: -r["neg_fp"])[:10]
 
@@ -787,6 +964,11 @@ def compute_post_train_xray_v2(
         ],
         "paired_bootstrap_at_focus": paired_stats,
         "top_offenders_delta_at_focus": top_offenders_delta,
+        "score_shift_vs_baseline": score_shift_vs_baseline,
+        "channel_logit_diagnostics": channel_logit_diag,
+        "neg_category_breakdown": neg_category_breakdown,
+        "top_pos_regressions_at_focus": top_pos_regressions,
+        "top_pos_wins_at_focus": top_pos_wins,
     }
 
 
@@ -836,11 +1018,49 @@ def format_post_train_xray_v2(report: dict[str, Any]) -> str:
             f"dFP={pb['delta_fp']:+d} W/T/L={wtl.get('wins', 0)}/{wtl.get('ties', 0)}/{wtl.get('losses', 0)} "
             f"=> [{pb['stat_verdict']}]"
         )
+    shift = report.get("score_shift_vs_baseline")
+    if shift:
+        lines.append(
+            f"-- SCORE SHIFT @{f_thr:.2f} vs {base_lbl}: "
+            f"Pos d(aggP95)={shift['pos_mean_d_agg_p95']:+.4f} d(aggMax)={shift['pos_mean_d_agg_max']:+.4f} | "
+            f"Neg d(aggP95)={shift['neg_mean_d_agg_p95']:+.4f} d(aggMax)={shift['neg_mean_d_agg_max']:+.4f}"
+        )
+    ch_diag = report.get("channel_logit_diagnostics")
+    if ch_diag:
+        cp = ch_diag.get("positive_all") or {}
+        cn = ch_diag.get("zero_jump_neg_all") or {}
+        dvb = ch_diag.get("delta_vs_baseline") or {}
+        if dvb:
+            dp = dvb.get("positive_all") or {}
+            dn = dvb.get("zero_jump_neg_all") or {}
+            lines.append(
+                f"-- CHANNEL P0/P3 SHIFT vs {base_lbl}: "
+                f"Pos d(p0_p95)={dp.get('delta_p0_p95_med') or 0.0:+.4f} d(p3_p50)={dp.get('delta_p3_p50_med') or 0.0:+.4f} | "
+                f"Neg d(p0_p95)={dn.get('delta_p0_p95_med') or 0.0:+.4f} d(p3_p50)={dn.get('delta_p3_p50_med') or 0.0:+.4f}"
+            )
+        else:
+            lines.append(
+                f"-- CHANNEL P0/P3 MEDIANS: "
+                f"Pos p0_p95={cp.get('p0_p95_med') or 0.0:.4f} p3_p50={cp.get('p3_p50_med') or 0.0:.4f} | "
+                f"Neg p0_p95={cn.get('p0_p95_med') or 0.0:.4f} p3_p50={cn.get('p3_p50_med') or 0.0:.4f}"
+            )
+    cat_bk = report.get("neg_category_breakdown") or {}
+    if cat_bk:
+        parts = [f"{k}:{v['base_fp']}->{v['new_fp']}({v['delta_fp']:+d})" for k, v in cat_bk.items()]
+        lines.append(f"-- NEG FP BY CATEGORY @{f_thr:.2f}: " + " | ".join(parts))
     deltas = report.get("top_offenders_delta_at_focus") or []
     if deltas:
         lines.append(f"-- TOP OFFENDERS @{f_thr:.2f} ({base_lbl} -> New):")
         for d in deltas[:8]:
-            lines.append(f"  {d['filename'][:38]:38s}: {d['base_fp']:2d} -> {d['new_fp']:2d} ({d['delta_fp']:+d})")
+            cat_tag = f"[{d['category']}]" if d.get("category") else ""
+            lines.append(f"  {d['filename'][:34]:34s} {cat_tag:21s}: {d['base_fp']:2d} -> {d['new_fp']:2d} ({d['delta_fp']:+d})")
+    pos_reg = report.get("top_pos_regressions_at_focus") or []
+    if pos_reg:
+        lines.append(f"-- TOP POS REGRESSIONS @{f_thr:.2f} ({base_lbl} -> New):")
+        for p in pos_reg[:5]:
+            lines.append(
+                f"  {p['filename'][:38]:38s}: GT={p['gt']:3d} | {p['base_pred']:3d} -> {p['new_pred']:3d} (dErr={p['delta_abs_err']:+d})"
+            )
     return "\n".join(lines)
 
 def main() -> None:

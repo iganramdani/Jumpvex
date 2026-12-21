@@ -118,9 +118,41 @@ class TestPostTrainXrayV2(unittest.TestCase):
         self.assertEqual(rep["top_offenders_delta_at_focus"][0]["filename"], "neg_zero.mp4")
         self.assertEqual(rep["top_offenders_delta_at_focus"][0]["delta_fp"], -5)
 
-        txt = xray_oof.format_post_train_xray_v2(rep)
+        # Test channel p0/p3 diagnostics + metadata-driven negative category classification
+        raw_new = {
+            "pos_high.mp4": np.tile(np.array([2.0, -2.0, -2.0, 2.5], dtype=np.float32), (50, 1)),
+            "pos_dead.mp4": np.tile(np.array([-2.0, -2.0, -2.0, -2.0], dtype=np.float32), (50, 1)),
+            "neg_zero.mp4": np.tile(np.array([-1.5, -2.0, -2.0, -1.8], dtype=np.float32), (50, 1)),
+        }
+        raw_base = {
+            "pos_high.mp4": np.tile(np.array([1.5, -2.0, -2.0, 2.0], dtype=np.float32), (50, 1)),
+            "pos_dead.mp4": np.tile(np.array([-2.0, -2.0, -2.0, -2.0], dtype=np.float32), (50, 1)),
+            "neg_zero.mp4": np.tile(np.array([0.5, -2.0, -2.0, 0.2], dtype=np.float32), (50, 1)),
+        }
+        rep_ch = xray_oof.compute_post_train_xray_v2(
+            new_prep,
+            neg_iv,
+            _FakeCalMod(),
+            baseline_prepared=base_prep,
+            baseline_label="exp075a",
+            raw_oof_logits=raw_new,
+            base_oof_logits=raw_base,
+            n_bootstrap=200,
+        )
+        ch = rep_ch["channel_logit_diagnostics"]
+        self.assertIsNotNone(ch)
+        self.assertGreater(ch["delta_vs_baseline"]["positive_all"]["delta_p0_p95_med"], 0.0)
+        self.assertLess(ch["delta_vs_baseline"]["zero_jump_neg_all"]["delta_p3_p50_med"], 0.0)
+
+        meta = xray_oof._load_neg_category_metadata()
+        self.assertEqual(xray_oof._classify_neg_video_category("CA4qlPSnJ-e_0jump.mp4", meta_map=meta), "shuffle_dance")
+        self.assertEqual(xray_oof._classify_neg_video_category("VID_20261211_105456_950.mp4", meta_map=meta), "boxing_or_footwork")
+        self.assertEqual(xray_oof._classify_neg_video_category("VID_20261213_071856_406.mp4", meta_map=meta), "cardio_or_warmup")
+
+        txt = xray_oof.format_post_train_xray_v2(rep_ch)
         self.assertIn("MANDATORY POST-TRAIN X-RAY v2", txt)
         self.assertIn("PAIRED BOOTSTRAP @0.75 vs exp075a", txt)
+        self.assertIn("CHANNEL P0/P3 SHIFT vs exp075a", txt)
         self.assertIn("neg_zero.mp4", txt)
 
 
