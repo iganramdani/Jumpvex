@@ -472,8 +472,8 @@ def main(argv: list[str] | None = None) -> int:
 
     win_fn = lambda r: len(tv.make_windows([r], neg_intervals=None)[0])
     extra_items: list[tuple[Any, ...]] = []
-    seen_stems: set[str] = set()
-    seen_ytids: set[str] = set()
+    seen_stems = set() if seen_stems is None else seen_stems
+    seen_ytids = set() if seen_ytids is None else seen_ytids
     source_audits: list[dict[str, Any]] = []
     base_stats: dict[str, Any] = {}
     extra_stats: dict[str, Any] = {"added_clips": 0, "added_pos": 0, "added_neg": 0, "sources": []}
