@@ -1,8 +1,16 @@
-name: Jumpvex 20-Job CPU Swarm Full 4-Referee VAR v2 Harvest (Hard Negative Wave 3)
+name: Jumpvex 20-Job CPU Swarm Full 4-Referee VAR v2 Harvest (Hard Negative Wave 3/4)
 
 on:
   workflow_dispatch:
     inputs:
+      profile:
+        description: "Kinetics-600 HN profile (hn4_cardio_dance or hn3_wave3)"
+        required: false
+        default: "hn4_cardio_dance"
+        type: choice
+        options:
+          - hn4_cardio_dance
+          - hn3_wave3
       raft_updates:
         description: "RAFT-Small flow update iterations (default 6)"
         required: false
@@ -50,15 +58,15 @@ jobs:
       - name: Upload Ref4 weights artifact for 20 workers
         uses: actions/upload-artifact@v4
         with:
-          name: hn3-ref4-5fold-weights
+          name: hn-ref4-5fold-weights
           path: /tmp/ref4_weights/jgt_v13_referee4_folds.zip
           retention-days: 1
 
   harvest:
-    name: 4-Ref VAR v2 HN Wave3 Shard ${{ matrix.shard }}
+    name: 4-Ref VAR v2 HN (${{ inputs.profile || 'hn4_cardio_dance' }}) Shard ${{ matrix.shard }}
     needs: fetch-ref4
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       max-parallel: 20
@@ -86,7 +94,7 @@ jobs:
       - name: Download Ref4 5-Fold weights artifact
         uses: actions/download-artifact@v4
         with:
-          name: hn3-ref4-5fold-weights
+          name: hn-ref4-5fold-weights
           path: /tmp/ref4_weights
 
       - name: Install ffmpeg + CPU-only PyTorch + MediaPipe + ONNX deps
@@ -95,10 +103,11 @@ jobs:
           python3 -m pip install --quiet --index-url https://download.pytorch.org/whl/cpu torch torchvision
           python3 -m pip install --quiet mediapipe opencv-python-headless onnxruntime scipy
 
-      - name: Run Full 4-Referee AI Global VAR v2 on HN Wave3 Shard ${{ matrix.shard }}/20
+      - name: Run Full 4-Referee AI Global VAR v2 on HN Shard ${{ matrix.shard }}/20
         run: |
           mkdir -p /tmp/swarm_out
           python3 -u training/vm_pipeline/gha_harvest_hn_wave3_4ref_shard.py \
+            --profile "${{ inputs.profile || 'hn4_cardio_dance' }}" \
             --shard-id "${{ matrix.shard }}" \
             --num-shards 20 \
             --ref4-dir /tmp/ref4_weights \
@@ -109,12 +118,12 @@ jobs:
       - name: Upload Shard ${{ matrix.shard }} 24-ch JVF8 + Targets + Manifest
         uses: actions/upload-artifact@v4
         with:
-          name: hn3-4ref-shard-${{ matrix.shard }}
+          name: hn-4ref-shard-${{ matrix.shard }}
           path: /tmp/swarm_out/shard_${{ matrix.shard }}_*
           retention-days: 2
 
   merge-master:
-    name: Merge 20 HN Wave3 Shards into jumpvex-hn3-4ref-master
+    name: Merge 20 HN Shards into jumpvex-${{ inputs.profile || 'hn4_cardio_dance' }}-4ref-master
     needs: harvest
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
@@ -141,7 +150,7 @@ jobs:
       - name: Download all 20 shard artifacts
         uses: actions/download-artifact@v4
         with:
-          pattern: hn3-4ref-shard-*
+          pattern: hn-4ref-shard-*
           path: /tmp/all_shards
 
       - name: Merge into extra_train_master.jvxbin (0% Silver, 0 Dup, 0 Leak)
@@ -149,11 +158,12 @@ jobs:
           mkdir -p /tmp/master_out
           python3 -u training/vm_pipeline/kaggle_merge_extra_train_master.py \
             --input-root /tmp/all_shards \
-            --out-dir /tmp/master_out
+            --out-dir /tmp/master_out \
+            --fail-if-empty
 
-      - name: Upload Hard Negative Wave 3 Master Artifact (90d)
+      - name: Upload Hard Negative Master Artifact (90d)
         uses: actions/upload-artifact@v4
         with:
-          name: jumpvex-hn3-4ref-master
+          name: jumpvex-${{ inputs.profile || 'hn4_cardio_dance' }}-4ref-master
           path: /tmp/master_out/extra_train_master*
           retention-days: 90

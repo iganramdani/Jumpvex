@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Unit, AST symbol-integrity, streaming tar slice, and binary-gate tests for gha_harvest_hn_wave3_4ref_shard.py."""
+"""Unit, AST symbol-integrity, streaming tar slice, and profile tests for gha_harvest_hn_wave3_4ref_shard.py."""
 
 from __future__ import annotations
 
@@ -58,6 +58,50 @@ class TestGhaHarvestHnWave3(unittest.TestCase):
             self.assertEqual([t["orig_name"] for t in tasks_s0], ["v_00.mp4", "v_03.mp4"])
             for t in tasks_s0:
                 self.assertTrue(Path(t["video_path"]).is_file())
+
+    def test_stream_tar_slice_skip_first_clips_non_overlapping(self) -> None:
+        names = [f"v_{i:02d}.mp4" for i in range(10)]
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            tasks_s0, next_idx = hn3.stream_tar_slice_for_shard(
+                _build_synthetic_targz(names),
+                source_tag="k600_hn4_jumpstyle",
+                shard_id=0,
+                num_shards=2,
+                out_dir=d / "s0",
+                max_clips_to_scan=4,
+                start_global_idx=0,
+                skip_first_clips=4,
+            )
+            self.assertEqual(next_idx, 4)
+            self.assertEqual([t["orig_name"] for t in tasks_s0], ["v_04.mp4", "v_06.mp4"])
+
+    def test_profiles_integrity_and_zero_overlap_with_wave3(self) -> None:
+        self.assertIn("hn3_wave3", hn3.K600_HN_PROFILES)
+        self.assertIn("hn4_cardio_dance", hn3.K600_HN_PROFILES)
+        w3_train_caps = {
+            cls_name: max_scan
+            for _tag, split, cls_name, _skip, max_scan in hn3.K600_HN_PROFILES["hn3_wave3"]
+            if split == "train"
+        }
+        w3_val_classes = {
+            cls_name
+            for _tag, split, cls_name, _skip, _max in hn3.K600_HN_PROFILES["hn3_wave3"]
+            if split == "val"
+        }
+        for tag, split, cls_name, skip_first, max_scan in hn3.K600_HN_PROFILES["hn4_cardio_dance"]:
+            self.assertTrue(tag.startswith("k600_hn4_"))
+            self.assertIn(split, {"val", "train"})
+            self.assertGreaterEqual(skip_first, 0)
+            self.assertGreaterEqual(max_scan, 0)
+            if split == "val":
+                self.assertNotIn(cls_name, w3_val_classes, f"Duplicate val class already in Wave 3: {cls_name}")
+            if split == "train" and cls_name in w3_train_caps:
+                self.assertGreaterEqual(
+                    skip_first,
+                    w3_train_caps[cls_name],
+                    f"HN4 train slice overlaps Wave 3 for {cls_name}",
+                )
 
     def test_ast_cross_module_symbol_integrity(self) -> None:
         src_path = SCRIPT_DIR / "gha_harvest_hn_wave3_4ref_shard.py"

@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """
-GitHub Actions 20-Job CPU Swarm (80 vCPU) Hard Negative Wave 3 Harvester
+GitHub Actions 20-Job CPU Swarm (80 vCPU) Hard Negative Harvester
 (100% Full 4-Referee AI Global VAR v2 SOP, 0% Silver Tier).
 
-Streams 11 verified Kinetics-600 AWS S3 rhythmic-bounce / footwork / ropeless-arm-swing
-Hard Negative classes (`val` full + bounded `train` slices for top-4 villain archetypes):
-  - jumping jacks, jogging, running on treadmill, punching bag, hopscotch,
-    bouncing on trampoline, jumpstyle dancing, tap dancing, squat, lunge, zumba.
+Supports selectable profiles via `--profile`:
+  - `hn3_wave3`: Original 11 Kinetics-600 rhythmic-bounce / footwork classes.
+  - `hn4_cardio_dance`: Targeted Cardio/Warmup + Dance/Footwork Hard Negative expansion
+    with non-overlapping `train` offsets (`skip_first_clips=80` on classes previously
+    scanned in `hn3_wave3`) to eliminate `cardio_or_warmup` and `dance_or_footwork` FP.
 
 Each shard `s` in `0..num_shards-1` extracts ONLY its assigned slice (`idx % num_shards == s`),
 runs Full 4-Referee AI Global VAR v2 live (Ref1 Pose + Ref2 Eyes+TC2 + Ref3 Ears + Ref4 DINOv2+RAFT),
@@ -41,27 +42,60 @@ if str(SCRIPT_DIR) not in sys.path:
 
 AI_GLOBAL_VAR_SOP = "4ref_pose_ref2_ref3_ref4_hn_wave3_v2_binary_gate"
 VIDEO_EXTS = {".mp4", ".avi", ".mov", ".mkv", ".webm"}
-UA = "Mozilla/5.0 (compatible; Jumpvex-HN3-Swarm/1.0)"
+UA = "Mozilla/5.0 (compatible; Jumpvex-HN-Swarm/2.0)"
 
-# (source_tag, split, class_name, max_clips_to_scan; 0 = all clips in tarball)
-K600_HN_SOURCES: tuple[tuple[str, str, str, int], ...] = (
-    ("k600_hn3_jumping_jacks", "val", "jumping jacks", 0),
-    ("k600_hn3_jogging", "val", "jogging", 0),
-    ("k600_hn3_treadmill", "val", "running on treadmill", 0),
-    ("k600_hn3_punching_bag", "val", "punching bag", 0),
-    ("k600_hn3_hopscotch", "val", "hopscotch", 0),
-    ("k600_hn3_trampoline", "val", "bouncing on trampoline", 0),
-    ("k600_hn3_jumpstyle", "val", "jumpstyle dancing", 0),
-    ("k600_hn3_tap_dancing", "val", "tap dancing", 0),
-    ("k600_hn3_squat", "val", "squat", 0),
-    ("k600_hn3_lunge", "val", "lunge", 0),
-    ("k600_hn3_zumba", "val", "zumba", 0),
+# (source_tag, split, class_name, skip_first_clips, max_clips_to_scan; 0 = all remaining clips)
+K600_HN_SOURCES: tuple[tuple[str, str, str, int, int], ...] = (
+    ("k600_hn3_jumping_jacks", "val", "jumping jacks", 0, 0),
+    ("k600_hn3_jogging", "val", "jogging", 0, 0),
+    ("k600_hn3_treadmill", "val", "running on treadmill", 0, 0),
+    ("k600_hn3_punching_bag", "val", "punching bag", 0, 0),
+    ("k600_hn3_hopscotch", "val", "hopscotch", 0, 0),
+    ("k600_hn3_trampoline", "val", "bouncing on trampoline", 0, 0),
+    ("k600_hn3_jumpstyle", "val", "jumpstyle dancing", 0, 0),
+    ("k600_hn3_tap_dancing", "val", "tap dancing", 0, 0),
+    ("k600_hn3_squat", "val", "squat", 0, 0),
+    ("k600_hn3_lunge", "val", "lunge", 0, 0),
+    ("k600_hn3_zumba", "val", "zumba", 0, 0),
     # High-impact rhythmic/boxing/footwork train slices (early-stopped streaming)
-    ("k600_hn3_jumping_jacks", "train", "jumping jacks", 80),
-    ("k600_hn3_punching_bag", "train", "punching bag", 80),
-    ("k600_hn3_jumpstyle", "train", "jumpstyle dancing", 80),
-    ("k600_hn3_jogging", "train", "jogging", 80),
+    ("k600_hn3_jumping_jacks", "train", "jumping jacks", 0, 80),
+    ("k600_hn3_punching_bag", "train", "punching bag", 0, 80),
+    ("k600_hn3_jumpstyle", "train", "jumpstyle dancing", 0, 80),
+    ("k600_hn3_jogging", "train", "jogging", 0, 80),
 )
+
+K600_HN4_CARDIO_DANCE_SOURCES: tuple[tuple[str, str, str, int, int], ...] = (
+    # Cardio & Warmup (targets exp-080a cardio_or_warmup +19 FP villain)
+    ("k600_hn4_aerobics", "val", "doing aerobics", 0, 0),
+    ("k600_hn4_aerobics", "train", "doing aerobics", 0, 120),
+    ("k600_hn4_mountain_climber", "val", "mountain climber (exercise)", 0, 0),
+    ("k600_hn4_mountain_climber", "train", "mountain climber (exercise)", 0, 100),
+    ("k600_hn4_high_kick", "val", "high kick", 0, 0),
+    ("k600_hn4_high_kick", "train", "high kick", 0, 80),
+    ("k600_hn4_zumba", "train", "zumba", 0, 140),
+    ("k600_hn4_lunge", "train", "lunge", 0, 100),
+    ("k600_hn4_squat", "train", "squat", 0, 100),
+    ("k600_hn4_jumping_jacks", "train", "jumping jacks", 80, 140),
+    ("k600_hn4_jogging", "train", "jogging", 80, 100),
+    ("k600_hn4_stretch_leg", "val", "stretching leg", 0, 0),
+    ("k600_hn4_stretch_arm", "val", "stretching arm", 0, 0),
+    # Dance & Footwork (targets exp-080a dance_or_footwork +9 FP villain)
+    ("k600_hn4_jumpstyle", "train", "jumpstyle dancing", 80, 160),
+    ("k600_hn4_tap_dancing", "train", "tap dancing", 0, 140),
+    ("k600_hn4_charleston", "val", "dancing charleston", 0, 0),
+    ("k600_hn4_charleston", "train", "dancing charleston", 0, 120),
+    ("k600_hn4_krumping", "train", "krumping", 0, 120),
+    ("k600_hn4_salsa", "val", "salsa dancing", 0, 0),
+    ("k600_hn4_line_dance", "val", "country line dancing", 0, 0),
+    ("k600_hn4_capoeira", "val", "capoeira", 0, 0),
+    ("k600_hn4_capoeira", "train", "capoeira", 0, 80),
+    ("k600_hn4_breakdancing", "val", "breakdancing", 0, 0),
+)
+
+K600_HN_PROFILES: dict[str, tuple[tuple[str, str, str, int, int], ...]] = {
+    "hn3_wave3": K600_HN_SOURCES,
+    "hn4_cardio_dance": K600_HN4_CARDIO_DANCE_SOURCES,
+}
 
 
 def build_k600_tar_url(split: str, class_name: str) -> str:
@@ -88,10 +122,12 @@ def stream_tar_slice_for_shard(
     out_dir: Path,
     max_clips_to_scan: int = 0,
     start_global_idx: int = 0,
+    skip_first_clips: int = 0,
 ) -> tuple[list[dict[str, Any]], int]:
     """Stream `.tar.gz` sequentially and extract ONLY video members belonging to `shard_id`."""
     out_dir.mkdir(parents=True, exist_ok=True)
     tasks: list[dict[str, Any]] = []
+    seen_in_tar = 0
     scanned_in_tar = 0
     gidx = start_global_idx
 
@@ -102,6 +138,10 @@ def stream_tar_slice_for_shard(
             ext = Path(member.name).suffix.lower()
             if ext not in VIDEO_EXTS:
                 continue
+            if seen_in_tar < skip_first_clips:
+                seen_in_tar += 1
+                continue
+            seen_in_tar += 1
             if max_clips_to_scan > 0 and scanned_in_tar >= max_clips_to_scan:
                 break
             cur_idx = gidx
@@ -122,11 +162,18 @@ def stream_tar_slice_for_shard(
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="GHA 20-Job 4-Ref VAR v2 Hard Negative Wave 3 Shard Worker")
+    parser = argparse.ArgumentParser(description="GHA 20-Job 4-Ref VAR v2 Hard Negative Shard Worker")
     parser.add_argument("--shard-id", type=int, required=True)
     parser.add_argument("--num-shards", type=int, default=20)
     parser.add_argument("--ref4-dir", type=Path, required=True)
     parser.add_argument("--out-dir", type=Path, required=True)
+    parser.add_argument(
+        "--profile",
+        type=str,
+        default="hn3_wave3",
+        choices=sorted(K600_HN_PROFILES.keys()),
+        help="Kinetics-600 Hard Negative source profile to harvest",
+    )
     parser.add_argument("--max-duration-s", type=float, default=25.0)
     parser.add_argument("--min-frames", type=int, default=45)
     parser.add_argument("--min-valid-ratio", type=float, default=0.55)
@@ -152,32 +199,43 @@ def main(argv: list[str] | None = None) -> int:
     torch.set_num_threads(max(1, min(4, os.cpu_count() or 4)))
 
     forbidden_stems = base_h.load_forbidden_stems(REPO_ROOT / "training/dataset", existing_extra_manifest=None)
+    sources = K600_HN_PROFILES[args.profile]
+    print(f"[0.0s] Profile={args.profile} ({len(sources)} S3 source slices)", flush=True)
 
     shard_tasks: list[dict[str, Any]] = []
     gidx = 0
-    for source_tag, split, cls_name, max_scan in K600_HN_SOURCES:
+    for source_tag, split, cls_name, skip_first, max_scan in sources:
         url = build_k600_tar_url(split, cls_name)
         t_dl = time.time()
-        try:
-            req = urllib.request.Request(url, headers={"User-Agent": UA})
-            with urllib.request.urlopen(req, timeout=180) as resp:
-                sub_tasks, gidx = stream_tar_slice_for_shard(
-                    resp,
-                    source_tag=source_tag,
-                    shard_id=args.shard_id,
-                    num_shards=args.num_shards,
-                    out_dir=stage_dir / f"{split}_{source_tag}",
-                    max_clips_to_scan=max_scan,
-                    start_global_idx=gidx,
+        last_exc: Exception | None = None
+        for attempt in range(1, 4):
+            try:
+                req = urllib.request.Request(url, headers={"User-Agent": UA})
+                with urllib.request.urlopen(req, timeout=180) as resp:
+                    sub_tasks, gidx = stream_tar_slice_for_shard(
+                        resp,
+                        source_tag=source_tag,
+                        shard_id=args.shard_id,
+                        num_shards=args.num_shards,
+                        out_dir=stage_dir / f"{split}_{source_tag}",
+                        max_clips_to_scan=max_scan,
+                        start_global_idx=gidx,
+                        skip_first_clips=skip_first,
+                    )
+                shard_tasks.extend(sub_tasks)
+                print(
+                    f"[{time.time() - t0:5.1f}s] Streamed {split}/{cls_name} (skip={skip_first}, max={max_scan}): "
+                    f"+{len(sub_tasks)} shard clips (cum={len(shard_tasks)}) in {time.time() - t_dl:.1f}s",
+                    flush=True,
                 )
-            shard_tasks.extend(sub_tasks)
-            print(
-                f"[{time.time() - t0:5.1f}s] Streamed {split}/{cls_name}: +{len(sub_tasks)} shard clips "
-                f"(cum={len(shard_tasks)}) in {time.time() - t_dl:.1f}s",
-                flush=True,
-            )
-        except Exception as exc:
-            print(f"[{time.time() - t0:5.1f}s] WARN failed streaming {url}: {exc}", flush=True)
+                last_exc = None
+                break
+            except Exception as exc:
+                last_exc = exc
+                if attempt < 3:
+                    time.sleep(2.0 * attempt)
+        if last_exc is not None:
+            print(f"[{time.time() - t0:5.1f}s] WARN failed streaming {url} after 3 attempts: {last_exc}", flush=True)
 
     print(f"[{time.time() - t0:5.1f}s] Shard {args.shard_id}/{args.num_shards}: total assigned={len(shard_tasks)}", flush=True)
     if not shard_tasks:
@@ -333,6 +391,7 @@ def main(argv: list[str] | None = None) -> int:
         json.dumps(
             {
                 "shard": args.shard_id,
+                "profile": args.profile,
                 "ai_global_var_sop": AI_GLOBAL_VAR_SOP,
                 "quarantined_total": len(quarantine_rows),
                 "clips": quarantine_rows,
@@ -344,6 +403,7 @@ def main(argv: list[str] | None = None) -> int:
     manifest_obj = {
         "shard": args.shard_id,
         "num_shards": args.num_shards,
+        "profile": args.profile,
         "ai_global_var_sop": AI_GLOBAL_VAR_SOP,
         "silver_tier_enabled": False,
         "total_clips": len(records),
@@ -356,7 +416,7 @@ def main(argv: list[str] | None = None) -> int:
     }
     mf_path.write_text(json.dumps(manifest_obj, indent=2), encoding="utf-8")
     summary_log = {k: v for k, v in manifest_obj.items() if k != "clips"}
-    print(f"[{time.time() - t0:6.1f}s] GHA HN WAVE3 SHARD {args.shard_id} DONE: {json.dumps(summary_log)}", flush=True)
+    print(f"[{time.time() - t0:6.1f}s] GHA HN SHARD {args.shard_id} ({args.profile}) DONE: {json.dumps(summary_log)}", flush=True)
 
     if total_err >= len(shard_tasks) and len(shard_tasks) > 0:
         print(f"FATAL: All {len(shard_tasks)} clips failed in shard {args.shard_id}.", flush=True)
