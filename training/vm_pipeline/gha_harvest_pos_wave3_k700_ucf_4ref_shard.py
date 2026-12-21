@@ -686,10 +686,16 @@ def main(argv: list[str] | None = None) -> int:
                 try:
                     local_mp4: Path | None = None
                     if tag == "k700_skipping_pos":
-                        local_mp4 = k700_staged.get(task["youtube_id"])
-                        if local_mp4 is None or not local_mp4.is_file():
+                        staged_mp4 = k700_staged.get(task["youtube_id"])
+                        if staged_mp4 is None or not staged_mp4.is_file():
                             st["err"] += 1
                             continue
+                        # Stage with exact `{name}.mp4` stem so Ref2 (wrist handle) and Ref3 (audio) match `{name}.tsv`/`.wav`.
+                        local_mp4 = clip_tmp / f"{name}.mp4"
+                        try:
+                            local_mp4.symlink_to(staged_mp4.resolve())
+                        except OSError:
+                            shutil.copy2(staged_mp4, local_mp4)
                     elif tag == "ucf101_jumprope_pos":
                         if ucf_zf is None:
                             st["err"] += 1
@@ -746,6 +752,7 @@ def main(argv: list[str] | None = None) -> int:
                         whip_prob=var23["ref3_whip_prob"],
                         audio_confidence=var23["ref3_audio_conf"],
                         dinoraft_prob=dinoraft_prob,
+                        require_mandatory_referees=True,
                     )
                     passed, gate_reason = pos_shard.evaluate_gold_positive_binary_gate(
                         var_dec, phys, min_jumps=3, max_cadence_cv=0.40
