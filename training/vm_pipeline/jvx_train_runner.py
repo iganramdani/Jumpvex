@@ -85,6 +85,89 @@ def load_holdout_guards(repo_dir: pathlib.Path) -> tuple[set[str], set[str]]:
     return stems, ytids
 
 
+def load_base_extraclean_items(
+    base_dir: pathlib.Path,
+    gate0_quarantine: set[str],
+    holdout_stems: set[str],
+    holdout_ytids: set[str],
+    *,
+    window_counter_fn: Any,
+    tv_mod: Any,
+) -> tuple[list[tuple[Any, ...]], set[str], set[str], dict[str, Any]]:
+    """Load the exact exp-077a 2,959-clip Gate-0 ExtraClean base with Hold-Out leak guard."""
+    extra_bin = base_dir / "extra_train_3618_jvf8_24ch.jvxbin"
+    extra_npz = base_dir / "extra_train_3618_targets.npz"
+    extra_man = base_dir / "extra_train_3618_manifest.json"
+    for p in (extra_bin, extra_npz, extra_man):
+        if not p.is_file():
+            raise FileNotFoundError(f"Missing Base ExtraClean file: {p}")
+
+    tier_map = {"GOLD_POSITIVE": 1, "SILVER_POSITIVE": 2, "GOLD_HARD_NEGATIVE": 3, "SILVER_HARD_NEGATIVE": 3}
+    extra_raw_recs = tv_mod.load_features_v18(extra_bin)
+    man_obj = json.loads(extra_man.read_text(encoding="utf-8"))
+    extra_meta_by_stem = {_norm_stem(c["stem"]): c for c in man_obj.get("clips", []) if c.get("stem")}
+
+    items: list[tuple[Any, ...]] = []
+    if seen_stems is None:
+        seen_stems = set()
+    if seen_ytids is None:
+        seen_ytids = set()
+    n_gate0 = n_pos = n_neg = n_jgt = 0
+
+    with np.load(extra_npz, allow_pickle=False) as extra_npz_obj:
+        npz_files = set(extra_npz_obj.files)
+        for r in extra_raw_recs:
+            st_raw = str(r["name"])
+            st_norm = _norm_stem(st_raw)
+            yt = _extract_ytid(st_norm)
+            if st_norm in holdout_stems or (yt and yt in holdout_ytids):
+                raise AssertionError(f"Hold-Out 26 leak detected in Base ExtraClean: {st_raw}")
+            if st_norm in gate0_quarantine:
+                n_gate0 += 1
+                continue
+            meta = extra_meta_by_stem.get(st_norm, {})
+            gt_j = int(r["gt_jumps"])
+            t_id = int(tier_map.get(str(meta.get("tier") or ""), 3 if gt_j == 0 else 2))
+            sw = float(meta.get("sample_weight", 0.80))
+            nw = int(window_counter_fn(r))
+            jgt_e = None
+            rk = f"{st_raw}__rate"
+            if rk in npz_files:
+                rate_arr = np.asarray(extra_npz_obj[rk], dtype=np.float32)
+                if len(rate_arr) == len(r["ts"]):
+                    amask_arr = (
+                        np.asarray(extra_npz_obj[f"{st_raw}__amask"], dtype=np.float32)
+                        if f"{st_raw}__amask" in npz_files
+                        else np.ones_like(rate_arr, dtype=np.float32)
+                    )
+                    ss_arr = (
+                        np.asarray(extra_npz_obj[f"{st_raw}__ss"], dtype=np.float32)
+                        if f"{st_raw}__ss" in npz_files
+                        else np.ones_like(rate_arr, dtype=np.float32)
+                    )
+                    jgt_e = {"rate": rate_arr, "amask": amask_arr, "ss_gate": ss_arr, "weight": 1.0}
+                    n_jgt += 1
+            items.append((r, st_norm, t_id, sw, nw, st_norm, jgt_e))
+            seen_stems.add(st_norm)
+            if yt:
+                seen_ytids.add(yt)
+            if gt_j > 0:
+                n_pos += 1
+            else:
+                n_neg += 1
+
+    stats = {
+        "source_label": base_dir.name,
+        "base_raw_clips": len(extra_raw_recs),
+        "added_clips": len(items),
+        "added_pos": n_pos,
+        "added_neg": n_neg,
+        "added_with_jgt": n_jgt,
+        "gate0_quarantined_skipped": n_gate0,
+    }
+    return items, seen_stems, seen_ytids, stats
+
+
 def load_clean_extra_items(
     clean_master_dir: pathlib.Path,
     holdout_stems: set[str],
@@ -92,6 +175,8 @@ def load_clean_extra_items(
     *,
     window_counter_fn: Any,
     source_label: str = "extra_train_clean_v1",
+    seen_stems: set[str] | None = None,
+    seen_ytids: set[str] | None = None,
 ) -> tuple[list[tuple[Any, ...]], dict[str, Any], pathlib.Path]:
     """Load strictly verified 4-Ref Gold clips from a Clean Master directory.
 
@@ -298,7 +383,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(description="Compact Reusable Jumpvex Clean 4-Ref Colab T4 Runner")
     p.add_argument("--exp-id", required=True, help="Experiment identifier, e.g. exp080a")
     p.add_argument("--config", type=pathlib.Path, default=REPO_ROOT / "training/configs/active_config.json")
-    p.add_argument("--clean-master-dir", type=pathlib.Path, required=True, help="Directory with clean 4-Ref extra_train_master.*")
+    p.add_argument("--clean-master-dir", type=pathlib.Path, default=None, help="Directory with clean 4-Ref extra_train_master.*")
+    p.add_argument("--base-extraclean-dir", type=pathlib.Path, default=None, help="Optional Gate-0 3618 ExtraClean base dir (exp-077a base)")
+    p.add_argument("--additive-dirs", type=pathlib.Path, nargs="+", default=None, help="Optional 4-Ref Gold dirs appended with stem+YTID dedup")
     p.add_argument(
         "--rebuild-clean-from",
         type=pathlib.Path,
@@ -385,19 +472,57 @@ def main(argv: list[str] | None = None) -> int:
     jgt_core_npz = ds_dir / "jgt_v12_full_30hz_distill.npz"
     core_jgt_map = tv.load_jgt_distill_npz(jgt_core_npz, ds_dir, tier1_boost=1.35) if jgt_core_npz.exists() else {}
 
-    extra_items, extra_stats, man_path = load_clean_extra_items(
-        args.clean_master_dir,
-        holdout_stems,
-        holdout_ytids,
-        window_counter_fn=lambda r: len(tv.make_windows([r], neg_intervals=None)[0]),
-        source_label=args.clean_master_dir.name,
-    )
+    win_fn = lambda r: len(tv.make_windows([r], neg_intervals=None)[0])
+    extra_items: list[tuple[Any, ...]] = []
+    seen_stems: set[str] = set()
+    seen_ytids: set[str] = set()
+    source_audits: list[dict[str, Any]] = []
+    base_stats: dict[str, Any] = {}
+    extra_stats: dict[str, Any] = {"added_clips": 0, "added_pos": 0, "added_neg": 0, "sources": []}
+
+    if args.base_extraclean_dir is not None:
+        import extra_train_gate0_filter as g0
+
+        g0_path = ds_dir / "extra_train_3618_gate0_quarantine.json"
+        if not g0_path.is_file():
+            raise FileNotFoundError(f"Missing Gate-0 quarantine registry: {g0_path}")
+        g0_set = {_norm_stem(s) for s in g0.load_gate0_quarantine_stems(g0_path)}
+        b_items, seen_stems, seen_ytids, base_stats = load_base_extraclean_items(
+            args.base_extraclean_dir, g0_set, holdout_stems, holdout_ytids, window_counter_fn=win_fn, tv_mod=tv
+        )
+        extra_items.extend(b_items)
+        extra_stats["sources"].append(base_stats)
+
+    clean_dirs: list[pathlib.Path] = []
+    if args.clean_master_dir is not None:
+        clean_dirs.append(args.clean_master_dir)
+    if args.additive_dirs:
+        clean_dirs.extend(args.additive_dirs)
+
+    for cdir in clean_dirs:
+        c_items, c_stats, man_path = load_clean_extra_items(
+            cdir,
+            holdout_stems,
+            holdout_ytids,
+            window_counter_fn=win_fn,
+            source_label=cdir.name,
+            seen_stems=seen_stems,
+            seen_ytids=seen_ytids,
+        )
+        extra_items.extend(c_items)
+        extra_stats["sources"].append(c_stats)
+        source_audits.append(da.audit_manifest_file(man_path, source_label=cdir.name, stats_override=c_stats))
+
+    extra_stats["added_clips"] = len(extra_items)
+    extra_stats["added_pos"] = sum(1 for it in extra_items if int(it[0]["gt_jumps"]) > 0)
+    extra_stats["added_neg"] = len(extra_items) - extra_stats["added_pos"]
     if not extra_items:
-        print("ERROR: Clean master loaded 0 valid 4-Ref clips.", file=sys.stderr)
+        print("ERROR: Extra dataset loaded 0 valid clips.", file=sys.stderr)
         return 1
 
-    src_audit = da.audit_manifest_file(man_path, source_label=args.clean_master_dir.name, stats_override=extra_stats)
-    pre_audit = da.build_pre_train_dataset_audit(core_records, extra_items, source_audits=[src_audit])
+    pre_audit = da.build_pre_train_dataset_audit(
+        core_records, extra_items, base_extraclean_stats=base_stats or None, source_audits=source_audits
+    )
     _atomic_write_json(args.out_dir / "pre_train_dataset_audit.json", pre_audit)
     print("\n" + da.format_pre_train_dataset_audit(pre_audit), flush=True)
 
@@ -525,7 +650,9 @@ def main(argv: list[str] | None = None) -> int:
     summary_out = {
         "exp_id": args.exp_id,
         "folds": folds_to_run,
-        "clean_master_dir": str(args.clean_master_dir),
+        "clean_master_dir": str(args.clean_master_dir) if args.clean_master_dir else None,
+        "base_extraclean_dir": str(args.base_extraclean_dir) if args.base_extraclean_dir else None,
+        "additive_dirs": [str(d) for d in (args.additive_dirs or [])],
         "extra_stats": extra_stats,
         "unconstrained_best": ub_best,
         "fp2_best": fp2_best,
@@ -535,19 +662,36 @@ def main(argv: list[str] | None = None) -> int:
     print(f"[{time.time() - t0:5.1f}s] COMPLETE {args.exp_id}: ub={ub_best} fp2={fp2_best}", flush=True)
 
     if not args.skip_xray:
-        import subprocess
+        import xray_oof as xr
 
-        xray_cmd = [
-            sys.executable,
-            str(SCRIPT_DIR / "xray_oof.py"),
-            "--cand-dir",
-            str(arm_out),
-            "--out-dir",
-            str(arm_out / "xray_v2"),
-        ]
+        base_oof: dict[str, np.ndarray] | None = None
+        base_prep = None
+        base_label = "champion"
         if args.champion_dir and args.champion_dir.is_dir():
-            xray_cmd.extend(["--champ-dir", str(args.champion_dir)])
-        subprocess.run(xray_cmd, check=False)
+            base_label = args.champion_dir.name
+            loaded_base: dict[str, np.ndarray] = {}
+            for fi in folds_to_run:
+                bf = args.champion_dir / f"oof_fold_{fi}.npz"
+                if bf.is_file():
+                    with np.load(bf, allow_pickle=False) as bz:
+                        for k in bz.files:
+                            loaded_base[k] = np.asarray(bz[k], dtype=np.float32)
+            if loaded_base and all(str(r["name"]) in loaded_base for r in arm_val_recs):
+                base_oof = loaded_base
+                base_prep = cal.prepare_records(arm_val_recs, None, oof_logits=base_oof)
+        cand_prep = cal.prepare_records(arm_val_recs, None, oof_logits=arm_oof_logits)
+        xrep = xr.compute_post_train_xray_v2(
+            cand_prep,
+            neg_intervals,
+            cal,
+            baseline_prepared=base_prep,
+            baseline_label=base_label,
+            raw_oof_logits=arm_oof_logits,
+            base_oof_logits=base_oof,
+            dataset_dir=ds_dir,
+        )
+        _atomic_write_json(arm_out / "xray_v2_report.json", xrep)
+        print("\n" + xr.format_post_train_xray_v2(xrep), flush=True)
 
     return 0
 

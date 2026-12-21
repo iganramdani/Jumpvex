@@ -1,9 +1,9 @@
 {
-  "experiment_id": "exp-080b",
-  "parent_run_id": "exp-080a",
+  "experiment_id": "exp-081a",
+  "parent_run_id": "exp-077a",
   "author": "agent",
-  "hypothesis": "Controlled dataset upgrade over exp-080a (clean_v1 443 clips) using clean_v2 (845 4-Ref Gold clips = 211 Pos + 634 HN, adding +402 targeted K600 Cardio/Warmup and Dance/Footwork Gold HN clips from hn4_cardio_dance, 0% legacy 3618, 0% Silver, 0 leaks) under bit-exact exp-077a/exp-080a hyperparameters will sharply cut the 28/29 cardio_or_warmup and dance_or_footwork FPs seen in exp-080a and beat exp-077a on 2-Fold screening (Folds 0 & 1).",
-  "code_diff_summary": "Updated training/configs/active_config.json for exp-080b pointing 2-Fold screening via reusable jvx_train_runner.py at MyDrive/Jumpvex/extratrain/clean_v2 (845 4-Ref Gold clips; +402 hn4_cardio_dance HN); zero training engine edits.",
+  "hypothesis": "Additive Gold HN4 upgrade on top of reigning champion exp-077a base (2,959 Gate-0 ExtraClean + 59 JumpScore Gaps Gold HN): appending +402 4-Ref VAR v2 Gold Hard Negative Cardio/Dance clips (ExtraTrain_HN4_Cardio_Dance, 0% Silver, 0 Hold-Out leak) under bit-exact exp-077a v22_moderntcn_gru + clean4 hyperparameters targets remaining cardio/dance/boxing FPs to cross the calibrated Paket B v9.0.0 release gates (OOF <=20 FP @thr<=0.80, Hold-Out <=12 total / <=5 single FP).",
+  "code_diff_summary": "Stage exp-081a additive config on top of exp-077a base; extend jvx_train_runner.py with optional --base-extraclean-dir and --additive-dirs (preserving 4-Ref Gold-only & stem+YTID dedup) and fix in-process Post-Train X-Ray v2 reporting.",
   "model": {
     "studio_arch": "v22_moderntcn_gru",
     "studio_hidden": 64,
