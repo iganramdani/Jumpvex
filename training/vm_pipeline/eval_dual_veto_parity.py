@@ -52,7 +52,7 @@ class DualVetoConfig:
     mini_var_strong_eyes_override_threshold: float = 0.12
     mini_var_strong_eyes_override_min_scale: float = 0.40
     studio_global_gate_threshold: float = 0.50
-    mini_var_strong_eyes_positive_shield: float = 1.01
+    mini_var_strong_eyes_positive_shield: float = 0.85
     mini_var_strong_eyes_positive_shield_min_scale: float = 0.50
     mini_var_strong_eyes_positive_shield_min_gate: float = 0.30
 
@@ -644,7 +644,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--global-gate-threshold", type=float, default=0.50)
     ap.add_argument("--ropeless-veto-threshold", type=float, default=0.18)
     ap.add_argument("--strong-eyes-override-threshold", type=float, default=0.12)
-    ap.add_argument("--strong-eyes-positive-shield", type=float, default=1.01)
+    ap.add_argument("--strong-eyes-positive-shield", type=float, default=0.85)
     ap.add_argument("--sweep-veto", action="store_true", help="Run calibrated Dual-Veto grid on OOF-170 and/or Hold-Out 26")
     ap.add_argument("--output", type=Path, required=True)
     args = ap.parse_args(argv)

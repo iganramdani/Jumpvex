@@ -113,6 +113,9 @@ data class ModelCalibrationMeta(
     val miniVarStrongEyesOverrideThreshold: Float = 0.12f,
     val miniVarStrongEyesOverrideMinScale: Float = 0.40f,
     val studioGlobalGateThreshold: Float = 0.50f,
+    val miniVarStrongEyesPositiveShield: Float = 0.85f,
+    val miniVarStrongEyesPositiveShieldMinScale: Float = 0.50f,
+    val miniVarStrongEyesPositiveShieldMinGate: Float = 0.30f,
     val minKinematicLift: Float = 0.012f,
     val minHipLift: Float = 0.012f,
     val minDistalConf: Float = 0.30f
@@ -202,6 +205,9 @@ data class ModelCalibrationMeta(
             val mvStrongEyesThr = (floats["mini_var_strong_eyes_override_threshold"] ?: 0.12f).coerceIn(0.02f, 0.25f)
             val mvStrongEyesScale = (floats["mini_var_strong_eyes_override_min_scale"] ?: 0.40f).coerceIn(0.15f, 0.95f)
             val studioGateThr = (floats["studio_global_gate_threshold"] ?: 0.50f).coerceIn(0.10f, 0.85f)
+            val mvPosShield = (floats["mini_var_strong_eyes_positive_shield"] ?: 0.85f).coerceIn(0.50f, 1.01f)
+            val mvPosShieldScale = (floats["mini_var_strong_eyes_positive_shield_min_scale"] ?: 0.50f).coerceIn(0.10f, 1.0f)
+            val mvPosShieldGate = (floats["mini_var_strong_eyes_positive_shield_min_gate"] ?: 0.30f).coerceIn(0.0f, 0.90f)
             val minKinLift = (floats["min_kinematic_lift"] ?: 0.012f).coerceIn(0.002f, 0.15f)
             val minHipL = (floats["min_hip_lift"] ?: 0.012f).coerceIn(0.002f, 0.15f)
             val minDistC = (floats["min_distal_conf"] ?: 0.30f).coerceIn(0.10f, 0.90f)
@@ -221,6 +227,9 @@ data class ModelCalibrationMeta(
                 miniVarStrongEyesOverrideThreshold = mvStrongEyesThr,
                 miniVarStrongEyesOverrideMinScale = mvStrongEyesScale,
                 studioGlobalGateThreshold = studioGateThr,
+                miniVarStrongEyesPositiveShield = mvPosShield,
+                miniVarStrongEyesPositiveShieldMinScale = mvPosShieldScale,
+                miniVarStrongEyesPositiveShieldMinGate = mvPosShieldGate,
                 minKinematicLift = minKinLift,
                 minHipLift = minHipL,
                 minDistalConf = minDistC

@@ -851,3 +851,842 @@ def export_single_crop_onnx(
         "opset": opset_version,
         "parity_pass": True,
     }
+
+
+# ==============================================================================
+# JGT-v13 Referee 2 v3: Kinetics-600 Wrist-Crop Harvester + 5-Fold CUDA Trainer
+# ==============================================================================
+
+K600_REF2_V3_SOURCES: tuple[tuple[str, int, str, str, int], ...] = (
+    # Hard Negatives (label=0): boxing, kicking, cardio, dance footwork
+    ("k600_neg_punching_bag_val", 0, "val", "punching bag", 45),
+    ("k600_neg_punching_bag_tr", 0, "train", "punching bag", 45),
+    ("k600_neg_punching_person_val", 0, "val", "punching person (boxing)", 45),
+    ("k600_neg_side_kick_val", 0, "val", "side kick", 35),
+    ("k600_neg_jumping_jacks_val", 0, "val", "jumping jacks", 45),
+    ("k600_neg_aerobics_val", 0, "val", "doing aerobics", 45),
+    ("k600_neg_zumba_val", 0, "val", "zumba", 40),
+    ("k600_neg_jumpstyle_val", 0, "val", "jumpstyle dancing", 40),
+    ("k600_neg_tap_dancing_val", 0, "val", "tap dancing", 35),
+    # Hard Positives (label=1): diverse outdoor/low-light/wide-shot skipping rope
+    ("k600_pos_skipping_rope_val", 1, "val", "skipping rope", 50),
+    ("k600_pos_skipping_rope_tr", 1, "train", "skipping rope", 190),
+)
+
+
+def _sigmoid_np(x: np.ndarray) -> np.ndarray:
+    arr = np.asarray(x, dtype=np.float64)
+    return 1.0 / (1.0 + np.exp(-np.clip(arr, -30.0, 30.0)))
+
+
+def _atomic_save_extra_npz(
+    out_npz: pathlib.Path,
+    stems: list[str],
+    bags: list[np.ndarray],
+    valid_counts: list[int],
+    labels: list[int],
+    source_tags: list[str],
+    wrist_px_medians: list[float],
+) -> None:
+    """Atomically write harvested extra wrist-crop cache to .npz."""
+    import os
+
+    out_npz.parent.mkdir(parents=True, exist_ok=True)
+    tmp_npz = out_npz.parent / f"{out_npz.stem}.tmp.npz"
+    n = len(stems)
+    if n > 0:
+        bags_arr = np.stack(bags, axis=0).astype(np.uint8)
+    else:
+        bags_arr = np.zeros((0, MAX_CROPS_PER_VIDEO, CROP_SIZE, CROP_SIZE, 3), dtype=np.uint8)
+    np.savez_compressed(
+        tmp_npz,
+        stems=np.asarray(stems, dtype=np.str_),
+        bags=bags_arr,
+        valid_counts=np.asarray(valid_counts, dtype=np.int32),
+        labels=np.asarray(labels, dtype=np.int8),
+        source_tags=np.asarray(source_tags, dtype=np.str_),
+        wrist_px_medians=np.asarray(wrist_px_medians, dtype=np.float32),
+    )
+    os.replace(tmp_npz, out_npz)
+
+
+def _load_extra_npz(
+    extra_npz: pathlib.Path,
+) -> tuple[list[str], list[np.ndarray], list[int], list[int], list[str], list[float]]:
+    if not extra_npz.is_file():
+        return [], [], [], [], [], []
+    with np.load(extra_npz, allow_pickle=False) as z:
+        stems = [str(s) for s in z["stems"].tolist()]
+        bags_raw = z["bags"]
+        bags = [bags_raw[i].copy() for i in range(len(stems))]
+        valid_counts = [int(v) for v in z["valid_counts"].tolist()]
+        labels = [int(v) for v in z["labels"].tolist()]
+        source_tags = (
+            [str(s) for s in z["source_tags"].tolist()]
+            if "source_tags" in z.files
+            else ["extra"] * len(stems)
+        )
+        wrist_px = (
+            [float(v) for v in z["wrist_px_medians"].tolist()]
+            if "wrist_px_medians" in z.files
+            else [48.0] * len(stems)
+        )
+    return stems, bags, valid_counts, labels, source_tags, wrist_px
+
+
+def _create_pose_landmarker(pose_model_path: pathlib.Path) -> Any:
+    if not pose_model_path.is_file():
+        raise FileNotFoundError(f"MediaPipe pose model not found: {pose_model_path}")
+    from mediapipe.tasks import python as mp_python
+    from mediapipe.tasks.python import vision as mp_vision
+
+    opts = mp_vision.PoseLandmarkerOptions(
+        base_options=mp_python.BaseOptions(model_asset_path=str(pose_model_path)),
+        running_mode=mp_vision.RunningMode.IMAGE,
+        num_poses=1,
+    )
+    return mp_vision.PoseLandmarker.create_from_options(opts)
+
+
+def harvest_extra_wrist_crops_k600(
+    out_npz: pathlib.Path,
+    pose_model_path: pathlib.Path,
+    holdout_manifest_path: pathlib.Path,
+    core_cache_npz: Optional[pathlib.Path] = None,
+    min_valid_crops: int = 4,
+    checkpoint_every: int = 40,
+    max_per_class_override: int = 0,
+) -> dict[str, Any]:
+    """Stream Kinetics-600 AWS S3 tarballs, extract 96x96 wrist crops, delete temp MP4s."""
+    import hashlib
+    import re
+    import tarfile
+    import tempfile
+    import time
+    import urllib.error
+    import urllib.parse
+    import urllib.request
+
+    t0 = time.time()
+    holdout_stems = load_holdout_stems(holdout_manifest_path)
+    core_stems: set[str] = set()
+    if core_cache_npz is not None and core_cache_npz.is_file():
+        with np.load(core_cache_npz, allow_pickle=False) as z:
+            core_stems = {strip_media_ext(str(s)) for s in z["stems"].tolist()}
+
+    stems, bags, valid_counts, labels, source_tags, wrist_px = _load_extra_npz(out_npz)
+    existing_stems = {strip_media_ext(s) for s in stems}
+    class_counts: dict[str, int] = {}
+    for tag in source_tags:
+        class_counts[tag] = class_counts.get(tag, 0) + 1
+
+    print(
+        f"[{time.time() - t0:6.1f}s] [HARVEST-V3] Resuming with {len(stems)} cached clips "
+        f"(pos={sum(1 for y in labels if y == 1)}, neg={sum(1 for y in labels if y == 0)})",
+        flush=True,
+    )
+
+    video_exts = {".mp4", ".mkv", ".webm", ".avi", ".mov"}
+    landmarker = _create_pose_landmarker(pose_model_path)
+    newly_added = 0
+    failed_sources: list[str] = []
+
+    try:
+        with tempfile.TemporaryDirectory(prefix="ref2v3_k600_") as tmp_dir_s:
+            tmp_dir = pathlib.Path(tmp_dir_s)
+            for source_tag, label, split, class_name, default_target in K600_REF2_V3_SOURCES:
+                target = max_per_class_override if max_per_class_override > 0 else default_target
+                already = class_counts.get(source_tag, 0)
+                if already >= target:
+                    print(
+                        f"[{time.time() - t0:6.1f}s] [SKIP] {source_tag}: already {already}/{target}",
+                        flush=True,
+                    )
+                    continue
+
+                url = f"https://s3.amazonaws.com/kinetics/600/{split}/{urllib.parse.quote(class_name)}.tar.gz"
+                print(
+                    f"[{time.time() - t0:6.1f}s] [STREAM] {source_tag} (label={label}, need={target - already}) <- {url}",
+                    flush=True,
+                )
+                req = urllib.request.Request(
+                    url,
+                    headers={
+                        "User-Agent": (
+                            "Mozilla/5.0 (compatible; Google-Agent; "
+                            "+https://developers.google.com/crawling/docs/crawlers-fetchers/google-agent)"
+                        )
+                    },
+                )
+                kept_here = already
+                scanned_here = 0
+                max_scan = max(target * 4, target + 40)
+                try:
+                    with urllib.request.urlopen(req, timeout=60) as resp:
+                        with tarfile.open(fileobj=resp, mode="r|gz") as tf:
+                            for member in tf:
+                                if kept_here >= target or scanned_here >= max_scan:
+                                    break
+                                if not member.isfile():
+                                    continue
+                                ext = pathlib.Path(member.name).suffix.lower()
+                                if ext not in video_exts:
+                                    continue
+                                scanned_here += 1
+                                raw_stem = pathlib.Path(member.name).stem
+                                clean_base = re.sub(r"[^A-Za-z0-9_-]+", "_", raw_stem).strip("_")[:40] or "clip"
+                                h8 = hashlib.sha1(f"{source_tag}::{member.name}".encode("utf-8")).hexdigest()[:8]
+                                clip_stem = f"ref2v3_{source_tag}_{clean_base}_{h8}"
+                                norm_stem = strip_media_ext(clip_stem)
+                                raw_norm = strip_media_ext(raw_stem)
+                                if (
+                                    norm_stem in existing_stems
+                                    or norm_stem in holdout_stems
+                                    or raw_norm in holdout_stems
+                                    or norm_stem in core_stems
+                                    or raw_norm in core_stems
+                                ):
+                                    continue
+
+                                src_f = tf.extractfile(member)
+                                if src_f is None:
+                                    continue
+                                tmp_mp4 = tmp_dir / f"{clip_stem}{ext}"
+                                try:
+                                    tmp_mp4.write_bytes(src_f.read())
+                                    res = extract_wrist_crops_for_video(
+                                        tmp_mp4,
+                                        poses_dir=None,
+                                        manifest_dims=None,
+                                        mp_landmarker=landmarker,
+                                        max_frames=MAX_FRAMES_PER_VIDEO,
+                                    )
+                                finally:
+                                    if tmp_mp4.exists():
+                                        tmp_mp4.unlink(missing_ok=True)
+
+                                if res.valid_count < min_valid_crops:
+                                    continue
+
+                                bag = np.zeros(
+                                    (MAX_CROPS_PER_VIDEO, CROP_SIZE, CROP_SIZE, 3), dtype=np.uint8
+                                )
+                                cnt = min(res.valid_count, MAX_CROPS_PER_VIDEO)
+                                bag[:cnt] = res.crops_rgb[:cnt]
+
+                                stems.append(clip_stem)
+                                bags.append(bag)
+                                valid_counts.append(cnt)
+                                labels.append(int(label))
+                                source_tags.append(source_tag)
+                                wrist_px.append(float(res.wrist_crop_px_median))
+                                existing_stems.add(norm_stem)
+                                kept_here += 1
+                                newly_added += 1
+
+                                if newly_added % checkpoint_every == 0:
+                                    _atomic_save_extra_npz(
+                                        out_npz, stems, bags, valid_counts, labels, source_tags, wrist_px
+                                    )
+                                    print(
+                                        f"[{time.time() - t0:6.1f}s] [CKPT] total={len(stems)} "
+                                        f"(pos={sum(1 for y in labels if y == 1)}, neg={sum(1 for y in labels if y == 0)}) "
+                                        f"| {source_tag}={kept_here}/{target}",
+                                        flush=True,
+                                    )
+                except (urllib.error.URLError, tarfile.TarError, TimeoutError, OSError) as exc:
+                    print(
+                        f"[{time.time() - t0:6.1f}s] [WARN] Stream error on {source_tag}: {exc}",
+                        flush=True,
+                    )
+                    failed_sources.append(f"{source_tag}: {exc}")
+
+                class_counts[source_tag] = kept_here
+                _atomic_save_extra_npz(
+                    out_npz, stems, bags, valid_counts, labels, source_tags, wrist_px
+                )
+                print(
+                    f"[{time.time() - t0:6.1f}s] [DONE-CLASS] {source_tag}: {kept_here}/{target} "
+                    f"(scanned={scanned_here}, total={len(stems)})",
+                    flush=True,
+                )
+    finally:
+        landmarker.close()
+
+    summary = {
+        "out_npz": str(out_npz),
+        "total_clips": len(stems),
+        "n_pos": sum(1 for y in labels if y == 1),
+        "n_neg": sum(1 for y in labels if y == 0),
+        "newly_added": newly_added,
+        "class_counts": class_counts,
+        "failed_sources": failed_sources,
+        "elapsed_sec": round(time.time() - t0, 1),
+    }
+    print(f"[{time.time() - t0:6.1f}s] [HARVEST-V3 COMPLETE] {summary}", flush=True)
+    return summary
+
+
+def _compute_weighted_mil_loss(
+    out: dict[str, torch.Tensor],
+    targets: torch.Tensor,
+    sample_weights: torch.Tensor,
+    label_smoothing: float = 0.03,
+    pos_weight: float = 1.0,
+) -> torch.Tensor:
+    y = targets.float()
+    y_smooth = y * (1.0 - label_smoothing) + 0.5 * label_smoothing
+    pw = torch.tensor([pos_weight], device=y.device, dtype=torch.float32)
+    l_main = F.binary_cross_entropy_with_logits(
+        out["video_logit"], y_smooth, pos_weight=pw, reduction="none"
+    )
+    l_topk = F.binary_cross_entropy_with_logits(
+        out["topk_logit"], y_smooth, pos_weight=pw, reduction="none"
+    )
+    per_sample = 0.75 * l_main + 0.25 * l_topk
+    w = sample_weights.float().to(y.device)
+    return (per_sample * w).sum() / w.sum().clamp_min(1e-6)
+
+
+def _score_video_bag_onnx(
+    sess: Any,
+    crops_rgb: np.ndarray,
+    topk_frac: float = 0.35,
+    topk_min: int = 2,
+) -> tuple[float, float]:
+    """Score uint8 [N, 96, 96, 3] wrist crops with exported ONNX -> (topk_prob, mean_prob)."""
+    if crops_rgb.shape[0] <= 0:
+        return 0.5, 0.5
+    inp = np.transpose(crops_rgb.astype(np.float32) / 255.0, (0, 3, 1, 2))
+    probs = sess.run(["handle_prob"], {"wrist_crop_rgb01": inp})[0].reshape(-1)
+    n = len(probs)
+    k = max(1, min(n, max(topk_min, int(math.ceil(topk_frac * n)))))
+    top_probs = np.sort(probs)[-k:]
+    return float(np.mean(top_probs)), float(np.mean(probs))
+
+
+def train_ref2_v3_5fold(
+    core_cache_npz: pathlib.Path,
+    dataset_dir: pathlib.Path,
+    out_dir: pathlib.Path,
+    extra_cache_npz: Optional[pathlib.Path] = None,
+    ref2_v2_oof_json: Optional[pathlib.Path] = None,
+    backbone: str = "mobilenet_v3_small",
+    pretrained: bool = True,
+    total_epochs: int = 22,
+    warmup_epochs: int = 3,
+    min_ckpt_epoch: int = 6,
+    batch_size: int = 16,
+    extra_weight: float = 0.75,
+    seed: int = 42,
+    overwrite: bool = False,
+    holdout_videos_dir: Optional[pathlib.Path] = None,
+    pose_model_path: Optional[pathlib.Path] = None,
+) -> dict[str, Any]:
+    """Train 5-fold Ref2 v3 on Core + Extra crops, validate strictly on pure Core OOF."""
+    import json
+    import os
+    import time
+    from torch.utils.data import DataLoader, Dataset
+
+    t0 = time.time()
+    torch.manual_seed(seed)
+    np.random.seed(seed)
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    holdout_stems = load_holdout_stems(dataset_dir / "manifest_holdout20.tsv")
+    gt_overrides = load_gt_label_overrides(dataset_dir / "ground_truth_all_videos.csv")
+    verified_groups = load_verified_groups(dataset_dir / "verified_groups.csv")
+
+    # Load Core wrist-crop cache
+    core_bags: dict[str, np.ndarray] = {}
+    with np.load(core_cache_npz, allow_pickle=False) as z:
+        c_stems = [str(s) for s in z["stems"].tolist()]
+        c_bags = z["bags"]
+        c_counts = z["valid_counts"]
+        for i, st in enumerate(c_stems):
+            cnt = int(c_counts[i])
+            core_bags[st] = c_bags[i, :cnt].copy()
+
+    # Build authoritative Core records (prefer v2 OOF JSON metadata for exact 185-video parity)
+    core_records: list[dict[str, Any]] = []
+    if ref2_v2_oof_json is not None and ref2_v2_oof_json.is_file():
+        v2_data = json.loads(ref2_v2_oof_json.read_text(encoding="utf-8"))
+        v2_rows = v2_data.get("predictions", v2_data if isinstance(v2_data, list) else [])
+        for row in v2_rows:
+            st = str(row["stem"])
+            if st not in core_bags:
+                continue
+            if strip_media_ext(st) in holdout_stems:
+                continue
+            core_records.append(
+                {
+                    "stem": st,
+                    "filename": str(row.get("filename", f"{st}.mp4")),
+                    "group": str(row.get("group") or resolve_athlete_group(st, verified_groups)),
+                    "label": int(row["label"]),
+                    "wrist_crop_px_median": float(row.get("wrist_crop_px_median", 64.0)),
+                    "scale_confidence": float(row.get("scale_confidence", 1.0)),
+                    "source_mode": str(row.get("source_mode", "tsv")),
+                    "valid_crops": int(core_bags[st].shape[0]),
+                }
+            )
+    else:
+        for st, arr in sorted(core_bags.items()):
+            norm = strip_media_ext(st)
+            if norm in holdout_stems or norm not in gt_overrides:
+                continue
+            core_records.append(
+                {
+                    "stem": st,
+                    "filename": f"{st}.mp4",
+                    "group": resolve_athlete_group(st, verified_groups),
+                    "label": int(gt_overrides[norm]),
+                    "wrist_crop_px_median": 64.0,
+                    "scale_confidence": 1.0,
+                    "source_mode": "cache",
+                    "valid_crops": int(arr.shape[0]),
+                }
+            )
+
+    if len(core_records) < 10:
+        raise RuntimeError(f"Too few Core records matched ({len(core_records)}) from {core_cache_npz}")
+
+    core_stems_list = [r["stem"] for r in core_records]
+    core_labels_list = [r["label"] for r in core_records]
+    core_groups_list = [r["group"] for r in core_records]
+    core_norm_set = {strip_media_ext(s) for s in core_stems_list}
+    splits = build_stratified_group_folds(
+        core_stems_list, core_labels_list, core_groups_list, n_splits=5, holdout_stems=holdout_stems
+    )
+
+    # Load Extra wrist-crop cache (strictly train-only, zero holdout/core overlap)
+    extra_items: list[tuple[np.ndarray, int, float]] = []
+    extra_pos = 0
+    extra_neg = 0
+    if extra_cache_npz is not None and extra_cache_npz.is_file():
+        e_stems, e_bags, e_counts, e_labels, _, _ = _load_extra_npz(extra_cache_npz)
+        for st, bag, cnt, lbl in zip(e_stems, e_bags, e_counts, e_labels):
+            norm = strip_media_ext(st)
+            if norm in holdout_stems or norm in core_norm_set or cnt < 1:
+                continue
+            extra_items.append((bag[:cnt].copy(), int(lbl), float(extra_weight)))
+            if int(lbl) == 1:
+                extra_pos += 1
+            else:
+                extra_neg += 1
+
+    n_core_pos = sum(1 for y in core_labels_list if y == 1)
+    n_core_neg = len(core_labels_list) - n_core_pos
+    print(
+        f"[{time.time() - t0:6.1f}s] [TRAIN-V3] device={device} backbone={backbone} "
+        f"core={len(core_records)} (pos={n_core_pos}, neg={n_core_neg}) "
+        f"+ extra={len(extra_items)} (pos={extra_pos}, neg={extra_neg}, w={extra_weight})",
+        flush=True,
+    )
+
+    class _BagDS(Dataset):
+        def __init__(self, samples: list[tuple[np.ndarray, int, float, int]]):
+            self.samples = samples
+
+        def __len__(self) -> int:
+            return len(self.samples)
+
+        def __getitem__(self, i: int):
+            arr, lbl, w, ridx = self.samples[i]
+            cnt = min(arr.shape[0], MAX_CROPS_PER_VIDEO)
+            bag = np.zeros((MAX_CROPS_PER_VIDEO, CROP_SIZE, CROP_SIZE, 3), dtype=np.uint8)
+            bag[:cnt] = arr[:cnt]
+            mask = np.zeros((MAX_CROPS_PER_VIDEO,), dtype=bool)
+            mask[:cnt] = True
+            bag_t = torch.from_numpy(bag).permute(0, 3, 1, 2).float().div_(255.0)
+            return (
+                bag_t,
+                torch.from_numpy(mask),
+                torch.tensor(float(lbl), dtype=torch.float32),
+                torch.tensor(float(w), dtype=torch.float32),
+                ridx,
+            )
+
+    oof_rows: list[dict[str, Any]] = []
+    fold_summaries: list[dict[str, Any]] = []
+    best_overall_auc = -1.0
+    best_overall_state: Optional[dict[str, torch.Tensor]] = None
+    best_overall_temp = 1.0
+    best_overall_fold = 0
+
+    for fold_id, (tr_idx, va_idx) in enumerate(splits):
+        ckpt_path = out_dir / f"fold_{fold_id}_best.pt"
+        va_samples = [
+            (core_bags[core_records[int(i)]["stem"]], int(core_records[int(i)]["label"]), 1.0, int(i))
+            for i in va_idx
+        ]
+        va_loader = DataLoader(_BagDS(va_samples), batch_size=batch_size, shuffle=False, num_workers=0)
+
+        if ckpt_path.is_file() and not overwrite:
+            ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=False)
+            best_state = ckpt["state_dict"]
+            best_auc = float(ckpt["best_val_auroc"])
+            best_ep = int(ckpt["best_epoch"])
+            temp = float(ckpt["temperature"])
+            model = WristHandleMILNet(
+                backbone=backbone, pretrained=False, hidden_dim=128, dropout=0.25
+            ).to(device)
+            model.load_state_dict(best_state)
+            model.eval()
+            va_logits, va_topk, va_ys, va_ridxs = [], [], [], []
+            with torch.no_grad():
+                for bags_t, masks_t, ys_t, _, ridxs_t in va_loader:
+                    out = model(bags_t.to(device), masks_t.to(device))
+                    va_logits.extend(out["video_logit"].cpu().numpy().tolist())
+                    va_topk.extend(_sigmoid_np(out["topk_logit"].cpu().numpy()).tolist())
+                    va_ys.extend(ys_t.numpy().tolist())
+                    va_ridxs.extend(ridxs_t.numpy().tolist())
+            best_logits = np.asarray(va_logits, dtype=np.float64)
+            best_topk = np.asarray(va_topk, dtype=np.float64)
+            best_ridxs = [int(x) for x in va_ridxs]
+            print(
+                f"[{time.time() - t0:6.1f}s] [Fold {fold_id}] Resumed from checkpoint: "
+                f"val_auroc={best_auc:.5f}@ep{best_ep} T={temp}",
+                flush=True,
+            )
+        else:
+            tr_samples: list[tuple[np.ndarray, int, float, int]] = [
+                (core_bags[core_records[int(i)]["stem"]], int(core_records[int(i)]["label"]), 1.0, int(i))
+                for i in tr_idx
+            ]
+            for arr, lbl, w in extra_items:
+                tr_samples.append((arr, lbl, w, -1))
+
+            tr_pos = sum(1 for s in tr_samples if s[1] == 1)
+            tr_neg = len(tr_samples) - tr_pos
+            pos_weight = float(tr_neg) / float(max(1, tr_pos))
+            tr_loader = DataLoader(_BagDS(tr_samples), batch_size=batch_size, shuffle=True, num_workers=0)
+
+            model = WristHandleMILNet(
+                backbone=backbone,
+                pretrained=pretrained,
+                hidden_dim=128,
+                dropout=0.25,
+                topk_frac=0.35,
+                topk_min=2,
+                topk_blend=0.85,
+            ).to(device)
+
+            for p in model.features.parameters():
+                p.requires_grad = False
+            head_params = [p for n, p in model.named_parameters() if not n.startswith("features.")]
+            optimizer = torch.optim.AdamW(head_params, lr=1.5e-3, weight_decay=1e-2)
+            scheduler = None
+
+            best_auc = -1.0
+            best_vloss = 1e9
+            best_ep = 0
+            best_state = None
+            best_logits = np.zeros((len(va_samples),), dtype=np.float64)
+            best_topk = np.zeros((len(va_samples),), dtype=np.float64)
+            best_ys = [s[1] for s in va_samples]
+            best_ridxs = [s[3] for s in va_samples]
+
+            for ep in range(1, total_epochs + 1):
+                if ep == warmup_epochs + 1:
+                    for p in model.features.parameters():
+                        p.requires_grad = True
+                    optimizer = torch.optim.AdamW(
+                        [
+                            {"params": model.features.parameters(), "lr": 1.5e-4},
+                            {"params": head_params, "lr": 6.0e-4},
+                        ],
+                        weight_decay=1e-2,
+                    )
+                    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
+                        optimizer, T_max=max(1, total_epochs - warmup_epochs), eta_min=1e-5
+                    )
+
+                model.train()
+                tr_losses = []
+                for bags_t, masks_t, ys_t, ws_t, _ in tr_loader:
+                    bags_t = bags_t.to(device)
+                    masks_t = masks_t.to(device)
+                    ys_t = ys_t.to(device)
+                    ws_t = ws_t.to(device)
+                    bags_t, masks_t = augment_wrist_crop_bag(bags_t, masks_t, drop_prob=0.15)
+                    optimizer.zero_grad(set_to_none=True)
+                    out = model(bags_t, masks_t)
+                    loss = _compute_weighted_mil_loss(
+                        out, ys_t, ws_t, label_smoothing=0.03, pos_weight=pos_weight
+                    )
+                    loss.backward()
+                    torch.nn.utils.clip_grad_norm_(model.parameters(), 2.0)
+                    optimizer.step()
+                    tr_losses.append(float(loss.item()))
+                if scheduler is not None:
+                    scheduler.step()
+
+                model.eval()
+                va_losses, va_logits, va_topk, va_ys_ep, va_ridxs_ep = [], [], [], [], []
+                with torch.no_grad():
+                    for bags_t, masks_t, ys_t, ws_t, ridxs_t in va_loader:
+                        bags_t = bags_t.to(device)
+                        masks_t = masks_t.to(device)
+                        ys_t = ys_t.to(device)
+                        ws_t = ws_t.to(device)
+                        out = model(bags_t, masks_t)
+                        vloss = _compute_weighted_mil_loss(
+                            out, ys_t, ws_t, label_smoothing=0.0, pos_weight=pos_weight
+                        )
+                        va_losses.append(float(vloss.item()))
+                        va_logits.extend(out["video_logit"].cpu().numpy().tolist())
+                        va_topk.extend(_sigmoid_np(out["topk_logit"].cpu().numpy()).tolist())
+                        va_ys_ep.extend(ys_t.cpu().numpy().tolist())
+                        va_ridxs_ep.extend(ridxs_t.numpy().tolist())
+
+                va_arr = np.asarray(va_logits, dtype=np.float64)
+                y_arr = [int(v) for v in va_ys_ep]
+                auc = float(compute_auroc(y_arr, _sigmoid_np(va_arr).tolist()))
+                mean_vl = float(np.mean(va_losses))
+                is_better = (auc > best_auc + 1e-6) or (
+                    abs(auc - best_auc) <= 1e-6 and mean_vl < best_vloss
+                )
+                if (ep >= min_ckpt_epoch or ep == total_epochs) and is_better:
+                    best_auc = auc
+                    best_vloss = mean_vl
+                    best_ep = ep
+                    best_state = {k: v.cpu().clone() for k, v in model.state_dict().items()}
+                    best_logits = va_arr
+                    best_topk = np.asarray(va_topk, dtype=np.float64)
+                    best_ys = y_arr
+                    best_ridxs = [int(x) for x in va_ridxs_ep]
+
+                if ep in (1, warmup_epochs, min_ckpt_epoch, 14, total_epochs):
+                    print(
+                        f"[{time.time() - t0:6.1f}s] [Fold {fold_id}] ep={ep:02d}/{total_epochs} "
+                        f"tr={np.mean(tr_losses):.4f} va={mean_vl:.4f} auc={auc:.4f} "
+                        f"(best={best_auc:.4f}@ep{best_ep})",
+                        flush=True,
+                    )
+
+            assert best_state is not None
+            temp = float(fit_temperature_scale(best_logits.tolist(), best_ys))
+            tmp_ckpt = ckpt_path.with_suffix(".pt.tmp")
+            torch.save(
+                {
+                    "state_dict": best_state,
+                    "fold": fold_id,
+                    "best_val_auroc": best_auc,
+                    "best_epoch": best_ep,
+                    "temperature": temp,
+                },
+                tmp_ckpt,
+            )
+            os.replace(tmp_ckpt, ckpt_path)
+
+        cal_probs = _sigmoid_np(best_logits / temp)
+        for idx_pos, ridx in enumerate(best_ridxs):
+            rec = core_records[ridx]
+            oof_rows.append(
+                {
+                    "stem": rec["stem"],
+                    "filename": rec["filename"],
+                    "group": rec["group"],
+                    "label": int(rec["label"]),
+                    "fold": fold_id,
+                    "handle_prob": round(float(cal_probs[idx_pos]), 5),
+                    "topk_prob": round(float(best_topk[idx_pos]), 5),
+                    "wrist_crop_px_median": round(float(rec["wrist_crop_px_median"]), 2),
+                    "scale_confidence": round(float(rec["scale_confidence"]), 4),
+                    "valid_crops": int(rec["valid_crops"]),
+                    "source_mode": rec["source_mode"],
+                }
+            )
+        fold_summaries.append(
+            {
+                "fold": fold_id,
+                "n_val": len(best_ridxs),
+                "best_val_auroc": round(best_auc, 5),
+                "best_epoch": best_ep,
+                "temperature": temp,
+            }
+        )
+        if best_auc > best_overall_auc:
+            best_overall_auc = best_auc
+            best_overall_state = best_state
+            best_overall_temp = temp
+            best_overall_fold = fold_id
+
+    oof_rows.sort(key=lambda r: r["stem"])
+    all_y = [int(r["label"]) for r in oof_rows]
+    all_p = [float(r["handle_prob"]) for r in oof_rows]
+    pos_p = [float(r["handle_prob"]) for r in oof_rows if int(r["label"]) == 1]
+    neg_p = [float(r["handle_prob"]) for r in oof_rows if int(r["label"]) == 0]
+    oof_auroc = float(compute_auroc(all_y, all_p))
+
+    oof_path = out_dir / "jgt_v13_referee2_v3_oof.json"
+    oof_path.write_text(json.dumps({"predictions": oof_rows}, indent=2), encoding="utf-8")
+
+    # Export best fold single-crop ONNX with temperature folded cleanly into final linear layer
+    assert best_overall_state is not None
+    export_model = WristHandleMILNet(
+        backbone=backbone, pretrained=False, hidden_dim=128, dropout=0.25
+    )
+    export_model.load_state_dict(best_overall_state)
+    with torch.no_grad():
+        final_linear = export_model.crop_head[-1]
+        assert isinstance(final_linear, nn.Linear)
+        final_linear.weight.div_(float(best_overall_temp))
+        if final_linear.bias is not None:
+            final_linear.bias.div_(float(best_overall_temp))
+
+    onnx_path = out_dir / "jgt_referee2_wrist_handle_v3_fp32.onnx"
+    onnx_meta = export_single_crop_onnx(export_model, onnx_path)
+
+    # Optional: score Hold-Out 26 videos immediately with newly exported v3 ONNX
+    holdout_report_path: Optional[pathlib.Path] = None
+    if holdout_videos_dir is not None and holdout_videos_dir.is_dir():
+        import onnxruntime as ort
+
+        sess = ort.InferenceSession(str(onnx_path), providers=["CPUExecutionProvider"])
+        poses_dir = dataset_dir / "poses"
+        manifest_dims = load_manifest_dimensions(dataset_dir / "manifest_all.tsv")
+        landmarker = (
+            _create_pose_landmarker(pose_model_path)
+            if pose_model_path is not None and pose_model_path.is_file()
+            else None
+        )
+        ho_preds: list[dict[str, Any]] = []
+        try:
+            for mp4 in sorted(holdout_videos_dir.glob("*.mp4")):
+                if strip_media_ext(mp4.name) not in holdout_stems:
+                    continue
+                res = extract_wrist_crops_for_video(
+                    mp4,
+                    poses_dir=poses_dir if poses_dir.is_dir() else None,
+                    manifest_dims=manifest_dims,
+                    mp_landmarker=landmarker,
+                    max_frames=MAX_FRAMES_PER_VIDEO,
+                )
+                hp, mp_prob = _score_video_bag_onnx(sess, res.crops_rgb)
+                ho_preds.append(
+                    {
+                        "stem": res.stem,
+                        "filename": res.filename,
+                        "handle_prob": round(hp, 5),
+                        "mean_prob": round(mp_prob, 5),
+                        "wrist_crop_px_median": round(res.wrist_crop_px_median, 2),
+                        "scale_confidence": round(compute_scale_confidence(res.wrist_crop_px_median), 4),
+                        "valid_crops": res.valid_count,
+                        "source_mode": res.source_mode,
+                    }
+                )
+        finally:
+            if landmarker is not None:
+                landmarker.close()
+        holdout_report_path = out_dir / "ref2_holdout26_v3.json"
+        holdout_report_path.write_text(
+            json.dumps(
+                {
+                    "schema_version": "holdout26_ref2_v3_report",
+                    "videos_scored": len(ho_preds),
+                    "ref2_predictions": ho_preds,
+                },
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+
+    verdict = {
+        "schema_version": "jgt_v13_referee2_v3_verdict",
+        "backbone": backbone,
+        "core_videos": len(oof_rows),
+        "core_pos": len(pos_p),
+        "core_neg": len(neg_p),
+        "extra_clips_used": len(extra_items),
+        "extra_pos": extra_pos,
+        "extra_neg": extra_neg,
+        "extra_weight": extra_weight,
+        "oof_auroc": round(oof_auroc, 5),
+        "oof_auroc_delta_vs_v2": round(oof_auroc - 0.95256, 5),
+        "pos_quantiles_0_5_10_25_50": [round(float(x), 4) for x in np.percentile(pos_p, [0, 5, 10, 25, 50])] if pos_p else [],
+        "neg_quantiles_50_75_90_95_100": [round(float(x), 4) for x in np.percentile(neg_p, [50, 75, 90, 95, 100])] if neg_p else [],
+        "best_fold": best_overall_fold,
+        "best_fold_temperature": best_overall_temp,
+        "folds": fold_summaries,
+        "onnx": onnx_meta,
+        "oof_json": str(oof_path),
+        "holdout_v3_json": str(holdout_report_path) if holdout_report_path else None,
+        "elapsed_sec": round(time.time() - t0, 1),
+    }
+    verdict_path = out_dir / "jgt_v13_referee2_v3_verdict.json"
+    verdict_path.write_text(json.dumps(verdict, indent=2), encoding="utf-8")
+    print(f"[{time.time() - t0:6.1f}s] [TRAIN-V3 VERDICT]\n{json.dumps(verdict, indent=2)}", flush=True)
+    return verdict
+
+
+def _cli_main() -> int:
+    import argparse
+
+    repo_root = pathlib.Path(__file__).resolve().parents[2]
+    default_pose_model = repo_root / "app" / "src" / "main" / "assets" / "models" / "pose_landmarker_full.task"
+    default_dataset_dir = repo_root / "training" / "dataset"
+
+    ap = argparse.ArgumentParser(description="JGT-v13 Referee 2 Wrist-Handle v3 Harvester & 5-Fold Trainer")
+    ap.add_argument("--harvest-extra-crops", action="store_true", help="Stream Kinetics-600 tarballs into extra wrist-crop .npz cache")
+    ap.add_argument("--train-v3", action="store_true", help="Run 5-fold Ref2 v3 training on Core + Extra and export ONNX")
+    ap.add_argument("--core-cache", type=pathlib.Path, default=None, help="Path to Core wrist_crops_cache_v1.npz")
+    ap.add_argument("--extra-cache", type=pathlib.Path, default=None, help="Path to Extra wrist_crops_cache_v3_extra.npz")
+    ap.add_argument("--ref2-v2-oof", type=pathlib.Path, default=None, help="Path to jgt_v13_referee2_v2_oof.json for exact 185-video Core metadata")
+    ap.add_argument("--dataset-dir", type=pathlib.Path, default=default_dataset_dir)
+    ap.add_argument("--pose-model", type=pathlib.Path, default=default_pose_model)
+    ap.add_argument("--out-dir", type=pathlib.Path, default=pathlib.Path("/tmp/ref2_v3_out"))
+    ap.add_argument("--backbone", type=str, default="mobilenet_v3_small")
+    ap.add_argument("--no-pretrained", action="store_true")
+    ap.add_argument("--epochs", type=int, default=22)
+    ap.add_argument("--warmup-epochs", type=int, default=3)
+    ap.add_argument("--min-ckpt-epoch", type=int, default=6)
+    ap.add_argument("--batch-size", type=int, default=16)
+    ap.add_argument("--extra-weight", type=float, default=0.75)
+    ap.add_argument("--max-per-class", type=int, default=0)
+    ap.add_argument("--overwrite", action="store_true")
+    ap.add_argument("--holdout-videos-dir", type=pathlib.Path, default=None)
+    args = ap.parse_args()
+
+    if not args.harvest_extra_crops and not args.train_v3:
+        ap.error("Specify at least one of --harvest-extra-crops or --train-v3")
+
+    if args.harvest_extra_crops:
+        if args.extra_cache is None:
+            ap.error("--extra-cache is required for --harvest-extra-crops")
+        harvest_extra_wrist_crops_k600(
+            out_npz=args.extra_cache,
+            pose_model_path=args.pose_model,
+            holdout_manifest_path=args.dataset_dir / "manifest_holdout20.tsv",
+            core_cache_npz=args.core_cache,
+            max_per_class_override=int(args.max_per_class),
+        )
+
+    if args.train_v3:
+        if args.core_cache is None:
+            ap.error("--core-cache is required for --train-v3")
+        train_ref2_v3_5fold(
+            core_cache_npz=args.core_cache,
+            dataset_dir=args.dataset_dir,
+            out_dir=args.out_dir,
+            extra_cache_npz=args.extra_cache,
+            ref2_v2_oof_json=args.ref2_v2_oof,
+            backbone=args.backbone,
+            pretrained=not args.no_pretrained,
+            total_epochs=int(args.epochs),
+            warmup_epochs=int(args.warmup_epochs),
+            min_ckpt_epoch=int(args.min_ckpt_epoch),
+            batch_size=int(args.batch_size),
+            extra_weight=float(args.extra_weight),
+            overwrite=bool(args.overwrite),
+            holdout_videos_dir=args.holdout_videos_dir,
+            pose_model_path=args.pose_model,
+        )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(_cli_main())

@@ -932,14 +932,20 @@ object MiniVarDecisionGate {
             pEyes <= meta.miniVarStrongEyesOverrideThreshold &&
             cEyes >= meta.miniVarStrongEyesOverrideMinScale
         val eyesVeto = eyesClearRopeless && (earsAgreeOrUnavailable || strongEyesOverride)
-        val triggerVeto = globalGateVeto || eyesVeto
+        val strongEyesPositiveShield = hasEyes &&
+            pEyes >= meta.miniVarStrongEyesPositiveShield &&
+            cEyes >= meta.miniVarStrongEyesPositiveShieldMinScale &&
+            validGate != null &&
+            validGate >= meta.miniVarStrongEyesPositiveShieldMinGate
+        val effectiveGlobalGateVeto = globalGateVeto && !strongEyesPositiveShield
+        val triggerVeto = effectiveGlobalGateVeto || eyesVeto
 
         val status = if (triggerVeto) MiniVarStatus.ROPELESS_VETO else MiniVarStatus.VERIFIED
         val reason = if (triggerVeto) {
             when {
-                globalGateVeto && eyesVeto ->
+                effectiveGlobalGateVeto && eyesVeto ->
                     "Dual Veto: clip-level gatekeeper and wrist vision confirm non-skipping clip"
-                globalGateVeto ->
+                effectiveGlobalGateVeto ->
                     "Global Gatekeeper Veto: clip-level motion does not match active jump rope"
                 hasAudibleEars && !earsAgreeOrUnavailable && strongEyesOverride ->
                     "Ropeless Veto: strong close-up eyes confirm no handle (overrides audio)"
@@ -951,7 +957,7 @@ object MiniVarDecisionGate {
         } else {
             ""
         }
-        val finalFused = if (globalGateVeto) min(fused, validGate!!) else fused
+        val finalFused = if (effectiveGlobalGateVeto) min(fused, validGate!!) else fused
         if (DevBlackBox.isEnabled) {
             DevBlackBox.log(
                 pipe = "AI",
