@@ -540,7 +540,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     pre_audit = da.build_pre_train_dataset_audit(
-        core_records, extra_items, base_extraclean_stats=base_stats or None, source_audits=source_audits
+        core_records, extra_items, base_stats=base_stats or None, source_audits=source_audits
     )
     _atomic_write_json(args.out_dir / "pre_train_dataset_audit.json", pre_audit)
     print("\n" + da.format_pre_train_dataset_audit(pre_audit), flush=True)
