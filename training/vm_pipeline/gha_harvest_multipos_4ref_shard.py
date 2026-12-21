@@ -519,6 +519,7 @@ def main(argv: list[str] | None = None) -> int:
                 whip_prob=var23["ref3_whip_prob"],
                 audio_confidence=var23["ref3_audio_conf"],
                 dinoraft_prob=dinoraft_prob,
+                require_mandatory_referees=True,
             )
 
             passed, gate_reason = evaluate_multipos_binary_gate(
