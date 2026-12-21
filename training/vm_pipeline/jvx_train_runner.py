@@ -108,10 +108,8 @@ def load_base_extraclean_items(
     extra_meta_by_stem = {_norm_stem(c["stem"]): c for c in man_obj.get("clips", []) if c.get("stem")}
 
     items: list[tuple[Any, ...]] = []
-    if seen_stems is None:
-        seen_stems = set()
-    if seen_ytids is None:
-        seen_ytids = set()
+    seen_stems: set[str] = set()
+    seen_ytids: set[str] = set()
     n_gate0 = n_pos = n_neg = n_jgt = 0
 
     with np.load(extra_npz, allow_pickle=False) as extra_npz_obj:
