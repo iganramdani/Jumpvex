@@ -103,6 +103,24 @@ class TestGhaHarvestHnWave3(unittest.TestCase):
                     f"HN4 train slice overlaps Wave 3 for {cls_name}",
                 )
 
+    def test_hn5_boxing_footwork_profile_non_overlapping(self) -> None:
+        self.assertIn("hn5_boxing_footwork", hn3.K600_HN_PROFILES)
+        hn5_sources = hn3.K600_HN_PROFILES["hn5_boxing_footwork"]
+        self.assertGreaterEqual(len(hn5_sources), 15)
+        prior_train_caps: dict[str, int] = {}
+        for src in list(hn3.K600_HN_SOURCES) + list(hn3.K600_HN4_CARDIO_DANCE_SOURCES):
+            _, split, cls_name, skip_first, max_clips = src
+            if split == "train" and max_clips > 0:
+                prior_train_caps[cls_name] = max(prior_train_caps.get(cls_name, 0), skip_first + max_clips)
+        for tag, split, cls_name, skip_first, _ in hn5_sources:
+            self.assertTrue(tag.startswith("k600_hn5_"), tag)
+            if split == "train" and cls_name in prior_train_caps:
+                self.assertGreaterEqual(
+                    skip_first,
+                    prior_train_caps[cls_name],
+                    f"HN5 train slice overlaps prior waves for {cls_name}",
+                )
+
     def test_ast_cross_module_symbol_integrity(self) -> None:
         src_path = SCRIPT_DIR / "gha_harvest_hn_wave3_4ref_shard.py"
         tree = ast.parse(src_path.read_text(encoding="utf-8"))

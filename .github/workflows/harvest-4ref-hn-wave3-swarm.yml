@@ -4,11 +4,12 @@ on:
   workflow_dispatch:
     inputs:
       profile:
-        description: "Kinetics-600 HN profile (hn4_cardio_dance or hn3_wave3)"
+        description: "Kinetics-600 HN profile (hn5_boxing_footwork, hn4_cardio_dance, or hn3_wave3)"
         required: false
-        default: "hn4_cardio_dance"
+        default: "hn5_boxing_footwork"
         type: choice
         options:
+          - hn5_boxing_footwork
           - hn4_cardio_dance
           - hn3_wave3
       raft_updates:

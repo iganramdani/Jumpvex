@@ -92,9 +92,32 @@ K600_HN4_CARDIO_DANCE_SOURCES: tuple[tuple[str, str, str, int, int], ...] = (
     ("k600_hn4_breakdancing", "val", "breakdancing", 0, 0),
 )
 
+K600_HN5_BOXING_FOOTWORK_SOURCES: tuple[tuple[str, str, str, int, int], ...] = (
+    # Boxing & Striking Footwork (targets exp-081a Hold-Out boxing_neg & OOF boxing_or_footwork +6 FP)
+    ("k600_hn5_punching_person", "val", "punching person (boxing)", 0, 0),
+    ("k600_hn5_punching_person", "train", "punching person (boxing)", 0, 220),
+    ("k600_hn5_punching_bag", "train", "punching bag", 80, 260),
+    ("k600_hn5_side_kick", "val", "side kick", 0, 0),
+    ("k600_hn5_side_kick", "train", "side kick", 0, 160),
+    ("k600_hn5_high_kick", "train", "high kick", 80, 120),
+    ("k600_hn5_drop_kicking", "val", "drop kicking", 0, 0),
+    ("k600_hn5_drop_kicking", "train", "drop kicking", 0, 100),
+    ("k600_hn5_capoeira", "train", "capoeira", 80, 120),
+    # Upright Rhythmic Footwork / Split-Step / Wrist-Pump (zero-rope lookalikes)
+    ("k600_hn5_fencing", "val", "fencing (sport)", 0, 0),
+    ("k600_hn5_fencing", "train", "fencing (sport)", 0, 140),
+    ("k600_hn5_pumping_fist", "val", "pumping fist", 0, 0),
+    ("k600_hn5_pumping_fist", "train", "pumping fist", 0, 100),
+    ("k600_hn5_dodgeball", "val", "dodgeball", 0, 0),
+    ("k600_hn5_dodgeball", "train", "dodgeball", 0, 100),
+    ("k600_hn5_badminton", "val", "playing badminton", 0, 0),
+    ("k600_hn5_badminton", "train", "playing badminton", 0, 120),
+)
+
 K600_HN_PROFILES: dict[str, tuple[tuple[str, str, str, int, int], ...]] = {
     "hn3_wave3": K600_HN_SOURCES,
     "hn4_cardio_dance": K600_HN4_CARDIO_DANCE_SOURCES,
+    "hn5_boxing_footwork": K600_HN5_BOXING_FOOTWORK_SOURCES,
 }
 
 
