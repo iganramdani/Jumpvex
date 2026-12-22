@@ -1,0 +1,69 @@
+# Jumpvex v10.0.0 — Pure Freestyle Foundation & Release Contract
+
+- **Status:** Active Engineering Foundation (Post-`v9.0.0` Release)
+- **Date:** 2026-12-23
+- **Author:** iganramdani
+- **Baseline Release:** `v9.0.0` (`versionCode = 52`, commit `edfbcf1` + docs/web `af08782`)
+- **Target Release:** `v10.0.0` (`versionCode = 53`)
+- **Target Hardware Baseline:** Xiaomi Redmi Note 9 (MediaTek Helio G85, Android 12, 4 GB RAM, `arm64-v8a`, 16 KB ELF page-aligned)
+
+## 1. Objective & Scope
+
+`v9.0.0` established Jumpvex's **Pure Freestyle** architecture (`24-ch JVF8`, `studio_ensemble_v20.onnx`, `live_causal_v22.jvxmodel`, Mini-VAR `v3` `0.9638` AUROC, and the shared 16 KB-aligned Rust SSoT core with `26 JNI / 23 PyO3` bindings), achieving **`94.57%` StrictAcc / `0` FP** on the 26-video Hold-Out benchmark and **`105/105`** exact parity on `bug_test_video.mp4`.
+
+`v10.0.0` focuses on four measurable, non-speculative engineering upgrades:
+1. Eliminating false trick classifications via physical kinematic gating before retraining real trick heads.
+2. Closing Pro Precision *under-count* gaps on fast/low-quality clips while lifting OOF-170 recall without sacrificing `0` FP.
+3. Expanding the shared Rust SSoT core to cover trick kinematic gating and remaining drift-sensitive decoding logic.
+4. Shipping trained Pure Freestyle trick heads (`ch 5..18`) and per-trick visual markers in the `0.2x` Slow-Mo VAR Studio.
+
+## 2. Hard Release Gates (Non-Negotiable Exit Criteria)
+
+`v10.0.0` (`versionCode = 53`) MUST NOT be tagged until every gate below passes empirically:
+
+| Gate | Baseline (`v9.0.0`) | Target (`v10.0.0`) | Verification Source |
+| :--- | :---: | :---: | :--- |
+| **26-Video Hold-Out StrictAcc / FP** | `94.57%` / `0` FP | **`>= 95.0%` / `0` FP** | Locked `eval_holdout.py` + `eval_dual_veto_parity.py` |
+| **170-Video OOF Pure Freestyle** | `82.27%` / `45–50` FP | **`>= 86.0%` / `<= 35` FP** | Locked 5-fold OOF parity audit |
+| **Golden Clip Trick Precision** | `105/105` jumps (`CRISS_CROSS` FP unfixed) | **`105/105` jumps, `0` false `CRISS_CROSS`** | Physical G85 `bug_test_video.mp4` + JVM regression test |
+| **Redmi Note 9 Live Runtime** | `0.02–0.17 ms`, `13–32 MB` heap, `0` dropped | **`<= 0.25 ms`, `<= 40 MB` heap, `0` dropped** | Physical Helio G85 `devRelease` CSV/blackbox logs |
+| **Cross-Language Parity & ABI** | `26 JNI / 23 PyO3`, 16 KB aligned | **100% `cargo test` + CI parity PASS, 16 KB aligned** | GitHub Actions CI + Rust SSoT gate |
+
+## 3. Standing Invariants & Guardrails
+
+- **Preserve `devRelease`:** Never remove or weaken `devRelease` (`com.jumpropeai.dev`) in `app/build.gradle.kts` or `.github/workflows/release.yml`.
+- **Watermark Zero-Touch:** Do not modify `WorkoutCardRenderer.kt`.
+- **Immutable Eval Surface:** Do not modify `calibrate_ai08.py`, `eval_holdout.py`, `verify_governance_lock.py`, or hold-out manifests without explicit `[ALLOW-EVAL-EDIT]`.
+- **Zero-GC Hot Path:** Maintain zero per-frame heap allocations inside 30/60 FPS vision and 200 Hz audio loops.
+- **No Replay of Retired Regressions:** Honor the permanently retired ML configurations recorded in `.agent/STATE.md` (including `exp-078a` stacked synthetic invariance and unfloored full-weight HN4 flooding from `exp-081a`).
+
+## 4. Phased Execution Plan (Ordered Low-Risk -> High-Impact)
+
+### Milestone `v10-M1`: Zero-Regression Trick Kinematic Gate (Android + Unit Tests)
+- **Root Cause Addressed:** Untrained ONNX trick logits (`ch 5..18`) and unconstrained single-frame overrides caused false `CRISS_CROSS` predictions on normal jumps (`bug_test_video.mp4` `sh_ratio < 0` count = `0`).
+- **Scope:**
+  - Gate ONNX and Live trick logits behind physical kinematic evidence in `VideoJumpAnalyzer.kt` and `TrickClassifier.kt`.
+  - Downgrade unverified `DOUBLE_UNDER_CROSS` fallback (`cycleDtMs <= 489 ms`) to `REGULAR` instead of `CRISS_CROSS`.
+  - Narrow `oldEvents` matching window from `350 ms` to `180 ms` and tighten `isEb2dNow` in `KineticTrickCoach.kt`.
+  - Add deterministic JVM unit test confirming `armLogits[1] = 2.5f` on a normal jump resolves `REGULAR`, while genuine physical wrist crossing resolves `CRISS_CROSS`.
+- **Exit Criteria:** `./gradlew testDebugUnitTest` PASS + `bug_test_video.mp4` `105/105` with `0` false `CRISS_CROSS`.
+
+### Milestone `v10-M2`: `clean_v3` Gold Dataset & Anti-Under-Count (`exp-082a`)
+- **Root Cause Addressed:** Pro Precision under-counted fast/blurry clips on physical G85 (`115858`: `31` vs GT `38`; `120310`: `41` vs GT `56`) and OOF Dead Pos (`045635_193` wide stance, `065845_547` tilted/low-lift).
+- **Scope:**
+  - Stage `ExtraTrain_HN5_Boxing_Footwork` (`+286` Gold HN, 4-Ref verified, `0%` Silver, `0` leaks) to `MyDrive/Jumpvex/extratrain/sources/` and merge with `clean_v2` (`845` clips) into **`clean_v3`** (`1,131` Extra + `170` Core = **`1,301` Gold clips**).
+  - Run 2-Fold screening for `exp-082a` combining targeted HN5 Boxing/Footwork with down-weighted HN4 Cardio/Dance to avoid the `-8.9 pp` Hold-Out recall drop observed in `exp-081a`.
+  - Promote to full 5-Fold only if 2-Fold screening beats `exp-077a` cleanly on both recall and FP.
+- **Exit Criteria:** 5-Fold `exp-082a` achieves `>= 86.0%` OOF-170 StrictAcc (`<= 35` FP) and `>= 95.0%` Hold-Out 26 StrictAcc (`0` FP).
+
+### Milestone `v10-M3`: Rust SSoT Phase 2 (`rust_core/`)
+- **Scope:**
+  - Migrate the verified Trick Kinematic Gate and remaining drift-sensitive `ModeDecoder` rules into `rust_core/src/lib.rs`, expanding the shared JNI/PyO3 contract beyond `26 JNI / 23 PyO3`.
+  - Lock cross-language parity with `cargo test`, PyO3 Python parity tests, and Android unit tests.
+- **Exit Criteria:** 100% green CI across Rust, Python parity, and Android `arm64-v8a` 16 KB builds.
+
+### Milestone `v10-M4`: Trained Freestyle Trick Heads & Slow-Mo VAR Studio UI
+- **Scope:**
+  - Train real Pure Freestyle trick supervision (`Criss-Cross`, `Double Under`, `Triple Under`, `Side Swing`, `Boxer Step`, `Toad`, `EB`) on `ch 5..18`.
+  - Surface color-coded per-trick markers and combo summaries on the `0.2x` Slow-Mo VAR Studio scrubber and Media3 HUD export (without touching `WorkoutCardRenderer.kt`).
+- **Exit Criteria:** Physical Redmi Note 9 smoke test passes across positive freestyle clips and hard-negative stress clips, followed by `v10.0.0` (`versionCode = 53`) release cut.
