@@ -208,8 +208,8 @@ data class ModelCalibrationMeta(
             val mvPosShield = (floats["mini_var_strong_eyes_positive_shield"] ?: 0.85f).coerceIn(0.50f, 1.01f)
             val mvPosShieldScale = (floats["mini_var_strong_eyes_positive_shield_min_scale"] ?: 0.50f).coerceIn(0.10f, 1.0f)
             val mvPosShieldGate = (floats["mini_var_strong_eyes_positive_shield_min_gate"] ?: 0.30f).coerceIn(0.0f, 0.90f)
-            val minKinLift = (floats["min_kinematic_lift"] ?: 0.012f).coerceIn(0.002f, 0.15f)
-            val minHipL = (floats["min_hip_lift"] ?: 0.012f).coerceIn(0.002f, 0.15f)
+            val minKinLift = (floats["min_kinematic_lift"] ?: 0.012f).coerceIn(0.0f, 0.15f)
+            val minHipL = (floats["min_hip_lift"] ?: 0.012f).coerceIn(0.0f, 0.15f)
             val minDistC = (floats["min_distal_conf"] ?: 0.30f).coerceIn(0.10f, 0.90f)
             return ModelCalibrationMeta(
                 threshold = thresh,

@@ -1,13 +1,15 @@
 {
   "model_version": "v22",
-  "experiment_id": "exp-075a",
+  "experiment_id": "exp-077a",
+  "referee2_version": "v3_k600_fp32_auroc09638",
   "studio_arch": "v22_moderntcn_gru",
   "live_arch": "jvx10_rglru",
-  "threshold": 0.55,
+  "threshold": 0.65,
+  "threshold_source": "dual_veto_ref2v3_pareto",
   "active_weight": 0.65,
   "min_refractory_ms": 100.0,
-  "min_kinematic_lift": 0.012,
-  "min_hip_lift": 0.012,
+  "min_kinematic_lift": 0.0,
+  "min_hip_lift": 0.0,
   "min_distal_conf": 0.3,
   "min_wrist_activity": 0.0,
   "shuffle_veto_score_threshold": 5.5,
@@ -18,6 +20,9 @@
   "mini_var_max_ears_for_veto": 0.35,
   "mini_var_strong_eyes_override_threshold": 0.12,
   "mini_var_strong_eyes_override_min_scale": 0.4,
-  "channel_schema_sha256": "2586920bb8dbc29e",
-  "studio_global_gate_threshold": 0.5
+  "mini_var_strong_eyes_positive_shield": 0.85,
+  "mini_var_strong_eyes_positive_shield_min_scale": 0.5,
+  "mini_var_strong_eyes_positive_shield_min_gate": 0.3,
+  "studio_global_gate_threshold": 0.5,
+  "channel_schema_sha256": "2586920bb8dbc29e"
 }
