@@ -3,28 +3,33 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Jumpvex — Interactive Telemetry Lab &amp; Phone-Only AI Engine</title>
-  <meta name="description" content="100% On-Device Android AI Jump Rope, Trick &amp; Shuffle Engine. Drag-and-drop CSV Telemetry Oscilloscope, Peak-Aligned Kinematics Sandbox &amp; Rope Physics Calculator." />
+  <title>Jumpvex v9.0.0 — Offline AI Freestyle Jump Rope &amp; Web Telemetry Lab</title>
+  <meta name="description" content="100% offline Android AI freestyle jump rope counter and slow-motion VAR studio powered by MediaPipe Pose, ONNX Runtime, 200 Hz audio DSP, and a 16 KB-aligned Rust SSoT core." />
   <link rel="icon" type="image/svg+xml" href="assets/jumpvex_logo.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
   <nav class="nav">
     <div class="nav-inner">
       <a class="brand" href="#top">
-        <img src="assets/jumpvex_logo.svg" alt="Jumpvex JV Logo" />
+        <img src="assets/jumpvex_logo.svg" alt="Jumpvex Logo" />
         <span>JUMPVEX</span>
-        <span class="ver mono" id="navVersion">v8.1.1</span>
+        <span class="ver mono" id="navVersion">v9.0.0</span>
       </a>
       <div class="nav-links">
-        <a href="#telemetry-lab">🔬 CSV Lab</a>
-        <a href="#engine-explorer">🧠 Engine v18.1</a>
-        <a href="#kinematics-sandbox">🦴 Trick Sandbox</a>
-        <a href="#physics-calc">📐 Physics &amp; Setup</a>
-        <a href="https://github.com/iganramdani/Jumpvex" target="_blank" rel="noopener">GitHub Repo</a>
+        <a href="#telemetry-lab">Telemetry Lab</a>
+        <a href="#engine-explorer">v9.0.0 Engine</a>
+        <a href="#kinematics-sandbox">Trick Sandbox</a>
+        <a href="#physics-calc">Physics &amp; Framing</a>
+        <a href="https://gitdiagram.com/iganramdani/jumpvex" target="_blank" rel="noopener">Diagram</a>
+        <a href="https://github.com/iganramdani/Jumpvex" target="_blank" rel="noopener">GitHub</a>
       </div>
       <a class="btn btn-primary btn-sm" id="navDownloadBtn" href="https://github.com/iganramdani/Jumpvex/releases/latest" target="_blank" rel="noopener">
-        ⬇️ Download APK
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+        Download APK
       </a>
     </div>
   </nav>
@@ -33,40 +38,48 @@
     <!-- Hero -->
     <section class="hero">
       <div>
-        <div class="pill mono"><span class="dot"></span> 100% OFFLINE • HYBRID POSE + ONNX v18 • ZERO WEARABLES</div>
-        <h1>99.60% VAR Precision &amp;<br /><span>Hybrid Pose</span> Dual-Tier Engine</h1>
+        <div class="pill mono"><span class="dot"></span> v9.0.0 • PURE FREESTYLE • 16 KB RUST SSoT</div>
+        <h1>Offline AI Freestyle Jump Rope &amp; <span>Slow-Mo VAR Studio</span></h1>
         <p>
-          Open-source Android jump rope &amp; shuffle AI suite born on a budget Redmi Note 9 and benchmarked across 64 real videos —
-          fusing <strong>ML Kit Fast NV21, MediaPipe Full 9 MB (GPU/CPU), JVX8 + Ephemeral ONNX v18, Sub-Foot Rope Vision &amp; 200 Hz HPSS Audio</strong>.
-          Inspect your session CSV logs right here in your browser — 100% client-side, zero uploads.
+          Open-source Android jump rope counter built and benchmarked on a budget <strong>Redmi Note 9 (Helio G85)</strong> —
+          fusing <strong>24-ch JVF8 kinematics, ONNX v20 + Mini-VAR wrist verification, 200 Hz audio DSP, and a shared Rust core (26 JNI / 23 PyO3)</strong>.
+          Inspect session CSV logs right here in your browser with zero uploads.
         </p>
         <div class="hero-actions">
-          <a class="btn btn-primary" href="#telemetry-lab">🔬 Open CSV Telemetry Lab</a>
-          <a class="btn btn-ghost" href="#engine-explorer">🧠 Explore AI Engine v18.1</a>
-          <a class="btn btn-ghost" href="https://github.com/iganramdani/Jumpvex/releases/latest" target="_blank" rel="noopener">📦 Latest Release APK</a>
+          <a class="btn btn-primary" href="#telemetry-lab">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+            Open Telemetry Lab
+          </a>
+          <a class="btn btn-ghost" href="https://gitdiagram.com/iganramdani/jumpvex" target="_blank" rel="noopener">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>
+            Interactive Diagram
+          </a>
+          <a class="btn btn-ghost" href="https://github.com/iganramdani/Jumpvex/releases/latest" target="_blank" rel="noopener">
+            Latest Release APK
+          </a>
         </div>
       </div>
 
       <div class="stat-grid">
         <div class="stat-card">
-          <div class="k mono">Heavy v18 Benchmark</div>
-          <div class="v">99.60%</div>
-          <div class="s">64 real videos • 3,752 / 3,767 jumps</div>
+          <div class="k mono">26-Video Hold-Out</div>
+          <div class="v">94.57%</div>
+          <div class="s">Strict Accuracy • 0 False Positives (exp-077a + Mini-VAR v3)</div>
         </div>
         <div class="stat-card">
-          <div class="k mono">AI CPU Latency</div>
-          <div class="v cyan">56.7 µs/f</div>
-          <div class="s">-23.5% faster than Heavy v17</div>
+          <div class="k mono">Live Causal (G85)</div>
+          <div class="v cyan">0.02–0.17 ms</div>
+          <div class="s">95.3 KB JVX9 model • 13–32 MB heap • 0 dropped</div>
         </div>
         <div class="stat-card">
-          <div class="k mono">Fast 30fps (Redmi 9)</div>
-          <div class="v white">0.73x</div>
-          <div class="s">19.65 ms/f zero-copy ML Kit NV21</div>
+          <div class="k mono">Shared Rust Core</div>
+          <div class="v rust">26 JNI / 23 PyO3</div>
+          <div class="s">16 KB page-aligned arm64-v8a • zero drift</div>
         </div>
         <div class="stat-card">
-          <div class="k mono">VM Training Stack</div>
-          <div class="v">PyTorch</div>
-          <div class="s">JVX8 Live + ONNX Studio • 20-Ch</div>
+          <div class="k mono">Mini-VAR Ref2 v3</div>
+          <div class="v white">0.9638</div>
+          <div class="s">OOF-185 AUROC • MobileNetV3-Small wrist verifier</div>
         </div>
       </div>
     </section>
@@ -75,25 +88,26 @@
     <section class="section" id="telemetry-lab">
       <div class="section-head">
         <div>
-          <h2>🔬 Browser CSV Telemetry, Neural VAR &amp; Velocity Oscilloscope</h2>
+          <div class="section-eyebrow mono">CLIENT-SIDE INSPECTOR</div>
+          <h2>Browser CSV Telemetry &amp; Neural VAR Oscilloscope</h2>
           <p>
-            Drop any diagnostic CSV from <code>Documents/Jumpvex/DebugLogs/</code> to inspect live Step/Rope Speed (SPM/RPM),
-            <strong>Neural VAR probability</strong>, <strong>Sub-Foot Visual Cable Passes</strong>, CPU latency (<code>µs</code>), and JVM heap —
+            Drop any diagnostic CSV from <code>Documents/Jumpvex/DebugLogs/</code> to inspect Step/Rope Speed (SPM/RPM),
+            <strong>Neural VAR probability</strong>, <strong>Sub-Foot Cable Passes</strong>, CPU latency (<code>us</code>), and JVM heap —
             computed 100% locally in your browser.
           </p>
         </div>
-        <button class="btn btn-ghost btn-sm" id="copyIssueBtn" disabled>📋 Copy Summary for GitHub Issue</button>
+        <button class="btn btn-ghost btn-sm" id="copyIssueBtn" disabled>Copy Summary</button>
       </div>
 
       <div class="dropzone" id="dropzone">
-        <div style="font-weight:700; font-size:1rem;">Drop a Jumpvex <code>.csv</code> log here</div>
-        <div style="color:var(--muted); font-size:0.86rem; margin-top:4px;">
-          Supports AI Engine v14–v18.1 diagnostic logs (including <code>neural_prob</code>, <code>rope_vis</code>, <code>clean_whip</code>, <code>pose_ms</code> &amp; <code># Final Summary</code>)
+        <div style="font-weight:700; font-size:0.98rem; color:var(--text-strong);">Drop a Jumpvex <code>.csv</code> log here</div>
+        <div style="color:var(--muted); font-size:0.84rem; margin-top:4px;">
+          Supports Jumpvex diagnostic logs (<code>neural_prob</code>, <code>rope_vis</code>, <code>clean_whip</code>, <code>pose_ms</code>, <code>jvxMs</code> &amp; <code># Final Summary</code>)
         </div>
         <div class="dropzone-actions">
-          <label class="btn btn-primary btn-sm" for="csvFileInput">📂 Choose Local CSV File</label>
+          <label class="btn btn-primary btn-sm" for="csvFileInput">Choose Local CSV</label>
           <input type="file" id="csvFileInput" accept=".csv,text/csv" hidden />
-          <button class="btn btn-ghost btn-sm" id="loadSampleBtn" type="button">⚡ Load IJRU 30s Sprint Sample (Redmi Note 9)</button>
+          <button class="btn btn-ghost btn-sm" id="loadSampleBtn" type="button">Load Redmi Note 9 Sample</button>
         </div>
       </div>
 
@@ -106,30 +120,64 @@
 
       <div class="osc-controls">
         <div class="legend mono">
-          <span><i class="swatch" style="background:#2ee59d"></i> Step / Rope Speed (SPM) &amp; Peaks</span>
-          <span><i class="swatch" style="background:#38bdf8"></i> Form Score / Sub-Foot Cable Passes</span>
-          <span><i class="swatch" style="background:#f59e0b"></i> Neural VAR Prob / Foot-Triangle</span>
-          <span><i class="swatch" style="background:#fb7185"></i> AI CPU Latency (µs)</span>
+          <span><i class="swatch" style="background:#2ee59d"></i> Step / Rope Speed (SPM)</span>
+          <span><i class="swatch" style="background:#38bdf8"></i> Form / Cable Passes</span>
+          <span><i class="swatch" style="background:#f59e0b"></i> Neural VAR Prob</span>
+          <span><i class="swatch" style="background:#fb7185"></i> AI CPU Latency (us)</span>
         </div>
-        <div style="display:flex; gap:8px; align-items:center;">
-          <label class="mono" style="font-size:0.8rem; color:var(--muted);">Zoom:</label>
-          <input type="range" id="zoomSlider" min="1" max="6" step="0.5" value="1" style="width:120px;" />
-          <span class="mono" id="hoverReadout" style="font-size:0.78rem; color:var(--mint);">Hover chart to inspect frame</span>
+        <div style="display:flex; gap:10px; align-items:center;">
+          <label class="mono" style="font-size:0.78rem; color:var(--muted);">Zoom</label>
+          <input type="range" id="zoomSlider" min="1" max="6" step="0.5" value="1" style="width:110px;" />
+          <span class="mono" id="hoverReadout" style="font-size:0.76rem; color:var(--mint);">Hover chart to inspect frame</span>
         </div>
       </div>
     </section>
 
-    <!-- Section 2: Interactive Trick Kinematics & ±110ms Peak-Aligned Sandbox -->
+    <!-- Section 2: Interactive v9.0.0 Architecture Explorer -->
+    <section class="section" id="engine-explorer">
+      <div class="section-head">
+        <div>
+          <div class="section-eyebrow mono">BENCHMARK &amp; ARCHITECTURE</div>
+          <h2>v9.0.0 Pure Freestyle Engine Explorer</h2>
+          <p>
+            Compare verified <strong>Redmi Note 9 (Helio G85)</strong> runtime telemetry, 26-video Hold-Out benchmarks,
+            and the shared <strong>16 KB-aligned Rust SSoT core</strong>.
+          </p>
+        </div>
+        <a class="btn btn-ghost btn-sm" href="https://gitdiagram.com/iganramdani/jumpvex" target="_blank" rel="noopener">Open Full Diagram</a>
+      </div>
+
+      <div class="engine-tabs" role="tablist">
+        <button class="engine-tab active" data-engine="heavy" type="button">Pro Precision VAR (ONNX v20 + Mini-VAR)</button>
+        <button class="engine-tab" data-engine="fast" type="button">Live Causal (JVX9 v22 • 95.3 KB)</button>
+        <button class="engine-tab" data-engine="rust" type="button">Rust SSoT Core (26 JNI / 23 PyO3)</button>
+      </div>
+
+      <div class="engine-panel" id="enginePanel">
+        <div class="engine-metrics" id="engineMetrics"></div>
+        <div class="engine-cmd-box">
+          <div class="mono" style="font-size:0.72rem; color:var(--mint); margin-bottom:8px;" id="engineCmdLabel">RECOMMENDED WORKFLOW</div>
+          <div class="engine-cmd-row">
+            <code id="engineCmdText">Jumpvex-v9.0.0-release.apk -> Video Studio -> Pro Precision</code>
+            <button class="btn btn-ghost btn-sm" id="copyEngineCmdBtn" type="button">Copy</button>
+          </div>
+          <div id="engineDesc" style="font-size:0.85rem; color:var(--muted); margin-top:12px; line-height:1.55;"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Section 3: Interactive Trick Kinematics & Peak-Aligned Sandbox -->
     <section class="section" id="kinematics-sandbox">
       <div class="section-head">
         <div>
-          <h2>🦴 Interactive Trick Kinematics &amp; <code>±110 ms</code> Peak-Aligned Sandbox</h2>
+          <div class="section-eyebrow mono">FREESTYLE KINEMATICS</div>
+          <h2>Trick Kinematics &amp; <code>±110 ms</code> Peak-Aligned Sandbox</h2>
           <p>
-            Explore how AI Engine v16 captures fast tricks right at mid-air apex (<code>t = 0 ms</code>)
-            instead of missing them after landing (<code>+250 ms</code>). Scrub the timeline or hit Play!
+            See how Jumpvex captures fast freestyle tricks right at mid-air apex (<code>t = 0 ms</code>)
+            instead of missing them after landing (<code>+250 ms</code>). Scrub the timeline or hit Play.
           </p>
         </div>
-        <button class="btn btn-primary btn-sm" id="togglePlayBtn" type="button">⏸ Pause Animation</button>
+        <button class="btn btn-primary btn-sm" id="togglePlayBtn" type="button">Pause</button>
       </div>
 
       <div class="trick-pills" id="trickPills"></div>
@@ -146,32 +194,33 @@
             </label>
             <input type="range" id="phaseSlider" min="-200" max="260" step="5" value="0" />
           </div>
-          <div class="result-box" style="margin-bottom:14px;">
+          <div class="result-box" style="margin-bottom:12px;">
             <div class="k mono">Active Trick Signature</div>
-            <div id="trickTitle" style="font-size:1.2rem; font-weight:800; color:var(--mint); margin:4px 0;">Criss-Cross</div>
-            <p id="trickDesc" style="font-size:0.88rem; color:var(--muted);"></p>
+            <div id="trickTitle" style="font-size:1.15rem; font-weight:800; color:var(--mint); margin:4px 0;">Criss-Cross</div>
+            <p id="trickDesc" style="font-size:0.86rem; color:var(--muted);"></p>
           </div>
           <div class="calc-results">
             <div class="result-box">
               <div class="k mono">Window Status</div>
-              <div class="v" id="windowStatus" style="font-size:1.1rem;">LOCKED</div>
+              <div class="v" id="windowStatus" style="font-size:1.08rem;">LOCKED</div>
             </div>
             <div class="result-box">
               <div class="k mono">Primary Sensor Cue</div>
-              <div class="v" id="sensorCue" style="font-size:1.05rem; color:var(--cyan);">Wrist Cross + Whip</div>
+              <div class="v" id="sensorCue" style="font-size:1rem; color:var(--cyan);">Wrist Cross + Whip</div>
             </div>
           </div>
         </div>
       </div>
     </section>
 
-    <!-- Section 3: Rope Physics MET & Camera Framing Calculator + Live Release -->
+    <!-- Section 4: Rope Physics MET & Camera Framing Calculator + Live Release -->
     <section class="section" id="physics-calc">
       <div class="section-head">
         <div>
-          <h2>📐 Phone-Only Framing &amp; Rope Physics Calculator</h2>
+          <div class="section-eyebrow mono">SETUP &amp; MET CALCULATOR</div>
+          <h2>Phone-Only Framing &amp; Rope Physics Calculator</h2>
           <p>
-            Calibrated to the exact ACSM MET formula &amp; Rope Resistance multipliers inside
+            Calibrated to the exact ACSM MET formula and Rope Resistance multipliers inside
             <code>MetricsTracker.kt</code> and Jumpvex's Smart Camera Framing Assistant.
           </p>
         </div>
@@ -186,12 +235,12 @@
           <div class="control-group">
             <label><span>Rope Type (Resistance Multiplier)</span></label>
             <select id="ropeSelect">
-              <option value="0.92">Cordless / Ropeless (0.92×)</option>
-              <option value="1.00">Speed Cable (1.00×)</option>
-              <option value="1.04" selected>PVC / Freestyle (1.04×)</option>
-              <option value="1.08">Beaded Rope (1.08×)</option>
-              <option value="1.16">Weighted 0.5 lb / 225 g (1.16×)</option>
-              <option value="1.28">Heavy 1.0 lb / 450 g (1.28×)</option>
+              <option value="0.92">Cordless / Ropeless (0.92x)</option>
+              <option value="1.00">Speed Cable (1.00x)</option>
+              <option value="1.04" selected>PVC / Freestyle (1.04x)</option>
+              <option value="1.08">Beaded Rope (1.08x)</option>
+              <option value="1.16">Weighted 0.5 lb / 225 g (1.16x)</option>
+              <option value="1.28">Heavy 1.0 lb / 450 g (1.28x)</option>
             </select>
           </div>
           <div class="control-group">
@@ -220,64 +269,34 @@
             </div>
             <div class="result-box">
               <div class="k mono">Total Jumps</div>
-              <div class="v" id="outJumps" style="color:var(--text);">2,175</div>
+              <div class="v" id="outJumps" style="color:var(--text-strong);">2,175</div>
             </div>
             <div class="result-box">
-              <div class="k mono">Camera Framing Check</div>
-              <div class="v" id="outFrame" style="font-size:1.1rem;">✅ Optimal Lock</div>
+              <div class="k mono">Camera Framing</div>
+              <div class="v" id="outFrame" style="font-size:1.05rem;">Optimal Lock</div>
             </div>
           </div>
 
           <div class="release-box" id="releaseBox">
             <div>
-              <div class="mono" style="font-size:0.76rem; color:var(--mint);">LATEST GITHUB RELEASE</div>
-              <div id="releaseTitle" style="font-weight:800; font-size:1.05rem;">Jumpvex v8.1.1 (Hybrid Pose • AI Engine v18.1 ONNX+JVX8)</div>
-              <div id="releaseMeta" style="font-size:0.82rem; color:var(--muted);">Android 7.0+ (arm64-v8a) • 100% On-Device • Permanent Signing • Free GPLv3</div>
+              <div class="mono" style="font-size:0.72rem; color:var(--mint); letter-spacing:0.06em;">LATEST GITHUB RELEASE</div>
+              <div id="releaseTitle" style="font-weight:800; font-size:1.02rem; color:var(--text-strong); margin-top:2px;">Jumpvex v9.0.0 — Pure Freestyle AI + Rust SSoT</div>
+              <div id="releaseMeta" style="font-size:0.8rem; color:var(--muted); margin-top:2px;">Android 7.0+ (arm64-v8a, 16 KB aligned) • 100% Offline • Free GPLv3</div>
             </div>
             <a class="btn btn-primary btn-sm" id="releaseApkBtn" href="https://github.com/iganramdani/Jumpvex/releases/latest" target="_blank" rel="noopener">
-              ⬇️ Download Release APK
+              Download APK
             </a>
           </div>
         </div>
       </div>
     </section>
 
-    <!-- Section 4: Interactive AI Engine v18.1 Architecture Explorer -->
-    <section class="section" id="engine-explorer">
-      <div class="section-head">
-        <div>
-          <h2>🧠 Interactive AI Engine v18.1 Architecture Explorer</h2>
-          <p>
-            Click any tier below to compare verified <strong>Redmi Note 9 (Helio G85)</strong> telemetry, 64-video Heavy v18 vs v17 benchmarks,
-            and our <strong>VM PyTorch JVX8 + ONNX Pipeline</strong>.
-          </p>
-        </div>
-      </div>
-
-      <div class="engine-tabs" role="tablist">
-        <button class="engine-tab active" data-engine="heavy" type="button">🔬 Heavy VAR (v18 ONNX)</button>
-        <button class="engine-tab" data-engine="fast" type="button">⚡ Fast 30fps (ML Kit NV21)</button>
-        <button class="engine-tab" data-engine="rust" type="button">🔥 VM PyTorch Pipeline (JVX8+ONNX)</button>
-      </div>
-
-      <div class="engine-panel" id="enginePanel">
-        <div class="engine-metrics" id="engineMetrics"></div>
-        <div class="engine-cmd-box">
-          <div class="mono" style="font-size:0.74rem; color:var(--mint); margin-bottom:6px;" id="engineCmdLabel">RECOMMENDED WORKFLOW</div>
-          <div class="engine-cmd-row">
-            <code id="engineCmdText">python3 training/vm_pipeline/train_v18.py --epochs 40</code>
-            <button class="btn btn-ghost btn-sm" id="copyEngineCmdBtn" type="button">📋 Copy</button>
-          </div>
-          <div id="engineDesc" style="font-size:0.84rem; color:var(--muted); margin-top:10px; line-height:1.5;"></div>
-        </div>
-      </div>
-    </section>
-
     <footer>
       <p>
-        <strong>Jumpvex</strong> — Copyright © 2026 <a href="https://github.com/iganramdani" target="_blank" rel="noopener">Igan Ramdani</a> •
-        Released under <a href="https://github.com/iganramdani/Jumpvex/blob/main/LICENSE" target="_blank" rel="noopener">GNU GPL v3.0</a> •
-        <a href="https://github.com/iganramdani/Jumpvex/blob/main/CREDITS.md" target="_blank" rel="noopener">Open-Source Credits &amp; Respect</a>
+        <strong>Jumpvex v9.0.0</strong> — Copyright © 2026 <a href="https://github.com/iganramdani" target="_blank" rel="noopener">Igan Ramdani</a> •
+        <a href="https://github.com/iganramdani/Jumpvex/blob/main/LICENSE" target="_blank" rel="noopener">GNU GPL v3.0</a> •
+        <a href="https://gitdiagram.com/iganramdani/jumpvex" target="_blank" rel="noopener">Architecture Diagram</a> •
+        <a href="https://github.com/iganramdani/Jumpvex/blob/main/CREDITS.md" target="_blank" rel="noopener">Credits</a>
       </p>
     </footer>
   </main>

@@ -124,7 +124,7 @@
       <div class="meta-chip mono">Frames: <strong>${parsedRows.length}</strong> (${durSec.toFixed(1)}s @ ${medFps} FPS)</div>
       <div class="meta-chip mono">Total Jumps: <strong>${totalJumps}</strong></div>
       ${neuralChip}
-      <div class="meta-chip mono">CPU Median: <strong>${medCpu} µs</strong></div>
+      <div class="meta-chip mono">CPU Median: <strong>${medCpu} us</strong></div>
       <div class="meta-chip mono">Heap Median: <strong>${medHeap} MB</strong></div>
       <div class="meta-chip mono">Avg Form: <strong>${avgForm}%</strong></div>
       <div class="meta-chip mono">Moves: <strong>${moves}</strong></div>
@@ -136,11 +136,11 @@
     const W = oscCanvas.width;
     const H = oscCanvas.height;
     oscCtx.clearRect(0, 0, W, H);
-    oscCtx.fillStyle = '#070b13';
+    oscCtx.fillStyle = '#060a12';
     oscCtx.fillRect(0, 0, W, H);
 
     // Subtle grid
-    oscCtx.strokeStyle = '#141e30';
+    oscCtx.strokeStyle = '#121b2d';
     oscCtx.lineWidth = 1;
     for (let x = 0; x < W; x += 80) {
       oscCtx.beginPath(); oscCtx.moveTo(x, 0); oscCtx.lineTo(x, H); oscCtx.stroke();
@@ -154,7 +154,7 @@
       oscCtx.fillStyle = '#64748b';
       oscCtx.font = '600 16px ui-monospace, monospace';
       oscCtx.textAlign = 'center';
-      oscCtx.fillText('Drop a Jumpvex CSV or click "Load Real Redmi Note 9 Sample" above', W / 2, H / 2);
+      oscCtx.fillText('Drop a Jumpvex CSV or click "Load Redmi Note 9 Sample" above', W / 2, H / 2);
       return;
     }
 
@@ -184,13 +184,13 @@
     oscCtx.fillStyle = '#f59e0b';
     oscCtx.fillText(
       hasNeural
-        ? 'TRACK 2: NEURAL VAR PROBABILITY (0–100%) & SUB-FOOT CABLE PASSES'
+        ? 'TRACK 2: NEURAL VAR PROBABILITY (0-100%) & SUB-FOOT CABLE PASSES'
         : 'TRACK 2: FOOT-TRIANGLE (ANKLE SEP & FOOT PITCH)',
       12,
       163
     );
     oscCtx.fillStyle = '#fb7185';
-    oscCtx.fillText('TRACK 3: ENGINE LATENCY (µs) & HEAP (MB)', 12, 308);
+    oscCtx.fillText('TRACK 3: ENGINE LATENCY (us) & HEAP (MB)', 12, 308);
 
     // Track 1 (y: 28..136): Airborne highlight bars + Step/Rope Speed curve + Form curve
     const maxSpm = Math.max(220, ...slice.map(r => r.spm || 0));
@@ -226,7 +226,7 @@
     });
     oscCtx.stroke();
 
-    // Track 2 (y: 174..280): Neural VAR + Sub-Foot Cable Passes (v17+) OR Ankle Sep + Foot Pitch (v14-v16)
+    // Track 2 (y: 174..280): Neural VAR + Sub-Foot Cable Passes OR Ankle Sep + Foot Pitch
     if (hasNeural) {
       const isBinaryRopeVis = slice.every(r => r.ropeVis <= 1.05);
       for (let i = 0; i < slice.length; i++) {
@@ -290,7 +290,7 @@
       oscCtx.setLineDash([]);
       const varTxt = r.neuralProb >= 0 ? ` | VAR:${Math.round(r.neuralProb * 100)}%` : '';
       hoverReadout.textContent =
-        `t=${(r.ts / 1000).toFixed(2)}s | Jumps:${r.jumps} | Speed:${r.spm || 0} SPM${varTxt} | ${r.move} | Form:${r.form}% | CPU:${r.aiUs}µs`;
+        `t=${(r.ts / 1000).toFixed(2)}s | Jumps:${r.jumps} | Speed:${r.spm || 0} SPM${varTxt} | ${r.move} | Form:${r.form}% | CPU:${r.aiUs}us`;
     }
   }
 
@@ -305,9 +305,13 @@
 
   const sampleSessionBanner = document.getElementById('sampleSessionBanner');
   const SAMPLE_SESSIONS = {
+    freestyle: {
+      file: 'sample_redmi_note9.csv',
+      label: 'Redmi Note 9 Sample Session (Helio G85 • Offline VAR)'
+    },
     ijru30s: {
       file: 'sample_redmi_note9.csv',
-      label: 'IJRU 30s Sprint Sample (Xiaomi Redmi Note 9 • Heavy VAR)'
+      label: 'Redmi Note 9 Sample Session (Helio G85 • Offline VAR)'
     }
   };
 
@@ -322,8 +326,8 @@
     sampleSessionBanner.innerHTML = `<div class="meta-chip mono" style="border-color:rgba(46,229,157,0.45); color:#2ee59d;">${message}</div>`;
   }
 
-  async function loadSampleCsv(sampleKey = 'ijru30s', opts = {}) {
-    const entry = SAMPLE_SESSIONS[sampleKey] || SAMPLE_SESSIONS.ijru30s;
+  async function loadSampleCsv(sampleKey = 'freestyle', opts = {}) {
+    const entry = SAMPLE_SESSIONS[sampleKey] || SAMPLE_SESSIONS.freestyle;
     try {
       const resp = await fetch(entry.file);
       if (!resp.ok) throw new Error('Sample fetch failed');
@@ -331,7 +335,7 @@
       if (opts.bannerText) {
         setSampleBanner(opts.bannerText);
       } else if (opts.fromQuery) {
-        setSampleBanner(`⚡ Live Sample Loaded: <strong>${entry.label}</strong>`);
+        setSampleBanner(`Live Sample Loaded: <strong>${entry.label}</strong>`);
       }
       if (opts.scrollToLab) {
         const labEl = document.getElementById('telemetry-lab');
@@ -361,7 +365,7 @@
       file.text().then(loadCsvText);
     }
   });
-  loadSampleBtn.addEventListener('click', () => loadSampleCsv('ijru30s', { fromQuery: true }));
+  loadSampleBtn.addEventListener('click', () => loadSampleCsv('freestyle', { fromQuery: true }));
   zoomSlider.addEventListener('input', drawOscilloscope);
 
   function handleInspectClientX(clientX) {
@@ -392,16 +396,16 @@
       `- **Mode:** ${parsedMeta.mode}`,
       `- **Frames / FPS:** ${parsedRows.length} frames (${medFps} FPS median)`,
       `- **Total Jumps:** ${last.jumps}`,
-      `- **Engine CPU Median:** ${medCpu} µs/frame`,
+      `- **Engine CPU Median:** ${medCpu} us/frame`,
       `- **JVM Heap Median:** ${medHeap} MB`
     ].join('\n');
     navigator.clipboard.writeText(md).then(() => {
-      copyIssueBtn.textContent = '✅ Copied Markdown Summary!';
-      setTimeout(() => { copyIssueBtn.textContent = '📋 Copy Summary for GitHub Issue'; }, 2200);
+      copyIssueBtn.textContent = 'Copied Summary';
+      setTimeout(() => { copyIssueBtn.textContent = 'Copy Summary'; }, 2200);
     });
   });
 
-  // Auto-load sample session on startup (supports ?sample=ijru30s with safe fallback)
+  // Auto-load sample session on startup
   (function initSampleFromQuery() {
     let rawSample = '';
     try {
@@ -412,17 +416,17 @@
     }
 
     if (!rawSample) {
-      loadSampleCsv('ijru30s', { fromQuery: false, scrollToLab: false });
+      loadSampleCsv('freestyle', { fromQuery: false, scrollToLab: false });
       return;
     }
 
     if (Object.prototype.hasOwnProperty.call(SAMPLE_SESSIONS, rawSample)) {
       loadSampleCsv(rawSample, { fromQuery: true, scrollToLab: true });
     } else {
-      loadSampleCsv('ijru30s', {
+      loadSampleCsv('freestyle', {
         fromQuery: false,
         scrollToLab: false,
-        bannerText: `ℹ️ Unknown sample "${rawSample.replace(/[<>&"']/g, '')}" — loaded default <strong>IJRU 30s Sprint Sample</strong>.`
+        bannerText: `Unknown sample "${rawSample.replace(/[<>&"']/g, '')}" — loaded default <strong>Redmi Note 9 Sample Session</strong>.`
       });
     }
   })();
@@ -433,23 +437,23 @@
   const TRICKS = [
     {
       id: 'criss_cross', name: 'Criss-Cross', cue: 'Wrist Cross + Whip',
-      desc: 'Wrists cross past body midline right at jump apex (0 ms) and already uncross by +220 ms. AI Engine v14 captures the peak crossMetric inside [-110 ms, +110 ms].'
+      desc: 'Wrists cross past body midline right at jump apex (0 ms) and already uncross by +220 ms. Jumpvex captures the peak cross metric inside the [-110 ms, +110 ms] apex window.'
     },
     {
-      id: 'double_under', name: 'Double Under', cue: 'Air ≥250ms + 2x Whip',
+      id: 'double_under', name: 'Double Under', cue: 'Air >=250ms + 2x Whip',
       desc: 'Higher vertical clearance with 420 ms FPS-independent airborne tracking + 2 rapid high-frequency acoustic rope whips per jump.'
     },
     {
-      id: 'triple_under', name: 'Triple Under', cue: 'Air ≥340ms + 3x Whip',
-      desc: 'Explosive vertical leap with tucked knees and 3 distinct 2.5–7 kHz rope-pass bursts locked by 100 Hz STFT.'
+      id: 'triple_under', name: 'Triple Under', cue: 'Air >=340ms + 3x Whip',
+      desc: 'Explosive vertical leap with tucked knees and 3 distinct 2.5-7 kHz rope-pass bursts locked by 200 Hz STFT.'
     },
     {
       id: 'boxer_step', name: 'Boxer Step', cue: 'Alternating Heel-Toe',
       desc: 'Low-impact weight shift alternating left and right foot pitch via the 6-bone Heel-to-Toe Foot-Triangle.'
     },
     {
-      id: 'running_man', name: 'Running Man (Shuffle)', cue: '2-Beat Glide + BPM',
-      desc: 'Melbourne Shuffle forward-back ankle scissor synced to 60–250 Hz kick-drum BPM with 2-beat anti-walking confirmation.'
+      id: 'side_swing', name: 'Side Swing', cue: 'Paired Wrist Swing',
+      desc: 'Both wrists sweep cleanly to one side of the torso without a jump impulse, letting the 24-ch JVF8 model and Mini-VAR distinguish freestyle transitions from true rope passes.'
     }
   ];
 
@@ -493,14 +497,14 @@
   function drawSkeleton(ms) {
     const W = skelCanvas.width, H = skelCanvas.height;
     skelCtx.clearRect(0, 0, W, H);
-    skelCtx.fillStyle = '#070b13';
+    skelCtx.fillStyle = '#060a12';
     skelCtx.fillRect(0, 0, W, H);
 
     const inWindow = Math.abs(ms) <= 110;
-    const norm = Math.max(0, 1 - Math.abs(ms) / 210); // 1 at apex (0ms), 0 at ground
+    const norm = Math.max(0, 1 - Math.abs(ms) / 210);
     const lift = activeTrick.id === 'triple_under' ? 78 * norm :
                  activeTrick.id === 'double_under' ? 58 * norm :
-                 activeTrick.id === 'running_man' ? 14 * norm : 36 * norm;
+                 activeTrick.id === 'side_swing' ? 14 * norm : 36 * norm;
 
     // Peak-Aligned Window highlight bar at bottom
     const barX = 40, barW = W - 80, barY = H - 30;
@@ -523,26 +527,24 @@
     const shY = 112 - lift;
     const headY = 76 - lift;
 
-    // Wrists (cross at apex for Criss-Cross!)
     const crossAmt = activeTrick.id === 'criss_cross' ? norm * 96 : 0;
-    const lWrist = { x: cx - 54 + crossAmt, y: hipY + 8 - norm * 10 };
-    const rWrist = { x: cx + 54 - crossAmt, y: hipY + 8 - norm * 10 };
+    const sideShift = activeTrick.id === 'side_swing' ? Math.sin((ms / 200) * Math.PI) * 52 : 0;
+    const lWrist = { x: cx - 54 + crossAmt + sideShift, y: hipY + 8 - norm * 10 };
+    const rWrist = { x: cx + 54 - crossAmt + sideShift, y: hipY + 8 - norm * 10 };
 
-    // Ankles & Foot-Triangles
     const boxerShift = activeTrick.id === 'boxer_step' ? Math.sin((ms / 200) * Math.PI) * 18 : 0;
-    const shuffleSpread = activeTrick.id === 'running_man' ? Math.cos((ms / 200) * Math.PI) * 44 : 0;
     const tuck = (activeTrick.id === 'triple_under' ? 28 : 0) * norm;
 
-    const lAnk = { x: cx - 22 - shuffleSpread, y: groundY - 12 - lift + boxerShift - tuck };
-    const rAnk = { x: cx + 22 + shuffleSpread, y: groundY - 12 - lift - boxerShift - tuck };
-    const lKnee = { x: cx - 24 - shuffleSpread * 0.4, y: (hipY + lAnk.y) / 2 - tuck * 0.4 };
-    const rKnee = { x: cx + 24 + shuffleSpread * 0.4, y: (hipY + rAnk.y) / 2 - tuck * 0.4 };
+    const lAnk = { x: cx - 22, y: groundY - 12 - lift + boxerShift - tuck };
+    const rAnk = { x: cx + 22, y: groundY - 12 - lift - boxerShift - tuck };
+    const lKnee = { x: cx - 24, y: (hipY + lAnk.y) / 2 - tuck * 0.4 };
+    const rKnee = { x: cx + 24, y: (hipY + rAnk.y) / 2 - tuck * 0.4 };
 
     const pts = {
       lSh: { x: cx - 34, y: shY }, rSh: { x: cx + 34, y: shY },
       lHip: { x: cx - 22, y: hipY }, rHip: { x: cx + 22, y: hipY },
-      lElb: { x: cx - 48 + crossAmt * 0.25, y: (shY + hipY) / 2 + 8 },
-      rElb: { x: cx + 48 - crossAmt * 0.25, y: (shY + hipY) / 2 + 8 },
+      lElb: { x: cx - 48 + crossAmt * 0.25 + sideShift * 0.35, y: (shY + hipY) / 2 + 8 },
+      rElb: { x: cx + 48 - crossAmt * 0.25 + sideShift * 0.35, y: (shY + hipY) / 2 + 8 },
       lWrist, rWrist, lKnee, rKnee, lAnk, rAnk,
       lHeel: { x: lAnk.x - 10, y: lAnk.y + 10 }, lToe: { x: lAnk.x + 16, y: lAnk.y + 10 - (boxerShift > 0 ? 7 : 0) },
       rHeel: { x: rAnk.x - 10, y: rAnk.y + 10 }, rToe: { x: rAnk.x + 16, y: rAnk.y + 10 - (boxerShift < 0 ? 7 : 0) }
@@ -553,7 +555,6 @@
       skelCtx.beginPath(); skelCtx.moveTo(a.x, a.y); skelCtx.lineTo(b.x, b.y); skelCtx.stroke();
     };
 
-    // Torso, Arms, Legs
     bone(pts.lSh, pts.rSh); bone(pts.lHip, pts.rHip);
     bone(pts.lSh, pts.lHip); bone(pts.rSh, pts.rHip);
     bone(pts.lSh, pts.lElb, '#38bdf8'); bone(pts.lElb, pts.lWrist, '#38bdf8');
@@ -561,28 +562,24 @@
     bone(pts.lHip, pts.lKnee); bone(pts.lKnee, pts.lAnk);
     bone(pts.rHip, pts.rKnee); bone(pts.rKnee, pts.rAnk);
 
-    // 6-Bone Heel-to-Toe Foot-Triangle (Gold/Mint highlight!)
     bone(pts.lAnk, pts.lHeel, '#f59e0b', 2.4); bone(pts.lAnk, pts.lToe, '#f59e0b', 2.4); bone(pts.lHeel, pts.lToe, '#f59e0b', 2.4);
     bone(pts.rAnk, pts.rHeel, '#f59e0b', 2.4); bone(pts.rAnk, pts.rToe, '#f59e0b', 2.4); bone(pts.rHeel, pts.rToe, '#f59e0b', 2.4);
 
-    // Head
     skelCtx.strokeStyle = '#f8fafc'; skelCtx.lineWidth = 3;
     skelCtx.beginPath(); skelCtx.arc(cx, headY, 17, 0, Math.PI * 2); skelCtx.stroke();
 
-    // Joints
     Object.values(pts).forEach(p => {
       skelCtx.fillStyle = '#f8fafc';
       skelCtx.beginPath(); skelCtx.arc(p.x, p.y, 3.8, 0, Math.PI * 2); skelCtx.fill();
     });
 
-    // HUD Status Tag inside canvas
     skelCtx.fillStyle = inWindow ? '#2ee59d' : '#94a3b8';
     skelCtx.font = '700 12px ui-monospace, monospace';
     skelCtx.textAlign = 'left';
-    skelCtx.fillText(inWindow ? '● PEAK-ALIGNED WINDOW (±110 ms) ACTIVE' : '○ OUTSIDE PEAK WINDOW (POST-LANDING)', 16, 26);
+    skelCtx.fillText(inWindow ? 'PEAK-ALIGNED WINDOW (±110 ms) ACTIVE' : 'OUTSIDE PEAK WINDOW (POST-LANDING)', 16, 26);
 
     phaseLabel.textContent = `${ms >= 0 ? '+' : ''}${Math.round(ms)} ms (${inWindow ? 'Inside ±110 ms Window' : 'Ground / Lookahead'})`;
-    windowStatus.textContent = inWindow ? '✅ CAPTURED' : '⏳ IDLE';
+    windowStatus.textContent = inWindow ? 'CAPTURED' : 'IDLE';
     windowStatus.style.color = inWindow ? '#2ee59d' : '#f59e0b';
   }
 
@@ -591,13 +588,13 @@
 
   phaseSlider.addEventListener('input', () => {
     isPlaying = false;
-    togglePlayBtn.textContent = '▶ Play Animation';
+    togglePlayBtn.textContent = 'Play';
     phaseMs = parseFloat(phaseSlider.value);
     drawSkeleton(phaseMs);
   });
   togglePlayBtn.addEventListener('click', () => {
     isPlaying = !isPlaying;
-    togglePlayBtn.textContent = isPlaying ? '⏸ Pause Animation' : '▶ Play Animation';
+    togglePlayBtn.textContent = isPlaying ? 'Pause' : 'Play';
   });
 
   function animateLoop() {
@@ -632,7 +629,6 @@
     document.getElementById('durVal').textContent = `${mins} min`;
     document.getElementById('distVal').textContent = `${dist.toFixed(1)} m`;
 
-    // Matches MetricsTracker.kt ACSM intensity-scaled MET
     const baseMet = rpm < 100 ? 8.8 : rpm < 120 ? 11.8 : rpm < 150 ? 12.3 : 13.5;
     const effMet = baseMet * mult;
     const kcal = Math.round((effMet * 3.5 * kg / 200) * mins);
@@ -644,13 +640,13 @@
 
     const frameEl = document.getElementById('outFrame');
     if (dist < 1.8) {
-      frameEl.textContent = '⚠️ Feet May Clip';
+      frameEl.textContent = 'Feet May Clip';
       frameEl.style.color = '#fb7185';
     } else if (dist <= 3.3) {
-      frameEl.textContent = '✅ Optimal Full-Body';
+      frameEl.textContent = 'Optimal Full-Body';
       frameEl.style.color = '#2ee59d';
     } else {
-      frameEl.textContent = '🟡 Small Subject';
+      frameEl.textContent = 'Small Subject';
       frameEl.style.color = '#f59e0b';
     }
   }
@@ -678,7 +674,7 @@
     .catch(() => {});
 })();
 
-// --- Interactive AI Engine v18.1 Architecture Explorer (v8.1.1) ---
+// --- Interactive v9.0.0 Pure Freestyle Architecture Explorer ---
 (function initEngineExplorer() {
   const tabs = document.querySelectorAll(".engine-tab");
   const metricsEl = document.getElementById("engineMetrics");
@@ -690,36 +686,36 @@
 
   const DATA = {
     heavy: {
-      label: "ANDROID VIDEO STUDIO • HEAVY VAR (v18.1 MEDIAPIPE FULL + ONNX)",
-      cmd: "Jumpvex-v8.1.1-release.apk → Video Studio → 🔬 Heavy VAR",
-      desc: "MediaPipe Pose Landmarker Full (9 MB, single-thread GPU -> auto CPU fallback) + 5-slot Channel double-buffering + direct <=320px YUV->ARGB + inline IdleFrameGate + ephemeral StudioOnnxTemporalCore (BiGRU + MS-TCN) achieves 99.60% VolAcc @ 56.7 µs/frame (-23.5% faster than v17).",
+      label: "PRO PRECISION VAR STUDIO • 24-CH JVF8 + ONNX v20 + MINI-VAR",
+      cmd: "Jumpvex-v9.0.0-release.apk -> Video Studio -> Pro Precision",
+      desc: "MediaPipe Pose Landmarker Full (9 MB, GPU -> auto CPU fallback) + 5-slot Channel pipeline + studio_ensemble_v20.onnx (2.45 MB) + Mini-VAR wrist-handle verification (jgt_v13_referee2_v2.onnx, 0.9638 AUROC) + Rust offline Viterbi decoder.",
       bars: [
-        { k: "64-Video Volume Accuracy (Heavy v18)", v: "99.60% (3,752 / 3,767 jumps)", pct: 99 },
-        { k: "AI CPU Latency (vs 74.1 µs v17)", v: "56.7 µs / frame (-23.5%)", pct: 94 },
-        { k: "Strict / IJRC Speed-Sprint Acc", v: "90.26% Strict • 97.50% IJRC", pct: 93 },
-        { k: "Pose Backbone Footprint", v: "9.0 MB Full (was 30 MB Heavy)", pct: 90 }
+        { k: "26-Video Hold-Out Strict Accuracy", v: "94.57% StrictAcc • 0 FP", pct: 95 },
+        { k: "OOF-170 Pure Freestyle Cross-Validation", v: "82.27% StrictAcc", pct: 82 },
+        { k: "Mini-VAR Ref2 v3 (MobileNetV3-Small)", v: "0.9638 OOF-185 AUROC", pct: 96 },
+        { k: "Golden Regression Clip (Helio G85)", v: "105 / 105 exact parity", pct: 100 }
       ]
     },
     fast: {
-      label: "LIVE CAMERA & STUDIO FAST • ZERO-COPY ML KIT NV21 (v8.1.1)",
-      cmd: "Jumpvex-v8.1.1-release.apk → Live Camera / ⚡ Fast 30fps",
-      desc: "Zero-copy MediaImage (Live) and NV21 (Studio Fast) via ML Kit Pose Fast (STREAM_MODE) paired with 20-channel KinematicSignalExtractor and LiveCausalJvx8Core (live_causal_v18.jvxmodel). Verified at 19.65 ms/frame pose and 0.73x real-time factor on Redmi Note 9.",
+      label: "LIVE CAUSAL COCKPIT • ZERO-COPY ML KIT NV21 + JVX9 v22",
+      cmd: "Jumpvex-v9.0.0-release.apk -> Live Workout Cockpit",
+      desc: "Zero-copy CameraX MediaImage and ML Kit Fast NV21 paired with the 24-channel JVF8 Rust-backed extractor and live_causal_v22.jvxmodel (95.3 KB) for ultra-low-latency freestyle tracking on budget hardware.",
       bars: [
-        { k: "Redmi Note 9 Pose Latency", v: "19.65 ms / frame (zero-copy NV21)", pct: 96 },
-        { k: "36s IJRC Sprint Wall Time", v: "26.2 s (0.73x RealtimeFactor)", pct: 95 },
-        { k: "Live JVX8 Training VolAcc", v: "99.68% (3,779 / 3,767 jumps)", pct: 99 },
-        { k: "AI Fusion CPU Overhead", v: "< 0.4 ms / frame (Zero-GC)", pct: 98 }
+        { k: "Live Model Inference (Redmi Note 9)", v: "0.02-0.17 ms / frame", pct: 99 },
+        { k: "Live JVM Heap Footprint", v: "13-32 MB • 0 dropped frames", pct: 96 },
+        { k: "Live Causal Model Size", v: "95.3 KB (JVX9 binary)", pct: 98 },
+        { k: "Hard-Negative Stress Tests (Helio G85)", v: "3 / 3 clean (0 FP)", pct: 100 }
       ]
     },
     rust: {
-      label: "VM-ONLY PYTORCH TRAINING & PARITY PIPELINE (training/vm_pipeline/)",
-      cmd: "python3 training/vm_pipeline/train_v18.py --epochs 40",
-      desc: "Reproducible Linux VM PyTorch pipeline training multi-head Live Causal MS-TCN (JVX8) and Studio Bidirectional BiGRU + MS-TCN (ONNX) on the 20-channel features_v18.jvxbin dataset with automated golden-vector parity checks (atol <= 1e-4).",
+      label: "SHARED 16 KB-ALIGNED RUST SSoT CORE (rust_core/lib.rs)",
+      cmd: "cargo test --manifest-path rust_core/Cargo.toml",
+      desc: "Single-Source-of-Truth Rust core compiled to both arm64-v8a Android (16 KB ELF page-aligned libjumpvex_core.so, 26 JNI bindings) and Python training (23 PyO3 bindings), eliminating training-serving drift across DSP, kinematics, and Viterbi decoding.",
       bars: [
-        { k: "Live Model (live_causal_v18.jvxmodel)", v: "29 KB • 99.68% LiveVolAcc", pct: 99 },
-        { k: "Studio Model (studio_temporal_v18.onnx)", v: "178 KB • 99.60% Heavy VAR", pct: 99 },
-        { k: "Canonical Feature Schema", v: "20-Ch Torso-Norm + 200Hz HPSS", pct: 96 },
-        { k: "Cross-Runtime Parity (JVM vs PyTorch)", v: "Verified < 1e-5 diff", pct: 100 }
+        { k: "Android Native Bindings (arm64-v8a 16 KB)", v: "26 JNI functions", pct: 100 },
+        { k: "Python Training Bindings (PyO3)", v: "23 PyO3 functions", pct: 100 },
+        { k: "Canonical Feature Schema", v: "24-ch JVF8 + 200 Hz HPSS", pct: 97 },
+        { k: "Cross-Runtime Parity Gate", v: "Deterministic CI verified", pct: 100 }
       ]
     }
   };
@@ -754,7 +750,7 @@
     copyBtn.addEventListener("click", () => {
       navigator.clipboard?.writeText(cmdTextEl.textContent || "");
       const old = copyBtn.textContent;
-      copyBtn.textContent = "✅ Copied!";
+      copyBtn.textContent = "Copied";
       setTimeout(() => { copyBtn.textContent = old; }, 1400);
     });
   }
