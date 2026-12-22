@@ -14,6 +14,7 @@
 [![GitHub Downloads](https://img.shields.io/github/downloads/iganramdani/Jumpvex/total?style=flat-square&color=38BDF8&labelColor=0D1321)](https://github.com/iganramdani/Jumpvex/releases)
 [![Android ABI](https://img.shields.io/badge/Android-arm64--v8a%20(16%20KB)-2EE59D?style=flat-square&logo=android&logoColor=0D1321&labelColor=0D1321)](https://github.com/iganramdani/Jumpvex/releases/latest)
 [![Rust SSoT](https://img.shields.io/badge/Rust_Core-26_JNI_%2F_23_PyO3-DEA584?style=flat-square&logo=rust&logoColor=0D1321&labelColor=0D1321)](docs/ARCHITECTURE.md)
+[![Interactive Diagram](https://img.shields.io/badge/Architecture-Interactive_Diagram-38BDF8?style=flat-square&labelColor=0D1321)](https://gitdiagram.com/iganramdani/jumpvex)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-2EE59D?style=flat-square&labelColor=0D1321)](LICENSE)
 
 <h1>Jumpvex — Offline AI Freestyle Jump Rope Counter &amp; VAR Studio</h1>
@@ -121,6 +122,7 @@ Jumpvex is engineered and benchmarked daily on a **Xiaomi Redmi Note 9 (MediaTek
 
 All deep-dive engineering documentation — including the **Pure Freestyle v9.0.0 Dual-Tier Engine (`24-ch JVF8` + `ONNX` + `Mini-VAR`)**, **16 KB-Aligned Rust SSoT Core (`26 JNI / 23 PyO3`)**, **200 Hz STFT/HPSS Audio DSP**, **Hold-Out & OOF Benchmark Tables**, **PyTorch Training Pipeline**, and **Build-from-Source Instructions** — lives in dedicated docs:
 
+- **[Interactive Architecture Diagram (GitDiagram)](https://gitdiagram.com/iganramdani/jumpvex)** — Clickable map of Capture & Analysis, Rust SSoT Decoding Core, Session State, and VAR Studio
 - **[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)** — Full v9.0.0 Pure Freestyle architecture, Rust SSoT pipeline diagram, benchmarks & build commands
 - **[`app/README.md`](app/README.md)** — Android Kotlin / Jetpack Compose / Rust JNI / Media3 module guide
 - **[`training/README.md`](training/README.md)** — Reproducible PyTorch training, Mini-VAR calibration & golden-vector parity pipeline
