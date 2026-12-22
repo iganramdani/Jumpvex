@@ -721,8 +721,9 @@ object MiniVarOnnxRunner {
                             val outBuf = outTensor.floatBuffer ?: return@use null
                             val probs = FloatArray(outBuf.remaining())
                             outBuf.get(probs)
-                            val trimmed = trimmedMeanProb(probs)
+                            val topK = topKMeanProb(probs)
                             if (DevBlackBox.isEnabled && probs.isNotEmpty()) {
+                                val trimmed = trimmedMeanProb(probs)
                                 var pMin = 1f
                                 var pMax = 0f
                                 val sb = StringBuilder(probs.size * 6)
@@ -742,12 +743,13 @@ object MiniVarOnnxRunner {
                                         "count" to probs.size,
                                         "min" to pMin,
                                         "max" to pMax,
+                                        "topKMean" to (topK ?: -1f),
                                         "trimmedMean" to (trimmed ?: -1f),
                                         "probs" to sb.toString()
                                     )
                                 )
                             }
-                            trimmed
+                            topK
                         }
                     }
                 }
@@ -823,6 +825,22 @@ object MiniVarOnnxRunner {
                 }
             }
         }.getOrNull()
+    }
+
+    internal fun topKMeanProb(
+        values: FloatArray,
+        topKFrac: Float = 0.35f,
+        minK: Int = 2
+    ): Float? {
+        val valid = values.filter { it.isFinite() }.map { it.coerceIn(0f, 1f) }.sortedDescending()
+        if (valid.isEmpty()) return null
+        val frac = if (topKFrac.isFinite()) topKFrac.coerceIn(0.01f, 1f) else 0.35f
+        val k = max(1, min(valid.size, max(minK.coerceAtLeast(1), kotlin.math.ceil(valid.size * frac.toDouble()).toInt())))
+        var sum = 0.0
+        for (i in 0 until k) {
+            sum += valid[i]
+        }
+        return (sum / k.toDouble()).toFloat().coerceIn(0f, 1f)
     }
 
     internal fun trimmedMeanProb(values: FloatArray): Float? {

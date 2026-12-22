@@ -365,4 +365,90 @@ class MiniVarPanelTest {
         assertTrue("Expected length-weighted gate prob < 0.20, got $multi", multi!! < 0.20f)
         assertNull(StudioOnnxTemporalCore.aggregateChunkGateProb(0.0, 0L))
     }
+
+    @Test
+    fun ref2EyesTopKMeanMatchesPythonAndRedmiNote9ProductionTraces() {
+        // Real 16-crop Ref2 v3 traces captured from Redmi Note 9 Blackbox (2026-12-22)
+        val vidPosSparse = floatArrayOf(
+            0.000f, 0.000f, 0.000f, 0.000f, 0.000f, 0.000f, 0.000f, 0.947f,
+            0.000f, 0.000f, 0.000f, 0.006f, 0.000f, 0.000f, 0.257f, 0.000f
+        )
+        val vidPosStrong = floatArrayOf(
+            0.910f, 1.000f, 0.891f, 0.991f, 0.000f, 1.000f, 0.001f, 0.982f,
+            1.000f, 0.002f, 0.001f, 0.000f, 0.022f, 0.000f, 0.000f, 1.000f
+        )
+        val bugTestVideo = floatArrayOf(
+            0.000f, 0.144f, 0.156f, 0.001f, 1.000f, 0.001f, 0.241f, 0.015f,
+            0.004f, 0.207f, 0.000f, 0.002f, 0.000f, 0.030f, 0.000f, 1.000f
+        )
+        val vidNegRopeless = floatArrayOf(
+            0.000f, 0.000f, 0.000f, 0.000f, 0.000f, 0.000f, 0.001f, 0.109f,
+            0.015f, 0.000f, 0.000f, 0.012f, 0.000f, 0.110f, 0.000f, 0.000f
+        )
+
+        val pSparse = MiniVarOnnxRunner.topKMeanProb(vidPosSparse)!!
+        val pStrong = MiniVarOnnxRunner.topKMeanProb(vidPosStrong)!!
+        val pGolden = MiniVarOnnxRunner.topKMeanProb(bugTestVideo)!!
+        val pNeg = MiniVarOnnxRunner.topKMeanProb(vidNegRopeless)!!
+
+        // Must match Python jgt_referee2_wrist_handle.py topk_frac=0.35, topk_min=2 (k=6 of 16)
+        assertEquals(0.201667f, pSparse, 1e-4f)
+        assertEquals(0.995500f, pStrong, 1e-4f)
+        assertEquals(0.458000f, pGolden, 1e-4f)
+        assertEquals(0.041167f, pNeg, 1e-4f)
+
+        // End-to-end without mocked pEyes: strong trace activates strongEyesPositiveShield (>= 0.85)
+        val meta = ModelCalibrationMeta(
+            studioGlobalGateThreshold = 0.50f,
+            miniVarRopelessVetoThreshold = 0.18f,
+            miniVarStrongEyesOverrideThreshold = 0.12f,
+            miniVarStrongEyesPositiveShield = 0.85f
+        )
+        val shielded = MiniVarDecisionGate.evaluate(
+            poseProb = 0.85f,
+            handleProb = pStrong,
+            eyeScaleConfidence = 0.80f,
+            whipProb = null,
+            audioConfidence = 0f,
+            meta = meta,
+            cropsSampled = 16,
+            audioWindowsSampled = 0,
+            globalGateProb = 0.45f
+        )
+        assertEquals(MiniVarStatus.VERIFIED, shielded.status)
+        assertFalse(shielded.ropelessVeto)
+
+        // End-to-end negative trace remains cleanly vetoed (< 0.12)
+        val vetoed = MiniVarDecisionGate.evaluate(
+            poseProb = 0.85f,
+            handleProb = pNeg,
+            eyeScaleConfidence = 0.80f,
+            whipProb = 0.012f,
+            audioConfidence = 0.50f,
+            meta = meta,
+            cropsSampled = 16,
+            audioWindowsSampled = 6,
+            globalGateProb = 0.65f
+        )
+        assertEquals(MiniVarStatus.ROPELESS_VETO, vetoed.status)
+        assertTrue(vetoed.ropelessVeto)
+    }
+
+    @Test
+    fun ref2EyesTopKMeanMetamorphicInvariantAndEdgeCases() {
+        // Anti-rubber-stamp metamorphic invariant: 2 clear handle sightings in 16 crops must NOT collapse to 0
+        val twoSightings = FloatArray(16) { idx -> if (idx == 4 || idx == 15) 1.0f else 0.0f }
+        val pTwo = MiniVarOnnxRunner.topKMeanProb(twoSightings)!!
+        assertTrue("Expected topKMean >= 0.30 for 2/16 handle sightings, got $pTwo", pTwo >= 0.30f)
+
+        // Monotonicity: raising any crop score must not decrease pooled pEyes
+        val threeSightings = twoSightings.copyOf().also { it[7] = 0.90f }
+        val pThree = MiniVarOnnxRunner.topKMeanProb(threeSightings)!!
+        assertTrue("Expected monotonicity pThree ($pThree) > pTwo ($pTwo)", pThree > pTwo)
+
+        // Edge cases: empty, NaN/Inf, and single element
+        assertNull(MiniVarOnnxRunner.topKMeanProb(FloatArray(0)))
+        assertNull(MiniVarOnnxRunner.topKMeanProb(floatArrayOf(Float.NaN, Float.POSITIVE_INFINITY)))
+        assertEquals(0.75f, MiniVarOnnxRunner.topKMeanProb(floatArrayOf(0.75f, Float.NaN))!!, 1e-5f)
+    }
 }

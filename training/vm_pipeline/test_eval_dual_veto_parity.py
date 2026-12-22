@@ -145,6 +145,65 @@ class TestEvalDualVetoParity(unittest.TestCase):
         self.assertTrue(v_holder["ropeless_veto"])
         self.assertTrue(v_holder["global_gate_veto"])
 
+    def test_ref2_eyes_topk_mean_parity_with_redmi_note9_traces(self) -> None:
+        # Exact same 4 Redmi Note 9 traces as MiniVarPanelTest.kt
+        traces = [
+            (
+                [0.000, 0.000, 0.000, 0.000, 0.000, 0.000, 0.000, 0.947,
+                 0.000, 0.000, 0.000, 0.006, 0.000, 0.000, 0.257, 0.000],
+                0.201667,
+            ),
+            (
+                [0.910, 1.000, 0.891, 0.991, 0.000, 1.000, 0.001, 0.982,
+                 1.000, 0.002, 0.001, 0.000, 0.022, 0.000, 0.000, 1.000],
+                0.995500,
+            ),
+            (
+                [0.000, 0.144, 0.156, 0.001, 1.000, 0.001, 0.241, 0.015,
+                 0.004, 0.207, 0.000, 0.002, 0.000, 0.030, 0.000, 1.000],
+                0.458000,
+            ),
+            (
+                [0.000, 0.000, 0.000, 0.000, 0.000, 0.000, 0.001, 0.109,
+                 0.015, 0.000, 0.000, 0.012, 0.000, 0.110, 0.000, 0.000],
+                0.041167,
+            ),
+        ]
+        pooled = []
+        for crops, expected in traces:
+            val = dvp.top_k_mean_prob(crops)
+            self.assertIsNotNone(val)
+            self.assertAlmostEqual(val, expected, places=4)
+            pooled.append(val)
+
+        # End-to-end check without mocked handle_prob
+        cfg = dvp.DualVetoConfig(mini_var_strong_eyes_positive_shield=0.85)
+        v_shield = dvp.evaluate_mini_var_dual_veto(
+            pose_prob=0.85,
+            handle_prob=pooled[1],
+            eye_scale_confidence=0.80,
+            global_gate_prob=0.45,
+            cfg=cfg,
+        )
+        self.assertFalse(v_shield["ropeless_veto"])
+
+        v_neg = dvp.evaluate_mini_var_dual_veto(
+            pose_prob=0.85,
+            handle_prob=pooled[3],
+            eye_scale_confidence=0.80,
+            whip_prob=0.012,
+            audio_confidence=0.50,
+            global_gate_prob=0.65,
+            cfg=cfg,
+        )
+        self.assertTrue(v_neg["ropeless_veto"])
+
+        # Anti-rubber-stamp metamorphic invariant + edge cases
+        two_sightings = [1.0 if i in (4, 15) else 0.0 for i in range(16)]
+        self.assertGreaterEqual(dvp.top_k_mean_prob(two_sightings), 0.30)
+        self.assertIsNone(dvp.top_k_mean_prob([]))
+        self.assertIsNone(dvp.top_k_mean_prob([float("nan"), float("inf")]))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -67,6 +67,23 @@ def aggregate_chunk_gate_prob(weighted_sum: float, weight_total: int) -> float |
     return max(0.0, min(1.0, avg))
 
 
+def top_k_mean_prob(
+    values: Sequence[float],
+    topk_frac: float = 0.35,
+    topk_min: int = 2,
+) -> float | None:
+    """Bit-exact mirror of MiniVarOnnxRunner.topKMeanProb and jgt_referee2_wrist_handle.py."""
+    valid = sorted(
+        (max(0.0, min(1.0, float(v))) for v in values if math.isfinite(float(v))),
+        reverse=True,
+    )
+    if not valid:
+        return None
+    frac = max(0.01, min(1.0, float(topk_frac))) if math.isfinite(float(topk_frac)) else 0.35
+    k = max(1, min(len(valid), max(max(1, int(topk_min)), int(math.ceil(len(valid) * frac)))))
+    return max(0.0, min(1.0, sum(valid[:k]) / float(k)))
+
+
 def evaluate_mini_var_dual_veto(
     pose_prob: float,
     handle_prob: float | None = None,
