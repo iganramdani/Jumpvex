@@ -29,3 +29,24 @@
 - Zero-GC Android Gate: `python3 .agent/scripts/check_zero_gc.py`
 - Agent Unit Tests: `python3 -m unittest discover -s .agent/scripts -p "test_*.py" -v`
 - Core ML Runner & Merger Tests: `PYTHONPATH=training/vm_pipeline python3 -m unittest training/vm_pipeline/tests/test_clean_master_and_runner.py -v`
+
+## 5. Three-Language Architecture Ownership (`Kotlin` / `Rust` / `Python`)
+- **Kotlin (`app/src/main/java/`):** Android app body only — Jetpack Compose UI, CameraX, `MediaCodec`/export, audio/IMU/PPG hardware listeners, Room/DataStore, ONNX Runtime / MediaPipe / ML Kit SDK runners, Blackbox telemetry, and the thin Zero-GC `JumpvexNativeBridge.kt` wrapper.
+- **Rust (`app/src/main/rust/src/lib.rs` -> `jumpvex_core`):** Single source of truth for pure math, DSP, geometry, pooling, and 30-60 FPS hot-loops shared across Android JNI (`--features android`, 19 exports) and Python PyO3 (`--features python`, 16 exports).
+  - **Hard Rule 1 (No Duplicate Formulas):** NEVER re-implement any formula already exported by `jumpvex_core` in Kotlin or Python. Always route through `JumpvexNativeBridge` (with exact JVM fallback for unit tests) and `jumpvex_core` (with exact Python/NumPy fallback).
+  - **Hard Rule 2 (No Hardcoded Tuning):** Keep thresholds, weights, and calibration parameters in `model_meta.json` / config and pass them as arguments into Rust so tuning never requires recompiling `.so`.
+  - **Hard Rule 3 (Zero-GC & Zero-Panic):** `lib.rs` enforces `#![deny(clippy::unwrap_used, clippy::expect_used)]` and `catch_unwind` at every JNI boundary; `JumpvexNativeBridge.kt` must pass `check_zero_gc.py` using `ThreadLocal` scratch buffers.
+- **Python (`training/vm_pipeline/`, `.agent/scripts/`):** Off-device ML lab only (PyTorch/CUDA training, ONNX export, cloud 4-Ref VAR harvesting, OOF/Hold-Out evaluation, QC gates). Zero Python is bundled inside the Android APK.
+
+### Completed Cross-Language Unification Waves
+- **Wave 1 (`d43afb9`, all 3 CI workflows GREEN):** Unified Mini-VAR pooling (`top_k_mean_prob`, `trimmed_mean_prob`), Dual-Veto gate (`evaluate_mini_var_gate`), Studio chunk gate (`aggregate_chunk_gate_prob`), and exposed PyO3 wrappers for existing `ch19` Optical ROI Radon 3-Frame (`is_broad_band`) & ROI Diff (`backfill_ch19_optical.py`).
+- **Wave 2 (`8c56ec0`, all 3 CI workflows GREEN — 19 JNI / 16 PyO3):**
+  - Unified Radix-2 FFT (`fft_radix2_in_place`) removing duplicate FFT implementations in `MiniVarPanel.kt` (`fft512InPlace`) and `StftAudioEngine.kt` (`fftRadix2`).
+  - Unified Ref3 Ears 64-Mel Log-Spectrogram + Temporal Flux (`compute_ref3_log_mel_2ch`) & `compute_ref3_audio_confidence` across `MiniVarPanel.kt` and `jgt_referee3_audio_whip.py`.
+  - Unified Ref2 Eyes geometry, resolution-aware scale confidence, and bilinear ARGB->CHW crop (`map_upright_norm_to_raw_bitmap`, `compute_eye_scale_confidence`, `compute_resolution_aware_eye_scale_confidence`, `crop_square_rgb_u8_from_argb`).
+  - Delegated `OpticalHeartRateScanner.parabolicPeakOffset` to `JumpvexNativeBridge.interpolatePeakMs(..., 0.0, 1.0)` (zero new JNI).
+
+### Remaining Backlog (Wave 3 & Housekeeping)
+- **Android 30-60 FPS Hot-Loops -> Rust JNI:** `RtmPoseOnnxProvider.kt` (`decodeSimCc` + Flip-TTA), `ProBiomechanicalPoseLock.kt` (`rtsZeroPhaseKalmanSmooth` + `enforceGroundPlaneFloorLock`), `PoseStrideInterpolator.kt` (`Catmull-Rom`), UI `OneEuro` copies (`PoseRenderSmoother.kt`, `SkeletonStyleRenderer.kt`), and pure DSP in `StftAudioEngine.kt` / `OpticalHeartRateScanner.kt` / `PocketImuEngine.kt`.
+- **Heavy / Locked Cross-Language Kernels (Post-v9.0.0):** `LiveCausalJvx10Core.kt`; `KinematicSignalExtractor.kt` (24-ch JVF8 + Savitzky-Golay + 30 FPS resampling <-> `extract_poses.py`); and `ModeDecoder.kt` + `SessionConsensusGate.kt` (<-> locked `calibrate_ai08.py` / `eval_holdout.py`, touch ONLY when opening a new evaluator outside v9.0.0 lock).
+- **Housekeeping:** Wire remaining 5 ready PyO3 helpers where applicable (`py_evaluate_optical_roi_diff`, `py_fft_radix2_in_place`, `py_map_upright_norm_to_raw_bitmap`, `py_compute_eye_scale_confidence`, `py_compute_resolution_aware_eye_scale_confidence`) and remove resolved L4 debt `ai/temporal/TemporalCore.kt::ModelLoadStatus.loadMs` from `.agent/memory/ai_io_contract.json` to tighten the ratchet.
