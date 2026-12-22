@@ -120,13 +120,13 @@ object NeuralAudioRopeIsolator {
         val n = fluxSamples.size
         if (n == 0) return FloatArray(0)
 
-        val sc = subBandScratch.get() ?: SubBandDirectScratch()
-        sc.ensureCapacity(n)
-        val impBuf = sc.impBuf
-        val whoBuf = sc.whoBuf
-        val outImp = sc.outImp
-        val outWho = sc.outWho
-        val outGated = sc.outGated
+        val scratch = subBandScratch.get() ?: SubBandDirectScratch()
+        scratch.ensureCapacity(n)
+        val impBuf = scratch.impBuf
+        val whoBuf = scratch.whoBuf
+        val outImp = scratch.outImp
+        val outWho = scratch.outWho
+        val outGated = scratch.outGated
 
         for (i in 0 until n) {
             val s = fluxSamples[i]
