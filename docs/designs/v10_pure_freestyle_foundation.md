@@ -56,11 +56,13 @@
   - Promote to full 5-Fold only if 2-Fold screening beats `exp-077a` cleanly on both recall and FP.
 - **Exit Criteria:** 5-Fold `exp-082a` achieves `>= 86.0%` OOF-170 StrictAcc (`<= 35` FP) and `>= 95.0%` Hold-Out 26 StrictAcc (`0` FP).
 
-### Milestone `v10-M3`: Rust SSoT Phase 2 (`rust_core/`)
-- **Scope:**
-  - Migrate the verified Trick Kinematic Gate and remaining drift-sensitive `ModeDecoder` rules into `rust_core/src/lib.rs`, expanding the shared JNI/PyO3 contract beyond `26 JNI / 23 PyO3`.
-  - Lock cross-language parity with `cargo test`, PyO3 Python parity tests, and Android unit tests.
-- **Exit Criteria:** 100% green CI across Rust, Python parity, and Android `arm64-v8a` 16 KB builds.
+### Milestone `v10-M3`: Rust SSoT Phase 2 (`app/src/main/rust/src/lib.rs`)
+- **Locked 3-Priority Migration Scope (expanding beyond `26 JNI / 23 PyO3`):**
+  1. **Priority 1 — Full 24-ch `JVF8` Extractor (`KinematicSignalExtractor.kt` <-> `extract_poses.py`):** Move full 24-channel `JVF8` frame extraction into Rust JNI/PyO3 to eliminate training-serving skew bit-for-bit.
+  2. **Priority 2 — Trick Kinematic Gate (`TrickClassifier.kt` + `VideoJumpAnalyzer.kt::resolveStudioOnnxMove`):** Move the verified `v10-M1` kinematic gate, 2D EB geometry, `classifyMultiplicity`, and factorized trick log-odds into Rust so Live, Studio, and `v10-M4` Python training/eval share one exact implementation.
+  3. **Priority 3 — `SessionConsensusGate.kt` & Remaining Online `ModeDecoder.kt` Rules:** Unify online jump/session gating with offline Viterbi-DP in Rust SSoT.
+- **Explicit Kotlin-Only Boundary (Do Not Port):** Jetpack Compose UI, Android SDK/sensor glue, `WorkoutCardRenderer.kt` (Watermark Zero-Touch), and low-overhead per-sample scalar filters (`PocketImuEngine.kt`, `IdleFrameGate.kt`, `PhysicalScaleCalibrator.kt`, `PacemakerSynthesizer.kt`). Optional Live bonus: `LiveCausalJvx10Core.kt` (`ModernTCN + GRU` NEON SIMD).
+- **Exit Criteria:** 100% green CI across `cargo test`, PyO3 Python parity tests, `verify_schema_parity.py`, `check_zero_gc.py`, and Android `arm64-v8a` 16 KB builds.
 
 ### Milestone `v10-M4`: Trained Freestyle Trick Heads & Slow-Mo VAR Studio UI
 - **Scope:**
