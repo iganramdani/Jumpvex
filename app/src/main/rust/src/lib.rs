@@ -3102,6 +3102,399 @@ fn ranges_overlap_sizes(a: usize, len_a: usize, b: usize, len_b: usize) -> bool 
     a < b.saturating_add(len_b) && b < a.saturating_add(len_a)
 }
 
+
+// ============================================================================
+// Offline Zero-GC 2-State Viterbi HMM Session Gate + Cadence-Aware Semi-Markov DP
+// Single Source of Truth (Rust -> Kotlin JNI + Python PyO3)
+// ============================================================================
+pub const OFFLINE_FLAG_TRIP_JERK: u8 = 1 << 0;
+pub const OFFLINE_FLAG_WALKING_STEP: u8 = 1 << 1;
+pub const OFFLINE_FLAG_WRIST_BLOCKED: u8 = 1 << 2;
+
+const OFFLINE_TRIP_PROB_THRESHOLD: f32 = 0.72;
+const OFFLINE_POST_TRIP_COOLDOWN_MS: i64 = 220;
+const OFFLINE_MIN_PHYSICAL_REFRACTORY_MS: i64 = 100;
+const OFFLINE_MIN_CALIBRATED_LIFT_MM: f32 = 15.0;
+const OFFLINE_HMM_LOG_STAY_IDLE: f32 = -0.05;
+const OFFLINE_HMM_LOG_IDLE_TO_ACTIVE: f32 = -2.30;
+const OFFLINE_HMM_LOG_STAY_ACTIVE: f32 = -0.08;
+const OFFLINE_HMM_LOG_ACTIVE_TO_IDLE: f32 = -2.10;
+const OFFLINE_HMM_MIN_BOUT_PEAKS: usize = 2;
+const OFFLINE_HMM_BOUT_MAX_GAP_MS: i64 = 1600;
+const OFFLINE_HMM_SHORT_CLIP_EXEMPT_MS: i64 = 1200;
+const OFFLINE_DP_MAX_LOOKBACK_MS: i64 = 2500;
+const OFFLINE_DP_ADAPTIVE_REFRACTORY_FRAC: f32 = 0.55;
+const OFFLINE_DP_ADAPTIVE_REFRACTORY_CAP_MS: i64 = 260;
+const OFFLINE_DP_CADENCE_BONUS_WEIGHT: f32 = 0.08;
+
+#[allow(clippy::too_many_arguments)]
+pub fn decode_offline_viterbi_dp(
+    timestamps_ms: &[i64],
+    p_jump: &[f32],
+    p_active: &[f32],
+    p_trip: &[f32],
+    lift_mm: &[f32],
+    distal_conf: &[f32],
+    flags: &[u8],
+    score_threshold: f32,
+    active_weight: f32,
+    min_refractory_ms: i64,
+    min_kinematic_lift: f32,
+    min_hip_lift: f32,
+    min_distal_conf: f32,
+    default_leg_height_mm: f32,
+    offline_split_gap_ms: i64,
+    out_frame_idx: &mut [i32],
+    out_ts_ms: &mut [i64],
+    out_sub_ms: &mut [f64],
+    out_scores: &mut [f32],
+) -> usize {
+    let n = timestamps_ms
+        .len()
+        .min(p_jump.len())
+        .min(p_active.len())
+        .min(p_trip.len())
+        .min(lift_mm.len())
+        .min(distal_conf.len())
+        .min(flags.len());
+    let max_out = out_frame_idx
+        .len()
+        .min(out_ts_ms.len())
+        .min(out_sub_ms.len())
+        .min(out_scores.len());
+    if n < 3 || max_out == 0 || !score_threshold.is_finite() || !active_weight.is_finite() {
+        return 0;
+    }
+
+    let base_weight = 1.0f32 - active_weight;
+    let phys_floor_ms = OFFLINE_MIN_PHYSICAL_REFRACTORY_MS.max(min_refractory_ms);
+
+    // Parity fix: when model_meta sets min_kinematic_lift == 0.0 and min_hip_lift == 0.0,
+    // disable the vertical-lift gate completely (matching Python eval_holdout.py for Pure Freestyle).
+    let max_lift_req = min_kinematic_lift.max(min_hip_lift);
+    let eff_min_lift_mm = if !max_lift_req.is_finite() || max_lift_req <= 0.0 {
+        0.0f32
+    } else {
+        (max_lift_req * default_leg_height_mm).clamp(5.0, OFFLINE_MIN_CALIBRATED_LIFT_MM)
+    };
+
+    let mut dp_idle = vec![0.0f32; n];
+    let mut dp_active = vec![0.0f32; n];
+    let mut back_idle = vec![0u8; n];
+    let mut back_active = vec![0u8; n];
+    let mut is_active_frame = vec![false; n];
+
+    let mut cand_frame_idx = vec![0usize; n];
+    let mut cand_ts_ms = vec![0i64; n];
+    let mut cand_sub_ms = vec![0.0f64; n];
+    let mut cand_scores = vec![0.0f32; n];
+    let mut dp_score = vec![0.0f32; n];
+    let mut dp_parent = vec![-1i32; n];
+    let mut cadence_scratch = vec![0i64; n];
+    let mut selected_buf = vec![0usize; n];
+
+    let mut total_written = 0usize;
+    let mut seg_start = 0usize;
+
+    while seg_start < n {
+        let mut seg_end = seg_start + 1;
+        while seg_end < n {
+            let prev_ts = timestamps_ms[seg_end - 1];
+            let cur_ts = timestamps_ms[seg_end];
+            let is_gap = cur_ts <= prev_ts
+                || (prev_ts <= i64::MAX - offline_split_gap_ms
+                    && cur_ts > prev_ts + offline_split_gap_ms);
+            if is_gap {
+                break;
+            }
+            seg_end += 1;
+        }
+
+        let len = seg_end - seg_start;
+        if len >= 3 {
+            // 1. 2-State Viterbi HMM Session Gate (IDLE=0, ACTIVE=1)
+            for offset in 0..len {
+                let idx = seg_start + offset;
+                let raw_active = if p_active[idx].is_finite() {
+                    p_active[idx].clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                let raw_jump = if p_jump[idx].is_finite() {
+                    p_jump[idx].clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                let combined = (raw_jump * (base_weight + active_weight * raw_active)).clamp(0.0, 1.0);
+                let fl = flags[idx];
+                let is_trip_or_walk = (fl & (OFFLINE_FLAG_TRIP_JERK | OFFLINE_FLAG_WALKING_STEP)) != 0
+                    || (p_trip[idx].is_finite() && p_trip[idx] >= OFFLINE_TRIP_PROB_THRESHOLD);
+                let obs = if is_trip_or_walk {
+                    0.02f32
+                } else {
+                    (0.65 * raw_active + 0.35 * combined).clamp(0.01, 0.99)
+                };
+                let emit_active = (obs as f64).ln() as f32;
+                let emit_idle = ((1.0f32 - obs) as f64).ln() as f32;
+
+                if offset == 0 {
+                    dp_idle[0] = emit_idle;
+                    dp_active[0] = OFFLINE_HMM_LOG_IDLE_TO_ACTIVE * 0.5 + emit_active;
+                    back_idle[0] = 0;
+                    back_active[0] = 1;
+                } else {
+                    let stay_idle = dp_idle[offset - 1] + OFFLINE_HMM_LOG_STAY_IDLE;
+                    let active_to_idle = dp_active[offset - 1] + OFFLINE_HMM_LOG_ACTIVE_TO_IDLE;
+                    if stay_idle >= active_to_idle {
+                        dp_idle[offset] = stay_idle + emit_idle;
+                        back_idle[offset] = 0;
+                    } else {
+                        dp_idle[offset] = active_to_idle + emit_idle;
+                        back_idle[offset] = 1;
+                    }
+
+                    let stay_active = dp_active[offset - 1] + OFFLINE_HMM_LOG_STAY_ACTIVE;
+                    let idle_to_active = dp_idle[offset - 1] + OFFLINE_HMM_LOG_IDLE_TO_ACTIVE;
+                    if stay_active >= idle_to_active {
+                        dp_active[offset] = stay_active + emit_active;
+                        back_active[offset] = 1;
+                    } else {
+                        dp_active[offset] = idle_to_active + emit_active;
+                        back_active[offset] = 0;
+                    }
+                }
+            }
+
+            let mut state = if dp_active[len - 1] > dp_idle[len - 1] { 1u8 } else { 0u8 };
+            for offset in (0..len).rev() {
+                is_active_frame[seg_start + offset] = state == 1;
+                state = if state == 1 {
+                    back_active[offset]
+                } else {
+                    back_idle[offset]
+                };
+            }
+
+            // 2. Candidate Local Peak Extraction
+            let mut cand_count = 0usize;
+            let mut batch_last_trip_ms = i64::MIN;
+
+            for i in (seg_start + 1)..(seg_end - 1) {
+                let fl = flags[i];
+                let ts = timestamps_ms[i];
+                if (fl & OFFLINE_FLAG_TRIP_JERK) != 0
+                    || (p_trip[i].is_finite() && p_trip[i] >= OFFLINE_TRIP_PROB_THRESHOLD)
+                {
+                    batch_last_trip_ms = ts;
+                    continue;
+                }
+                if (fl & OFFLINE_FLAG_WALKING_STEP) != 0
+                    || (batch_last_trip_ms != i64::MIN
+                        && ts.saturating_sub(batch_last_trip_ms) <= OFFLINE_POST_TRIP_COOLDOWN_MS)
+                {
+                    continue;
+                }
+                if distal_conf[i].is_finite() && distal_conf[i] < min_distal_conf {
+                    continue;
+                }
+                if eff_min_lift_mm > 0.0 {
+                    let l_prev = if lift_mm[i - 1].is_finite() { lift_mm[i - 1] } else { 0.0 };
+                    let l_cur = if lift_mm[i].is_finite() { lift_mm[i] } else { 0.0 };
+                    let l_next = if lift_mm[i + 1].is_finite() { lift_mm[i + 1] } else { 0.0 };
+                    if l_prev.max(l_cur).max(l_next) < eff_min_lift_mm {
+                        continue;
+                    }
+                }
+                if (fl & OFFLINE_FLAG_WRIST_BLOCKED) != 0 {
+                    continue;
+                }
+
+                let p_prev = p_jump[i - 1] * (base_weight + active_weight * p_active[i - 1]);
+                let p_cur = p_jump[i] * (base_weight + active_weight * p_active[i]);
+                let p_next = p_jump[i + 1] * (base_weight + active_weight * p_active[i + 1]);
+                if !p_prev.is_finite() || !p_cur.is_finite() || !p_next.is_finite() {
+                    continue;
+                }
+
+                if p_cur >= score_threshold && p_cur >= p_prev && p_cur > p_next {
+                    let step_ms = ((timestamps_ms[i + 1] - timestamps_ms[i - 1]) as f64 * 0.5)
+                        .clamp(5.0, 100.0);
+                    let refined_ms = interpolate_peak_ms(p_prev, p_cur, p_next, ts as f64, step_ms);
+                    let safe_refined = if refined_ms.is_finite() {
+                        refined_ms
+                    } else {
+                        ts as f64
+                    };
+                    cand_frame_idx[cand_count] = i;
+                    cand_ts_ms[cand_count] = safe_refined.round() as i64;
+                    cand_sub_ms[cand_count] = safe_refined;
+                    cand_scores[cand_count] = p_cur;
+                    cand_count += 1;
+                }
+            }
+
+            if cand_count > 0 {
+                // 3. Adaptive Cadence Refractory Estimation
+                let mut strong_count = 0usize;
+                let mut prev_strong_ts = i64::MIN;
+                let strong_thr = (score_threshold + 0.08).min(0.95);
+                for k in 0..cand_count {
+                    if cand_scores[k] >= strong_thr {
+                        let ts = cand_ts_ms[k];
+                        if prev_strong_ts != i64::MIN {
+                            let dt = ts - prev_strong_ts;
+                            if dt >= phys_floor_ms && dt <= OFFLINE_HMM_BOUT_MAX_GAP_MS {
+                                cadence_scratch[strong_count] = dt;
+                                strong_count += 1;
+                            }
+                        }
+                        prev_strong_ts = ts;
+                    }
+                }
+                let median_cadence_ms = if strong_count >= 2 {
+                    cadence_scratch[..strong_count].sort_unstable();
+                    cadence_scratch[strong_count / 2]
+                } else {
+                    0i64
+                };
+                let adaptive_refractory_ms = if median_cadence_ms > 0 {
+                    let scaled = (median_cadence_ms as f32 * OFFLINE_DP_ADAPTIVE_REFRACTORY_FRAC) as i64;
+                    phys_floor_ms.max(scaled.min(OFFLINE_DP_ADAPTIVE_REFRACTORY_CAP_MS))
+                } else {
+                    phys_floor_ms
+                };
+
+                // 4. Semi-Markov DP Forward Pass
+                let mut best_end = 0usize;
+                let mut best_total = f32::NEG_INFINITY;
+                let mut far_ptr = 0usize;
+                let mut far_best_val = f32::NEG_INFINITY;
+                let mut far_best_idx: i32 = -1;
+
+                for k in 0..cand_count {
+                    let ts_k = cand_ts_ms[k];
+                    while far_ptr < k && ts_k - cand_ts_ms[far_ptr] > OFFLINE_DP_MAX_LOOKBACK_MS {
+                        let fs = dp_score[far_ptr];
+                        if fs > far_best_val {
+                            far_best_val = fs;
+                            far_best_idx = far_ptr as i32;
+                        }
+                        far_ptr += 1;
+                    }
+
+                    let base_score = cand_scores[k];
+                    let mut best_val = base_score;
+                    let mut best_prev: i32 = -1;
+
+                    if far_best_idx >= 0 {
+                        let total = far_best_val + base_score;
+                        if total > best_val {
+                            best_val = total;
+                            best_prev = far_best_idx;
+                        }
+                    }
+
+                    let mut j = k;
+                    while j > far_ptr {
+                        j -= 1;
+                        let dt = ts_k - cand_ts_ms[j];
+                        if dt > OFFLINE_DP_MAX_LOOKBACK_MS {
+                            let total = dp_score[j] + base_score;
+                            if total > best_val {
+                                best_val = total;
+                                best_prev = j as i32;
+                            }
+                        } else if dt >= adaptive_refractory_ms {
+                            let cadence_bonus = if median_cadence_ms > 0 && dt <= OFFLINE_HMM_BOUT_MAX_GAP_MS {
+                                let ratio = dt as f32 / median_cadence_ms as f32;
+                                let diff = ratio - 1.0;
+                                OFFLINE_DP_CADENCE_BONUS_WEIGHT * ((-(diff * diff) / 0.18f32) as f64).exp() as f32
+                            } else {
+                                0.0
+                            };
+                            let total = dp_score[j] + base_score + cadence_bonus;
+                            if total > best_val {
+                                best_val = total;
+                                best_prev = j as i32;
+                            }
+                        }
+                    }
+
+                    dp_score[k] = best_val;
+                    dp_parent[k] = best_prev;
+                    if best_val > best_total {
+                        best_total = best_val;
+                        best_end = k;
+                    }
+                }
+
+                // 5. Backtrack optimal peak chain
+                let mut sel_count = 0usize;
+                let mut cur = best_end as i32;
+                while cur >= 0 {
+                    selected_buf[sel_count] = cur as usize;
+                    sel_count += 1;
+                    cur = dp_parent[cur as usize];
+                }
+                selected_buf[..sel_count].reverse();
+
+                // 6. Viterbi HMM Bout Confirmation Gate
+                let session_dur_ms = (timestamps_ms[seg_end - 1] - timestamps_ms[seg_start]).max(0);
+                let kept_count = if session_dur_ms < OFFLINE_HMM_SHORT_CLIP_EXEMPT_MS {
+                    sel_count
+                } else {
+                    let mut write_idx = 0usize;
+                    let mut bout_start = 0usize;
+                    while bout_start < sel_count {
+                        let mut bout_end = bout_start + 1;
+                        while bout_end < sel_count {
+                            let gap_ms = cand_ts_ms[selected_buf[bout_end]]
+                                - cand_ts_ms[selected_buf[bout_end - 1]];
+                            if gap_ms > OFFLINE_HMM_BOUT_MAX_GAP_MS {
+                                break;
+                            }
+                            bout_end += 1;
+                        }
+                        let bout_len = bout_end - bout_start;
+                        if bout_len >= OFFLINE_HMM_MIN_BOUT_PEAKS {
+                            let mut active_hits = 0usize;
+                            for b in bout_start..bout_end {
+                                let f_idx = cand_frame_idx[selected_buf[b]];
+                                if f_idx < is_active_frame.len() && is_active_frame[f_idx] {
+                                    active_hits += 1;
+                                }
+                            }
+                            if active_hits > 0 {
+                                for b in bout_start..bout_end {
+                                    selected_buf[write_idx] = selected_buf[b];
+                                    write_idx += 1;
+                                }
+                            }
+                        }
+                        bout_start = bout_end;
+                    }
+                    write_idx
+                };
+
+                for k in 0..kept_count {
+                    if total_written >= max_out {
+                        break;
+                    }
+                    let c_idx = selected_buf[k];
+                    out_frame_idx[total_written] = cand_frame_idx[c_idx] as i32;
+                    out_ts_ms[total_written] = cand_ts_ms[c_idx];
+                    out_sub_ms[total_written] = cand_sub_ms[c_idx];
+                    out_scores[total_written] = cand_scores[c_idx];
+                    total_written += 1;
+                }
+            }
+        }
+        seg_start = seg_end;
+    }
+
+    total_written
+}
+
 #[cfg(feature = "android")]
 mod android_jni {
     use super::*;
@@ -3134,6 +3527,25 @@ mod android_jni {
     unsafe fn write_le_u32(ptr: *mut u8, idx: usize, val: u32) {
         let bytes = val.to_le_bytes();
         std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr.add(idx * 4), 4);
+    }
+
+    #[inline]
+    unsafe fn read_le_i64(ptr: *const u8, idx: usize) -> i64 {
+        let mut bytes = [0u8; 8];
+        std::ptr::copy_nonoverlapping(ptr.add(idx * 8), bytes.as_mut_ptr(), 8);
+        i64::from_le_bytes(bytes)
+    }
+
+    #[inline]
+    unsafe fn write_le_i64(ptr: *mut u8, idx: usize, val: i64) {
+        let bytes = val.to_le_bytes();
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr.add(idx * 8), 8);
+    }
+
+    #[inline]
+    unsafe fn write_le_f64(ptr: *mut u8, idx: usize, val: f64) {
+        let bytes = val.to_le_bytes();
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr.add(idx * 8), 8);
     }
 
     #[inline]
@@ -5159,6 +5571,117 @@ mod android_jni {
         }));
         res.unwrap_or(0.0)
     }
+
+    #[no_mangle]
+    #[allow(clippy::too_many_arguments)]
+    pub extern "system" fn Java_com_jumpropeai_nativebridge_JumpvexNativeBridge_nativeDecodeOfflineViterbiDpDirect(
+        env: JNIEnv,
+        _class: JClass,
+        ts_ms_buf: JByteBuffer,
+        p_jump_buf: JByteBuffer,
+        p_active_buf: JByteBuffer,
+        p_trip_buf: JByteBuffer,
+        lift_mm_buf: JByteBuffer,
+        distal_conf_buf: JByteBuffer,
+        flags_buf: JByteBuffer,
+        count: jint,
+        score_threshold: jfloat,
+        active_weight: jfloat,
+        min_refractory_ms: jlong,
+        min_kinematic_lift: jfloat,
+        min_hip_lift: jfloat,
+        min_distal_conf: jfloat,
+        default_leg_height_mm: jfloat,
+        offline_split_gap_ms: jlong,
+        out_frame_idx_buf: JByteBuffer,
+        out_ts_ms_buf: JByteBuffer,
+        out_sub_ms_buf: JByteBuffer,
+        out_scores_buf: JByteBuffer,
+    ) -> jint {
+        let res = catch_unwind(std::panic::AssertUnwindSafe(|| -> jint {
+            if count < 3 {
+                return 0;
+            }
+            let n = count as usize;
+            let req_f32 = match n.checked_mul(4) { Some(v) => v, None => return -1 };
+            let req_i64 = match n.checked_mul(8) { Some(v) => v, None => return -1 };
+
+            let get_buf = |buf: &JByteBuffer, req: usize| -> Option<*mut u8> {
+                let p = env.get_direct_buffer_address(buf).ok()?;
+                let c = env.get_direct_buffer_capacity(buf).ok()?;
+                if p.is_null() || c < req { None } else { Some(p) }
+            };
+
+            let p_ts = match get_buf(&ts_ms_buf, req_i64) { Some(p) => p, None => return -1 };
+            let p_j = match get_buf(&p_jump_buf, req_f32) { Some(p) => p, None => return -1 };
+            let p_a = match get_buf(&p_active_buf, req_f32) { Some(p) => p, None => return -1 };
+            let p_t = match get_buf(&p_trip_buf, req_f32) { Some(p) => p, None => return -1 };
+            let p_l = match get_buf(&lift_mm_buf, req_f32) { Some(p) => p, None => return -1 };
+            let p_d = match get_buf(&distal_conf_buf, req_f32) { Some(p) => p, None => return -1 };
+            let p_fl = match get_buf(&flags_buf, n) { Some(p) => p, None => return -1 };
+            let o_fi = match get_buf(&out_frame_idx_buf, req_f32) { Some(p) => p, None => return -1 };
+            let o_ts = match get_buf(&out_ts_ms_buf, req_i64) { Some(p) => p, None => return -1 };
+            let o_sub = match get_buf(&out_sub_ms_buf, req_i64) { Some(p) => p, None => return -1 };
+            let o_sc = match get_buf(&out_scores_buf, req_f32) { Some(p) => p, None => return -1 };
+
+            let mut ts_ms = vec![0i64; n];
+            let mut pj = vec![0.0f32; n];
+            let mut pa = vec![0.0f32; n];
+            let mut pt = vec![0.0f32; n];
+            let mut lm = vec![0.0f32; n];
+            let mut dc = vec![0.0f32; n];
+            let mut fl = vec![0u8; n];
+            unsafe {
+                for i in 0..n {
+                    ts_ms[i] = read_le_i64(p_ts, i);
+                    pj[i] = read_le_f32(p_j, i);
+                    pa[i] = read_le_f32(p_a, i);
+                    pt[i] = read_le_f32(p_t, i);
+                    lm[i] = read_le_f32(p_l, i);
+                    dc[i] = read_le_f32(p_d, i);
+                    fl[i] = *p_fl.add(i);
+                }
+            }
+
+            let mut out_fi = vec![0i32; n];
+            let mut out_ts = vec![0i64; n];
+            let mut out_sub = vec![0.0f64; n];
+            let mut out_sc = vec![0.0f32; n];
+
+            let kept = decode_offline_viterbi_dp(
+                &ts_ms,
+                &pj,
+                &pa,
+                &pt,
+                &lm,
+                &dc,
+                &fl,
+                score_threshold,
+                active_weight,
+                min_refractory_ms,
+                min_kinematic_lift,
+                min_hip_lift,
+                min_distal_conf,
+                default_leg_height_mm,
+                offline_split_gap_ms,
+                &mut out_fi,
+                &mut out_ts,
+                &mut out_sub,
+                &mut out_sc,
+            );
+
+            unsafe {
+                for k in 0..kept {
+                    write_le_u32(o_fi, k, out_fi[k] as u32);
+                    write_le_i64(o_ts, k, out_ts[k]);
+                    write_le_f64(o_sub, k, out_sub[k]);
+                    write_le_f32(o_sc, k, out_sc[k]);
+                }
+            }
+            kept as jint
+        }));
+        res.unwrap_or(-1)
+    }
 }
 
 // ============================================================================
@@ -5629,6 +6152,59 @@ mod python_bindings {
         compute_autocorrelation_sqi(&samples, samples.len(), min_lag, max_lag)
     }
 
+    #[pyfunction]
+    #[allow(clippy::too_many_arguments)]
+    fn py_decode_offline_viterbi_dp(
+        timestamps_ms: Vec<i64>,
+        p_jump: Vec<f32>,
+        p_active: Vec<f32>,
+        p_trip: Vec<f32>,
+        lift_mm: Vec<f32>,
+        distal_conf: Vec<f32>,
+        flags: Vec<u8>,
+        score_threshold: f32,
+        active_weight: f32,
+        min_refractory_ms: i64,
+        min_kinematic_lift: f32,
+        min_hip_lift: f32,
+        min_distal_conf: f32,
+        default_leg_height_mm: f32,
+        offline_split_gap_ms: i64,
+    ) -> Vec<(i32, i64, f64, f32)> {
+        let n = timestamps_ms.len();
+        if n < 3 {
+            return Vec::new();
+        }
+        let mut out_fi = vec![0i32; n];
+        let mut out_ts = vec![0i64; n];
+        let mut out_sub = vec![0.0f64; n];
+        let mut out_sc = vec![0.0f32; n];
+        let kept = decode_offline_viterbi_dp(
+            &timestamps_ms,
+            &p_jump,
+            &p_active,
+            &p_trip,
+            &lift_mm,
+            &distal_conf,
+            &flags,
+            score_threshold,
+            active_weight,
+            min_refractory_ms,
+            min_kinematic_lift,
+            min_hip_lift,
+            min_distal_conf,
+            default_leg_height_mm,
+            offline_split_gap_ms,
+            &mut out_fi,
+            &mut out_ts,
+            &mut out_sub,
+            &mut out_sc,
+        );
+        (0..kept)
+            .map(|k| (out_fi[k], out_ts[k], out_sub[k], out_sc[k]))
+            .collect()
+    }
+
     #[pymodule]
     fn jumpvex_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
         m.add_function(wrap_pyfunction!(py_interpolate_peak_ms, m)?)?;
@@ -5653,6 +6229,7 @@ mod python_bindings {
         m.add_function(wrap_pyfunction!(py_rts_zero_phase_kalman_1d, m)?)?;
         m.add_function(wrap_pyfunction!(py_compute_percentile_f32, m)?)?;
         m.add_function(wrap_pyfunction!(py_compute_autocorrelation_sqi, m)?)?;
+        m.add_function(wrap_pyfunction!(py_decode_offline_viterbi_dp, m)?)?;
         Ok(())
     }
 }
@@ -6813,5 +7390,40 @@ mod tests {
         }
         let sqi_noise = compute_autocorrelation_sqi(&noise, n, 9, 45);
         assert!(sqi_noise < 0.45, "expected <0.45 got {}", sqi_noise);
+    }
+
+    #[test]
+    fn test_decode_offline_viterbi_dp_zero_lift_parity_for_freestyle() {
+        let n = 90usize;
+        let ts: Vec<i64> = (0..n).map(|i| (i as i64) * 33).collect();
+        let mut p_jump = vec![0.05f32; n];
+        let p_active = vec![0.95f32; n];
+        let p_trip = vec![0.0f32; n];
+        let lift_mm = vec![2.0f32; n];
+        let distal_conf = vec![0.9f32; n];
+        let flags = vec![0u8; n];
+        for &idx in &[10usize, 22, 34, 46, 58, 70] {
+            p_jump[idx - 1] = 0.40;
+            p_jump[idx] = 0.90;
+            p_jump[idx + 1] = 0.40;
+        }
+        let mut out_fi = vec![0i32; n];
+        let mut out_ts = vec![0i64; n];
+        let mut out_sub = vec![0.0f64; n];
+        let mut out_sc = vec![0.0f32; n];
+
+        let kept_zero = decode_offline_viterbi_dp(
+            &ts, &p_jump, &p_active, &p_trip, &lift_mm, &distal_conf, &flags,
+            0.65, 0.65, 100, 0.0, 0.0, 0.30, 875.0, 1000,
+            &mut out_fi, &mut out_ts, &mut out_sub, &mut out_sc,
+        );
+        assert_eq!(kept_zero, 6, "zero lift gate must accept low-lift freestyle jumps");
+
+        let kept_nonzero = decode_offline_viterbi_dp(
+            &ts, &p_jump, &p_active, &p_trip, &lift_mm, &distal_conf, &flags,
+            0.65, 0.65, 100, 0.012, 0.012, 0.30, 875.0, 1000,
+            &mut out_fi, &mut out_ts, &mut out_sub, &mut out_sc,
+        );
+        assert_eq!(kept_nonzero, 0, "positive lift gate must reject 2.0 mm lift");
     }
 }

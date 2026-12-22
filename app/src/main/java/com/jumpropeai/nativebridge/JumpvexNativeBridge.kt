@@ -3125,4 +3125,139 @@ object JumpvexNativeBridge {
         minLag: Int,
         maxLag: Int
     ): Float
+
+    const val OFFLINE_FLAG_TRIP_JERK: Byte = 1
+    const val OFFLINE_FLAG_WALKING_STEP: Byte = 2
+    const val OFFLINE_FLAG_WRIST_BLOCKED: Byte = 4
+
+    private class OfflineViterbiScratch {
+        var cap: Int = 0
+        var tsMsBuf: ByteBuffer = ByteBuffer.allocateDirect(8).order(ByteOrder.LITTLE_ENDIAN)
+        var pJumpBuf: ByteBuffer = ByteBuffer.allocateDirect(4).order(ByteOrder.LITTLE_ENDIAN)
+        var pActiveBuf: ByteBuffer = ByteBuffer.allocateDirect(4).order(ByteOrder.LITTLE_ENDIAN)
+        var pTripBuf: ByteBuffer = ByteBuffer.allocateDirect(4).order(ByteOrder.LITTLE_ENDIAN)
+        var liftMmBuf: ByteBuffer = ByteBuffer.allocateDirect(4).order(ByteOrder.LITTLE_ENDIAN)
+        var distalConfBuf: ByteBuffer = ByteBuffer.allocateDirect(4).order(ByteOrder.LITTLE_ENDIAN)
+        var flagsBuf: ByteBuffer = ByteBuffer.allocateDirect(1).order(ByteOrder.LITTLE_ENDIAN)
+        var outFrameIdxBuf: ByteBuffer = ByteBuffer.allocateDirect(4).order(ByteOrder.LITTLE_ENDIAN)
+        var outTsMsBuf: ByteBuffer = ByteBuffer.allocateDirect(8).order(ByteOrder.LITTLE_ENDIAN)
+        var outSubMsBuf: ByteBuffer = ByteBuffer.allocateDirect(8).order(ByteOrder.LITTLE_ENDIAN)
+        var outScoresBuf: ByteBuffer = ByteBuffer.allocateDirect(4).order(ByteOrder.LITTLE_ENDIAN)
+
+        fun ensureCapacity(n: Int) {
+            if (n <= cap) return
+            val alloc = maxOf(n, 256)
+            tsMsBuf = ByteBuffer.allocateDirect(alloc * 8).order(ByteOrder.LITTLE_ENDIAN)
+            pJumpBuf = ByteBuffer.allocateDirect(alloc * 4).order(ByteOrder.LITTLE_ENDIAN)
+            pActiveBuf = ByteBuffer.allocateDirect(alloc * 4).order(ByteOrder.LITTLE_ENDIAN)
+            pTripBuf = ByteBuffer.allocateDirect(alloc * 4).order(ByteOrder.LITTLE_ENDIAN)
+            liftMmBuf = ByteBuffer.allocateDirect(alloc * 4).order(ByteOrder.LITTLE_ENDIAN)
+            distalConfBuf = ByteBuffer.allocateDirect(alloc * 4).order(ByteOrder.LITTLE_ENDIAN)
+            flagsBuf = ByteBuffer.allocateDirect(alloc).order(ByteOrder.LITTLE_ENDIAN)
+            outFrameIdxBuf = ByteBuffer.allocateDirect(alloc * 4).order(ByteOrder.LITTLE_ENDIAN)
+            outTsMsBuf = ByteBuffer.allocateDirect(alloc * 8).order(ByteOrder.LITTLE_ENDIAN)
+            outSubMsBuf = ByteBuffer.allocateDirect(alloc * 8).order(ByteOrder.LITTLE_ENDIAN)
+            outScoresBuf = ByteBuffer.allocateDirect(alloc * 4).order(ByteOrder.LITTLE_ENDIAN)
+            cap = alloc
+        }
+    }
+
+    private val offlineViterbiScratch = ThreadLocal.withInitial { OfflineViterbiScratch() }
+
+    /**
+     * Rust Single-Source-of-Truth Offline 2-State Viterbi HMM + Cadence-Aware Semi-Markov DP decoder.
+     * Returns selected peak count `>= 0` when executed natively, or `-1` when native library is
+     * unavailable (JVM host tests) so `StandardSkipDecoder` runs its parity Kotlin fallback.
+     */
+    fun decodeOfflineViterbiDp(
+        timestampsMs: LongArray,
+        pJump: FloatArray,
+        pActive: FloatArray,
+        pTrip: FloatArray,
+        liftMm: FloatArray,
+        distalConf: FloatArray,
+        flags: ByteArray,
+        count: Int,
+        scoreThreshold: Float,
+        activeWeight: Float,
+        minRefractoryMs: Long,
+        minKinematicLift: Float,
+        minHipLift: Float,
+        minDistalConf: Float,
+        defaultLegHeightMm: Float,
+        offlineSplitGapMs: Long,
+        outFrameIdx: IntArray,
+        outTsMs: LongArray,
+        outSubMs: DoubleArray,
+        outScores: FloatArray
+    ): Int {
+        if (!isNativeLoaded.get()) return -1
+        if (count < 3) return 0
+        val scratch = offlineViterbiScratch.get() ?: return -1
+        scratch.ensureCapacity(count)
+        for (i in 0 until count) {
+            scratch.tsMsBuf.putLong(i * 8, timestampsMs[i])
+            scratch.pJumpBuf.putFloat(i * 4, pJump[i])
+            scratch.pActiveBuf.putFloat(i * 4, pActive[i])
+            scratch.pTripBuf.putFloat(i * 4, pTrip[i])
+            scratch.liftMmBuf.putFloat(i * 4, liftMm[i])
+            scratch.distalConfBuf.putFloat(i * 4, distalConf[i])
+            scratch.flagsBuf.put(i, flags[i])
+        }
+        val kept = nativeDecodeOfflineViterbiDpDirect(
+            scratch.tsMsBuf,
+            scratch.pJumpBuf,
+            scratch.pActiveBuf,
+            scratch.pTripBuf,
+            scratch.liftMmBuf,
+            scratch.distalConfBuf,
+            scratch.flagsBuf,
+            count,
+            scoreThreshold,
+            activeWeight,
+            minRefractoryMs,
+            minKinematicLift,
+            minHipLift,
+            minDistalConf,
+            defaultLegHeightMm,
+            offlineSplitGapMs,
+            scratch.outFrameIdxBuf,
+            scratch.outTsMsBuf,
+            scratch.outSubMsBuf,
+            scratch.outScoresBuf
+        )
+        if (kept < 0) return -1
+        val limit = minOf(kept, outFrameIdx.size, outTsMs.size, outSubMs.size, outScores.size)
+        for (k in 0 until limit) {
+            outFrameIdx[k] = scratch.outFrameIdxBuf.getInt(k * 4)
+            outTsMs[k] = scratch.outTsMsBuf.getLong(k * 8)
+            outSubMs[k] = scratch.outSubMsBuf.getDouble(k * 8)
+            outScores[k] = scratch.outScoresBuf.getFloat(k * 4)
+        }
+        return limit
+    }
+
+    @JvmStatic
+    private external fun nativeDecodeOfflineViterbiDpDirect(
+        tsMsBuf: ByteBuffer,
+        pJumpBuf: ByteBuffer,
+        pActiveBuf: ByteBuffer,
+        pTripBuf: ByteBuffer,
+        liftMmBuf: ByteBuffer,
+        distalConfBuf: ByteBuffer,
+        flagsBuf: ByteBuffer,
+        count: Int,
+        scoreThreshold: Float,
+        activeWeight: Float,
+        minRefractoryMs: Long,
+        minKinematicLift: Float,
+        minHipLift: Float,
+        minDistalConf: Float,
+        defaultLegHeightMm: Float,
+        offlineSplitGapMs: Long,
+        outFrameIdxBuf: ByteBuffer,
+        outTsMsBuf: ByteBuffer,
+        outSubMsBuf: ByteBuffer,
+        outScoresBuf: ByteBuffer
+    ): Int
 }

@@ -108,12 +108,17 @@ class MiniVarEvidenceCollector(
 
         val effW = max(1, poseFrame.imageWidth).toFloat()
         val effH = max(1, poseFrame.imageHeight).toFloat()
+        val rotNorm = ((rotationDegrees % 360) + 360) % 360
+        val isRot90or270 = rotNorm == 90 || rotNorm == 270
+        val rawUprightW = if (isRot90or270) hBmp.toFloat() else wBmp.toFloat()
+        val rawUprightH = if (isRot90or270) wBmp.toFloat() else hBmp.toFloat()
         val torsoPx = estimateTorsoPx(lSh, rSh, lHip, rHip, effW, effH)
-        val scaleToBmp = min(wBmp.toFloat() / effW, hBmp.toFloat() / effH).coerceAtLeast(0.25f)
-        val sidePx = (torsoPx * scaleToBmp * 0.42f).coerceIn(24f, min(wBmp, hBmp) * 0.45f)
+        val scaleToBmp = min(rawUprightW / effW, rawUprightH / effH).coerceAtLeast(0.25f)
+        val torsoPxInBmp = torsoPx * scaleToBmp
+        val sidePx = (torsoPxInBmp * 0.42f).coerceIn(24f, min(wBmp, hBmp) * 0.45f)
         val scaleConf = computeResolutionAwareEyeScaleConfidence(
-            torsoPx = torsoPx,
-            frameHeightPx = effH,
+            torsoPx = torsoPxInBmp,
+            frameHeightPx = rawUprightH,
             rawBitmapMinDimPx = min(wBmp, hBmp),
             rawCropSidePx = sidePx
         )
@@ -187,6 +192,8 @@ class MiniVarEvidenceCollector(
     fun audioConfidence(): Float = synchronized(lock) { cachedAudioConfidence }
 
     fun cropCount(): Int = synchronized(lock) { cropsRgbU8.size }
+
+    fun needsMoreCrops(): Boolean = synchronized(lock) { cropsRgbU8.size < maxCrops }
 
     fun audioWindowCount(): Int = synchronized(lock) { audioSpecs.size }
 

@@ -1248,7 +1248,8 @@ class VideoJumpAnalyzer(private val context: Context) {
                                 MediaFormat.KEY_COLOR_FORMAT,
                                 MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible
                             )
-                            ext.seekTo(chunks[w].first * 1000L, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+                            val warmupStartMs = (chunks[w].first - TURBO_WORKER_WARMUP_MS).coerceAtLeast(0L)
+                            ext.seekTo(warmupStartMs * 1000L, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
                             extraExtractors.add(ext)
                             val localMime = fmt.getString(MediaFormat.KEY_MIME) ?: mime
                             val dec = MediaCodec.createDecoderByType(localMime)
@@ -1307,7 +1308,18 @@ class VideoJumpAnalyzer(private val context: Context) {
                                     futures.add(workerPool.submit(Callable<ChunkWorkResult> {
                                         val localExtractor = if (workerIdx == 0) extractor else extraExtractors[workerIdx - 1]
                                         val localCodec: MediaCodec? = if (workerIdx == 0) codec else extraCodecs[workerIdx - 1]
-                                        val localIdleGate = IdleFrameGate(hadAudio = hadAudio, enabled = true)
+                                        val warmupStartMs = if (workerIdx > 0) {
+                                            (chunkRange.first - TURBO_WORKER_WARMUP_MS).coerceAtLeast(0L)
+                                        } else {
+                                            chunkRange.first
+                                        }
+                                        val localIdleGate = IdleFrameGate(
+                                            hadAudio = hadAudio,
+                                            enabled = true,
+                                            initialLockMs = if (workerIdx == 0) IdleFrameGate.DEFAULT_INITIAL_LOCK_MS else 0L,
+                                            postRollCooldownMs = STUDIO_IDLE_POST_ROLL_COOLDOWN_MS,
+                                            visualWakeThresholdOverride = if (hadAudio) STUDIO_IDLE_VISUAL_WAKE_AUDIO else STUDIO_IDLE_VISUAL_WAKE_MUTED
+                                        )
                                         val localJumpDetector = JumpDetector()
                                         val localRopeTracker = OpticalRopeTracker()
                                         val records = ArrayList<ChunkFrameRecord>((estimatedTotalFrames / plannedTurboWorkers) + 32)
@@ -1319,6 +1331,9 @@ class VideoJumpAnalyzer(private val context: Context) {
                                         var nv21Buf = ByteArray(0)
                                         var argbScratch: IntArray? = null
                                         var poseBmp: Bitmap? = null
+                                        var ref2Nv21Buf = ByteArray(0)
+                                        var ref2ArgbScratch: IntArray? = null
+                                        var ref2Bmp: Bitmap? = null
                                         var safeToRecyclePoseBmp = true
                                         var yRowScratch: ByteArray? = null
                                         var uRowScratch: ByteArray? = null
@@ -1331,7 +1346,7 @@ class VideoJumpAnalyzer(private val context: Context) {
                                             val bufInfo = MediaCodec.BufferInfo()
                                             var inDone = false
                                             var outDone = false
-                                            var lastProcMs = chunkRange.first - minFrameStepMs - 1L
+                                            var lastProcMs = warmupStartMs - minFrameStepMs - 1L
 
                                             while (!outDone && !cancelledAtomic.get() && !Thread.currentThread().isInterrupted) {
                                                 if (!inDone) {
@@ -1364,17 +1379,20 @@ class VideoJumpAnalyzer(private val context: Context) {
                                                         continue
                                                     }
                                                     val shouldProcess = bufInfo.size > 0 &&
-                                                        currentMs >= chunkRange.first &&
+                                                        currentMs >= warmupStartMs &&
                                                         (currentMs - lastProcMs >= minFrameStepMs)
                                                     if (!shouldProcess) {
                                                         activeCodec.releaseOutputBuffer(outIdx, false)
                                                         continue
                                                     }
 
+                                                    val isWarmupFrame = workerIdx > 0 && currentMs < chunkRange.first
                                                     val prevProcMs = lastProcMs
                                                     lastProcMs = currentMs
-                                                    localLastMs = currentMs
-                                                    localDecoded++
+                                                    if (!isWarmupFrame) {
+                                                        localLastMs = currentMs
+                                                        localDecoded++
+                                                    }
 
                                                     val outputImage = runCatching { activeCodec.getOutputImage(outIdx) }.getOrNull()
                                                     if (outputImage == null) {
@@ -1383,6 +1401,8 @@ class VideoJumpAnalyzer(private val context: Context) {
                                                     }
                                                     val dsW: Int
                                                     val dsH: Int
+                                                    var ref2W = 0
+                                                    var ref2H = 0
                                                     try {
                                                         val imgW = outputImage.width
                                                         val imgH = outputImage.height
@@ -1393,26 +1413,60 @@ class VideoJumpAnalyzer(private val context: Context) {
                                                         if (nv21Buf.size != neededSize) {
                                                             nv21Buf = ByteArray(neededSize)
                                                         }
+                                                        val yBuf = if (dsStep > 1) {
+                                                            yRowScratch?.takeIf { it.size >= imgW }
+                                                                ?: ByteArray(imgW).also { yRowScratch = it }
+                                                        } else null
+                                                        val uvRowNeed = if (dsStep > 1) outputImage.planes[1].rowStride.coerceAtLeast(imgW) else 0
+                                                        val uBuf = if (dsStep > 1) {
+                                                            uRowScratch?.takeIf { it.size >= uvRowNeed }
+                                                                ?: ByteArray(uvRowNeed).also { uRowScratch = it }
+                                                        } else null
+                                                        val vBuf = if (dsStep > 1) {
+                                                            vRowScratch?.takeIf { it.size >= uvRowNeed }
+                                                                ?: ByteArray(uvRowNeed).also { vRowScratch = it }
+                                                        } else null
                                                         if (dsStep == 1) {
                                                             yuv420ToNv21(outputImage, nv21Buf, dsW, dsH)
                                                         } else {
-                                                            val yBuf = yRowScratch?.takeIf { it.size >= imgW }
-                                                                ?: ByteArray(imgW).also { yRowScratch = it }
-                                                            val uvRowNeed = outputImage.planes[1].rowStride.coerceAtLeast(imgW)
-                                                            val uBuf = uRowScratch?.takeIf { it.size >= uvRowNeed }
-                                                                ?: ByteArray(uvRowNeed).also { uRowScratch = it }
-                                                            val vBuf = vRowScratch?.takeIf { it.size >= uvRowNeed }
-                                                                ?: ByteArray(uvRowNeed).also { vRowScratch = it }
                                                             yuv420ToNv21Downsampled(
                                                                 image = outputImage,
                                                                 out = nv21Buf,
                                                                 step = dsStep,
                                                                 outW = dsW,
                                                                 outH = dsH,
-                                                                yRowBuf = yBuf,
-                                                                uRowBuf = uBuf,
-                                                                vRowBuf = vBuf
+                                                                yRowBuf = yBuf!!,
+                                                                uRowBuf = uBuf!!,
+                                                                vRowBuf = vBuf!!
                                                             )
+                                                        }
+                                                        // High-res (>=360px short edge) Ref2 Eyes extraction on <=16 active frames only
+                                                        if (!isWarmupFrame && !effectiveShuffle && miniVarCollector.needsMoreCrops()) {
+                                                            val ref2Step = computeRef2EyeDownsampleStep(imgW, imgH)
+                                                            if (ref2Step < dsStep) {
+                                                                val rw = ((imgW / ref2Step) and 1.inv()).coerceAtLeast(2)
+                                                                val rh = ((imgH / ref2Step) and 1.inv()).coerceAtLeast(2)
+                                                                val rSize = rw * rh * 3 / 2
+                                                                if (ref2Nv21Buf.size != rSize) {
+                                                                    ref2Nv21Buf = ByteArray(rSize)
+                                                                }
+                                                                if (ref2Step == 1) {
+                                                                    yuv420ToNv21(outputImage, ref2Nv21Buf, rw, rh)
+                                                                } else {
+                                                                    yuv420ToNv21Downsampled(
+                                                                        image = outputImage,
+                                                                        out = ref2Nv21Buf,
+                                                                        step = ref2Step,
+                                                                        outW = rw,
+                                                                        outH = rh,
+                                                                        yRowBuf = yBuf!!,
+                                                                        uRowBuf = uBuf!!,
+                                                                        vRowBuf = vBuf!!
+                                                                    )
+                                                                }
+                                                                ref2W = rw
+                                                                ref2H = rh
+                                                            }
                                                         }
                                                     } finally {
                                                         runCatching { outputImage.close() }
@@ -1431,27 +1485,29 @@ class VideoJumpAnalyzer(private val context: Context) {
                                                     when (decision) {
                                                         GateDecision.SKIP_IDLE -> {
                                                             wasIdle = true
-                                                            val idleFrame = PoseFrame(
-                                                                landmarks = emptyMap(),
-                                                                timestampMs = currentMs,
-                                                                imageWidth = effW,
-                                                                imageHeight = effH,
-                                                                isMirrored = false,
-                                                                capabilities = workerProvider.capabilities,
-                                                                isIdleSkipped = true,
-                                                                inferenceMs = 0f
-                                                            )
-                                                            records.add(
-                                                                ChunkFrameRecord(
-                                                                    poseFrame = idleFrame,
-                                                                    ropeSignal = null,
-                                                                    dsW = dsW,
-                                                                    dsH = dsH,
-                                                                    currentMs = currentMs,
-                                                                    prevProcMs = prevProcMs,
-                                                                    isHeartbeat = false
+                                                            if (!isWarmupFrame) {
+                                                                val idleFrame = PoseFrame(
+                                                                    landmarks = emptyMap(),
+                                                                    timestampMs = currentMs,
+                                                                    imageWidth = effW,
+                                                                    imageHeight = effH,
+                                                                    isMirrored = false,
+                                                                    capabilities = workerProvider.capabilities,
+                                                                    isIdleSkipped = true,
+                                                                    inferenceMs = 0f
                                                                 )
-                                                            )
+                                                                records.add(
+                                                                    ChunkFrameRecord(
+                                                                        poseFrame = idleFrame,
+                                                                        ropeSignal = null,
+                                                                        dsW = dsW,
+                                                                        dsH = dsH,
+                                                                        currentMs = currentMs,
+                                                                        prevProcMs = prevProcMs,
+                                                                        isHeartbeat = false
+                                                                    )
+                                                                )
+                                                            }
                                                         }
                                                         GateDecision.HEARTBEAT, GateDecision.ACTIVE -> {
                                                             val neededPixels = dsW * dsH
@@ -1485,14 +1541,31 @@ class VideoJumpAnalyzer(private val context: Context) {
                                                             )
                                                             safeToRecyclePoseBmp = false
                                                             val poseFrame = workerProvider.detect(frameInput)
-                                                            if (!effectiveShuffle && decision == GateDecision.ACTIVE) {
-                                                                miniVarCollector.observePoseFrame(bmp, poseFrame, rotationDegrees)
+                                                            if (!isWarmupFrame && !effectiveShuffle && decision == GateDecision.ACTIVE) {
+                                                                val eyeBmp = if (ref2W > 0 && ref2H > 0) {
+                                                                    val rPixels = ref2W * ref2H
+                                                                    val rArgb = ref2ArgbScratch?.takeIf { it.size >= rPixels }
+                                                                        ?: IntArray(rPixels).also { ref2ArgbScratch = it }
+                                                                    ref2Bmp = nv21ToUnrotatedArgbBitmap(
+                                                                        nv21 = ref2Nv21Buf,
+                                                                        width = ref2W,
+                                                                        height = ref2H,
+                                                                        argbBuf = rArgb,
+                                                                        reuseBitmap = ref2Bmp
+                                                                    )
+                                                                    ref2Bmp ?: bmp
+                                                                } else {
+                                                                    bmp
+                                                                }
+                                                                miniVarCollector.observePoseFrame(eyeBmp, poseFrame, rotationDegrees)
                                                             }
                                                             safeToRecyclePoseBmp = true
-                                                            localInferred++
-                                                            localSumPoseMs += poseFrame.inferenceMs
-                                                            inferredAtomic.incrementAndGet()
-                                                            sumPoseUsAtomic.addAndGet((poseFrame.inferenceMs * 1000f).toLong().coerceAtLeast(0L))
+                                                            if (!isWarmupFrame) {
+                                                                localInferred++
+                                                                localSumPoseMs += poseFrame.inferenceMs
+                                                                inferredAtomic.incrementAndGet()
+                                                                sumPoseUsAtomic.addAndGet((poseFrame.inferenceMs * 1000f).toLong().coerceAtLeast(0L))
+                                                            }
 
                                                             val isHb = decision == GateDecision.HEARTBEAT
                                                             val ropeSig = if (isHb) {
@@ -1504,7 +1577,7 @@ class VideoJumpAnalyzer(private val context: Context) {
                                                                     wasIdle = false
                                                                 }
                                                                 val localDet = localJumpDetector.processFrame(poseFrame, isCountingActive = true)
-                                                                if (localDet.jumpDetected) turboJumpsAtomic.incrementAndGet()
+                                                                if (!isWarmupFrame && localDet.jumpDetected) turboJumpsAtomic.incrementAndGet()
                                                                 localRopeTracker.processNv21Frame(
                                                                     nv21 = nv21Buf,
                                                                     imgW = dsW,
@@ -1516,20 +1589,23 @@ class VideoJumpAnalyzer(private val context: Context) {
                                                                     isAirborne = localDet.isAirborne
                                                                 )
                                                             }
-                                                            records.add(
-                                                                ChunkFrameRecord(
-                                                                    poseFrame = poseFrame,
-                                                                    ropeSignal = ropeSig,
-                                                                    dsW = dsW,
-                                                                    dsH = dsH,
-                                                                    currentMs = currentMs,
-                                                                    prevProcMs = prevProcMs,
-                                                                    isHeartbeat = isHb
+                                                            if (!isWarmupFrame) {
+                                                                records.add(
+                                                                    ChunkFrameRecord(
+                                                                        poseFrame = poseFrame,
+                                                                        ropeSignal = ropeSig,
+                                                                        dsW = dsW,
+                                                                        dsH = dsH,
+                                                                        currentMs = currentMs,
+                                                                        prevProcMs = prevProcMs,
+                                                                        isHeartbeat = isHb
+                                                                    )
                                                                 )
-                                                            )
+                                                            }
                                                         }
                                                     }
 
+                                                    if (isWarmupFrame) continue
                                                     val doneNow = doneFramesAtomic.incrementAndGet()
                                                     val nowWall = System.nanoTime() / 1_000_000L
                                                     val prevEmit = lastEmitWallAtomic.get()
@@ -1568,6 +1644,8 @@ class VideoJumpAnalyzer(private val context: Context) {
                                                 runCatching { poseBmp?.recycle() }
                                             }
                                             poseBmp = null
+                                            runCatching { ref2Bmp?.recycle() }
+                                            ref2Bmp = null
                                         }
                                     }))
                                 }
@@ -1672,13 +1750,23 @@ class VideoJumpAnalyzer(private val context: Context) {
                 }
 
                 if (!ranParallelTurbo) {
-                val idleGate = IdleFrameGate(hadAudio = hadAudio, enabled = true)
+                val idleGate = IdleFrameGate(
+                    hadAudio = hadAudio,
+                    enabled = true,
+                    postRollCooldownMs = STUDIO_IDLE_POST_ROLL_COOLDOWN_MS,
+                    visualWakeThresholdOverride = if (hadAudio) STUDIO_IDLE_VISUAL_WAKE_AUDIO else STUDIO_IDLE_VISUAL_WAKE_MUTED
+                )
                 val strideInterpolator = PoseStrideInterpolator(effectiveInputFps)
 
                 class HeavyFrameSlot {
                     var nv21: ByteArray = ByteArray(0)
                     var argbScratch: IntArray? = null
                     var poseBitmap: Bitmap? = null
+                    var ref2Nv21: ByteArray = ByteArray(0)
+                    var ref2ArgbScratch: IntArray? = null
+                    var ref2Bitmap: Bitmap? = null
+                    var ref2W: Int = 0
+                    var ref2H: Int = 0
                     var dsW: Int = 0
                     var dsH: Int = 0
                     var currentMs: Long = 0L
@@ -1755,26 +1843,61 @@ class VideoJumpAnalyzer(private val context: Context) {
                                                     if (slot.nv21.size != neededSize) {
                                                         slot.nv21 = ByteArray(neededSize)
                                                     }
+                                                    slot.ref2W = 0
+                                                    slot.ref2H = 0
+                                                    val yBuf = if (dsStep > 1) {
+                                                        yRowScratch?.takeIf { it.size >= imgW }
+                                                            ?: ByteArray(imgW).also { yRowScratch = it }
+                                                    } else null
+                                                    val uvRowNeed = if (dsStep > 1) outputImage.planes[1].rowStride.coerceAtLeast(imgW) else 0
+                                                    val uBuf = if (dsStep > 1) {
+                                                        uRowScratch?.takeIf { it.size >= uvRowNeed }
+                                                            ?: ByteArray(uvRowNeed).also { uRowScratch = it }
+                                                    } else null
+                                                    val vBuf = if (dsStep > 1) {
+                                                        vRowScratch?.takeIf { it.size >= uvRowNeed }
+                                                            ?: ByteArray(uvRowNeed).also { vRowScratch = it }
+                                                    } else null
                                                     if (dsStep == 1) {
                                                         yuv420ToNv21(outputImage, slot.nv21, dsW, dsH)
                                                     } else {
-                                                        val yBuf = yRowScratch?.takeIf { it.size >= imgW }
-                                                            ?: ByteArray(imgW).also { yRowScratch = it }
-                                                        val uvRowNeed = outputImage.planes[1].rowStride.coerceAtLeast(imgW)
-                                                        val uBuf = uRowScratch?.takeIf { it.size >= uvRowNeed }
-                                                            ?: ByteArray(uvRowNeed).also { uRowScratch = it }
-                                                        val vBuf = vRowScratch?.takeIf { it.size >= uvRowNeed }
-                                                            ?: ByteArray(uvRowNeed).also { vRowScratch = it }
                                                         yuv420ToNv21Downsampled(
                                                             image = outputImage,
                                                             out = slot.nv21,
                                                             step = dsStep,
                                                             outW = dsW,
                                                             outH = dsH,
-                                                            yRowBuf = yBuf,
-                                                            uRowBuf = uBuf,
-                                                            vRowBuf = vBuf
+                                                            yRowBuf = yBuf!!,
+                                                            uRowBuf = uBuf!!,
+                                                            vRowBuf = vBuf!!
                                                         )
+                                                    }
+                                                    if (!effectiveShuffle && miniVarCollector.needsMoreCrops()) {
+                                                        val ref2Step = computeRef2EyeDownsampleStep(imgW, imgH)
+                                                        if (ref2Step < dsStep) {
+                                                            val rw = ((imgW / ref2Step) and 1.inv()).coerceAtLeast(2)
+                                                            val rh = ((imgH / ref2Step) and 1.inv()).coerceAtLeast(2)
+                                                            val rSize = rw * rh * 3 / 2
+                                                            if (slot.ref2Nv21.size != rSize) {
+                                                                slot.ref2Nv21 = ByteArray(rSize)
+                                                            }
+                                                            if (ref2Step == 1) {
+                                                                yuv420ToNv21(outputImage, slot.ref2Nv21, rw, rh)
+                                                            } else {
+                                                                yuv420ToNv21Downsampled(
+                                                                    image = outputImage,
+                                                                    out = slot.ref2Nv21,
+                                                                    step = ref2Step,
+                                                                    outW = rw,
+                                                                    outH = rh,
+                                                                    yRowBuf = yBuf!!,
+                                                                    uRowBuf = uBuf!!,
+                                                                    vRowBuf = vBuf!!
+                                                                )
+                                                            }
+                                                            slot.ref2W = rw
+                                                            slot.ref2H = rh
+                                                        }
                                                     }
                                                 } finally {
                                                     runCatching { outputImage.close() }
@@ -1973,7 +2096,22 @@ class VideoJumpAnalyzer(private val context: Context) {
                                                         activePoseProvider.detect(frameInput)
                                                     }
                                                     if (!effectiveShuffle) {
-                                                        miniVarCollector.observePoseFrame(slot.poseBitmap, poseFrame, rotationDegrees)
+                                                        val eyeBmp = if (slot.ref2W > 0 && slot.ref2H > 0) {
+                                                            val rPixels = slot.ref2W * slot.ref2H
+                                                            val rArgb = slot.ref2ArgbScratch?.takeIf { it.size >= rPixels }
+                                                                ?: IntArray(rPixels).also { slot.ref2ArgbScratch = it }
+                                                            slot.ref2Bitmap = nv21ToUnrotatedArgbBitmap(
+                                                                nv21 = slot.ref2Nv21,
+                                                                width = slot.ref2W,
+                                                                height = slot.ref2H,
+                                                                argbBuf = rArgb,
+                                                                reuseBitmap = slot.ref2Bitmap
+                                                            )
+                                                            slot.ref2Bitmap ?: slot.poseBitmap
+                                                        } else {
+                                                            slot.poseBitmap
+                                                        }
+                                                        miniVarCollector.observePoseFrame(eyeBmp, poseFrame, rotationDegrees)
                                                     }
                                                     poseInferredFrames++
                                                     sumPoseMs += poseFrame.inferenceMs
@@ -2045,6 +2183,8 @@ class VideoJumpAnalyzer(private val context: Context) {
                     for (s in allSlots) {
                         runCatching { s.poseBitmap?.recycle() }
                         s.poseBitmap = null
+                        runCatching { s.ref2Bitmap?.recycle() }
+                        s.ref2Bitmap = null
                     }
                 }
                 pass0SkippedFrames = idleGate.totalSkipped
@@ -3336,6 +3476,16 @@ class VideoJumpAnalyzer(private val context: Context) {
     }
 
     /**
+     * Downsample step keeping short edge >= 360px for Referee 2 Eyes wrist crops
+     * (at most 16 active frames per video), preventing blurry 180x320 upscaling and preserving
+     * full `cEyes` authority on standard 720p/1080p clips.
+     */
+    private fun computeRef2EyeDownsampleStep(imgW: Int, imgH: Int): Int {
+        val minSide = minOf(imgW, imgH)
+        return maxOf(1, minSide / 360)
+    }
+
+    /**
      * Sequential cache-friendly NV21 -> unrotated `ARGB_8888` conversion (zero scatter rotation!).
      * Rotation is offloaded to MediaPipe via `ImageProcessingOptions.setRotationDegrees` and
      * projected back to upright `(effW, effH)` inside `MediaPipeLandmarkMapper`.
@@ -3700,6 +3850,10 @@ class VideoJumpAnalyzer(private val context: Context) {
     }
 
     companion object {
+        private const val TURBO_WORKER_WARMUP_MS = 600L
+        private const val STUDIO_IDLE_POST_ROLL_COOLDOWN_MS = 2000L
+        private const val STUDIO_IDLE_VISUAL_WAKE_AUDIO = 4.5f
+        private const val STUDIO_IDLE_VISUAL_WAKE_MUTED = 3.5f
         /**
          * [AI-19] Physics-guarded Studio ONNX trick resolution:
          * - Blocks physically impossible TRIPLE_UNDER (< 580 ms inter-jump cycle) and

@@ -82,4 +82,24 @@ class IdleFrameGateTest {
         val subtleMotion = solidLuma(160, 120, 83)
         assertEquals(GateDecision.ACTIVE, gate.evaluate(1680L, subtleMotion, 160, 120, audio))
     }
+
+    @Test
+    fun studioVisualWakeOverrideAndCooldownProtectSubtleFreestyleMotion() {
+        val gate = IdleFrameGate(
+            hadAudio = true,
+            enabled = true,
+            initialLockMs = 0L,
+            postRollCooldownMs = 2000L,
+            visualWakeThresholdOverride = 4.5f
+        )
+        val base = solidLuma(180, 320, 90)
+        assertEquals(GateDecision.ACTIVE, gate.evaluate(0L, base, 180, 320, emptyList()))
+        // Within 2000 ms post-roll cooldown stays ACTIVE
+        assertEquals(GateDecision.ACTIVE, gate.evaluate(1500L, base, 180, 320, emptyList()))
+        // After cooldown expires -> SKIP_IDLE
+        assertEquals(GateDecision.SKIP_IDLE, gate.evaluate(2100L, base, 180, 320, emptyList()))
+        // Subtle +5 luma shift wakes under 4.5f override (would stay skipped under default 7.5f)
+        val subtle = solidLuma(180, 320, 95)
+        assertEquals(GateDecision.ACTIVE, gate.evaluate(2133L, subtle, 180, 320, emptyList()))
+    }
 }

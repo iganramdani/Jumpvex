@@ -24,7 +24,8 @@ class IdleFrameGate(
     private val enabled: Boolean = true,
     private val initialLockMs: Long = DEFAULT_INITIAL_LOCK_MS,
     private val postRollCooldownMs: Long = DEFAULT_POST_ROLL_COOLDOWN_MS,
-    private val heartbeatIntervalMs: Long = DEFAULT_HEARTBEAT_INTERVAL_MS
+    private val heartbeatIntervalMs: Long = DEFAULT_HEARTBEAT_INTERVAL_MS,
+    private val visualWakeThresholdOverride: Float? = null
 ) {
     companion object {
         const val DEFAULT_INITIAL_LOCK_MS = 500L
@@ -40,7 +41,8 @@ class IdleFrameGate(
     }
 
     private val visualWakeThreshold: Float =
-        if (hadAudio) VISUAL_WAKE_WITH_AUDIO else VISUAL_WAKE_MUTED
+        visualWakeThresholdOverride?.takeIf { it.isFinite() && it > 0f }
+            ?: if (hadAudio) VISUAL_WAKE_WITH_AUDIO else VISUAL_WAKE_MUTED
 
     private var prevYPlane: ByteArray? = null
     private var prevWidth: Int = 0
@@ -137,6 +139,7 @@ class IdleFrameGate(
 
         val bw = maxOf(1, width / GRID_CELLS)
         val bh = maxOf(1, height / GRID_CELLS)
+        val stride = if (width <= 240 || height <= 240) 2 else PIXEL_STRIDE
         var maxBlockAvg = 0f
 
         for (by in 0 until GRID_CELLS) {
@@ -158,9 +161,9 @@ class IdleFrameGate(
                         val idx = rowOffset + x
                         sum += abs((cur[idx].toInt() and 0xFF) - (prev[idx].toInt() and 0xFF))
                         count++
-                        x += PIXEL_STRIDE
+                        x += stride
                     }
-                    y += PIXEL_STRIDE
+                    y += stride
                 }
                 if (count > 0) {
                     val avg = sum.toFloat() / count.toFloat()

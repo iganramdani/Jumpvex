@@ -345,7 +345,8 @@
       "nativeOneEuroPoseStepDirect",
       "nativeRtsZeroPhaseKalman1DDirect",
       "nativeComputePercentileDirect",
-      "nativeComputeAutocorrelationSqiDirect"
+      "nativeComputeAutocorrelationSqiDirect",
+      "nativeDecodeOfflineViterbiDpDirect"
     ],
     "pyo3_exports": [
       "py_interpolate_peak_ms",
@@ -369,7 +370,8 @@
       "py_one_euro_pose_step",
       "py_rts_zero_phase_kalman_1d",
       "py_compute_percentile_f32",
-      "py_compute_autocorrelation_sqi"
+      "py_compute_autocorrelation_sqi",
+      "py_decode_offline_viterbi_dp"
     ]
   },
   "wiring_policy": {

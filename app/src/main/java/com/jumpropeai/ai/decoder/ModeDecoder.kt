@@ -798,6 +798,154 @@ class StandardSkipDecoder(
 
         val events = ArrayList<DecodedEvent>()
         val offlineSplitGapMs = SessionConsensusGate.DEFAULT_SESSION_SPLIT_GAP_MS
+
+        if (JumpvexNativeBridge.isAvailable()) {
+            val tsArr = LongArray(n)
+            val pJumpArr = FloatArray(n)
+            val pActiveArr = FloatArray(n)
+            val pTripArr = FloatArray(n)
+            val liftArr = FloatArray(n)
+            val distArr = FloatArray(n)
+            val flagsArr = ByteArray(n)
+            val flightArr = LongArray(n)
+
+            var segS = 0
+            while (segS < n) {
+                var segE = segS + 1
+                while (segE < n) {
+                    val prevT = features[segE - 1].timestampMs
+                    val curT = features[segE].timestampMs
+                    val gap = curT <= prevT ||
+                        (prevT <= Long.MAX_VALUE - offlineSplitGapMs && curT > prevT + offlineSplitGapMs)
+                    if (gap) break
+                    segE++
+                }
+                var batchLastTripMs = Long.MIN_VALUE
+                var airborneStartMs = if (features[segS].channels[0] > 0.08f) features[segS].timestampMs else -1L
+                var lastFlightMs = 0L
+                for (i in segS until segE) {
+                    val f = features[i]
+                    val t = temporals[i]
+                    tsArr[i] = f.timestampMs
+                    pJumpArr[i] = t.pJump
+                    pActiveArr[i] = t.pActive
+                    pTripArr[i] = t.pTrip
+                    liftArr[i] = computeVerticalLiftMm(f)
+                    distArr[i] = f.meanDistalConf
+                    var fl = 0
+                    if (f.isTripJerkFlag) fl = fl or JumpvexNativeBridge.OFFLINE_FLAG_TRIP_JERK.toInt()
+                    if (f.isWalkingStepFlag) fl = fl or JumpvexNativeBridge.OFFLINE_FLAG_WALKING_STEP.toInt()
+                    if (minWristActivity > 0f && f.channels.size > 11 && i in (segS + 1) until (segE - 1)) {
+                        val wStart = maxOf(segS, i - 4)
+                        val wEnd = minOf(segE, i + 5)
+                        val wristSpanProm = SessionConsensusGate.prominence(features, wStart, wEnd, 10)
+                        val wristCrossProm = SessionConsensusGate.prominence(features, wStart, wEnd, 11)
+                        if (max(wristSpanProm, wristCrossProm) < minWristActivity.toDouble()) {
+                            fl = fl or JumpvexNativeBridge.OFFLINE_FLAG_WRIST_BLOCKED.toInt()
+                        }
+                    }
+                    flagsArr[i] = fl.toByte()
+
+                    val isAirborneNow = f.channels[0] > 0.08f
+                    if (isAirborneNow && airborneStartMs < 0L) {
+                        airborneStartMs = f.timestampMs
+                    } else if (!isAirborneNow && airborneStartMs >= 0L) {
+                        lastFlightMs = (f.timestampMs - airborneStartMs).coerceIn(40L, 900L)
+                        airborneStartMs = -1L
+                    }
+                    flightArr[i] = if (airborneStartMs >= 0L) {
+                        (f.timestampMs - airborneStartMs).coerceIn(40L, 900L)
+                    } else {
+                        lastFlightMs
+                    }
+
+                    if (i in (segS + 1) until (segE - 1) && (f.isTripJerkFlag || t.pTrip >= TRIP_PROB_THRESHOLD)) {
+                        val emitTrip = batchLastTripMs == Long.MIN_VALUE ||
+                            (f.timestampMs - batchLastTripMs) > TRIP_COOLDOWN_DEDUP_MS
+                        batchLastTripMs = f.timestampMs
+                        if (emitTrip) {
+                            events.add(
+                                DecodedEvent(
+                                    timestampMs = f.timestampMs,
+                                    isRightFoot = false,
+                                    confidence = maxOf(t.pTrip, 0.85f),
+                                    source = StepSource.VISION,
+                                    isTrip = true
+                                )
+                            )
+                        }
+                    }
+                }
+                segS = segE
+            }
+
+            val nativeKept = JumpvexNativeBridge.decodeOfflineViterbiDp(
+                timestampsMs = tsArr,
+                pJump = pJumpArr,
+                pActive = pActiveArr,
+                pTrip = pTripArr,
+                liftMm = liftArr,
+                distalConf = distArr,
+                flags = flagsArr,
+                count = n,
+                scoreThreshold = scoreThreshold,
+                activeWeight = activeWeight,
+                minRefractoryMs = minRefractoryMs,
+                minKinematicLift = minKinematicLift,
+                minHipLift = minHipLift,
+                minDistalConf = minDistalConf,
+                defaultLegHeightMm = DEFAULT_LEG_HEIGHT_MM,
+                offlineSplitGapMs = offlineSplitGapMs,
+                outFrameIdx = candFrameIdx,
+                outTsMs = candTsMs,
+                outSubMs = candSubMs,
+                outScores = candScores
+            )
+            if (nativeKept >= 0) {
+                for (k in 0 until nativeKept) {
+                    val fIdx = candFrameIdx[k]
+                    if (fIdx !in 0 until n) continue
+                    val f = features[fIdx]
+                    val fAudioZ = if (f.channels.size > 17 && f.channels[17].isFinite()) f.channels[17] else 0f
+                    val fHipLift = if (f.channels.isNotEmpty() && f.channels[0].isFinite()) f.channels[0] else 0f
+                    val src = when {
+                        fAudioZ > 1.3f && fHipLift > 0.05f -> StepSource.FUSED
+                        fAudioZ > 1.5f -> StepSource.AUDIO
+                        else -> StepSource.VISION
+                    }
+                    events.add(
+                        DecodedEvent(
+                            timestampMs = candTsMs[k],
+                            isRightFoot = true,
+                            confidence = candScores[k],
+                            source = src,
+                            jumpAmplitude = max(0f, f.channels[0]),
+                            flightMs = flightArr[fIdx],
+                            subFrameTimestampMs = candSubMs[k]
+                        )
+                    )
+                }
+                var firstJumpMs = Long.MAX_VALUE
+                var lastJumpMs = Long.MIN_VALUE
+                for (ev in events) {
+                    if (!ev.isTrip) {
+                        if (ev.timestampMs < firstJumpMs) firstJumpMs = ev.timestampMs
+                        if (ev.timestampMs > lastJumpMs) lastJumpMs = ev.timestampMs
+                    }
+                }
+                if (firstJumpMs != Long.MAX_VALUE && lastJumpMs != Long.MIN_VALUE) {
+                    events.removeAll { ev ->
+                        ev.isTrip && (ev.timestampMs <= firstJumpMs || ev.timestampMs >= lastJumpMs)
+                    }
+                }
+                if (events.size > 1) {
+                    events.sortBy { it.timestampMs }
+                }
+                return events
+            }
+            events.clear()
+        }
+
         var segStart = 0
         while (segStart < n) {
             var segEnd = segStart + 1
@@ -871,13 +1019,19 @@ class StandardSkipDecoder(
                     if (f.meanDistalConf.isFinite() && f.meanDistalConf < minDistalConf) {
                         continue
                     }
-                    val liftPrev = computeVerticalLiftMm(features[i - 1])
-                    val liftCur = computeVerticalLiftMm(f)
-                    val liftNext = computeVerticalLiftMm(features[i + 1])
-                    val effMinLiftMm = (maxOf(minKinematicLift, minHipLift) * DEFAULT_LEG_HEIGHT_MM)
-                        .coerceIn(5.0f, MIN_CALIBRATED_LIFT_MM)
-                    if (maxOf(liftPrev, liftCur, liftNext) < effMinLiftMm) {
-                        continue
+                    val maxLiftReq = maxOf(minKinematicLift, minHipLift)
+                    val effMinLiftMm = if (!maxLiftReq.isFinite() || maxLiftReq <= 0f) {
+                        0f
+                    } else {
+                        (maxLiftReq * DEFAULT_LEG_HEIGHT_MM).coerceIn(5.0f, MIN_CALIBRATED_LIFT_MM)
+                    }
+                    if (effMinLiftMm > 0f) {
+                        val liftPrev = computeVerticalLiftMm(features[i - 1])
+                        val liftCur = computeVerticalLiftMm(f)
+                        val liftNext = computeVerticalLiftMm(features[i + 1])
+                        if (maxOf(liftPrev, liftCur, liftNext) < effMinLiftMm) {
+                            continue
+                        }
                     }
                     if (minWristActivity > 0f && f.channels.size > 11) {
                         val wStart = maxOf(segStart, i - 4)

@@ -232,4 +232,55 @@ class SessionConsensusGateTest {
         assertTrue("Gate loops allocated $allocated bytes", allocated < 1024L)
     }
 
+
+    @Test fun decodeOfflineSequenceZeroLiftDisablesFloorForPureFreestyle() {
+        val n = 90
+        val features = List(n) { i ->
+            val ch = FloatArray(FeatureFrame.NUM_CHANNELS)
+            ch[0] = 0.002f // ~1.75 mm vertical lift (below legacy 5.0 mm floor)
+            ch[15] = 0.90f
+            FeatureFrame(
+                timestampMs = i * 33L,
+                channels = ch,
+                torsoScalePx = 100f,
+                legScalePx = 100f,
+                meanDistalConf = 0.90f,
+                hasWorld3D = false,
+                isFrontFacing = true
+            )
+        }
+        val peakIndices = setOf(10, 22, 34, 46, 58, 70)
+        val temporals = List(n) { i ->
+            val pJump = when {
+                i in peakIndices -> 0.90f
+                (i - 1) in peakIndices || (i + 1) in peakIndices -> 0.40f
+                else -> 0.05f
+            }
+            TemporalOutput(pJump = pJump, pActive = 0.95f, pTrip = 0f, isDegradedFallback = false)
+        }
+        val decoder = StandardSkipDecoder()
+        val zeroLiftEvents = decoder.decodeOfflineSequence(
+            features = features,
+            temporals = temporals,
+            scoreThreshold = 0.65f,
+            activeWeight = 0.65f,
+            minRefractoryMs = 100L,
+            minKinematicLift = 0.0f,
+            minHipLift = 0.0f,
+            minDistalConf = 0.30f
+        )
+        assertEquals(6, zeroLiftEvents.count { !it.isTrip })
+
+        val nonzeroLiftEvents = decoder.decodeOfflineSequence(
+            features = features,
+            temporals = temporals,
+            scoreThreshold = 0.65f,
+            activeWeight = 0.65f,
+            minRefractoryMs = 100L,
+            minKinematicLift = 0.012f,
+            minHipLift = 0.012f,
+            minDistalConf = 0.30f
+        )
+        assertEquals(0, nonzeroLiftEvents.count { !it.isTrip })
+    }
 }
