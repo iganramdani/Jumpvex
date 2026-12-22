@@ -16,15 +16,9 @@ import java.io.RandomAccessFile
 import java.nio.FloatBuffer
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
-import kotlin.math.PI
 import kotlin.math.abs
-import kotlin.math.cos
-import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.min
-import kotlin.math.pow
-import kotlin.math.roundToInt
-import kotlin.math.sin
 import kotlin.math.sqrt
 
 /**

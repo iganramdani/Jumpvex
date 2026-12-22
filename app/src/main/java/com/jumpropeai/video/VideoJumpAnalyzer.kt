@@ -70,7 +70,6 @@ import com.jumpropeai.debug.DevBlackBox
 import com.jumpropeai.debug.SessionDiagnosticLogger
 import com.jumpropeai.metrics.MetricsTracker
 import com.jumpropeai.metrics.RopeType
-import com.jumpropeai.nativebridge.JumpvexNativeBridge
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel

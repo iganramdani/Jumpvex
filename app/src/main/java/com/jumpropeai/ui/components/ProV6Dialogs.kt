@@ -72,7 +72,6 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.camera.core.Camera
 import com.jumpropeai.ai.BattleArenaState
-import com.jumpropeai.ai.BattleMode
 import com.jumpropeai.data.WorkoutSession
 import com.jumpropeai.sensors.HeartRateScanSnapshot
 import com.jumpropeai.sensors.OpticalHeartRateScanner
