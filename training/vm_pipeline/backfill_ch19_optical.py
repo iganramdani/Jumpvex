@@ -31,6 +31,11 @@ import zipfile
 
 import numpy as np
 
+try:
+    import jumpvex_core as _jumpvex_core  # type: ignore[import-not-found]
+except Exception:
+    _jumpvex_core = None
+
 # ---------------------------------------------------------------------------
 # Exact Rust (lib.rs) and Android (OpticalRopeTracker.kt) parity constants
 # ---------------------------------------------------------------------------
@@ -201,6 +206,79 @@ def compute_radon_rope_energy(
 
     if static_mask is not None and static_mask.shape != (h, w):
         return RadonRopeResult()
+
+    # Fast single-source Rust PyO3 path (lib.rs::evaluate_optical_roi_radon_3frame)
+    if (
+        flicker_delta is None
+        and _jumpvex_core is not None
+        and hasattr(_jumpvex_core, "py_evaluate_optical_roi_radon_3frame")
+    ):
+        cur_u8 = np.clip(cur, 0, 255).astype(np.uint8, copy=False).ravel().tolist()
+        prev_u8 = np.clip(prev, 0, 255).astype(np.uint8, copy=False).ravel().tolist()
+        prev2_u8 = (
+            np.clip(prev2, 0, 255).astype(np.uint8, copy=False).ravel().tolist()
+            if (eff_3frame and prev2 is not None)
+            else []
+        )
+        mask_u8 = (
+            np.clip(static_mask, 0, 255).astype(np.uint8, copy=False).ravel().tolist()
+            if static_mask is not None
+            else [0] * (h * w)
+        )
+        hist_in = flicker_state.luma_delta_hist.astype(np.float32).tolist() if flicker_state is not None else None
+        head_in = int(flicker_state.hist_head) if flicker_state is not None else 0
+        count_in = int(flicker_state.hist_count) if flicker_state is not None else 0
+        (
+            streak_energy,
+            raw_diff_energy,
+            mean_luma_clean,
+            edge_contrast,
+            flicker_ratio,
+            is_flicker_suppressed,
+            broad_band,
+            best_slope,
+            mask_out,
+            hist_out,
+            head_out,
+            count_out,
+        ) = _jumpvex_core.py_evaluate_optical_roi_radon_3frame(
+            cur_u8,
+            prev_u8,
+            prev2_u8,
+            mask_u8,
+            int(w),
+            int(h),
+            bool(learn_static_mask),
+            bool(eff_3frame),
+            hist_in,
+            head_in,
+            count_in,
+            float(dt_ms),
+        )
+        if static_mask is not None and learn_static_mask:
+            static_mask[:, :] = np.asarray(mask_out, dtype=np.uint8).reshape((h, w))
+        if flicker_state is not None:
+            flicker_state.luma_delta_hist[:] = np.asarray(hist_out, dtype=np.float32)[:OPTICAL_FLICKER_HISTORY]
+            flicker_state.hist_head = int(head_out)
+            flicker_state.hist_count = int(count_out)
+        is_optical_uncertain = (
+            not math.isfinite(mean_luma_clean)
+            or not math.isfinite(edge_contrast)
+            or mean_luma_clean < MIN_VALID_LUMA
+            or mean_luma_clean > MAX_VALID_LUMA
+            or edge_contrast < MIN_VALID_EDGE_CONTRAST
+        )
+        return RadonRopeResult(
+            streak_energy=float(streak_energy),
+            raw_diff_energy=float(raw_diff_energy),
+            mean_luma=float(mean_luma_clean),
+            edge_contrast=float(edge_contrast),
+            flicker_ratio=float(flicker_ratio),
+            is_flicker_suppressed=bool(is_flicker_suppressed),
+            is_broad_band=bool(broad_band),
+            best_slope=int(best_slope),
+            is_optical_uncertain=bool(is_optical_uncertain),
+        )
 
     # 1. Mean luma, edge contrast, and optional 4-neighbor static floor grout learning
     curr_mean = float(np.mean(cur, dtype=np.float64))

@@ -9,6 +9,7 @@ import com.jumpropeai.ai.BodyLandmark
 import com.jumpropeai.ai.PoseFrame
 import com.jumpropeai.ai.signal.FeatureFrame
 import com.jumpropeai.debug.DevBlackBox
+import com.jumpropeai.nativebridge.JumpvexNativeBridge
 import com.jumpropeai.video.VideoContentFingerprint
 import java.io.File
 import java.io.RandomAccessFile
@@ -831,26 +832,10 @@ object MiniVarOnnxRunner {
         values: FloatArray,
         topKFrac: Float = 0.35f,
         minK: Int = 2
-    ): Float? {
-        val valid = values.filter { it.isFinite() }.map { it.coerceIn(0f, 1f) }.sortedDescending()
-        if (valid.isEmpty()) return null
-        val frac = if (topKFrac.isFinite()) topKFrac.coerceIn(0.01f, 1f) else 0.35f
-        val k = max(1, min(valid.size, max(minK.coerceAtLeast(1), kotlin.math.ceil(valid.size * frac.toDouble()).toInt())))
-        var sum = 0.0
-        for (i in 0 until k) {
-            sum += valid[i]
-        }
-        return (sum / k.toDouble()).toFloat().coerceIn(0f, 1f)
-    }
+    ): Float? = JumpvexNativeBridge.topKMeanProb(values, topKFrac, minK)
 
-    internal fun trimmedMeanProb(values: FloatArray): Float? {
-        val valid = values.filter { it.isFinite() }.map { it.coerceIn(0f, 1f) }.sorted()
-        if (valid.isEmpty()) return null
-        if (valid.size <= 3) return valid.average().toFloat()
-        val trim = max(1, valid.size / 6)
-        val sub = valid.subList(trim, (valid.size - trim).coerceAtLeast(trim + 1))
-        return sub.average().toFloat().coerceIn(0f, 1f)
-    }
+    internal fun trimmedMeanProb(values: FloatArray): Float? =
+        JumpvexNativeBridge.trimmedMeanProb(values)
 }
 
 /**
@@ -883,99 +868,97 @@ object MiniVarDecisionGate {
         val cEars = if (audioConfidence.isFinite()) audioConfidence.coerceIn(0f, 1f) else 0f
         val hasAudibleEars = whipProb != null && whipProb.isFinite() && cEars > 0.05f
 
-        val activeRefs = 1 + (if (hasEyes) 1 else 0) + (if (hasAudibleEars) 1 else 0)
-        if (!meta.miniVarEnabled || (!hasEyes && !hasAudibleEars)) {
-            val earlyStatus = if (globalGateVeto) MiniVarStatus.ROPELESS_VETO else MiniVarStatus.POSE_ONLY
-            val earlyFused = if (globalGateVeto) min(pPose, validGate!!) else pPose
-            val earlyReason = if (globalGateVeto) {
+        val gate = JumpvexNativeBridge.evaluateMiniVarGate(
+            poseProb = pPose,
+            handleProb = handleProb,
+            eyeScaleConfidence = cEyes,
+            whipProb = whipProb,
+            audioConfidence = cEars,
+            globalGateProb = validGate,
+            miniVarEnabled = meta.miniVarEnabled,
+            ropelessVetoThreshold = meta.miniVarRopelessVetoThreshold,
+            minEyeScaleConfidence = meta.miniVarMinEyeScaleConfidence,
+            maxEarsForVeto = meta.miniVarMaxEarsForVeto,
+            strongEyesOverrideThreshold = meta.miniVarStrongEyesOverrideThreshold,
+            strongEyesOverrideMinScale = meta.miniVarStrongEyesOverrideMinScale,
+            studioGlobalGateThreshold = meta.studioGlobalGateThreshold,
+            strongEyesPositiveShield = meta.miniVarStrongEyesPositiveShield,
+            strongEyesPositiveShieldMinScale = meta.miniVarStrongEyesPositiveShieldMinScale,
+            strongEyesPositiveShieldMinGate = meta.miniVarStrongEyesPositiveShieldMinGate
+        )
+        val status = when (gate.statusCode) {
+            JumpvexNativeBridge.MINIVAR_STATUS_ROPELESS_VETO -> MiniVarStatus.ROPELESS_VETO
+            JumpvexNativeBridge.MINIVAR_STATUS_VERIFIED -> MiniVarStatus.VERIFIED
+            else -> MiniVarStatus.POSE_ONLY
+        }
+        val reason = when (gate.reasonCode) {
+            JumpvexNativeBridge.MINIVAR_REASON_DUAL_VETO ->
+                "Dual Veto: clip-level gatekeeper and wrist vision confirm non-skipping clip"
+            JumpvexNativeBridge.MINIVAR_REASON_GLOBAL_GATE_VETO ->
                 "Global Gatekeeper Veto: clip-level motion does not match active jump rope"
-            } else {
-                ""
-            }
+            JumpvexNativeBridge.MINIVAR_REASON_EYES_STRONG_OVERRIDE ->
+                "Ropeless Veto: strong close-up eyes confirm no handle (overrides audio)"
+            JumpvexNativeBridge.MINIVAR_REASON_EYES_EARS_VETO ->
+                "Ropeless Veto: no handle visible and no rope whip audio"
+            JumpvexNativeBridge.MINIVAR_REASON_EYES_ONLY_VETO ->
+                "Ropeless Veto: no rope handle visible at wrists"
+            else -> ""
+        }
+        if (!meta.miniVarEnabled || (!hasEyes && !hasAudibleEars)) {
             if (DevBlackBox.isEnabled) {
                 DevBlackBox.log(
                     pipe = "AI",
                     event = "minivar_formula_eval",
                     details = mapOf(
                         "path" to "POSE_ONLY",
-                        "status" to earlyStatus.name,
+                        "status" to status.name,
                         "miniVarEnabled" to meta.miniVarEnabled,
-                        "triggerVeto" to globalGateVeto,
+                        "triggerVeto" to gate.ropelessVeto,
                         "pPose" to pPose,
                         "cEyes" to cEyes,
                         "cEars" to cEars,
-                        "fused" to earlyFused,
+                        "fused" to gate.fusedFinal,
                         "globalGateProb" to (validGate ?: -1f),
                         "globalGateThr" to meta.studioGlobalGateThreshold,
-                        "globalGateVeto" to globalGateVeto,
+                        "globalGateVeto" to gate.globalGateVeto,
                         "crops" to cropsSampled,
                         "audioWins" to audioWindowsSampled,
                         "usedCache" to usedCache,
-                        "reason" to earlyReason
+                        "reason" to reason
                     )
                 )
             }
             return MiniVarSummary(
-                status = earlyStatus,
+                status = status,
                 poseProb = pPose,
                 handleProb = handleProb?.takeIf { it.isFinite() }?.coerceIn(0f, 1f),
                 eyeScaleConfidence = cEyes,
                 whipProb = whipProb?.takeIf { it.isFinite() }?.coerceIn(0f, 1f),
                 audioConfidence = cEars,
-                fusedProb = earlyFused,
-                activeReferees = 1,
-                ropelessVeto = globalGateVeto,
+                fusedProb = gate.fusedFinal,
+                activeReferees = gate.activeRefs,
+                ropelessVeto = gate.ropelessVeto,
                 cropsSampled = cropsSampled,
                 audioWindowsSampled = audioWindowsSampled,
                 usedCache = usedCache,
-                vetoReason = earlyReason,
+                vetoReason = reason,
                 globalGateProb = validGate
             )
         }
-
         val pEyes = if (hasEyes) handleProb!!.coerceIn(0f, 1f) else 0.5f
         val pEars = if (hasAudibleEars) whipProb!!.coerceIn(0f, 1f) else 0.5f
-
-        val wPose = BASE_W_POSE
-        val wEyes = if (hasEyes) BASE_W_EYES * max(MIN_EYES_FLOOR, cEyes) else 0f
-        val wEars = if (hasAudibleEars) BASE_W_EARS * cEars else 0f
-        val totalW = max(1e-5f, wPose + wEyes + wEars)
-        val fused = ((wPose * pPose + wEyes * pEyes + wEars * pEars) / totalW).coerceIn(0f, 1f)
-
-        val eyesClearRopeless = hasEyes &&
-            pEyes <= meta.miniVarRopelessVetoThreshold &&
-            cEyes >= meta.miniVarMinEyeScaleConfidence
-        val earsAgreeOrUnavailable = !hasAudibleEars || pEars <= meta.miniVarMaxEarsForVeto
-        val strongEyesOverride = hasEyes &&
-            pEyes <= meta.miniVarStrongEyesOverrideThreshold &&
-            cEyes >= meta.miniVarStrongEyesOverrideMinScale
-        val eyesVeto = eyesClearRopeless && (earsAgreeOrUnavailable || strongEyesOverride)
-        val strongEyesPositiveShield = hasEyes &&
-            pEyes >= meta.miniVarStrongEyesPositiveShield &&
-            cEyes >= meta.miniVarStrongEyesPositiveShieldMinScale &&
-            validGate != null &&
-            validGate >= meta.miniVarStrongEyesPositiveShieldMinGate
-        val effectiveGlobalGateVeto = globalGateVeto && !strongEyesPositiveShield
-        val triggerVeto = effectiveGlobalGateVeto || eyesVeto
-
-        val status = if (triggerVeto) MiniVarStatus.ROPELESS_VETO else MiniVarStatus.VERIFIED
-        val reason = if (triggerVeto) {
-            when {
-                effectiveGlobalGateVeto && eyesVeto ->
-                    "Dual Veto: clip-level gatekeeper and wrist vision confirm non-skipping clip"
-                effectiveGlobalGateVeto ->
-                    "Global Gatekeeper Veto: clip-level motion does not match active jump rope"
-                hasAudibleEars && !earsAgreeOrUnavailable && strongEyesOverride ->
-                    "Ropeless Veto: strong close-up eyes confirm no handle (overrides audio)"
-                hasAudibleEars ->
-                    "Ropeless Veto: no handle visible and no rope whip audio"
-                else ->
-                    "Ropeless Veto: no rope handle visible at wrists"
-            }
-        } else {
-            ""
-        }
-        val finalFused = if (effectiveGlobalGateVeto) min(fused, validGate!!) else fused
+        val activeRefs = gate.activeRefs
+        val wPose = gate.wPose
+        val wEyes = gate.wEyes
+        val wEars = gate.wEars
+        val totalW = gate.totalW
+        val fused = gate.fusedRaw
+        val finalFused = gate.fusedFinal
+        val triggerVeto = gate.ropelessVeto
+        val eyesClearRopeless = gate.eyesClearRopeless
+        val earsAgreeOrUnavailable = gate.earsAgreeOrUnavail
+        val strongEyesOverride = gate.strongEyesOverride
+        val eyesVeto = gate.eyesVeto
         if (DevBlackBox.isEnabled) {
             DevBlackBox.log(
                 pipe = "AI",
@@ -1001,6 +984,7 @@ object MiniVarDecisionGate {
                     "eyesClearRopeless" to eyesClearRopeless,
                     "earsAgreeOrUnavail" to earsAgreeOrUnavailable,
                     "strongEyesOverride" to strongEyesOverride,
+                    "strongEyesPositiveShield" to gate.strongEyesPositiveShield,
                     "eyesVeto" to eyesVeto,
                     "crops" to cropsSampled,
                     "audioWins" to audioWindowsSampled,

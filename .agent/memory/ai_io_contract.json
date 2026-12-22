@@ -331,7 +331,11 @@
       "nativeRopePhaseKalmanStepDirect",
       "nativeYuv420ToYAndArgbDirect",
       "nativeDualPathSuperFluxSfmDirect",
-      "nativeSparseLkTrack"
+      "nativeSparseLkTrack",
+      "nativeAggregateChunkGateProb",
+      "nativeTopKMeanProbDirect",
+      "nativeTrimmedMeanProbDirect",
+      "nativeEvaluateMiniVarGateDirect"
     ]
   },
   "wiring_policy": {

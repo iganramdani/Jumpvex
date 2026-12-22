@@ -27,13 +27,27 @@ import os
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 
 import numpy as np
 
 PIPE_DIR = Path(__file__).resolve().parent
 if str(PIPE_DIR) not in sys.path:
     sys.path.insert(0, str(PIPE_DIR))
+
+try:
+    import jumpvex_core as _jumpvex_core  # type: ignore[import-not-found]
+except Exception:
+    _jumpvex_core = None
+
+_MINIVAR_REASON_MAP = {
+    0: "",
+    1: "dual_veto",
+    2: "global_gate_veto",
+    3: "eyes_strong_override",
+    4: "eyes_veto",
+    5: "eyes_veto",
+}
 
 
 # Mirror of MiniVarPanel.kt constants & TemporalCore.kt ModelCalibrationMeta defaults
@@ -57,9 +71,8 @@ class DualVetoConfig:
     mini_var_strong_eyes_positive_shield_min_gate: float = 0.30
 
 
-def aggregate_chunk_gate_prob(weighted_sum: float, weight_total: int) -> float | None:
-    """Bit-exact mirror of StudioOnnxTemporalCore.aggregateChunkGateProb."""
-    if weight_total <= 0:
+def _aggregate_chunk_gate_prob_py(weighted_sum: float, weight_total: int) -> float | None:
+    if weight_total <= 0 or not math.isfinite(float(weighted_sum)):
         return None
     avg = float(weighted_sum) / float(weight_total)
     if not math.isfinite(avg):
@@ -67,12 +80,19 @@ def aggregate_chunk_gate_prob(weighted_sum: float, weight_total: int) -> float |
     return max(0.0, min(1.0, avg))
 
 
-def top_k_mean_prob(
+def aggregate_chunk_gate_prob(weighted_sum: float, weight_total: int) -> float | None:
+    """Single-source Studio chunk gate aggregator (Rust PyO3 first, pure-Python fallback)."""
+    if _jumpvex_core is not None and hasattr(_jumpvex_core, "py_aggregate_chunk_gate_prob"):
+        val = _jumpvex_core.py_aggregate_chunk_gate_prob(float(weighted_sum), int(weight_total))
+        return None if val is None else float(val)
+    return _aggregate_chunk_gate_prob_py(weighted_sum, weight_total)
+
+
+def _top_k_mean_prob_py(
     values: Sequence[float],
     topk_frac: float = 0.35,
     topk_min: int = 2,
 ) -> float | None:
-    """Bit-exact mirror of MiniVarOnnxRunner.topKMeanProb and jgt_referee2_wrist_handle.py."""
     valid = sorted(
         (max(0.0, min(1.0, float(v))) for v in values if math.isfinite(float(v))),
         reverse=True,
@@ -84,6 +104,41 @@ def top_k_mean_prob(
     return max(0.0, min(1.0, sum(valid[:k]) / float(k)))
 
 
+def top_k_mean_prob(
+    values: Sequence[float],
+    topk_frac: float = 0.35,
+    topk_min: int = 2,
+) -> float | None:
+    """Single-source Ref2 Eyes Top-K pooling (Rust PyO3 first, pure-Python fallback)."""
+    if _jumpvex_core is not None and hasattr(_jumpvex_core, "py_top_k_mean_prob"):
+        val = _jumpvex_core.py_top_k_mean_prob(
+            [float(v) for v in values],
+            float(topk_frac),
+            max(1, int(topk_min)),
+        )
+        return None if val is None else float(val)
+    return _top_k_mean_prob_py(values, topk_frac=topk_frac, topk_min=topk_min)
+
+
+def _trimmed_mean_prob_py(values: Sequence[float]) -> float | None:
+    valid = sorted(max(0.0, min(1.0, float(v))) for v in values if math.isfinite(float(v)))
+    if not valid:
+        return None
+    if len(valid) <= 3:
+        return max(0.0, min(1.0, sum(valid) / float(len(valid))))
+    trim = max(1, len(valid) // 6)
+    sub = valid[trim : max(trim + 1, len(valid) - trim)]
+    return max(0.0, min(1.0, sum(sub) / float(len(sub))))
+
+
+def trimmed_mean_prob(values: Sequence[float]) -> float | None:
+    """Single-source Ref3 Ears 1/6-trimmed pooling (Rust PyO3 first, pure-Python fallback)."""
+    if _jumpvex_core is not None and hasattr(_jumpvex_core, "py_trimmed_mean_prob"):
+        val = _jumpvex_core.py_trimmed_mean_prob([float(v) for v in values])
+        return None if val is None else float(val)
+    return _trimmed_mean_prob_py(values)
+
+
 def evaluate_mini_var_dual_veto(
     pose_prob: float,
     handle_prob: float | None = None,
@@ -93,7 +148,58 @@ def evaluate_mini_var_dual_veto(
     global_gate_prob: float | None = None,
     cfg: DualVetoConfig | None = None,
 ) -> dict[str, Any]:
-    """Bit-exact mirror of MiniVarDecisionGate.evaluate in MiniVarPanel.kt."""
+    """Single-source Mini-VAR Dual-Veto Gate (Rust PyO3 first, pure-Python fallback)."""
+    c = cfg or DualVetoConfig()
+    if _jumpvex_core is not None and hasattr(_jumpvex_core, "py_evaluate_mini_var_gate"):
+        ropeless_veto, eff_global_veto, eyes_veto, fused_final, valid_gate, reason_code, _active_refs = (
+            _jumpvex_core.py_evaluate_mini_var_gate(
+                float(pose_prob),
+                None if handle_prob is None else float(handle_prob),
+                float(eye_scale_confidence),
+                None if whip_prob is None else float(whip_prob),
+                float(audio_confidence),
+                None if global_gate_prob is None else float(global_gate_prob),
+                bool(c.mini_var_enabled),
+                float(c.mini_var_ropeless_veto_threshold),
+                float(c.mini_var_min_eye_scale_confidence),
+                float(c.mini_var_max_ears_for_veto),
+                float(c.mini_var_strong_eyes_override_threshold),
+                float(c.mini_var_strong_eyes_override_min_scale),
+                float(c.studio_global_gate_threshold),
+                float(c.mini_var_strong_eyes_positive_shield),
+                float(c.mini_var_strong_eyes_positive_shield_min_scale),
+                float(c.mini_var_strong_eyes_positive_shield_min_gate),
+            )
+        )
+        return {
+            "ropeless_veto": bool(ropeless_veto),
+            "global_gate_veto": bool(eff_global_veto),
+            "eyes_veto": bool(eyes_veto),
+            "fused_prob": round(float(fused_final), 5),
+            "global_gate_prob": round(float(valid_gate), 5) if valid_gate is not None else None,
+            "reason": _MINIVAR_REASON_MAP.get(int(reason_code), ""),
+        }
+    return _evaluate_mini_var_dual_veto_py(
+        pose_prob=pose_prob,
+        handle_prob=handle_prob,
+        eye_scale_confidence=eye_scale_confidence,
+        whip_prob=whip_prob,
+        audio_confidence=audio_confidence,
+        global_gate_prob=global_gate_prob,
+        cfg=c,
+    )
+
+
+def _evaluate_mini_var_dual_veto_py(
+    pose_prob: float,
+    handle_prob: float | None = None,
+    eye_scale_confidence: float = 0.0,
+    whip_prob: float | None = None,
+    audio_confidence: float = 0.0,
+    global_gate_prob: float | None = None,
+    cfg: DualVetoConfig | None = None,
+) -> dict[str, Any]:
+    """Pure-Python fallback mirroring MiniVarDecisionGate.evaluate in MiniVarPanel.kt."""
     c = cfg or DualVetoConfig()
     p_pose = max(0.0, min(1.0, float(pose_prob))) if math.isfinite(float(pose_prob)) else 0.5
     valid_gate: float | None = None

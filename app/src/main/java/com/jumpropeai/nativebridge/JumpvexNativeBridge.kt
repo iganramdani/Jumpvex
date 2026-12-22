@@ -81,6 +81,46 @@ object JumpvexNativeBridge {
     private val lkPtsDirect: ThreadLocal<ByteBuffer?> = ThreadLocal()
     private val lkOutXYDirect: ThreadLocal<ByteBuffer?> = ThreadLocal()
     private val lkOutStatusDirect: ThreadLocal<ByteBuffer?> = ThreadLocal()
+    const val MINIVAR_STATUS_POSE_ONLY = 0
+    const val MINIVAR_STATUS_VERIFIED = 1
+    const val MINIVAR_STATUS_ROPELESS_VETO = 2
+    const val MINIVAR_REASON_NONE = 0
+    const val MINIVAR_REASON_DUAL_VETO = 1
+    const val MINIVAR_REASON_GLOBAL_GATE_VETO = 2
+    const val MINIVAR_REASON_EYES_STRONG_OVERRIDE = 3
+    const val MINIVAR_REASON_EYES_EARS_VETO = 4
+    const val MINIVAR_REASON_EYES_ONLY_VETO = 5
+    private const val MINIVAR_POOL_STACK_CAP = 256
+    private const val MINIVAR_GATE_PARAM_FLOATS = 16
+    private const val MINIVAR_GATE_OUT_FLOATS = 16
+    private val miniVarPoolDirect: ThreadLocal<ByteBuffer> = ThreadLocal.withInitial {
+        ByteBuffer.allocateDirect(MINIVAR_POOL_STACK_CAP * 4).order(ByteOrder.LITTLE_ENDIAN)
+    }
+    private val miniVarParamsDirect: ThreadLocal<ByteBuffer> = ThreadLocal.withInitial {
+        ByteBuffer.allocateDirect(MINIVAR_GATE_PARAM_FLOATS * 4).order(ByteOrder.LITTLE_ENDIAN)
+    }
+    private val miniVarOutDirect: ThreadLocal<ByteBuffer> = ThreadLocal.withInitial {
+        ByteBuffer.allocateDirect(MINIVAR_GATE_OUT_FLOATS * 4).order(ByteOrder.LITTLE_ENDIAN)
+    }
+
+    data class MiniVarGateResult(
+        val statusCode: Int,
+        val reasonCode: Int,
+        val activeRefs: Int,
+        val ropelessVeto: Boolean,
+        val globalGateVeto: Boolean,
+        val eyesVeto: Boolean,
+        val eyesClearRopeless: Boolean,
+        val earsAgreeOrUnavail: Boolean,
+        val strongEyesOverride: Boolean,
+        val strongEyesPositiveShield: Boolean,
+        val fusedRaw: Float,
+        val fusedFinal: Float,
+        val wPose: Float,
+        val wEyes: Float,
+        val wEars: Float,
+        val totalW: Float
+    )
 
     init {
         try {
@@ -1654,5 +1694,248 @@ object JumpvexNativeBridge {
         numPoints: Int,
         winRadius: Int,
         maxIters: Int
+    ): Int
+
+    /**
+     * Single-source frame-length weighted Studio `clip_gate_prob` aggregator (`lib.rs::aggregate_chunk_gate_prob`).
+     */
+    fun aggregateChunkGateProb(weightedSum: Double, weightTotal: Long): Float? {
+        if (weightTotal <= 0L || !weightedSum.isFinite()) return null
+        if (isNativeLoaded.get()) {
+            val res = nativeAggregateChunkGateProb(weightedSum, weightTotal)
+            return if (res.isFinite()) res.coerceIn(0f, 1f) else null
+        }
+        val avg = (weightedSum / weightTotal.toDouble()).toFloat()
+        return if (avg.isFinite()) avg.coerceIn(0f, 1f) else null
+    }
+
+    /**
+     * Single-source Top-K fractional mean pooling for Referee 2 Eyes (`lib.rs::top_k_mean_prob`).
+     */
+    fun topKMeanProb(
+        values: FloatArray,
+        topKFrac: Float = 0.35f,
+        minK: Int = 2
+    ): Float? {
+        if (values.isEmpty()) return null
+        if (isNativeLoaded.get() && values.size <= MINIVAR_POOL_STACK_CAP) {
+            val buf = miniVarPoolDirect.get()!!
+            for (i in values.indices) {
+                buf.putFloat(i * 4, values[i])
+            }
+            val res = nativeTopKMeanProbDirect(buf, values.size, topKFrac, minK.coerceAtLeast(1))
+            return if (res.isFinite()) res.coerceIn(0f, 1f) else null
+        }
+        val valid = values.filter { it.isFinite() }.map { it.coerceIn(0f, 1f) }.sortedDescending()
+        if (valid.isEmpty()) return null
+        val frac = if (topKFrac.isFinite()) topKFrac.coerceIn(0.01f, 1f) else 0.35f
+        val ceilK = kotlin.math.ceil(valid.size * frac.toDouble()).toInt()
+        val k = kotlin.math.max(1, kotlin.math.min(valid.size, kotlin.math.max(minK.coerceAtLeast(1), ceilK)))
+        var sum = 0.0
+        for (i in 0 until k) {
+            sum += valid[i]
+        }
+        return (sum / k.toDouble()).toFloat().coerceIn(0f, 1f)
+    }
+
+    /**
+     * Single-source 1/6-trimmed mean pooling for Referee 3 Ears (`lib.rs::trimmed_mean_prob`).
+     */
+    fun trimmedMeanProb(values: FloatArray): Float? {
+        if (values.isEmpty()) return null
+        if (isNativeLoaded.get() && values.size <= MINIVAR_POOL_STACK_CAP) {
+            val buf = miniVarPoolDirect.get()!!
+            for (i in values.indices) {
+                buf.putFloat(i * 4, values[i])
+            }
+            val res = nativeTrimmedMeanProbDirect(buf, values.size)
+            return if (res.isFinite()) res.coerceIn(0f, 1f) else null
+        }
+        val valid = values.filter { it.isFinite() }.map { it.coerceIn(0f, 1f) }.sorted()
+        if (valid.isEmpty()) return null
+        if (valid.size <= 3) return valid.average().toFloat().coerceIn(0f, 1f)
+        val trim = kotlin.math.max(1, valid.size / 6)
+        val sub = valid.subList(trim, (valid.size - trim).coerceAtLeast(trim + 1))
+        return sub.average().toFloat().coerceIn(0f, 1f)
+    }
+
+    /**
+     * Single-source Mini-VAR Dual-Veto Decision Gate (`lib.rs::evaluate_mini_var_gate`).
+     */
+    fun evaluateMiniVarGate(
+        poseProb: Float,
+        handleProb: Float?,
+        eyeScaleConfidence: Float,
+        whipProb: Float?,
+        audioConfidence: Float,
+        globalGateProb: Float?,
+        miniVarEnabled: Boolean,
+        ropelessVetoThreshold: Float,
+        minEyeScaleConfidence: Float,
+        maxEarsForVeto: Float,
+        strongEyesOverrideThreshold: Float,
+        strongEyesOverrideMinScale: Float,
+        studioGlobalGateThreshold: Float,
+        strongEyesPositiveShield: Float,
+        strongEyesPositiveShieldMinScale: Float,
+        strongEyesPositiveShieldMinGate: Float
+    ): MiniVarGateResult {
+        if (isNativeLoaded.get()) {
+            val pBuf = miniVarParamsDirect.get()!!
+            val oBuf = miniVarOutDirect.get()!!
+            pBuf.putFloat(0 * 4, poseProb)
+            pBuf.putFloat(1 * 4, handleProb ?: Float.NaN)
+            pBuf.putFloat(2 * 4, eyeScaleConfidence)
+            pBuf.putFloat(3 * 4, whipProb ?: Float.NaN)
+            pBuf.putFloat(4 * 4, audioConfidence)
+            pBuf.putFloat(5 * 4, globalGateProb ?: Float.NaN)
+            pBuf.putFloat(6 * 4, ropelessVetoThreshold)
+            pBuf.putFloat(7 * 4, minEyeScaleConfidence)
+            pBuf.putFloat(8 * 4, maxEarsForVeto)
+            pBuf.putFloat(9 * 4, strongEyesOverrideThreshold)
+            pBuf.putFloat(10 * 4, strongEyesOverrideMinScale)
+            pBuf.putFloat(11 * 4, studioGlobalGateThreshold)
+            pBuf.putFloat(12 * 4, strongEyesPositiveShield)
+            pBuf.putFloat(13 * 4, strongEyesPositiveShieldMinScale)
+            pBuf.putFloat(14 * 4, strongEyesPositiveShieldMinGate)
+            pBuf.putFloat(15 * 4, 0f)
+            val rc = nativeEvaluateMiniVarGateDirect(pBuf, miniVarEnabled, oBuf)
+            if (rc >= 0) {
+                return MiniVarGateResult(
+                    statusCode = oBuf.getFloat(0 * 4).toInt(),
+                    reasonCode = oBuf.getFloat(1 * 4).toInt(),
+                    activeRefs = oBuf.getFloat(2 * 4).toInt(),
+                    ropelessVeto = oBuf.getFloat(3 * 4) > 0.5f,
+                    globalGateVeto = oBuf.getFloat(4 * 4) > 0.5f,
+                    eyesVeto = oBuf.getFloat(5 * 4) > 0.5f,
+                    eyesClearRopeless = oBuf.getFloat(6 * 4) > 0.5f,
+                    earsAgreeOrUnavail = oBuf.getFloat(7 * 4) > 0.5f,
+                    strongEyesOverride = oBuf.getFloat(8 * 4) > 0.5f,
+                    strongEyesPositiveShield = oBuf.getFloat(9 * 4) > 0.5f,
+                    fusedRaw = oBuf.getFloat(10 * 4),
+                    fusedFinal = oBuf.getFloat(11 * 4),
+                    wPose = oBuf.getFloat(12 * 4),
+                    wEyes = oBuf.getFloat(13 * 4),
+                    wEars = oBuf.getFloat(14 * 4),
+                    totalW = oBuf.getFloat(15 * 4)
+                )
+            }
+        }
+        // Pure-Kotlin JVM fallback mirroring lib.rs::evaluate_mini_var_gate bit-for-bit
+        val pPose = if (poseProb.isFinite()) poseProb.coerceIn(0f, 1f) else 0.5f
+        val validGate = globalGateProb?.takeIf { it.isFinite() }?.coerceIn(0f, 1f)
+        val globalGateVeto = validGate != null && validGate < studioGlobalGateThreshold
+        val hasEyes = handleProb != null && handleProb.isFinite()
+        val cEyes = if (eyeScaleConfidence.isFinite()) eyeScaleConfidence.coerceIn(0f, 1f) else 0f
+        val cEars = if (audioConfidence.isFinite()) audioConfidence.coerceIn(0f, 1f) else 0f
+        val hasAudibleEars = whipProb != null && whipProb.isFinite() && cEars > 0.05f
+        val activeRefs = 1 + (if (hasEyes) 1 else 0) + (if (hasAudibleEars) 1 else 0)
+
+        if (!miniVarEnabled || (!hasEyes && !hasAudibleEars)) {
+            val earlyStatus = if (globalGateVeto) MINIVAR_STATUS_ROPELESS_VETO else MINIVAR_STATUS_POSE_ONLY
+            val earlyFused = if (globalGateVeto) kotlin.math.min(pPose, validGate!!) else pPose
+            val earlyReason = if (globalGateVeto) MINIVAR_REASON_GLOBAL_GATE_VETO else MINIVAR_REASON_NONE
+            return MiniVarGateResult(
+                statusCode = earlyStatus,
+                reasonCode = earlyReason,
+                activeRefs = 1,
+                ropelessVeto = globalGateVeto,
+                globalGateVeto = globalGateVeto,
+                eyesVeto = false,
+                eyesClearRopeless = false,
+                earsAgreeOrUnavail = true,
+                strongEyesOverride = false,
+                strongEyesPositiveShield = false,
+                fusedRaw = pPose,
+                fusedFinal = earlyFused,
+                wPose = 0.45f,
+                wEyes = 0f,
+                wEars = 0f,
+                totalW = 0.45f
+            )
+        }
+
+        val pEyes = if (hasEyes) handleProb!!.coerceIn(0f, 1f) else 0.5f
+        val pEars = if (hasAudibleEars) whipProb!!.coerceIn(0f, 1f) else 0.5f
+        val wPose = 0.45f
+        val wEyes = if (hasEyes) 0.35f * kotlin.math.max(0.20f, cEyes) else 0f
+        val wEars = if (hasAudibleEars) 0.20f * cEars else 0f
+        val totalW = kotlin.math.max(1e-5f, wPose + wEyes + wEars)
+        val fused = ((wPose * pPose + wEyes * pEyes + wEars * pEars) / totalW).coerceIn(0f, 1f)
+
+        val eyesClearRopeless = hasEyes &&
+            pEyes <= ropelessVetoThreshold &&
+            cEyes >= minEyeScaleConfidence
+        val earsAgreeOrUnavail = !hasAudibleEars || pEars <= maxEarsForVeto
+        val strongEyesOverride = hasEyes &&
+            pEyes <= strongEyesOverrideThreshold &&
+            cEyes >= strongEyesOverrideMinScale
+        val eyesVeto = eyesClearRopeless && (earsAgreeOrUnavail || strongEyesOverride)
+        val strongEyesPositiveShield = hasEyes &&
+            pEyes >= strongEyesPositiveShield &&
+            cEyes >= strongEyesPositiveShieldMinScale &&
+            validGate != null &&
+            validGate >= strongEyesPositiveShieldMinGate
+        val effectiveGlobalGateVeto = globalGateVeto && !strongEyesPositiveShield
+        val triggerVeto = effectiveGlobalGateVeto || eyesVeto
+
+        val statusCode = if (triggerVeto) MINIVAR_STATUS_ROPELESS_VETO else MINIVAR_STATUS_VERIFIED
+        val reasonCode = if (triggerVeto) {
+            when {
+                effectiveGlobalGateVeto && eyesVeto -> MINIVAR_REASON_DUAL_VETO
+                effectiveGlobalGateVeto -> MINIVAR_REASON_GLOBAL_GATE_VETO
+                hasAudibleEars && !earsAgreeOrUnavail && strongEyesOverride -> MINIVAR_REASON_EYES_STRONG_OVERRIDE
+                hasAudibleEars -> MINIVAR_REASON_EYES_EARS_VETO
+                else -> MINIVAR_REASON_EYES_ONLY_VETO
+            }
+        } else {
+            MINIVAR_REASON_NONE
+        }
+        val finalFused = if (effectiveGlobalGateVeto) kotlin.math.min(fused, validGate!!) else fused
+        return MiniVarGateResult(
+            statusCode = statusCode,
+            reasonCode = reasonCode,
+            activeRefs = activeRefs,
+            ropelessVeto = triggerVeto,
+            globalGateVeto = effectiveGlobalGateVeto,
+            eyesVeto = eyesVeto,
+            eyesClearRopeless = eyesClearRopeless,
+            earsAgreeOrUnavail = earsAgreeOrUnavail,
+            strongEyesOverride = strongEyesOverride,
+            strongEyesPositiveShield = strongEyesPositiveShield,
+            fusedRaw = fused,
+            fusedFinal = finalFused,
+            wPose = wPose,
+            wEyes = wEyes,
+            wEars = wEars,
+            totalW = totalW
+        )
+    }
+
+    @JvmStatic
+    private external fun nativeAggregateChunkGateProb(
+        weightedSum: Double,
+        weightTotal: Long
+    ): Float
+
+    @JvmStatic
+    private external fun nativeTopKMeanProbDirect(
+        valuesBuf: ByteBuffer,
+        count: Int,
+        topKFrac: Float,
+        minK: Int
+    ): Float
+
+    @JvmStatic
+    private external fun nativeTrimmedMeanProbDirect(
+        valuesBuf: ByteBuffer,
+        count: Int
+    ): Float
+
+    @JvmStatic
+    private external fun nativeEvaluateMiniVarGateDirect(
+        paramsBuf: ByteBuffer,
+        miniVarEnabled: Boolean,
+        outBuf: ByteBuffer
     ): Int
 }

@@ -5,6 +5,7 @@ import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
 import ai.onnxruntime.TensorInfo
 import com.jumpropeai.ai.signal.FeatureFrame
+import com.jumpropeai.nativebridge.JumpvexNativeBridge
 import java.io.InputStream
 import java.nio.FloatBuffer
 import kotlin.math.min
@@ -56,11 +57,8 @@ class StudioOnnxTemporalCore private constructor(
          * chunks on >30s videos cannot overwhelm the dominant clip body while remaining identical
          * to the single chunk output on <=30s clips.
          */
-        internal fun aggregateChunkGateProb(weightedSum: Double, weightTotal: Long): Float? {
-            if (weightTotal <= 0L) return null
-            val avg = (weightedSum / weightTotal.toDouble()).toFloat()
-            return if (avg.isFinite()) avg.coerceIn(0f, 1f) else null
-        }
+        internal fun aggregateChunkGateProb(weightedSum: Double, weightTotal: Long): Float? =
+            JumpvexNativeBridge.aggregateChunkGateProb(weightedSum, weightTotal)
 
         /**
          * [AI-12] Validates the 8-byte `channel_schema_sha256` prefix from `model_meta.json`

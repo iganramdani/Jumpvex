@@ -204,6 +204,31 @@ class TestEvalDualVetoParity(unittest.TestCase):
         self.assertIsNone(dvp.top_k_mean_prob([]))
         self.assertIsNone(dvp.top_k_mean_prob([float("nan"), float("inf")]))
 
+    def test_trimmed_mean_and_rust_pyo3_parity(self) -> None:
+        vals = [0.0, 0.1, 0.2, 0.3, 0.4, 1.0]
+        self.assertAlmostEqual(dvp.trimmed_mean_prob(vals), 0.25, places=5)
+        self.assertIsNone(dvp.trimmed_mean_prob([]))
+        if dvp._jumpvex_core is not None:
+            self.assertAlmostEqual(
+                dvp.top_k_mean_prob(vals),
+                dvp._top_k_mean_prob_py(vals),
+                places=5,
+            )
+            self.assertAlmostEqual(
+                dvp.trimmed_mean_prob(vals),
+                dvp._trimmed_mean_prob_py(vals),
+                places=5,
+            )
+            self.assertAlmostEqual(
+                dvp.aggregate_chunk_gate_prob(450.0, 500),
+                dvp._aggregate_chunk_gate_prob_py(450.0, 500),
+                places=5,
+            )
+            cfg = dvp.DualVetoConfig(mini_var_strong_eyes_positive_shield=0.85)
+            rs_res = dvp.evaluate_mini_var_dual_veto(0.90, 0.9955, 0.85, 0.20, 0.40, 0.40, cfg=cfg)
+            py_res = dvp._evaluate_mini_var_dual_veto_py(0.90, 0.9955, 0.85, 0.20, 0.40, 0.40, cfg=cfg)
+            self.assertEqual(rs_res, py_res)
+
 
 if __name__ == "__main__":
     unittest.main()

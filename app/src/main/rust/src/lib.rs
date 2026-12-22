@@ -891,6 +891,7 @@ pub struct OpticalRoiRadonResult {
     pub edge_contrast: f32,
     pub flicker_ratio: f32,
     pub is_flicker_suppressed: bool,
+    pub is_broad_band: bool,
     pub best_slope: i32,
 }
 
@@ -1136,6 +1137,7 @@ pub fn evaluate_optical_roi_radon_3frame(
         edge_contrast,
         flicker_ratio,
         is_flicker_suppressed,
+        is_broad_band: broad_band,
         best_slope: if is_flicker_suppressed { 0 } else { best_slope },
     }
 }
@@ -1585,6 +1587,359 @@ pub fn sparse_lk_track_points(
 }
 
 // ============================================================================
+// [AI-PARITY] Single-Source Mini-VAR Pooling, Decision Gate & Studio Chunk Gate
+// ============================================================================
+pub const MINIVAR_BASE_W_POSE: f32 = 0.45;
+pub const MINIVAR_BASE_W_EYES: f32 = 0.35;
+pub const MINIVAR_BASE_W_EARS: f32 = 0.20;
+pub const MINIVAR_MIN_EYES_FLOOR: f32 = 0.20;
+
+pub const MINIVAR_STATUS_POSE_ONLY: i32 = 0;
+pub const MINIVAR_STATUS_VERIFIED: i32 = 1;
+pub const MINIVAR_STATUS_ROPELESS_VETO: i32 = 2;
+
+pub const MINIVAR_REASON_NONE: i32 = 0;
+pub const MINIVAR_REASON_DUAL_VETO: i32 = 1;
+pub const MINIVAR_REASON_GLOBAL_GATE_VETO: i32 = 2;
+pub const MINIVAR_REASON_EYES_STRONG_OVERRIDE: i32 = 3;
+pub const MINIVAR_REASON_EYES_EARS_VETO: i32 = 4;
+pub const MINIVAR_REASON_EYES_ONLY_VETO: i32 = 5;
+
+pub const MINIVAR_GATE_PARAM_FLOATS: usize = 16;
+pub const MINIVAR_GATE_OUT_FLOATS: usize = 16;
+const MINIVAR_POOL_STACK_CAP: usize = 256;
+
+#[derive(Clone, Copy, Debug)]
+pub struct MiniVarGateInput {
+    pub pose_prob: f32,
+    pub handle_prob: f32,        // NaN when unavailable
+    pub eye_scale_conf: f32,
+    pub whip_prob: f32,          // NaN when unavailable
+    pub audio_conf: f32,
+    pub global_gate_prob: f32,   // NaN when unavailable
+    pub mini_var_enabled: bool,
+    pub ropeless_veto_threshold: f32,
+    pub min_eye_scale_confidence: f32,
+    pub max_ears_for_veto: f32,
+    pub strong_eyes_override_threshold: f32,
+    pub strong_eyes_override_min_scale: f32,
+    pub studio_global_gate_threshold: f32,
+    pub strong_eyes_positive_shield: f32,
+    pub strong_eyes_positive_shield_min_scale: f32,
+    pub strong_eyes_positive_shield_min_gate: f32,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MiniVarGateOutput {
+    pub status_code: i32,
+    pub reason_code: i32,
+    pub active_refs: i32,
+    pub ropeless_veto: bool,
+    pub global_gate_veto: bool,
+    pub eyes_veto: bool,
+    pub eyes_clear_ropeless: bool,
+    pub ears_agree_or_unavail: bool,
+    pub strong_eyes_override: bool,
+    pub strong_eyes_positive_shield: bool,
+    pub fused_raw: f32,
+    pub fused_final: f32,
+    pub w_pose: f32,
+    pub w_eyes: f32,
+    pub w_ears: f32,
+    pub total_w: f32,
+}
+
+/// Frame-length weighted Studio chunk `clip_gate_prob` aggregator.
+/// Returns `f32::NAN` when `weight_total <= 0` or the ratio is non-finite.
+pub fn aggregate_chunk_gate_prob(weighted_sum: f64, weight_total: i64) -> f32 {
+    if weight_total <= 0 || !weighted_sum.is_finite() {
+        return f32::NAN;
+    }
+    let avg = (weighted_sum / (weight_total as f64)) as f32;
+    if avg.is_finite() {
+        avg.clamp(0.0, 1.0)
+    } else {
+        f32::NAN
+    }
+}
+
+/// Top-K fractional mean pooling for Referee 2 Eyes crops (Zero-GC for `<= 256` crops).
+/// Returns `f32::NAN` when no finite probabilities exist.
+pub fn top_k_mean_prob(values: &[f32], top_k_frac: f32, min_k: usize) -> f32 {
+    if values.is_empty() {
+        return f32::NAN;
+    }
+    let frac = if top_k_frac.is_finite() {
+        top_k_frac.clamp(0.01, 1.0)
+    } else {
+        0.35
+    };
+    let eff_min_k = min_k.max(1);
+
+    if values.len() <= MINIVAR_POOL_STACK_CAP {
+        let mut buf = [0.0f32; MINIVAR_POOL_STACK_CAP];
+        let mut n = 0usize;
+        for &v in values {
+            if v.is_finite() {
+                buf[n] = v.clamp(0.0, 1.0);
+                n += 1;
+            }
+        }
+        if n == 0 {
+            return f32::NAN;
+        }
+        // Descending insertion sort (stack-only, Zero-GC, n <= 256)
+        for i in 1..n {
+            let key = buf[i];
+            let mut j = i;
+            while j > 0 && buf[j - 1] < key {
+                buf[j] = buf[j - 1];
+                j -= 1;
+            }
+            buf[j] = key;
+        }
+        let ceil_k = ((n as f64) * (frac as f64)).ceil() as usize;
+        let k = ceil_k.max(eff_min_k).min(n).max(1);
+        let mut sum = 0.0f64;
+        for item in &buf[..k] {
+            sum += *item as f64;
+        }
+        return ((sum / (k as f64)) as f32).clamp(0.0, 1.0);
+    }
+
+    let mut valid: Vec<f32> = values
+        .iter()
+        .copied()
+        .filter(|v| v.is_finite())
+        .map(|v| v.clamp(0.0, 1.0))
+        .collect();
+    if valid.is_empty() {
+        return f32::NAN;
+    }
+    valid.sort_by(|a, b| b.total_cmp(a));
+    let n = valid.len();
+    let ceil_k = ((n as f64) * (frac as f64)).ceil() as usize;
+    let k = ceil_k.max(eff_min_k).min(n).max(1);
+    let sum: f64 = valid[..k].iter().map(|&v| v as f64).sum();
+    ((sum / (k as f64)) as f32).clamp(0.0, 1.0)
+}
+
+/// 1/6-trimmed mean pooling for Referee 3 Ears audio windows (Zero-GC for `<= 256` windows).
+/// Returns `f32::NAN` when no finite probabilities exist.
+pub fn trimmed_mean_prob(values: &[f32]) -> f32 {
+    if values.is_empty() {
+        return f32::NAN;
+    }
+    if values.len() <= MINIVAR_POOL_STACK_CAP {
+        let mut buf = [0.0f32; MINIVAR_POOL_STACK_CAP];
+        let mut n = 0usize;
+        for &v in values {
+            if v.is_finite() {
+                buf[n] = v.clamp(0.0, 1.0);
+                n += 1;
+            }
+        }
+        if n == 0 {
+            return f32::NAN;
+        }
+        // Ascending insertion sort (stack-only, Zero-GC, n <= 256)
+        for i in 1..n {
+            let key = buf[i];
+            let mut j = i;
+            while j > 0 && buf[j - 1] > key {
+                buf[j] = buf[j - 1];
+                j -= 1;
+            }
+            buf[j] = key;
+        }
+        let (start, end) = if n <= 3 {
+            (0usize, n)
+        } else {
+            let trim = (n / 6).max(1);
+            let e = (n - trim).max(trim + 1);
+            (trim, e)
+        };
+        let mut sum = 0.0f64;
+        for item in &buf[start..end] {
+            sum += *item as f64;
+        }
+        return ((sum / ((end - start) as f64)) as f32).clamp(0.0, 1.0);
+    }
+
+    let mut valid: Vec<f32> = values
+        .iter()
+        .copied()
+        .filter(|v| v.is_finite())
+        .map(|v| v.clamp(0.0, 1.0))
+        .collect();
+    if valid.is_empty() {
+        return f32::NAN;
+    }
+    valid.sort_by(|a, b| a.total_cmp(b));
+    let n = valid.len();
+    let (start, end) = if n <= 3 {
+        (0usize, n)
+    } else {
+        let trim = (n / 6).max(1);
+        let e = (n - trim).max(trim + 1);
+        (trim, e)
+    };
+    let sum: f64 = valid[start..end].iter().map(|&v| v as f64).sum();
+    ((sum / ((end - start) as f64)) as f32).clamp(0.0, 1.0)
+}
+
+/// Canonical single-source Mini-VAR Dual-Veto Decision Gate shared across Android JNI & Python PyO3.
+pub fn evaluate_mini_var_gate(input: &MiniVarGateInput) -> MiniVarGateOutput {
+    let p_pose = if input.pose_prob.is_finite() {
+        input.pose_prob.clamp(0.0, 1.0)
+    } else {
+        0.5
+    };
+    let has_gate = input.global_gate_prob.is_finite();
+    let valid_gate = if has_gate {
+        input.global_gate_prob.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let global_gate_veto = has_gate && valid_gate < input.studio_global_gate_threshold;
+    let has_eyes = input.handle_prob.is_finite();
+    let c_eyes = if input.eye_scale_conf.is_finite() {
+        input.eye_scale_conf.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let c_ears = if input.audio_conf.is_finite() {
+        input.audio_conf.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let has_audible_ears = input.whip_prob.is_finite() && c_ears > 0.05;
+    let active_refs = 1 + (if has_eyes { 1 } else { 0 }) + (if has_audible_ears { 1 } else { 0 });
+
+    if !input.mini_var_enabled || (!has_eyes && !has_audible_ears) {
+        let early_status = if global_gate_veto {
+            MINIVAR_STATUS_ROPELESS_VETO
+        } else {
+            MINIVAR_STATUS_POSE_ONLY
+        };
+        let early_fused = if global_gate_veto {
+            p_pose.min(valid_gate)
+        } else {
+            p_pose
+        };
+        let early_reason = if global_gate_veto {
+            MINIVAR_REASON_GLOBAL_GATE_VETO
+        } else {
+            MINIVAR_REASON_NONE
+        };
+        return MiniVarGateOutput {
+            status_code: early_status,
+            reason_code: early_reason,
+            active_refs: 1,
+            ropeless_veto: global_gate_veto,
+            global_gate_veto,
+            eyes_veto: false,
+            eyes_clear_ropeless: false,
+            ears_agree_or_unavail: true,
+            strong_eyes_override: false,
+            strong_eyes_positive_shield: false,
+            fused_raw: p_pose,
+            fused_final: early_fused,
+            w_pose: MINIVAR_BASE_W_POSE,
+            w_eyes: 0.0,
+            w_ears: 0.0,
+            total_w: MINIVAR_BASE_W_POSE,
+        };
+    }
+
+    let p_eyes = if has_eyes {
+        input.handle_prob.clamp(0.0, 1.0)
+    } else {
+        0.5
+    };
+    let p_ears = if has_audible_ears {
+        input.whip_prob.clamp(0.0, 1.0)
+    } else {
+        0.5
+    };
+
+    let w_pose = MINIVAR_BASE_W_POSE;
+    let w_eyes = if has_eyes {
+        MINIVAR_BASE_W_EYES * MINIVAR_MIN_EYES_FLOOR.max(c_eyes)
+    } else {
+        0.0
+    };
+    let w_ears = if has_audible_ears {
+        MINIVAR_BASE_W_EARS * c_ears
+    } else {
+        0.0
+    };
+    let total_w = (w_pose + w_eyes + w_ears).max(1e-5);
+    let fused = ((w_pose * p_pose + w_eyes * p_eyes + w_ears * p_ears) / total_w).clamp(0.0, 1.0);
+
+    let eyes_clear_ropeless = has_eyes
+        && p_eyes <= input.ropeless_veto_threshold
+        && c_eyes >= input.min_eye_scale_confidence;
+    let ears_agree_or_unavail = !has_audible_ears || p_ears <= input.max_ears_for_veto;
+    let strong_eyes_override = has_eyes
+        && p_eyes <= input.strong_eyes_override_threshold
+        && c_eyes >= input.strong_eyes_override_min_scale;
+    let eyes_veto = eyes_clear_ropeless && (ears_agree_or_unavail || strong_eyes_override);
+    let strong_eyes_positive_shield = has_eyes
+        && p_eyes >= input.strong_eyes_positive_shield
+        && c_eyes >= input.strong_eyes_positive_shield_min_scale
+        && has_gate
+        && valid_gate >= input.strong_eyes_positive_shield_min_gate;
+    let effective_global_gate_veto = global_gate_veto && !strong_eyes_positive_shield;
+    let trigger_veto = effective_global_gate_veto || eyes_veto;
+
+    let status_code = if trigger_veto {
+        MINIVAR_STATUS_ROPELESS_VETO
+    } else {
+        MINIVAR_STATUS_VERIFIED
+    };
+    let reason_code = if trigger_veto {
+        if effective_global_gate_veto && eyes_veto {
+            MINIVAR_REASON_DUAL_VETO
+        } else if effective_global_gate_veto {
+            MINIVAR_REASON_GLOBAL_GATE_VETO
+        } else if has_audible_ears && !ears_agree_or_unavail && strong_eyes_override {
+            MINIVAR_REASON_EYES_STRONG_OVERRIDE
+        } else if has_audible_ears {
+            MINIVAR_REASON_EYES_EARS_VETO
+        } else {
+            MINIVAR_REASON_EYES_ONLY_VETO
+        }
+    } else {
+        MINIVAR_REASON_NONE
+    };
+    let fused_final = if effective_global_gate_veto {
+        fused.min(valid_gate)
+    } else {
+        fused
+    };
+
+    MiniVarGateOutput {
+        status_code,
+        reason_code,
+        active_refs,
+        ropeless_veto: trigger_veto,
+        global_gate_veto: effective_global_gate_veto,
+        eyes_veto,
+        eyes_clear_ropeless,
+        ears_agree_or_unavail,
+        strong_eyes_override,
+        strong_eyes_positive_shield,
+        fused_raw: fused,
+        fused_final,
+        w_pose,
+        w_eyes,
+        w_ears,
+        total_w,
+    }
+}
+
+// ============================================================================
 // Android JNI Bindings (Package: com.jumpropeai.nativebridge) — Zero-Panic
 // ============================================================================
 #[cfg(any(feature = "android", test))]
@@ -1597,7 +1952,7 @@ fn ranges_overlap_sizes(a: usize, len_a: usize, b: usize, len_b: usize) -> bool 
 mod android_jni {
     use super::*;
     use jni::objects::{JByteBuffer, JClass};
-    use jni::sys::{jboolean, jdouble, jfloat, jint};
+    use jni::sys::{jboolean, jdouble, jfloat, jint, jlong};
     use jni::JNIEnv;
     use std::panic::catch_unwind;
 
@@ -2772,6 +3127,177 @@ mod android_jni {
         });
         res.unwrap_or(-4)
     }
+
+    #[no_mangle]
+    pub extern "system" fn Java_com_jumpropeai_nativebridge_JumpvexNativeBridge_nativeAggregateChunkGateProb(
+        _env: JNIEnv,
+        _class: JClass,
+        weighted_sum: jdouble,
+        weight_total: jlong,
+    ) -> jfloat {
+        catch_unwind(|| aggregate_chunk_gate_prob(weighted_sum, weight_total)).unwrap_or(f32::NAN)
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_com_jumpropeai_nativebridge_JumpvexNativeBridge_nativeTopKMeanProbDirect(
+        env: JNIEnv,
+        _class: JClass,
+        values_buf: JByteBuffer,
+        count: jint,
+        top_k_frac: jfloat,
+        min_k: jint,
+    ) -> jfloat {
+        if count <= 0 {
+            return f32::NAN;
+        }
+        let n = count as usize;
+        let req_bytes = match n.checked_mul(std::mem::size_of::<f32>()) {
+            Some(b) => b,
+            None => return f32::NAN,
+        };
+        let ptr = match env.get_direct_buffer_address(&values_buf) {
+            Ok(p) if !p.is_null() => p as *const u8,
+            _ => return f32::NAN,
+        };
+        if env.get_direct_buffer_capacity(&values_buf).unwrap_or(0) < req_bytes {
+            return f32::NAN;
+        }
+        let addr = ptr as usize;
+        let safe_min_k = min_k.max(1) as usize;
+        catch_unwind(|| {
+            let p = addr as *const u8;
+            if n <= MINIVAR_POOL_STACK_CAP {
+                let mut tmp = [0.0f32; MINIVAR_POOL_STACK_CAP];
+                for i in 0..n {
+                    tmp[i] = unsafe { read_le_f32(p, i) };
+                }
+                top_k_mean_prob(&tmp[..n], top_k_frac, safe_min_k)
+            } else {
+                let mut tmp = Vec::with_capacity(n);
+                for i in 0..n {
+                    tmp.push(unsafe { read_le_f32(p, i) });
+                }
+                top_k_mean_prob(&tmp, top_k_frac, safe_min_k)
+            }
+        })
+        .unwrap_or(f32::NAN)
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_com_jumpropeai_nativebridge_JumpvexNativeBridge_nativeTrimmedMeanProbDirect(
+        env: JNIEnv,
+        _class: JClass,
+        values_buf: JByteBuffer,
+        count: jint,
+    ) -> jfloat {
+        if count <= 0 {
+            return f32::NAN;
+        }
+        let n = count as usize;
+        let req_bytes = match n.checked_mul(std::mem::size_of::<f32>()) {
+            Some(b) => b,
+            None => return f32::NAN,
+        };
+        let ptr = match env.get_direct_buffer_address(&values_buf) {
+            Ok(p) if !p.is_null() => p as *const u8,
+            _ => return f32::NAN,
+        };
+        if env.get_direct_buffer_capacity(&values_buf).unwrap_or(0) < req_bytes {
+            return f32::NAN;
+        }
+        let addr = ptr as usize;
+        catch_unwind(|| {
+            let p = addr as *const u8;
+            if n <= MINIVAR_POOL_STACK_CAP {
+                let mut tmp = [0.0f32; MINIVAR_POOL_STACK_CAP];
+                for i in 0..n {
+                    tmp[i] = unsafe { read_le_f32(p, i) };
+                }
+                trimmed_mean_prob(&tmp[..n])
+            } else {
+                let mut tmp = Vec::with_capacity(n);
+                for i in 0..n {
+                    tmp.push(unsafe { read_le_f32(p, i) });
+                }
+                trimmed_mean_prob(&tmp)
+            }
+        })
+        .unwrap_or(f32::NAN)
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_com_jumpropeai_nativebridge_JumpvexNativeBridge_nativeEvaluateMiniVarGateDirect(
+        env: JNIEnv,
+        _class: JClass,
+        params_buf: JByteBuffer,
+        mini_var_enabled: jboolean,
+        out_buf: JByteBuffer,
+    ) -> jint {
+        let req_in = MINIVAR_GATE_PARAM_FLOATS * std::mem::size_of::<f32>();
+        let req_out = MINIVAR_GATE_OUT_FLOATS * std::mem::size_of::<f32>();
+        let in_ptr = match env.get_direct_buffer_address(&params_buf) {
+            Ok(p) if !p.is_null() => p as *const u8,
+            _ => return -1,
+        };
+        let out_ptr = match env.get_direct_buffer_address(&out_buf) {
+            Ok(p) if !p.is_null() => p,
+            _ => return -2,
+        };
+        if env.get_direct_buffer_capacity(&params_buf).unwrap_or(0) < req_in
+            || env.get_direct_buffer_capacity(&out_buf).unwrap_or(0) < req_out
+        {
+            return -3;
+        }
+        let in_addr = in_ptr as usize;
+        let out_addr = out_ptr as usize;
+        if ranges_overlap_sizes(in_addr, req_in, out_addr, req_out) {
+            return -5;
+        }
+        let enabled = mini_var_enabled != 0;
+        let res = catch_unwind(|| {
+            let p = in_addr as *const u8;
+            let o = out_addr as *mut u8;
+            let inp = MiniVarGateInput {
+                pose_prob: unsafe { read_le_f32(p, 0) },
+                handle_prob: unsafe { read_le_f32(p, 1) },
+                eye_scale_conf: unsafe { read_le_f32(p, 2) },
+                whip_prob: unsafe { read_le_f32(p, 3) },
+                audio_conf: unsafe { read_le_f32(p, 4) },
+                global_gate_prob: unsafe { read_le_f32(p, 5) },
+                mini_var_enabled: enabled,
+                ropeless_veto_threshold: unsafe { read_le_f32(p, 6) },
+                min_eye_scale_confidence: unsafe { read_le_f32(p, 7) },
+                max_ears_for_veto: unsafe { read_le_f32(p, 8) },
+                strong_eyes_override_threshold: unsafe { read_le_f32(p, 9) },
+                strong_eyes_override_min_scale: unsafe { read_le_f32(p, 10) },
+                studio_global_gate_threshold: unsafe { read_le_f32(p, 11) },
+                strong_eyes_positive_shield: unsafe { read_le_f32(p, 12) },
+                strong_eyes_positive_shield_min_scale: unsafe { read_le_f32(p, 13) },
+                strong_eyes_positive_shield_min_gate: unsafe { read_le_f32(p, 14) },
+            };
+            let out = evaluate_mini_var_gate(&inp);
+            unsafe {
+                write_le_f32(o, 0, out.status_code as f32);
+                write_le_f32(o, 1, out.reason_code as f32);
+                write_le_f32(o, 2, out.active_refs as f32);
+                write_le_f32(o, 3, if out.ropeless_veto { 1.0 } else { 0.0 });
+                write_le_f32(o, 4, if out.global_gate_veto { 1.0 } else { 0.0 });
+                write_le_f32(o, 5, if out.eyes_veto { 1.0 } else { 0.0 });
+                write_le_f32(o, 6, if out.eyes_clear_ropeless { 1.0 } else { 0.0 });
+                write_le_f32(o, 7, if out.ears_agree_or_unavail { 1.0 } else { 0.0 });
+                write_le_f32(o, 8, if out.strong_eyes_override { 1.0 } else { 0.0 });
+                write_le_f32(o, 9, if out.strong_eyes_positive_shield { 1.0 } else { 0.0 });
+                write_le_f32(o, 10, out.fused_raw);
+                write_le_f32(o, 11, out.fused_final);
+                write_le_f32(o, 12, out.w_pose);
+                write_le_f32(o, 13, out.w_eyes);
+                write_le_f32(o, 14, out.w_ears);
+                write_le_f32(o, 15, out.total_w);
+            }
+            out.status_code as jint
+        });
+        res.unwrap_or(-4)
+    }
 }
 
 // ============================================================================
@@ -2843,12 +3369,238 @@ mod python_bindings {
         out
     }
 
+    #[pyfunction]
+    fn py_aggregate_chunk_gate_prob(weighted_sum: f64, weight_total: i64) -> Option<f32> {
+        let v = aggregate_chunk_gate_prob(weighted_sum, weight_total);
+        if v.is_finite() { Some(v) } else { None }
+    }
+
+    #[pyfunction]
+    #[pyo3(signature = (values, top_k_frac=0.35, min_k=2))]
+    fn py_top_k_mean_prob(values: Vec<f32>, top_k_frac: f32, min_k: usize) -> Option<f32> {
+        let v = top_k_mean_prob(&values, top_k_frac, min_k);
+        if v.is_finite() { Some(v) } else { None }
+    }
+
+    #[pyfunction]
+    fn py_trimmed_mean_prob(values: Vec<f32>) -> Option<f32> {
+        let v = trimmed_mean_prob(&values);
+        if v.is_finite() { Some(v) } else { None }
+    }
+
+    #[pyfunction]
+    #[allow(clippy::too_many_arguments)]
+    #[pyo3(signature = (
+        pose_prob,
+        handle_prob=None,
+        eye_scale_conf=0.0,
+        whip_prob=None,
+        audio_conf=0.0,
+        global_gate_prob=None,
+        mini_var_enabled=true,
+        ropeless_veto_threshold=0.18,
+        min_eye_scale_confidence=0.35,
+        max_ears_for_veto=0.35,
+        strong_eyes_override_threshold=0.12,
+        strong_eyes_override_min_scale=0.40,
+        studio_global_gate_threshold=0.50,
+        strong_eyes_positive_shield=0.85,
+        strong_eyes_positive_shield_min_scale=0.50,
+        strong_eyes_positive_shield_min_gate=0.30
+    ))]
+    fn py_evaluate_mini_var_gate(
+        pose_prob: f32,
+        handle_prob: Option<f32>,
+        eye_scale_conf: f32,
+        whip_prob: Option<f32>,
+        audio_conf: f32,
+        global_gate_prob: Option<f32>,
+        mini_var_enabled: bool,
+        ropeless_veto_threshold: f32,
+        min_eye_scale_confidence: f32,
+        max_ears_for_veto: f32,
+        strong_eyes_override_threshold: f32,
+        strong_eyes_override_min_scale: f32,
+        studio_global_gate_threshold: f32,
+        strong_eyes_positive_shield: f32,
+        strong_eyes_positive_shield_min_scale: f32,
+        strong_eyes_positive_shield_min_gate: f32,
+    ) -> (bool, bool, bool, f32, Option<f32>, i32, i32) {
+        let inp = MiniVarGateInput {
+            pose_prob,
+            handle_prob: handle_prob.unwrap_or(f32::NAN),
+            eye_scale_conf,
+            whip_prob: whip_prob.unwrap_or(f32::NAN),
+            audio_conf,
+            global_gate_prob: global_gate_prob.unwrap_or(f32::NAN),
+            mini_var_enabled,
+            ropeless_veto_threshold,
+            min_eye_scale_confidence,
+            max_ears_for_veto,
+            strong_eyes_override_threshold,
+            strong_eyes_override_min_scale,
+            studio_global_gate_threshold,
+            strong_eyes_positive_shield,
+            strong_eyes_positive_shield_min_scale,
+            strong_eyes_positive_shield_min_gate,
+        };
+        let out = evaluate_mini_var_gate(&inp);
+        let valid_gate = global_gate_prob
+            .filter(|v| v.is_finite())
+            .map(|v| v.clamp(0.0, 1.0));
+        (
+            out.ropeless_veto,
+            out.global_gate_veto,
+            out.eyes_veto,
+            out.fused_final,
+            valid_gate,
+            out.reason_code,
+            out.active_refs,
+        )
+    }
+
+    #[pyfunction]
+    #[allow(clippy::too_many_arguments)]
+    #[pyo3(signature = (
+        curr_y,
+        prev_y,
+        prev2_y,
+        bg_mask,
+        w,
+        h,
+        learn_static_mask=false,
+        use_3frame=true,
+        luma_delta_hist=None,
+        hist_head=0,
+        hist_count=0,
+        dt_ms=33.333
+    ))]
+    fn py_evaluate_optical_roi_radon_3frame(
+        curr_y: Vec<u8>,
+        prev_y: Vec<u8>,
+        prev2_y: Vec<u8>,
+        bg_mask: Vec<u8>,
+        w: usize,
+        h: usize,
+        learn_static_mask: bool,
+        use_3frame: bool,
+        luma_delta_hist: Option<Vec<f32>>,
+        hist_head: usize,
+        hist_count: usize,
+        dt_ms: f32,
+    ) -> (f32, f32, f32, f32, f32, bool, bool, i32, Vec<u8>, Vec<f32>, usize, usize) {
+        let mut mask = bg_mask;
+        let mut hist = [0.0f32; OPTICAL_FLICKER_HISTORY];
+        if let Some(h_in) = luma_delta_hist {
+            for (i, v) in h_in.iter().take(OPTICAL_FLICKER_HISTORY).enumerate() {
+                hist[i] = *v;
+            }
+        }
+        let mut head = hist_head % OPTICAL_FLICKER_HISTORY;
+        let mut count = hist_count.min(OPTICAL_FLICKER_HISTORY);
+        let r = evaluate_optical_roi_radon_3frame(
+            &curr_y,
+            &prev_y,
+            &prev2_y,
+            &mut mask,
+            w,
+            h,
+            learn_static_mask,
+            use_3frame,
+            &mut hist,
+            &mut head,
+            &mut count,
+            dt_ms,
+        );
+        (
+            r.streak_energy,
+            r.raw_diff_energy,
+            r.mean_luma,
+            r.edge_contrast,
+            r.flicker_ratio,
+            r.is_flicker_suppressed,
+            r.is_broad_band,
+            r.best_slope,
+            mask,
+            hist.to_vec(),
+            head,
+            count,
+        )
+    }
+
+    #[pyfunction]
+    #[allow(clippy::too_many_arguments)]
+    #[pyo3(signature = (
+        curr_y,
+        prev_y,
+        bg_mask,
+        w,
+        h,
+        learn_static_mask=false,
+        luma_delta_hist=None,
+        hist_head=0,
+        hist_count=0,
+        dt_ms=33.333
+    ))]
+    fn py_evaluate_optical_roi_diff(
+        curr_y: Vec<u8>,
+        prev_y: Vec<u8>,
+        bg_mask: Vec<u8>,
+        w: usize,
+        h: usize,
+        learn_static_mask: bool,
+        luma_delta_hist: Option<Vec<f32>>,
+        hist_head: usize,
+        hist_count: usize,
+        dt_ms: f32,
+    ) -> (f32, f32, f32, f32, f32, bool, Vec<u8>, Vec<f32>, usize, usize) {
+        let mut mask = bg_mask;
+        let mut hist = [0.0f32; OPTICAL_FLICKER_HISTORY];
+        if let Some(h_in) = luma_delta_hist {
+            for (i, v) in h_in.iter().take(OPTICAL_FLICKER_HISTORY).enumerate() {
+                hist[i] = *v;
+            }
+        }
+        let mut head = hist_head % OPTICAL_FLICKER_HISTORY;
+        let mut count = hist_count.min(OPTICAL_FLICKER_HISTORY);
+        let r = evaluate_optical_roi_diff(
+            &curr_y,
+            &prev_y,
+            &mut mask,
+            w,
+            h,
+            learn_static_mask,
+            &mut hist,
+            &mut head,
+            &mut count,
+            dt_ms,
+        );
+        (
+            r.streak_energy,
+            r.raw_diff_energy,
+            r.mean_luma,
+            r.edge_contrast,
+            r.flicker_ratio,
+            r.is_flicker_suppressed,
+            mask,
+            hist.to_vec(),
+            head,
+            count,
+        )
+    }
+
     #[pymodule]
     fn jumpvex_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
         m.add_function(wrap_pyfunction!(py_interpolate_peak_ms, m)?)?;
         m.add_function(wrap_pyfunction!(py_one_euro_filter_series, m)?)?;
         m.add_function(wrap_pyfunction!(py_hpss_subband_isolate, m)?)?;
         m.add_function(wrap_pyfunction!(py_highpass_wind_filter, m)?)?;
+        m.add_function(wrap_pyfunction!(py_aggregate_chunk_gate_prob, m)?)?;
+        m.add_function(wrap_pyfunction!(py_top_k_mean_prob, m)?)?;
+        m.add_function(wrap_pyfunction!(py_trimmed_mean_prob, m)?)?;
+        m.add_function(wrap_pyfunction!(py_evaluate_mini_var_gate, m)?)?;
+        m.add_function(wrap_pyfunction!(py_evaluate_optical_roi_radon_3frame, m)?)?;
+        m.add_function(wrap_pyfunction!(py_evaluate_optical_roi_diff, m)?)?;
         Ok(())
     }
 }
@@ -3699,5 +4451,80 @@ mod tests {
         assert_eq!(p01, 1e6);
         assert_eq!(p10, -1e6);
         assert_eq!(p11, 1e6);
+    }
+
+    #[test]
+    fn test_top_k_mean_prob_real_redmi_note9_traces() {
+        let vid_pos_273 = [
+            0.000f32, 0.000, 0.000, 0.000, 0.000, 0.000, 0.000, 0.947,
+            0.000, 0.000, 0.000, 0.006, 0.000, 0.000, 0.257, 0.000,
+        ];
+        let vid_pos_820 = [
+            0.910f32, 1.000, 0.891, 0.991, 0.000, 1.000, 0.001, 0.982,
+            1.000, 0.002, 0.001, 0.000, 0.022, 0.000, 0.000, 1.000,
+        ];
+        let bug_pos = [
+            0.000f32, 0.144, 0.156, 0.001, 1.000, 0.001, 0.241, 0.015,
+            0.004, 0.207, 0.000, 0.002, 0.000, 0.030, 0.000, 1.000,
+        ];
+        let vid_neg_406 = [
+            0.000f32, 0.000, 0.000, 0.000, 0.000, 0.000, 0.001, 0.109,
+            0.015, 0.000, 0.000, 0.012, 0.000, 0.110, 0.000, 0.000,
+        ];
+        assert!((top_k_mean_prob(&vid_pos_273, 0.35, 2) - 0.201667).abs() < 1e-4);
+        assert!((top_k_mean_prob(&vid_pos_820, 0.35, 2) - 0.995500).abs() < 1e-4);
+        assert!((top_k_mean_prob(&bug_pos, 0.35, 2) - 0.458000).abs() < 1e-4);
+        assert!((top_k_mean_prob(&vid_neg_406, 0.35, 2) - 0.041167).abs() < 1e-4);
+        assert!(top_k_mean_prob(&[f32::NAN, f32::INFINITY], 0.35, 2).is_nan());
+    }
+
+    #[test]
+    fn test_trimmed_mean_prob_and_chunk_gate_prob() {
+        let vals = [0.0f32, 0.1, 0.2, 0.3, 0.4, 1.0];
+        let tm = trimmed_mean_prob(&vals);
+        assert!((tm - 0.25).abs() < 1e-5);
+        assert!(trimmed_mean_prob(&[]).is_nan());
+
+        let g = aggregate_chunk_gate_prob(450.0, 500);
+        assert!((g - 0.90).abs() < 1e-6);
+        assert!(aggregate_chunk_gate_prob(10.0, 0).is_nan());
+    }
+
+    #[test]
+    fn test_evaluate_mini_var_gate_strong_eyes_shield_and_dual_veto() {
+        let shield_inp = MiniVarGateInput {
+            pose_prob: 0.90,
+            handle_prob: 0.9955,
+            eye_scale_conf: 0.85,
+            whip_prob: f32::NAN,
+            audio_conf: 0.0,
+            global_gate_prob: 0.40,
+            mini_var_enabled: true,
+            ropeless_veto_threshold: 0.18,
+            min_eye_scale_confidence: 0.35,
+            max_ears_for_veto: 0.35,
+            strong_eyes_override_threshold: 0.12,
+            strong_eyes_override_min_scale: 0.40,
+            studio_global_gate_threshold: 0.50,
+            strong_eyes_positive_shield: 0.85,
+            strong_eyes_positive_shield_min_scale: 0.50,
+            strong_eyes_positive_shield_min_gate: 0.30,
+        };
+        let shield_out = evaluate_mini_var_gate(&shield_inp);
+        assert_eq!(shield_out.status_code, MINIVAR_STATUS_VERIFIED);
+        assert!(!shield_out.ropeless_veto);
+        assert!(shield_out.strong_eyes_positive_shield);
+
+        let neg_inp = MiniVarGateInput {
+            handle_prob: 0.041167,
+            global_gate_prob: 0.10,
+            ..shield_inp
+        };
+        let neg_out = evaluate_mini_var_gate(&neg_inp);
+        assert_eq!(neg_out.status_code, MINIVAR_STATUS_ROPELESS_VETO);
+        assert_eq!(neg_out.reason_code, MINIVAR_REASON_DUAL_VETO);
+        assert!(neg_out.ropeless_veto);
+        assert!(neg_out.global_gate_veto);
+        assert!(neg_out.eyes_veto);
     }
 }
