@@ -57,11 +57,20 @@
 - **Exit Criteria:** 5-Fold `exp-082a` achieves `>= 86.0%` OOF-170 StrictAcc (`<= 35` FP) and `>= 95.0%` Hold-Out 26 StrictAcc (`0` FP).
 
 ### Milestone `v10-M3`: Rust SSoT Phase 2 (`app/src/main/rust/src/lib.rs`)
-- **Locked 3-Priority Migration Scope (expanding beyond `26 JNI / 23 PyO3`):**
-  1. **Priority 1 — Full 24-ch `JVF8` Extractor (`KinematicSignalExtractor.kt` <-> `extract_poses.py`):** Move full 24-channel `JVF8` frame extraction into Rust JNI/PyO3 to eliminate training-serving skew bit-for-bit.
-  2. **Priority 2 — Trick Kinematic Gate (`TrickClassifier.kt` + `VideoJumpAnalyzer.kt::resolveStudioOnnxMove`):** Move the verified `v10-M1` kinematic gate, 2D EB geometry, `classifyMultiplicity`, and factorized trick log-odds into Rust so Live, Studio, and `v10-M4` Python training/eval share one exact implementation.
-  3. **Priority 3 — `SessionConsensusGate.kt` & Remaining Online `ModeDecoder.kt` Rules:** Unify online jump/session gating with offline Viterbi-DP in Rust SSoT.
-- **Explicit Kotlin-Only Boundary (Do Not Port):** Jetpack Compose UI, Android SDK/sensor glue, `WorkoutCardRenderer.kt` (Watermark Zero-Touch), and low-overhead per-sample scalar filters (`PocketImuEngine.kt`, `IdleFrameGate.kt`, `PhysicalScaleCalibrator.kt`, `PacemakerSynthesizer.kt`). Optional Live bonus: `LiveCausalJvx10Core.kt` (`ModernTCN + GRU` NEON SIMD).
+- **Rust Selection Criteria (When Rust Beats Kotlin/Python):**
+  1. **Anti-Drift SSoT:** Logic shared across both Android runtime and Python training/eval where floating-point or rule divergence causes training-serving skew.
+  2. **Helio G85 Hot-Path CPU & Zero-GC:** Dense per-frame (30–60 FPS) or 200 Hz array/matrix loops that benefit from ARM64 NEON SIMD and zero JVM heap allocations.
+  3. **Pure Deterministic Math:** Numeric-in / numeric-out pipelines with zero dependency on Android SDK (`CameraX`, `MediaCodec`, `Canvas`, `SQLite`), where compute savings outweigh JNI boundary overhead.
+- **Locked Tier-1 Migration Scope (Mandatory, expanding beyond `26 JNI / 23 PyO3`):**
+  1. **Priority 1 — Full 24-ch `JVF8` Extractor (`KinematicSignalExtractor.kt` `893 LOC` <-> `extract_poses.py`):** Move full 24-channel `JVF8` frame extraction into Rust JNI/PyO3 (currently only `filterSeriesDirect` is in Rust) to eliminate training-serving skew bit-for-bit with Zero-GC.
+  2. **Priority 2 — Trick Kinematic Gate (`TrickClassifier.kt` `827 LOC` + `VideoJumpAnalyzer.kt::resolveStudioOnnxMove` + 2D EB geometry in `KineticTrickCoach.kt`):** Move the verified `v10-M1` kinematic gate, 2D EB geometry, `classifyMultiplicity`, and factorized trick log-odds into Rust so Live, Studio, and `v10-M4` Python training/eval share one exact implementation.
+  3. **Priority 3 — `SessionConsensusGate.kt` (`209 LOC`) & Remaining Online `ModeDecoder.kt` (`1,309 LOC`) Rules:** Unify online jump/session gating with offline Viterbi-DP in Rust SSoT.
+- **Tier-2 Optional Bonus (Only if Live CPU/Latency Becomes a Bottleneck):**
+  - `LiveCausalJvx10Core.kt` (`473 LOC`) / `LiveCausalJvx8Core.kt` / `LiveCausalJvx9Core.kt` (`ModernTCN + GRU` ARM64 NEON SIMD acceleration).
+- **Tier-3 Deferred / Low Priority:**
+  - `PlyometricAnalyzer.kt` (`582 LOC`) and `RopeAngularVelocityEngine.kt` (`396 LOC`) — pure math, but unused in Python training and lightweight on CPU in Kotlin.
+- **Explicit Kotlin-Only Boundary (Do Not Port):**
+  - Jetpack Compose UI (`ui/`), Android SDK/sensor/media orchestrators (`VideoJumpAnalyzer.kt` MediaCodec/threading glue, `PoseAnalyzer.kt`, `WorkoutForegroundService.kt`, `WorkoutSqliteStore.kt`, `AudioFeedbackManager.kt`), `WorkoutCardRenderer.kt` (Watermark Zero-Touch), `VideoWatermarkExporter.kt`, and lightweight per-frame scalar filters (`PocketImuEngine.kt`, `IdleFrameGate.kt`, `PhysicalScaleCalibrator.kt`, `PacemakerSynthesizer.kt`) where JNI crossing overhead outweighs native compute gains.
 - **Exit Criteria:** 100% green CI across `cargo test`, PyO3 Python parity tests, `verify_schema_parity.py`, `check_zero_gc.py`, and Android `arm64-v8a` 16 KB builds.
 
 ### Milestone `v10-M4`: Trained Freestyle Trick Heads & Slow-Mo VAR Studio UI
