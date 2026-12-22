@@ -1168,11 +1168,18 @@ class SkeletonStyleRenderer(
         val lf = BodyLandmark.LEFT_FOOT_INDEX.ordinal
         val rf = BodyLandmark.RIGHT_FOOT_INDEX.ordinal
 
-        segDepths[SEG_TORSO] = (pz[ls] + pz[rs] + pz[lh] + pz[rh]) * 0.25f
-        segDepths[SEG_L_UPPER_ARM] = (pz[ls] + pz[le]) * 0.5f - 0.004f
-        segDepths[SEG_L_FOREARM] = (pz[le] + pz[lw]) * 0.5f - 0.008f
-        segDepths[SEG_R_UPPER_ARM] = (pz[rs] + pz[re]) * 0.5f - 0.005f
-        segDepths[SEG_R_FOREARM] = (pz[re] + pz[rw]) * 0.5f - 0.009f
+        val torsoZ = (pz[ls] + pz[rs] + pz[lh] + pz[rh]) * 0.25f
+        val lUpperZ = (pz[ls] + pz[le]) * 0.5f
+        val lForeZ = (pz[le] + pz[lw]) * 0.5f
+        val rUpperZ = (pz[rs] + pz[re]) * 0.5f
+        val rForeZ = (pz[re] + pz[rw]) * 0.5f
+        // Positive Z points away from camera: only apply slight front bias when arm is in front of torso;
+        // push behind-body arms (e.g., EB swing) cleanly behind the torso layer.
+        segDepths[SEG_TORSO] = torsoZ
+        segDepths[SEG_L_UPPER_ARM] = if (lUpperZ > torsoZ + 0.015f) lUpperZ + 0.020f else lUpperZ - 0.004f
+        segDepths[SEG_L_FOREARM] = if (lForeZ > torsoZ + 0.015f) lForeZ + 0.024f else lForeZ - 0.008f
+        segDepths[SEG_R_UPPER_ARM] = if (rUpperZ > torsoZ + 0.015f) rUpperZ + 0.020f else rUpperZ - 0.005f
+        segDepths[SEG_R_FOREARM] = if (rForeZ > torsoZ + 0.015f) rForeZ + 0.024f else rForeZ - 0.009f
         segDepths[SEG_L_THIGH] = (pz[lh] + pz[lk]) * 0.5f + 0.002f
         segDepths[SEG_L_SHIN] = (pz[lk] + pz[la]) * 0.5f + 0.001f
         segDepths[SEG_L_FOOT] = (pz[la] + pz[lf]) * 0.5f

@@ -17,8 +17,8 @@ class PoseRenderSmoother(
     private val alpha: Float = 0.58f,
     private val maxGapMs: Long = 250L,
     private val useOneEuro: Boolean = false,
-    private val oneEuroMinCutoff: Float = 1.8f,
-    private val oneEuroBeta: Float = 14.0f,
+    private val oneEuroMinCutoff: Float = 1.0f,
+    private val oneEuroBeta: Float = 7.0f,
     private val oneEuroDCutoff: Float = 1.0f
 ) {
     companion object {

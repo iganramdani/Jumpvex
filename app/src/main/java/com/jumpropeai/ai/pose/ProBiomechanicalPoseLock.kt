@@ -569,14 +569,20 @@ object ProBiomechanicalPoseLock {
                 val curLen = hypot(dx.toDouble(), dy.toDouble()).toFloat()
                 if (!curLen.isFinite() || curLen < 1e-3f) continue
 
-                val relErr = abs(curLen - targetLen) / targetLen
-                val isLowConf = !d.confidence.isFinite() || d.confidence < calibrationMinConf
-                val isOutlier = relErr > maxStretchRatio
-                if (!isLowConf && !isOutlier) continue
-
-                // Gentle projection for mild low-conf drift; full clamp to locked length on >30% outlier
                 val safeDistalConf = if (d.confidence.isFinite()) d.confidence else 0f
-                val blend = if (isOutlier) 1.0f else (1f - (safeDistalConf / calibrationMinConf).coerceIn(0f, 1f)).coerceIn(0.35f, 1.0f)
+                val isOverExtended = curLen > targetLen * (1f + maxStretchRatio)
+                val isSevereLowConf = !d.confidence.isFinite() || safeDistalConf < 0.35f
+                val isLowConfStretch = curLen > targetLen && safeDistalConf < calibrationMinConf
+                // Allow natural 3D->2D foreshortening (curLen <= targetLen) during 360 turns / EB swings
+                // so limbs never explode outward when viewed side-on.
+                if (!isOverExtended && !isLowConfStretch && !isSevereLowConf) continue
+
+                // Full clamp on >30% over-extension or missing confidence; gentle blend on mild low-conf stretch
+                val blend = if (isOverExtended || isSevereLowConf) {
+                    1.0f
+                } else {
+                    (1f - (safeDistalConf / calibrationMinConf).coerceIn(0f, 1f)).coerceIn(0.35f, 1.0f)
+                }
                 val projLen = curLen + blend * (targetLen - curLen)
                 val invLen = 1f / curLen
                 val newX = p.x + dx * invLen * projLen

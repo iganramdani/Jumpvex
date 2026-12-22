@@ -897,7 +897,7 @@ class VideoJumpAnalyzer(private val context: Context) {
             val effectiveInputFps = minOf(sourceFps, 1000f / minFrameStepMs.toFloat())
             val isRotated90or270 = rotationDegrees == 90 || rotationDegrees == 270
             val studioProvider = activePoseProvider as? StudioPoseProvider
-            val plannedTurboWorkers = if (useHeavyVar) {
+            val rawPlannedTurboWorkers = if (useHeavyVar) {
                 StudioTurboPolicy.computeAdaptiveCpuWorkers(
                     availableProcessors = Runtime.getRuntime().availableProcessors(),
                     totalRamMb = totalRamMb,
@@ -906,6 +906,16 @@ class VideoJumpAnalyzer(private val context: Context) {
                 )
             } else {
                 1
+            }
+            val plannedTurboWorkers = if (rawPlannedTurboWorkers >= 2) {
+                val am = context.getSystemService(android.content.Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
+                val liveMem = android.app.ActivityManager.MemoryInfo()
+                if (am != null) am.getMemoryInfo(liveMem)
+                val availMb = liveMem.availMem / (1024L * 1024L)
+                // Guard 4 GB devices against spawning parallel MediaPipe Full + MediaCodec arenas under tight RAM
+                if (am != null && (liveMem.lowMemory || availMb < 1_000L)) 1 else rawPlannedTurboWorkers
+            } else {
+                rawPlannedTurboWorkers
             }
             var activeTurboWorkers = 1
 

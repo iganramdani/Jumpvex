@@ -242,6 +242,8 @@ class KinematicContinuityGuard(
     private val prevValid = BooleanArray(LANDMARK_COUNT)
     private val emaBoneLen = FloatArray(LEFT_PAIR_INDICES.size)
     private val hasBoneLen = BooleanArray(LEFT_PAIR_INDICES.size)
+    private var peakShoulderSpan = 0f
+    private var peakHipSpan = 0f
 
     var swapCorrectionCount: Int = 0
         private set
@@ -254,6 +256,8 @@ class KinematicContinuityGuard(
             emaBoneLen[p] = 0f
             hasBoneLen[p] = false
         }
+        peakShoulderSpan = 0f
+        peakHipSpan = 0f
         swapCorrectionCount = 0
     }
 
@@ -276,6 +280,40 @@ class KinematicContinuityGuard(
         }
         var correctedThisFrame = 0
         val pairCount = LEFT_PAIR_INDICES.size
+
+        // Detect near-profile (90/270 deg) frames during 360 spins using shoulder/hip 2D span narrowing.
+        // Suppressing per-pair L/R swaps in profile prevents half-body twists.
+        val lsIdx = LEFT_PAIR_INDICES[0]
+        val rsIdx = RIGHT_PAIR_INDICES[0]
+        val lhIdx = LEFT_PAIR_INDICES[3]
+        val rhIdx = RIGHT_PAIR_INDICES[3]
+        var inProfileTurn = false
+        if (valid[lsIdx] && valid[rsIdx]) {
+            val shSpan = abs(rawX[lsIdx] - rawX[rsIdx])
+            if (shSpan.isFinite() && shSpan > 0.01f) {
+                if (shSpan > peakShoulderSpan) {
+                    peakShoulderSpan = shSpan
+                } else {
+                    peakShoulderSpan = peakShoulderSpan * 0.999f + shSpan * 0.001f
+                }
+                if (peakShoulderSpan > 0.06f && shSpan < peakShoulderSpan * 0.45f) {
+                    inProfileTurn = true
+                }
+            }
+        }
+        if (!inProfileTurn && valid[lhIdx] && valid[rhIdx]) {
+            val hipSpan = abs(rawX[lhIdx] - rawX[rhIdx])
+            if (hipSpan.isFinite() && hipSpan > 0.01f) {
+                if (hipSpan > peakHipSpan) {
+                    peakHipSpan = hipSpan
+                } else {
+                    peakHipSpan = peakHipSpan * 0.999f + hipSpan * 0.001f
+                }
+                if (peakHipSpan > 0.05f && hipSpan < peakHipSpan * 0.45f) {
+                    inProfileTurn = true
+                }
+            }
+        }
 
         for (p in 0 until pairCount) {
             val l = LEFT_PAIR_INDICES[p]
@@ -308,6 +346,7 @@ class KinematicContinuityGuard(
                 val costSwapped = dSwapped + boneEnergyWeight * boneSwapped
 
                 if (
+                    !inProfileTurn &&
                     costDirect.isFinite() &&
                     costSwapped.isFinite() &&
                     costDirect > minJumpThreshold &&
