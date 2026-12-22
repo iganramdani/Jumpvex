@@ -704,13 +704,44 @@ def verify_model_meta_key_parity(errors: list[str]) -> int:
 
 ALLOWED_HARVEST_WORKFLOWS = {"harvest-4ref-hn-wave3-swarm.yml"}
 ALLOWED_EXTRA_MERGERS = {"kaggle_merge_extra_train_master.py"}
+ALLOWED_ROOT_DIRS = {".agent", ".git", ".github", "app", "docs", "gradle", "training"}
+IGNORED_LOCAL_ROOT_DIRS = {".gradle", ".idea", ".venv", ".pytest_cache", "build", "__pycache__"}
+FORBIDDEN_ROOT_EXTS = {".py", ".sh", ".txt", ".zip", ".bundle", ".patch", ".log", ".tmp"}
+SCRATCH_FILE_RE = re.compile(
+    r"(^|_)(copy|bak|backup|tmp|temp|scratch|old|draft)\d*\.(py|sh|kt|rs|yml|yaml)$",
+    re.IGNORECASE,
+)
 
 
 def check_repo_sprawl(repo_root: Path = Path(".")) -> list[str]:
-    """Deterministic Layer-2 Anti-Sprawl Gate (blocks per-exp runners & one-off harvest/merger sprawl)."""
+    """Deterministic Layer-2 Anti-Sprawl Gate (blocks root folder/file sprawl, scratch copies, & duplicate runners)."""
     sprawl_errors: list[str] = []
     if not (repo_root / "AGENTS.md").is_file():
         sprawl_errors.append("Anti-sprawl gate: root AGENTS.md entrypoint map is missing")
+
+    if repo_root.is_dir():
+        for entry in sorted(repo_root.iterdir()):
+            if entry.is_dir():
+                if entry.name not in ALLOWED_ROOT_DIRS and entry.name not in IGNORED_LOCAL_ROOT_DIRS:
+                    sprawl_errors.append(
+                        f"Anti-sprawl gate: unapproved top-level directory '{entry.name}/' "
+                        f"(place files inside existing tracked directories instead)"
+                    )
+            elif entry.is_file() and entry.suffix.lower() in FORBIDDEN_ROOT_EXTS:
+                sprawl_errors.append(
+                    f"Anti-sprawl gate: stray root-level file '{entry.name}' is forbidden "
+                    f"(do not drop scripts, patches, logs, or archives in repo root)"
+                )
+
+    for rel_dir in (".agent/scripts", "training/vm_pipeline", ".github/workflows"):
+        scan_dir = repo_root / rel_dir
+        if scan_dir.is_dir():
+            for fpath in sorted(scan_dir.iterdir()):
+                if fpath.is_file() and SCRATCH_FILE_RE.search(fpath.name):
+                    sprawl_errors.append(
+                        f"Anti-sprawl gate: scratch/copy file '{rel_dir}/{fpath.name}' is forbidden "
+                        f"(edit existing module in-place instead of creating backup/copy files)"
+                    )
 
     wf_dir = repo_root / ".github/workflows"
     if wf_dir.is_dir():

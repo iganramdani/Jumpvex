@@ -271,5 +271,28 @@ class TestVerificationGates(unittest.TestCase):
             self.assertIn("colab_cli_exp099_2fold.py", joined)
             self.assertIn("gha_merge_extra_master_v2.py", joined)
 
+    def test_check_repo_sprawl_blocks_root_folder_stray_file_and_scratch_sprawl(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "AGENTS.md").write_text("# Agents\n")
+            (root / ".gradle").mkdir()
+            (root / "build").mkdir()
+            (root / "scratch_cloud").mkdir()
+            (root / "quick_fix.py").write_text("print(1)\n")
+            (root / "temp_bundle.zip").write_bytes(b"PK")
+            (root / ".agent/scripts").mkdir(parents=True)
+            (root / ".agent/scripts/debug_tmp.py").write_text("x = 1\n")
+            (root / "training/vm_pipeline").mkdir(parents=True)
+            (root / "training/vm_pipeline/helper_copy.py").write_text("x = 1\n")
+            errs = verify_schema_parity.check_repo_sprawl(root)
+            joined = "\n".join(errs)
+            self.assertNotIn(".gradle", joined)
+            self.assertNotIn("build/", joined)
+            self.assertIn("scratch_cloud/", joined)
+            self.assertIn("quick_fix.py", joined)
+            self.assertIn("temp_bundle.zip", joined)
+            self.assertIn(".agent/scripts/debug_tmp.py", joined)
+            self.assertIn("training/vm_pipeline/helper_copy.py", joined)
+
 if __name__ == "__main__":
     unittest.main()

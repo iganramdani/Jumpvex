@@ -45,3 +45,23 @@ jobs:
         run: |
           python3 .agent/scripts/check_zero_gc.py
           python3 .agent/scripts/verify_schema_parity.py --check-map --check-sprawl
+
+      - name: Run Diff-Scoped Dead-Code Gate (Vulture 100%)
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          BASE_SHA="${PR_BASE_SHA:-${PUSH_BEFORE_SHA:-}}"
+          if [ -z "$BASE_SHA" ] || [ "$BASE_SHA" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+            BASE_SHA="HEAD~1"
+          fi
+          mapfile -t CHANGED_PY < <(git diff --name-only --diff-filter=AM "$BASE_SHA" HEAD -- '*.py' | grep -v '^training/vm_pipeline/archive/' || true)
+          if [ "${#CHANGED_PY[@]}" -eq 0 ]; then
+            echo "No added/modified Python files in diff; skipping Vulture dead-code gate."
+            exit 0
+          fi
+          python3 -m pip install --quiet --disable-pip-version-check vulture
+          echo "Running Vulture (100% confidence) on ${#CHANGED_PY[@]} changed Python file(s):"
+          printf '  - %s\n' "${CHANGED_PY[@]}"
+          vulture --min-confidence 100 "${CHANGED_PY[@]}"
