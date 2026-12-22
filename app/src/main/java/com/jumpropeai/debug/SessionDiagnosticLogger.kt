@@ -8,6 +8,7 @@ import android.os.Environment
 import android.provider.MediaStore
 import androidx.core.content.FileProvider
 import com.jumpropeai.BuildConfig
+import com.jumpropeai.nativebridge.JumpvexNativeBridge
 import kotlinx.coroutines.Dispatchers
 import java.io.File
 import java.io.FileInputStream
@@ -222,6 +223,7 @@ class SessionDiagnosticLogger {
             append("# Jumpvex Diagnostic Log (v18.1 Hybrid Pose)\n")
             append("# App: v${BuildConfig.VERSION_NAME} (code ${BuildConfig.VERSION_CODE})\n")
             append("# Device: ${Build.MANUFACTURER} ${Build.MODEL} (Android ${Build.VERSION.RELEASE}, SDK ${Build.VERSION.SDK_INT})\n")
+            append("# RustCore: nativeLoaded=${JumpvexNativeBridge.isAvailable()}\n")
             append("# Mode: $modeLabel | Sensor: $sensorLabel | Started: $ts\n")
             append(HEADER).append('\n')
         }

@@ -12,7 +12,7 @@ Validates:
 - Layer 2 (Numerical Parity Presence): Verifies golden-vector TSV fixture and
   paired Kotlin/Python JUnit4 parity test exist and are non-empty.
 - Layer 3 (Boundary Fuzz Presence): Verifies schema-driven synthetic boundary
-  fuzz JUnit4 test exists and is non-empty.
+  fuzz JUnit4 test exists and are non-empty.
 - Layer 4 (Full 12-Package Pipe Wiring & Dead-Field Ratchet): Scans all
   `JumpRopeUiState` fields and ALL Kotlin `data class` fields across all 12
   production packages using property-access regexes to detect dead/orphan pipes
@@ -205,6 +205,12 @@ def parse_rust_jni_exports(path: Path) -> list[str]:
     )
 
 
+def parse_rust_pyo3_exports(path: Path) -> list[str]:
+    """Parse Rust PyO3 wrapped function exports registered in jumpvex_core from lib.rs."""
+    text = path.read_text(encoding="utf-8")
+    return re.findall(r"wrap_pyfunction!\(\s*([A-Za-z0-9_]+)\s*,\s*m\s*\)", text)
+
+
 def parse_hardware_sensors(prod_root: Path) -> dict[str, list[str]]:
     sensors: dict[str, set[str]] = {}
     for p in sorted(prod_root.rglob("*.kt")):
@@ -351,6 +357,16 @@ def validate_layer1_contract(
         errors.append(f"Rust JNI lib.rs source missing: {rust_lib}")
     summary["jni_functions_verified"] = len(live_jni)
     summary["rust_exports_verified"] = len(rust_exports)
+
+    expected_pyo3 = list(jni_cfg.get("pyo3_exports", []))
+    pyo3_exports: list[str] = []
+    if rust_lib.is_file() and expected_pyo3:
+        pyo3_exports = parse_rust_pyo3_exports(rust_lib)
+        if set(pyo3_exports) != set(expected_pyo3):
+            missing = sorted(set(expected_pyo3) - set(pyo3_exports))
+            extra = sorted(set(pyo3_exports) - set(expected_pyo3))
+            errors.append(f"Rust PyO3 lib.rs export drift in {rust_lib}: missing={missing}, extra={extra}")
+    summary["pyo3_exports_verified"] = len(pyo3_exports)
 
     # 4. Required model asset files
     required_models = list(contract.get("required_model_assets", []))
@@ -569,7 +585,7 @@ def render_contract_map_markdown(
         f"| Layer 4 | Full 12-Package Pipe Wiring & Dead-Field Ratchet | `{readiness['pillars']['layer_4_pipe_wiring']}` |",
         "",
         f"- **Weakest Pillar (Min-Section Readiness):** `{readiness['weakest_pillar']}` (`{readiness['overall_status']}`)",
-        f"- **Layer 1 Verified:** {layer1_summary['channels_verified']} JVF8 channels ({layer1_summary['bounds_verified']} Kotlin + {layer1_summary['python_bounds_verified']} Python clamp bounds), {layer1_summary['mini_var_constants_verified']} Mini-VAR constants, {layer1_summary['jni_functions_verified']} Kotlin JNI / {layer1_summary['rust_exports_verified']} Rust exports, {layer1_summary['model_assets_verified']} model assets, {layer1_summary['android_sensors_verified']} Android hardware sensors.",
+        f"- **Layer 1 Verified:** {layer1_summary['channels_verified']} JVF8 channels ({layer1_summary['bounds_verified']} Kotlin + {layer1_summary['python_bounds_verified']} Python clamp bounds), {layer1_summary['mini_var_constants_verified']} Mini-VAR constants, {layer1_summary['jni_functions_verified']} Kotlin JNI / {layer1_summary['rust_exports_verified']} Rust JNI / {layer1_summary.get('pyo3_exports_verified', 0)} PyO3 exports, {layer1_summary['model_assets_verified']} model assets, {layer1_summary['android_sensors_verified']} Android hardware sensors.",
         "",
         "## 2. Hardware Input Pipes (Sensor -> AI)",
         "",
@@ -613,6 +629,16 @@ def render_contract_map_markdown(
     ])
     for fn in contract.get("rust_jni_bridge", {}).get("external_functions", []):
         lines.append(f"- `{fn}`")
+
+    pyo3_list = contract.get("rust_jni_bridge", {}).get("pyo3_exports", [])
+    if pyo3_list:
+        lines.extend([
+            "",
+            "### Rust PyO3 Exports (`app/src/main/rust/src/lib.rs` -> `jumpvex_core`)",
+            "",
+        ])
+        for fn in pyo3_list:
+            lines.append(f"- `{fn}`")
 
     lines.extend([
         "",
@@ -811,6 +837,7 @@ def main(argv: list[str] | None = None) -> int:
         f"SCHEMA PARITY PASS ({kt_num} JVF8 channels + {layer1_summary['bounds_verified']} Kt/{layer1_summary['python_bounds_verified']} Py bounds + "
         f"{layer1_summary['mini_var_constants_verified']} Mini-VAR consts + "
         f"{layer1_summary['jni_functions_verified']}/{layer1_summary['rust_exports_verified']} Rust JNI + "
+        f"{layer1_summary.get('pyo3_exports_verified', 0)} PyO3 + "
         f"{layer1_summary['model_assets_verified']} model assets + "
         f"{layer1_summary['android_sensors_verified']} Android sensors aligned)"
     )

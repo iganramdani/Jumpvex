@@ -343,6 +343,27 @@
       "nativeDecodeSimCcDirect",
       "nativeEvalCatmullRom6ChDirect",
       "nativeOneEuroPoseStepDirect"
+    ],
+    "pyo3_exports": [
+      "py_interpolate_peak_ms",
+      "py_one_euro_filter_series",
+      "py_hpss_subband_isolate",
+      "py_highpass_wind_filter",
+      "py_aggregate_chunk_gate_prob",
+      "py_top_k_mean_prob",
+      "py_trimmed_mean_prob",
+      "py_evaluate_mini_var_gate",
+      "py_evaluate_optical_roi_radon_3frame",
+      "py_evaluate_optical_roi_diff",
+      "py_fft_radix2_in_place",
+      "py_compute_ref3_log_mel_2ch",
+      "py_compute_ref3_audio_confidence",
+      "py_map_upright_norm_to_raw_bitmap",
+      "py_compute_eye_scale_confidence",
+      "py_compute_resolution_aware_eye_scale_confidence",
+      "py_decode_simcc_1d",
+      "py_eval_catmull_rom_6ch_batch",
+      "py_one_euro_pose_step"
     ]
   },
   "wiring_policy": {
