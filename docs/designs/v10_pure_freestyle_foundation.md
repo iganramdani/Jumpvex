@@ -78,3 +78,18 @@
   - Train real Pure Freestyle trick supervision (`Criss-Cross`, `Double Under`, `Triple Under`, `Side Swing`, `Boxer Step`, `Toad`, `EB`) on `ch 5..18`.
   - Surface color-coded per-trick markers and combo summaries on the `0.2x` Slow-Mo VAR Studio scrubber and Media3 HUD export (without touching `WorkoutCardRenderer.kt`).
 - **Exit Criteria:** Physical Redmi Note 9 smoke test passes across positive freestyle clips and hard-negative stress clips, followed by `v10.0.0` (`versionCode = 53`) release cut.
+
+## 5. Forensic Audit: 24-ch JVF8 Kotlin vs. Python Drifts (`v10-M3` Priority 1)
+
+Line-by-line audit of `app/src/main/java/com/jumpropeai/ai/signal/KinematicSignalExtractor.kt` (`893 LOC`) against `training/vm_pipeline/extract_poses.py` (`729 LOC`) identified 7 training-serving skew drifts that the Rust SSoT (`Jvf8ExtractorState`) must unify:
+
+1. **Scale & Baseline EMA (`HIGH`):** Kotlin (`L443-445, L475-483`) uses `dt`-invariant `1 - exp(-dt/0.40)` and `1 - exp(-dt/0.80)` with a `>= 2.0 s` gap reset; Python (`L471-475`) uses fixed `0.08`/`0.04` weights with no gap reset (drifts 2x faster at 60 FPS).
+2. **Foot One-Euro Filter (`HIGH`):** Kotlin (`L441-442, L863-891`) runs *after* `< 2`-frame dropout hold on a 16-frame rolling window (`O(16)`/frame) using per-frame `filterDtSec` with `>= 500 ms` gap reset; Python (`L389-405`) runs *before* dropout hold across the entire sequence with a single global median `dt_sec`.
+3. **`ch[12]` `wristDiffZNorm` (`HIGH`):** Kotlin (`L512-515`) reads pre-normalized `torsoNormalizedZ` directly; Python (`L496-500`) divides raw pixel Z difference `(l_wr[2] - r_wr[2]) / scale`.
+4. **`ch[15]` `meanDistalConf` (`MEDIUM`):** Kotlin (`L527-532`) clips each of the 4 distal confidences (`L/R ankle`, `L/R wrist`) to `[0, 1]` before averaging (`NaN`/`Inf` -> `0.0`); Python (`L504-508`) sums raw confidences first and clips afterward.
+5. **Gap Reset on `ch[18]` & `ch[22]` (`MEDIUM`):** Kotlin (`L446-450`) resets `prevAnkMidY`, `prevHipMidX/Y`, and `emaHipVx2/Vy2` when `dt >= 500 ms` or `dt <= 0`; Python (`L519-554`) never resets across gaps.
+6. **`ch[22]` `comVertKeRatio` EMA (`MEDIUM`):** Both Kotlin (`L580-581`) and Python (`L547-548`) use fixed `0.875/0.125` weights (FPS-dependent if not resampled to 30 FPS); Rust SSoT upgrades this to `dt`-invariant `1 - exp(-dt/0.2498)` (matches `0.125` at 30 FPS and stays invariant at 60 FPS).
+7. **Kotlin-Only Derivatives & Resampler (`STRUCTURAL`):** 5-point causal Savitzky-Golay `hipVel/Accel`, `ankVel/Accel/Jerk`, `landingAsymmetryNorm`, `isTripJerkFlag`, `isWalkingStepFlag`, `wristZOffsetNorm`, and `resampleSequenceTo30Fps` exist only in Kotlin (`L161-224, L612-811`).
+
+- **Python Blast Radius:** All 5 harvester scripts (`colab_harvest_extra_v2_hn.py`, `gha_harvest_hn_wave3_4ref_shard.py`, `gha_harvest_jumpscore_4ref_shard.py`, `kaggle_harvest_extra_v2_hn_shard.py`, `kaggle_harvest_gold_pos_var_shard.py`) call `extract_poses.extract_20ch_from_pose_tsv(...)` directly, so preserving its signature updates all 5 harvesters automatically with zero edits.
+- **Locked Rust `Jvf8ExtractorState` Contract:** Adopt Kotlin's `dt`-invariant EMA, `2.0 s`/`500 ms` gap resets, per-landmark `[0, 1]` confidence clip, and Savitzky-Golay/trip/walk outputs; upgrade the 4 foot One-Euro filters to `O(1)` stateful per-frame filtering; expose an explicit `z_is_torso_normalized: bool` flag for `ch[12]` (`true` from Android `PoseFrame`, `false` from Python `poses/*.tsv`).
