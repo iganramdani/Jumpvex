@@ -4,8 +4,7 @@ import com.jumpropeai.ai.BodyLandmark
 import com.jumpropeai.ai.LandmarkPoint
 import com.jumpropeai.ai.PoseFrame
 import java.util.EnumMap
-import kotlin.math.hypot
-import kotlin.math.sqrt
+import com.jumpropeai.nativebridge.JumpvexNativeBridge
 
 /**
  * Pure-Kotlin budget-aware adaptive pose stride & Zero-GC Catmull-Rom landmark interpolator
@@ -35,7 +34,6 @@ class PoseStrideInterpolator(
         const val BUDGET_MULTIPLIER = 1.05
         const val DEFAULT_MIN_CONFIDENCE = 0.40f
 
-        private const val CENTRIPETAL_DIST_EPS = 1e-4f
         private val ALL_LANDMARKS: Array<BodyLandmark> = BodyLandmark.entries.toTypedArray()
 
         /**
@@ -160,6 +158,9 @@ class PoseStrideInterpolator(
          * Centripetal Catmull-Rom (`alpha = 0.5`) via Barry-Goldman pyramid, falling back
          * cleanly to uniform Catmull-Rom when consecutive knots are coincident.
          */
+        private val scalarInScratch: ThreadLocal<FloatArray> = ThreadLocal.withInitial { FloatArray(24) }
+        private val scalarOutScratch: ThreadLocal<FloatArray> = ThreadLocal.withInitial { FloatArray(6) }
+
         internal fun evalCatmullRomScalar(
             v0: Float,
             v1: Float,
@@ -175,41 +176,13 @@ class PoseStrideInterpolator(
             y3: Float,
             u: Float
         ): Float {
-            val d01 = hypot((x1 - x0).toDouble(), (y1 - y0).toDouble()).toFloat()
-            val d12 = hypot((x2 - x1).toDouble(), (y2 - y1).toDouble()).toFloat()
-            val d23 = hypot((x3 - x2).toDouble(), (y3 - y2).toDouble()).toFloat()
-
-            if (d01 < CENTRIPETAL_DIST_EPS || d12 < CENTRIPETAL_DIST_EPS || d23 < CENTRIPETAL_DIST_EPS) {
-                val u2 = u * u
-                val u3 = u2 * u
-                return 0.5f * (
-                    (2f * v1) +
-                        (-v0 + v2) * u +
-                        (2f * v0 - 5f * v1 + 4f * v2 - v3) * u2 +
-                        (-v0 + 3f * v1 - 3f * v2 + v3) * u3
-                    )
-            }
-
-            val k0 = 0f
-            val k1 = k0 + sqrt(d01)
-            val k2 = k1 + sqrt(d12)
-            val k3 = k2 + sqrt(d23)
-            val k = k1 + u * (k2 - k1)
-
-            val d10 = (k1 - k0).coerceAtLeast(1e-5f)
-            val d21 = (k2 - k1).coerceAtLeast(1e-5f)
-            val d32 = (k3 - k2).coerceAtLeast(1e-5f)
-            val d20 = (k2 - k0).coerceAtLeast(1e-5f)
-            val d31 = (k3 - k1).coerceAtLeast(1e-5f)
-
-            val a1 = ((k1 - k) * v0 + (k - k0) * v1) / d10
-            val a2 = ((k2 - k) * v1 + (k - k1) * v2) / d21
-            val a3 = ((k3 - k) * v2 + (k - k2) * v3) / d32
-
-            val b1 = ((k2 - k) * a1 + (k - k0) * a2) / d20
-            val b2 = ((k3 - k) * a2 + (k - k1) * a3) / d31
-
-            return ((k2 - k) * b1 + (k - k1) * b2) / d21
+            val inp = scalarInScratch.get() ?: FloatArray(24)
+            val out = scalarOutScratch.get() ?: FloatArray(6)
+            inp[0] = x0; inp[1] = y0; inp[2] = v0; inp[3] = 0f; inp[4] = 0f; inp[5] = 0f
+            inp[6] = x1; inp[7] = y1; inp[8] = v1; inp[9] = 0f; inp[10] = 0f; inp[11] = 0f
+            inp[12] = x2; inp[13] = y2; inp[14] = v2; inp[15] = 0f; inp[16] = 0f; inp[17] = 0f
+            inp[18] = x3; inp[19] = y3; inp[20] = v3; inp[21] = 0f; inp[22] = 0f; inp[23] = 0f
+            return if (JumpvexNativeBridge.evalCatmullRom6ChBatch(inp, 1, u, out)) out[2] else v1
         }
 
         private fun isPointFinite(p: LandmarkPoint): Boolean =
@@ -260,6 +233,9 @@ class PoseStrideInterpolator(
     private val outNormY = FloatArray(bufSize)
     private val outTorsoZ = FloatArray(bufSize)
     private val outValid = BooleanArray(bufSize)
+    private val catmullInScratch = FloatArray(bufSize * 24)
+    private val catmullOutScratch = FloatArray(bufSize * 6)
+    private val catmullIdxScratch = IntArray(bufSize)
 
     /**
      * Pure Zero-GC 4-point Centripetal/Uniform Catmull-Rom interpolation writing directly into
@@ -291,7 +267,8 @@ class PoseStrideInterpolator(
             p1.timestampMs < p2.timestampMs &&
             p2.timestampMs < p3.timestampMs
 
-        var anySpline = false
+        var batchCount = 0
+        val safeMinConf = if (minConfidence.isFinite()) minConfidence else 0.25f
         for (i in 0 until bufSize) {
             val lm = ALL_LANDMARKS[i]
             val pt1 = p1.landmarks[lm] ?: continue
@@ -300,7 +277,6 @@ class PoseStrideInterpolator(
             val pt0 = if (monotonicOuter) p0?.landmarks?.get(lm) else null
             val pt3 = if (monotonicOuter) p3?.landmarks?.get(lm) else null
 
-            val safeMinConf = if (minConfidence.isFinite()) minConfidence else 0.25f
             if (pt0 != null && pt3 != null &&
                 pt0.confidence >= safeMinConf &&
                 pt1.confidence >= safeMinConf &&
@@ -309,21 +285,40 @@ class PoseStrideInterpolator(
                 isPointFinite(pt0) && isPointFinite(pt1) &&
                 isPointFinite(pt2) && isPointFinite(pt3)
             ) {
-                anySpline = true
-                val x = evalCatmullRomScalar(pt0.x, pt1.x, pt2.x, pt3.x, pt0.x, pt0.y, pt1.x, pt1.y, pt2.x, pt2.y, pt3.x, pt3.y, u)
-                val y = evalCatmullRomScalar(pt0.y, pt1.y, pt2.y, pt3.y, pt0.x, pt0.y, pt1.x, pt1.y, pt2.x, pt2.y, pt3.x, pt3.y, u)
-                val z = evalCatmullRomScalar(pt0.z, pt1.z, pt2.z, pt3.z, pt0.x, pt0.y, pt1.x, pt1.y, pt2.x, pt2.y, pt3.x, pt3.y, u)
-                val nx = evalCatmullRomScalar(pt0.normalizedX, pt1.normalizedX, pt2.normalizedX, pt3.normalizedX, pt0.x, pt0.y, pt1.x, pt1.y, pt2.x, pt2.y, pt3.x, pt3.y, u)
-                val ny = evalCatmullRomScalar(pt0.normalizedY, pt1.normalizedY, pt2.normalizedY, pt3.normalizedY, pt0.x, pt0.y, pt1.x, pt1.y, pt2.x, pt2.y, pt3.x, pt3.y, u)
-                val tz = evalCatmullRomScalar(pt0.torsoNormalizedZ, pt1.torsoNormalizedZ, pt2.torsoNormalizedZ, pt3.torsoNormalizedZ, pt0.x, pt0.y, pt1.x, pt1.y, pt2.x, pt2.y, pt3.x, pt3.y, u)
-
-                outX[i] = if (x.isFinite()) x else lerpSafe(pt1.x, pt2.x, u, oneMinus)
-                outY[i] = if (y.isFinite()) y else lerpSafe(pt1.y, pt2.y, u, oneMinus)
-                outZ[i] = if (z.isFinite()) z else lerpSafe(pt1.z, pt2.z, u, oneMinus)
+                val base = batchCount * 24
+                catmullInScratch[base] = pt0.x
+                catmullInScratch[base + 1] = pt0.y
+                catmullInScratch[base + 2] = pt0.z
+                catmullInScratch[base + 3] = pt0.normalizedX
+                catmullInScratch[base + 4] = pt0.normalizedY
+                catmullInScratch[base + 5] = pt0.torsoNormalizedZ
+                catmullInScratch[base + 6] = pt1.x
+                catmullInScratch[base + 7] = pt1.y
+                catmullInScratch[base + 8] = pt1.z
+                catmullInScratch[base + 9] = pt1.normalizedX
+                catmullInScratch[base + 10] = pt1.normalizedY
+                catmullInScratch[base + 11] = pt1.torsoNormalizedZ
+                catmullInScratch[base + 12] = pt2.x
+                catmullInScratch[base + 13] = pt2.y
+                catmullInScratch[base + 14] = pt2.z
+                catmullInScratch[base + 15] = pt2.normalizedX
+                catmullInScratch[base + 16] = pt2.normalizedY
+                catmullInScratch[base + 17] = pt2.torsoNormalizedZ
+                catmullInScratch[base + 18] = pt3.x
+                catmullInScratch[base + 19] = pt3.y
+                catmullInScratch[base + 20] = pt3.z
+                catmullInScratch[base + 21] = pt3.normalizedX
+                catmullInScratch[base + 22] = pt3.normalizedY
+                catmullInScratch[base + 23] = pt3.torsoNormalizedZ
+                catmullIdxScratch[batchCount] = i
+                batchCount++
+                outX[i] = lerpSafe(pt1.x, pt2.x, u, oneMinus)
+                outY[i] = lerpSafe(pt1.y, pt2.y, u, oneMinus)
+                outZ[i] = lerpSafe(pt1.z, pt2.z, u, oneMinus)
                 outConf[i] = lerpSafe(pt1.confidence, pt2.confidence, u, oneMinus).coerceIn(0f, 1f)
-                outNormX[i] = if (nx.isFinite()) nx else lerpSafe(pt1.normalizedX, pt2.normalizedX, u, oneMinus)
-                outNormY[i] = if (ny.isFinite()) ny else lerpSafe(pt1.normalizedY, pt2.normalizedY, u, oneMinus)
-                outTorsoZ[i] = if (tz.isFinite()) tz else lerpSafe(pt1.torsoNormalizedZ, pt2.torsoNormalizedZ, u, oneMinus)
+                outNormX[i] = lerpSafe(pt1.normalizedX, pt2.normalizedX, u, oneMinus)
+                outNormY[i] = lerpSafe(pt1.normalizedY, pt2.normalizedY, u, oneMinus)
+                outTorsoZ[i] = lerpSafe(pt1.torsoNormalizedZ, pt2.torsoNormalizedZ, u, oneMinus)
             } else {
                 outX[i] = lerpSafe(pt1.x, pt2.x, u, oneMinus)
                 outY[i] = lerpSafe(pt1.y, pt2.y, u, oneMinus)
@@ -334,6 +329,28 @@ class PoseStrideInterpolator(
                 outTorsoZ[i] = lerpSafe(pt1.torsoNormalizedZ, pt2.torsoNormalizedZ, u, oneMinus)
             }
             outValid[i] = true
+        }
+
+        val anySpline = batchCount > 0 && JumpvexNativeBridge.evalCatmullRom6ChBatch(
+            catmullInScratch, batchCount, u, catmullOutScratch
+        )
+        if (anySpline) {
+            for (b in 0 until batchCount) {
+                val i = catmullIdxScratch[b]
+                val ob = b * 6
+                val x = catmullOutScratch[ob]
+                val y = catmullOutScratch[ob + 1]
+                val z = catmullOutScratch[ob + 2]
+                val nx = catmullOutScratch[ob + 3]
+                val ny = catmullOutScratch[ob + 4]
+                val tz = catmullOutScratch[ob + 5]
+                if (x.isFinite()) outX[i] = x
+                if (y.isFinite()) outY[i] = y
+                if (z.isFinite()) outZ[i] = z
+                if (nx.isFinite()) outNormX[i] = nx
+                if (ny.isFinite()) outNormY[i] = ny
+                if (tz.isFinite()) outTorsoZ[i] = tz
+            }
         }
 
         lastUsedCatmullRom = anySpline

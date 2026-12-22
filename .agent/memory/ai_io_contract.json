@@ -339,7 +339,10 @@
       "nativeFftRadix2InPlaceDirect",
       "nativeComputeRef3LogMel2ChDirect",
       "nativeComputeEyeScaleConfidence",
-      "nativeCropSquareRgbU8Direct"
+      "nativeCropSquareRgbU8Direct",
+      "nativeDecodeSimCcDirect",
+      "nativeEvalCatmullRom6ChDirect",
+      "nativeOneEuroPoseStepDirect"
     ]
   },
   "wiring_policy": {
@@ -424,8 +427,6 @@
       "ai/SplitBattleArenaEngine.kt::BattleArenaState.activeSlot",
       "ai/TouchlessGestureController.kt::TouchlessFrameState.isHandRaised",
       "ai/decoder/ModeDecoder.kt::DecodedEvent.isRightFoot",
-      "ai/pose/RtmPoseOnnxProvider.kt::Peak1D.maxVal",
-      "ai/pose/RtmPoseOnnxProvider.kt::Peak1D.span",
       "ai/trick/TrickClassifier.kt::TrickPrediction.top1Confidence",
       "ai/trick/TrickClassifier.kt::TrickPrediction.top2",
       "ai/trick/TrickClassifier.kt::TrickPrediction.top2Confidence",

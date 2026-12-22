@@ -14,7 +14,7 @@ import java.io.File
 import java.nio.FloatBuffer
 import java.util.EnumMap
 import java.util.concurrent.atomic.AtomicBoolean
-import kotlin.math.exp
+import com.jumpropeai.nativebridge.JumpvexNativeBridge
 import kotlin.math.max
 
 /**
@@ -102,15 +102,10 @@ class RtmPoseOnnxProvider(
             }
         }
 
-        private fun sigmoid(x: Float): Float {
-            if (!x.isFinite()) return 0f
-            val clamped = x.coerceIn(-20f, 20f).toDouble()
-            return (1.0 / (1.0 + exp(-clamped))).toFloat()
-        }
-
         /**
          * Decodes 1D SimCC X and Y logit vectors (`[1, K, numBinsX]`, `[1, K, numBinsY]`)
          * using temperature-scaled local soft-argmax around the peak bin for sub-pixel precision.
+         * Delegates pure math to Rust JNI (`JumpvexNativeBridge.decodeSimCcInto`) with exact JVM fallback.
          */
         fun decodeSimCc(
             simccX: FloatArray,
@@ -123,89 +118,28 @@ class RtmPoseOnnxProvider(
             temperature: Float = DEFAULT_SOFT_ARGMAX_TEMP
         ): Array<SimCcKeypoint> {
             val kCount = numKeypoints.coerceAtLeast(0)
-            if (kCount == 0 || numBinsX <= 0 || numBinsY <= 0 ||
-                !splitRatio.isFinite() || splitRatio <= 0f ||
-                simccX.size < kCount * numBinsX || simccY.size < kCount * numBinsY
-            ) {
-                return Array(kCount) { SimCcKeypoint(0f, 0f, 0f) }
-            }
-
-            val safeTemp = if (temperature.isFinite() && temperature > 1e-4f) temperature else DEFAULT_SOFT_ARGMAX_TEMP
-            val safeRadius = windowRadius.coerceIn(1, 16)
-            val invSplit = 1f / splitRatio
-
+            if (kCount == 0) return emptyArray()
+            val outXyc = FloatArray(kCount * 3)
+            val ok = JumpvexNativeBridge.decodeSimCcInto(
+                simccX = simccX,
+                simccY = simccY,
+                numKeypoints = kCount,
+                numBinsX = numBinsX,
+                numBinsY = numBinsY,
+                splitRatio = splitRatio,
+                windowRadius = windowRadius,
+                temperature = temperature,
+                outXyc = outXyc
+            )
+            if (!ok) return Array(kCount) { SimCcKeypoint(0f, 0f, 0f) }
             return Array(kCount) { k ->
-                val xOff = k * numBinsX
-                val yOff = k * numBinsY
-
-                val (peakBinX, maxValX, spanX) = findPeak1D(simccX, xOff, numBinsX)
-                val (peakBinY, maxValY, spanY) = findPeak1D(simccY, yOff, numBinsY)
-
-                if (peakBinX < 0 || peakBinY < 0) {
-                    SimCcKeypoint(0f, 0f, 0f)
-                } else {
-                    val subBinX = localSoftArgmax1D(simccX, xOff, numBinsX, peakBinX, maxValX, safeRadius, safeTemp)
-                    val subBinY = localSoftArgmax1D(simccY, yOff, numBinsY, peakBinY, maxValY, safeRadius, safeTemp)
-                    val xPx = subBinX * invSplit
-                    val yPx = subBinY * invSplit
-                    val conf = if (spanX < 1e-5f || spanY < 1e-5f) {
-                        0f
-                    } else {
-                        (0.5f * (sigmoid(maxValX) + sigmoid(maxValY))).coerceIn(0f, 1f)
-                    }
-                    SimCcKeypoint(
-                        x = if (xPx.isFinite()) xPx else 0f,
-                        y = if (yPx.isFinite()) yPx else 0f,
-                        confidence = if (conf.isFinite()) conf else 0f
-                    )
-                }
+                val o = k * 3
+                SimCcKeypoint(
+                    x = outXyc[o],
+                    y = outXyc[o + 1],
+                    confidence = outXyc[o + 2]
+                )
             }
-        }
-
-        private data class Peak1D(val index: Int, val maxVal: Float, val span: Float)
-
-        private fun findPeak1D(buf: FloatArray, offset: Int, len: Int): Peak1D {
-            var bestIdx = -1
-            var maxVal = Float.NEGATIVE_INFINITY
-            var minVal = Float.POSITIVE_INFINITY
-            for (i in 0 until len) {
-                val v = buf[offset + i]
-                if (!v.isFinite()) continue
-                if (v > maxVal) {
-                    maxVal = v
-                    bestIdx = i
-                }
-                if (v < minVal) {
-                    minVal = v
-                }
-            }
-            val span = if (bestIdx >= 0 && minVal.isFinite()) maxVal - minVal else 0f
-            return Peak1D(bestIdx, if (bestIdx >= 0) maxVal else 0f, span)
-        }
-
-        private fun localSoftArgmax1D(
-            buf: FloatArray,
-            offset: Int,
-            len: Int,
-            peakIdx: Int,
-            maxVal: Float,
-            radius: Int,
-            temperature: Float
-        ): Float {
-            val lo = (peakIdx - radius).coerceAtLeast(0)
-            val hi = (peakIdx + radius).coerceAtMost(len - 1)
-            var sumW = 0.0
-            var sumPos = 0.0
-            val invTemp = 1.0 / temperature.toDouble()
-            for (i in lo..hi) {
-                val v = buf[offset + i]
-                if (!v.isFinite()) continue
-                val scaled = ((v - maxVal).toDouble() * invTemp).coerceIn(-40.0, 0.0)
-                val w = exp(scaled)
-                sumW += w
-                sumPos += w * i.toDouble()
-            }
-            return if (sumW > 1e-12) (sumPos / sumW).toFloat() else peakIdx.toFloat()
         }
 
         /**

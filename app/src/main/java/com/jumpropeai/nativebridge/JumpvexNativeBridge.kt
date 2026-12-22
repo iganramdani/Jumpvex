@@ -8,6 +8,7 @@ import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.sin
 import kotlin.math.exp
+import kotlin.math.hypot
 import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.min
@@ -106,6 +107,14 @@ object JumpvexNativeBridge {
     private val miniVarOutDirect: ThreadLocal<ByteBuffer> = ThreadLocal.withInitial {
         ByteBuffer.allocateDirect(MINIVAR_GATE_OUT_FLOATS * 4).order(ByteOrder.LITTLE_ENDIAN)
     }
+    private val simccXDirect: ThreadLocal<ByteBuffer?> = ThreadLocal()
+    private val simccYDirect: ThreadLocal<ByteBuffer?> = ThreadLocal()
+    private val simccOutDirect: ThreadLocal<ByteBuffer?> = ThreadLocal()
+    private val catmullInDirect: ThreadLocal<ByteBuffer?> = ThreadLocal()
+    private val catmullOutDirect: ThreadLocal<ByteBuffer?> = ThreadLocal()
+    private val oneEuroPoseInDirect: ThreadLocal<ByteBuffer?> = ThreadLocal()
+    private val oneEuroPoseFlagsDirect: ThreadLocal<ByteBuffer?> = ThreadLocal()
+    private val oneEuroPoseOutDirect: ThreadLocal<ByteBuffer?> = ThreadLocal()
 
     data class MiniVarGateResult(
         val statusCode: Int,
@@ -2406,6 +2415,349 @@ object JumpvexNativeBridge {
         rawCropSidePx: Float
     ): Float
 
+    // =========================================================================
+    // Wave 3A: Android 30-60 FPS Hot-Loop Bridges (SimCC, Catmull-Rom 6ch, One-Euro Pose)
+    // =========================================================================
+
+    private const val SIMCC_DEFAULT_TEMP = 1.0f
+    private const val CATMULL_CENTRIPETAL_DIST_EPS = 1e-4f
+    private const val ONE_EURO_DENORMAL_FLOOR = 1e-12f
+
+    private fun simccSigmoidJvm(x: Float): Float {
+        if (!x.isFinite()) return 0f
+        val clamped = x.coerceIn(-20f, 20f).toDouble()
+        return (1.0 / (1.0 + exp(-clamped))).toFloat()
+    }
+
+    /**
+     * Decodes 1D SimCC X and Y logit vectors into flat `[x0, y0, conf0, ...]` in `outXyc`.
+     * Routes through Rust JNI when loaded, with exact Zero-GC JVM fallback for unit tests.
+     */
+    fun decodeSimCcInto(
+        simccX: FloatArray,
+        simccY: FloatArray,
+        numKeypoints: Int,
+        numBinsX: Int,
+        numBinsY: Int,
+        splitRatio: Float,
+        windowRadius: Int,
+        temperature: Float,
+        outXyc: FloatArray
+    ): Boolean {
+        val kCount = numKeypoints.coerceAtLeast(0)
+        val outReq = kCount * 3
+        if (outXyc.size < outReq) return false
+        if (kCount == 0 || numBinsX <= 0 || numBinsY <= 0 ||
+            !splitRatio.isFinite() || splitRatio <= 0f ||
+            simccX.size < kCount * numBinsX || simccY.size < kCount * numBinsY
+        ) {
+            for (i in 0 until outReq) outXyc[i] = 0f
+            return false
+        }
+
+        if (isNativeLoaded.get() && kCount <= 256 && kCount * numBinsX <= 1_048_576 && kCount * numBinsY <= 1_048_576) {
+            val countX = kCount * numBinsX
+            val countY = kCount * numBinsY
+            val xBuf = acquireDirectScratch(simccXDirect, countX * 4)
+            val yBuf = acquireDirectScratch(simccYDirect, countY * 4)
+            val outBuf = acquireDirectScratch(simccOutDirect, outReq * 4)
+            for (i in 0 until countX) xBuf.putFloat(i * 4, simccX[i])
+            for (i in 0 until countY) yBuf.putFloat(i * 4, simccY[i])
+            val rc = nativeDecodeSimCcDirect(
+                xBuf, yBuf, kCount, numBinsX, numBinsY, splitRatio, windowRadius, temperature, outBuf
+            )
+            if (rc == outReq) {
+                for (i in 0 until outReq) outXyc[i] = outBuf.getFloat(i * 4)
+                return true
+            }
+        }
+
+        val safeTemp = if (temperature.isFinite() && temperature > 1e-4f) temperature else SIMCC_DEFAULT_TEMP
+        val safeRadius = windowRadius.coerceIn(1, 16)
+        val invSplit = 1f / splitRatio
+        val invTemp = 1.0 / safeTemp.toDouble()
+
+        for (k in 0 until kCount) {
+            val xOff = k * numBinsX
+            val yOff = k * numBinsY
+
+            var bestX = -1
+            var maxX = Float.NEGATIVE_INFINITY
+            var minX = Float.POSITIVE_INFINITY
+            for (i in 0 until numBinsX) {
+                val v = simccX[xOff + i]
+                if (!v.isFinite()) continue
+                if (v > maxX) { maxX = v; bestX = i }
+                if (v < minX) minX = v
+            }
+            val spanX = if (bestX >= 0 && minX.isFinite()) maxX - minX else 0f
+
+            var bestY = -1
+            var maxY = Float.NEGATIVE_INFINITY
+            var minY = Float.POSITIVE_INFINITY
+            for (i in 0 until numBinsY) {
+                val v = simccY[yOff + i]
+                if (!v.isFinite()) continue
+                if (v > maxY) { maxY = v; bestY = i }
+                if (v < minY) minY = v
+            }
+            val spanY = if (bestY >= 0 && minY.isFinite()) maxY - minY else 0f
+
+            val o = k * 3
+            if (bestX < 0 || bestY < 0) {
+                outXyc[o] = 0f
+                outXyc[o + 1] = 0f
+                outXyc[o + 2] = 0f
+            } else {
+                val loX = (bestX - safeRadius).coerceAtLeast(0)
+                val hiX = (bestX + safeRadius).coerceAtMost(numBinsX - 1)
+                var sumWX = 0.0
+                var sumPosX = 0.0
+                for (i in loX..hiX) {
+                    val v = simccX[xOff + i]
+                    if (!v.isFinite()) continue
+                    val w = exp(((v - maxX).toDouble() * invTemp).coerceIn(-40.0, 0.0))
+                    sumWX += w
+                    sumPosX += w * i.toDouble()
+                }
+                val subX = if (sumWX > 1e-12) (sumPosX / sumWX).toFloat() else bestX.toFloat()
+
+                val loY = (bestY - safeRadius).coerceAtLeast(0)
+                val hiY = (bestY + safeRadius).coerceAtMost(numBinsY - 1)
+                var sumWY = 0.0
+                var sumPosY = 0.0
+                for (i in loY..hiY) {
+                    val v = simccY[yOff + i]
+                    if (!v.isFinite()) continue
+                    val w = exp(((v - maxY).toDouble() * invTemp).coerceIn(-40.0, 0.0))
+                    sumWY += w
+                    sumPosY += w * i.toDouble()
+                }
+                val subY = if (sumWY > 1e-12) (sumPosY / sumWY).toFloat() else bestY.toFloat()
+
+                val xPx = subX * invSplit
+                val yPx = subY * invSplit
+                val conf = if (spanX < 1e-5f || spanY < 1e-5f) {
+                    0f
+                } else {
+                    (0.5f * (simccSigmoidJvm(maxX) + simccSigmoidJvm(maxY))).coerceIn(0f, 1f)
+                }
+                outXyc[o] = if (xPx.isFinite()) xPx else 0f
+                outXyc[o + 1] = if (yPx.isFinite()) yPx else 0f
+                outXyc[o + 2] = if (conf.isFinite()) conf else 0f
+            }
+        }
+        return true
+    }
+
+    /**
+     * Batch 6-channel Centripetal/Uniform Catmull-Rom interpolation (`alpha = 0.5`).
+     * `inPacked`: 24 floats per landmark `[p0(6), p1(6), p2(6), p3(6)]` (`x,y,z,nx,ny,tz`).
+     * `outPacked`: 6 floats per landmark `[x,y,z,nx,ny,tz]`.
+     */
+    fun evalCatmullRom6ChBatch(
+        inPacked: FloatArray,
+        count: Int,
+        u: Float,
+        outPacked: FloatArray
+    ): Boolean {
+        if (count <= 0 || !u.isFinite() || inPacked.size < count * 24 || outPacked.size < count * 6) {
+            return false
+        }
+        if (isNativeLoaded.get() && count <= 256) {
+            val inFloats = count * 24
+            val outFloats = count * 6
+            val inBuf = acquireDirectScratch(catmullInDirect, inFloats * 4)
+            val outBuf = acquireDirectScratch(catmullOutDirect, outFloats * 4)
+            for (i in 0 until inFloats) inBuf.putFloat(i * 4, inPacked[i])
+            val rc = nativeEvalCatmullRom6ChDirect(inBuf, count, u, outBuf)
+            if (rc == outFloats) {
+                for (i in 0 until outFloats) outPacked[i] = outBuf.getFloat(i * 4)
+                return true
+            }
+        }
+
+        val uc = u.coerceIn(0f, 1f)
+        val u2 = uc * uc
+        val u3 = u2 * uc
+        for (i in 0 until count) {
+            val base = i * 24
+            val outBase = i * 6
+            val x0 = inPacked[base]
+            val y0 = inPacked[base + 1]
+            val x1 = inPacked[base + 6]
+            val y1 = inPacked[base + 7]
+            val x2 = inPacked[base + 12]
+            val y2 = inPacked[base + 13]
+            val x3 = inPacked[base + 18]
+            val y3 = inPacked[base + 19]
+
+            val d01 = hypot((x1 - x0).toDouble(), (y1 - y0).toDouble()).toFloat()
+            val d12 = hypot((x2 - x1).toDouble(), (y2 - y1).toDouble()).toFloat()
+            val d23 = hypot((x3 - x2).toDouble(), (y3 - y2).toDouble()).toFloat()
+
+            if (d01 < CATMULL_CENTRIPETAL_DIST_EPS ||
+                d12 < CATMULL_CENTRIPETAL_DIST_EPS ||
+                d23 < CATMULL_CENTRIPETAL_DIST_EPS
+            ) {
+                for (c in 0 until 6) {
+                    val v0 = inPacked[base + c]
+                    val v1 = inPacked[base + 6 + c]
+                    val v2 = inPacked[base + 12 + c]
+                    val v3 = inPacked[base + 18 + c]
+                    outPacked[outBase + c] = 0.5f * (
+                        (2f * v1) +
+                            (-v0 + v2) * uc +
+                            (2f * v0 - 5f * v1 + 4f * v2 - v3) * u2 +
+                            (-v0 + 3f * v1 - 3f * v2 + v3) * u3
+                        )
+                }
+            } else {
+                val k0 = 0f
+                val k1 = k0 + sqrt(d01)
+                val k2 = k1 + sqrt(d12)
+                val k3 = k2 + sqrt(d23)
+                val k = k1 + uc * (k2 - k1)
+                val d10 = (k1 - k0).coerceAtLeast(1e-5f)
+                val d21 = (k2 - k1).coerceAtLeast(1e-5f)
+                val d32 = (k3 - k2).coerceAtLeast(1e-5f)
+                val d20 = (k2 - k0).coerceAtLeast(1e-5f)
+                val d31 = (k3 - k1).coerceAtLeast(1e-5f)
+                for (c in 0 until 6) {
+                    val v0 = inPacked[base + c]
+                    val v1 = inPacked[base + 6 + c]
+                    val v2 = inPacked[base + 12 + c]
+                    val v3 = inPacked[base + 18 + c]
+                    val a1 = ((k1 - k) * v0 + (k - k0) * v1) / d10
+                    val a2 = ((k2 - k) * v1 + (k - k1) * v2) / d21
+                    val a3 = ((k3 - k) * v2 + (k - k2) * v3) / d32
+                    val b1 = ((k2 - k) * a1 + (k - k0) * a2) / d20
+                    val b2 = ((k3 - k) * a2 + (k - k1) * a3) / d31
+                    outPacked[outBase + c] = ((k2 - k) * b1 + (k - k1) * b2) / d21
+                }
+            }
+        }
+        return true
+    }
+
+    private fun poseFlushDenormalJvm(v: Float): Float =
+        if (!v.isFinite() || abs(v) < ONE_EURO_DENORMAL_FLOOR) 0f else v
+
+    private fun poseOneEuroAlphaJvm(dtSec: Float, cutoffHz: Float): Float {
+        if (!dtSec.isFinite() || !cutoffHz.isFinite()) return 1.0f
+        val safeCutoff = cutoffHz.coerceAtLeast(0.05f)
+        val tau = (1.0 / (2.0 * PI * safeCutoff.toDouble())).toFloat()
+        val denom = tau + dtSec
+        return if (denom.isFinite() && denom > 1e-6f) (dtSec / denom).coerceIn(0.02f, 1.0f) else 1.0f
+    }
+
+    /**
+     * Zero-GC One-Euro 60 FPS render-space pose smoother step matching `PoseRenderSmoother.kt`.
+     */
+    fun oneEuroPoseStepInPlace(
+        rawX: FloatArray,
+        rawY: FloatArray,
+        rawZ: FloatArray,
+        rawValid: BooleanArray,
+        prevValid: BooleanArray,
+        count: Int,
+        dtSec: Float,
+        minCutoff: Float,
+        beta: Float,
+        dCutoff: Float,
+        hardReset: Boolean,
+        normX: FloatArray,
+        normY: FloatArray,
+        normZ: FloatArray,
+        dxEma: FloatArray,
+        dyEma: FloatArray,
+        outValid: BooleanArray
+    ): Boolean {
+        if (count <= 0 ||
+            rawX.size < count || rawY.size < count || rawZ.size < count ||
+            rawValid.size < count || prevValid.size < count ||
+            normX.size < count || normY.size < count || normZ.size < count ||
+            dxEma.size < count || dyEma.size < count || outValid.size < count
+        ) {
+            return false
+        }
+
+        if (isNativeLoaded.get() && count <= 256) {
+            val inBuf = acquireDirectScratch(oneEuroPoseInDirect, count * 8 * 4)
+            val flagsBuf = acquireDirectScratch(oneEuroPoseFlagsDirect, count * 3)
+            val outBuf = acquireDirectScratch(oneEuroPoseOutDirect, count * 5 * 4)
+            for (i in 0 until count) {
+                inBuf.putFloat(i * 4, rawX[i])
+                inBuf.putFloat((count + i) * 4, rawY[i])
+                inBuf.putFloat((2 * count + i) * 4, rawZ[i])
+                inBuf.putFloat((3 * count + i) * 4, normX[i])
+                inBuf.putFloat((4 * count + i) * 4, normY[i])
+                inBuf.putFloat((5 * count + i) * 4, normZ[i])
+                inBuf.putFloat((6 * count + i) * 4, dxEma[i])
+                inBuf.putFloat((7 * count + i) * 4, dyEma[i])
+                flagsBuf.put(i, if (rawValid[i]) 1.toByte() else 0.toByte())
+                flagsBuf.put(count + i, if (prevValid[i]) 1.toByte() else 0.toByte())
+                flagsBuf.put(2 * count + i, if (outValid[i]) 1.toByte() else 0.toByte())
+            }
+            val rc = nativeOneEuroPoseStepDirect(
+                inBuf, flagsBuf, count, dtSec, minCutoff, beta, dCutoff, hardReset, outBuf
+            )
+            if (rc == count) {
+                for (i in 0 until count) {
+                    normX[i] = outBuf.getFloat(i * 4)
+                    normY[i] = outBuf.getFloat((count + i) * 4)
+                    normZ[i] = outBuf.getFloat((2 * count + i) * 4)
+                    dxEma[i] = outBuf.getFloat((3 * count + i) * 4)
+                    dyEma[i] = outBuf.getFloat((4 * count + i) * 4)
+                    outValid[i] = flagsBuf.get(2 * count + i).toInt() != 0
+                }
+                return true
+            }
+        }
+
+        val safeDt = if (dtSec.isFinite() && dtSec > 0f) dtSec.coerceIn(0.008f, 0.25f) else (1f / 30f)
+        val safeMinCutoff = if (minCutoff.isFinite()) minCutoff.coerceAtLeast(0.05f) else 1.8f
+        val safeBeta = if (beta.isFinite()) beta.coerceAtLeast(0f) else 14.0f
+        val safeDCutoff = if (dCutoff.isFinite()) dCutoff.coerceAtLeast(0.05f) else 1.0f
+        val dAlpha = poseOneEuroAlphaJvm(safeDt, safeDCutoff)
+
+        for (idx in 0 until count) {
+            if (!rawValid[idx]) continue
+            val nx = rawX[idx]
+            val ny = rawY[idx]
+            val nz = rawZ[idx]
+            if (
+                hardReset ||
+                !prevValid[idx] ||
+                !normX[idx].isFinite() ||
+                !normY[idx].isFinite() ||
+                !normZ[idx].isFinite()
+            ) {
+                normX[idx] = nx
+                normY[idx] = ny
+                normZ[idx] = nz
+                dxEma[idx] = 0f
+                dyEma[idx] = 0f
+            } else {
+                val rawVx = (nx - normX[idx]) / safeDt
+                val rawVy = (ny - normY[idx]) / safeDt
+                val edx = poseFlushDenormalJvm(dxEma[idx] + dAlpha * (rawVx - dxEma[idx]))
+                val edy = poseFlushDenormalJvm(dyEma[idx] + dAlpha * (rawVy - dyEma[idx]))
+                dxEma[idx] = edx
+                dyEma[idx] = edy
+                val cutoffX = safeMinCutoff + safeBeta * abs(edx)
+                val cutoffY = safeMinCutoff + safeBeta * abs(edy)
+                val aX = poseOneEuroAlphaJvm(safeDt, cutoffX)
+                val aY = poseOneEuroAlphaJvm(safeDt, cutoffY)
+                normX[idx] = poseFlushDenormalJvm(normX[idx] + aX * (nx - normX[idx]))
+                normY[idx] = poseFlushDenormalJvm(normY[idx] + aY * (ny - normY[idx]))
+                normZ[idx] = poseFlushDenormalJvm(normZ[idx] + 0.35f * (nz - normZ[idx]))
+            }
+            outValid[idx] = true
+        }
+        return true
+    }
+
     @JvmStatic
     private external fun nativeCropSquareRgbU8Direct(
         roiPixelsBuf: ByteBuffer,
@@ -2419,5 +2771,39 @@ object JumpvexNativeBridge {
         outSize: Int,
         rotationDegrees: Int,
         outRgbBuf: ByteBuffer
+    ): Int
+
+    @JvmStatic
+    private external fun nativeDecodeSimCcDirect(
+        simccXBuf: ByteBuffer,
+        simccYBuf: ByteBuffer,
+        numKeypoints: Int,
+        numBinsX: Int,
+        numBinsY: Int,
+        splitRatio: Float,
+        windowRadius: Int,
+        temperature: Float,
+        outXycBuf: ByteBuffer
+    ): Int
+
+    @JvmStatic
+    private external fun nativeEvalCatmullRom6ChDirect(
+        inBuf: ByteBuffer,
+        count: Int,
+        u: Float,
+        outBuf: ByteBuffer
+    ): Int
+
+    @JvmStatic
+    private external fun nativeOneEuroPoseStepDirect(
+        inStateBuf: ByteBuffer,
+        flagsBuf: ByteBuffer,
+        count: Int,
+        dtSec: Float,
+        minCutoff: Float,
+        beta: Float,
+        dCutoff: Float,
+        hardReset: Boolean,
+        outStateBuf: ByteBuffer
     ): Int
 }

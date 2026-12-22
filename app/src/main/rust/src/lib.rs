@@ -2395,6 +2395,371 @@ pub fn crop_square_rgb_u8_from_argb(
 // ============================================================================
 #[cfg(any(feature = "android", test))]
 #[inline]
+// ============================================================================
+// Wave 3A: Android 30-60 FPS Hot-Loop Kernels (SimCC, Catmull-Rom 6ch, One-Euro Pose)
+// ============================================================================
+
+const SIMCC_DEFAULT_TEMP: f32 = 1.0;
+const CATMULL_CENTRIPETAL_DIST_EPS: f32 = 1e-4;
+const ONE_EURO_DENORMAL_FLOOR: f32 = 1e-12;
+
+#[inline]
+fn simcc_sigmoid(x: f32) -> f32 {
+    if !x.is_finite() {
+        return 0.0;
+    }
+    let clamped = f64::from(x.clamp(-20.0, 20.0));
+    (1.0 / (1.0 + (-clamped).exp())) as f32
+}
+
+#[inline]
+fn simcc_find_peak_1d(slice: &[f32]) -> (i32, f32, f32) {
+    let mut best_idx: i32 = -1;
+    let mut max_val = f32::NEG_INFINITY;
+    let mut min_val = f32::INFINITY;
+    for (i, &v) in slice.iter().enumerate() {
+        if !v.is_finite() {
+            continue;
+        }
+        if v > max_val {
+            max_val = v;
+            best_idx = i as i32;
+        }
+        if v < min_val {
+            min_val = v;
+        }
+    }
+    let span = if best_idx >= 0 && min_val.is_finite() {
+        max_val - min_val
+    } else {
+        0.0
+    };
+    (best_idx, if best_idx >= 0 { max_val } else { 0.0 }, span)
+}
+
+#[inline]
+fn simcc_local_soft_argmax_1d(
+    slice: &[f32],
+    peak_idx: usize,
+    max_val: f32,
+    radius: usize,
+    temperature: f32,
+) -> f32 {
+    let len = slice.len();
+    if len == 0 || peak_idx >= len {
+        return 0.0;
+    }
+    let lo = peak_idx.saturating_sub(radius);
+    let hi = peak_idx.saturating_add(radius).min(len - 1);
+    let mut sum_w: f64 = 0.0;
+    let mut sum_pos: f64 = 0.0;
+    let inv_temp = 1.0 / f64::from(temperature);
+    for (i, &v) in slice.iter().enumerate().take(hi + 1).skip(lo) {
+        if !v.is_finite() {
+            continue;
+        }
+        let scaled = (f64::from(v - max_val) * inv_temp).clamp(-40.0, 0.0);
+        let w = scaled.exp();
+        sum_w += w;
+        sum_pos += w * (i as f64);
+    }
+    if sum_w > 1e-12 {
+        (sum_pos / sum_w) as f32
+    } else {
+        peak_idx as f32
+    }
+}
+
+/// Decodes 1D SimCC X and Y logit vectors (`[K, num_bins_x]`, `[K, num_bins_y]`)
+/// into flat `[x0, y0, conf0, x1, y1, conf1, ...]` using temperature-scaled local soft-argmax.
+#[allow(clippy::too_many_arguments)]
+pub fn decode_simcc_1d(
+    simcc_x: &[f32],
+    simcc_y: &[f32],
+    num_keypoints: usize,
+    num_bins_x: usize,
+    num_bins_y: usize,
+    split_ratio: f32,
+    window_radius: i32,
+    temperature: f32,
+    out_xyc: &mut [f32],
+) -> bool {
+    let out_req = match num_keypoints.checked_mul(3) {
+        Some(v) => v,
+        None => return false,
+    };
+    if out_xyc.len() < out_req {
+        return false;
+    }
+    let req_x = match num_keypoints.checked_mul(num_bins_x) {
+        Some(v) => v,
+        None => return false,
+    };
+    let req_y = match num_keypoints.checked_mul(num_bins_y) {
+        Some(v) => v,
+        None => return false,
+    };
+    if num_keypoints == 0
+        || num_bins_x == 0
+        || num_bins_y == 0
+        || !split_ratio.is_finite()
+        || split_ratio <= 0.0
+        || simcc_x.len() < req_x
+        || simcc_y.len() < req_y
+    {
+        for slot in out_xyc.iter_mut().take(out_req) {
+            *slot = 0.0;
+        }
+        return false;
+    }
+
+    let safe_temp = if temperature.is_finite() && temperature > 1e-4 {
+        temperature
+    } else {
+        SIMCC_DEFAULT_TEMP
+    };
+    let safe_radius = window_radius.clamp(1, 16) as usize;
+    let inv_split = 1.0f32 / split_ratio;
+
+    for k in 0..num_keypoints {
+        let x_off = k * num_bins_x;
+        let y_off = k * num_bins_y;
+        let x_slice = &simcc_x[x_off..x_off + num_bins_x];
+        let y_slice = &simcc_y[y_off..y_off + num_bins_y];
+        let (peak_x, max_x, span_x) = simcc_find_peak_1d(x_slice);
+        let (peak_y, max_y, span_y) = simcc_find_peak_1d(y_slice);
+
+        let o = k * 3;
+        if peak_x < 0 || peak_y < 0 {
+            out_xyc[o] = 0.0;
+            out_xyc[o + 1] = 0.0;
+            out_xyc[o + 2] = 0.0;
+        } else {
+            let sub_x =
+                simcc_local_soft_argmax_1d(x_slice, peak_x as usize, max_x, safe_radius, safe_temp);
+            let sub_y =
+                simcc_local_soft_argmax_1d(y_slice, peak_y as usize, max_y, safe_radius, safe_temp);
+            let x_px = sub_x * inv_split;
+            let y_px = sub_y * inv_split;
+            let conf = if span_x < 1e-5 || span_y < 1e-5 {
+                0.0
+            } else {
+                (0.5 * (simcc_sigmoid(max_x) + simcc_sigmoid(max_y))).clamp(0.0, 1.0)
+            };
+            out_xyc[o] = if x_px.is_finite() { x_px } else { 0.0 };
+            out_xyc[o + 1] = if y_px.is_finite() { y_px } else { 0.0 };
+            out_xyc[o + 2] = if conf.is_finite() { conf } else { 0.0 };
+        }
+    }
+    true
+}
+
+/// Batch 6-channel Centripetal/Uniform Catmull-Rom interpolation (`alpha = 0.5`).
+/// Input layout per landmark (24 floats): `[p0(6), p1(6), p2(6), p3(6)]` where
+/// each 6-tuple is `[x, y, z, normX, normY, torsoZ]`.
+/// Output layout per landmark (6 floats): `[x, y, z, normX, normY, torsoZ]`.
+pub fn eval_catmull_rom_6ch_batch(
+    in_packed: &[f32],
+    count: usize,
+    u: f32,
+    out_packed: &mut [f32],
+) -> bool {
+    if count == 0 || !u.is_finite() {
+        return false;
+    }
+    let req_in = match count.checked_mul(24) {
+        Some(v) => v,
+        None => return false,
+    };
+    let req_out = match count.checked_mul(6) {
+        Some(v) => v,
+        None => return false,
+    };
+    if in_packed.len() < req_in || out_packed.len() < req_out {
+        return false;
+    }
+    let u_clamped = u.clamp(0.0, 1.0);
+    let u2 = u_clamped * u_clamped;
+    let u3 = u2 * u_clamped;
+
+    for i in 0..count {
+        let base = i * 24;
+        let out_base = i * 6;
+        let p0 = &in_packed[base..base + 6];
+        let p1 = &in_packed[base + 6..base + 12];
+        let p2 = &in_packed[base + 12..base + 18];
+        let p3 = &in_packed[base + 18..base + 24];
+
+        let d01 = f64::from(p1[0] - p0[0]).hypot(f64::from(p1[1] - p0[1])) as f32;
+        let d12 = f64::from(p2[0] - p1[0]).hypot(f64::from(p2[1] - p1[1])) as f32;
+        let d23 = f64::from(p3[0] - p2[0]).hypot(f64::from(p3[1] - p2[1])) as f32;
+
+        if d01 < CATMULL_CENTRIPETAL_DIST_EPS
+            || d12 < CATMULL_CENTRIPETAL_DIST_EPS
+            || d23 < CATMULL_CENTRIPETAL_DIST_EPS
+        {
+            for c in 0..6 {
+                let v0 = p0[c];
+                let v1 = p1[c];
+                let v2 = p2[c];
+                let v3 = p3[c];
+                out_packed[out_base + c] = 0.5
+                    * ((2.0 * v1)
+                        + (-v0 + v2) * u_clamped
+                        + (2.0 * v0 - 5.0 * v1 + 4.0 * v2 - v3) * u2
+                        + (-v0 + 3.0 * v1 - 3.0 * v2 + v3) * u3);
+            }
+        } else {
+            let k0 = 0.0f32;
+            let k1 = k0 + d01.sqrt();
+            let k2 = k1 + d12.sqrt();
+            let k3 = k2 + d23.sqrt();
+            let k = k1 + u_clamped * (k2 - k1);
+
+            let d10 = (k1 - k0).max(1e-5);
+            let d21 = (k2 - k1).max(1e-5);
+            let d32 = (k3 - k2).max(1e-5);
+            let d20 = (k2 - k0).max(1e-5);
+            let d31 = (k3 - k1).max(1e-5);
+
+            for c in 0..6 {
+                let v0 = p0[c];
+                let v1 = p1[c];
+                let v2 = p2[c];
+                let v3 = p3[c];
+                let a1 = ((k1 - k) * v0 + (k - k0) * v1) / d10;
+                let a2 = ((k2 - k) * v1 + (k - k1) * v2) / d21;
+                let a3 = ((k3 - k) * v2 + (k - k2) * v3) / d32;
+                let b1 = ((k2 - k) * a1 + (k - k0) * a2) / d20;
+                let b2 = ((k3 - k) * a2 + (k - k1) * a3) / d31;
+                out_packed[out_base + c] = ((k2 - k) * b1 + (k - k1) * b2) / d21;
+            }
+        }
+    }
+    true
+}
+
+#[inline]
+fn pose_flush_denormal(v: f32) -> f32 {
+    if !v.is_finite() || v.abs() < ONE_EURO_DENORMAL_FLOOR {
+        0.0
+    } else {
+        v
+    }
+}
+
+#[inline]
+fn pose_one_euro_alpha(dt_sec: f32, cutoff_hz: f32) -> f32 {
+    if !dt_sec.is_finite() || !cutoff_hz.is_finite() {
+        return 1.0;
+    }
+    let safe_cutoff = cutoff_hz.max(0.05);
+    let tau = (1.0 / (2.0 * std::f64::consts::PI * f64::from(safe_cutoff))) as f32;
+    let denom = tau + dt_sec;
+    if denom.is_finite() && denom > 1e-6 {
+        (dt_sec / denom).clamp(0.02, 1.0)
+    } else {
+        1.0
+    }
+}
+
+/// Zero-GC One-Euro 60 FPS render-space pose smoother step matching `PoseRenderSmoother.kt`.
+#[allow(clippy::too_many_arguments)]
+pub fn one_euro_pose_step(
+    raw_x: &[f32],
+    raw_y: &[f32],
+    raw_z: &[f32],
+    raw_valid: &[u8],
+    prev_valid: &[u8],
+    count: usize,
+    dt_sec: f32,
+    min_cutoff: f32,
+    beta: f32,
+    d_cutoff: f32,
+    hard_reset: bool,
+    norm_x: &mut [f32],
+    norm_y: &mut [f32],
+    norm_z: &mut [f32],
+    dx_ema: &mut [f32],
+    dy_ema: &mut [f32],
+    out_valid: &mut [u8],
+) -> bool {
+    if count == 0
+        || raw_x.len() < count
+        || raw_y.len() < count
+        || raw_z.len() < count
+        || raw_valid.len() < count
+        || prev_valid.len() < count
+        || norm_x.len() < count
+        || norm_y.len() < count
+        || norm_z.len() < count
+        || dx_ema.len() < count
+        || dy_ema.len() < count
+        || out_valid.len() < count
+    {
+        return false;
+    }
+
+    let safe_dt = if dt_sec.is_finite() && dt_sec > 0.0 {
+        dt_sec.clamp(0.008, 0.25)
+    } else {
+        1.0 / 30.0
+    };
+    let safe_min_cutoff = if min_cutoff.is_finite() {
+        min_cutoff.max(0.05)
+    } else {
+        1.8
+    };
+    let safe_beta = if beta.is_finite() {
+        beta.max(0.0)
+    } else {
+        14.0
+    };
+    let safe_d_cutoff = if d_cutoff.is_finite() {
+        d_cutoff.max(0.05)
+    } else {
+        1.0
+    };
+    let d_alpha = pose_one_euro_alpha(safe_dt, safe_d_cutoff);
+
+    for idx in 0..count {
+        if raw_valid[idx] == 0 {
+            continue;
+        }
+        let nx = raw_x[idx];
+        let ny = raw_y[idx];
+        let nz = raw_z[idx];
+        if hard_reset
+            || prev_valid[idx] == 0
+            || !norm_x[idx].is_finite()
+            || !norm_y[idx].is_finite()
+            || !norm_z[idx].is_finite()
+        {
+            norm_x[idx] = nx;
+            norm_y[idx] = ny;
+            norm_z[idx] = nz;
+            dx_ema[idx] = 0.0;
+            dy_ema[idx] = 0.0;
+        } else {
+            let raw_vx = (nx - norm_x[idx]) / safe_dt;
+            let raw_vy = (ny - norm_y[idx]) / safe_dt;
+            let edx = pose_flush_denormal(dx_ema[idx] + d_alpha * (raw_vx - dx_ema[idx]));
+            let edy = pose_flush_denormal(dy_ema[idx] + d_alpha * (raw_vy - dy_ema[idx]));
+            dx_ema[idx] = edx;
+            dy_ema[idx] = edy;
+            let cutoff_x = safe_min_cutoff + safe_beta * edx.abs();
+            let cutoff_y = safe_min_cutoff + safe_beta * edy.abs();
+            let a_x = pose_one_euro_alpha(safe_dt, cutoff_x);
+            let a_y = pose_one_euro_alpha(safe_dt, cutoff_y);
+            norm_x[idx] = pose_flush_denormal(norm_x[idx] + a_x * (nx - norm_x[idx]));
+            norm_y[idx] = pose_flush_denormal(norm_y[idx] + a_y * (ny - norm_y[idx]));
+            norm_z[idx] = pose_flush_denormal(norm_z[idx] + 0.35 * (nz - norm_z[idx]));
+        }
+        out_valid[idx] = 1;
+    }
+    true
+}
+
 fn ranges_overlap_sizes(a: usize, len_a: usize, b: usize, len_b: usize) -> bool {
     a < b.saturating_add(len_b) && b < a.saturating_add(len_a)
 }
@@ -3974,6 +4339,275 @@ mod android_jni {
         });
         res.unwrap_or(-4)
     }
+
+    #[no_mangle]
+    #[allow(clippy::too_many_arguments)]
+    pub extern "system" fn Java_com_jumpropeai_nativebridge_JumpvexNativeBridge_nativeDecodeSimCcDirect(
+        env: JNIEnv,
+        _class: JClass,
+        simcc_x_buf: JByteBuffer,
+        simcc_y_buf: JByteBuffer,
+        num_keypoints: jint,
+        num_bins_x: jint,
+        num_bins_y: jint,
+        split_ratio: jfloat,
+        window_radius: jint,
+        temperature: jfloat,
+        out_xyc_buf: JByteBuffer,
+    ) -> jint {
+        let res = catch_unwind(|| {
+            if num_keypoints <= 0 || num_bins_x <= 0 || num_bins_y <= 0 || num_keypoints > 256 {
+                return -1;
+            }
+            let k = num_keypoints as usize;
+            let bx = num_bins_x as usize;
+            let by = num_bins_y as usize;
+            let count_x = match k.checked_mul(bx) {
+                Some(v) if v <= 1_048_576 => v,
+                _ => return -1,
+            };
+            let count_y = match k.checked_mul(by) {
+                Some(v) if v <= 1_048_576 => v,
+                _ => return -1,
+            };
+            let count_out = k * 3;
+            let req_x = count_x * 4;
+            let req_y = count_y * 4;
+            let req_out = count_out * 4;
+
+            let x_ptr = match (
+                env.get_direct_buffer_address(&simcc_x_buf),
+                env.get_direct_buffer_capacity(&simcc_x_buf),
+            ) {
+                (Ok(p), Ok(c)) if !p.is_null() && c >= req_x => p,
+                _ => return -2,
+            };
+            let y_ptr = match (
+                env.get_direct_buffer_address(&simcc_y_buf),
+                env.get_direct_buffer_capacity(&simcc_y_buf),
+            ) {
+                (Ok(p), Ok(c)) if !p.is_null() && c >= req_y => p,
+                _ => return -2,
+            };
+            let out_ptr = match (
+                env.get_direct_buffer_address(&out_xyc_buf),
+                env.get_direct_buffer_capacity(&out_xyc_buf),
+            ) {
+                (Ok(p), Ok(c)) if !p.is_null() && c >= req_out => p,
+                _ => return -2,
+            };
+            if ranges_overlap_sizes(x_ptr as usize, req_x, out_ptr as usize, req_out)
+                || ranges_overlap_sizes(y_ptr as usize, req_y, out_ptr as usize, req_out)
+            {
+                return -3;
+            }
+            let mut sx = vec![0.0f32; count_x];
+            let mut sy = vec![0.0f32; count_y];
+            unsafe {
+                for (i, slot) in sx.iter_mut().enumerate() {
+                    *slot = read_le_f32(x_ptr, i);
+                }
+                for (i, slot) in sy.iter_mut().enumerate() {
+                    *slot = read_le_f32(y_ptr, i);
+                }
+            }
+            let mut out = vec![0.0f32; count_out];
+            if !decode_simcc_1d(
+                &sx,
+                &sy,
+                k,
+                bx,
+                by,
+                split_ratio,
+                window_radius,
+                temperature,
+                &mut out,
+            ) {
+                return -1;
+            }
+            unsafe {
+                for (i, &v) in out.iter().enumerate() {
+                    write_le_f32(out_ptr, i, v);
+                }
+            }
+            count_out as jint
+        });
+        res.unwrap_or(-4)
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_com_jumpropeai_nativebridge_JumpvexNativeBridge_nativeEvalCatmullRom6ChDirect(
+        env: JNIEnv,
+        _class: JClass,
+        in_buf: JByteBuffer,
+        count: jint,
+        u: jfloat,
+        out_buf: JByteBuffer,
+    ) -> jint {
+        let res = catch_unwind(|| {
+            if count <= 0 || count > 256 {
+                return -1;
+            }
+            let n = count as usize;
+            let in_floats = n * 24;
+            let out_floats = n * 6;
+            let req_in = in_floats * 4;
+            let req_out = out_floats * 4;
+            let in_ptr = match (
+                env.get_direct_buffer_address(&in_buf),
+                env.get_direct_buffer_capacity(&in_buf),
+            ) {
+                (Ok(p), Ok(c)) if !p.is_null() && c >= req_in => p,
+                _ => return -2,
+            };
+            let out_ptr = match (
+                env.get_direct_buffer_address(&out_buf),
+                env.get_direct_buffer_capacity(&out_buf),
+            ) {
+                (Ok(p), Ok(c)) if !p.is_null() && c >= req_out => p,
+                _ => return -2,
+            };
+            if ranges_overlap_sizes(in_ptr as usize, req_in, out_ptr as usize, req_out) {
+                return -3;
+            }
+            let mut inp = vec![0.0f32; in_floats];
+            unsafe {
+                for (i, slot) in inp.iter_mut().enumerate() {
+                    *slot = read_le_f32(in_ptr, i);
+                }
+            }
+            let mut out = vec![0.0f32; out_floats];
+            if !eval_catmull_rom_6ch_batch(&inp, n, u, &mut out) {
+                return -1;
+            }
+            unsafe {
+                for (i, &v) in out.iter().enumerate() {
+                    write_le_f32(out_ptr, i, v);
+                }
+            }
+            out_floats as jint
+        });
+        res.unwrap_or(-4)
+    }
+
+    #[no_mangle]
+    #[allow(clippy::too_many_arguments)]
+    pub extern "system" fn Java_com_jumpropeai_nativebridge_JumpvexNativeBridge_nativeOneEuroPoseStepDirect(
+        env: JNIEnv,
+        _class: JClass,
+        in_state_buf: JByteBuffer,
+        flags_buf: JByteBuffer,
+        count: jint,
+        dt_sec: jfloat,
+        min_cutoff: jfloat,
+        beta: jfloat,
+        d_cutoff: jfloat,
+        hard_reset: jboolean,
+        out_state_buf: JByteBuffer,
+    ) -> jint {
+        // in_state_buf floats: 8 * count -> [raw_x, raw_y, raw_z, norm_x, norm_y, norm_z, dx_ema, dy_ema]
+        // flags_buf bytes: 3 * count -> [raw_valid, prev_valid, out_valid]
+        // out_state_buf floats: 5 * count -> [norm_x, norm_y, norm_z, dx_ema, dy_ema]
+        let res = catch_unwind(|| {
+            if count <= 0 || count > 256 {
+                return -1;
+            }
+            let n = count as usize;
+            let req_in = n * 8 * 4;
+            let req_flags = n * 3;
+            let req_out = n * 5 * 4;
+
+            let in_ptr = match (
+                env.get_direct_buffer_address(&in_state_buf),
+                env.get_direct_buffer_capacity(&in_state_buf),
+            ) {
+                (Ok(p), Ok(c)) if !p.is_null() && c >= req_in => p,
+                _ => return -2,
+            };
+            let flags_ptr = match (
+                env.get_direct_buffer_address(&flags_buf),
+                env.get_direct_buffer_capacity(&flags_buf),
+            ) {
+                (Ok(p), Ok(c)) if !p.is_null() && c >= req_flags => p,
+                _ => return -2,
+            };
+            let out_ptr = match (
+                env.get_direct_buffer_address(&out_state_buf),
+                env.get_direct_buffer_capacity(&out_state_buf),
+            ) {
+                (Ok(p), Ok(c)) if !p.is_null() && c >= req_out => p,
+                _ => return -2,
+            };
+            if ranges_overlap_sizes(in_ptr as usize, req_in, out_ptr as usize, req_out)
+                || ranges_overlap_sizes(flags_ptr as usize, req_flags, out_ptr as usize, req_out)
+            {
+                return -3;
+            }
+
+            let mut raw_x = vec![0.0f32; n];
+            let mut raw_y = vec![0.0f32; n];
+            let mut raw_z = vec![0.0f32; n];
+            let mut norm_x = vec![0.0f32; n];
+            let mut norm_y = vec![0.0f32; n];
+            let mut norm_z = vec![0.0f32; n];
+            let mut dx_ema = vec![0.0f32; n];
+            let mut dy_ema = vec![0.0f32; n];
+            let mut raw_valid = vec![0u8; n];
+            let mut prev_valid = vec![0u8; n];
+            let mut out_valid = vec![0u8; n];
+
+            unsafe {
+                for i in 0..n {
+                    raw_x[i] = read_le_f32(in_ptr, i);
+                    raw_y[i] = read_le_f32(in_ptr, n + i);
+                    raw_z[i] = read_le_f32(in_ptr, 2 * n + i);
+                    norm_x[i] = read_le_f32(in_ptr, 3 * n + i);
+                    norm_y[i] = read_le_f32(in_ptr, 4 * n + i);
+                    norm_z[i] = read_le_f32(in_ptr, 5 * n + i);
+                    dx_ema[i] = read_le_f32(in_ptr, 6 * n + i);
+                    dy_ema[i] = read_le_f32(in_ptr, 7 * n + i);
+                    raw_valid[i] = *flags_ptr.add(i);
+                    prev_valid[i] = *flags_ptr.add(n + i);
+                    out_valid[i] = *flags_ptr.add(2 * n + i);
+                }
+            }
+
+            if !one_euro_pose_step(
+                &raw_x,
+                &raw_y,
+                &raw_z,
+                &raw_valid,
+                &prev_valid,
+                n,
+                dt_sec,
+                min_cutoff,
+                beta,
+                d_cutoff,
+                hard_reset != 0,
+                &mut norm_x,
+                &mut norm_y,
+                &mut norm_z,
+                &mut dx_ema,
+                &mut dy_ema,
+                &mut out_valid,
+            ) {
+                return -1;
+            }
+
+            unsafe {
+                for i in 0..n {
+                    write_le_f32(out_ptr, i, norm_x[i]);
+                    write_le_f32(out_ptr, n + i, norm_y[i]);
+                    write_le_f32(out_ptr, 2 * n + i, norm_z[i]);
+                    write_le_f32(out_ptr, 3 * n + i, dx_ema[i]);
+                    write_le_f32(out_ptr, 4 * n + i, dy_ema[i]);
+                    *flags_ptr.add(2 * n + i) = out_valid[i];
+                }
+            }
+            n as jint
+        });
+        res.unwrap_or(-4)
+    }
 }
 
 // ============================================================================
@@ -4318,6 +4952,83 @@ mod python_bindings {
         )
     }
 
+    #[pyfunction]
+    #[allow(clippy::too_many_arguments)]
+    fn py_decode_simcc_1d(
+        simcc_x: Vec<f32>,
+        simcc_y: Vec<f32>,
+        num_keypoints: usize,
+        num_bins_x: usize,
+        num_bins_y: usize,
+        split_ratio: f32,
+        window_radius: i32,
+        temperature: f32,
+    ) -> Vec<f32> {
+        let mut out = vec![0.0f32; num_keypoints.saturating_mul(3)];
+        let _ = decode_simcc_1d(
+            &simcc_x,
+            &simcc_y,
+            num_keypoints,
+            num_bins_x,
+            num_bins_y,
+            split_ratio,
+            window_radius,
+            temperature,
+            &mut out,
+        );
+        out
+    }
+
+    #[pyfunction]
+    fn py_eval_catmull_rom_6ch_batch(in_packed: Vec<f32>, count: usize, u: f32) -> Vec<f32> {
+        let mut out = vec![0.0f32; count.saturating_mul(6)];
+        let _ = eval_catmull_rom_6ch_batch(&in_packed, count, u, &mut out);
+        out
+    }
+
+    #[pyfunction]
+    #[allow(clippy::too_many_arguments)]
+    fn py_one_euro_pose_step(
+        raw_x: Vec<f32>,
+        raw_y: Vec<f32>,
+        raw_z: Vec<f32>,
+        raw_valid: Vec<u8>,
+        prev_valid: Vec<u8>,
+        dt_sec: f32,
+        min_cutoff: f32,
+        beta: f32,
+        d_cutoff: f32,
+        hard_reset: bool,
+        mut norm_x: Vec<f32>,
+        mut norm_y: Vec<f32>,
+        mut norm_z: Vec<f32>,
+        mut dx_ema: Vec<f32>,
+        mut dy_ema: Vec<f32>,
+        mut out_valid: Vec<u8>,
+    ) -> (Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>, Vec<u8>) {
+        let count = raw_x.len();
+        let _ = one_euro_pose_step(
+            &raw_x,
+            &raw_y,
+            &raw_z,
+            &raw_valid,
+            &prev_valid,
+            count,
+            dt_sec,
+            min_cutoff,
+            beta,
+            d_cutoff,
+            hard_reset,
+            &mut norm_x,
+            &mut norm_y,
+            &mut norm_z,
+            &mut dx_ema,
+            &mut dy_ema,
+            &mut out_valid,
+        );
+        (norm_x, norm_y, norm_z, dx_ema, dy_ema, out_valid)
+    }
+
     #[pymodule]
     fn jumpvex_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
         m.add_function(wrap_pyfunction!(py_interpolate_peak_ms, m)?)?;
@@ -4336,6 +5047,9 @@ mod python_bindings {
         m.add_function(wrap_pyfunction!(py_map_upright_norm_to_raw_bitmap, m)?)?;
         m.add_function(wrap_pyfunction!(py_compute_eye_scale_confidence, m)?)?;
         m.add_function(wrap_pyfunction!(py_compute_resolution_aware_eye_scale_confidence, m)?)?;
+        m.add_function(wrap_pyfunction!(py_decode_simcc_1d, m)?)?;
+        m.add_function(wrap_pyfunction!(py_eval_catmull_rom_6ch_batch, m)?)?;
+        m.add_function(wrap_pyfunction!(py_one_euro_pose_step, m)?)?;
         Ok(())
     }
 }
@@ -5339,5 +6053,90 @@ mod tests {
         assert_eq!(&out[0..4], &[10, 10, 10, 10]);
         assert_eq!(&out[4..8], &[20, 20, 20, 20]);
         assert_eq!(&out[8..12], &[30, 30, 30, 30]);
+    }
+
+    #[test]
+    fn test_decode_simcc_1d_peak_soft_argmax_and_flat_span() {
+        let mut sx = vec![-5.0f32; 2 * 16];
+        let mut sy = vec![-5.0f32; 2 * 16];
+        // Keypoint 0: sharp peak at bin 6 (X) and bin 10 (Y)
+        sx[6] = 4.0;
+        sy[10] = 4.0;
+        // Keypoint 1: flat constant logits -> confidence must be 0.0
+        for i in 16..32 {
+            sx[i] = 1.0;
+            sy[i] = 1.0;
+        }
+        let mut out = [0.0f32; 6];
+        assert!(decode_simcc_1d(&sx, &sy, 2, 16, 16, 2.0, 2, 1.0, &mut out));
+        assert!((out[0] - 3.0).abs() < 1e-2);
+        assert!((out[1] - 5.0).abs() < 1e-2);
+        assert!(out[2] > 0.95);
+        assert_eq!(out[5], 0.0);
+    }
+
+    #[test]
+    fn test_eval_catmull_rom_6ch_batch_centripetal_and_uniform_fallback() {
+        // Linear trajectory: (0,0) -> (10,20) -> (20,40) -> (30,60), midpoint u=0.5 -> (15,30)
+        let inp: [f32; 24] = [
+            0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+            10.0, 20.0, 1.0, 0.1, 0.2, 0.3,
+            20.0, 40.0, 2.0, 0.2, 0.4, 0.6,
+            30.0, 60.0, 3.0, 0.3, 0.6, 0.9,
+        ];
+        let mut out = [0.0f32; 6];
+        assert!(eval_catmull_rom_6ch_batch(&inp, 1, 0.5, &mut out));
+        assert!((out[0] - 15.0).abs() < 1e-3);
+        assert!((out[1] - 30.0).abs() < 1e-3);
+        assert!((out[2] - 1.5).abs() < 1e-3);
+        assert!((out[5] - 0.45).abs() < 1e-3);
+
+        // Coincident knots trigger uniform fallback cleanly without NaN
+        let flat = [5.0f32; 24];
+        assert!(eval_catmull_rom_6ch_batch(&flat, 1, 0.5, &mut out));
+        for v in out {
+            assert!((v - 5.0).abs() < 1e-5);
+        }
+    }
+
+    #[test]
+    fn test_one_euro_pose_step_snap_and_smooth() {
+        let raw_x = [0.5f32, 0.8f32];
+        let raw_y = [0.2f32, 0.6f32];
+        let raw_z = [-0.1f32, 0.4f32];
+        let raw_valid = [1u8, 1u8];
+        let prev_valid = [0u8, 1u8];
+        let mut norm_x = [0.0f32, 0.4f32];
+        let mut norm_y = [0.0f32, 0.4f32];
+        let mut norm_z = [0.0f32, 0.0f32];
+        let mut dx_ema = [0.0f32; 2];
+        let mut dy_ema = [0.0f32; 2];
+        let mut out_valid = [0u8; 2];
+        assert!(one_euro_pose_step(
+            &raw_x,
+            &raw_y,
+            &raw_z,
+            &raw_valid,
+            &prev_valid,
+            2,
+            1.0 / 30.0,
+            1.8,
+            14.0,
+            1.0,
+            false,
+            &mut norm_x,
+            &mut norm_y,
+            &mut norm_z,
+            &mut dx_ema,
+            &mut dy_ema,
+            &mut out_valid,
+        ));
+        // idx 0 had prev_valid=0 -> snaps immediately
+        assert!((norm_x[0] - 0.5).abs() < 1e-6);
+        assert!((norm_y[0] - 0.2).abs() < 1e-6);
+        // idx 1 smoothed strictly between 0.4 and 0.8
+        assert!(norm_x[1] > 0.4 && norm_x[1] < 0.8);
+        assert!((norm_z[1] - 0.14).abs() < 1e-5);
+        assert_eq!(out_valid, [1, 1]);
     }
 }

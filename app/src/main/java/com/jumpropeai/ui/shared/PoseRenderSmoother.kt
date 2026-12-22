@@ -2,8 +2,7 @@ package com.jumpropeai.ui.shared
 
 import com.jumpropeai.ai.BodyLandmark
 import com.jumpropeai.ai.PoseFrame
-import kotlin.math.PI
-import kotlin.math.abs
+import com.jumpropeai.nativebridge.JumpvexNativeBridge
 import kotlin.math.pow
 
 /**
@@ -24,7 +23,6 @@ class PoseRenderSmoother(
 ) {
     companion object {
         private const val REF_DT_MS = 33.333332
-        private const val DENORMAL_FLOOR = 1e-12f
         const val TRAIL_CAPACITY = 6
         const val TRAIL_JOINT_COUNT = 4 // L_ANKLE, R_ANKLE, L_WRIST, R_WRIST
         private val LANDMARK_COUNT = BodyLandmark.entries.size
@@ -35,16 +33,6 @@ class PoseRenderSmoother(
             BodyLandmark.RIGHT_WRIST.ordinal
         )
 
-        private fun flushDenormal(v: Float): Float =
-            if (!v.isFinite() || abs(v) < DENORMAL_FLOOR) 0f else v
-
-        private fun oneEuroAlpha(dtSec: Float, cutoffHz: Float): Float {
-            if (!dtSec.isFinite() || !cutoffHz.isFinite()) return 1.0f
-            val safeCutoff = cutoffHz.coerceAtLeast(0.05f)
-            val tau = (1.0 / (2.0 * PI * safeCutoff.toDouble())).toFloat()
-            val denom = tau + dtSec
-            return if (denom.isFinite() && denom > 1e-6f) (dtSec / denom).coerceIn(0.02f, 1.0f) else 1.0f
-        }
     }
 
     val normX = FloatArray(LANDMARK_COUNT)
@@ -316,59 +304,62 @@ class PoseRenderSmoother(
         continuityGuard.filterInPlace(rawNormX, rawNormY, rawValid)
 
         val safeAlpha = if (alpha.isFinite()) alpha.coerceIn(0f, 1f) else 0.58f
-        val safeMinCutoff = if (oneEuroMinCutoff.isFinite()) oneEuroMinCutoff.coerceAtLeast(0.05f) else 1.8f
-        val safeBeta = if (oneEuroBeta.isFinite()) oneEuroBeta.coerceAtLeast(0f) else 14.0f
-        val safeDCutoff = if (oneEuroDCutoff.isFinite()) oneEuroDCutoff.coerceAtLeast(0.05f) else 1.0f
-
         val dtSec = if (deltaMs > 0L) (deltaMs.toFloat() / 1000f).coerceIn(0.008f, 0.25f) else (1f / 30f)
-        val dAlpha = if (useOneEuro) oneEuroAlpha(dtSec, safeDCutoff) else 0f
 
-        // Frame-rate independent EMA decay anchored to 30 FPS (33.33 ms)
-        val effectiveEmaAlpha = when {
-            safeAlpha >= 0.999f || safeAlpha <= 0f || hardReset || deltaMs <= 0L -> safeAlpha
-            else -> (1.0 - (1.0 - safeAlpha.toDouble()).pow(deltaMs.toDouble() / REF_DT_MS))
-                .toFloat()
-                .coerceIn(0.05f, 1.0f)
-        }
-
-        for (idx in 0 until LANDMARK_COUNT) {
-            if (!rawValid[idx]) continue
-            val nx = rawNormX[idx]
-            val ny = rawNormY[idx]
-            val nz = rawNormZ[idx]
-            // Invariant 3: Snap immediately on first frame or recovery from confidence dropout
-            if (
-                hardReset ||
-                !prevValid[idx] ||
-                !normX[idx].isFinite() ||
-                !normY[idx].isFinite() ||
-                !normZ[idx].isFinite()
-            ) {
-                normX[idx] = nx
-                normY[idx] = ny
-                normZ[idx] = nz
-                dxEma[idx] = 0f
-                dyEma[idx] = 0f
-            } else if (useOneEuro) {
-                val rawVx = (nx - normX[idx]) / dtSec
-                val rawVy = (ny - normY[idx]) / dtSec
-                val edx = flushDenormal(dxEma[idx] + dAlpha * (rawVx - dxEma[idx]))
-                val edy = flushDenormal(dyEma[idx] + dAlpha * (rawVy - dyEma[idx]))
-                dxEma[idx] = edx
-                dyEma[idx] = edy
-                val cutoffX = safeMinCutoff + safeBeta * abs(edx)
-                val cutoffY = safeMinCutoff + safeBeta * abs(edy)
-                val aX = oneEuroAlpha(dtSec, cutoffX)
-                val aY = oneEuroAlpha(dtSec, cutoffY)
-                normX[idx] = flushDenormal(normX[idx] + aX * (nx - normX[idx]))
-                normY[idx] = flushDenormal(normY[idx] + aY * (ny - normY[idx]))
-                normZ[idx] = flushDenormal(normZ[idx] + 0.35f * (nz - normZ[idx]))
-            } else {
-                normX[idx] = normX[idx] + effectiveEmaAlpha * (nx - normX[idx])
-                normY[idx] = normY[idx] + effectiveEmaAlpha * (ny - normY[idx])
-                normZ[idx] = normZ[idx] + effectiveEmaAlpha * (nz - normZ[idx])
+        if (useOneEuro) {
+            JumpvexNativeBridge.oneEuroPoseStepInPlace(
+                rawX = rawNormX,
+                rawY = rawNormY,
+                rawZ = rawNormZ,
+                rawValid = rawValid,
+                prevValid = prevValid,
+                count = LANDMARK_COUNT,
+                dtSec = dtSec,
+                minCutoff = oneEuroMinCutoff,
+                beta = oneEuroBeta,
+                dCutoff = oneEuroDCutoff,
+                hardReset = hardReset,
+                normX = normX,
+                normY = normY,
+                normZ = normZ,
+                dxEma = dxEma,
+                dyEma = dyEma,
+                outValid = valid
+            )
+        } else {
+            // Frame-rate independent EMA decay anchored to 30 FPS (33.33 ms)
+            val effectiveEmaAlpha = when {
+                safeAlpha >= 0.999f || safeAlpha <= 0f || hardReset || deltaMs <= 0L -> safeAlpha
+                else -> (1.0 - (1.0 - safeAlpha.toDouble()).pow(deltaMs.toDouble() / REF_DT_MS))
+                    .toFloat()
+                    .coerceIn(0.05f, 1.0f)
             }
-            valid[idx] = true
+
+            for (idx in 0 until LANDMARK_COUNT) {
+                if (!rawValid[idx]) continue
+                val nx = rawNormX[idx]
+                val ny = rawNormY[idx]
+                val nz = rawNormZ[idx]
+                // Invariant 3: Snap immediately on first frame or recovery from confidence dropout
+                if (
+                    hardReset ||
+                    !prevValid[idx] ||
+                    !normX[idx].isFinite() ||
+                    !normY[idx].isFinite() ||
+                    !normZ[idx].isFinite()
+                ) {
+                    normX[idx] = nx
+                    normY[idx] = ny
+                    normZ[idx] = nz
+                    dxEma[idx] = 0f
+                    dyEma[idx] = 0f
+                } else {
+                    normX[idx] = normX[idx] + effectiveEmaAlpha * (nx - normX[idx])
+                    normY[idx] = normY[idx] + effectiveEmaAlpha * (ny - normY[idx])
+                    normZ[idx] = normZ[idx] + effectiveEmaAlpha * (nz - normZ[idx])
+                }
+                valid[idx] = true
+            }
         }
 
         for (i in 0 until LANDMARK_COUNT) {

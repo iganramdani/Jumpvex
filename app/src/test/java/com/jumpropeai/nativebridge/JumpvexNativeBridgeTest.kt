@@ -199,4 +199,68 @@ class JumpvexNativeBridgeTest {
         val nanSafe = JumpvexNativeBridge.interpolatePeakMs(Float.NaN, 0.9f, 0.4f, 1000.0, 33.3333)
         assertEquals(1000.0, nanSafe, 1e-6)
     }
+
+    @Test
+    fun decodeSimCcInto_decodesPeakAndRejectsFlatSpan() {
+        val sx = FloatArray(32) { -5f }
+        val sy = FloatArray(32) { -5f }
+        sx[6] = 4f
+        sy[10] = 4f
+        for (i in 16 until 32) {
+            sx[i] = 1f
+            sy[i] = 1f
+        }
+        val out = FloatArray(6)
+        assertTrue(JumpvexNativeBridge.decodeSimCcInto(sx, sy, 2, 16, 16, 2f, 2, 1f, out))
+        assertEquals(3f, out[0], 1e-2f)
+        assertEquals(5f, out[1], 1e-2f)
+        assertTrue(out[2] > 0.95f)
+        assertEquals(0f, out[5], 1e-6f)
+    }
+
+    @Test
+    fun evalCatmullRom6ChBatch_interpolatesLinearAndCoincidentKnots() {
+        val inp = floatArrayOf(
+            0f, 0f, 0f, 0f, 0f, 0f,
+            10f, 20f, 1f, 0.1f, 0.2f, 0.3f,
+            20f, 40f, 2f, 0.2f, 0.4f, 0.6f,
+            30f, 60f, 3f, 0.3f, 0.6f, 0.9f
+        )
+        val out = FloatArray(6)
+        assertTrue(JumpvexNativeBridge.evalCatmullRom6ChBatch(inp, 1, 0.5f, out))
+        assertEquals(15f, out[0], 1e-3f)
+        assertEquals(30f, out[1], 1e-3f)
+        assertEquals(1.5f, out[2], 1e-3f)
+        assertEquals(0.45f, out[5], 1e-3f)
+
+        val flat = FloatArray(24) { 5f }
+        assertTrue(JumpvexNativeBridge.evalCatmullRom6ChBatch(flat, 1, 0.5f, out))
+        for (v in out) assertEquals(5f, v, 1e-5f)
+    }
+
+    @Test
+    fun oneEuroPoseStepInPlace_snapsOnFirstFrameAndSmoothsSubsequent() {
+        val rawX = floatArrayOf(0.5f, 0.8f)
+        val rawY = floatArrayOf(0.2f, 0.6f)
+        val rawZ = floatArrayOf(-0.1f, 0.4f)
+        val rawValid = booleanArrayOf(true, true)
+        val prevValid = booleanArrayOf(false, true)
+        val normX = floatArrayOf(0f, 0.4f)
+        val normY = floatArrayOf(0f, 0.4f)
+        val normZ = floatArrayOf(0f, 0f)
+        val dxEma = floatArrayOf(0f, 0f)
+        val dyEma = floatArrayOf(0f, 0f)
+        val outValid = booleanArrayOf(false, false)
+        assertTrue(
+            JumpvexNativeBridge.oneEuroPoseStepInPlace(
+                rawX, rawY, rawZ, rawValid, prevValid, 2, 1f / 30f, 1.8f, 14f, 1f, false,
+                normX, normY, normZ, dxEma, dyEma, outValid
+            )
+        )
+        assertEquals(0.5f, normX[0], 1e-6f)
+        assertEquals(0.2f, normY[0], 1e-6f)
+        assertTrue(normX[1] > 0.4f && normX[1] < 0.8f)
+        assertEquals(0.14f, normZ[1], 1e-5f)
+        assertTrue(outValid[0] && outValid[1])
+    }
 }
