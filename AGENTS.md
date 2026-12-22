@@ -32,7 +32,7 @@
 
 ## 5. Three-Language Architecture Ownership (`Kotlin` / `Rust` / `Python`)
 - **Kotlin (`app/src/main/java/`):** Android app body only — Jetpack Compose UI, CameraX, `MediaCodec`/export, audio/IMU/PPG hardware listeners, Room/DataStore, ONNX Runtime / MediaPipe / ML Kit SDK runners, Blackbox telemetry, and the thin Zero-GC `JumpvexNativeBridge.kt` wrapper.
-- **Rust (`app/src/main/rust/src/lib.rs` -> `jumpvex_core`):** Single source of truth for pure math, DSP, geometry, pooling, and 30-60 FPS hot-loops shared across Android JNI (`--features android`, 25 exports) and Python PyO3 (`--features python`, 22 exports).
+- **Rust (`app/src/main/rust/src/lib.rs` -> `jumpvex_core`):** Single source of truth for pure math, DSP, geometry, pooling, and 30-60 FPS hot-loops shared across Android JNI (`--features android`, 26 exports) and Python PyO3 (`--features python`, 23 exports).
   - **Hard Rule 1 (No Duplicate Formulas):** NEVER re-implement any formula already exported by `jumpvex_core` in Kotlin or Python. Always route through `JumpvexNativeBridge` (with exact JVM fallback for unit tests) and `jumpvex_core` (with exact Python/NumPy fallback).
   - **Hard Rule 2 (No Hardcoded Tuning):** Keep thresholds, weights, and calibration parameters in `model_meta.json` / config and pass them as arguments into Rust so tuning never requires recompiling `.so`.
   - **Hard Rule 3 (Zero-GC & Zero-Panic):** `lib.rs` enforces `#![deny(clippy::unwrap_used, clippy::expect_used)]` and `catch_unwind` at every JNI boundary; `JumpvexNativeBridge.kt` must pass `check_zero_gc.py` using `ThreadLocal` scratch buffers.
@@ -51,6 +51,7 @@
   - Moved batch 6-channel Centripetal/Uniform Catmull-Rom (`PoseStrideInterpolator.interpolateCatmullRomIntoBuffers` & `evalCatmullRomScalar`) to `eval_catmull_rom_6ch_batch` / `nativeEvalCatmullRom6ChDirect` (single Zero-GC batch JNI call per frame).
   - Moved 60 FPS UI One-Euro pose smoother (`PoseRenderSmoother.kt`, also used by `SkeletonStyleRenderer.kt`) to `one_euro_pose_step` / `nativeOneEuroPoseStepDirect`.
 - **Wave 3B & Hardening (`252ae3b`..`d487719`, 25 JNI / 22 PyO3 — ALL CI GREEN):** Moved RTS Kalman, floor percentile, and rPPG SQI to Rust; added root anti-sprawl + diff-scoped Vulture CI gate, PyO3 Python 3.14 ABI3 compat, and Zero-GC hardening (`Agent Gates #284` & `Android CI #493` GREEN).
+- **Studio 4-Fix & Offline Viterbi Rust SSoT (`5a4188b`..`c4bc8fe`, 26 JNI / 23 PyO3 — ALL CI GREEN):** Moved offline 2-state Viterbi HMM + Semi-Markov DP (`decode_offline_viterbi_dp` / `py_decode_offline_viterbi_dp`) to Rust with `0.0` lift parity; fixed high-res Ref2 Eyes crops (`>= 360px`), `IdleFrameGate` precision thresholds, and `600 ms` Turbo worker warm-up (`Agent Gates #287` & `Android CI #496` GREEN).
 
 ### Remaining Backlog (Post-v9.0.0 Only)
 - **Heavy / Locked Cross-Language Kernels (Post-v9.0.0 — DO NOT TOUCH during v9.0.0 lock):** `LiveCausalJvx10Core.kt`; `KinematicSignalExtractor.kt` (24-ch JVF8 + Savitzky-Golay + 30 FPS resampling <-> `extract_poses.py`); and `ModeDecoder.kt` + `SessionConsensusGate.kt` (<-> locked `calibrate_ai08.py` / `eval_holdout.py`, touch ONLY when opening a new evaluator outside v9.0.0 lock).

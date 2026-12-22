@@ -149,7 +149,7 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          name: "Jumpvex ${{ github.ref_name }} — AI Engine v18.1 (Hybrid Pose + JVX8/ONNX Dual-Tier, <= 1.2x Heavy VAR)"
+          name: "Jumpvex ${{ github.ref_name }} — Pure Freestyle AI (24-ch JVF8 + Mini-VAR v3 + Rust SSoT)"
           draft: false
           prerelease: false
           generate_release_notes: true
