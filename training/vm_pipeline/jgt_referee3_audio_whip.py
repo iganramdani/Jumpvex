@@ -25,6 +25,11 @@ import torch.nn as nn
 import torch.nn.functional as F
 from scipy.signal import butter, sosfilt
 
+try:
+    import jumpvex_core as _jumpvex_core
+except ImportError:
+    _jumpvex_core = None
+
 AUDIO_SR = 16000
 WINDOW_SEC = 2.0
 WINDOW_SAMPLES = int(AUDIO_SR * WINDOW_SEC)
@@ -148,8 +153,8 @@ def _load_mono_16k(
     return np.zeros((0,), dtype=np.float32), "empty"
 
 
-def _compute_dual_spec(window_wav: np.ndarray) -> tuple[np.ndarray, float]:
-    """Compute [2, 64, 64] (Log-Mel + Percussive Temporal Flux) and percussive ratio."""
+def _compute_dual_spec_py(window_wav: np.ndarray) -> tuple[np.ndarray, float]:
+    """Pure-NumPy fallback computing [2, 64, 64] (Log-Mel + Flux) and percussive ratio."""
     n_frames = max(1, (len(window_wav) - N_FFT) // HOP_LENGTH + 1)
     frames = np.lib.stride_tricks.as_strided(
         window_wav,
@@ -193,16 +198,34 @@ def _compute_dual_spec(window_wav: np.ndarray) -> tuple[np.ndarray, float]:
     return np.stack([ch0, ch1], axis=0).astype(np.float32), perc_ratio
 
 
-def compute_audio_confidence(rms_db: float, percussive_ratio: float) -> float:
-    """Map audio loudness and transient contrast to soft VAR confidence in [0.0, 1.0].
+def _compute_dual_spec(window_wav: np.ndarray) -> tuple[np.ndarray, float]:
+    """Compute [2, 64, 64] (Log-Mel + Percussive Temporal Flux) via Rust jumpvex_core (with NumPy fallback)."""
+    if _jumpvex_core is not None and hasattr(_jumpvex_core, "py_compute_ref3_log_mel_2ch"):
+        flat_spec, perc_ratio = _jumpvex_core.py_compute_ref3_log_mel_2ch(
+            np.asarray(window_wav, dtype=np.float32).tolist(),
+            False,
+            False,
+        )
+        spec = np.asarray(flat_spec, dtype=np.float32).reshape(2, N_MELS, SPEC_TIME_BINS)
+        return spec, float(perc_ratio)
+    return _compute_dual_spec_py(window_wav)
 
-    - Muted/silent clips (rms_db <= -45 dBFS) -> 0.0 (abstain).
-    - Heavy continuous BGM (very low percussive_ratio) -> softened confidence.
-    - Clean raw mic audio (audible + crisp transients) -> up to 1.0.
-    """
+
+def compute_audio_confidence_py(rms_db: float, percussive_ratio: float) -> float:
+    """Pure-Python fallback mapping loudness and transient contrast to [0.0, 1.0]."""
     loud_conf = float(np.clip((rms_db - MUTE_RMS_DB_FLOOR) / 15.0, 0.0, 1.0))
     trans_conf = float(np.clip((percussive_ratio - 0.15) / 0.45, 0.25, 1.0))
     return round(loud_conf * trans_conf, 4)
+
+
+def compute_audio_confidence(rms_db: float, percussive_ratio: float) -> float:
+    """Map audio loudness and transient contrast to soft VAR confidence in [0.0, 1.0].
+
+    Uses Rust jumpvex_core.py_compute_ref3_audio_confidence when available, with exact Python fallback.
+    """
+    if _jumpvex_core is not None and hasattr(_jumpvex_core, "py_compute_ref3_audio_confidence"):
+        return round(float(_jumpvex_core.py_compute_ref3_audio_confidence(float(rms_db), float(percussive_ratio))), 4)
+    return compute_audio_confidence_py(rms_db, percussive_ratio)
 
 
 def extract_audio_windows_for_video(

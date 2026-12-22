@@ -1,5 +1,6 @@
 package com.jumpropeai.sensors
 
+import com.jumpropeai.nativebridge.JumpvexNativeBridge
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
@@ -57,7 +58,6 @@ class OpticalHeartRateScanner {
         private const val MIN_RED_THRESHOLD = 110f
         private const val DENORMAL_EPS = 1e-12f
         private const val DEFAULT_FRAME_DT_MS = 33.333333
-        private const val PARABOLIC_DENOM_EPS = 1e-12
     }
 
     // DC-removal high-pass + smoothing low-pass (Zero-GC)
@@ -212,14 +212,8 @@ class OpticalHeartRateScanner {
      * Computes sub-frame parabolic vertex offset `delta` in `[-0.5, 0.5]` frames from a
      * 3-point local peak stencil `(yPrev, yCurr, yNext)`.
      */
-    fun parabolicPeakOffset(yPrev: Float, yCurr: Float, yNext: Float): Float {
-        if (!yPrev.isFinite() || !yCurr.isFinite() || !yNext.isFinite()) return 0f
-        val denom = yPrev.toDouble() - 2.0 * yCurr.toDouble() + yNext.toDouble()
-        if (abs(denom) < PARABOLIC_DENOM_EPS) return 0f
-        val delta = 0.5 * (yPrev.toDouble() - yNext.toDouble()) / denom
-        if (!delta.isFinite()) return 0f
-        return delta.toFloat().coerceIn(-0.5f, 0.5f)
-    }
+    fun parabolicPeakOffset(yPrev: Float, yCurr: Float, yNext: Float): Float =
+        JumpvexNativeBridge.interpolatePeakMs(yPrev, yCurr, yNext, 0.0, 1.0).toFloat()
 
     /**
      * Computes the normalized Autocorrelation Signal Quality Index (`sqi` in `[0.0, 1.0]`)

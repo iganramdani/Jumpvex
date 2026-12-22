@@ -1940,6 +1940,457 @@ pub fn evaluate_mini_var_gate(input: &MiniVarGateInput) -> MiniVarGateOutput {
 }
 
 // ============================================================================
+// Wave 2 Unification: Unified Radix-2 FFT, Ref3 Ears 64-Mel STFT & Ref2 Eyes
+// ============================================================================
+
+const REF3_AUDIO_SR: usize = 16000;
+const REF3_N_FFT: usize = 512;
+const REF3_HOP: usize = 256;
+const REF3_N_MELS: usize = 64;
+const REF3_SPEC_TIME_BINS: usize = 64;
+const REF3_SPEC_LEN: usize = 2 * REF3_N_MELS * REF3_SPEC_TIME_BINS;
+const REF3_MUTE_RMS_DB_FLOOR: f32 = -45.0;
+
+// 2nd-order Butterworth 60 Hz high-pass filter at 16 kHz (matches scipy.signal.butter(2, 60/8000, 'highpass', output='sos'))
+const REF3_HPF_B0: f32 = 0.9834772;
+const REF3_HPF_B1: f32 = -1.9669544;
+const REF3_HPF_B2: f32 = 0.9834772;
+const REF3_HPF_A1: f32 = -1.9666814;
+const REF3_HPF_A2: f32 = 0.9672274;
+
+/// Iterative Cooley-Tukey Radix-2 FFT in-place (Zero-GC, power-of-two `n` in `[2, 16384]`).
+/// Single source of truth replacing duplicate FFT implementations in `MiniVarPanel.kt` and `StftAudioEngine.kt`.
+pub fn fft_radix2_in_place(re: &mut [f32], im: &mut [f32]) -> bool {
+    let n = re.len();
+    if n < 2 || n > 16384 || n != im.len() || (n & (n - 1)) != 0 {
+        return false;
+    }
+    let mut j: usize = 0;
+    for i in 1..n {
+        let mut bit = n >> 1;
+        while (j & bit) != 0 {
+            j ^= bit;
+            bit >>= 1;
+        }
+        j ^= bit;
+        if i < j {
+            re.swap(i, j);
+            im.swap(i, j);
+        }
+    }
+    let mut len: usize = 2;
+    while len <= n {
+        let ang = -2.0 * std::f64::consts::PI / (len as f64);
+        let w_len_re = ang.cos() as f32;
+        let w_len_im = ang.sin() as f32;
+        let half = len >> 1;
+        let mut i: usize = 0;
+        while i < n {
+            let mut w_re: f32 = 1.0;
+            let mut w_im: f32 = 0.0;
+            for k in 0..half {
+                let u_idx = i + k;
+                let v_idx = u_idx + half;
+                let u_re = re[u_idx];
+                let u_im = im[u_idx];
+                let v_re = re[v_idx] * w_re - im[v_idx] * w_im;
+                let v_im = re[v_idx] * w_im + im[v_idx] * w_re;
+                re[u_idx] = u_re + v_re;
+                im[u_idx] = u_im + v_im;
+                re[v_idx] = u_re - v_re;
+                im[v_idx] = u_im - v_im;
+                let next_w_re = w_re * w_len_re - w_im * w_len_im;
+                w_im = w_re * w_len_im + w_im * w_len_re;
+                w_re = next_w_re;
+            }
+            i += len;
+        }
+        len <<= 1;
+    }
+    true
+}
+
+fn sorted_percentile_linear(vals: &[f32], q: f64) -> f32 {
+    if vals.is_empty() {
+        return 0.0;
+    }
+    let mut buf: Vec<f32> = vals
+        .iter()
+        .map(|&v| if v.is_finite() { v } else { 0.0 })
+        .collect();
+    buf.sort_by(|a, b| a.total_cmp(b));
+    let n = buf.len();
+    if n == 1 {
+        return buf[0];
+    }
+    let pos = (q.clamp(0.0, 1.0)) * ((n - 1) as f64);
+    let lo = (pos.floor() as usize).min(n - 1);
+    let hi = (lo + 1).min(n - 1);
+    let frac = (pos - lo as f64) as f32;
+    buf[lo] * (1.0 - frac) + buf[hi] * frac
+}
+
+/// Computes Ref3 Ears dual-channel `[2, 64, 64]` (Log-Mel + Percussive Temporal Flux) spectrogram
+/// and returns `percussive_ratio = p90(flux) / (median(log_mel) + 1e-4)`.
+///
+/// Exact cross-language parity between `MiniVarPanel.computeLogMel2Ch` (`apply_hpf=true, pad_short_clips=true`)
+/// and `jgt_referee3_audio_whip._compute_dual_spec` (`apply_hpf=false, pad_short_clips=false`).
+pub fn compute_ref3_log_mel_2ch(
+    pcm: &[f32],
+    apply_hpf: bool,
+    pad_short_clips: bool,
+    out_spec: &mut [f32],
+) -> f32 {
+    if out_spec.len() < REF3_SPEC_LEN {
+        return 0.0;
+    }
+    for v in &mut out_spec[..REF3_SPEC_LEN] {
+        *v = 0.0;
+    }
+    let safe_len = pcm.len();
+    if safe_len == 0 {
+        return 0.0;
+    }
+
+    // 1. Optional 2nd-order Butterworth 60 Hz HPF (Direct Form II Transposed)
+    let mut sig = vec![0.0f32; safe_len];
+    if apply_hpf {
+        let mut z1 = 0.0f32;
+        let mut z2 = 0.0f32;
+        for i in 0..safe_len {
+            let raw = pcm[i];
+            let x = if raw.is_finite() { raw.clamp(-1.0, 1.0) } else { 0.0 };
+            let y = REF3_HPF_B0 * x + z1;
+            z1 = REF3_HPF_B1 * x - REF3_HPF_A1 * y + z2;
+            z2 = REF3_HPF_B2 * x - REF3_HPF_A2 * y;
+            sig[i] = y;
+        }
+    } else {
+        for i in 0..safe_len {
+            let raw = pcm[i];
+            sig[i] = if raw.is_finite() { raw } else { 0.0 };
+        }
+    }
+
+    // 2. Deterministic Hann(512) window & continuous 64-Mel triangular filterbank [64, 257]
+    let mut hann = [0.0f32; REF3_N_FFT];
+    for (i, h) in hann.iter_mut().enumerate() {
+        *h = (0.5 * (1.0 - (2.0 * std::f64::consts::PI * (i as f64) / ((REF3_N_FFT - 1) as f64)).cos())) as f32;
+    }
+    let n_bins = REF3_N_FFT / 2 + 1;
+    let nyq = (REF3_AUDIO_SR as f64) * 0.5;
+    let mel_low = 2595.0 * (1.0 + 60.0 / 700.0_f64).log10();
+    let mel_high = 2595.0 * (1.0 + nyq / 700.0_f64).log10();
+    let mut hz_pts = [0.0f64; REF3_N_MELS + 2];
+    for (m, pt) in hz_pts.iter_mut().enumerate() {
+        let mel = mel_low + (mel_high - mel_low) * (m as f64) / ((REF3_N_MELS + 1) as f64);
+        *pt = 700.0 * (10.0_f64.powf(mel / 2595.0) - 1.0);
+    }
+    let mut mel_fb = vec![0.0f32; REF3_N_MELS * n_bins];
+    for m in 0..REF3_N_MELS {
+        let f_l = hz_pts[m];
+        let f_c = hz_pts[m + 1];
+        let f_r = hz_pts[m + 2];
+        let denom_l = (f_c - f_l).max(1e-6);
+        let denom_r = (f_r - f_c).max(1e-6);
+        let row_off = m * n_bins;
+        for k in 0..n_bins {
+            let freq = nyq * (k as f64) / ((n_bins - 1) as f64);
+            let up = (freq - f_l) / denom_l;
+            let down = (f_r - freq) / denom_r;
+            mel_fb[row_off + k] = up.min(down).max(0.0) as f32;
+        }
+    }
+
+    // 3. STFT power spectrum + Mel projection + log1p(1000 * mel)
+    let raw_frames = if safe_len >= REF3_N_FFT {
+        (safe_len - REF3_N_FFT) / REF3_HOP + 1
+    } else {
+        1
+    };
+    let mut raw_mel = vec![0.0f32; REF3_N_MELS * raw_frames];
+    let mut re_buf = [0.0f32; REF3_N_FFT];
+    let mut im_buf = [0.0f32; REF3_N_FFT];
+    let mut power_spec = [0.0f32; REF3_N_FFT / 2 + 1];
+    let inv_nfft = 1.0 / (REF3_N_FFT as f32);
+
+    for t in 0..raw_frames {
+        let base = t * REF3_HOP;
+        for i in 0..REF3_N_FFT {
+            let s = if base + i < safe_len { sig[base + i] } else { 0.0 };
+            re_buf[i] = s * hann[i];
+            im_buf[i] = 0.0;
+        }
+        fft_radix2_in_place(&mut re_buf, &mut im_buf);
+        for k in 0..n_bins {
+            let r = re_buf[k] * inv_nfft;
+            let im = im_buf[k] * inv_nfft;
+            power_spec[k] = r * r + im * im;
+        }
+        for m in 0..REF3_N_MELS {
+            let fb_off = m * n_bins;
+            let mut mel_power = 0.0f32;
+            for k in 0..n_bins {
+                let w = mel_fb[fb_off + k];
+                if w > 0.0 {
+                    mel_power += w * power_spec[k];
+                }
+            }
+            raw_mel[m * raw_frames + t] = (1000.0 * mel_power.max(0.0)).ln_1p();
+        }
+    }
+
+    // 4. Positive temporal flux on raw STFT grid
+    let mut raw_flux = vec![0.0f32; REF3_N_MELS * raw_frames];
+    for m in 0..REF3_N_MELS {
+        let m_off = m * raw_frames;
+        raw_flux[m_off] = 0.0;
+        for t in 1..raw_frames {
+            raw_flux[m_off + t] = (raw_mel[m_off + t] - raw_mel[m_off + t - 1]).max(0.0);
+        }
+    }
+
+    // Percussive ratio before per-window standardization
+    let flux_p90 = sorted_percentile_linear(&raw_flux, 0.90);
+    let mel_med = sorted_percentile_linear(&raw_mel, 0.50) + 1e-4;
+    let perc_ratio = if flux_p90.is_finite() && mel_med.is_finite() && mel_med > 0.0 {
+        flux_p90 / mel_med
+    } else {
+        0.0
+    };
+
+    // 5. Time-axis resize to 64 columns (or trailing 0-padding for short clips when pad_short_clips=true)
+    let do_resize = raw_frames > REF3_SPEC_TIME_BINS || (!pad_short_clips && raw_frames != REF3_SPEC_TIME_BINS);
+    let active_time = if do_resize {
+        REF3_SPEC_TIME_BINS
+    } else {
+        raw_frames.min(REF3_SPEC_TIME_BINS)
+    };
+    let active_count = REF3_N_MELS * active_time;
+    let mut ch0 = vec![0.0f32; active_count];
+    let mut ch1 = vec![0.0f32; active_count];
+
+    if do_resize {
+        let scale = if raw_frames > 1 {
+            ((raw_frames - 1) as f32) / ((REF3_SPEC_TIME_BINS - 1) as f32)
+        } else {
+            0.0
+        };
+        for m in 0..REF3_N_MELS {
+            let src_off = m * raw_frames;
+            let dst_off = m * REF3_SPEC_TIME_BINS;
+            for t in 0..REF3_SPEC_TIME_BINS {
+                let pos = (t as f32) * scale;
+                let lo = (pos.floor() as usize).min(raw_frames - 1);
+                let hi = (lo + 1).min(raw_frames - 1);
+                let frac = pos - (lo as f32);
+                let inv_frac = 1.0 - frac;
+                ch0[dst_off + t] = raw_mel[src_off + lo] * inv_frac + raw_mel[src_off + hi] * frac;
+                ch1[dst_off + t] = raw_flux[src_off + lo] * inv_frac + raw_flux[src_off + hi] * frac;
+            }
+        }
+    } else {
+        for m in 0..REF3_N_MELS {
+            let off = m * active_time;
+            ch0[off..off + active_time].copy_from_slice(&raw_mel[off..off + active_time]);
+            ch1[off..off + active_time].copy_from_slice(&raw_flux[off..off + active_time]);
+        }
+    }
+
+    // 6. Per-window standardization `(ch - mean) / (std + 1e-5)`
+    let mut sum0 = 0.0f64;
+    let mut sum1 = 0.0f64;
+    for i in 0..active_count {
+        sum0 += ch0[i] as f64;
+        sum1 += ch1[i] as f64;
+    }
+    let denom_n = (active_count.max(1)) as f64;
+    let mean0 = (sum0 / denom_n) as f32;
+    let mean1 = (sum1 / denom_n) as f32;
+    let mut var0 = 0.0f64;
+    let mut var1 = 0.0f64;
+    for i in 0..active_count {
+        let d0 = (ch0[i] - mean0) as f64;
+        let d1 = (ch1[i] - mean1) as f64;
+        var0 += d0 * d0;
+        var1 += d1 * d1;
+    }
+    let denom0 = (var0 / denom_n).sqrt() as f32 + 1e-5;
+    let denom1 = (var1 / denom_n).sqrt() as f32 + 1e-5;
+
+    let plane = REF3_N_MELS * REF3_SPEC_TIME_BINS;
+    for m in 0..REF3_N_MELS {
+        let src_off = m * active_time;
+        let dst_off = m * REF3_SPEC_TIME_BINS;
+        for t in 0..active_time {
+            let v0 = (ch0[src_off + t] - mean0) / denom0;
+            let v1 = (ch1[src_off + t] - mean1) / denom1;
+            out_spec[dst_off + t] = if v0.is_finite() { v0 } else { 0.0 };
+            out_spec[plane + dst_off + t] = if v1.is_finite() { v1 } else { 0.0 };
+        }
+    }
+    perc_ratio
+}
+
+/// Maps Ref3 audio loudness (`rms_db`) and transient contrast (`percussive_ratio`) to `[0.0, 1.0]`.
+#[inline]
+pub fn compute_ref3_audio_confidence(rms_db: f32, percussive_ratio: f32) -> f32 {
+    if !rms_db.is_finite() || !percussive_ratio.is_finite() {
+        return 0.0;
+    }
+    let loud_conf = ((rms_db - REF3_MUTE_RMS_DB_FLOOR) / 15.0).clamp(0.0, 1.0);
+    let trans_conf = ((percussive_ratio - 0.15) / 0.45).clamp(0.25, 1.0);
+    ((loud_conf * trans_conf) * 10000.0).round() / 10000.0
+}
+
+/// Maps upright normalized coordinates `(norm_x, norm_y)` to raw bitmap coordinates `(raw_x, raw_y)`.
+#[inline]
+pub fn map_upright_norm_to_raw_bitmap(
+    norm_x: f32,
+    norm_y: f32,
+    raw_w: i32,
+    raw_h: i32,
+    rotation_degrees: i32,
+) -> (f32, f32) {
+    let rot = ((rotation_degrees % 360) + 360) % 360;
+    let (rx, ry) = match rot {
+        90 => (norm_y, 1.0 - norm_x),
+        180 => (1.0 - norm_x, 1.0 - norm_y),
+        270 => (1.0 - norm_y, norm_x),
+        _ => (norm_x, norm_y),
+    };
+    let max_x = (raw_w - 1).max(1) as f32;
+    let max_y = (raw_h - 1).max(1) as f32;
+    (rx * max_x, ry * max_y)
+}
+
+/// Computes geometric Eye Scale Confidence relative to 720p calibration baseline.
+#[inline]
+pub fn compute_eye_scale_confidence(torso_px: f32, frame_height_px: f32) -> f32 {
+    if !torso_px.is_finite() || !frame_height_px.is_finite() || frame_height_px <= 0.0 || torso_px <= 0.0 {
+        return 0.0;
+    }
+    let ref_scale = (frame_height_px / 720.0).clamp(0.25, 3.0);
+    let norm_torso_px = torso_px / ref_scale;
+    ((norm_torso_px - 48.0) / 140.0).clamp(0.0, 1.0)
+}
+
+/// [AI-21] Resolution-aware Eye Scale Confidence capping low-res downsampled pose bitmaps (< 360p) at 0.36.
+#[inline]
+pub fn compute_resolution_aware_eye_scale_confidence(
+    torso_px: f32,
+    frame_height_px: f32,
+    raw_bitmap_min_dim_px: i32,
+    raw_crop_side_px: f32,
+) -> f32 {
+    let geom_conf = compute_eye_scale_confidence(torso_px, frame_height_px);
+    if geom_conf <= 0.0 || !raw_crop_side_px.is_finite() || raw_bitmap_min_dim_px <= 0 {
+        return 0.0;
+    }
+    let crop_clarity = (raw_crop_side_px / 64.0).clamp(0.35, 1.0);
+    let scaled = (geom_conf * crop_clarity).clamp(0.0, 1.0);
+    if raw_bitmap_min_dim_px < 360 {
+        scaled.min(0.36)
+    } else {
+        scaled
+    }
+}
+
+/// Bilinear rotation-aware ARGB ROI -> CHW `[3, out_size, out_size]` uint8 RGB patch extractor.
+#[allow(clippy::too_many_arguments)]
+pub fn crop_square_rgb_u8_from_argb(
+    roi_pixels: &[u32],
+    roi_w: i32,
+    roi_h: i32,
+    min_x: i32,
+    min_y: i32,
+    cx: f32,
+    cy: f32,
+    side_px: f32,
+    out_size: i32,
+    rotation_degrees: i32,
+    out_chw: &mut [u8],
+) -> bool {
+    if !cx.is_finite() || !cy.is_finite() || !side_px.is_finite() || side_px <= 0.0 {
+        return false;
+    }
+    if roi_w <= 0 || roi_h <= 0 || out_size <= 0 {
+        return false;
+    }
+    let roi_len = (roi_w as usize).saturating_mul(roi_h as usize);
+    let os = out_size as usize;
+    let plane = os.saturating_mul(os);
+    if roi_pixels.len() < roi_len || out_chw.len() < plane.saturating_mul(3) {
+        return false;
+    }
+
+    let rot = ((rotation_degrees % 360) + 360) % 360;
+    let max_roi_x = (roi_w - 1) as f32;
+    let max_roi_y = (roi_h - 1) as f32;
+    let inv_out = 1.0 / (out_size as f32);
+    let rw = roi_w as usize;
+    let rh = roi_h as usize;
+
+    for oy in 0..os {
+        let v = (((oy as f32) + 0.5) * inv_out - 0.5) * side_px;
+        let dst_row = oy * os;
+        for ox in 0..os {
+            let u = (((ox as f32) + 0.5) * inv_out - 0.5) * side_px;
+            let (raw_sample_x, raw_sample_y) = match rot {
+                90 => (cx + v, cy - u),
+                180 => (cx - u, cy - v),
+                270 => (cx - v, cy + u),
+                _ => (cx + u, cy + v),
+            };
+            let fx = (raw_sample_x - (min_x as f32)).clamp(0.0, max_roi_x);
+            let fy = (raw_sample_y - (min_y as f32)).clamp(0.0, max_roi_y);
+            let ix0 = (fx as usize).min(rw - 1);
+            let iy0 = (fy as usize).min(rh - 1);
+            let ix1 = (ix0 + 1).min(rw - 1);
+            let iy1 = (iy0 + 1).min(rh - 1);
+            let wx = fx - (ix0 as f32);
+            let wy = fy - (iy0 as f32);
+            let w00 = (1.0 - wx) * (1.0 - wy);
+            let w10 = wx * (1.0 - wy);
+            let w01 = (1.0 - wx) * wy;
+            let w11 = wx * wy;
+
+            let row0 = iy0 * rw;
+            let row1 = iy1 * rw;
+            let p00 = roi_pixels[row0 + ix0];
+            let p10 = roi_pixels[row0 + ix1];
+            let p01 = roi_pixels[row1 + ix0];
+            let p11 = roi_pixels[row1 + ix1];
+
+            let r = ((((p00 >> 16) & 0xFF) as f32) * w00
+                + (((p10 >> 16) & 0xFF) as f32) * w10
+                + (((p01 >> 16) & 0xFF) as f32) * w01
+                + (((p11 >> 16) & 0xFF) as f32) * w11)
+                .round()
+                .clamp(0.0, 255.0) as u8;
+            let g = ((((p00 >> 8) & 0xFF) as f32) * w00
+                + (((p10 >> 8) & 0xFF) as f32) * w10
+                + (((p01 >> 8) & 0xFF) as f32) * w01
+                + (((p11 >> 8) & 0xFF) as f32) * w11)
+                .round()
+                .clamp(0.0, 255.0) as u8;
+            let b = (((p00 & 0xFF) as f32) * w00
+                + ((p10 & 0xFF) as f32) * w10
+                + ((p01 & 0xFF) as f32) * w01
+                + ((p11 & 0xFF) as f32) * w11)
+                .round()
+                .clamp(0.0, 255.0) as u8;
+
+            let idx = dst_row + ox;
+            out_chw[idx] = r;
+            out_chw[plane + idx] = g;
+            out_chw[2 * plane + idx] = b;
+        }
+    }
+    true
+}
+
+// ============================================================================
 // Android JNI Bindings (Package: com.jumpropeai.nativebridge) — Zero-Panic
 // ============================================================================
 #[cfg(any(feature = "android", test))]
@@ -3298,6 +3749,231 @@ mod android_jni {
         });
         res.unwrap_or(-4)
     }
+
+    #[no_mangle]
+    pub extern "system" fn Java_com_jumpropeai_nativebridge_JumpvexNativeBridge_nativeFftRadix2InPlaceDirect(
+        env: JNIEnv,
+        _class: JClass,
+        re_buf: JByteBuffer,
+        im_buf: JByteBuffer,
+        n: jint,
+    ) -> jint {
+        let res = catch_unwind(|| {
+            if n < 2 || n > 16384 || (n & (n - 1)) != 0 {
+                return -1;
+            }
+            let len = n as usize;
+            let req_bytes = len.saturating_mul(4);
+            let (re_ptr, re_cap) = match (
+                env.get_direct_buffer_address(&re_buf),
+                env.get_direct_buffer_capacity(&re_buf),
+            ) {
+                (Ok(p), Ok(c)) if !p.is_null() && c >= req_bytes => (p, c),
+                _ => return -2,
+            };
+            let (im_ptr, im_cap) = match (
+                env.get_direct_buffer_address(&im_buf),
+                env.get_direct_buffer_capacity(&im_buf),
+            ) {
+                (Ok(p), Ok(c)) if !p.is_null() && c >= req_bytes => (p, c),
+                _ => return -2,
+            };
+            let _ = (re_cap, im_cap);
+            if ranges_overlap(re_ptr as usize, im_ptr as usize, req_bytes) {
+                return -3;
+            }
+            if len <= 4096 {
+                let mut re = [0.0f32; 4096];
+                let mut im = [0.0f32; 4096];
+                unsafe {
+                    for i in 0..len {
+                        re[i] = read_le_f32(re_ptr, i);
+                        im[i] = read_le_f32(im_ptr, i);
+                    }
+                }
+                if !fft_radix2_in_place(&mut re[..len], &mut im[..len]) {
+                    return -1;
+                }
+                unsafe {
+                    for i in 0..len {
+                        write_le_f32(re_ptr, i, re[i]);
+                        write_le_f32(im_ptr, i, im[i]);
+                    }
+                }
+            } else {
+                let mut re = vec![0.0f32; len];
+                let mut im = vec![0.0f32; len];
+                unsafe {
+                    for i in 0..len {
+                        re[i] = read_le_f32(re_ptr, i);
+                        im[i] = read_le_f32(im_ptr, i);
+                    }
+                }
+                if !fft_radix2_in_place(&mut re, &mut im) {
+                    return -1;
+                }
+                unsafe {
+                    for i in 0..len {
+                        write_le_f32(re_ptr, i, re[i]);
+                        write_le_f32(im_ptr, i, im[i]);
+                    }
+                }
+            }
+            len as jint
+        });
+        res.unwrap_or(-4)
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_com_jumpropeai_nativebridge_JumpvexNativeBridge_nativeComputeRef3LogMel2ChDirect(
+        env: JNIEnv,
+        _class: JClass,
+        pcm_buf: JByteBuffer,
+        length: jint,
+        apply_hpf: jboolean,
+        out_spec_buf: JByteBuffer,
+    ) -> jfloat {
+        let res = catch_unwind(|| {
+            if length <= 0 || length > 262_144 {
+                return -1.0f32;
+            }
+            let len = length as usize;
+            let req_in = len.saturating_mul(4);
+            let req_out = REF3_SPEC_LEN.saturating_mul(4);
+            let pcm_ptr = match (
+                env.get_direct_buffer_address(&pcm_buf),
+                env.get_direct_buffer_capacity(&pcm_buf),
+            ) {
+                (Ok(p), Ok(c)) if !p.is_null() && c >= req_in => p,
+                _ => return -1.0f32,
+            };
+            let out_ptr = match (
+                env.get_direct_buffer_address(&out_spec_buf),
+                env.get_direct_buffer_capacity(&out_spec_buf),
+            ) {
+                (Ok(p), Ok(c)) if !p.is_null() && c >= req_out => p,
+                _ => return -1.0f32,
+            };
+            if ranges_overlap_sizes(pcm_ptr as usize, req_in, out_ptr as usize, req_out) {
+                return -1.0f32;
+            }
+            let mut pcm = vec![0.0f32; len];
+            unsafe {
+                for (i, slot) in pcm.iter_mut().enumerate() {
+                    *slot = read_le_f32(pcm_ptr, i);
+                }
+            }
+            let mut out_spec = vec![0.0f32; REF3_SPEC_LEN];
+            let perc = compute_ref3_log_mel_2ch(&pcm, apply_hpf != 0, true, &mut out_spec);
+            unsafe {
+                for (i, &val) in out_spec.iter().enumerate() {
+                    write_le_f32(out_ptr, i, val);
+                }
+            }
+            perc
+        });
+        res.unwrap_or(-1.0f32)
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_com_jumpropeai_nativebridge_JumpvexNativeBridge_nativeComputeEyeScaleConfidence(
+        _env: JNIEnv,
+        _class: JClass,
+        torso_px: jfloat,
+        frame_height_px: jfloat,
+        raw_bitmap_min_dim_px: jint,
+        raw_crop_side_px: jfloat,
+    ) -> jfloat {
+        let res = catch_unwind(|| {
+            if raw_bitmap_min_dim_px < 0 {
+                compute_eye_scale_confidence(torso_px, frame_height_px)
+            } else {
+                compute_resolution_aware_eye_scale_confidence(
+                    torso_px,
+                    frame_height_px,
+                    raw_bitmap_min_dim_px,
+                    raw_crop_side_px,
+                )
+            }
+        });
+        res.unwrap_or(0.0)
+    }
+
+    #[no_mangle]
+    #[allow(clippy::too_many_arguments)]
+    pub extern "system" fn Java_com_jumpropeai_nativebridge_JumpvexNativeBridge_nativeCropSquareRgbU8Direct(
+        env: JNIEnv,
+        _class: JClass,
+        roi_pixels_buf: JByteBuffer,
+        roi_w: jint,
+        roi_h: jint,
+        min_x: jint,
+        min_y: jint,
+        cx: jfloat,
+        cy: jfloat,
+        side_px: jfloat,
+        out_size: jint,
+        rotation_degrees: jint,
+        out_rgb_buf: JByteBuffer,
+    ) -> jint {
+        let res = catch_unwind(|| {
+            if roi_w <= 0 || roi_h <= 0 || out_size <= 0 || out_size > 512 {
+                return -1;
+            }
+            let roi_count = match (roi_w as usize).checked_mul(roi_h as usize) {
+                Some(v) if v <= 4_194_304 => v,
+                _ => return -1,
+            };
+            let req_in = roi_count.saturating_mul(4);
+            let out_bytes = (out_size as usize)
+                .saturating_mul(out_size as usize)
+                .saturating_mul(3);
+            let roi_ptr = match (
+                env.get_direct_buffer_address(&roi_pixels_buf),
+                env.get_direct_buffer_capacity(&roi_pixels_buf),
+            ) {
+                (Ok(p), Ok(c)) if !p.is_null() && c >= req_in => p,
+                _ => return -2,
+            };
+            let out_ptr = match (
+                env.get_direct_buffer_address(&out_rgb_buf),
+                env.get_direct_buffer_capacity(&out_rgb_buf),
+            ) {
+                (Ok(p), Ok(c)) if !p.is_null() && c >= out_bytes => p,
+                _ => return -2,
+            };
+            if ranges_overlap_sizes(roi_ptr as usize, req_in, out_ptr as usize, out_bytes) {
+                return -3;
+            }
+            let mut roi = vec![0u32; roi_count];
+            unsafe {
+                for (i, slot) in roi.iter_mut().enumerate() {
+                    *slot = read_le_u32(roi_ptr, i);
+                }
+            }
+            let mut out = vec![0u8; out_bytes];
+            if !crop_square_rgb_u8_from_argb(
+                &roi,
+                roi_w,
+                roi_h,
+                min_x,
+                min_y,
+                cx,
+                cy,
+                side_px,
+                out_size,
+                rotation_degrees,
+                &mut out,
+            ) {
+                return -1;
+            }
+            unsafe {
+                std::ptr::copy_nonoverlapping(out.as_ptr(), out_ptr, out_bytes);
+            }
+            out_bytes as jint
+        });
+        res.unwrap_or(-4)
+    }
 }
 
 // ============================================================================
@@ -3589,6 +4265,59 @@ mod python_bindings {
         )
     }
 
+    #[pyfunction]
+    fn py_fft_radix2_in_place(mut re: Vec<f32>, mut im: Vec<f32>) -> (Vec<f32>, Vec<f32>) {
+        let _ = fft_radix2_in_place(&mut re, &mut im);
+        (re, im)
+    }
+
+    #[pyfunction]
+    fn py_compute_ref3_log_mel_2ch(
+        pcm: Vec<f32>,
+        apply_hpf: bool,
+        pad_short_clips: bool,
+    ) -> (Vec<f32>, f32) {
+        let mut out = vec![0.0f32; REF3_SPEC_LEN];
+        let perc = compute_ref3_log_mel_2ch(&pcm, apply_hpf, pad_short_clips, &mut out);
+        (out, perc)
+    }
+
+    #[pyfunction]
+    fn py_compute_ref3_audio_confidence(rms_db: f32, percussive_ratio: f32) -> f32 {
+        compute_ref3_audio_confidence(rms_db, percussive_ratio)
+    }
+
+    #[pyfunction]
+    fn py_map_upright_norm_to_raw_bitmap(
+        norm_x: f32,
+        norm_y: f32,
+        raw_w: i32,
+        raw_h: i32,
+        rotation_degrees: i32,
+    ) -> (f32, f32) {
+        map_upright_norm_to_raw_bitmap(norm_x, norm_y, raw_w, raw_h, rotation_degrees)
+    }
+
+    #[pyfunction]
+    fn py_compute_eye_scale_confidence(torso_px: f32, frame_height_px: f32) -> f32 {
+        compute_eye_scale_confidence(torso_px, frame_height_px)
+    }
+
+    #[pyfunction]
+    fn py_compute_resolution_aware_eye_scale_confidence(
+        torso_px: f32,
+        frame_height_px: f32,
+        raw_bitmap_min_dim_px: i32,
+        raw_crop_side_px: f32,
+    ) -> f32 {
+        compute_resolution_aware_eye_scale_confidence(
+            torso_px,
+            frame_height_px,
+            raw_bitmap_min_dim_px,
+            raw_crop_side_px,
+        )
+    }
+
     #[pymodule]
     fn jumpvex_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
         m.add_function(wrap_pyfunction!(py_interpolate_peak_ms, m)?)?;
@@ -3601,6 +4330,12 @@ mod python_bindings {
         m.add_function(wrap_pyfunction!(py_evaluate_mini_var_gate, m)?)?;
         m.add_function(wrap_pyfunction!(py_evaluate_optical_roi_radon_3frame, m)?)?;
         m.add_function(wrap_pyfunction!(py_evaluate_optical_roi_diff, m)?)?;
+        m.add_function(wrap_pyfunction!(py_fft_radix2_in_place, m)?)?;
+        m.add_function(wrap_pyfunction!(py_compute_ref3_log_mel_2ch, m)?)?;
+        m.add_function(wrap_pyfunction!(py_compute_ref3_audio_confidence, m)?)?;
+        m.add_function(wrap_pyfunction!(py_map_upright_norm_to_raw_bitmap, m)?)?;
+        m.add_function(wrap_pyfunction!(py_compute_eye_scale_confidence, m)?)?;
+        m.add_function(wrap_pyfunction!(py_compute_resolution_aware_eye_scale_confidence, m)?)?;
         Ok(())
     }
 }
@@ -4526,5 +5261,83 @@ mod tests {
         assert!(neg_out.ropeless_veto);
         assert!(neg_out.global_gate_veto);
         assert!(neg_out.eyes_veto);
+    }
+
+    #[test]
+    fn test_fft_radix2_impulse_and_sine_wave() {
+        let mut re = [0.0f32; 512];
+        let mut im = [0.0f32; 512];
+        re[0] = 1.0;
+        assert!(fft_radix2_in_place(&mut re, &mut im));
+        for k in 0..512 {
+            assert!((re[k] - 1.0).abs() < 1e-4);
+            assert!(im[k].abs() < 1e-4);
+        }
+        // Pure cosine at bin 8
+        for i in 0..512 {
+            re[i] = (2.0 * PI * 8.0 * (i as f32) / 512.0).cos();
+            im[i] = 0.0;
+        }
+        assert!(fft_radix2_in_place(&mut re, &mut im));
+        let mag8 = (re[8] * re[8] + im[8] * im[8]).sqrt();
+        assert!((mag8 - 256.0).abs() < 1e-2);
+        // Reject non-power-of-two
+        let mut bad_re = [0.0f32; 3];
+        let mut bad_im = [0.0f32; 3];
+        assert!(!fft_radix2_in_place(&mut bad_re, &mut bad_im));
+    }
+
+    #[test]
+    fn test_compute_ref3_log_mel_2ch_full_and_short_clip() {
+        // 2.0s synthetic 16 kHz whip transient burst
+        let mut pcm = vec![0.0f32; 32000];
+        for i in 0..pcm.len() {
+            let t = (i as f32) / 16000.0;
+            let env = if (i % 8000) < 400 { 0.8 } else { 0.02 };
+            pcm[i] = env * (2.0 * PI * 3200.0 * t).sin();
+        }
+        let mut out = vec![0.0f32; REF3_SPEC_LEN];
+        let perc = compute_ref3_log_mel_2ch(&pcm, true, true, &mut out);
+        assert!(perc.is_finite() && perc > 0.0);
+        assert!(out.iter().all(|v| v.is_finite()));
+
+        // Short clip (< 1.0s) preserves neutral 0.0 trailing padding
+        let short_pcm = &pcm[..4000];
+        let mut short_out = vec![1.0f32; REF3_SPEC_LEN];
+        let _ = compute_ref3_log_mel_2ch(short_pcm, true, true, &mut short_out);
+        assert_eq!(short_out[63], 0.0);
+        assert_eq!(short_out[4096 + 63], 0.0);
+    }
+
+    #[test]
+    fn test_compute_ref3_audio_confidence_mute_bgm_clean() {
+        assert_eq!(compute_ref3_audio_confidence(-60.0, 0.9), 0.0);
+        let bgm = compute_ref3_audio_confidence(-20.0, 0.10);
+        let clean = compute_ref3_audio_confidence(-20.0, 0.80);
+        assert!((bgm - 0.25).abs() < 1e-4);
+        assert!((clean - 1.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn test_ref2_eyes_geometry_scale_and_crop_argb() {
+        let (x0, y0) = map_upright_norm_to_raw_bitmap(0.25, 0.50, 101, 201, 0);
+        assert!((x0 - 25.0).abs() < 1e-4 && (y0 - 100.0).abs() < 1e-4);
+        let (x90, y90) = map_upright_norm_to_raw_bitmap(0.25, 0.50, 101, 201, 90);
+        assert!((x90 - 50.0).abs() < 1e-4 && (y90 - 150.0).abs() < 1e-4);
+
+        assert_eq!(compute_eye_scale_confidence(f32::NAN, 320.0), 0.0);
+        let blurry = compute_resolution_aware_eye_scale_confidence(76.0, 320.0, 180, 32.0);
+        assert!(blurry <= 0.36 + 1e-6);
+        let hd = compute_resolution_aware_eye_scale_confidence(188.0, 720.0, 720, 96.0);
+        assert!((hd - 1.0).abs() < 1e-4);
+
+        // Solid RGB(10, 20, 30) 4x4 ARGB ROI -> 2x2 CHW output
+        let px = 0xFF00_0000u32 | (10u32 << 16) | (20u32 << 8) | 30u32;
+        let roi = [px; 16];
+        let mut out = [0u8; 3 * 4];
+        assert!(crop_square_rgb_u8_from_argb(&roi, 4, 4, 0, 0, 2.0, 2.0, 2.0, 2, 0, &mut out));
+        assert_eq!(&out[0..4], &[10, 10, 10, 10]);
+        assert_eq!(&out[4..8], &[20, 20, 20, 20]);
+        assert_eq!(&out[8..12], &[30, 30, 30, 30]);
     }
 }

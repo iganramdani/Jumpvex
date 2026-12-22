@@ -335,7 +335,11 @@
       "nativeAggregateChunkGateProb",
       "nativeTopKMeanProbDirect",
       "nativeTrimmedMeanProbDirect",
-      "nativeEvaluateMiniVarGateDirect"
+      "nativeEvaluateMiniVarGateDirect",
+      "nativeFftRadix2InPlaceDirect",
+      "nativeComputeRef3LogMel2ChDirect",
+      "nativeComputeEyeScaleConfidence",
+      "nativeCropSquareRgbU8Direct"
     ]
   },
   "wiring_policy": {

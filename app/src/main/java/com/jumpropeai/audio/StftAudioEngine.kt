@@ -1000,47 +1000,7 @@ class StftAudioEngine(
         }
 
         internal fun fftRadix2(re: FloatArray, im: FloatArray) {
-            val n = re.size
-            var j = 0
-            for (i in 1 until n) {
-                var bit = n shr 1
-                while (j and bit != 0) {
-                    j = j xor bit
-                    bit = bit shr 1
-                }
-                j = j xor bit
-                if (i < j) {
-                    val tr = re[i]; re[i] = re[j]; re[j] = tr
-                    val ti = im[i]; im[i] = im[j]; im[j] = ti
-                }
-            }
-            var len = 2
-            while (len <= n) {
-                val ang = -2.0 * PI / len
-                val wLenRe = cos(ang).toFloat()
-                val wLenIm = sin(ang).toFloat()
-                var i = 0
-                while (i < n) {
-                    var wRe = 1f
-                    var wIm = 0f
-                    val half = len shr 1
-                    for (k in 0 until half) {
-                        val uRe = re[i + k]
-                        val uIm = im[i + k]
-                        val vRe = re[i + k + half] * wRe - im[i + k + half] * wIm
-                        val vIm = re[i + k + half] * wIm + im[i + k + half] * wRe
-                        re[i + k] = uRe + vRe
-                        im[i + k] = uIm + vIm
-                        re[i + k + half] = uRe - vRe
-                        im[i + k + half] = uIm - vIm
-                        val nextWRe = wRe * wLenRe - wIm * wLenIm
-                        wIm = wRe * wLenIm + wIm * wLenRe
-                        wRe = nextWRe
-                    }
-                    i += len
-                }
-                len = len shl 1
-            }
+            JumpvexNativeBridge.fftRadix2InPlace(re, im)
         }
 
         /**

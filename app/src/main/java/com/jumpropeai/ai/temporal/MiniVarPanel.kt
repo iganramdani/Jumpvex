@@ -240,16 +240,8 @@ class MiniVarEvidenceCollector(
             return Pair(rx * (rawW - 1).coerceAtLeast(1), ry * (rawH - 1).coerceAtLeast(1))
         }
 
-        internal fun computeEyeScaleConfidence(torsoPx: Float, frameHeightPx: Float): Float {
-            if (!torsoPx.isFinite() || !frameHeightPx.isFinite() || frameHeightPx <= 0f || torsoPx <= 0f) {
-                return 0f
-            }
-            // Normalize torso height relative to 720p calibration baseline so 180x320 Heavy VAR
-            // downsampled frames preserve identical Wide-Shot Protection thresholds.
-            val refScale = (frameHeightPx / 720f).coerceIn(0.25f, 3.0f)
-            val normTorsoPx = torsoPx / refScale
-            return ((normTorsoPx - 48f) / 140f).coerceIn(0f, 1f)
-        }
+        internal fun computeEyeScaleConfidence(torsoPx: Float, frameHeightPx: Float): Float =
+            JumpvexNativeBridge.computeEyeScaleConfidence(torsoPx, frameHeightPx)
 
         /**
          * [AI-21] Guards Eyes strong-override confidence against heavily downsampled pose bitmaps
@@ -262,13 +254,12 @@ class MiniVarEvidenceCollector(
             frameHeightPx: Float,
             rawBitmapMinDimPx: Int,
             rawCropSidePx: Float
-        ): Float {
-            val geomConf = computeEyeScaleConfidence(torsoPx, frameHeightPx)
-            if (geomConf <= 0f || !rawCropSidePx.isFinite() || rawBitmapMinDimPx <= 0) return 0f
-            val cropClarity = (rawCropSidePx / 64f).coerceIn(0.35f, 1.0f)
-            val scaled = (geomConf * cropClarity).coerceIn(0f, 1f)
-            return if (rawBitmapMinDimPx < 360) min(scaled, 0.36f) else scaled
-        }
+        ): Float = JumpvexNativeBridge.computeResolutionAwareEyeScaleConfidence(
+            torsoPx,
+            frameHeightPx,
+            rawBitmapMinDimPx,
+            rawCropSidePx
+        )
 
         internal fun estimateTorsoPx(
             lSh: com.jumpropeai.ai.LandmarkPoint?,
@@ -335,161 +326,22 @@ class MiniVarEvidenceCollector(
                 return null
             }
 
-            val rot = ((rotationDegrees % 360) + 360) % 360
-            val maxRoiX = (roiW - 1).toFloat()
-            val maxRoiY = (roiH - 1).toFloat()
-            val invOut = 1f / outSize.toFloat()
-            val plane = outSize * outSize
-            val out = ByteArray(3 * plane)
-            for (oy in 0 until outSize) {
-                val v = ((oy + 0.5f) * invOut - 0.5f) * sidePx
-                val dstRow = oy * outSize
-                for (ox in 0 until outSize) {
-                    val u = ((ox + 0.5f) * invOut - 0.5f) * sidePx
-                    val rawSampleX: Float
-                    val rawSampleY: Float
-                    when (rot) {
-                        90 -> {
-                            rawSampleX = cx + v
-                            rawSampleY = cy - u
-                        }
-                        180 -> {
-                            rawSampleX = cx - u
-                            rawSampleY = cy - v
-                        }
-                        270 -> {
-                            rawSampleX = cx - v
-                            rawSampleY = cy + u
-                        }
-                        else -> {
-                            rawSampleX = cx + u
-                            rawSampleY = cy + v
-                        }
-                    }
-                    val fx = (rawSampleX - minX).coerceIn(0f, maxRoiX)
-                    val fy = (rawSampleY - minY).coerceIn(0f, maxRoiY)
-                    val ix0 = fx.toInt()
-                    val iy0 = fy.toInt()
-                    val ix1 = min(ix0 + 1, roiW - 1)
-                    val iy1 = min(iy0 + 1, roiH - 1)
-                    val wx = fx - ix0
-                    val wy = fy - iy0
-                    val w00 = (1f - wx) * (1f - wy)
-                    val w10 = wx * (1f - wy)
-                    val w01 = (1f - wx) * wy
-                    val w11 = wx * wy
-
-                    val row0 = iy0 * roiW
-                    val row1 = iy1 * roiW
-                    val p00 = roiPixels[row0 + ix0]
-                    val p10 = roiPixels[row0 + ix1]
-                    val p01 = roiPixels[row1 + ix0]
-                    val p11 = roiPixels[row1 + ix1]
-
-                    val r = (((p00 ushr 16) and 0xFF) * w00 + ((p10 ushr 16) and 0xFF) * w10 +
-                        ((p01 ushr 16) and 0xFF) * w01 + ((p11 ushr 16) and 0xFF) * w11).roundToInt().coerceIn(0, 255)
-                    val g = (((p00 ushr 8) and 0xFF) * w00 + ((p10 ushr 8) and 0xFF) * w10 +
-                        ((p01 ushr 8) and 0xFF) * w01 + ((p11 ushr 8) and 0xFF) * w11).roundToInt().coerceIn(0, 255)
-                    val b = ((p00 and 0xFF) * w00 + (p10 and 0xFF) * w10 +
-                        (p01 and 0xFF) * w01 + (p11 and 0xFF) * w11).roundToInt().coerceIn(0, 255)
-
-                    val idx = dstRow + ox
-                    out[idx] = r.toByte()
-                    out[plane + idx] = g.toByte()
-                    out[2 * plane + idx] = b.toByte()
-                }
-            }
-            return out
-        }
-
-        private val HANN_512 = FloatArray(AUDIO_N_FFT) { i ->
-            (0.5 * (1.0 - cos(2.0 * PI * i / (AUDIO_N_FFT - 1)))).toFloat()
-        }
-
-        private val FFT_BIT_REV_512 = IntArray(AUDIO_N_FFT) { i ->
-            var x = i
-            var rev = 0
-            for (b in 0 until 9) {
-                rev = (rev shl 1) or (x and 1)
-                x = x ushr 1
-            }
-            rev
-        }
-
-        private val FFT_COS_512 = FloatArray(AUDIO_N_FFT / 2) { k ->
-            cos(2.0 * PI * k / AUDIO_N_FFT).toFloat()
-        }
-
-        private val FFT_SIN_512 = FloatArray(AUDIO_N_FFT / 2) { k ->
-            (-sin(2.0 * PI * k / AUDIO_N_FFT)).toFloat()
-        }
-
-        // 2nd-order Butterworth 60 Hz high-pass filter at 16 kHz (matches scipy.signal.butter(2, 60/8000, 'highpass', output='sos'))
-        private const val HPF_B0 = 0.9834772f
-        private const val HPF_B1 = -1.9669544f
-        private const val HPF_B2 = 0.9834772f
-        private const val HPF_A1 = -1.9666814f
-        private const val HPF_A2 = 0.9672274f
-
-        // Exact continuous triangular Mel filterbank [AUDIO_N_MELS, AUDIO_N_FFT/2 + 1] matching jgt_referee3_audio_whip.build_mel_filterbank()
-        private val MEL_FILTERBANK: Array<FloatArray> = run {
-            val nBins = AUDIO_N_FFT / 2 + 1
-            val nyq = AUDIO_SR * 0.5
-            val melLow = 2595.0 * ln(1.0 + 60.0 / 700.0) / ln(10.0)
-            val melHigh = 2595.0 * ln(1.0 + nyq / 700.0) / ln(10.0)
-            val hzPts = DoubleArray(AUDIO_N_MELS + 2) { m ->
-                val mel = melLow + (melHigh - melLow) * m / (AUDIO_N_MELS + 1)
-                700.0 * (10.0.pow(mel / 2595.0) - 1.0)
-            }
-            Array(AUDIO_N_MELS) { m ->
-                val fL = hzPts[m]
-                val fC = hzPts[m + 1]
-                val fR = hzPts[m + 2]
-                val denomL = max(1e-6, fC - fL)
-                val denomR = max(1e-6, fR - fC)
-                FloatArray(nBins) { k ->
-                    val freq = nyq * k / (nBins - 1)
-                    val up = (freq - fL) / denomL
-                    val down = (fR - freq) / denomR
-                    max(0.0, min(up, down)).toFloat()
-                }
-            }
+            return JumpvexNativeBridge.cropSquareRgbU8FromArgb(
+                roiPixels = roiPixels,
+                roiW = roiW,
+                roiH = roiH,
+                minX = minX,
+                minY = minY,
+                cx = cx,
+                cy = cy,
+                sidePx = sidePx,
+                outSize = outSize,
+                rotationDegrees = rotationDegrees
+            )
         }
 
         internal fun fft512InPlace(re: FloatArray, im: FloatArray) {
-            for (i in 0 until AUDIO_N_FFT) {
-                val j = FFT_BIT_REV_512[i]
-                if (j > i) {
-                    val tr = re[i]; re[i] = re[j]; re[j] = tr
-                    val ti = im[i]; im[i] = im[j]; im[j] = ti
-                }
-            }
-            var len = 2
-            while (len <= AUDIO_N_FFT) {
-                val halfLen = len ushr 1
-                val step = AUDIO_N_FFT / len
-                var i = 0
-                while (i < AUDIO_N_FFT) {
-                    var twIdx = 0
-                    for (j in 0 until halfLen) {
-                        val uIdx = i + j
-                        val vIdx = uIdx + halfLen
-                        val wr = FFT_COS_512[twIdx]
-                        val wi = FFT_SIN_512[twIdx]
-                        val vr = re[vIdx] * wr - im[vIdx] * wi
-                        val vi = re[vIdx] * wi + im[vIdx] * wr
-                        val ur = re[uIdx]
-                        val ui = im[uIdx]
-                        re[uIdx] = ur + vr
-                        im[uIdx] = ui + vi
-                        re[vIdx] = ur - vr
-                        im[vIdx] = ui - vi
-                        twIdx += step
-                    }
-                    i += len
-                }
-                len = len shl 1
-            }
+            JumpvexNativeBridge.fftRadix2InPlace(re, im)
         }
 
         internal fun extractAudioSpecsAndConfidence(pcm16k: FloatArray): Pair<List<FloatArray>, Float> {
@@ -525,125 +377,7 @@ class MiniVarEvidenceCollector(
 
         internal fun computeLogMel2Ch(pcm: FloatArray, offset: Int, length: Int): FloatArray {
             val out = FloatArray(2 * AUDIO_N_MELS * AUDIO_SPEC_TIME_BINS)
-            val safeLen = min(length, (pcm.size - offset).coerceAtLeast(0))
-            if (safeLen <= 0) return out
-
-            // 1. Apply 2nd-order Butterworth 60 Hz HPF (exact parity with scipy.signal.sosfilt(_HPF_SOS, wav))
-            val hpf = FloatArray(safeLen)
-            var z1 = 0f
-            var z2 = 0f
-            for (i in 0 until safeLen) {
-                val raw = pcm[offset + i]
-                val x = if (raw.isFinite()) raw.coerceIn(-1f, 1f) else 0f
-                val y = HPF_B0 * x + z1
-                z1 = HPF_B1 * x - HPF_A1 * y + z2
-                z2 = HPF_B2 * x - HPF_A2 * y
-                hpf[i] = y
-            }
-
-            // 2. Full STFT power spectrum + continuous Mel filterbank + log1p(1000 * mel)
-            val rawFrames = max(1, (safeLen - AUDIO_N_FFT) / AUDIO_HOP + 1)
-            val nBins = AUDIO_N_FFT / 2 + 1
-            val rawMel = FloatArray(AUDIO_N_MELS * rawFrames)
-            val reBuf = FloatArray(AUDIO_N_FFT)
-            val imBuf = FloatArray(AUDIO_N_FFT)
-            val powerSpec = FloatArray(nBins)
-            val invNfft = 1f / AUDIO_N_FFT.toFloat()
-
-            for (t in 0 until rawFrames) {
-                val base = t * AUDIO_HOP
-                for (i in 0 until AUDIO_N_FFT) {
-                    val s = if (base + i < safeLen) hpf[base + i] else 0f
-                    reBuf[i] = s * HANN_512[i]
-                    imBuf[i] = 0f
-                }
-                fft512InPlace(reBuf, imBuf)
-                for (k in 0 until nBins) {
-                    val r = reBuf[k] * invNfft
-                    val im = imBuf[k] * invNfft
-                    powerSpec[k] = r * r + im * im
-                }
-                for (m in 0 until AUDIO_N_MELS) {
-                    val fbRow = MEL_FILTERBANK[m]
-                    var melPower = 0f
-                    for (k in 0 until nBins) {
-                        val w = fbRow[k]
-                        if (w > 0f) melPower += w * powerSpec[k]
-                    }
-                    rawMel[m * rawFrames + t] = ln(1f + 1000f * max(0f, melPower))
-                }
-            }
-
-            // 3. Positive temporal flux on raw STFT grid (before time-axis resize, matching Python)
-            val rawFlux = FloatArray(AUDIO_N_MELS * rawFrames)
-            for (m in 0 until AUDIO_N_MELS) {
-                val mOff = m * rawFrames
-                rawFlux[mOff] = 0f
-                for (t in 1 until rawFrames) {
-                    rawFlux[mOff + t] = max(0f, rawMel[mOff + t] - rawMel[mOff + t - 1])
-                }
-            }
-
-            // 4. Resize time axis to 64 columns when rawFrames > 64 (full 2.0s window -> 124 to 64 linear interp);
-            //    keep neutral 0f trailing padding for short clips (< 1.0s) so short-clip contract is preserved.
-            val activeTime = min(AUDIO_SPEC_TIME_BINS, rawFrames)
-            val activeCount = AUDIO_N_MELS * activeTime
-            val ch0 = FloatArray(activeCount)
-            val ch1 = FloatArray(activeCount)
-            if (rawFrames > AUDIO_SPEC_TIME_BINS) {
-                val scale = (rawFrames - 1).toFloat() / (AUDIO_SPEC_TIME_BINS - 1).toFloat()
-                for (m in 0 until AUDIO_N_MELS) {
-                    val srcOff = m * rawFrames
-                    val dstOff = m * AUDIO_SPEC_TIME_BINS
-                    for (t in 0 until AUDIO_SPEC_TIME_BINS) {
-                        val pos = t * scale
-                        val lo = pos.toInt().coerceIn(0, rawFrames - 1)
-                        val hi = (lo + 1).coerceAtMost(rawFrames - 1)
-                        val frac = pos - lo
-                        val invFrac = 1f - frac
-                        ch0[dstOff + t] = rawMel[srcOff + lo] * invFrac + rawMel[srcOff + hi] * frac
-                        ch1[dstOff + t] = rawFlux[srcOff + lo] * invFrac + rawFlux[srcOff + hi] * frac
-                    }
-                }
-            } else {
-                for (m in 0 until AUDIO_N_MELS) {
-                    val off = m * activeTime
-                    System.arraycopy(rawMel, off, ch0, off, activeTime)
-                    System.arraycopy(rawFlux, off, ch1, off, activeTime)
-                }
-            }
-
-            // 5. Per-window standardization matching Python `(ch - mean) / (std + 1e-5)`
-            var sum0 = 0.0
-            var sum1 = 0.0
-            for (i in 0 until activeCount) {
-                sum0 += ch0[i]
-                sum1 += ch1[i]
-            }
-            val mean0 = (sum0 / activeCount.coerceAtLeast(1)).toFloat()
-            val mean1 = (sum1 / activeCount.coerceAtLeast(1)).toFloat()
-            var var0 = 0.0
-            var var1 = 0.0
-            for (i in 0 until activeCount) {
-                val d0 = ch0[i] - mean0
-                val d1 = ch1[i] - mean1
-                var0 += d0 * d0
-                var1 += d1 * d1
-            }
-            val denom0 = sqrt(var0 / activeCount.coerceAtLeast(1)).toFloat() + 1e-5f
-            val denom1 = sqrt(var1 / activeCount.coerceAtLeast(1)).toFloat() + 1e-5f
-
-            val plane = AUDIO_N_MELS * AUDIO_SPEC_TIME_BINS
-            for (m in 0 until AUDIO_N_MELS) {
-                val srcOff = m * activeTime
-                val dstOff = m * AUDIO_SPEC_TIME_BINS
-                for (t in 0 until activeTime) {
-                    val v0 = (ch0[srcOff + t] - mean0) / denom0
-                    val v1 = (ch1[srcOff + t] - mean1) / denom1
-                    out[dstOff + t] = if (v0.isFinite()) v0 else 0f
-                    out[plane + dstOff + t] = if (v1.isFinite()) v1 else 0f
-                }
-            }
+            JumpvexNativeBridge.computeRef3LogMel2ChInto(pcm, offset, length, out)
             return out
         }
     }

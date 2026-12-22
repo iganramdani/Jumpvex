@@ -230,5 +230,36 @@ class TestEvalDualVetoParity(unittest.TestCase):
             self.assertEqual(rs_res, py_res)
 
 
+    def test_wave2_ref3_log_mel_and_audio_conf_parity(self):
+        import numpy as np
+        from training.vm_pipeline import jgt_referee3_audio_whip as ref3
+
+        # Deterministic 2.0s synthetic whip-burst audio (16 kHz)
+        idx = np.arange(ref3.WINDOW_SAMPLES, dtype=np.float32)
+        env = np.where((idx % 8000) < 400, 0.8, 0.02).astype(np.float32)
+        wav = env * np.sin(2.0 * np.pi * 3200.0 * idx / float(ref3.AUDIO_SR)).astype(np.float32)
+
+        spec, perc = ref3._compute_dual_spec(wav)
+        self.assertEqual(spec.shape, (2, 64, 64))
+        self.assertTrue(np.all(np.isfinite(spec)))
+        self.assertGreater(perc, 0.0)
+
+        self.assertEqual(ref3.compute_audio_confidence(-60.0, 0.9), 0.0)
+        self.assertAlmostEqual(ref3.compute_audio_confidence(-20.0, 0.10), 0.25, places=4)
+        self.assertAlmostEqual(ref3.compute_audio_confidence(-20.0, 0.80), 1.0, places=4)
+
+        # When compiled Rust jumpvex_core is available (CI), verify strict Rust-vs-NumPy parity
+        if ref3._jumpvex_core is not None and hasattr(ref3._jumpvex_core, "py_compute_ref3_log_mel_2ch"):
+            spec_py, perc_py = ref3._compute_dual_spec_py(wav)
+            self.assertAlmostEqual(perc, perc_py, places=3)
+            self.assertLess(float(np.max(np.abs(spec - spec_py))), 2e-2)
+            for rms_db, pr in [(-60.0, 0.9), (-35.0, 0.4), (-20.0, 0.1), (-15.0, 0.8)]:
+                self.assertAlmostEqual(
+                    ref3.compute_audio_confidence(rms_db, pr),
+                    ref3.compute_audio_confidence_py(rms_db, pr),
+                    places=4,
+                )
+
+
 if __name__ == "__main__":
     unittest.main()

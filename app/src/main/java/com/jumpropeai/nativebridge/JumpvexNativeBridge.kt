@@ -9,6 +9,10 @@ import kotlin.math.cos
 import kotlin.math.sin
 import kotlin.math.exp
 import kotlin.math.ln
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.pow
+import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
 object JumpvexNativeBridge {
@@ -1932,10 +1936,488 @@ object JumpvexNativeBridge {
         count: Int
     ): Float
 
+    // =========================================================================
+    // Wave 2: Unified Radix-2 FFT, Ref3 Ears 64-Mel STFT & Ref2 Eyes Geometry
+    // =========================================================================
+
+    private const val REF3_AUDIO_SR = 16000
+    private const val REF3_N_FFT = 512
+    private const val REF3_HOP = 256
+    private const val REF3_N_MELS = 64
+    private const val REF3_SPEC_TIME_BINS = 64
+    private const val REF3_SPEC_LEN = 2 * REF3_N_MELS * REF3_SPEC_TIME_BINS
+
+    private const val REF3_HPF_B0 = 0.9834772f
+    private const val REF3_HPF_B1 = -1.9669544f
+    private const val REF3_HPF_B2 = 0.9834772f
+    private const val REF3_HPF_A1 = -1.9666814f
+    private const val REF3_HPF_A2 = 0.9672274f
+
+    private val REF3_HANN_512 = FloatArray(REF3_N_FFT) { i ->
+        (0.5 * (1.0 - cos(2.0 * PI * i / (REF3_N_FFT - 1)))).toFloat()
+    }
+
+    private val REF3_MEL_FILTERBANK: Array<FloatArray> by lazy {
+        val nBins = REF3_N_FFT / 2 + 1
+        val nyq = REF3_AUDIO_SR * 0.5
+        val melLow = 2595.0 * ln(1.0 + 60.0 / 700.0) / ln(10.0)
+        val melHigh = 2595.0 * ln(1.0 + nyq / 700.0) / ln(10.0)
+        val hzPts = DoubleArray(REF3_N_MELS + 2) { m ->
+            val mel = melLow + (melHigh - melLow) * m / (REF3_N_MELS + 1)
+            700.0 * (10.0.pow(mel / 2595.0) - 1.0)
+        }
+        Array(REF3_N_MELS) { m ->
+            val fL = hzPts[m]
+            val fC = hzPts[m + 1]
+            val fR = hzPts[m + 2]
+            val denomL = max(1e-6, fC - fL)
+            val denomR = max(1e-6, fR - fC)
+            FloatArray(nBins) { k ->
+                val freq = nyq * k / (nBins - 1)
+                val up = (freq - fL) / denomL
+                val down = (fR - freq) / denomR
+                max(0.0, min(up, down)).toFloat()
+            }
+        }
+    }
+
+    private val fftReScratch = ThreadLocal.withInitial {
+        ByteBuffer.allocateDirect(4096 * 4).order(ByteOrder.LITTLE_ENDIAN)
+    }
+    private val fftImScratch = ThreadLocal.withInitial {
+        ByteBuffer.allocateDirect(4096 * 4).order(ByteOrder.LITTLE_ENDIAN)
+    }
+    private val ref3PcmScratch = ThreadLocal.withInitial {
+        ByteBuffer.allocateDirect(32768 * 4).order(ByteOrder.LITTLE_ENDIAN)
+    }
+    private val ref3SpecScratch = ThreadLocal.withInitial {
+        ByteBuffer.allocateDirect(REF3_SPEC_LEN * 4).order(ByteOrder.LITTLE_ENDIAN)
+    }
+    private val ref2RoiScratch = ThreadLocal.withInitial {
+        ByteBuffer.allocateDirect(65536 * 4).order(ByteOrder.LITTLE_ENDIAN)
+    }
+    private val ref2OutRgbScratch = ThreadLocal.withInitial {
+        ByteBuffer.allocateDirect(96 * 96 * 3).order(ByteOrder.LITTLE_ENDIAN)
+    }
+
+    private class Ref3FallbackScratch {
+        val hpf = FloatArray(32768)
+        val rawMel = FloatArray(REF3_N_MELS * 256)
+        val rawFlux = FloatArray(REF3_N_MELS * 256)
+        val reBuf = FloatArray(REF3_N_FFT)
+        val imBuf = FloatArray(REF3_N_FFT)
+        val powerSpec = FloatArray(REF3_N_FFT / 2 + 1)
+        val ch0 = FloatArray(REF3_N_MELS * REF3_SPEC_TIME_BINS)
+        val ch1 = FloatArray(REF3_N_MELS * REF3_SPEC_TIME_BINS)
+    }
+
+    private val ref3FallbackScratch = ThreadLocal.withInitial { Ref3FallbackScratch() }
+
+    /**
+     * Unified in-place Radix-2 FFT backed by Rust `fft_radix2_in_place` (JNI fast-path)
+     * with exact pure-Kotlin fallback for JVM unit tests.
+     */
+    fun fftRadix2InPlace(re: FloatArray, im: FloatArray) {
+        val n = re.size
+        if (n < 2 || n != im.size || (n and (n - 1)) != 0) return
+        if (isNativeLoaded.get() && n <= 4096) {
+            val reBuf = fftReScratch.get()
+            val imBuf = fftImScratch.get()
+            if (reBuf != null && imBuf != null && reBuf.capacity() >= n * 4 && imBuf.capacity() >= n * 4) {
+                for (i in 0 until n) {
+                    reBuf.putFloat(i * 4, re[i])
+                    imBuf.putFloat(i * 4, im[i])
+                }
+                if (nativeFftRadix2InPlaceDirect(reBuf, imBuf, n) == n) {
+                    for (i in 0 until n) {
+                        re[i] = reBuf.getFloat(i * 4)
+                        im[i] = imBuf.getFloat(i * 4)
+                    }
+                    return
+                }
+            }
+        }
+        var j = 0
+        for (i in 1 until n) {
+            var bit = n shr 1
+            while (j and bit != 0) {
+                j = j xor bit
+                bit = bit shr 1
+            }
+            j = j xor bit
+            if (i < j) {
+                val tr = re[i]; re[i] = re[j]; re[j] = tr
+                val ti = im[i]; im[i] = im[j]; im[j] = ti
+            }
+        }
+        var len = 2
+        while (len <= n) {
+            val ang = -2.0 * PI / len
+            val wLenRe = cos(ang).toFloat()
+            val wLenIm = sin(ang).toFloat()
+            val half = len shr 1
+            var i = 0
+            while (i < n) {
+                var wRe = 1f
+                var wIm = 0f
+                for (k in 0 until half) {
+                    val uRe = re[i + k]
+                    val uIm = im[i + k]
+                    val vRe = re[i + k + half] * wRe - im[i + k + half] * wIm
+                    val vIm = re[i + k + half] * wIm + im[i + k + half] * wRe
+                    re[i + k] = uRe + vRe
+                    im[i + k] = uIm + vIm
+                    re[i + k + half] = uRe - vRe
+                    im[i + k + half] = uIm - vIm
+                    val nextWRe = wRe * wLenRe - wIm * wLenIm
+                    wIm = wRe * wLenIm + wIm * wLenRe
+                    wRe = nextWRe
+                }
+                i += len
+            }
+            len = len shl 1
+        }
+    }
+
+    /**
+     * Computes Ref3 Ears `[2, 64, 64]` (Log-Mel + Temporal Flux) spectrogram backed by Rust
+     * `compute_ref3_log_mel_2ch` with exact pure-Kotlin fallback for JVM unit tests.
+     */
+    fun computeRef3LogMel2ChInto(
+        pcm: FloatArray,
+        offset: Int,
+        length: Int,
+        out: FloatArray
+    ) {
+        if (out.size < REF3_SPEC_LEN) return
+        java.util.Arrays.fill(out, 0, REF3_SPEC_LEN, 0f)
+        val safeLen = min(length, (pcm.size - offset).coerceAtLeast(0)).coerceAtMost(32768)
+        if (safeLen <= 0) return
+
+        if (isNativeLoaded.get()) {
+            val pcmBuf = ref3PcmScratch.get()
+            val outBuf = ref3SpecScratch.get()
+            if (pcmBuf != null && outBuf != null && pcmBuf.capacity() >= safeLen * 4) {
+                for (i in 0 until safeLen) {
+                    pcmBuf.putFloat(i * 4, pcm[offset + i])
+                }
+                val rc = nativeComputeRef3LogMel2ChDirect(pcmBuf, safeLen, true, outBuf)
+                if (rc >= 0f) {
+                    for (i in 0 until REF3_SPEC_LEN) {
+                        out[i] = outBuf.getFloat(i * 4)
+                    }
+                    return
+                }
+            }
+        }
+
+        // Pure-Kotlin Zero-GC JVM fallback (identical math to Rust `compute_ref3_log_mel_2ch`)
+        val sc = ref3FallbackScratch.get() ?: return
+        val hpf = sc.hpf
+        var z1 = 0f
+        var z2 = 0f
+        for (i in 0 until safeLen) {
+            val raw = pcm[offset + i]
+            val x = if (raw.isFinite()) raw.coerceIn(-1f, 1f) else 0f
+            val y = REF3_HPF_B0 * x + z1
+            z1 = REF3_HPF_B1 * x - REF3_HPF_A1 * y + z2
+            z2 = REF3_HPF_B2 * x - REF3_HPF_A2 * y
+            hpf[i] = y
+        }
+
+        val rawFrames = max(1, (safeLen - REF3_N_FFT) / REF3_HOP + 1).coerceAtMost(256)
+        val nBins = REF3_N_FFT / 2 + 1
+        val rawMel = sc.rawMel
+        val reBuf = sc.reBuf
+        val imBuf = sc.imBuf
+        val powerSpec = sc.powerSpec
+        val invNfft = 1f / REF3_N_FFT.toFloat()
+
+        for (t in 0 until rawFrames) {
+            val base = t * REF3_HOP
+            for (i in 0 until REF3_N_FFT) {
+                val sample = if (base + i < safeLen) hpf[base + i] else 0f
+                reBuf[i] = sample * REF3_HANN_512[i]
+                imBuf[i] = 0f
+            }
+            fftRadix2InPlace(reBuf, imBuf)
+            for (k in 0 until nBins) {
+                val r = reBuf[k] * invNfft
+                val im = imBuf[k] * invNfft
+                powerSpec[k] = r * r + im * im
+            }
+            for (m in 0 until REF3_N_MELS) {
+                val fbRow = REF3_MEL_FILTERBANK[m]
+                var melPower = 0f
+                for (k in 0 until nBins) {
+                    val w = fbRow[k]
+                    if (w > 0f) melPower += w * powerSpec[k]
+                }
+                rawMel[m * rawFrames + t] = ln(1f + 1000f * max(0f, melPower))
+            }
+        }
+
+        val rawFlux = sc.rawFlux
+        for (m in 0 until REF3_N_MELS) {
+            val mOff = m * rawFrames
+            rawFlux[mOff] = 0f
+            for (t in 1 until rawFrames) {
+                rawFlux[mOff + t] = max(0f, rawMel[mOff + t] - rawMel[mOff + t - 1])
+            }
+        }
+
+        val activeTime = min(REF3_SPEC_TIME_BINS, rawFrames)
+        val activeCount = REF3_N_MELS * activeTime
+        val ch0 = sc.ch0
+        val ch1 = sc.ch1
+        if (rawFrames > REF3_SPEC_TIME_BINS) {
+            val scale = (rawFrames - 1).toFloat() / (REF3_SPEC_TIME_BINS - 1).toFloat()
+            for (m in 0 until REF3_N_MELS) {
+                val srcOff = m * rawFrames
+                val dstOff = m * REF3_SPEC_TIME_BINS
+                for (t in 0 until REF3_SPEC_TIME_BINS) {
+                    val pos = t * scale
+                    val lo = pos.toInt().coerceIn(0, rawFrames - 1)
+                    val hi = (lo + 1).coerceAtMost(rawFrames - 1)
+                    val frac = pos - lo
+                    val invFrac = 1f - frac
+                    ch0[dstOff + t] = rawMel[srcOff + lo] * invFrac + rawMel[srcOff + hi] * frac
+                    ch1[dstOff + t] = rawFlux[srcOff + lo] * invFrac + rawFlux[srcOff + hi] * frac
+                }
+            }
+        } else {
+            for (m in 0 until REF3_N_MELS) {
+                val off = m * activeTime
+                System.arraycopy(rawMel, off, ch0, off, activeTime)
+                System.arraycopy(rawFlux, off, ch1, off, activeTime)
+            }
+        }
+
+        var sum0 = 0.0
+        var sum1 = 0.0
+        for (i in 0 until activeCount) {
+            sum0 += ch0[i]
+            sum1 += ch1[i]
+        }
+        val mean0 = (sum0 / activeCount.coerceAtLeast(1)).toFloat()
+        val mean1 = (sum1 / activeCount.coerceAtLeast(1)).toFloat()
+        var var0 = 0.0
+        var var1 = 0.0
+        for (i in 0 until activeCount) {
+            val d0 = ch0[i] - mean0
+            val d1 = ch1[i] - mean1
+            var0 += d0 * d0
+            var1 += d1 * d1
+        }
+        val denom0 = sqrt(var0 / activeCount.coerceAtLeast(1)).toFloat() + 1e-5f
+        val denom1 = sqrt(var1 / activeCount.coerceAtLeast(1)).toFloat() + 1e-5f
+
+        val plane = REF3_N_MELS * REF3_SPEC_TIME_BINS
+        for (m in 0 until REF3_N_MELS) {
+            val srcOff = m * activeTime
+            val dstOff = m * REF3_SPEC_TIME_BINS
+            for (t in 0 until activeTime) {
+                val v0 = (ch0[srcOff + t] - mean0) / denom0
+                val v1 = (ch1[srcOff + t] - mean1) / denom1
+                out[dstOff + t] = if (v0.isFinite()) v0 else 0f
+                out[plane + dstOff + t] = if (v1.isFinite()) v1 else 0f
+            }
+        }
+    }
+
+    fun computeEyeScaleConfidence(torsoPx: Float, frameHeightPx: Float): Float {
+        if (isNativeLoaded.get()) {
+            return nativeComputeEyeScaleConfidence(torsoPx, frameHeightPx, -1, 0f)
+        }
+        if (!torsoPx.isFinite() || !frameHeightPx.isFinite() || frameHeightPx <= 0f || torsoPx <= 0f) {
+            return 0f
+        }
+        val refScale = (frameHeightPx / 720f).coerceIn(0.25f, 3.0f)
+        val normTorsoPx = torsoPx / refScale
+        return ((normTorsoPx - 48f) / 140f).coerceIn(0f, 1f)
+    }
+
+    fun computeResolutionAwareEyeScaleConfidence(
+        torsoPx: Float,
+        frameHeightPx: Float,
+        rawBitmapMinDimPx: Int,
+        rawCropSidePx: Float
+    ): Float {
+        if (isNativeLoaded.get()) {
+            return nativeComputeEyeScaleConfidence(
+                torsoPx,
+                frameHeightPx,
+                rawBitmapMinDimPx.coerceAtLeast(0),
+                rawCropSidePx
+            )
+        }
+        val geomConf = computeEyeScaleConfidence(torsoPx, frameHeightPx)
+        if (geomConf <= 0f || !rawCropSidePx.isFinite() || rawBitmapMinDimPx <= 0) return 0f
+        val cropClarity = (rawCropSidePx / 64f).coerceIn(0.35f, 1.0f)
+        val scaled = (geomConf * cropClarity).coerceIn(0f, 1f)
+        return if (rawBitmapMinDimPx < 360) min(scaled, 0.36f) else scaled
+    }
+
+    /**
+     * Bilinear rotation-aware ARGB ROI -> CHW `[3, outSize, outSize]` uint8 RGB patch extractor
+     * backed by Rust `crop_square_rgb_u8_from_argb` with exact pure-Kotlin fallback.
+     */
+    fun cropSquareRgbU8FromArgb(
+        roiPixels: IntArray,
+        roiW: Int,
+        roiH: Int,
+        minX: Int,
+        minY: Int,
+        cx: Float,
+        cy: Float,
+        sidePx: Float,
+        outSize: Int,
+        rotationDegrees: Int
+    ): ByteArray? {
+        if (!cx.isFinite() || !cy.isFinite() || !sidePx.isFinite() || sidePx <= 0f) return null
+        if (roiW <= 0 || roiH <= 0 || outSize <= 0) return null
+        val roiCount = roiW * roiH
+        if (roiPixels.size < roiCount) return null
+        val plane = outSize * outSize
+        val outBytes = 3 * plane
+
+        if (isNativeLoaded.get() && outSize <= 96 && roiCount <= 65536) {
+            val roiBuf = ref2RoiScratch.get()
+            val outBuf = ref2OutRgbScratch.get()
+            if (roiBuf != null && outBuf != null && roiBuf.capacity() >= roiCount * 4 && outBuf.capacity() >= outBytes) {
+                for (i in 0 until roiCount) {
+                    roiBuf.putInt(i * 4, roiPixels[i])
+                }
+                val written = nativeCropSquareRgbU8Direct(
+                    roiBuf,
+                    roiW,
+                    roiH,
+                    minX,
+                    minY,
+                    cx,
+                    cy,
+                    sidePx,
+                    outSize,
+                    rotationDegrees,
+                    outBuf
+                )
+                if (written == outBytes) {
+                    val out = ByteArray(outBytes)
+                    outBuf.position(0)
+                    outBuf.get(out, 0, outBytes)
+                    return out
+                }
+            }
+        }
+
+        val rot = ((rotationDegrees % 360) + 360) % 360
+        val maxRoiX = (roiW - 1).toFloat()
+        val maxRoiY = (roiH - 1).toFloat()
+        val invOut = 1f / outSize.toFloat()
+        val out = ByteArray(outBytes)
+        for (oy in 0 until outSize) {
+            val v = ((oy + 0.5f) * invOut - 0.5f) * sidePx
+            val dstRow = oy * outSize
+            for (ox in 0 until outSize) {
+                val u = ((ox + 0.5f) * invOut - 0.5f) * sidePx
+                val rawSampleX: Float
+                val rawSampleY: Float
+                when (rot) {
+                    90 -> {
+                        rawSampleX = cx + v
+                        rawSampleY = cy - u
+                    }
+                    180 -> {
+                        rawSampleX = cx - u
+                        rawSampleY = cy - v
+                    }
+                    270 -> {
+                        rawSampleX = cx - v
+                        rawSampleY = cy + u
+                    }
+                    else -> {
+                        rawSampleX = cx + u
+                        rawSampleY = cy + v
+                    }
+                }
+                val fx = (rawSampleX - minX).coerceIn(0f, maxRoiX)
+                val fy = (rawSampleY - minY).coerceIn(0f, maxRoiY)
+                val ix0 = fx.toInt()
+                val iy0 = fy.toInt()
+                val ix1 = min(ix0 + 1, roiW - 1)
+                val iy1 = min(iy0 + 1, roiH - 1)
+                val wx = fx - ix0
+                val wy = fy - iy0
+                val w00 = (1f - wx) * (1f - wy)
+                val w10 = wx * (1f - wy)
+                val w01 = (1f - wx) * wy
+                val w11 = wx * wy
+
+                val row0 = iy0 * roiW
+                val row1 = iy1 * roiW
+                val p00 = roiPixels[row0 + ix0]
+                val p10 = roiPixels[row0 + ix1]
+                val p01 = roiPixels[row1 + ix0]
+                val p11 = roiPixels[row1 + ix1]
+
+                val r = (((p00 ushr 16) and 0xFF) * w00 + ((p10 ushr 16) and 0xFF) * w10 +
+                    ((p01 ushr 16) and 0xFF) * w01 + ((p11 ushr 16) and 0xFF) * w11).roundToInt().coerceIn(0, 255)
+                val g = (((p00 ushr 8) and 0xFF) * w00 + ((p10 ushr 8) and 0xFF) * w10 +
+                    ((p01 ushr 8) and 0xFF) * w01 + ((p11 ushr 8) and 0xFF) * w11).roundToInt().coerceIn(0, 255)
+                val b = ((p00 and 0xFF) * w00 + (p10 and 0xFF) * w10 +
+                    (p01 and 0xFF) * w01 + (p11 and 0xFF) * w11).roundToInt().coerceIn(0, 255)
+
+                val idx = dstRow + ox
+                out[idx] = r.toByte()
+                out[plane + idx] = g.toByte()
+                out[2 * plane + idx] = b.toByte()
+            }
+        }
+        return out
+    }
+
     @JvmStatic
     private external fun nativeEvaluateMiniVarGateDirect(
         paramsBuf: ByteBuffer,
         miniVarEnabled: Boolean,
         outBuf: ByteBuffer
+    ): Int
+
+    @JvmStatic
+    private external fun nativeFftRadix2InPlaceDirect(
+        reBuf: ByteBuffer,
+        imBuf: ByteBuffer,
+        n: Int
+    ): Int
+
+    @JvmStatic
+    private external fun nativeComputeRef3LogMel2ChDirect(
+        pcmBuf: ByteBuffer,
+        length: Int,
+        applyHpf: Boolean,
+        outSpecBuf: ByteBuffer
+    ): Float
+
+    @JvmStatic
+    private external fun nativeComputeEyeScaleConfidence(
+        torsoPx: Float,
+        frameHeightPx: Float,
+        rawBitmapMinDimPx: Int,
+        rawCropSidePx: Float
+    ): Float
+
+    @JvmStatic
+    private external fun nativeCropSquareRgbU8Direct(
+        roiPixelsBuf: ByteBuffer,
+        roiW: Int,
+        roiH: Int,
+        minX: Int,
+        minY: Int,
+        cx: Float,
+        cy: Float,
+        sidePx: Float,
+        outSize: Int,
+        rotationDegrees: Int,
+        outRgbBuf: ByteBuffer
     ): Int
 }
