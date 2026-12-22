@@ -2,9 +2,12 @@ package com.jumpropeai.nativebridge
 
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.Arrays
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.ceil
+import kotlin.math.floor
 import kotlin.math.cos
 import kotlin.math.sin
 import kotlin.math.exp
@@ -115,6 +118,16 @@ object JumpvexNativeBridge {
     private val oneEuroPoseInDirect: ThreadLocal<ByteBuffer?> = ThreadLocal()
     private val oneEuroPoseFlagsDirect: ThreadLocal<ByteBuffer?> = ThreadLocal()
     private val oneEuroPoseOutDirect: ThreadLocal<ByteBuffer?> = ThreadLocal()
+    private val rtsMeasDirect: ThreadLocal<ByteBuffer?> = ThreadLocal()
+    private val rtsConfDirect: ThreadLocal<ByteBuffer?> = ThreadLocal()
+    private val rtsHasMeasDirect: ThreadLocal<ByteBuffer?> = ThreadLocal()
+    private val rtsDtDirect: ThreadLocal<ByteBuffer?> = ThreadLocal()
+    private val rtsOutPosDirect: ThreadLocal<ByteBuffer?> = ThreadLocal()
+    private val percentileInDirect: ThreadLocal<ByteBuffer?> = ThreadLocal()
+    private val acSqiInDirect: ThreadLocal<ByteBuffer?> = ThreadLocal()
+    private val percentileJvmScratch: ThreadLocal<FloatArray?> = ThreadLocal()
+    private val acSqiCleanScratch: ThreadLocal<FloatArray?> = ThreadLocal()
+    private val acSqiPrefixScratch: ThreadLocal<DoubleArray?> = ThreadLocal()
 
     data class MiniVarGateResult(
         val statusCode: Int,
@@ -1336,6 +1349,22 @@ object JumpvexNativeBridge {
         outDirect.putFloat(SUPERFLUX_OUT_SFM_OFFSET, flushDenormal(whooshSfm))
         outDirect.putFloat(SUPERFLUX_OUT_GATED_WHOOSH_OFFSET, gatedWho)
         return true
+    }
+
+    private fun acquireFloatScratch(holder: ThreadLocal<FloatArray?>, minLen: Int): FloatArray {
+        val existing = holder.get()
+        if (existing != null && existing.size >= minLen) return existing
+        val created = FloatArray(minLen)
+        holder.set(created)
+        return created
+    }
+
+    private fun acquireDoubleScratch(holder: ThreadLocal<DoubleArray?>, minLen: Int): DoubleArray {
+        val existing = holder.get()
+        if (existing != null && existing.size >= minLen) return existing
+        val created = DoubleArray(minLen)
+        holder.set(created)
+        return created
     }
 
     private fun acquireDirectScratch(holder: ThreadLocal<ByteBuffer?>, minBytes: Int): ByteBuffer {
@@ -2758,6 +2787,269 @@ object JumpvexNativeBridge {
         return true
     }
 
+    /**
+     * Confidence-weighted 1D 2-state [pos, vel] RTS forward-backward zero-phase Kalman smoother.
+     * Delegates to Rust `rts_zero_phase_kalman_1d` when native library is loaded, with identical JVM fallback.
+     */
+    fun rtsZeroPhaseKalman1D(
+        meas: FloatArray,
+        conf: FloatArray,
+        hasMeas: BooleanArray,
+        dtArr: FloatArray,
+        startIdx: Int,
+        endIdx: Int,
+        rBase: Float,
+        qAccel: Float,
+        outPos: FloatArray
+    ): Boolean {
+        if (startIdx < 0 || endIdx < startIdx) return false
+        val need = endIdx + 1
+        if (meas.size < need || conf.size < need || hasMeas.size < need || dtArr.size < need || outPos.size < need) {
+            return false
+        }
+        val safeRBase = if (rBase.isFinite() && rBase > 1e-6f) rBase else 0.35f
+        val safeQ = if (qAccel.isFinite() && qAccel > 1e-3f) qAccel else 18000f
+
+        if (isNativeLoaded.get() && need <= 65_536) {
+            val fBytes = need * 4
+            val measBuf = acquireDirectScratch(rtsMeasDirect, fBytes)
+            val confBuf = acquireDirectScratch(rtsConfDirect, fBytes)
+            val hasBuf = acquireDirectScratch(rtsHasMeasDirect, need)
+            val dtBuf = acquireDirectScratch(rtsDtDirect, fBytes)
+            val outBuf = acquireDirectScratch(rtsOutPosDirect, fBytes)
+            for (i in 0 until need) {
+                measBuf.putFloat(i * 4, meas[i])
+                confBuf.putFloat(i * 4, conf[i])
+                hasBuf.put(i, if (hasMeas[i]) 1.toByte() else 0.toByte())
+                dtBuf.putFloat(i * 4, dtArr[i])
+            }
+            val rc = nativeRtsZeroPhaseKalman1DDirect(
+                measBuf, confBuf, hasBuf, dtBuf, need, startIdx, endIdx, safeRBase, safeQ, outBuf
+            )
+            if (rc == 1) {
+                for (i in startIdx..endIdx) {
+                    outPos[i] = outBuf.getFloat(i * 4)
+                }
+                return true
+            }
+        }
+
+        val len = endIdx - startIdx + 1
+        val xf0 = FloatArray(len)
+        val xf1 = FloatArray(len)
+        val pf00 = FloatArray(len)
+        val pf01 = FloatArray(len)
+        val pf11 = FloatArray(len)
+        val xp0 = FloatArray(len)
+        val xp1 = FloatArray(len)
+        val pp00 = FloatArray(len)
+        val pp01 = FloatArray(len)
+        val pp11 = FloatArray(len)
+
+        xf0[0] = meas[startIdx]
+        xf1[0] = 0f
+        pf00[0] = safeRBase
+        pf01[0] = 0f
+        pf11[0] = 500f
+
+        xp0[0] = xf0[0]
+        xp1[0] = 0f
+        pp00[0] = pf00[0]
+        pp01[0] = 0f
+        pp11[0] = pf11[0]
+
+        for (j in 1 until len) {
+            val k = startIdx + j
+            val dt = dtArr[k]
+            val dt2 = dt * dt
+            val dt3 = dt2 * dt
+
+            val prevX0 = xf0[j - 1]
+            val prevX1 = xf1[j - 1]
+            val px0 = prevX0 + dt * prevX1
+            val px1 = prevX1
+
+            val prevP00 = pf00[j - 1]
+            val prevP01 = pf01[j - 1]
+            val prevP11 = pf11[j - 1]
+
+            val q00 = safeQ * (dt3 / 3f)
+            val q01 = safeQ * (dt2 * 0.5f)
+            val q11 = safeQ * dt
+
+            val pred00 = (prevP00 + 2f * dt * prevP01 + dt2 * prevP11 + q00).coerceAtLeast(1e-6f)
+            val pred01 = prevP01 + dt * prevP11 + q01
+            val pred11 = (prevP11 + q11).coerceAtLeast(1e-6f)
+
+            xp0[j] = px0
+            xp1[j] = px1
+            pp00[j] = pred00
+            pp01[j] = pred01
+            pp11[j] = pred11
+
+            if (hasMeas[k]) {
+                val rawC = conf[k]
+                val c = if (rawC.isFinite()) rawC.coerceIn(0.05f, 1.0f) else 0.05f
+                val r = (safeRBase / (c * c)).coerceAtLeast(1e-5f)
+                val innov = meas[k] - px0
+                val s = (pred00 + r).coerceAtLeast(1e-6f)
+                val k0 = pred00 / s
+                val k1 = pred01 / s
+
+                xf0[j] = px0 + k0 * innov
+                xf1[j] = px1 + k1 * innov
+                pf00[j] = ((1f - k0) * pred00).coerceAtLeast(1e-6f)
+                pf01[j] = (1f - k0) * pred01
+                pf11[j] = (pred11 - k1 * pred01).coerceAtLeast(1e-6f)
+            } else {
+                xf0[j] = px0
+                xf1[j] = px1
+                pf00[j] = pred00
+                pf01[j] = pred01
+                pf11[j] = pred11
+            }
+        }
+
+        var xs0Next = xf0[len - 1]
+        var xs1Next = xf1[len - 1]
+        outPos[endIdx] = xs0Next
+
+        for (j in (len - 2) downTo 0) {
+            val k = startIdx + j
+            val dt = dtArr[k + 1]
+            val a00 = pf00[j] + dt * pf01[j]
+            val a01 = pf01[j]
+            val a10 = pf01[j] + dt * pf11[j]
+            val a11 = pf11[j]
+
+            val b00 = pp00[j + 1]
+            val b01 = pp01[j + 1]
+            val b11 = pp11[j + 1]
+            val det = b00 * b11 - b01 * b01
+
+            if (det.isFinite() && det > 1e-8f) {
+                val invDet = 1f / det
+                val inv00 = b11 * invDet
+                val inv01 = -b01 * invDet
+                val inv11 = b00 * invDet
+
+                val c00 = a00 * inv00 + a01 * inv01
+                val c01 = a00 * inv01 + a01 * inv11
+                val c10 = a10 * inv00 + a11 * inv01
+                val c11 = a10 * inv01 + a11 * inv11
+
+                val dx0 = xs0Next - xp0[j + 1]
+                val dx1 = xs1Next - xp1[j + 1]
+                val s0 = xf0[j] + c00 * dx0 + c01 * dx1
+                val s1 = xf1[j] + c10 * dx0 + c11 * dx1
+                if (s0.isFinite() && s1.isFinite()) {
+                    xs0Next = s0
+                    xs1Next = s1
+                } else {
+                    xs0Next = xf0[j]
+                    xs1Next = xf1[j]
+                }
+            } else {
+                xs0Next = xf0[j]
+                xs1Next = xf1[j]
+            }
+            outPos[k] = xs0Next
+        }
+        return true
+    }
+
+    /**
+     * Computes linearly interpolated percentile over finite entries in `values[0 until count]`.
+     * Delegates to Rust `compute_percentile_f32` when native library is loaded.
+     */
+    fun computePercentile(
+        values: FloatArray,
+        count: Int,
+        percentile: Float
+    ): Float {
+        if (count <= 0 || values.size < count) return Float.NaN
+        val p = if (percentile.isFinite()) percentile.coerceIn(0.0f, 1.0f) else 0.5f
+        if (isNativeLoaded.get() && count <= 131_072) {
+            val inBuf = acquireDirectScratch(percentileInDirect, count * 4)
+            for (i in 0 until count) {
+                inBuf.putFloat(i * 4, values[i])
+            }
+            val nativeRes = nativeComputePercentileDirect(inBuf, count, p)
+            if (nativeRes.isFinite()) return nativeRes
+        }
+        val clean = acquireFloatScratch(percentileJvmScratch, count)
+        var n = 0
+        for (i in 0 until count) {
+            val v = values[i]
+            if (v.isFinite()) clean[n++] = v
+        }
+        if (n == 0) return Float.NaN
+        Arrays.sort(clean, 0, n)
+        val pos = p * (n - 1).toFloat()
+        val lo = floor(pos.toDouble()).toInt().coerceIn(0, n - 1)
+        val hi = ceil(pos.toDouble()).toInt().coerceIn(0, n - 1)
+        val frac = pos - lo.toFloat()
+        return clean[lo] + frac * (clean[hi] - clean[lo])
+    }
+
+    /**
+     * Zero-GC normalized Autocorrelation Signal Quality Index (`sqi` in `[0.0, 1.0]`)
+     * over `[minLag..maxLag]` matching `OpticalHeartRateScanner.computeAutocorrelationSqi`.
+     */
+    fun computeAutocorrelationSqi(
+        samples: FloatArray,
+        count: Int,
+        minLag: Int,
+        maxLag: Int
+    ): Float {
+        if (count < 2 || samples.size < count || minLag <= 0 || maxLag < minLag || maxLag >= count) {
+            return 0f
+        }
+        if (isNativeLoaded.get() && count <= 4096) {
+            val inBuf = acquireDirectScratch(acSqiInDirect, count * 4)
+            for (i in 0 until count) {
+                inBuf.putFloat(i * 4, samples[i])
+            }
+            val res = nativeComputeAutocorrelationSqiDirect(inBuf, count, minLag, maxLag)
+            if (res.isFinite()) return res.coerceIn(0f, 1f)
+        }
+        var sum = 0.0
+        val clean = acquireFloatScratch(acSqiCleanScratch, count)
+        for (i in 0 until count) {
+            val v = samples[i]
+            val c = if (v.isFinite()) v else 0f
+            clean[i] = c
+            sum += c.toDouble()
+        }
+        val mean = (sum / count.toDouble()).toFloat()
+        val sqPrefix = acquireDoubleScratch(acSqiPrefixScratch, count + 1)
+        sqPrefix[0] = 0.0
+        for (i in 0 until count) {
+            val centered = clean[i] - mean
+            clean[i] = centered
+            sqPrefix[i + 1] = sqPrefix[i] + centered.toDouble() * centered.toDouble()
+        }
+        if (sqPrefix[count] < 1e-10) return 0f
+
+        var maxCorr = 0.0
+        for (lag in minLag..maxLag) {
+            val len = count - lag
+            val energyA = sqPrefix[len]
+            val energyB = sqPrefix[count] - sqPrefix[lag]
+            val denomSq = energyA * energyB
+            if (denomSq <= 1e-16) continue
+            var dot = 0.0
+            for (i in 0 until len) {
+                dot += clean[i].toDouble() * clean[i + lag].toDouble()
+            }
+            val r = dot / sqrt(denomSq)
+            if (r.isFinite() && r > maxCorr) {
+                maxCorr = r
+            }
+        }
+        return maxCorr.toFloat().coerceIn(0f, 1f)
+    }
+
     @JvmStatic
     private external fun nativeCropSquareRgbU8Direct(
         roiPixelsBuf: ByteBuffer,
@@ -2806,4 +3098,33 @@ object JumpvexNativeBridge {
         hardReset: Boolean,
         outStateBuf: ByteBuffer
     ): Int
+
+    @JvmStatic
+    private external fun nativeRtsZeroPhaseKalman1DDirect(
+        measBuf: ByteBuffer,
+        confBuf: ByteBuffer,
+        hasMeasBuf: ByteBuffer,
+        dtBuf: ByteBuffer,
+        count: Int,
+        startIdx: Int,
+        endIdx: Int,
+        rBase: Float,
+        qAccel: Float,
+        outPosBuf: ByteBuffer
+    ): Int
+
+    @JvmStatic
+    private external fun nativeComputePercentileDirect(
+        valuesBuf: ByteBuffer,
+        count: Int,
+        percentile: Float
+    ): Float
+
+    @JvmStatic
+    private external fun nativeComputeAutocorrelationSqiDirect(
+        samplesBuf: ByteBuffer,
+        count: Int,
+        minLag: Int,
+        maxLag: Int
+    ): Float
 }

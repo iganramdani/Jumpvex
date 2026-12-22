@@ -87,7 +87,6 @@ class OpticalHeartRateScanner {
     // Normalized Autocorrelation SQI ring and scratch buffers (Zero-GC)
     private val waveRing = FloatArray(WAVE_BUF_SIZE)
     private val acScratch = FloatArray(WAVE_BUF_SIZE)
-    private val sqPrefix = DoubleArray(WAVE_BUF_SIZE + 1)
     private var waveHead = 0
     private var waveCount = 0
 
@@ -228,44 +227,13 @@ class OpticalHeartRateScanner {
         val maxLag = ((60_000.0 / SQI_MIN_BPM) / dtMs).roundToInt().coerceIn(minLag, n - 16)
         if (maxLag < minLag) return 0f
 
-        // Unwrap circular buffer chronologically into acScratch and compute window mean
+        // Unwrap circular buffer chronologically into acScratch and delegate to Rust core
         val startIdx = (waveHead - n + WAVE_BUF_SIZE) % WAVE_BUF_SIZE
-        var sum = 0.0
         for (i in 0 until n) {
             val v = waveRing[(startIdx + i) % WAVE_BUF_SIZE]
-            val clean = if (v.isFinite()) v else 0f
-            acScratch[i] = clean
-            sum += clean.toDouble()
+            acScratch[i] = if (v.isFinite()) v else 0f
         }
-        val mean = (sum / n.toDouble()).toFloat()
-
-        // Zero-mean center and build squared prefix sums for O(1) variance denominators per lag
-        sqPrefix[0] = 0.0
-        for (i in 0 until n) {
-            val centered = acScratch[i] - mean
-            acScratch[i] = centered
-            sqPrefix[i + 1] = sqPrefix[i] + centered.toDouble() * centered.toDouble()
-        }
-        if (sqPrefix[n] < 1e-10) return 0f
-
-        var maxCorr = 0.0
-        for (lag in minLag..maxLag) {
-            val len = n - lag
-            val energyA = sqPrefix[len]
-            val energyB = sqPrefix[n] - sqPrefix[lag]
-            val denomSq = energyA * energyB
-            if (denomSq <= 1e-16) continue
-
-            var dot = 0.0
-            for (i in 0 until len) {
-                dot += acScratch[i].toDouble() * acScratch[i + lag].toDouble()
-            }
-            val r = dot / sqrt(denomSq)
-            if (r.isFinite() && r > maxCorr) {
-                maxCorr = r
-            }
-        }
-        return maxCorr.toFloat().coerceIn(0f, 1f)
+        return JumpvexNativeBridge.computeAutocorrelationSqi(acScratch, n, minLag, maxLag)
     }
 
     /**

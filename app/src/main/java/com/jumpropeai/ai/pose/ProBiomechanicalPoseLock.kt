@@ -7,8 +7,6 @@ import com.jumpropeai.nativebridge.JumpvexNativeBridge
 import java.util.Arrays
 import java.util.EnumMap
 import kotlin.math.abs
-import kotlin.math.ceil
-import kotlin.math.floor
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
@@ -386,19 +384,6 @@ object ProBiomechanicalPoseLock {
         val hasMeas = BooleanArray(n)
         val inInterpMask = BooleanArray(n)
 
-        // Forward filtered and predicted states/covariances for a single 1D channel
-        val xf0 = FloatArray(n)
-        val xf1 = FloatArray(n)
-        val pf00 = FloatArray(n)
-        val pf01 = FloatArray(n)
-        val pf11 = FloatArray(n)
-
-        val xp0 = FloatArray(n)
-        val xp1 = FloatArray(n)
-        val pp00 = FloatArray(n)
-        val pp01 = FloatArray(n)
-        val pp11 = FloatArray(n)
-
         val xsX = FloatArray(n)
         val xsY = FloatArray(n)
 
@@ -453,8 +438,8 @@ object ProBiomechanicalPoseLock {
                 }
             }
 
-            // Run RTS smoother independently on X and Y channels over [firstValid..lastValid].
-            runRts1D(
+            // Run RTS smoother independently on X and Y channels over [firstValid..lastValid] via Rust core.
+            JumpvexNativeBridge.rtsZeroPhaseKalman1D(
                 meas = measX,
                 conf = measConf,
                 hasMeas = hasMeas,
@@ -463,11 +448,9 @@ object ProBiomechanicalPoseLock {
                 endIdx = lastValid,
                 rBase = safeRBase,
                 qAccel = safeQ,
-                xf0 = xf0, xf1 = xf1, pf00 = pf00, pf01 = pf01, pf11 = pf11,
-                xp0 = xp0, xp1 = xp1, pp00 = pp00, pp01 = pp01, pp11 = pp11,
                 outPos = xsX
             )
-            runRts1D(
+            JumpvexNativeBridge.rtsZeroPhaseKalman1D(
                 meas = measY,
                 conf = measConf,
                 hasMeas = hasMeas,
@@ -476,8 +459,6 @@ object ProBiomechanicalPoseLock {
                 endIdx = lastValid,
                 rBase = safeRBase,
                 qAccel = safeQ,
-                xf0 = xf0, xf1 = xf1, pf00 = pf00, pf01 = pf01, pf11 = pf11,
-                xp0 = xp0, xp1 = xp1, pp00 = pp00, pp01 = pp01, pp11 = pp11,
                 outPos = xsY
             )
 
@@ -521,139 +502,6 @@ object ProBiomechanicalPoseLock {
         return result
     }
 
-    private fun runRts1D(
-        meas: FloatArray,
-        conf: FloatArray,
-        hasMeas: BooleanArray,
-        dtArr: FloatArray,
-        startIdx: Int,
-        endIdx: Int,
-        rBase: Float,
-        qAccel: Float,
-        xf0: FloatArray,
-        xf1: FloatArray,
-        pf00: FloatArray,
-        pf01: FloatArray,
-        pf11: FloatArray,
-        xp0: FloatArray,
-        xp1: FloatArray,
-        pp00: FloatArray,
-        pp01: FloatArray,
-        pp11: FloatArray,
-        outPos: FloatArray
-    ) {
-        // Initialize at first valid measurement
-        xf0[startIdx] = meas[startIdx]
-        xf1[startIdx] = 0f
-        pf00[startIdx] = rBase
-        pf01[startIdx] = 0f
-        pf11[startIdx] = 500f
-
-        xp0[startIdx] = xf0[startIdx]
-        xp1[startIdx] = 0f
-        pp00[startIdx] = pf00[startIdx]
-        pp01[startIdx] = 0f
-        pp11[startIdx] = pf11[startIdx]
-
-        // Forward Kalman pass
-        for (k in (startIdx + 1)..endIdx) {
-            val dt = dtArr[k]
-            val dt2 = dt * dt
-            val dt3 = dt2 * dt
-
-            // Predict: x_p = F * x_f[k-1], P_p = F * P_f[k-1] * F^T + Q
-            val prevX0 = xf0[k - 1]
-            val prevX1 = xf1[k - 1]
-            val px0 = prevX0 + dt * prevX1
-            val px1 = prevX1
-
-            val prevP00 = pf00[k - 1]
-            val prevP01 = pf01[k - 1]
-            val prevP11 = pf11[k - 1]
-
-            val q00 = qAccel * (dt3 / 3f)
-            val q01 = qAccel * (dt2 * 0.5f)
-            val q11 = qAccel * dt
-
-            val pred00 = (prevP00 + 2f * dt * prevP01 + dt2 * prevP11 + q00).coerceAtLeast(1e-6f)
-            val pred01 = prevP01 + dt * prevP11 + q01
-            val pred11 = (prevP11 + q11).coerceAtLeast(1e-6f)
-
-            xp0[k] = px0
-            xp1[k] = px1
-            pp00[k] = pred00
-            pp01[k] = pred01
-            pp11[k] = pred11
-
-            if (hasMeas[k]) {
-                val c = conf[k].coerceIn(0.05f, 1.0f)
-                val r = (rBase / (c * c)).coerceAtLeast(1e-5f)
-                val innov = meas[k] - px0
-                val s = (pred00 + r).coerceAtLeast(1e-6f)
-                val k0 = pred00 / s
-                val k1 = pred01 / s
-
-                xf0[k] = px0 + k0 * innov
-                xf1[k] = px1 + k1 * innov
-                pf00[k] = ((1f - k0) * pred00).coerceAtLeast(1e-6f)
-                pf01[k] = (1f - k0) * pred01
-                pf11[k] = (pred11 - k1 * pred01).coerceAtLeast(1e-6f)
-            } else {
-                xf0[k] = px0
-                xf1[k] = px1
-                pf00[k] = pred00
-                pf01[k] = pred01
-                pf11[k] = pred11
-            }
-        }
-
-        // Backward Rauch-Tung-Striebel (RTS) pass
-        var xs0Next = xf0[endIdx]
-        var xs1Next = xf1[endIdx]
-        outPos[endIdx] = xs0Next
-
-        for (k in (endIdx - 1) downTo startIdx) {
-            val dt = dtArr[k + 1]
-            // C_k = P_f[k] * F^T * P_p[k+1]^{-1}
-            val a00 = pf00[k] + dt * pf01[k]
-            val a01 = pf01[k]
-            val a10 = pf01[k] + dt * pf11[k]
-            val a11 = pf11[k]
-
-            val b00 = pp00[k + 1]
-            val b01 = pp01[k + 1]
-            val b11 = pp11[k + 1]
-            val det = b00 * b11 - b01 * b01
-
-            if (det.isFinite() && det > 1e-8f) {
-                val invDet = 1f / det
-                val inv00 = b11 * invDet
-                val inv01 = -b01 * invDet
-                val inv11 = b00 * invDet
-
-                val c00 = a00 * inv00 + a01 * inv01
-                val c01 = a00 * inv01 + a01 * inv11
-                val c10 = a10 * inv00 + a11 * inv01
-                val c11 = a10 * inv01 + a11 * inv11
-
-                val dx0 = xs0Next - xp0[k + 1]
-                val dx1 = xs1Next - xp1[k + 1]
-                val s0 = xf0[k] + c00 * dx0 + c01 * dx1
-                val s1 = xf1[k] + c10 * dx0 + c11 * dx1
-                if (s0.isFinite() && s1.isFinite()) {
-                    xs0Next = s0
-                    xs1Next = s1
-                } else {
-                    xs0Next = xf0[k]
-                    xs1Next = xf1[k]
-                }
-            } else {
-                xs0Next = xf0[k]
-                xs1Next = xf1[k]
-            }
-            outPos[k] = xs0Next
-        }
-    }
 
     /**
      * Scans all high-confidence frames (conf >= [calibrationMinConf]) to lock median athlete bone
@@ -774,13 +622,8 @@ object ProBiomechanicalPoseLock {
         }
         if (count < 3) return frames
 
-        Arrays.sort(ys, 0, count)
         val p = if (percentile.isFinite()) percentile.coerceIn(0.50f, 0.99f) else 0.95f
-        val pos = p * (count - 1).toFloat()
-        val lo = floor(pos.toDouble()).toInt().coerceIn(0, count - 1)
-        val hi = ceil(pos.toDouble()).toInt().coerceIn(0, count - 1)
-        val frac = pos - lo.toFloat()
-        val floorY = ys[lo] + frac * (ys[hi] - ys[lo])
+        val floorY = JumpvexNativeBridge.computePercentile(ys, count, p)
         if (!floorY.isFinite()) return frames
 
         val safeTolerancePx = if (floorTolerancePx.isFinite()) floorTolerancePx.coerceAtLeast(0f) else 0f

@@ -2758,6 +2758,253 @@ pub fn one_euro_pose_step(
     true
 }
 
+/// Confidence-weighted 1D 2-state [pos, vel] Rauch-Tung-Striebel (RTS) forward-backward
+/// zero-phase Kalman smoother matching `ProBiomechanicalPoseLock.runRts1D`.
+#[allow(clippy::too_many_arguments)]
+pub fn rts_zero_phase_kalman_1d(
+    meas: &[f32],
+    conf: &[f32],
+    has_meas: &[u8],
+    dt_arr: &[f32],
+    start_idx: usize,
+    end_idx: usize,
+    r_base: f32,
+    q_accel: f32,
+    out_pos: &mut [f32],
+) -> bool {
+    if start_idx > end_idx {
+        return false;
+    }
+    let need = end_idx + 1;
+    if meas.len() < need
+        || conf.len() < need
+        || has_meas.len() < need
+        || dt_arr.len() < need
+        || out_pos.len() < need
+    {
+        return false;
+    }
+    let safe_r_base = if r_base.is_finite() && r_base > 1e-6 {
+        r_base
+    } else {
+        0.35
+    };
+    let safe_q = if q_accel.is_finite() && q_accel > 1e-3 {
+        q_accel
+    } else {
+        18000.0
+    };
+
+    let len = end_idx - start_idx + 1;
+    let mut xf0 = vec![0.0f32; len];
+    let mut xf1 = vec![0.0f32; len];
+    let mut pf00 = vec![0.0f32; len];
+    let mut pf01 = vec![0.0f32; len];
+    let mut pf11 = vec![0.0f32; len];
+
+    let mut xp0 = vec![0.0f32; len];
+    let mut xp1 = vec![0.0f32; len];
+    let mut pp00 = vec![0.0f32; len];
+    let mut pp01 = vec![0.0f32; len];
+    let mut pp11 = vec![0.0f32; len];
+
+    xf0[0] = meas[start_idx];
+    xf1[0] = 0.0;
+    pf00[0] = safe_r_base;
+    pf01[0] = 0.0;
+    pf11[0] = 500.0;
+
+    xp0[0] = xf0[0];
+    xp1[0] = 0.0;
+    pp00[0] = pf00[0];
+    pp01[0] = 0.0;
+    pp11[0] = pf11[0];
+
+    for j in 1..len {
+        let k = start_idx + j;
+        let dt = dt_arr[k];
+        let dt2 = dt * dt;
+        let dt3 = dt2 * dt;
+
+        let prev_x0 = xf0[j - 1];
+        let prev_x1 = xf1[j - 1];
+        let px0 = prev_x0 + dt * prev_x1;
+        let px1 = prev_x1;
+
+        let prev_p00 = pf00[j - 1];
+        let prev_p01 = pf01[j - 1];
+        let prev_p11 = pf11[j - 1];
+
+        let q00 = safe_q * (dt3 / 3.0);
+        let q01 = safe_q * (dt2 * 0.5);
+        let q11 = safe_q * dt;
+
+        let pred00 = (prev_p00 + 2.0 * dt * prev_p01 + dt2 * prev_p11 + q00).max(1e-6);
+        let pred01 = prev_p01 + dt * prev_p11 + q01;
+        let pred11 = (prev_p11 + q11).max(1e-6);
+
+        xp0[j] = px0;
+        xp1[j] = px1;
+        pp00[j] = pred00;
+        pp01[j] = pred01;
+        pp11[j] = pred11;
+
+        if has_meas[k] != 0 {
+            let raw_c = conf[k];
+            let c = if raw_c.is_finite() {
+                raw_c.clamp(0.05, 1.0)
+            } else {
+                0.05
+            };
+            let r = (safe_r_base / (c * c)).max(1e-5);
+            let innov = meas[k] - px0;
+            let s = (pred00 + r).max(1e-6);
+            let k0 = pred00 / s;
+            let k1 = pred01 / s;
+
+            xf0[j] = px0 + k0 * innov;
+            xf1[j] = px1 + k1 * innov;
+            pf00[j] = ((1.0 - k0) * pred00).max(1e-6);
+            pf01[j] = (1.0 - k0) * pred01;
+            pf11[j] = (pred11 - k1 * pred01).max(1e-6);
+        } else {
+            xf0[j] = px0;
+            xf1[j] = px1;
+            pf00[j] = pred00;
+            pf01[j] = pred01;
+            pf11[j] = pred11;
+        }
+    }
+
+    let mut xs0_next = xf0[len - 1];
+    let mut xs1_next = xf1[len - 1];
+    out_pos[end_idx] = xs0_next;
+
+    for j in (0..(len - 1)).rev() {
+        let k = start_idx + j;
+        let dt = dt_arr[k + 1];
+        let a00 = pf00[j] + dt * pf01[j];
+        let a01 = pf01[j];
+        let a10 = pf01[j] + dt * pf11[j];
+        let a11 = pf11[j];
+
+        let b00 = pp00[j + 1];
+        let b01 = pp01[j + 1];
+        let b11 = pp11[j + 1];
+        let det = b00 * b11 - b01 * b01;
+
+        if det.is_finite() && det > 1e-8 {
+            let inv_det = 1.0 / det;
+            let inv00 = b11 * inv_det;
+            let inv01 = -b01 * inv_det;
+            let inv11 = b00 * inv_det;
+
+            let c00 = a00 * inv00 + a01 * inv01;
+            let c01 = a00 * inv01 + a01 * inv11;
+            let c10 = a10 * inv00 + a11 * inv01;
+            let c11 = a10 * inv01 + a11 * inv11;
+
+            let dx0 = xs0_next - xp0[j + 1];
+            let dx1 = xs1_next - xp1[j + 1];
+            let s0 = xf0[j] + c00 * dx0 + c01 * dx1;
+            let s1 = xf1[j] + c10 * dx0 + c11 * dx1;
+            if s0.is_finite() && s1.is_finite() {
+                xs0_next = s0;
+                xs1_next = s1;
+            } else {
+                xs0_next = xf0[j];
+                xs1_next = xf1[j];
+            }
+        } else {
+            xs0_next = xf0[j];
+            xs1_next = xf1[j];
+        }
+        out_pos[k] = xs0_next;
+    }
+    true
+}
+
+/// Linearly interpolated percentile over finite values in `values[..count]`.
+/// Matches `ProBiomechanicalPoseLock.enforceGroundPlaneFloorLock`.
+pub fn compute_percentile_f32(values: &[f32], count: usize, percentile: f32) -> f32 {
+    if count == 0 || values.len() < count {
+        return f32::NAN;
+    }
+    let mut sorted: Vec<f32> = values[..count]
+        .iter()
+        .copied()
+        .filter(|v| v.is_finite())
+        .collect();
+    if sorted.is_empty() {
+        return f32::NAN;
+    }
+    sorted.sort_by(|a, b| a.total_cmp(b));
+    let n = sorted.len();
+    let p = if percentile.is_finite() {
+        percentile.clamp(0.0, 1.0)
+    } else {
+        0.5
+    };
+    let pos = p * (n - 1) as f32;
+    let lo = (pos.floor() as usize).min(n - 1);
+    let hi = (pos.ceil() as usize).min(n - 1);
+    let frac = pos - lo as f32;
+    sorted[lo] + frac * (sorted[hi] - sorted[lo])
+}
+
+/// Normalized autocorrelation Signal Quality Index (`sqi` in `[0.0, 1.0]`) over `[min_lag..=max_lag]`.
+/// Matches `OpticalHeartRateScanner.computeAutocorrelationSqi` using f64 prefix sums.
+pub fn compute_autocorrelation_sqi(
+    samples: &[f32],
+    n: usize,
+    min_lag: usize,
+    max_lag: usize,
+) -> f32 {
+    if n < 2 || samples.len() < n || min_lag == 0 || max_lag < min_lag || max_lag >= n {
+        return 0.0;
+    }
+    let mut sum = 0.0f64;
+    let mut clean = vec![0.0f32; n];
+    for i in 0..n {
+        let v = samples[i];
+        let c = if v.is_finite() { v } else { 0.0 };
+        clean[i] = c;
+        sum += c as f64;
+    }
+    let mean = (sum / n as f64) as f32;
+
+    let mut sq_prefix = vec![0.0f64; n + 1];
+    for i in 0..n {
+        let centered = clean[i] - mean;
+        clean[i] = centered;
+        let cd = centered as f64;
+        sq_prefix[i + 1] = sq_prefix[i] + cd * cd;
+    }
+    if sq_prefix[n] < 1e-10 {
+        return 0.0;
+    }
+
+    let mut max_corr = 0.0f64;
+    for lag in min_lag..=max_lag {
+        let len = n - lag;
+        let energy_a = sq_prefix[len];
+        let energy_b = sq_prefix[n] - sq_prefix[lag];
+        let denom_sq = energy_a * energy_b;
+        if denom_sq <= 1e-16 {
+            continue;
+        }
+        let mut dot = 0.0f64;
+        for i in 0..len {
+            dot += (clean[i] as f64) * (clean[i + lag] as f64);
+        }
+        let r = dot / denom_sq.sqrt();
+        if r.is_finite() && r > max_corr {
+            max_corr = r;
+        }
+    }
+    (max_corr as f32).clamp(0.0, 1.0)
+}
+
 #[cfg(any(feature = "android", test))]
 #[inline]
 fn ranges_overlap_sizes(a: usize, len_a: usize, b: usize, len_b: usize) -> bool {
@@ -4608,6 +4855,200 @@ mod android_jni {
         });
         res.unwrap_or(-4)
     }
+
+    #[no_mangle]
+    #[allow(clippy::too_many_arguments)]
+    pub extern "system" fn Java_com_jumpropeai_nativebridge_JumpvexNativeBridge_nativeRtsZeroPhaseKalman1DDirect(
+        env: JNIEnv,
+        _class: JClass,
+        meas_buf: JByteBuffer,
+        conf_buf: JByteBuffer,
+        has_meas_buf: JByteBuffer,
+        dt_buf: JByteBuffer,
+        count: jint,
+        start_idx: jint,
+        end_idx: jint,
+        r_base: jfloat,
+        q_accel: jfloat,
+        out_pos_buf: JByteBuffer,
+    ) -> jint {
+        let res = catch_unwind(std::panic::AssertUnwindSafe(|| -> jint {
+            if count < 2 || start_idx < 0 || end_idx < start_idx || end_idx >= count {
+                return -1;
+            }
+            let n = count as usize;
+            let f_bytes = match n.checked_mul(4) {
+                Some(v) => v,
+                None => return -1,
+            };
+            let (meas_ptr, meas_cap) = match env.get_direct_buffer_address(&meas_buf) {
+                Ok(p) => match env.get_direct_buffer_capacity(&meas_buf) {
+                    Ok(c) => (p, c),
+                    Err(_) => return -2,
+                },
+                Err(_) => return -2,
+            };
+            let (conf_ptr, conf_cap) = match env.get_direct_buffer_address(&conf_buf) {
+                Ok(p) => match env.get_direct_buffer_capacity(&conf_buf) {
+                    Ok(c) => (p, c),
+                    Err(_) => return -2,
+                },
+                Err(_) => return -2,
+            };
+            let (has_ptr, has_cap) = match env.get_direct_buffer_address(&has_meas_buf) {
+                Ok(p) => match env.get_direct_buffer_capacity(&has_meas_buf) {
+                    Ok(c) => (p, c),
+                    Err(_) => return -2,
+                },
+                Err(_) => return -2,
+            };
+            let (dt_ptr, dt_cap) = match env.get_direct_buffer_address(&dt_buf) {
+                Ok(p) => match env.get_direct_buffer_capacity(&dt_buf) {
+                    Ok(c) => (p, c),
+                    Err(_) => return -2,
+                },
+                Err(_) => return -2,
+            };
+            let (out_ptr, out_cap) = match env.get_direct_buffer_address(&out_pos_buf) {
+                Ok(p) => match env.get_direct_buffer_capacity(&out_pos_buf) {
+                    Ok(c) => (p, c),
+                    Err(_) => return -2,
+                },
+                Err(_) => return -2,
+            };
+            if meas_ptr.is_null()
+                || conf_ptr.is_null()
+                || has_ptr.is_null()
+                || dt_ptr.is_null()
+                || out_ptr.is_null()
+                || meas_cap < f_bytes
+                || conf_cap < f_bytes
+                || has_cap < n
+                || dt_cap < f_bytes
+                || out_cap < f_bytes
+            {
+                return -2;
+            }
+            let out_addr = out_ptr as usize;
+            if ranges_overlap_sizes(out_addr, f_bytes, meas_ptr as usize, f_bytes)
+                || ranges_overlap_sizes(out_addr, f_bytes, conf_ptr as usize, f_bytes)
+                || ranges_overlap_sizes(out_addr, f_bytes, has_ptr as usize, n)
+                || ranges_overlap_sizes(out_addr, f_bytes, dt_ptr as usize, f_bytes)
+            {
+                return -3;
+            }
+            let mut meas = vec![0.0f32; n];
+            let mut conf = vec![0.0f32; n];
+            let mut has_meas = vec![0u8; n];
+            let mut dt_arr = vec![0.0f32; n];
+            let mut out_pos = vec![0.0f32; n];
+            unsafe {
+                for i in 0..n {
+                    meas[i] = read_le_f32(meas_ptr, i);
+                    conf[i] = read_le_f32(conf_ptr, i);
+                    has_meas[i] = *has_ptr.add(i);
+                    dt_arr[i] = read_le_f32(dt_ptr, i);
+                }
+            }
+            if !rts_zero_phase_kalman_1d(
+                &meas,
+                &conf,
+                &has_meas,
+                &dt_arr,
+                start_idx as usize,
+                end_idx as usize,
+                r_base,
+                q_accel,
+                &mut out_pos,
+            ) {
+                return -1;
+            }
+            unsafe {
+                for i in (start_idx as usize)..=(end_idx as usize) {
+                    write_le_f32(out_ptr, i, out_pos[i]);
+                }
+            }
+            1
+        }));
+        res.unwrap_or(-4)
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_com_jumpropeai_nativebridge_JumpvexNativeBridge_nativeComputePercentileDirect(
+        env: JNIEnv,
+        _class: JClass,
+        values_buf: JByteBuffer,
+        count: jint,
+        percentile: jfloat,
+    ) -> jfloat {
+        let res = catch_unwind(std::panic::AssertUnwindSafe(|| -> jfloat {
+            if count <= 0 {
+                return f32::NAN;
+            }
+            let n = count as usize;
+            let req_bytes = match n.checked_mul(4) {
+                Some(v) => v,
+                None => return f32::NAN,
+            };
+            let (ptr, cap) = match env.get_direct_buffer_address(&values_buf) {
+                Ok(p) => match env.get_direct_buffer_capacity(&values_buf) {
+                    Ok(c) => (p, c),
+                    Err(_) => return f32::NAN,
+                },
+                Err(_) => return f32::NAN,
+            };
+            if ptr.is_null() || cap < req_bytes {
+                return f32::NAN;
+            }
+            let mut values = vec![0.0f32; n];
+            unsafe {
+                for i in 0..n {
+                    values[i] = read_le_f32(ptr, i);
+                }
+            }
+            compute_percentile_f32(&values, n, percentile)
+        }));
+        res.unwrap_or(f32::NAN)
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_com_jumpropeai_nativebridge_JumpvexNativeBridge_nativeComputeAutocorrelationSqiDirect(
+        env: JNIEnv,
+        _class: JClass,
+        samples_buf: JByteBuffer,
+        count: jint,
+        min_lag: jint,
+        max_lag: jint,
+    ) -> jfloat {
+        let res = catch_unwind(std::panic::AssertUnwindSafe(|| -> jfloat {
+            if count < 2 || min_lag <= 0 || max_lag < min_lag || max_lag >= count {
+                return 0.0;
+            }
+            let n = count as usize;
+            let req_bytes = match n.checked_mul(4) {
+                Some(v) => v,
+                None => return 0.0,
+            };
+            let (ptr, cap) = match env.get_direct_buffer_address(&samples_buf) {
+                Ok(p) => match env.get_direct_buffer_capacity(&samples_buf) {
+                    Ok(c) => (p, c),
+                    Err(_) => return 0.0,
+                },
+                Err(_) => return 0.0,
+            };
+            if ptr.is_null() || cap < req_bytes {
+                return 0.0;
+            }
+            let mut samples = vec![0.0f32; n];
+            unsafe {
+                for i in 0..n {
+                    samples[i] = read_le_f32(ptr, i);
+                }
+            }
+            compute_autocorrelation_sqi(&samples, n, min_lag as usize, max_lag as usize)
+        }));
+        res.unwrap_or(0.0)
+    }
 }
 
 // ============================================================================
@@ -5029,6 +5470,35 @@ mod python_bindings {
         (norm_x, norm_y, norm_z, dx_ema, dy_ema, out_valid)
     }
 
+    #[pyfunction]
+    #[allow(clippy::too_many_arguments)]
+    fn py_rts_zero_phase_kalman_1d(
+        meas: Vec<f32>,
+        conf: Vec<f32>,
+        has_meas: Vec<u8>,
+        dt_arr: Vec<f32>,
+        start_idx: usize,
+        end_idx: usize,
+        r_base: f32,
+        q_accel: f32,
+    ) -> Vec<f32> {
+        let mut out = vec![0.0f32; meas.len()];
+        let _ = rts_zero_phase_kalman_1d(
+            &meas, &conf, &has_meas, &dt_arr, start_idx, end_idx, r_base, q_accel, &mut out,
+        );
+        out
+    }
+
+    #[pyfunction]
+    fn py_compute_percentile_f32(values: Vec<f32>, percentile: f32) -> f32 {
+        compute_percentile_f32(&values, values.len(), percentile)
+    }
+
+    #[pyfunction]
+    fn py_compute_autocorrelation_sqi(samples: Vec<f32>, min_lag: usize, max_lag: usize) -> f32 {
+        compute_autocorrelation_sqi(&samples, samples.len(), min_lag, max_lag)
+    }
+
     #[pymodule]
     fn jumpvex_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
         m.add_function(wrap_pyfunction!(py_interpolate_peak_ms, m)?)?;
@@ -5050,6 +5520,9 @@ mod python_bindings {
         m.add_function(wrap_pyfunction!(py_decode_simcc_1d, m)?)?;
         m.add_function(wrap_pyfunction!(py_eval_catmull_rom_6ch_batch, m)?)?;
         m.add_function(wrap_pyfunction!(py_one_euro_pose_step, m)?)?;
+        m.add_function(wrap_pyfunction!(py_rts_zero_phase_kalman_1d, m)?)?;
+        m.add_function(wrap_pyfunction!(py_compute_percentile_f32, m)?)?;
+        m.add_function(wrap_pyfunction!(py_compute_autocorrelation_sqi, m)?)?;
         Ok(())
     }
 }
@@ -6138,5 +6611,77 @@ mod tests {
         assert!(norm_x[1] > 0.4 && norm_x[1] < 0.8);
         assert!((norm_z[1] - 0.14).abs() < 1e-5);
         assert_eq!(out_valid, [1, 1]);
+    }
+
+    #[test]
+    fn test_rts_zero_phase_kalman_1d_recovers_occlusion_zero_lag() {
+        let n = 45usize;
+        let mut meas = vec![0.0f32; n];
+        let mut conf = vec![0.96f32; n];
+        let mut has_meas = vec![1u8; n];
+        let dt_arr = vec![1.0f32 / 30.0; n];
+        let mut truth = vec![0.0f32; n];
+        for i in 0..n {
+            let t = i as f32 / 30.0;
+            let y = 300.0 - 45.0 * (2.0 * std::f32::consts::PI * 1.8 * t).sin();
+            truth[i] = y;
+            if (20..=22).contains(&i) {
+                meas[i] = 460.0;
+                conf[i] = 0.0;
+                has_meas[i] = 0;
+            } else {
+                meas[i] = y;
+            }
+        }
+        let mut out = vec![0.0f32; n];
+        assert!(rts_zero_phase_kalman_1d(
+            &meas,
+            &conf,
+            &has_meas,
+            &dt_arr,
+            0,
+            n - 1,
+            0.35,
+            18000.0,
+            &mut out
+        ));
+        for i in 2..=15 {
+            assert!((out[i] - truth[i]).abs() < 2.0);
+        }
+        for i in 20..=22 {
+            assert!((out[i] - truth[i]).abs() < 10.0);
+        }
+    }
+
+    #[test]
+    fn test_compute_percentile_f32_interpolates_and_filters_nan() {
+        let vals = [10.0f32, f32::NAN, 40.0, 20.0, 30.0];
+        let p50 = compute_percentile_f32(&vals, vals.len(), 0.5);
+        assert!((p50 - 25.0).abs() < 1e-5);
+        let p95 = compute_percentile_f32(&vals, vals.len(), 0.95);
+        assert!((p95 - 38.5).abs() < 1e-4);
+        assert!(compute_percentile_f32(&[], 0, 0.5).is_nan());
+    }
+
+    #[test]
+    fn test_compute_autocorrelation_sqi_sinusoid_vs_noise() {
+        let n = 180usize;
+        let mut sine = vec![0.0f32; n];
+        for i in 0..n {
+            let t = (i as f32) * 0.033;
+            sine[i] = (2.0 * std::f32::consts::PI * 1.25 * t).sin();
+        }
+        let sqi_clean = compute_autocorrelation_sqi(&sine, n, 9, 45);
+        assert!(sqi_clean > 0.95, "expected >0.95 got {}", sqi_clean);
+
+        // Deterministic pseudo-noise
+        let mut noise = vec![0.0f32; n];
+        let mut state: u32 = 1234567;
+        for i in 0..n {
+            state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+            noise[i] = ((state >> 16) as f32 / 32768.0) - 1.0;
+        }
+        let sqi_noise = compute_autocorrelation_sqi(&noise, n, 9, 45);
+        assert!(sqi_noise < 0.45, "expected <0.45 got {}", sqi_noise);
     }
 }

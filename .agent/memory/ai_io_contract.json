@@ -342,7 +342,10 @@
       "nativeCropSquareRgbU8Direct",
       "nativeDecodeSimCcDirect",
       "nativeEvalCatmullRom6ChDirect",
-      "nativeOneEuroPoseStepDirect"
+      "nativeOneEuroPoseStepDirect",
+      "nativeRtsZeroPhaseKalman1DDirect",
+      "nativeComputePercentileDirect",
+      "nativeComputeAutocorrelationSqiDirect"
     ],
     "pyo3_exports": [
       "py_interpolate_peak_ms",
@@ -363,7 +366,10 @@
       "py_compute_resolution_aware_eye_scale_confidence",
       "py_decode_simcc_1d",
       "py_eval_catmull_rom_6ch_batch",
-      "py_one_euro_pose_step"
+      "py_one_euro_pose_step",
+      "py_rts_zero_phase_kalman_1d",
+      "py_compute_percentile_f32",
+      "py_compute_autocorrelation_sqi"
     ]
   },
   "wiring_policy": {
