@@ -3882,6 +3882,11 @@ class VideoJumpAnalyzer(private val context: Context) {
                 if (allowTu && r2 > 1.2f && r2 >= r1 && r2 >= r0) return KineticMove.TRIPLE_UNDER
                 if (allowDu && r1 > 1.0f && r1 >= r0) return KineticMove.DOUBLE_UNDER
             }
+            // [v10-M1] Zero-Regression Kinematic Gate:
+            // Untrained ONNX trick heads (ch 5..18) cannot override a REGULAR jump without
+            // physical kinematic confirmation from Pass-1 (safeFallback).
+            if (safeFallback == KineticMove.REGULAR) return KineticMove.REGULAR
+
             val arm = temporal.armLogits
             val leg = temporal.legLogits
             if (arm.size >= 4) {
@@ -3891,16 +3896,22 @@ class VideoJumpAnalyzer(private val context: Context) {
                 val a3 = if (arm[3].isFinite()) arm[3] else 0f
                 val crossLogit = max(a1, a2)
                 if (crossLogit > 1.1f && crossLogit >= a0 && crossLogit >= a3) {
-                    val toadLogit = if (leg.size >= 6 && leg[5].isFinite()) leg[5] else 0f
-                    return if (toadLogit > 1.0f) KineticMove.TOAD else KineticMove.CRISS_CROSS
+                    if (safeFallback == KineticMove.TOAD) return KineticMove.TOAD
+                    if (safeFallback == KineticMove.CRISS_CROSS ||
+                        safeFallback == KineticMove.DOUBLE_UNDER_CROSS
+                    ) {
+                        return KineticMove.CRISS_CROSS
+                    }
                 }
-                if (a3 > 1.1f && a3 >= a0) return KineticMove.SIDE_SWING
+                if (a3 > 1.1f && a3 >= a0 && safeFallback == KineticMove.SIDE_SWING) {
+                    return KineticMove.SIDE_SWING
+                }
             }
-            if (leg.size >= 6) {
+            if (leg.size >= 5) {
                 val l0 = if (leg[0].isFinite()) leg[0] else 0f
                 var bestIdx = 0
                 var bestVal = l0
-                for (k in 1..5) {
+                for (k in 1..4) {
                     val v = if (leg[k].isFinite()) leg[k] else Float.NEGATIVE_INFINITY
                     if (v > bestVal) {
                         bestVal = v
@@ -3908,14 +3919,14 @@ class VideoJumpAnalyzer(private val context: Context) {
                     }
                 }
                 if (bestIdx != 0 && bestVal > 1.1f) {
-                    return when (bestIdx) {
-                        5 -> KineticMove.TOAD
+                    val candidate = when (bestIdx) {
                         3 -> KineticMove.HEEL_TOE
                         2 -> KineticMove.HIGH_KNEES
                         4 -> KineticMove.SKIERS
                         1 -> KineticMove.BOXER_STEP
-                        else -> safeFallback
+                        else -> KineticMove.REGULAR
                     }
+                    if (candidate == safeFallback) return candidate
                 }
             }
             return safeFallback

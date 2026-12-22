@@ -375,4 +375,34 @@ class QuickWinsV22HardeningTest {
             VideoJumpAnalyzer.resolveStudioOnnxMove(highTuTemporal, KineticMove.REGULAR, cycleDtMs = 640L)
         )
     }
+
+    @Test
+    fun resolveStudioOnnxMove_gatesUntrainedArmAndLegLogitsBehindPhysicalFallback() {
+        val highCrossTemporal = TemporalOutput(
+            timestampMs = 2000L,
+            pJump = 0.95f,
+            pLeftStep = 0.05f,
+            pRightStep = 0.05f,
+            pActive = 0.95f,
+            pTrip = 0.01f,
+            armLogits = floatArrayOf(0.1f, 2.5f, 0.2f, 0.1f, 0.0f),
+            legLogits = floatArrayOf(0.1f, 0.1f, 2.4f, 0.1f, 0.1f, 2.6f, 0.0f),
+            ropeMultLogits = floatArrayOf(2.0f, 0.1f, 0.1f),
+            isDegradedFallback = false
+        )
+        // Normal jump (Pass-1 fallback = REGULAR) must stay REGULAR even with armLogits[1] = 2.5f
+        assertEquals(
+            KineticMove.REGULAR,
+            VideoJumpAnalyzer.resolveStudioOnnxMove(highCrossTemporal, KineticMove.REGULAR, cycleDtMs = 465L)
+        )
+        // Genuine physical crossing / toad fallback remains preserved
+        assertEquals(
+            KineticMove.CRISS_CROSS,
+            VideoJumpAnalyzer.resolveStudioOnnxMove(highCrossTemporal, KineticMove.CRISS_CROSS, cycleDtMs = 465L)
+        )
+        assertEquals(
+            KineticMove.TOAD,
+            VideoJumpAnalyzer.resolveStudioOnnxMove(highCrossTemporal, KineticMove.TOAD, cycleDtMs = 465L)
+        )
+    }
 }

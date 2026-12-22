@@ -403,7 +403,7 @@ class KineticTrickCoach {
         }
 
         // [AI-20] 2D-Live EB (Behind-the-Back Cross) geometry proxy
-        val eb2dCandidate = if (isFrontFacing && shoulderSpan >= torsoH * 0.45f && lWrist != null && rWrist != null && shoulderSpan > 1e-3f) {
+        val eb2dCandidate = if (isFrontFacing && shoulderSpan >= torsoH * 0.55f && lWrist != null && rWrist != null && shoulderSpan > 1e-3f) {
             val wristSpanNorm = abs(lWrist.x - rWrist.x) / shoulderSpan
             val bothSameSide = (lWrist.x > hipMidX && rWrist.x > hipMidX) ||
                 (lWrist.x < hipMidX && rWrist.x < hipMidX)
@@ -778,9 +778,11 @@ class KineticTrickCoach {
         val foreshortened = (forearmLen / max(upperArmLen, 1e-3f)) <= TrickClassifier.EB_2D_FORESHORTEN_RATIO_MAX
         val shoulderSide = shoulder.x - hipMidX
         val wristSide = wrist.x - hipMidX
-        val crossedBehindMidline = (shoulderSide * wristSide) < 0f && abs(wristSide) <= torsoH * 0.65f
+        val crossedBehindMidline = (shoulderSide * wristSide) < 0f &&
+            abs(wristSide) >= torsoH * 0.12f &&
+            abs(wristSide) <= torsoH * 0.65f
         val elbowNearTorso = abs(elbow.x - hipMidX) <= torsoH * 0.55f
-        return (foreshortened && crossedBehindMidline) || (crossedBehindMidline && elbowNearTorso)
+        return foreshortened && crossedBehindMidline && elbowNearTorso
     }
 
     private fun evaluateHeelToeFrame(hasBothFeet: Boolean, lFootPitch: Float, rFootPitch: Float): Boolean {

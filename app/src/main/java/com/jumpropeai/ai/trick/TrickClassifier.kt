@@ -552,10 +552,12 @@ class TrickClassifier {
         // Elbow stays on its own shoulder side while wrist crosses to the opposite side of hip midline
         val shoulderSide = shoulder.x - hipMidX
         val wristSide = wrist.x - hipMidX
-        val crossedBehindMidline = (shoulderSide * wristSide) < 0f && abs(wristSide) <= torsoScale * 0.65f
+        val crossedBehindMidline = (shoulderSide * wristSide) < 0f &&
+            abs(wristSide) >= torsoScale * 0.12f &&
+            abs(wristSide) <= torsoScale * 0.65f
         val elbowNearTorso = abs(elbow.x - hipMidX) <= torsoScale * 0.55f
 
-        return (foreshortened && crossedBehindMidline) || (crossedBehindMidline && elbowNearTorso)
+        return foreshortened && crossedBehindMidline && elbowNearTorso
     }
 
     @Synchronized
@@ -629,8 +631,6 @@ class TrickClassifier {
 
         // Factorized neural primitive posteriors (if not degraded)
         val neuralReady = !temporal.isDegradedFallback
-        val armIdx = argMax(temporal.armLogits)
-        val legIdx = argMax(temporal.legLogits)
         val ropeIdx = argMax(temporal.ropeMultLogits)
 
         // 1. Multiplicity Factor (unified threshold contract with KineticTrickCoach)
@@ -691,9 +691,16 @@ class TrickClassifier {
             val nEb = sanitizeLogit(temporal.armLogits[2])
             val nSide = sanitizeLogit(temporal.armLogits[3])
             armLogOdds[ArmFactor.OPEN.ordinal] += nOpen * 0.40f
-            armLogOdds[ArmFactor.CRISS_CROSS.ordinal] += max(nCross, nEb) * 1.35f
-            armLogOdds[ArmFactor.EB_CROSS.ordinal] += nEb * 1.15f
-            armLogOdds[ArmFactor.SIDE_SWING.ordinal] += nSide * 1.25f
+            // [v10-M1] Gate neural trick boosts behind physical kinematic evidence
+            if (hadCross || hadEbBehindBack) {
+                armLogOdds[ArmFactor.CRISS_CROSS.ordinal] += max(nCross, nEb) * 1.35f
+            }
+            if (hadEbBehindBack) {
+                armLogOdds[ArmFactor.EB_CROSS.ordinal] += nEb * 1.15f
+            }
+            if (hadSideSwing && !hadEbBehindBack) {
+                armLogOdds[ArmFactor.SIDE_SWING.ordinal] += nSide * 1.25f
+            }
         }
         val armFactor = ArmFactor.entries[argMax(armLogOdds)]
 
@@ -710,10 +717,10 @@ class TrickClassifier {
         if (hadSkiers) legLogOdds[LegFactor.SKIERS.ordinal] += 2.75f
         if (neuralReady && temporal.legLogits.size >= 5) {
             legLogOdds[LegFactor.NEUTRAL.ordinal] += sanitizeLogit(temporal.legLogits[0]) * 0.40f
-            legLogOdds[LegFactor.BOXER_STEP.ordinal] += sanitizeLogit(temporal.legLogits[1]) * 1.25f
-            legLogOdds[LegFactor.HIGH_KNEES.ordinal] += sanitizeLogit(temporal.legLogits[2]) * 1.30f
-            legLogOdds[LegFactor.HEEL_TOE.ordinal] += sanitizeLogit(temporal.legLogits[3]) * 1.35f
-            legLogOdds[LegFactor.SKIERS.ordinal] += sanitizeLogit(temporal.legLogits[4]) * 1.30f
+            if (hadBoxer) legLogOdds[LegFactor.BOXER_STEP.ordinal] += sanitizeLogit(temporal.legLogits[1]) * 1.25f
+            if (hadHighKnee) legLogOdds[LegFactor.HIGH_KNEES.ordinal] += sanitizeLogit(temporal.legLogits[2]) * 1.30f
+            if (hadHeelToe) legLogOdds[LegFactor.HEEL_TOE.ordinal] += sanitizeLogit(temporal.legLogits[3]) * 1.35f
+            if (hadSkiers) legLogOdds[LegFactor.SKIERS.ordinal] += sanitizeLogit(temporal.legLogits[4]) * 1.30f
         }
         val legFactor = LegFactor.entries[argMax(legLogOdds)]
 
@@ -753,9 +760,8 @@ class TrickClassifier {
             }
         }
 
-        val neuralCrossConfirm = neuralReady && (armIdx == 1 || armIdx == 2) &&
-            temporal.armLogits.size >= 3 && max(temporal.armLogits[1], temporal.armLogits[2]) > 1.1f
-        val anyCross = hadEbBehindBack || hadCross || neuralCrossConfirm
+        // [v10-M1] Require physical kinematic evidence before emitting any arm/leg trick
+        val anyCross = hadEbBehindBack || hadCross
 
         if (isTripleUnder) {
             consider(KineticMove.TRIPLE_UNDER, max(0.94f, sigmoid(multLogOdds[2])))
@@ -772,22 +778,22 @@ class TrickClassifier {
         }
         if (hadEbBehindBack) {
             consider(KineticMove.CRISS_CROSS, max(0.88f, sigmoid(armLogOdds[ArmFactor.EB_CROSS.ordinal])))
-        } else if (hadCross || neuralCrossConfirm) {
+        } else if (hadCross) {
             consider(KineticMove.CRISS_CROSS, max(0.86f, sigmoid(armLogOdds[ArmFactor.CRISS_CROSS.ordinal])))
         }
-        if (hadSideSwing || (neuralReady && armIdx == 3 && temporal.armLogits.size > 3 && temporal.armLogits[3] > 1.1f)) {
+        if (hadSideSwing) {
             consider(KineticMove.SIDE_SWING, max(0.82f, sigmoid(armLogOdds[ArmFactor.SIDE_SWING.ordinal])))
         }
-        if (hadHeelToe || (neuralReady && legIdx == 3 && temporal.legLogits.size > 3 && temporal.legLogits[3] > 1.1f)) {
+        if (hadHeelToe) {
             consider(KineticMove.HEEL_TOE, max(0.80f, sigmoid(legLogOdds[LegFactor.HEEL_TOE.ordinal])))
         }
-        if (hadHighKnee || (neuralReady && legIdx == 2 && temporal.legLogits.size > 2 && temporal.legLogits[2] > 1.1f)) {
+        if (hadHighKnee) {
             consider(KineticMove.HIGH_KNEES, max(0.78f, sigmoid(legLogOdds[LegFactor.HIGH_KNEES.ordinal])))
         }
-        if (hadSkiers || (neuralReady && legIdx == 4 && temporal.legLogits.size > 4 && temporal.legLogits[4] > 1.1f)) {
+        if (hadSkiers) {
             consider(KineticMove.SKIERS, max(0.76f, sigmoid(legLogOdds[LegFactor.SKIERS.ordinal])))
         }
-        if (hadBoxer || (neuralReady && legIdx == 1 && temporal.legLogits.size > 1 && temporal.legLogits[1] > 1.0f)) {
+        if (hadBoxer) {
             consider(KineticMove.BOXER_STEP, max(0.74f, sigmoid(legLogOdds[LegFactor.BOXER_STEP.ordinal])))
         }
 

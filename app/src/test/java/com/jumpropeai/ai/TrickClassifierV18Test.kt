@@ -3,6 +3,8 @@ package com.jumpropeai.ai
 import com.jumpropeai.ai.pose.PoseCapabilities
 import com.jumpropeai.ai.signal.FeatureFrame
 import com.jumpropeai.ai.temporal.TemporalOutput
+import com.jumpropeai.ai.trick.ArmFactor
+import com.jumpropeai.ai.trick.LegFactor
 import com.jumpropeai.ai.trick.TrickClassifier
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
@@ -95,14 +97,63 @@ class TrickClassifierV18Test {
         val pred = clf.classifyJump(1033L, 0.16f, 170L, 1, 1, neutralTemporal(1033L), hasWorld3D = true)
         assertEquals("Crossed arms with large Z must classify as CRISS_CROSS", KineticMove.CRISS_CROSS, pred.top1)
 
-        // Legacy neural arm logit index 2 (formerly EB_CROSS) must fold into CRISS_CROSS confirmation
+        // [v10-M1] Without physical wrist crossing, neural arm logit index 2 cannot hallucinate CRISS_CROSS
         val clfNeural = TrickClassifier()
         val armLogitsIdx2 = floatArrayOf(0.1f, 0.2f, 2.0f, 0.1f)
         val temporalIdx2 = TemporalOutput(
             2033L, 0.9f, 0.4f, 0.4f, 0.9f, 0.01f, armLogitsIdx2, FloatArray(7), FloatArray(3), isDegradedFallback = false
         )
-        val predNeural = clfNeural.classifyJump(2033L, 0.16f, 170L, 1, 1, temporalIdx2, hasWorld3D = false)
-        assertEquals("Arm logit index 2 must fold into CRISS_CROSS", KineticMove.CRISS_CROSS, predNeural.top1)
+        val predNoCross = clfNeural.classifyJump(2033L, 0.16f, 170L, 1, 1, temporalIdx2, hasWorld3D = false)
+        assertEquals("Untrained arm logit index 2 without physical crossing must resolve REGULAR", KineticMove.REGULAR, predNoCross.top1)
+
+        // When physical wrist crossing IS observed, arm logit index 2 still folds into CRISS_CROSS
+        for (k in 0..2) {
+            val ts = 2100L + k * 33L
+            val f = FeatureFrame(ts, ch, 120f, 140f, 0.9f, false, false)
+            val p = poseWith(ts, LandmarkPoint(300f, 500f, 0.9f), LandmarkPoint(200f, 500f, 0.9f), has3D = false)
+            clfNeural.observeFrame(p, f)
+        }
+        val predWithCross = clfNeural.classifyJump(
+            2133L, 0.16f, 170L, 1, 1, temporalIdx2.copy(timestampMs = 2133L), hasWorld3D = false
+        )
+        assertEquals("Physical crossing with arm logit index 2 must resolve CRISS_CROSS", KineticMove.CRISS_CROSS, predWithCross.top1)
+    }
+
+    @Test
+    fun untrainedNeuralTrickLogitsCannotOverrideNormalJumpWithoutPhysicalKinematics() {
+        val clf = TrickClassifier()
+        val noisyTemporal = TemporalOutput(
+            timestampMs = 4033L,
+            pJump = 0.92f,
+            pLeftStep = 0.4f,
+            pRightStep = 0.4f,
+            pActive = 0.95f,
+            pTrip = 0.01f,
+            armLogits = floatArrayOf(0.1f, 2.5f, 0.2f, 2.4f),
+            legLogits = floatArrayOf(0.1f, 2.5f, 2.5f, 2.5f, 2.5f, 2.5f, 0.1f),
+            ropeMultLogits = floatArrayOf(2.0f, 0.1f, 0.1f),
+            isDegradedFallback = false
+        )
+        val normalPred = clf.classifyJump(4033L, 0.16f, 170L, 1, 1, noisyTemporal, hasWorld3D = false)
+        assertEquals("Normal jump with high armLogits[1]=2.5f must resolve REGULAR", KineticMove.REGULAR, normalPred.top1)
+        assertEquals(ArmFactor.OPEN, clf.lastArmFactor)
+        assertEquals(LegFactor.NEUTRAL, clf.lastLegFactor)
+
+        // Genuine physical wrist crossing still resolves CRISS_CROSS
+        val crossCh = FloatArray(FeatureFrame.NUM_CHANNELS).apply {
+            this[11] = -0.35f
+            this[13] = 0.50f
+        }
+        for (k in 0..2) {
+            val ts = 4500L + k * 33L
+            val f = FeatureFrame(ts, crossCh, 120f, 140f, 0.9f, false, true)
+            val p = poseWith(ts, LandmarkPoint(300f, 500f, 0.9f), LandmarkPoint(200f, 500f, 0.9f), has3D = false)
+            clf.observeFrame(p, f)
+        }
+        val crossPred = clf.classifyJump(
+            4533L, 0.16f, 170L, 1, 1, noisyTemporal.copy(timestampMs = 4533L), hasWorld3D = false
+        )
+        assertEquals("Genuine physical wrist crossing must still resolve CRISS_CROSS", KineticMove.CRISS_CROSS, crossPred.top1)
     }
 
     @Test
