@@ -256,7 +256,7 @@ class SessionConsensusGateTest {
                 (i - 1) in peakIndices || (i + 1) in peakIndices -> 0.40f
                 else -> 0.05f
             }
-            TemporalOutput(pJump = pJump, pActive = 0.95f, pTrip = 0f, isDegradedFallback = false)
+            TemporalOutput(timestampMs = i * 33L, pJump = pJump, pLeftStep = 0f, pRightStep = 0f, pActive = 0.95f, pTrip = 0f, armLogits = FloatArray(4), legLogits = FloatArray(7), ropeMultLogits = FloatArray(3), isDegradedFallback = false)
         }
         val decoder = StandardSkipDecoder()
         val zeroLiftEvents = decoder.decodeOfflineSequence(
