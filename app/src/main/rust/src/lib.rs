@@ -2393,8 +2393,6 @@ pub fn crop_square_rgb_u8_from_argb(
 // ============================================================================
 // Android JNI Bindings (Package: com.jumpropeai.nativebridge) — Zero-Panic
 // ============================================================================
-#[cfg(any(feature = "android", test))]
-#[inline]
 // ============================================================================
 // Wave 3A: Android 30-60 FPS Hot-Loop Kernels (SimCC, Catmull-Rom 6ch, One-Euro Pose)
 // ============================================================================
@@ -2760,6 +2758,8 @@ pub fn one_euro_pose_step(
     true
 }
 
+#[cfg(any(feature = "android", test))]
+#[inline]
 fn ranges_overlap_sizes(a: usize, len_a: usize, b: usize, len_b: usize) -> bool {
     a < b.saturating_add(len_b) && b < a.saturating_add(len_a)
 }
