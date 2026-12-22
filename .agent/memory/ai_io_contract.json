@@ -426,7 +426,6 @@
       "ai/decoder/ModeDecoder.kt::DecodedEvent.isRightFoot",
       "ai/pose/RtmPoseOnnxProvider.kt::Peak1D.maxVal",
       "ai/pose/RtmPoseOnnxProvider.kt::Peak1D.span",
-      "ai/temporal/TemporalCore.kt::ModelLoadStatus.loadMs",
       "ai/trick/TrickClassifier.kt::TrickPrediction.top1Confidence",
       "ai/trick/TrickClassifier.kt::TrickPrediction.top2",
       "ai/trick/TrickClassifier.kt::TrickPrediction.top2Confidence",
