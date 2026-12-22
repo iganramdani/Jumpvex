@@ -155,11 +155,14 @@ def _load_mono_16k(
 
 def _compute_dual_spec_py(window_wav: np.ndarray) -> tuple[np.ndarray, float]:
     """Pure-NumPy fallback computing [2, 64, 64] (Log-Mel + Flux) and percussive ratio."""
-    n_frames = max(1, (len(window_wav) - N_FFT) // HOP_LENGTH + 1)
+    wav = np.ascontiguousarray(window_wav, dtype=np.float32)
+    if len(wav) < N_FFT:
+        wav = np.pad(wav, (0, N_FFT - len(wav)), mode="constant")
+    n_frames = max(1, (len(wav) - N_FFT) // HOP_LENGTH + 1)
     frames = np.lib.stride_tricks.as_strided(
-        window_wav,
+        wav,
         shape=(n_frames, N_FFT),
-        strides=(window_wav.strides[0] * HOP_LENGTH, window_wav.strides[0]),
+        strides=(wav.strides[0] * HOP_LENGTH, wav.strides[0]),
     ).copy()
     mag = np.abs(np.fft.rfft(frames * _HANN_WIN[None, :], axis=1)) / float(N_FFT)
     power = (mag * mag).astype(np.float32)
@@ -213,6 +216,8 @@ def _compute_dual_spec(window_wav: np.ndarray) -> tuple[np.ndarray, float]:
 
 def compute_audio_confidence_py(rms_db: float, percussive_ratio: float) -> float:
     """Pure-Python fallback mapping loudness and transient contrast to [0.0, 1.0]."""
+    if not (math.isfinite(rms_db) and math.isfinite(percussive_ratio)):
+        return 0.0
     loud_conf = float(np.clip((rms_db - MUTE_RMS_DB_FLOOR) / 15.0, 0.0, 1.0))
     trans_conf = float(np.clip((percussive_ratio - 0.15) / 0.45, 0.25, 1.0))
     return round(loud_conf * trans_conf, 4)

@@ -50,6 +50,7 @@ jobs:
         run: |
           set -euo pipefail
           cargo test --manifest-path app/src/main/rust/Cargo.toml
+          cargo check --manifest-path app/src/main/rust/Cargo.toml --features python
           NDK_PATH="${ANDROID_NDK_HOME:-${ANDROID_NDK_LATEST_HOME:-}}"
           if [ -z "$NDK_PATH" ] && [ -n "${ANDROID_HOME:-}" ] && [ -d "${ANDROID_HOME}/ndk" ]; then
             NDK_PATH="$(find "${ANDROID_HOME}/ndk" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"

@@ -652,8 +652,6 @@ object JumpvexNativeBridge {
         }
         val top2 = 0.65f * peakRow + 0.35f * secondRow
         val rawStreak = flushDenormal((top2 - meanRow * 0.38f).coerceAtLeast(0.0f))
-        val safeDt = if (dtMs.isFinite() && dtMs > 0.0f) dtMs else 33.333f
-        if (safeDt < 0.0f) return false
         val flickerRatio = flushDenormal((abs(globalDelta) / (abs(globalDelta) + rawStreak + 1e-4f)).coerceIn(0.0f, 1.0f))
 
         val broadBand = peakRow > 1.0f && broadRows * 3 > height
@@ -983,8 +981,6 @@ object JumpvexNativeBridge {
             }
         }
 
-        val safeDt = if (dtMs.isFinite() && dtMs > 0.0f) dtMs else 33.333f
-        if (safeDt < 0.0f) return false
         val flickerRatio = flushDenormal((abs(globalDelta) / (abs(globalDelta) + bestRawStreak + 1e-4f)).coerceIn(0.0f, 1.0f))
         val broadBand = bestPeakLine > 1.0f && bestValidRows > 0 && bestBroadRows * 100 > bestValidRows * 45
         val isAcOscillation = signFlips >= 3
@@ -2129,7 +2125,8 @@ object JumpvexNativeBridge {
     ) {
         if (out.size < REF3_SPEC_LEN) return
         java.util.Arrays.fill(out, 0, REF3_SPEC_LEN, 0f)
-        val safeLen = min(length, (pcm.size - offset).coerceAtLeast(0)).coerceAtMost(32768)
+        if (offset < 0 || offset >= pcm.size || length <= 0) return
+        val safeLen = min(length, pcm.size - offset).coerceAtMost(32768)
         if (safeLen <= 0) return
 
         if (isNativeLoaded.get()) {
@@ -2313,9 +2310,10 @@ object JumpvexNativeBridge {
         rotationDegrees: Int
     ): ByteArray? {
         if (!cx.isFinite() || !cy.isFinite() || !sidePx.isFinite() || sidePx <= 0f) return null
-        if (roiW <= 0 || roiH <= 0 || outSize <= 0) return null
-        val roiCount = roiW * roiH
-        if (roiPixels.size < roiCount) return null
+        if (roiW <= 0 || roiH <= 0 || outSize <= 0 || outSize > 512) return null
+        val roiCountLong = roiW.toLong() * roiH.toLong()
+        if (roiCountLong <= 0L || roiCountLong > 4_194_304L || roiPixels.size.toLong() < roiCountLong) return null
+        val roiCount = roiCountLong.toInt()
         val plane = outSize * outSize
         val outBytes = 3 * plane
 

@@ -1801,7 +1801,52 @@ pub fn evaluate_mini_var_gate(input: &MiniVarGateInput) -> MiniVarGateOutput {
     } else {
         0.0
     };
-    let global_gate_veto = has_gate && valid_gate < input.studio_global_gate_threshold;
+    let safe_global_gate_thr = if input.studio_global_gate_threshold.is_finite() {
+        input.studio_global_gate_threshold.clamp(0.0, 1.0)
+    } else {
+        0.50
+    };
+    let safe_ropeless_veto_thr = if input.ropeless_veto_threshold.is_finite() {
+        input.ropeless_veto_threshold.clamp(0.0, 1.0)
+    } else {
+        0.18
+    };
+    let safe_min_eye_scale = if input.min_eye_scale_confidence.is_finite() {
+        input.min_eye_scale_confidence.clamp(0.0, 1.0)
+    } else {
+        0.35
+    };
+    let safe_max_ears_veto = if input.max_ears_for_veto.is_finite() {
+        input.max_ears_for_veto.clamp(0.0, 1.0)
+    } else {
+        0.35
+    };
+    let safe_strong_override_thr = if input.strong_eyes_override_threshold.is_finite() {
+        input.strong_eyes_override_threshold.clamp(0.0, 1.0)
+    } else {
+        0.12
+    };
+    let safe_strong_override_scale = if input.strong_eyes_override_min_scale.is_finite() {
+        input.strong_eyes_override_min_scale.clamp(0.0, 1.0)
+    } else {
+        0.40
+    };
+    let safe_shield_thr = if input.strong_eyes_positive_shield.is_finite() {
+        input.strong_eyes_positive_shield.clamp(0.0, 1.0)
+    } else {
+        0.85
+    };
+    let safe_shield_scale = if input.strong_eyes_positive_shield_min_scale.is_finite() {
+        input.strong_eyes_positive_shield_min_scale.clamp(0.0, 1.0)
+    } else {
+        0.50
+    };
+    let safe_shield_gate = if input.strong_eyes_positive_shield_min_gate.is_finite() {
+        input.strong_eyes_positive_shield_min_gate.clamp(0.0, 1.0)
+    } else {
+        0.30
+    };
+    let global_gate_veto = has_gate && valid_gate < safe_global_gate_thr;
     let has_eyes = input.handle_prob.is_finite();
     let c_eyes = if input.eye_scale_conf.is_finite() {
         input.eye_scale_conf.clamp(0.0, 1.0)
@@ -1878,18 +1923,18 @@ pub fn evaluate_mini_var_gate(input: &MiniVarGateInput) -> MiniVarGateOutput {
     let fused = ((w_pose * p_pose + w_eyes * p_eyes + w_ears * p_ears) / total_w).clamp(0.0, 1.0);
 
     let eyes_clear_ropeless = has_eyes
-        && p_eyes <= input.ropeless_veto_threshold
-        && c_eyes >= input.min_eye_scale_confidence;
-    let ears_agree_or_unavail = !has_audible_ears || p_ears <= input.max_ears_for_veto;
+        && p_eyes <= safe_ropeless_veto_thr
+        && c_eyes >= safe_min_eye_scale;
+    let ears_agree_or_unavail = !has_audible_ears || p_ears <= safe_max_ears_veto;
     let strong_eyes_override = has_eyes
-        && p_eyes <= input.strong_eyes_override_threshold
-        && c_eyes >= input.strong_eyes_override_min_scale;
+        && p_eyes <= safe_strong_override_thr
+        && c_eyes >= safe_strong_override_scale;
     let eyes_veto = eyes_clear_ropeless && (ears_agree_or_unavail || strong_eyes_override);
     let strong_eyes_positive_shield = has_eyes
-        && p_eyes >= input.strong_eyes_positive_shield
-        && c_eyes >= input.strong_eyes_positive_shield_min_scale
+        && p_eyes >= safe_shield_thr
+        && c_eyes >= safe_shield_scale
         && has_gate
-        && valid_gate >= input.strong_eyes_positive_shield_min_gate;
+        && valid_gate >= safe_shield_gate;
     let effective_global_gate_veto = global_gate_veto && !strong_eyes_positive_shield;
     let trigger_veto = effective_global_gate_veto || eyes_veto;
 
@@ -2068,39 +2113,47 @@ pub fn compute_ref3_log_mel_2ch(
     } else {
         for i in 0..safe_len {
             let raw = pcm[i];
-            sig[i] = if raw.is_finite() { raw } else { 0.0 };
+            sig[i] = if raw.is_finite() { raw.clamp(-1.0, 1.0) } else { 0.0 };
         }
     }
 
-    // 2. Deterministic Hann(512) window & continuous 64-Mel triangular filterbank [64, 257]
-    let mut hann = [0.0f32; REF3_N_FFT];
-    for (i, h) in hann.iter_mut().enumerate() {
-        *h = (0.5 * (1.0 - (2.0 * std::f64::consts::PI * (i as f64) / ((REF3_N_FFT - 1) as f64)).cos())) as f32;
-    }
+    // 2. Deterministic Hann(512) window & cached 64-Mel triangular filterbank [64, 257]
     let n_bins = REF3_N_FFT / 2 + 1;
-    let nyq = (REF3_AUDIO_SR as f64) * 0.5;
-    let mel_low = 2595.0 * (1.0 + 60.0 / 700.0_f64).log10();
-    let mel_high = 2595.0 * (1.0 + nyq / 700.0_f64).log10();
-    let mut hz_pts = [0.0f64; REF3_N_MELS + 2];
-    for (m, pt) in hz_pts.iter_mut().enumerate() {
-        let mel = mel_low + (mel_high - mel_low) * (m as f64) / ((REF3_N_MELS + 1) as f64);
-        *pt = 700.0 * (10.0_f64.powf(mel / 2595.0) - 1.0);
-    }
-    let mut mel_fb = vec![0.0f32; REF3_N_MELS * n_bins];
-    for m in 0..REF3_N_MELS {
-        let f_l = hz_pts[m];
-        let f_c = hz_pts[m + 1];
-        let f_r = hz_pts[m + 2];
-        let denom_l = (f_c - f_l).max(1e-6);
-        let denom_r = (f_r - f_c).max(1e-6);
-        let row_off = m * n_bins;
-        for k in 0..n_bins {
-            let freq = nyq * (k as f64) / ((n_bins - 1) as f64);
-            let up = (freq - f_l) / denom_l;
-            let down = (f_r - freq) / denom_r;
-            mel_fb[row_off + k] = up.min(down).max(0.0) as f32;
+    static REF3_HANN: std::sync::OnceLock<[f32; REF3_N_FFT]> = std::sync::OnceLock::new();
+    let hann = REF3_HANN.get_or_init(|| {
+        let mut arr = [0.0f32; REF3_N_FFT];
+        for (i, h) in arr.iter_mut().enumerate() {
+            *h = (0.5 * (1.0 - (2.0 * std::f64::consts::PI * (i as f64) / ((REF3_N_FFT - 1) as f64)).cos())) as f32;
         }
-    }
+        arr
+    });
+    static REF3_MEL_FB: std::sync::OnceLock<Vec<f32>> = std::sync::OnceLock::new();
+    let mel_fb = REF3_MEL_FB.get_or_init(|| {
+        let nyq = (REF3_AUDIO_SR as f64) * 0.5;
+        let mel_low = 2595.0 * (1.0 + 60.0 / 700.0_f64).log10();
+        let mel_high = 2595.0 * (1.0 + nyq / 700.0_f64).log10();
+        let mut hz_pts = [0.0f64; REF3_N_MELS + 2];
+        for (m, pt) in hz_pts.iter_mut().enumerate() {
+            let mel = mel_low + (mel_high - mel_low) * (m as f64) / ((REF3_N_MELS + 1) as f64);
+            *pt = 700.0 * (10.0_f64.powf(mel / 2595.0) - 1.0);
+        }
+        let mut fb = vec![0.0f32; REF3_N_MELS * n_bins];
+        for m in 0..REF3_N_MELS {
+            let f_l = hz_pts[m];
+            let f_c = hz_pts[m + 1];
+            let f_r = hz_pts[m + 2];
+            let denom_l = (f_c - f_l).max(1e-6);
+            let denom_r = (f_r - f_c).max(1e-6);
+            let row_off = m * n_bins;
+            for k in 0..n_bins {
+                let freq = nyq * (k as f64) / ((n_bins - 1) as f64);
+                let up = (freq - f_l) / denom_l;
+                let down = (f_r - freq) / denom_r;
+                fb[row_off + k] = up.min(down).max(0.0) as f32;
+            }
+        }
+        fb
+    });
 
     // 3. STFT power spectrum + Mel projection + log1p(1000 * mel)
     let raw_frames = if safe_len >= REF3_N_FFT {
@@ -2588,11 +2641,27 @@ pub fn eval_catmull_rom_6ch_batch(
         let p2 = &in_packed[base + 12..base + 18];
         let p3 = &in_packed[base + 18..base + 24];
 
+        let all_finite = p0.iter().all(|v| v.is_finite())
+            && p1.iter().all(|v| v.is_finite())
+            && p2.iter().all(|v| v.is_finite())
+            && p3.iter().all(|v| v.is_finite());
+        if !all_finite {
+            for c in 0..6 {
+                let v1 = if p1[c].is_finite() { p1[c] } else { 0.0 };
+                let v2 = if p2[c].is_finite() { p2[c] } else { v1 };
+                out_packed[out_base + c] = v1 + (v2 - v1) * u_clamped;
+            }
+            continue;
+        }
+
         let d01 = f64::from(p1[0] - p0[0]).hypot(f64::from(p1[1] - p0[1])) as f32;
         let d12 = f64::from(p2[0] - p1[0]).hypot(f64::from(p2[1] - p1[1])) as f32;
         let d23 = f64::from(p3[0] - p2[0]).hypot(f64::from(p3[1] - p2[1])) as f32;
 
-        if d01 < CATMULL_CENTRIPETAL_DIST_EPS
+        if !d01.is_finite()
+            || !d12.is_finite()
+            || !d23.is_finite()
+            || d01 < CATMULL_CENTRIPETAL_DIST_EPS
             || d12 < CATMULL_CENTRIPETAL_DIST_EPS
             || d23 < CATMULL_CENTRIPETAL_DIST_EPS
         {
@@ -2727,11 +2796,16 @@ pub fn one_euro_pose_step(
         let nx = raw_x[idx];
         let ny = raw_y[idx];
         let nz = raw_z[idx];
+        if !nx.is_finite() || !ny.is_finite() || !nz.is_finite() {
+            continue;
+        }
         if hard_reset
             || prev_valid[idx] == 0
             || !norm_x[idx].is_finite()
             || !norm_y[idx].is_finite()
             || !norm_z[idx].is_finite()
+            || !dx_ema[idx].is_finite()
+            || !dy_ema[idx].is_finite()
         {
             norm_x[idx] = nx;
             norm_y[idx] = ny;
@@ -2775,7 +2849,9 @@ pub fn rts_zero_phase_kalman_1d(
     if start_idx > end_idx {
         return false;
     }
-    let need = end_idx + 1;
+    let Some(need) = end_idx.checked_add(1) else {
+        return false;
+    };
     if meas.len() < need
         || conf.len() < need
         || has_meas.len() < need
@@ -2785,17 +2861,19 @@ pub fn rts_zero_phase_kalman_1d(
         return false;
     }
     let safe_r_base = if r_base.is_finite() && r_base > 1e-6 {
-        r_base
+        r_base.min(1e6)
     } else {
         0.35
     };
     let safe_q = if q_accel.is_finite() && q_accel > 1e-3 {
-        q_accel
+        q_accel.min(1e9)
     } else {
         18000.0
     };
 
-    let len = end_idx - start_idx + 1;
+    let Some(len) = (end_idx - start_idx).checked_add(1) else {
+        return false;
+    };
     let mut xf0 = vec![0.0f32; len];
     let mut xf1 = vec![0.0f32; len];
     let mut pf00 = vec![0.0f32; len];
@@ -2808,7 +2886,7 @@ pub fn rts_zero_phase_kalman_1d(
     let mut pp01 = vec![0.0f32; len];
     let mut pp11 = vec![0.0f32; len];
 
-    xf0[0] = meas[start_idx];
+    xf0[0] = if meas[start_idx].is_finite() { meas[start_idx] } else { 0.0 };
     xf1[0] = 0.0;
     pf00[0] = safe_r_base;
     pf01[0] = 0.0;
@@ -2822,7 +2900,12 @@ pub fn rts_zero_phase_kalman_1d(
 
     for j in 1..len {
         let k = start_idx + j;
-        let dt = dt_arr[k];
+        let raw_dt = dt_arr[k];
+        let dt = if raw_dt.is_finite() && raw_dt > 0.0 {
+            raw_dt.min(10.0)
+        } else {
+            1.0 / 30.0
+        };
         let dt2 = dt * dt;
         let dt3 = dt2 * dt;
 
@@ -2849,7 +2932,7 @@ pub fn rts_zero_phase_kalman_1d(
         pp01[j] = pred01;
         pp11[j] = pred11;
 
-        if has_meas[k] != 0 {
+        if has_meas[k] != 0 && meas[k].is_finite() {
             let raw_c = conf[k];
             let c = if raw_c.is_finite() {
                 raw_c.clamp(0.05, 1.0)
@@ -2882,7 +2965,12 @@ pub fn rts_zero_phase_kalman_1d(
 
     for j in (0..(len - 1)).rev() {
         let k = start_idx + j;
-        let dt = dt_arr[k + 1];
+        let raw_dt = dt_arr[k + 1];
+        let dt = if raw_dt.is_finite() && raw_dt > 0.0 {
+            raw_dt.min(10.0)
+        } else {
+            1.0 / 30.0
+        };
         let a00 = pf00[j] + dt * pf01[j];
         let a01 = pf01[j];
         let a10 = pf01[j] + dt * pf11[j];
@@ -2948,8 +3036,11 @@ pub fn compute_percentile_f32(values: &[f32], count: usize, percentile: f32) -> 
     let pos = p * (n - 1) as f32;
     let lo = (pos.floor() as usize).min(n - 1);
     let hi = (pos.ceil() as usize).min(n - 1);
-    let frac = pos - lo as f32;
-    sorted[lo] + frac * (sorted[hi] - sorted[lo])
+    if lo == hi {
+        return sorted[lo];
+    }
+    let frac = (pos - lo as f32) as f64;
+    ((sorted[lo] as f64) * (1.0 - frac) + (sorted[hi] as f64) * frac) as f32
 }
 
 /// Normalized autocorrelation Signal Quality Index (`sqi` in `[0.0, 1.0]`) over `[min_lag..=max_lag]`.
@@ -3319,9 +3410,9 @@ mod android_jni {
                 ring.whoosh_perc_ring[k] =
                     sanitize_flux(unsafe { read_le_f32(ro, coinc_base + COINCIDENCE_MAX_WINDOW + k) });
             }
-            ring.hpss_head = (unsafe { read_le_u32(ro, 40) } as usize) % HPSS_MAX_WINDOW;
+            ring.hpss_head = ((unsafe { read_le_u32(ro, 40) } & 0x7FFF_FFFF) as usize) % HPSS_MAX_WINDOW;
             ring.hpss_count = (unsafe { read_le_u32(ro, 41) } as usize).min(HPSS_MAX_WINDOW);
-            ring.coinc_head = (unsafe { read_le_u32(ro, 42) } as usize) % COINCIDENCE_MAX_WINDOW;
+            ring.coinc_head = ((unsafe { read_le_u32(ro, 42) } & 0x7FFF_FFFF) as usize) % COINCIDENCE_MAX_WINDOW;
             ring.coinc_count = (unsafe { read_le_u32(ro, 43) } as usize).min(COINCIDENCE_MAX_WINDOW);
 
             let out = ring.step(
@@ -4717,19 +4808,37 @@ mod android_jni {
             if ranges_overlap_sizes(in_ptr as usize, req_in, out_ptr as usize, req_out) {
                 return -3;
             }
-            let mut inp = vec![0.0f32; in_floats];
-            unsafe {
-                for (i, slot) in inp.iter_mut().enumerate() {
-                    *slot = read_le_f32(in_ptr, i);
+            if n <= 64 {
+                let mut inp = [0.0f32; 64 * 24];
+                let mut out = [0.0f32; 64 * 6];
+                unsafe {
+                    for i in 0..in_floats {
+                        inp[i] = read_le_f32(in_ptr, i);
+                    }
                 }
-            }
-            let mut out = vec![0.0f32; out_floats];
-            if !eval_catmull_rom_6ch_batch(&inp, n, u, &mut out) {
-                return -1;
-            }
-            unsafe {
-                for (i, &v) in out.iter().enumerate() {
-                    write_le_f32(out_ptr, i, v);
+                if !eval_catmull_rom_6ch_batch(&inp[..in_floats], n, u, &mut out[..out_floats]) {
+                    return -1;
+                }
+                unsafe {
+                    for i in 0..out_floats {
+                        write_le_f32(out_ptr, i, out[i]);
+                    }
+                }
+            } else {
+                let mut inp = vec![0.0f32; in_floats];
+                unsafe {
+                    for (i, slot) in inp.iter_mut().enumerate() {
+                        *slot = read_le_f32(in_ptr, i);
+                    }
+                }
+                let mut out = vec![0.0f32; out_floats];
+                if !eval_catmull_rom_6ch_batch(&inp, n, u, &mut out) {
+                    return -1;
+                }
+                unsafe {
+                    for (i, &v) in out.iter().enumerate() {
+                        write_le_f32(out_ptr, i, v);
+                    }
                 }
             }
             out_floats as jint
@@ -4787,21 +4896,22 @@ mod android_jni {
             };
             if ranges_overlap_sizes(in_ptr as usize, req_in, out_ptr as usize, req_out)
                 || ranges_overlap_sizes(flags_ptr as usize, req_flags, out_ptr as usize, req_out)
+                || ranges_overlap_sizes(in_ptr as usize, req_in, flags_ptr as usize, req_flags)
             {
                 return -3;
             }
 
-            let mut raw_x = vec![0.0f32; n];
-            let mut raw_y = vec![0.0f32; n];
-            let mut raw_z = vec![0.0f32; n];
-            let mut norm_x = vec![0.0f32; n];
-            let mut norm_y = vec![0.0f32; n];
-            let mut norm_z = vec![0.0f32; n];
-            let mut dx_ema = vec![0.0f32; n];
-            let mut dy_ema = vec![0.0f32; n];
-            let mut raw_valid = vec![0u8; n];
-            let mut prev_valid = vec![0u8; n];
-            let mut out_valid = vec![0u8; n];
+            let mut raw_x = [0.0f32; 256];
+            let mut raw_y = [0.0f32; 256];
+            let mut raw_z = [0.0f32; 256];
+            let mut norm_x = [0.0f32; 256];
+            let mut norm_y = [0.0f32; 256];
+            let mut norm_z = [0.0f32; 256];
+            let mut dx_ema = [0.0f32; 256];
+            let mut dy_ema = [0.0f32; 256];
+            let mut raw_valid = [0u8; 256];
+            let mut prev_valid = [0u8; 256];
+            let mut out_valid = [0u8; 256];
 
             unsafe {
                 for i in 0..n {
@@ -4820,23 +4930,23 @@ mod android_jni {
             }
 
             if !one_euro_pose_step(
-                &raw_x,
-                &raw_y,
-                &raw_z,
-                &raw_valid,
-                &prev_valid,
+                &raw_x[..n],
+                &raw_y[..n],
+                &raw_z[..n],
+                &raw_valid[..n],
+                &prev_valid[..n],
                 n,
                 dt_sec,
                 min_cutoff,
                 beta,
                 d_cutoff,
                 hard_reset != 0,
-                &mut norm_x,
-                &mut norm_y,
-                &mut norm_z,
-                &mut dx_ema,
-                &mut dy_ema,
-                &mut out_valid,
+                &mut norm_x[..n],
+                &mut norm_y[..n],
+                &mut norm_z[..n],
+                &mut dx_ema[..n],
+                &mut dy_ema[..n],
+                &mut out_valid[..n],
             ) {
                 return -1;
             }
@@ -5341,9 +5451,13 @@ mod python_bindings {
     }
 
     #[pyfunction]
-    fn py_fft_radix2_in_place(mut re: Vec<f32>, mut im: Vec<f32>) -> (Vec<f32>, Vec<f32>) {
-        let _ = fft_radix2_in_place(&mut re, &mut im);
-        (re, im)
+    fn py_fft_radix2_in_place(mut re: Vec<f32>, mut im: Vec<f32>) -> PyResult<(Vec<f32>, Vec<f32>)> {
+        if !fft_radix2_in_place(&mut re, &mut im) {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "fft_radix2_in_place requires matching power-of-two lengths in [2, 16384]",
+            ));
+        }
+        Ok((re, im))
     }
 
     #[pyfunction]
@@ -5404,9 +5518,9 @@ mod python_bindings {
         split_ratio: f32,
         window_radius: i32,
         temperature: f32,
-    ) -> Vec<f32> {
+    ) -> PyResult<Vec<f32>> {
         let mut out = vec![0.0f32; num_keypoints.saturating_mul(3)];
-        let _ = decode_simcc_1d(
+        if !decode_simcc_1d(
             &simcc_x,
             &simcc_y,
             num_keypoints,
@@ -5416,15 +5530,23 @@ mod python_bindings {
             window_radius,
             temperature,
             &mut out,
-        );
-        out
+        ) {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "decode_simcc_1d received invalid dimensions or buffer lengths",
+            ));
+        }
+        Ok(out)
     }
 
     #[pyfunction]
-    fn py_eval_catmull_rom_6ch_batch(in_packed: Vec<f32>, count: usize, u: f32) -> Vec<f32> {
+    fn py_eval_catmull_rom_6ch_batch(in_packed: Vec<f32>, count: usize, u: f32) -> PyResult<Vec<f32>> {
         let mut out = vec![0.0f32; count.saturating_mul(6)];
-        let _ = eval_catmull_rom_6ch_batch(&in_packed, count, u, &mut out);
-        out
+        if !eval_catmull_rom_6ch_batch(&in_packed, count, u, &mut out) {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "eval_catmull_rom_6ch_batch received invalid count or buffer lengths",
+            ));
+        }
+        Ok(out)
     }
 
     #[pyfunction]
@@ -5446,9 +5568,9 @@ mod python_bindings {
         mut dx_ema: Vec<f32>,
         mut dy_ema: Vec<f32>,
         mut out_valid: Vec<u8>,
-    ) -> (Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>, Vec<u8>) {
+    ) -> PyResult<(Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>, Vec<u8>)> {
         let count = raw_x.len();
-        let _ = one_euro_pose_step(
+        if !one_euro_pose_step(
             &raw_x,
             &raw_y,
             &raw_z,
@@ -5466,8 +5588,12 @@ mod python_bindings {
             &mut dx_ema,
             &mut dy_ema,
             &mut out_valid,
-        );
-        (norm_x, norm_y, norm_z, dx_ema, dy_ema, out_valid)
+        ) {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "one_euro_pose_step received mismatched buffer lengths",
+            ));
+        }
+        Ok((norm_x, norm_y, norm_z, dx_ema, dy_ema, out_valid))
     }
 
     #[pyfunction]
@@ -5481,12 +5607,16 @@ mod python_bindings {
         end_idx: usize,
         r_base: f32,
         q_accel: f32,
-    ) -> Vec<f32> {
+    ) -> PyResult<Vec<f32>> {
         let mut out = vec![0.0f32; meas.len()];
-        let _ = rts_zero_phase_kalman_1d(
+        if !rts_zero_phase_kalman_1d(
             &meas, &conf, &has_meas, &dt_arr, start_idx, end_idx, r_base, q_accel, &mut out,
-        );
-        out
+        ) {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "rts_zero_phase_kalman_1d received invalid indices or buffer lengths",
+            ));
+        }
+        Ok(out)
     }
 
     #[pyfunction]

@@ -244,9 +244,21 @@ class TestEvalDualVetoParity(unittest.TestCase):
         self.assertTrue(np.all(np.isfinite(spec)))
         self.assertGreater(perc, 0.0)
 
+        # Catching tests: short clip (< N_FFT=512) must not OOB-read, and NaN audio_conf must return 0.0
+        short_spec, short_perc = ref3._compute_dual_spec_py(np.zeros(256, dtype=np.float32))
+        self.assertEqual(short_spec.shape, (2, 64, 64))
+        self.assertTrue(np.all(np.isfinite(short_spec)))
+        self.assertTrue(np.isfinite(short_perc))
+        self.assertEqual(ref3.compute_audio_confidence_py(float("nan"), 0.8), 0.0)
+        self.assertEqual(ref3.compute_audio_confidence_py(-20.0, float("inf")), 0.0)
+
         self.assertEqual(ref3.compute_audio_confidence(-60.0, 0.9), 0.0)
         self.assertAlmostEqual(ref3.compute_audio_confidence(-20.0, 0.10), 0.25, places=4)
         self.assertAlmostEqual(ref3.compute_audio_confidence(-20.0, 0.80), 1.0, places=4)
+
+        import os as _os
+        if _os.environ.get("JUMPVEX_REQUIRE_RUST") == "1":
+            self.assertIsNotNone(ref3._jumpvex_core, "JUMPVEX_REQUIRE_RUST=1 set but jumpvex_core is not loaded")
 
         # When compiled Rust jumpvex_core is available (CI), verify strict Rust-vs-NumPy parity
         if ref3._jumpvex_core is not None and hasattr(ref3._jumpvex_core, "py_compute_ref3_log_mel_2ch"):

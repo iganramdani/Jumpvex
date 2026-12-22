@@ -21,6 +21,31 @@ object NeuralAudioRopeIsolator {
     private const val HPSS_WINDOW = JumpvexNativeBridge.HPSS_MAX_WINDOW // 11 frames
     private const val HPSS_HALF = HPSS_WINDOW / 2 // 5 frames
 
+    private class SubBandDirectScratch {
+        var capacityFloats: Int = 0
+        var impBuf: ByteBuffer = ByteBuffer.allocateDirect(0).order(ByteOrder.LITTLE_ENDIAN)
+        var whoBuf: ByteBuffer = ByteBuffer.allocateDirect(0).order(ByteOrder.LITTLE_ENDIAN)
+        var outImp: ByteBuffer = ByteBuffer.allocateDirect(0).order(ByteOrder.LITTLE_ENDIAN)
+        var outWho: ByteBuffer = ByteBuffer.allocateDirect(0).order(ByteOrder.LITTLE_ENDIAN)
+        var outGated: ByteBuffer = ByteBuffer.allocateDirect(0).order(ByteOrder.LITTLE_ENDIAN)
+
+        fun ensureCapacity(floats: Int) {
+            if (capacityFloats >= floats) return
+            val target = max(floats, max(512, capacityFloats * 2))
+            val bytes = target * 4
+            impBuf = ByteBuffer.allocateDirect(bytes).order(ByteOrder.LITTLE_ENDIAN)
+            whoBuf = ByteBuffer.allocateDirect(bytes).order(ByteOrder.LITTLE_ENDIAN)
+            outImp = ByteBuffer.allocateDirect(bytes).order(ByteOrder.LITTLE_ENDIAN)
+            outWho = ByteBuffer.allocateDirect(bytes).order(ByteOrder.LITTLE_ENDIAN)
+            outGated = ByteBuffer.allocateDirect(bytes).order(ByteOrder.LITTLE_ENDIAN)
+            capacityFloats = target
+        }
+    }
+
+    private val subBandScratch = object : ThreadLocal<SubBandDirectScratch>() {
+        override fun initialValue(): SubBandDirectScratch = SubBandDirectScratch()
+    }
+
     private fun finiteOrZero(v: Float): Float = if (v.isFinite()) v else 0f
 
     /**
@@ -95,11 +120,13 @@ object NeuralAudioRopeIsolator {
         val n = fluxSamples.size
         if (n == 0) return FloatArray(0)
 
-        val impBuf = ByteBuffer.allocateDirect(n * 4).order(ByteOrder.LITTLE_ENDIAN)
-        val whoBuf = ByteBuffer.allocateDirect(n * 4).order(ByteOrder.LITTLE_ENDIAN)
-        val outImp = ByteBuffer.allocateDirect(n * 4).order(ByteOrder.LITTLE_ENDIAN)
-        val outWho = ByteBuffer.allocateDirect(n * 4).order(ByteOrder.LITTLE_ENDIAN)
-        val outGated = ByteBuffer.allocateDirect(n * 4).order(ByteOrder.LITTLE_ENDIAN)
+        val sc = subBandScratch.get() ?: SubBandDirectScratch()
+        sc.ensureCapacity(n)
+        val impBuf = sc.impBuf
+        val whoBuf = sc.whoBuf
+        val outImp = sc.outImp
+        val outWho = sc.outWho
+        val outGated = sc.outGated
 
         for (i in 0 until n) {
             val s = fluxSamples[i]

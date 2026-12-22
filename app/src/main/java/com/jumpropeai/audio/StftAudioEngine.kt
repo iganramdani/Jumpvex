@@ -433,7 +433,7 @@ class StftAudioEngine(
         pcm: FloatArray,
         pcmSampleRate: Int = 16_000,
         highRes200Hz: Boolean = false
-    ): List<FluxSample> {
+    ): List<FluxSample> = synchronized(lock) {
         reset()
         noiseFloorCalibFrames = if (highRes200Hz) 400 else 200
         val resampled = if (pcmSampleRate == sampleRate) {
@@ -459,7 +459,7 @@ class StftAudioEngine(
             offset += stepHop
             frameIdx++
         }
-        return results
+        results
     }
 
     /**
@@ -490,8 +490,10 @@ class StftAudioEngine(
         private val outFlux = ArrayList<FluxSample>(8192)
 
         init {
-            reset()
-            noiseFloorCalibFrames = if (highRes200Hz) 400 else 200
+            synchronized(lock) {
+                reset()
+                noiseFloorCalibFrames = if (highRes200Hz) 400 else 200
+            }
         }
 
         private fun appendStreamSample(s: Float) {
@@ -501,7 +503,7 @@ class StftAudioEngine(
             }
         }
 
-        private fun flushStreamBuf() {
+        private fun flushStreamBuf() = synchronized(lock) {
             if (streamBufLen <= 0) return
             applyWindHpf(streamBuf, 0, streamBufLen, streamBuf, 0)
             for (i in 0 until streamBufLen) {
