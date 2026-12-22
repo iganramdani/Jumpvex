@@ -64,4 +64,4 @@ jobs:
           python3 -m pip install --quiet --disable-pip-version-check vulture
           echo "Running Vulture (100% confidence) on ${#CHANGED_PY[@]} changed Python file(s):"
           printf '  - %s\n' "${CHANGED_PY[@]}"
-          vulture --min-confidence 100 "${CHANGED_PY[@]}"
+          python3 -m vulture --min-confidence 100 "${CHANGED_PY[@]}"
