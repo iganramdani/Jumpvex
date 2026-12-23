@@ -64,13 +64,6 @@ data class TrickPrediction(
 class TrickClassifier {
 
     companion object {
-        /**
-         * Soft-disable switch for trick labels in Live Camera & Video Studio outputs
-         * until ONNX trick heads (ch 5..18) are retrained on real event-labeled trick data.
-         * Underlying classifiers stay intact and covered by unit tests.
-         */
-        const val TRICKS_ENABLED = false
-
         const val RING_SIZE = 128 // >= 2.1s at 60 FPS
         const val PEAK_WINDOW_MS = 130L
         const val DIAGONAL_YAW_MIN = 0.24f

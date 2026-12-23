@@ -363,7 +363,16 @@ class QuickWinsV22HardeningTest {
             KineticMove.REGULAR,
             VideoJumpAnalyzer.resolveStudioOnnxMove(highDuTemporal, KineticMove.DOUBLE_UNDER_CROSS, cycleDtMs = 465L)
         )
-        assertEquals(false, TrickClassifier.TRICKS_ENABLED)
+        // [T3-02] Measured flight time (>= 300 ms) unlocks elite fast DU (440 ms cycle),
+        // while fast single-under (185 ms flight, 465 ms cycle) stays blocked as REGULAR.
+        assertEquals(
+            KineticMove.REGULAR,
+            VideoJumpAnalyzer.resolveStudioOnnxMove(highDuTemporal, KineticMove.DOUBLE_UNDER, cycleDtMs = 465L, flightMs = 185L)
+        )
+        assertEquals(
+            KineticMove.DOUBLE_UNDER,
+            VideoJumpAnalyzer.resolveStudioOnnxMove(highDuTemporal, KineticMove.DOUBLE_UNDER, cycleDtMs = 440L, flightMs = 315L)
+        )
 
         // Real slow-flight DU (540 ms) and TU (640 ms) remain accepted
         assertEquals(

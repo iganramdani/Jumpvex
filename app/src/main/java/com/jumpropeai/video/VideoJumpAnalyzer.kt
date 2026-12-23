@@ -134,7 +134,8 @@ data class VideoTelemetryEvent(
     val currentRpm: Int,
     val currentStreak: Int,
     val move: KineticMove,
-    val calories: Double
+    val calories: Double,
+    val flightMs: Long = 0L
 )
 
 data class VideoAnalysisProgress(
@@ -1094,7 +1095,10 @@ class VideoJumpAnalyzer(private val context: Context) {
                     val v18Trick = trickClassifierV18.classifyJump(
                         jumpTimestampMs = cand?.peakTimeMs ?: currentMs,
                         jumpAmplitude = cand?.amplitude ?: 0f,
-                        flightMs = cand?.let { ((it.landTimeMs - it.peakTimeMs) * 2L).coerceIn(100L, 650L) } ?: 160L,
+                        flightMs = cand?.let {
+                            if (it.flightDurationMs > 0L) it.flightDurationMs.coerceIn(80L, 650L)
+                            else ((it.landTimeMs - it.peakTimeMs) * 2L).coerceIn(100L, 650L)
+                        } ?: 160L,
                         audioBurstsInFlight = if (audioWhipNow > 0.25f) 1 else 0,
                         visualRopePassesInFlight = ropeSignal.passesInCurrentFlight,
                         temporal = temporalV18,
@@ -1135,7 +1139,8 @@ class VideoJumpAnalyzer(private val context: Context) {
                                 currentRpm = metricsTracker.getCurrentRpm(monotonicEvMs),
                                 currentStreak = metricsTracker.getActiveStreak(monotonicEvMs),
                                 move = kineticRes.currentMove,
-                                calories = metricsTracker.estimatedCalories
+                                calories = metricsTracker.estimatedCalories,
+                                flightMs = cand?.flightDurationMs ?: 0L
                             )
                         )
                     }
@@ -2844,6 +2849,7 @@ class VideoJumpAnalyzer(private val context: Context) {
                         metricsTracker.recordJump(tEv)
                         jumpTimestamps.add(tEv)
                         var fallbackMove = KineticMove.REGULAR
+                        var matchedFlightMs = -1L
                         if (oldN > 0) {
                             while (oldPtr + 1 < oldN &&
                                 abs(oldEvents[oldPtr + 1].timestampMs - tEv) <= abs(oldEvents[oldPtr].timestampMs - tEv)
@@ -2852,17 +2858,18 @@ class VideoJumpAnalyzer(private val context: Context) {
                             }
                             if (abs(oldEvents[oldPtr].timestampMs - tEv) <= 180L) {
                                 fallbackMove = oldEvents[oldPtr].move
+                                if (oldEvents[oldPtr].flightMs > 0L) {
+                                    matchedFlightMs = oldEvents[oldPtr].flightMs
+                                }
                             }
                         }
-                        val matchedMove = if (!TrickClassifier.TRICKS_ENABLED) {
-                            KineticMove.REGULAR
-                        } else if (studioOnnxPrimaryLoaded && onnxN > 0) {
+                        val matchedMove = if (studioOnnxPrimaryLoaded && onnxN > 0) {
                             while (onnxPtr + 1 < onnxN &&
                                 abs(onnxInputFeatures[onnxPtr + 1].timestampMs - tEv) <= abs(onnxInputFeatures[onnxPtr].timestampMs - tEv)
                             ) {
                                 onnxPtr++
                             }
-                            resolveStudioOnnxMove(onnxTemporals[onnxPtr], fallbackMove, cycleDtMs)
+                            resolveStudioOnnxMove(onnxTemporals[onnxPtr], fallbackMove, cycleDtMs, matchedFlightMs)
                         } else {
                             fallbackMove
                         }
@@ -2873,7 +2880,8 @@ class VideoJumpAnalyzer(private val context: Context) {
                                 currentRpm = metricsTracker.getCurrentRpm(tEv),
                                 currentStreak = metricsTracker.getActiveStreak(tEv),
                                 move = matchedMove,
-                                calories = metricsTracker.estimatedCalories
+                                calories = metricsTracker.estimatedCalories,
+                                flightMs = if (matchedFlightMs > 0L) matchedFlightMs else 0L
                             )
                         )
                     }
@@ -3195,7 +3203,7 @@ class VideoJumpAnalyzer(private val context: Context) {
                 formTip = formSnap.coachingTip,
                 detectedBpm = finalBeatSnap.detectedBpm,
                 beatSyncScore = finalBeatSnap.beatSyncScore,
-                comboCount = if (!TrickClassifier.TRICKS_ENABLED || miniVarSummary.ropelessVeto) 0 else kineticTrickCoach.comboCount,
+                comboCount = if (miniVarSummary.ropelessVeto) 0 else kineticTrickCoach.comboCount,
                 moveCounts = finalMoveCounts,
                 telemetryEvents = telemetryEvents,
                 telemetrySeries = richSeries,
@@ -3768,8 +3776,9 @@ class VideoJumpAnalyzer(private val context: Context) {
     private fun resolveStudioOnnxMove(
         temporal: TemporalOutput,
         fallbackMove: KineticMove,
-        cycleDtMs: Long = -1L
-    ): KineticMove = Companion.resolveStudioOnnxMove(temporal, fallbackMove, cycleDtMs)
+        cycleDtMs: Long = -1L,
+        flightMs: Long = -1L
+    ): KineticMove = Companion.resolveStudioOnnxMove(temporal, fallbackMove, cycleDtMs, flightMs)
 
     private fun sampleFluxMaxInWindow(flux: List<FluxSample>, tsMs: Long, halfWinMs: Long): Float {
         if (flux.isEmpty()) return 0f
@@ -3864,11 +3873,20 @@ class VideoJumpAnalyzer(private val context: Context) {
         internal fun resolveStudioOnnxMove(
             temporal: TemporalOutput,
             fallbackMove: KineticMove,
-            cycleDtMs: Long = -1L
+            cycleDtMs: Long = -1L,
+            flightMs: Long = -1L
         ): KineticMove {
+            // [T3-02] Evidence-based DU/TU acceptance: when measured airborne flight duration
+            // proves elite fast DU (>= 300 ms, cycle >= 380 ms) or TU (>= 460 ms, cycle >= 500 ms),
+            // lift the conservative 490/580 ms cadence floor without relaxing unverified fast SU.
+            val effectiveCycleDtMs = when {
+                flightMs >= 460L && cycleDtMs in 500L..579L -> 580L
+                flightMs >= 300L && cycleDtMs in 380L..489L -> 490L
+                else -> cycleDtMs
+            }
             val ord = com.jumpropeai.nativebridge.JumpvexNativeBridge.resolveStudioOnnxMove(
                 fallbackMoveOrdinal = fallbackMove.ordinal,
-                cycleDtMs = cycleDtMs,
+                cycleDtMs = effectiveCycleDtMs,
                 isDegradedFallback = temporal.isDegradedFallback,
                 ropeMultLogits = temporal.ropeMultLogits,
                 armLogits = temporal.armLogits,
