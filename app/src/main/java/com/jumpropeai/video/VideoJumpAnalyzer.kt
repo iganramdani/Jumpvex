@@ -1125,9 +1125,10 @@ class VideoJumpAnalyzer(private val context: Context) {
                         max(currentMs, prevEvMs + 1L)
                     }
                     val spanAvailable = (baseEventMs - prevEvMs).coerceAtLeast(totalMovesThisFrame.toLong())
-                    val stepSpacing = (spanAvailable / totalMovesThisFrame).coerceIn(1L, 150L)
+                    val stepSpacing = (spanAvailable / totalMovesThisFrame).coerceIn(1L, 450L)
 
                     repeat(totalMovesThisFrame) { idx ->
+                        val isLatestEvent = idx == totalMovesThisFrame - 1
                         val rawEvMs = baseEventMs - (totalMovesThisFrame - 1 - idx) * stepSpacing
                         val monotonicEvMs = max(rawEvMs, (jumpTimestamps.lastOrNull() ?: -1L) + 1L)
                         metricsTracker.recordJump(monotonicEvMs)
@@ -1138,9 +1139,9 @@ class VideoJumpAnalyzer(private val context: Context) {
                                 jumpNumber = metricsTracker.jumpCount,
                                 currentRpm = metricsTracker.getCurrentRpm(monotonicEvMs),
                                 currentStreak = metricsTracker.getActiveStreak(monotonicEvMs),
-                                move = kineticRes.currentMove,
+                                move = if (isLatestEvent) kineticRes.currentMove else KineticMove.REGULAR,
                                 calories = metricsTracker.estimatedCalories,
-                                flightMs = cand?.flightDurationMs ?: 0L
+                                flightMs = if (isLatestEvent) (cand?.flightDurationMs ?: 0L) else 0L
                             )
                         )
                     }

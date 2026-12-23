@@ -216,6 +216,7 @@ class TrickClassifier {
 
     private var crissCrossStreakFrames = 0
     private var eb2dStreakFrames = 0
+    private var eb3dStreakFrames = 0
     private var micReleaseStreakFrames = 0
     private var rollingJumpAmp = 0.14f
     private var rollingJumpAmpSamples = 0
@@ -282,6 +283,7 @@ class TrickClassifier {
         ringCount = 0
         crissCrossStreakFrames = 0
         eb2dStreakFrames = 0
+        eb3dStreakFrames = 0
         micReleaseStreakFrames = 0
         rollingJumpAmp = 0.14f
         rollingJumpAmpSamples = 0
@@ -372,8 +374,15 @@ class TrickClassifier {
 
         // [CAM-02 + AI-20] Behind-the-Back EB Cross disambiguation:
         // 1) World-3D path when hasWorld3D == true
-        val eb3d = feature.hasWorld3D && abs(wristDiffZNorm) >= 0.35f &&
+        //    Require front-facing yaw, narrow/crossed wrists (rejects 3/4-angle wide-open basic jumps
+        //    whose natural Z-depth asymmetry previously triggered 51 false CRISS_CROSS), and 2-frame debounce.
+        val eb3dCandidate = feature.hasWorld3D &&
+            yawOk &&
+            (debouncedCross || wristSpanNorm <= 0.75f) &&
+            abs(wristDiffZNorm) >= 0.35f &&
             feature.wristZOffsetNorm.isFinite() && feature.wristZOffsetNorm >= 0.30f
+        if (eb3dCandidate) eb3dStreakFrames++ else eb3dStreakFrames = 0
+        val eb3d = eb3dCandidate && eb3dStreakFrames >= UNIFIED_EB_2D_DEBOUNCE_FRAMES
 
         // 2) 2D-Live EB path when hasWorld3D == false:
         //    Delegated to Rust `evaluate_eb_2d_geometry` SSoT via JumpvexNativeBridge

@@ -4524,7 +4524,7 @@ object JumpvexNativeBridge {
         )
         val isTripleUnder = multFactor == 2 && (jumpGapMs <= 0L || jumpGapMs >= 580L) && flightMs >= 420L
         val isDoubleUnder = !isTripleUnder && multFactor == 1 &&
-            (jumpGapMs <= 0L || jumpGapMs >= 490L || flightMs >= 300L)
+            (jumpGapMs <= 0L || jumpGapMs >= 490L || (flightMs >= 300L && jumpGapMs >= 380L))
 
         s.armLogOdds[0] = 0.25f
         s.armLogOdds[1] = -1.40f
