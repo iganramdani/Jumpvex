@@ -1215,15 +1215,352 @@ class VideoJumpAnalyzer(private val context: Context) {
                 }
             }
 
-            if (useHeavyVar) {
-                // =========================================================================
-                // HEAVY VAR TURBO: Adaptive Multi-Worker CPU Chunking (2..4 workers on CPU fallback)
-                // + 30 FPS Pre-Pose Gate + Music-Resilient Inline IdleFrameGate
-                // =========================================================================
-                ensureAudioReady()
-                var ranParallelTurbo = false
+            val decodeCtx = StudioDecodeContext(
+                uri = uri,
+                mime = mime,
+                durationMs = durationMs,
+                rotationDegrees = rotationDegrees,
+                effectiveShuffle = effectiveShuffle,
+                proPrecisionEnabled = proPrecisionEnabled,
+                flipTtaEnabled = flipTtaEnabled,
+                minFrameStepMs = minFrameStepMs,
+                effectiveInputFps = effectiveInputFps,
+                isRotated90or270 = isRotated90or270,
+                plannedTurboWorkers = plannedTurboWorkers,
+                extractor = extractor,
+                codec = primaryCodec,
+                activePoseProvider = activePoseProvider,
+                fusionEngine = fusionEngine,
+                beatSyncEngine = beatSyncEngine,
+                metricsTracker = metricsTracker,
+                miniVarCollector = miniVarCollector,
+                previewBitmaps = previewBitmaps,
+                onProgress = onProgress,
+                getAudioFlux200Hz = { audioFlux200Hz },
+                getHadAudio = { hadAudio },
+                getLastDisplayedBitmap = { lastDisplayedBitmap },
+                setLastDisplayedBitmap = { lastDisplayedBitmap = it },
+                getLastKnownMove = { lastKnownMove },
+                getActiveTurboWorkers = { activeTurboWorkers },
+                setActiveTurboWorkers = { activeTurboWorkers = it },
+                getPoseInferredFrames = { poseInferredFrames },
+                setPoseInferredFrames = { poseInferredFrames = it },
+                getSumPoseMs = { sumPoseMs },
+                setSumPoseMs = { sumPoseMs = it },
+                getWorker0StillRunning = { worker0StillRunning },
+                setWorker0StillRunning = { worker0StillRunning = it },
+                onCurrentAnalyzingStage = { currentAnalyzingStage() },
+                onEnsureAudioReady = { ensureAudioReady() },
+                onProcessCompletedFrame = { poseFrame, nv21, dsW, dsH, currentMs, prevProcMs, previewBmp, wantUiEmit, isHeartbeat, resetOpticalPrev, precomputedRopeSignal ->
+                    processCompletedFrame(
+                        poseFrame = poseFrame,
+                        nv21 = nv21,
+                        dsW = dsW,
+                        dsH = dsH,
+                        currentMs = currentMs,
+                        prevProcMs = prevProcMs,
+                        previewBmp = previewBmp,
+                        wantUiEmit = wantUiEmit,
+                        isHeartbeat = isHeartbeat,
+                        resetOpticalPrev = resetOpticalPrev,
+                        precomputedRopeSignal = precomputedRopeSignal
+                    )
+                },
+                totalDecodedFrames = totalDecodedFrames,
+                pass0SkippedFrames = pass0SkippedFrames,
+                poseStrided = poseStrided,
+                lastFrameMs = lastFrameMs,
+                lastUiEmitWallMs = lastUiEmitWallMs,
+                lastPreviewBitmapWallMs = lastPreviewBitmapWallMs,
+                previewBmpSlot = previewBmpSlot,
+                previewArgbBuffer = previewArgbBuffer
+            )
 
-                if (plannedTurboWorkers >= 2) {
+            if (useHeavyVar) {
+                ensureAudioReady()
+                val ranParallelTurbo = if (plannedTurboWorkers >= 2) {
+                    runHeavyVarTurbo(decodeCtx)
+                } else {
+                    false
+                }
+                if (!ranParallelTurbo) {
+                    runHeavyVarSingleWorker(decodeCtx)
+                }
+            } else {
+                runFastHybridPass(decodeCtx)
+            }
+
+            totalDecodedFrames = decodeCtx.totalDecodedFrames
+            pass0SkippedFrames = decodeCtx.pass0SkippedFrames
+            poseStrided = decodeCtx.poseStrided
+            lastFrameMs = decodeCtx.lastFrameMs
+            lastUiEmitWallMs = decodeCtx.lastUiEmitWallMs
+            lastPreviewBitmapWallMs = decodeCtx.lastPreviewBitmapWallMs
+            previewBmpSlot = decodeCtx.previewBmpSlot
+            previewArgbBuffer = decodeCtx.previewArgbBuffer
+
+            // Early native cleanup: release PoseProvider GPU/native buffers BEFORE offline Neural VAR pass!
+            resolvedCaps = activePoseProvider.capabilities
+            runCatching {
+                NativeRuntimeGuard.withNativeLock("STUDIO_POSE_CLOSE") {
+                    activePoseProvider.close()
+                }
+            }
+            poseProvider = null
+            }
+
+            val result = finalizeStudioAnalysis(
+                ctx = StudioFinalizeContext(
+                    uri = uri,
+                    fileName = fileName,
+                    studioMode = studioMode,
+                    precisionTier = precisionTier,
+                    proPrecisionEnabled = proPrecisionEnabled,
+                    flipTtaEnabled = flipTtaEnabled,
+                    effectiveShuffle = effectiveShuffle,
+                    useHeavyVar = useHeavyVar,
+                    miniVarPcmBuf = miniVarPcmBuf,
+                    miniVarPcmLen = miniVarPcmLen,
+                    audioFlux200Hz = audioFlux200Hz,
+                    audioFlux100Hz = audioFlux100Hz,
+                    hadAudio = hadAudio,
+                    miniVarAudioFed = miniVarAudioFed,
+                    wallStartNs = wallStartNs,
+                    usedSidecarFastPath = usedSidecarFastPath,
+                    resolvedCaps = resolvedCaps,
+                    ortIntraThreads = ortIntraThreads,
+                    fusionEngine = fusionEngine,
+                    kineticTrickCoach = kineticTrickCoach,
+                    plyometricAnalyzer = plyometricAnalyzer,
+                    beatSyncEngine = beatSyncEngine,
+                    metricsTracker = metricsTracker,
+                    videoLogger = videoLogger,
+                    jumpTimestamps = jumpTimestamps,
+                    visualPassTimestamps = visualPassTimestamps,
+                    telemetryEvents = telemetryEvents,
+                    collectedPoses = collectedPoses,
+                    collectedFeatures = collectedFeatures,
+                    collectedAudioWhip = collectedAudioWhip,
+                    lastDisplayedBitmap = lastDisplayedBitmap,
+                    telemetryCapReached = telemetryCapReached,
+                    totalDecodedFrames = totalDecodedFrames,
+                    pass0SkippedFrames = pass0SkippedFrames,
+                    poseInferredFrames = poseInferredFrames,
+                    sumPoseMs = sumPoseMs,
+                    sourceFps = sourceFps,
+                    poseStrided = poseStrided,
+                    durationMs = durationMs,
+                    rotationDegrees = rotationDegrees,
+                    lastFrameMs = lastFrameMs,
+                    sidecarDir = sidecarDir,
+                    sidecarFile = sidecarFile,
+                    poseCacheFile = poseCacheFile,
+                    miniVarCacheFile = miniVarCacheFile,
+                    miniVarCollector = miniVarCollector,
+                    miniVarSummary = miniVarSummary,
+                    videoFingerprint = videoFingerprint,
+                    hasMiniVarModels = hasMiniVarModels,
+                    sidecarHit = sidecarHit
+                ),
+                checkActive = { ensureActive() }
+            )
+            miniVarPcmBuf = null
+            analysisSucceeded = true
+            result
+        } finally {
+            for (i in previewBitmaps.indices) {
+                val bmp = previewBitmaps[i]
+                if (bmp != null && (!analysisSucceeded || bmp !== lastDisplayedBitmap)) {
+                    runCatching { if (!bmp.isRecycled) bmp.recycle() }
+                }
+                previewBitmaps[i] = null
+            }
+            if (!analysisSucceeded) {
+                lastDisplayedBitmap?.let { bmp ->
+                    runCatching { if (!bmp.isRecycled) bmp.recycle() }
+                }
+                lastDisplayedBitmap = null
+            }
+            if (!worker0StillRunning) {
+                runCatching { codec?.stop() }
+                runCatching { codec?.release() }
+                runCatching { extractor.release() }
+                poseProvider?.let { activeProvider ->
+                    runCatching {
+                        NativeRuntimeGuard.withNativeLock("STUDIO_POSE_CLOSE") {
+                            activeProvider.close()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+
+    private class StudioDecodeContext(
+        val uri: Uri,
+        val mime: String,
+        val durationMs: Long,
+        val rotationDegrees: Int,
+        val effectiveShuffle: Boolean,
+        val proPrecisionEnabled: Boolean,
+        val flipTtaEnabled: Boolean,
+        val minFrameStepMs: Long,
+        val effectiveInputFps: Float,
+        val isRotated90or270: Boolean,
+        val plannedTurboWorkers: Int,
+        val extractor: MediaExtractor,
+        val codec: MediaCodec,
+        val activePoseProvider: PoseProvider,
+        val fusionEngine: FusionEngine,
+        val beatSyncEngine: BeatSyncEngine,
+        val metricsTracker: MetricsTracker,
+        val miniVarCollector: MiniVarEvidenceCollector,
+        val previewBitmaps: Array<Bitmap?>,
+        val onProgress: (VideoAnalysisProgress) -> Unit,
+        private val getAudioFlux200Hz: () -> List<FluxSample>,
+        private val getHadAudio: () -> Boolean,
+        private val getLastDisplayedBitmap: () -> Bitmap?,
+        private val setLastDisplayedBitmap: (Bitmap?) -> Unit,
+        private val getLastKnownMove: () -> KineticMove,
+        private val getActiveTurboWorkers: () -> Int,
+        private val setActiveTurboWorkers: (Int) -> Unit,
+        private val getPoseInferredFrames: () -> Int,
+        private val setPoseInferredFrames: (Int) -> Unit,
+        private val getSumPoseMs: () -> Float,
+        private val setSumPoseMs: (Float) -> Unit,
+        private val getWorker0StillRunning: () -> Boolean,
+        private val setWorker0StillRunning: (Boolean) -> Unit,
+        private val onCurrentAnalyzingStage: () -> String,
+        private val onEnsureAudioReady: suspend () -> Unit,
+        private val onProcessCompletedFrame: (
+            PoseFrame,
+            ByteArray,
+            Int,
+            Int,
+            Long,
+            Long,
+            Bitmap?,
+            Boolean,
+            Boolean,
+            Boolean,
+            OpticalRopeSignal?
+        ) -> Unit,
+        var totalDecodedFrames: Int,
+        var pass0SkippedFrames: Int,
+        var poseStrided: Boolean,
+        var lastFrameMs: Long,
+        var lastUiEmitWallMs: Long,
+        var lastPreviewBitmapWallMs: Long,
+        var previewBmpSlot: Int,
+        var previewArgbBuffer: IntArray?
+    ) {
+        val audioFlux200Hz: List<FluxSample> get() = getAudioFlux200Hz()
+        val hadAudio: Boolean get() = getHadAudio()
+        var lastDisplayedBitmap: Bitmap?
+            get() = getLastDisplayedBitmap()
+            set(value) = setLastDisplayedBitmap(value)
+        val lastKnownMove: KineticMove get() = getLastKnownMove()
+        var activeTurboWorkers: Int
+            get() = getActiveTurboWorkers()
+            set(value) = setActiveTurboWorkers(value)
+        var poseInferredFrames: Int
+            get() = getPoseInferredFrames()
+            set(value) = setPoseInferredFrames(value)
+        var sumPoseMs: Float
+            get() = getSumPoseMs()
+            set(value) = setSumPoseMs(value)
+        var worker0StillRunning: Boolean
+            get() = getWorker0StillRunning()
+            set(value) = setWorker0StillRunning(value)
+
+        fun currentAnalyzingStage(): String = onCurrentAnalyzingStage()
+
+        suspend fun ensureAudioReady() = onEnsureAudioReady()
+
+        fun processCompletedFrame(
+            poseFrame: PoseFrame,
+            nv21: ByteArray,
+            dsW: Int,
+            dsH: Int,
+            currentMs: Long,
+            prevProcMs: Long,
+            previewBmp: Bitmap?,
+            wantUiEmit: Boolean,
+            isHeartbeat: Boolean = false,
+            resetOpticalPrev: Boolean = false,
+            precomputedRopeSignal: OpticalRopeSignal? = null
+        ) = onProcessCompletedFrame(
+            poseFrame,
+            nv21,
+            dsW,
+            dsH,
+            currentMs,
+            prevProcMs,
+            previewBmp,
+            wantUiEmit,
+            isHeartbeat,
+            resetOpticalPrev,
+            precomputedRopeSignal
+        )
+    }
+
+    private class StudioFinalizeContext(
+        val uri: Uri,
+        val fileName: String,
+        val studioMode: VideoStudioMode,
+        val precisionTier: StudioPrecisionTier,
+        val proPrecisionEnabled: Boolean,
+        val flipTtaEnabled: Boolean,
+        val effectiveShuffle: Boolean,
+        val useHeavyVar: Boolean,
+        var miniVarPcmBuf: FloatArray?,
+        val miniVarPcmLen: Int,
+        val audioFlux200Hz: List<FluxSample>,
+        val audioFlux100Hz: List<FluxSample>,
+        val hadAudio: Boolean,
+        var miniVarAudioFed: Boolean,
+        val wallStartNs: Long,
+        val usedSidecarFastPath: Boolean,
+        val resolvedCaps: PoseCapabilities,
+        val ortIntraThreads: Int,
+        val fusionEngine: FusionEngine,
+        val kineticTrickCoach: KineticTrickCoach,
+        val plyometricAnalyzer: PlyometricAnalyzer,
+        val beatSyncEngine: BeatSyncEngine,
+        val metricsTracker: MetricsTracker,
+        val videoLogger: SessionDiagnosticLogger?,
+        val jumpTimestamps: ArrayList<Long>,
+        val visualPassTimestamps: ArrayList<Long>,
+        val telemetryEvents: ArrayList<VideoTelemetryEvent>,
+        val collectedPoses: ArrayList<PoseFrame>,
+        val collectedFeatures: ArrayList<FeatureFrame>,
+        val collectedAudioWhip: ArrayList<Float>,
+        val lastDisplayedBitmap: Bitmap?,
+        val telemetryCapReached: Boolean,
+        val totalDecodedFrames: Int,
+        val pass0SkippedFrames: Int,
+        val poseInferredFrames: Int,
+        val sumPoseMs: Float,
+        val sourceFps: Float,
+        val poseStrided: Boolean,
+        val durationMs: Long,
+        val rotationDegrees: Int,
+        val lastFrameMs: Long,
+        val sidecarDir: File,
+        val sidecarFile: File,
+        val poseCacheFile: File,
+        val miniVarCacheFile: File,
+        val miniVarCollector: MiniVarEvidenceCollector,
+        var miniVarSummary: MiniVarSummary,
+        val videoFingerprint: VideoContentFingerprint,
+        val hasMiniVarModels: Boolean,
+        val sidecarHit: Boolean
+    )
+
+    private suspend fun runHeavyVarTurbo(ctx: StudioDecodeContext): Boolean = coroutineScope {
+        with(ctx) {
+            var ranParallelTurbo = false
                     val chunks = StudioTurboPolicy.buildTimeChunks(durationMs, plannedTurboWorkers)
                     val extraProviders = ArrayList<StudioPoseProvider>(plannedTurboWorkers - 1)
                     val extraExtractors = ArrayList<MediaExtractor>(plannedTurboWorkers - 1)
@@ -1763,9 +2100,12 @@ class VideoJumpAnalyzer(private val context: Context) {
                             )
                         }
                     }
-                }
+            ranParallelTurbo
+        }
+    }
 
-                if (!ranParallelTurbo) {
+    private suspend fun runHeavyVarSingleWorker(ctx: StudioDecodeContext) {
+        with(ctx) {
                 val idleGate = IdleFrameGate(
                     hadAudio = hadAudio,
                     enabled = true,
@@ -2219,8 +2559,11 @@ class VideoJumpAnalyzer(private val context: Context) {
                 }
                 pass0SkippedFrames = idleGate.totalSkipped
                 poseStrided = strideInterpolator.isStrided
-                }
-            } else {
+        }
+    }
+
+    private suspend fun runFastHybridPass(ctx: StudioDecodeContext) = coroutineScope {
+        with(ctx) {
                 // =========================================================================
                 // FAST HYBRID v18.1: Zero-Copy NV21 -> MlKitFastPoseProvider (No ARGB_8888!)
                 // =========================================================================
@@ -2416,22 +2759,17 @@ class VideoJumpAnalyzer(private val context: Context) {
                     pendingFrame = null
                 }
                 ensureAudioReady()
-            }
+        }
+    }
 
-            // Early native cleanup: release PoseProvider GPU/native buffers BEFORE offline Neural VAR pass!
-            resolvedCaps = activePoseProvider.capabilities
-            runCatching {
-                NativeRuntimeGuard.withNativeLock("STUDIO_POSE_CLOSE") {
-                    activePoseProvider.close()
-                }
-            }
-            poseProvider = null
-            }
-
+    private fun finalizeStudioAnalysis(
+        ctx: StudioFinalizeContext,
+        checkActive: () -> Unit
+    ): VideoAnalysisResult = with(ctx) {
             val finalDur = maxOf(durationMs, lastFrameMs, 1000L)
             metricsTracker.pause(finalDur)
 
-            ensureActive()
+            checkActive()
             // [UI-15] Paket 1: Pro Biomechanical Pose Lock (RTS zero-phase smooth + median bone-length lock + floor clamp)
             if (!usedSidecarFastPath && useHeavyVar && collectedPoses.size >= 2) {
                 val lockedPoses = ProBiomechanicalPoseLock.processVideoSequence(collectedPoses)
@@ -2541,7 +2879,7 @@ class VideoJumpAnalyzer(private val context: Context) {
             var studioOnnxPrimaryLoaded = false
             var onnxInputFeatures: List<FeatureFrame> = collectedFeatures
             var onnxTemporals: List<TemporalOutput> = emptyList()
-            ensureActive()
+            checkActive()
             var studioGlobalGateProb: Float? = null
             val onnxStageStartNs = if (DevBlackBox.isEnabled) System.nanoTime() else 0L
             val biNeuralPreds = if (!effectiveShuffle && useHeavyVar && collectedFeatures.isNotEmpty() &&
@@ -2914,7 +3252,7 @@ class VideoJumpAnalyzer(private val context: Context) {
                 }
 
                 if (!effectiveShuffle) {
-                    ensureActive()
+                    checkActive()
                     val poseSignalProb = if (onnxTemporals.isNotEmpty()) {
                         var sumTop = 0f
                         var cnt = 0
@@ -2966,7 +3304,7 @@ class VideoJumpAnalyzer(private val context: Context) {
                             miniVarCollector.observeAudioEnvelopeFallback(rmsFlux, crest, hadAudio)
                         }
                         val (handleProb, whipProb) = if (calibMeta.miniVarEnabled) {
-                            ensureActive()
+                            checkActive()
                             // [AI-21] Close Studio ONNX (2.5 MB) before loading Mini-VAR Eyes (4.0 MB) on 4 GB RAM devices
                             releaseStudioSession()
                             NativeRuntimeGuard.withNativeLock("STUDIO_MINIVAR_ONNX") {
@@ -3245,35 +3583,7 @@ class VideoJumpAnalyzer(private val context: Context) {
                 debugLogFile = savedLogFile,
                 miniVar = miniVarSummary
             )
-            analysisSucceeded = true
             result
-        } finally {
-            for (i in previewBitmaps.indices) {
-                val bmp = previewBitmaps[i]
-                if (bmp != null && (!analysisSucceeded || bmp !== lastDisplayedBitmap)) {
-                    runCatching { if (!bmp.isRecycled) bmp.recycle() }
-                }
-                previewBitmaps[i] = null
-            }
-            if (!analysisSucceeded) {
-                lastDisplayedBitmap?.let { bmp ->
-                    runCatching { if (!bmp.isRecycled) bmp.recycle() }
-                }
-                lastDisplayedBitmap = null
-            }
-            if (!worker0StillRunning) {
-                runCatching { codec?.stop() }
-                runCatching { codec?.release() }
-                runCatching { extractor.release() }
-                poseProvider?.let { activeProvider ->
-                    runCatching {
-                        NativeRuntimeGuard.withNativeLock("STUDIO_POSE_CLOSE") {
-                            activeProvider.close()
-                        }
-                    }
-                }
-            }
-        }
     }
 
     private fun computePeakHighlightWindow(
