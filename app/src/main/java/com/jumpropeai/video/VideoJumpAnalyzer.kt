@@ -3865,71 +3865,16 @@ class VideoJumpAnalyzer(private val context: Context) {
             fallbackMove: KineticMove,
             cycleDtMs: Long = -1L
         ): KineticMove {
-            val safeFallback = when {
-                cycleDtMs in 1L..579L && fallbackMove == KineticMove.TRIPLE_UNDER -> KineticMove.REGULAR
-                cycleDtMs in 1L..489L && fallbackMove == KineticMove.DOUBLE_UNDER -> KineticMove.REGULAR
-                cycleDtMs in 1L..489L && fallbackMove == KineticMove.DOUBLE_UNDER_CROSS -> KineticMove.REGULAR
-                else -> fallbackMove
-            }
-            if (temporal.isDegradedFallback) return safeFallback
-            val allowTu = cycleDtMs >= 580L
-            val allowDu = cycleDtMs >= 490L
-            val rope = temporal.ropeMultLogits
-            if (rope.size >= 3) {
-                val r0 = if (rope[0].isFinite()) rope[0] else 0f
-                val r1 = if (rope[1].isFinite()) rope[1] else 0f
-                val r2 = if (rope[2].isFinite()) rope[2] else 0f
-                if (allowTu && r2 > 1.2f && r2 >= r1 && r2 >= r0) return KineticMove.TRIPLE_UNDER
-                if (allowDu && r1 > 1.0f && r1 >= r0) return KineticMove.DOUBLE_UNDER
-            }
-            // [v10-M1] Zero-Regression Kinematic Gate:
-            // Untrained ONNX trick heads (ch 5..18) cannot override a REGULAR jump without
-            // physical kinematic confirmation from Pass-1 (safeFallback).
-            if (safeFallback == KineticMove.REGULAR) return KineticMove.REGULAR
-
-            val arm = temporal.armLogits
-            val leg = temporal.legLogits
-            if (arm.size >= 4) {
-                val a0 = if (arm[0].isFinite()) arm[0] else 0f
-                val a1 = if (arm[1].isFinite()) arm[1] else 0f
-                val a2 = if (arm[2].isFinite()) arm[2] else 0f
-                val a3 = if (arm[3].isFinite()) arm[3] else 0f
-                val crossLogit = max(a1, a2)
-                if (crossLogit > 1.1f && crossLogit >= a0 && crossLogit >= a3) {
-                    if (safeFallback == KineticMove.TOAD) return KineticMove.TOAD
-                    if (safeFallback == KineticMove.CRISS_CROSS ||
-                        safeFallback == KineticMove.DOUBLE_UNDER_CROSS
-                    ) {
-                        return KineticMove.CRISS_CROSS
-                    }
-                }
-                if (a3 > 1.1f && a3 >= a0 && safeFallback == KineticMove.SIDE_SWING) {
-                    return KineticMove.SIDE_SWING
-                }
-            }
-            if (leg.size >= 5) {
-                val l0 = if (leg[0].isFinite()) leg[0] else 0f
-                var bestIdx = 0
-                var bestVal = l0
-                for (k in 1..4) {
-                    val v = if (leg[k].isFinite()) leg[k] else Float.NEGATIVE_INFINITY
-                    if (v > bestVal) {
-                        bestVal = v
-                        bestIdx = k
-                    }
-                }
-                if (bestIdx != 0 && bestVal > 1.1f) {
-                    val candidate = when (bestIdx) {
-                        3 -> KineticMove.HEEL_TOE
-                        2 -> KineticMove.HIGH_KNEES
-                        4 -> KineticMove.SKIERS
-                        1 -> KineticMove.BOXER_STEP
-                        else -> KineticMove.REGULAR
-                    }
-                    if (candidate == safeFallback) return candidate
-                }
-            }
-            return safeFallback
+            val moves = KineticMove.entries
+            val ord = com.jumpropeai.nativebridge.JumpvexNativeBridge.resolveStudioOnnxMove(
+                fallbackMoveOrdinal = fallbackMove.ordinal,
+                cycleDtMs = cycleDtMs,
+                isDegradedFallback = temporal.isDegradedFallback,
+                ropeMultLogits = temporal.ropeMultLogits,
+                armLogits = temporal.armLogits,
+                legLogits = temporal.legLogits
+            )
+            return moves[ord.coerceIn(0, moves.size - 1)]
         }
 
         internal fun copyYuv420PlanesToNv21(

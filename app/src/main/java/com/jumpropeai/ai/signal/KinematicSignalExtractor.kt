@@ -117,10 +117,12 @@ class KinematicSignalExtractor {
         var x: Float = 0f,
         var y: Float = 0f,
         var confidence: Float = 0f,
-        var torsoNormalizedZ: Float = 0f
+        var torsoNormalizedZ: Float = 0f,
+        var zValid: Boolean = false
     )
 
     companion object {
+        private val ALL_LANDMARKS: Array<BodyLandmark> = BodyLandmark.entries.toTypedArray()
         const val DISTAL_MIN_CONF = 0.40f
         const val CORE_MIN_CONF = 0.35f
         const val NOMINAL_DT_NS = 33_333_333L
@@ -224,6 +226,14 @@ class KinematicSignalExtractor {
         }
     }
 
+    // [v10-M3] Pre-allocated DirectByteBuffers for Zero-GC Rust Jvf8ExtractorState JNI SSoT
+    private val jvf8StateBuf: ByteBuffer =
+        ByteBuffer.allocateDirect(JumpvexNativeBridge.JVF8_STATE_BYTES).order(ByteOrder.LITTLE_ENDIAN)
+    private val jvf8InBuf: ByteBuffer =
+        ByteBuffer.allocateDirect(JumpvexNativeBridge.JVF8_IN_BYTES).order(ByteOrder.LITTLE_ENDIAN)
+    private val jvf8OutBuf: ByteBuffer =
+        ByteBuffer.allocateDirect(JumpvexNativeBridge.JVF8_OUT_BYTES).order(ByteOrder.LITTLE_ENDIAN)
+
     private var smTorso = 120f
     private var smLeg = 140f
     private var smHipY = 0f
@@ -299,24 +309,25 @@ class KinematicSignalExtractor {
         isFrontFacing = true
     )
 
-    // [SIG-01] Pre-allocated DirectByteBuffer pools for Zero-GC JNI One-Euro filtering (4 foot channels)
-    private val footInBuffers = Array(4) {
-        ByteBuffer.allocateDirect(ONE_EURO_WINDOW * 4).order(ByteOrder.LITTLE_ENDIAN)
-    }
-    private val footOutBuffer: ByteBuffer =
-        ByteBuffer.allocateDirect(ONE_EURO_WINDOW * 4).order(ByteOrder.LITTLE_ENDIAN)
-    private val footCounts = IntArray(4)
+    // [v10-M3] O(1) causal stateful One-Euro Filter per foot slot (JVM fallback matching Rust SSoT)
+    private val footXPrev = FloatArray(4)
+    private val footDxPrev = FloatArray(4)
+    private val footInitialized = BooleanArray(4)
 
     // [AI-20] Pre-allocated Zero-GC dropout slot pool (eliminates LandmarkPoint heap allocation)
     private val gatedPool = Array(BodyLandmark.entries.size) { MutableLandmarkSlot() }
     private val lastValidY = FloatArray(BodyLandmark.entries.size)
     private val lastValidX = FloatArray(BodyLandmark.entries.size)
     private val lastValidZ = FloatArray(BodyLandmark.entries.size)
+    private val lastValidZOk = BooleanArray(BodyLandmark.entries.size)
     private val hasLastValid = BooleanArray(BodyLandmark.entries.size)
     private val dropoutFrames = IntArray(BodyLandmark.entries.size)
 
     @Synchronized
     fun reset() {
+        for (off in 0 until JumpvexNativeBridge.JVF8_STATE_BYTES step 8) {
+            jvf8StateBuf.putLong(off, 0L)
+        }
         smTorso = 120f
         smLeg = 140f
         smHipY = 0f
@@ -363,7 +374,10 @@ class KinematicSignalExtractor {
         prevGridTimestampNs = Long.MIN_VALUE
         prevChannels.fill(0f)
         resampleScratch.fill(0f)
-        footCounts.fill(0)
+        footXPrev.fill(0f)
+        footDxPrev.fill(0f)
+        footInitialized.fill(false)
+        lastValidZOk.fill(false)
         hasLastValid.fill(false)
         dropoutFrames.fill(0)
     }
@@ -418,6 +432,96 @@ class KinematicSignalExtractor {
         val effH = max(frame.imageHeight, 1).toFloat()
         val has3D = frame.capabilities.hasWorld3D
 
+        if (JumpvexNativeBridge.isAvailable()) {
+            jvf8InBuf.putLong(JumpvexNativeBridge.JVF8_IN_TIMESTAMP_NS_OFFSET, timestampNs)
+            jvf8InBuf.putInt(JumpvexNativeBridge.JVF8_IN_IMAGE_WIDTH_OFFSET, frame.imageWidth)
+            jvf8InBuf.putInt(JumpvexNativeBridge.JVF8_IN_IMAGE_HEIGHT_OFFSET, frame.imageHeight)
+            val inFlags = (if (has3D) JumpvexNativeBridge.JVF8_IN_FLAG_HAS_WORLD_3D else 0) or
+                JumpvexNativeBridge.JVF8_IN_FLAG_Z_IS_TORSO_NORMALIZED
+            jvf8InBuf.putInt(JumpvexNativeBridge.JVF8_IN_FLAGS_OFFSET, inFlags)
+            jvf8InBuf.putFloat(JumpvexNativeBridge.JVF8_IN_AUDIO_WHIP_OFFSET, audioHpssWhipFlux)
+            jvf8InBuf.putFloat(JumpvexNativeBridge.JVF8_IN_AUDIO_MAD_Z_OFFSET, audioLocalMadZ)
+            jvf8InBuf.putFloat(JumpvexNativeBridge.JVF8_IN_OPTICAL_ENERGY_OFFSET, opticalKneeAnkleEnergy)
+
+            var presentMask = 0
+            for (i in 0 until JumpvexNativeBridge.JVF8_NUM_LANDMARKS) {
+                val base = JumpvexNativeBridge.JVF8_IN_LANDMARKS_OFFSET + i * 16
+                val p = frame.landmarks[ALL_LANDMARKS[i]]
+                if (p != null) {
+                    presentMask = presentMask or (1 shl i)
+                    jvf8InBuf.putFloat(base, p.x)
+                    jvf8InBuf.putFloat(base + 4, p.y)
+                    jvf8InBuf.putFloat(base + 8, p.torsoNormalizedZ)
+                    jvf8InBuf.putFloat(base + 12, p.confidence)
+                } else {
+                    jvf8InBuf.putFloat(base, 0f)
+                    jvf8InBuf.putFloat(base + 4, 0f)
+                    jvf8InBuf.putFloat(base + 8, 0f)
+                    jvf8InBuf.putFloat(base + 12, 0f)
+                }
+            }
+            jvf8InBuf.putInt(JumpvexNativeBridge.JVF8_IN_PRESENT_MASK_OFFSET, presentMask)
+            jvf8InBuf.putInt(36, 0)
+
+            if (JumpvexNativeBridge.extractJvf8StepDirect(jvf8StateBuf, jvf8InBuf, jvf8OutBuf)) {
+                for (i in 0 until FeatureFrame.NUM_CHANNELS) {
+                    ch[i] = jvf8OutBuf.getFloat(i * 4)
+                }
+                val outScale = jvf8OutBuf.getFloat(JumpvexNativeBridge.JVF8_OUT_TORSO_SCALE_OFFSET)
+                val outLegScale = jvf8OutBuf.getFloat(JumpvexNativeBridge.JVF8_OUT_LEG_SCALE_OFFSET)
+                val outMeanDistal = jvf8OutBuf.getFloat(JumpvexNativeBridge.JVF8_OUT_MEAN_DISTAL_CONF_OFFSET)
+                lastDtSec = jvf8OutBuf.getFloat(JumpvexNativeBridge.JVF8_OUT_LAST_DT_SEC_OFFSET)
+                hipVelocityNormPerSec = jvf8OutBuf.getFloat(JumpvexNativeBridge.JVF8_OUT_HIP_VEL_OFFSET)
+                hipAccelNormPerSec2 = jvf8OutBuf.getFloat(JumpvexNativeBridge.JVF8_OUT_HIP_ACCEL_OFFSET)
+                ankleVelocityNormPerSec = jvf8OutBuf.getFloat(JumpvexNativeBridge.JVF8_OUT_ANKLE_VEL_OFFSET)
+                ankleAccelNormPerSec2 = jvf8OutBuf.getFloat(JumpvexNativeBridge.JVF8_OUT_ANKLE_ACCEL_OFFSET)
+                ankleJerkNormPerSec3 = jvf8OutBuf.getFloat(JumpvexNativeBridge.JVF8_OUT_ANKLE_JERK_OFFSET)
+                landingAsymmetryNorm = jvf8OutBuf.getFloat(JumpvexNativeBridge.JVF8_OUT_LANDING_ASYM_OFFSET)
+                wristZOffsetNorm = jvf8OutBuf.getFloat(JumpvexNativeBridge.JVF8_OUT_WRIST_Z_OFFSET)
+                val outFlags = jvf8OutBuf.getInt(JumpvexNativeBridge.JVF8_OUT_FLAGS_OFFSET)
+                val outHas3D = (outFlags and JumpvexNativeBridge.JVF8_OUT_FLAG_HAS_WORLD_3D) != 0
+                val outFront = (outFlags and JumpvexNativeBridge.JVF8_OUT_FLAG_IS_FRONT_FACING) != 0
+                val outTrip = (outFlags and JumpvexNativeBridge.JVF8_OUT_FLAG_IS_TRIP_JERK) != 0
+                val outWalk = (outFlags and JumpvexNativeBridge.JVF8_OUT_FLAG_IS_WALKING_STEP) != 0
+
+                lastTorsoScalePx = outScale
+                lastLegScalePx = outLegScale
+                lastHasWorld3D = outHas3D
+                lastIsFrontFacing = outFront
+                isTripDetectedByJerk = outTrip
+                isWalkingStepSuspected = outWalk
+
+                if (outputFrame != null) {
+                    outputFrame.timestampMs = frame.timestampMs
+                    outputFrame.torsoScalePx = outScale
+                    outputFrame.legScalePx = outLegScale
+                    outputFrame.meanDistalConf = outMeanDistal
+                    outputFrame.hasWorld3D = outHas3D
+                    outputFrame.isFrontFacing = outFront
+                    outputFrame.ankleJerkNormPerSec3 = ankleJerkNormPerSec3
+                    outputFrame.landingAsymmetryNorm = landingAsymmetryNorm
+                    outputFrame.isTripJerkFlag = outTrip
+                    outputFrame.isWalkingStepFlag = outWalk
+                    outputFrame.wristZOffsetNorm = wristZOffsetNorm
+                    return outputFrame
+                }
+                return FeatureFrame(
+                    timestampMs = frame.timestampMs,
+                    channels = ch,
+                    torsoScalePx = outScale,
+                    legScalePx = outLegScale,
+                    meanDistalConf = outMeanDistal,
+                    hasWorld3D = outHas3D,
+                    isFrontFacing = outFront,
+                    ankleJerkNormPerSec3 = ankleJerkNormPerSec3,
+                    landingAsymmetryNorm = landingAsymmetryNorm,
+                    isTripJerkFlag = outTrip,
+                    isWalkingStepFlag = outWalk,
+                    wristZOffsetNorm = wristZOffsetNorm
+                )
+            }
+        }
+
         val lSh = gated(frame, BodyLandmark.LEFT_SHOULDER, CORE_MIN_CONF)
         val rSh = gated(frame, BodyLandmark.RIGHT_SHOULDER, CORE_MIN_CONF)
         val lHip = gated(frame, BodyLandmark.LEFT_HIP, CORE_MIN_CONF)
@@ -435,11 +539,13 @@ class KinematicSignalExtractor {
         val lWrist = gated(frame, BodyLandmark.LEFT_WRIST, DISTAL_MIN_CONF)
         val rWrist = gated(frame, BodyLandmark.RIGHT_WRIST, DISTAL_MIN_CONF)
 
-        // [SIG-01] Adaptive One-Euro Filter on foot keypoints (Zero-GC DirectByteBuffer pool)
+        // [SIG-01] O(1) causal stateful One-Euro Filter on foot keypoints (matching Rust Jvf8ExtractorState)
         val filterDtSec = if (lastTimestampNs != Long.MIN_VALUE) {
             val dtNs = timestampNs - lastTimestampNs
             if (dtNs >= MAX_DERIVATIVE_DT_NS || dtNs <= 0L) {
-                footCounts.fill(0)
+                footXPrev.fill(0f)
+                footDxPrev.fill(0f)
+                footInitialized.fill(false)
                 if (dtNs >= 2_000_000_000L || dtNs <= 0L) {
                     hasBaseline = false
                 }
@@ -449,7 +555,7 @@ class KinematicSignalExtractor {
                 emaHipVx2 = 0f
                 emaHipVy2 = 0f
             }
-            if (dtNs in 1L until MAX_DERIVATIVE_DT_NS) dtNs * 1e-9f else NOMINAL_DT_SEC
+            if (dtNs in 1L until MAX_DERIVATIVE_DT_NS) (dtNs.toDouble() * 1e-9).toFloat() else NOMINAL_DT_SEC
         } else {
             NOMINAL_DT_SEC
         }
@@ -508,8 +614,8 @@ class KinematicSignalExtractor {
         ch[10] = if (lWrist != null && rWrist != null) (abs(lWrist.x - rWrist.x) / shSpan).coerceIn(0f, 3.5f) else 1f
         // Signed wrist crossing: < 0 means wrists crossed past midline relative to shoulder orientation
         ch[11] = if (lWrist != null && rWrist != null) (((rWrist.x - lWrist.x) * shSign) / shSpan).coerceIn(-2.5f, 2.5f) else 1f
-        // Torso-normalized Z difference (explicitly 0f when hasWorld3D == false)
-        ch[12] = if (has3D && lWrist != null && rWrist != null) {
+        // Torso-normalized Z difference (explicitly 0f when hasWorld3D == false or Z is non-finite)
+        ch[12] = if (has3D && lWrist != null && rWrist != null && lWrist.zValid && rWrist.zValid) {
             val diffZ = lWrist.torsoNormalizedZ - rWrist.torsoNormalizedZ
             if (diffZ.isFinite()) diffZ.coerceIn(-2.5f, 2.5f) else 0f
         } else 0f
@@ -565,7 +671,7 @@ class KinematicSignalExtractor {
             ch[20] = 0f
             ch[21] = 0f
         }
-        // ch22 (`comVertKeRatio`): pure 2D vertical-to-total hip KE ratio [0..1] via 15-frame EMA (alpha=0.125)
+        // ch22 (`comVertKeRatio`): dt-invariant pure 2D vertical-to-total hip KE ratio [0..1] (tau=0.2498s -> 0.125 @ 30 FPS)
         // ch23 (`elbowRelShoulderY`): pure 2D mean elbow vertical drop below shoulder normalized by torso scale [-2.0..2.5]
         val hipMidX = when {
             lHip != null && rHip != null -> 0.5f * (lHip.x + rHip.x)
@@ -577,8 +683,9 @@ class KinematicSignalExtractor {
             val dxHip = (hipMidX - prevHipMidX) / scale
             val dyHip = (hipMidY - prevHipMidY) / scale
             if (dxHip.isFinite() && dyHip.isFinite()) {
-                emaHipVx2 = emaHipVx2 * 0.875f + (dxHip * dxHip) * 0.125f
-                emaHipVy2 = emaHipVy2 * 0.875f + (dyHip * dyHip) * 0.125f
+                val aKe = (1.0 - kotlin.math.exp((-filterDtSec.toDouble() / 0.2498))).toFloat().coerceIn(0.01f, 0.90f)
+                emaHipVx2 = emaHipVx2 * (1f - aKe) + (dxHip * dxHip) * aKe
+                emaHipVy2 = emaHipVy2 * (1f - aKe) + (dyHip * dyHip) * aKe
                 val keRatio = emaHipVy2 / (emaHipVy2 + emaHipVx2 + 1e-6f)
                 ch[22] = if (keRatio.isFinite()) keRatio.coerceIn(0f, 1.0f) else 0f
             } else {
@@ -619,7 +726,7 @@ class KinematicSignalExtractor {
         if (lastTimestampNs != Long.MIN_VALUE) {
             val dtNs = timestampNs - lastTimestampNs
             if (dtNs in 1L until MAX_DERIVATIVE_DT_NS) {
-                val dtSec = dtNs * 1e-9f
+                val dtSec = (dtNs.toDouble() * 1e-9).toFloat()
                 pushSgHistory(ch[0], ankMidNorm, ch[2], ch[3])
                 val useSg = sgCount >= SG_WINDOW && dtSec in 0.015f..0.080f
                 val rawHipVel = if (useSg) sgVelocity5(sgHipHist, dtSec) else (ch[0] - prevHipNorm) / dtSec
@@ -692,8 +799,10 @@ class KinematicSignalExtractor {
         isTripDetectedByJerk = tripFlag
         isWalkingStepSuspected = walkFlag
 
-        val rawWristZOffset = if (has3D && lWrist != null && rWrist != null) {
-            val hipMidZ = avg2(lHip?.torsoNormalizedZ, rHip?.torsoNormalizedZ, 0f)
+        val rawWristZOffset = if (has3D && lWrist != null && rWrist != null && lWrist.zValid && rWrist.zValid) {
+            val lHipZ = if (lHip != null && lHip.zValid) lHip.torsoNormalizedZ else null
+            val rHipZ = if (rHip != null && rHip.zValid) rHip.torsoNormalizedZ else null
+            val hipMidZ = avg2(lHipZ, rHipZ, 0f)
             val behindHipZ = max(lWrist.torsoNormalizedZ - hipMidZ, rWrist.torsoNormalizedZ - hipMidZ)
             if (behindHipZ.isFinite()) behindHipZ.coerceIn(-2.5f, 2.5f) else 0f
         } else {
@@ -815,16 +924,19 @@ class KinematicSignalExtractor {
         val slot = gatedPool[idx]
         val p = frame.landmarks[lm]
         if (p != null && p.confidence >= minConf && p.x.isFinite() && p.y.isFinite()) {
-            val safeZ = if (p.torsoNormalizedZ.isFinite()) p.torsoNormalizedZ else 0f
+            val zOk = p.torsoNormalizedZ.isFinite()
+            val safeZ = if (zOk) p.torsoNormalizedZ else 0f
             lastValidX[idx] = p.x
             lastValidY[idx] = p.y
             lastValidZ[idx] = safeZ
+            lastValidZOk[idx] = zOk
             hasLastValid[idx] = true
             dropoutFrames[idx] = 0
             slot.x = p.x
             slot.y = p.y
             slot.confidence = p.confidence
             slot.torsoNormalizedZ = safeZ
+            slot.zValid = zOk
             return slot
         }
         // [AI-20] Zero-GC single-frame dropout hold using pre-allocated slot pool
@@ -834,6 +946,7 @@ class KinematicSignalExtractor {
             slot.y = lastValidY[idx]
             slot.confidence = minConf
             slot.torsoNormalizedZ = lastValidZ[idx]
+            slot.zValid = lastValidZOk[idx]
             return slot
         }
         return null
@@ -864,29 +977,29 @@ class KinematicSignalExtractor {
         if (!rawY.isFinite()) return 0f
         val safeY = if (abs(rawY) < 1e-12f) 0f else rawY
         val safeDt = if (dtSec.isFinite() && dtSec > 1e-6f) dtSec else NOMINAL_DT_SEC
-        val inBuf = footInBuffers[slot]
-        var count = footCounts[slot]
-        if (count < ONE_EURO_WINDOW) {
-            inBuf.putFloat(count * 4, safeY)
-            count++
-            footCounts[slot] = count
-        } else {
-            for (i in 0 until ONE_EURO_WINDOW - 1) {
-                inBuf.putFloat(i * 4, inBuf.getFloat((i + 1) * 4))
-            }
-            inBuf.putFloat((ONE_EURO_WINDOW - 1) * 4, safeY)
+        if (!footInitialized[slot]) {
+            footXPrev[slot] = safeY
+            footDxPrev[slot] = 0f
+            footInitialized[slot] = true
+            return safeY
         }
-        val ok = JumpvexNativeBridge.filterSeriesDirect(
-            inputDirect = inBuf,
-            outputDirect = footOutBuffer,
-            count = count,
-            dtSec = safeDt,
-            minCutoff = ONE_EURO_MIN_CUTOFF,
-            beta = ONE_EURO_BETA,
-            dCutoff = ONE_EURO_D_CUTOFF
-        )
-        if (!ok) return safeY
-        val filtered = footOutBuffer.getFloat((count - 1) * 4)
-        return if (filtered.isFinite()) filtered else safeY
+        val tau = (2.0 * Math.PI).toFloat()
+        val rD = tau * ONE_EURO_D_CUTOFF * safeDt
+        val aD = rD / (rD + 1.0f)
+        val dx = (safeY - footXPrev[slot]) / safeDt
+        val edxRaw = aD * dx + (1.0f - aD) * footDxPrev[slot]
+        val edx = if (abs(edxRaw) < 1e-12f) 0f else edxRaw
+        val cutoff = ONE_EURO_MIN_CUTOFF + ONE_EURO_BETA * abs(edx)
+        val rX = tau * cutoff * safeDt
+        val aX = rX / (rX + 1.0f)
+        val xHatRaw = aX * safeY + (1.0f - aX) * footXPrev[slot]
+        val xHat = if (abs(xHatRaw) < 1e-12f) 0f else xHatRaw
+        return if (xHat.isFinite() && edx.isFinite()) {
+            footXPrev[slot] = xHat
+            footDxPrev[slot] = edx
+            xHat
+        } else {
+            footXPrev[slot]
+        }
     }
 }

@@ -3,8 +3,8 @@ package com.jumpropeai.ai
 import com.jumpropeai.ai.trick.MultFactor
 import com.jumpropeai.ai.trick.TrickClassifier
 import com.jumpropeai.audio.FluxSample
+import com.jumpropeai.nativebridge.JumpvexNativeBridge
 import kotlin.math.abs
-import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -402,17 +402,30 @@ class KineticTrickCoach {
             0f
         }
 
-        // [AI-20] 2D-Live EB (Behind-the-Back Cross) geometry proxy
+        // [AI-20] 2D-Live EB (Behind-the-Back Cross) geometry proxy backed by Rust SSoT
         val eb2dCandidate = if (isFrontFacing && shoulderSpan >= torsoH * 0.55f && lWrist != null && rWrist != null && shoulderSpan > 1e-3f) {
-            val wristSpanNorm = abs(lWrist.x - rWrist.x) / shoulderSpan
-            val bothSameSide = (lWrist.x > hipMidX && rWrist.x > hipMidX) ||
-                (lWrist.x < hipMidX && rWrist.x < hipMidX)
-            val nearHipHeight = abs(lWrist.y - hipMidY) <= torsoH * TrickClassifier.EB_2D_MAX_WRIST_HIP_DY_NORM &&
-                abs(rWrist.y - hipMidY) <= torsoH * TrickClassifier.EB_2D_MAX_WRIST_HIP_DY_NORM
-            val leftBehind = isArmTuckedBehindHip2D(lShoulder, lElbow, lWrist, hipMidX, torsoH)
-            val rightBehind = isArmTuckedBehindHip2D(rShoulder, rElbow, rWrist, hipMidX, torsoH)
-            bothSameSide && wristSpanNorm < TrickClassifier.EB_2D_MAX_WRIST_SPAN_NORM &&
-                nearHipHeight && (leftBehind || rightBehind)
+            JumpvexNativeBridge.evaluateEb2dGeometry(
+                yawOrFrontOk = true,
+                allowOcclusionFallback = false,
+                lShX = lShoulder.x,
+                lShY = lShoulder.y,
+                lElbX = lElbow?.x ?: Float.NaN,
+                lElbY = lElbow?.y ?: Float.NaN,
+                lWrX = lWrist.x,
+                lWrY = lWrist.y,
+                lWrConf = lWrist.confidence,
+                rShX = rShoulder.x,
+                rShY = rShoulder.y,
+                rElbX = rElbow?.x ?: Float.NaN,
+                rElbY = rElbow?.y ?: Float.NaN,
+                rWrX = rWrist.x,
+                rWrY = rWrist.y,
+                rWrConf = rWrist.confidence,
+                hipMidX = hipMidX,
+                hipMidY = hipMidY,
+                torsoScale = torsoH,
+                wristSpanNorm = abs(lWrist.x - rWrist.x) / shoulderSpan
+            )
         } else {
             false
         }
@@ -762,27 +775,6 @@ class KineticTrickCoach {
             moveCounts = cachedMoveCounts,
             comboCount = comboCount
         )
-    }
-
-    private fun isArmTuckedBehindHip2D(
-        shoulder: LandmarkPoint,
-        elbow: LandmarkPoint?,
-        wrist: LandmarkPoint,
-        hipMidX: Float,
-        torsoH: Float
-    ): Boolean {
-        if (elbow == null) return false
-        val upperArmLen = hypot((elbow.x - shoulder.x).toDouble(), (elbow.y - shoulder.y).toDouble()).toFloat()
-        val forearmLen = hypot((wrist.x - elbow.x).toDouble(), (wrist.y - elbow.y).toDouble()).toFloat()
-        if (upperArmLen < torsoH * 0.15f) return false
-        val foreshortened = (forearmLen / max(upperArmLen, 1e-3f)) <= TrickClassifier.EB_2D_FORESHORTEN_RATIO_MAX
-        val shoulderSide = shoulder.x - hipMidX
-        val wristSide = wrist.x - hipMidX
-        val crossedBehindMidline = (shoulderSide * wristSide) < 0f &&
-            abs(wristSide) >= torsoH * 0.12f &&
-            abs(wristSide) <= torsoH * 0.65f
-        val elbowNearTorso = abs(elbow.x - hipMidX) <= torsoH * 0.55f
-        return foreshortened && crossedBehindMidline && elbowNearTorso
     }
 
     private fun evaluateHeelToeFrame(hasBothFeet: Boolean, lFootPitch: Float, rFootPitch: Float): Boolean {

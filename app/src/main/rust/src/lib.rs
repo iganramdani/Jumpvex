@@ -3495,6 +3495,2632 @@ pub fn decode_offline_viterbi_dp(
     total_written
 }
 
+// ============================================================================
+// v10-M3 Priority 1: Full 24-ch JVF8 Kinematic Signal Extractor SSoT
+// ============================================================================
+pub const JVF8_NUM_LANDMARKS: usize = 17;
+pub const JVF8_NUM_CHANNELS: usize = 24;
+pub const JVF8_STATE_BYTES: usize = 512;
+pub const JVF8_IN_BYTES: usize = 312;
+pub const JVF8_OUT_BYTES: usize = 160;
+const JVF8_STATE_MAGIC: u32 = 0x4A56_4638; // "JVF8"
+
+const JVF8_MIN_TORSO_PX: f32 = 24.0;
+const JVF8_DISTAL_MIN_CONF: f32 = 0.40;
+const JVF8_CORE_MIN_CONF: f32 = 0.35;
+const JVF8_NOMINAL_DT_SEC: f32 = 1.0 / 30.0;
+const JVF8_MAX_DERIVATIVE_DT_NS: i128 = 500_000_000;
+const JVF8_BASELINE_RESET_DT_NS: i128 = 2_000_000_000;
+const JVF8_ONE_EURO_MIN_CUTOFF: f32 = 1.2;
+const JVF8_ONE_EURO_BETA: f32 = 0.05;
+const JVF8_ONE_EURO_D_CUTOFF: f32 = 1.0;
+const JVF8_SG_WINDOW: usize = 5;
+
+const JVF8_MAX_JERK_ABS: f32 = 20_000.0;
+const JVF8_TRIP_JERK_THRESHOLD: f32 = 4_500.0;
+const JVF8_TRIP_ASYMMETRY_THRESHOLD: f32 = 0.35;
+const JVF8_TRIP_CATASTROPHIC_JERK_THRESHOLD: f32 = 8_500.0;
+const JVF8_TRIP_CATASTROPHIC_ACCEL_MAX: f32 = -160.0;
+const JVF8_WALKING_ANKLE_ASYM_MIN: f32 = 0.20;
+const JVF8_WALKING_MAX_HIP_LIFT: f32 = 0.045;
+const JVF8_WALKING_MAX_HIP_VEL: f32 = 0.95;
+const JVF8_WALKING_MAX_ANKLE_VEL: f32 = 2.4;
+const JVF8_WALKING_PLANTED_ANKLE_MAX: f32 = 0.025;
+
+const LM_LEFT_SHOULDER: usize = 1;
+const LM_RIGHT_SHOULDER: usize = 2;
+const LM_LEFT_ELBOW: usize = 3;
+const LM_RIGHT_ELBOW: usize = 4;
+const LM_LEFT_WRIST: usize = 5;
+const LM_RIGHT_WRIST: usize = 6;
+const LM_LEFT_HIP: usize = 7;
+const LM_RIGHT_HIP: usize = 8;
+const LM_LEFT_KNEE: usize = 9;
+const LM_RIGHT_KNEE: usize = 10;
+const LM_LEFT_ANKLE: usize = 11;
+const LM_RIGHT_ANKLE: usize = 12;
+const LM_LEFT_HEEL: usize = 13;
+const LM_RIGHT_HEEL: usize = 14;
+const LM_LEFT_FOOT_INDEX: usize = 15;
+const LM_RIGHT_FOOT_INDEX: usize = 16;
+
+#[derive(Clone, Copy, Debug)]
+struct GatedLandmark {
+    x: f32,
+    y: f32,
+    z: f32,
+    z_valid: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Jvf8StepInput {
+    pub timestamp_ns: i64,
+    pub image_width: i32,
+    pub image_height: i32,
+    pub has_world_3d: bool,
+    pub z_is_torso_normalized: bool,
+    pub audio_hpss_whip_flux: f32,
+    pub audio_local_mad_z: f32,
+    pub optical_knee_ankle_energy: f32,
+    pub present_mask: u32,
+    pub landmarks_xyzc: [[f32; 4]; JVF8_NUM_LANDMARKS],
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Jvf8StepOutput {
+    pub channels: [f32; JVF8_NUM_CHANNELS],
+    pub torso_scale_px: f32,
+    pub leg_scale_px: f32,
+    pub mean_distal_conf: f32,
+    pub last_dt_sec: f32,
+    pub hip_velocity_norm_per_sec: f32,
+    pub hip_accel_norm_per_sec2: f32,
+    pub ankle_velocity_norm_per_sec: f32,
+    pub ankle_accel_norm_per_sec2: f32,
+    pub ankle_jerk_norm_per_sec3: f32,
+    pub landing_asymmetry_norm: f32,
+    pub wrist_z_offset_norm: f32,
+    pub has_world_3d: bool,
+    pub is_front_facing: bool,
+    pub is_trip_jerk_flag: bool,
+    pub is_walking_step_flag: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct Jvf8ExtractorState {
+    pub sm_torso: f32,
+    pub sm_leg: f32,
+    pub sm_hip_y: f32,
+    pub sm_shoulder_y: f32,
+    pub sm_ankle_y: f32,
+    pub prev_ank_mid_y: f32,
+    pub prev_hip_mid_x: f32,
+    pub prev_hip_mid_y: f32,
+    pub ema_hip_vx2: f32,
+    pub ema_hip_vy2: f32,
+    pub has_baseline: bool,
+    pub has_last_timestamp: bool,
+    pub has_prev_ank_mid_y: bool,
+    pub has_prev_hip_mid: bool,
+    pub last_timestamp_ns: i64,
+    pub prev_hip_norm: f32,
+    pub prev_ankle_norm: f32,
+    pub prev_hip_vel: f32,
+    pub prev_ankle_vel: f32,
+    pub prev_left_ankle_norm: f32,
+    pub prev_right_ankle_norm: f32,
+    pub prev_left_ankle_vel: f32,
+    pub prev_right_ankle_vel: f32,
+    pub prev_ankle_accel: f32,
+    pub derivative_frame_count: u32,
+    pub sg_hip_hist: [f32; JVF8_SG_WINDOW],
+    pub sg_ank_hist: [f32; JVF8_SG_WINDOW],
+    pub sg_l_ank_hist: [f32; JVF8_SG_WINDOW],
+    pub sg_r_ank_hist: [f32; JVF8_SG_WINDOW],
+    pub sg_count: usize,
+    pub last_dt_sec: f32,
+    pub foot_filters: [OneEuroFilter; 4],
+    pub last_valid_x: [f32; JVF8_NUM_LANDMARKS],
+    pub last_valid_y: [f32; JVF8_NUM_LANDMARKS],
+    pub last_valid_z: [f32; JVF8_NUM_LANDMARKS],
+    pub last_valid_z_ok: [bool; JVF8_NUM_LANDMARKS],
+    pub has_last_valid: [bool; JVF8_NUM_LANDMARKS],
+    pub dropout_frames: [u32; JVF8_NUM_LANDMARKS],
+}
+
+impl Default for Jvf8ExtractorState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Jvf8ExtractorState {
+    pub const fn new() -> Self {
+        let f = OneEuroFilter::new(
+            JVF8_ONE_EURO_MIN_CUTOFF,
+            JVF8_ONE_EURO_BETA,
+            JVF8_ONE_EURO_D_CUTOFF,
+        );
+        Self {
+            sm_torso: 120.0,
+            sm_leg: 140.0,
+            sm_hip_y: 0.0,
+            sm_shoulder_y: 0.0,
+            sm_ankle_y: 0.0,
+            prev_ank_mid_y: 0.0,
+            prev_hip_mid_x: 0.0,
+            prev_hip_mid_y: 0.0,
+            ema_hip_vx2: 0.0,
+            ema_hip_vy2: 0.0,
+            has_baseline: false,
+            has_last_timestamp: false,
+            has_prev_ank_mid_y: false,
+            has_prev_hip_mid: false,
+            last_timestamp_ns: 0,
+            prev_hip_norm: 0.0,
+            prev_ankle_norm: 0.0,
+            prev_hip_vel: 0.0,
+            prev_ankle_vel: 0.0,
+            prev_left_ankle_norm: 0.0,
+            prev_right_ankle_norm: 0.0,
+            prev_left_ankle_vel: 0.0,
+            prev_right_ankle_vel: 0.0,
+            prev_ankle_accel: 0.0,
+            derivative_frame_count: 0,
+            sg_hip_hist: [0.0; JVF8_SG_WINDOW],
+            sg_ank_hist: [0.0; JVF8_SG_WINDOW],
+            sg_l_ank_hist: [0.0; JVF8_SG_WINDOW],
+            sg_r_ank_hist: [0.0; JVF8_SG_WINDOW],
+            sg_count: 0,
+            last_dt_sec: JVF8_NOMINAL_DT_SEC,
+            foot_filters: [f, f, f, f],
+            last_valid_x: [0.0; JVF8_NUM_LANDMARKS],
+            last_valid_y: [0.0; JVF8_NUM_LANDMARKS],
+            last_valid_z: [0.0; JVF8_NUM_LANDMARKS],
+            last_valid_z_ok: [false; JVF8_NUM_LANDMARKS],
+            has_last_valid: [false; JVF8_NUM_LANDMARKS],
+            dropout_frames: [0; JVF8_NUM_LANDMARKS],
+        }
+    }
+
+    pub fn reset(&mut self) {
+        *self = Self::new();
+    }
+
+    #[inline]
+    fn sanitize_f32(v: f32, default_val: f32) -> f32 {
+        if v.is_finite() {
+            flush_denormal(v)
+        } else {
+            default_val
+        }
+    }
+
+    #[inline]
+    fn clamp_finite(v: f32, lo: f32, hi: f32, fallback: f32) -> f32 {
+        if v.is_finite() {
+            flush_denormal(v.clamp(lo, hi))
+        } else {
+            fallback
+        }
+    }
+
+    #[inline]
+    fn avg2_opt(a: Option<f32>, b: Option<f32>, fallback: f32) -> f32 {
+        match (a, b) {
+            (Some(va), Some(vb)) => 0.5 * (va + vb),
+            (Some(va), None) => va,
+            (None, Some(vb)) => vb,
+            (None, None) => fallback,
+        }
+    }
+
+    #[inline]
+    fn knee_flexion_rad(
+        hip: Option<GatedLandmark>,
+        knee: Option<GatedLandmark>,
+        ankle: Option<GatedLandmark>,
+    ) -> f32 {
+        let (Some(h), Some(k), Some(a)) = (hip, knee, ankle) else {
+            return 0.0;
+        };
+        let ax = (h.x - k.x) as f64;
+        let ay = (h.y - k.y) as f64;
+        let bx = (a.x - k.x) as f64;
+        let by = (a.y - k.y) as f64;
+        let mag = ax.hypot(ay) * bx.hypot(by);
+        if !mag.is_finite() || mag < 1e-4 {
+            return 0.0;
+        }
+        let cos_theta = ((ax * bx + ay * by) / mag).clamp(-1.0, 1.0);
+        let inner_angle = cos_theta.acos() as f32;
+        Self::clamp_finite(PI - inner_angle, 0.0, 2.6, 0.0)
+    }
+
+    #[inline]
+    fn sg_velocity_5(hist: &[f32; JVF8_SG_WINDOW], dt_sec: f32) -> f32 {
+        (26.0 * hist[0] - 27.0 * hist[1] - 40.0 * hist[2] - 13.0 * hist[3] + 54.0 * hist[4])
+            / (70.0 * dt_sec)
+    }
+
+    fn push_sg_history(&mut self, hip_val: f32, ank_val: f32, l_ank_val: f32, r_ank_val: f32) {
+        if self.sg_count < JVF8_SG_WINDOW {
+            let idx = self.sg_count;
+            self.sg_hip_hist[idx] = hip_val;
+            self.sg_ank_hist[idx] = ank_val;
+            self.sg_l_ank_hist[idx] = l_ank_val;
+            self.sg_r_ank_hist[idx] = r_ank_val;
+            self.sg_count += 1;
+        } else {
+            for i in 0..(JVF8_SG_WINDOW - 1) {
+                self.sg_hip_hist[i] = self.sg_hip_hist[i + 1];
+                self.sg_ank_hist[i] = self.sg_ank_hist[i + 1];
+                self.sg_l_ank_hist[i] = self.sg_l_ank_hist[i + 1];
+                self.sg_r_ank_hist[i] = self.sg_r_ank_hist[i + 1];
+            }
+            self.sg_hip_hist[JVF8_SG_WINDOW - 1] = hip_val;
+            self.sg_ank_hist[JVF8_SG_WINDOW - 1] = ank_val;
+            self.sg_l_ank_hist[JVF8_SG_WINDOW - 1] = l_ank_val;
+            self.sg_r_ank_hist[JVF8_SG_WINDOW - 1] = r_ank_val;
+        }
+    }
+
+    fn gated(&mut self, inp: &Jvf8StepInput, lm_idx: usize, min_conf: f32) -> Option<GatedLandmark> {
+        let present = (inp.present_mask & (1u32 << lm_idx)) != 0;
+        if present {
+            let [x, y, z, conf] = inp.landmarks_xyzc[lm_idx];
+            if conf >= min_conf && x.is_finite() && y.is_finite() {
+                let z_valid = z.is_finite();
+                let safe_x = flush_denormal(x);
+                let safe_y = flush_denormal(y);
+                let safe_z = if z_valid { flush_denormal(z) } else { 0.0 };
+                self.last_valid_x[lm_idx] = safe_x;
+                self.last_valid_y[lm_idx] = safe_y;
+                self.last_valid_z[lm_idx] = safe_z;
+                self.last_valid_z_ok[lm_idx] = z_valid;
+                self.has_last_valid[lm_idx] = true;
+                self.dropout_frames[lm_idx] = 0;
+                return Some(GatedLandmark {
+                    x: safe_x,
+                    y: safe_y,
+                    z: safe_z,
+                    z_valid,
+                });
+            }
+        }
+        if self.has_last_valid[lm_idx] && self.dropout_frames[lm_idx] < 2 {
+            self.dropout_frames[lm_idx] += 1;
+            return Some(GatedLandmark {
+                x: self.last_valid_x[lm_idx],
+                y: self.last_valid_y[lm_idx],
+                z: self.last_valid_z[lm_idx],
+                z_valid: self.last_valid_z_ok[lm_idx],
+            });
+        }
+        None
+    }
+
+    fn filter_foot_y(&mut self, slot: usize, raw_y: f32, dt_sec: f32) -> f32 {
+        if !raw_y.is_finite() {
+            return 0.0;
+        }
+        let safe_y = flush_denormal(raw_y);
+        let safe_dt = if dt_sec.is_finite() && dt_sec > 1e-6 {
+            dt_sec
+        } else {
+            JVF8_NOMINAL_DT_SEC
+        };
+        let filtered = self.foot_filters[slot].filter(safe_y, safe_dt);
+        if filtered.is_finite() {
+            flush_denormal(filtered)
+        } else {
+            safe_y
+        }
+    }
+
+    pub fn step(&mut self, inp: &Jvf8StepInput) -> Jvf8StepOutput {
+        let mut ch = [0.0f32; JVF8_NUM_CHANNELS];
+        let eff_h = (inp.image_height.max(1)) as f32;
+        let has_3d = inp.has_world_3d;
+
+        let l_sh = self.gated(inp, LM_LEFT_SHOULDER, JVF8_CORE_MIN_CONF);
+        let r_sh = self.gated(inp, LM_RIGHT_SHOULDER, JVF8_CORE_MIN_CONF);
+        let l_hip = self.gated(inp, LM_LEFT_HIP, JVF8_CORE_MIN_CONF);
+        let r_hip = self.gated(inp, LM_RIGHT_HIP, JVF8_CORE_MIN_CONF);
+        let l_knee = self.gated(inp, LM_LEFT_KNEE, JVF8_DISTAL_MIN_CONF);
+        let r_knee = self.gated(inp, LM_RIGHT_KNEE, JVF8_DISTAL_MIN_CONF);
+        let l_ank = self.gated(inp, LM_LEFT_ANKLE, JVF8_DISTAL_MIN_CONF);
+        let r_ank = self.gated(inp, LM_RIGHT_ANKLE, JVF8_DISTAL_MIN_CONF);
+        let l_heel = self.gated(inp, LM_LEFT_HEEL, JVF8_DISTAL_MIN_CONF);
+        let r_heel = self.gated(inp, LM_RIGHT_HEEL, JVF8_DISTAL_MIN_CONF);
+        let l_toe = self.gated(inp, LM_LEFT_FOOT_INDEX, JVF8_DISTAL_MIN_CONF);
+        let r_toe = self.gated(inp, LM_RIGHT_FOOT_INDEX, JVF8_DISTAL_MIN_CONF);
+        let l_elbow = self.gated(inp, LM_LEFT_ELBOW, JVF8_DISTAL_MIN_CONF);
+        let r_elbow = self.gated(inp, LM_RIGHT_ELBOW, JVF8_DISTAL_MIN_CONF);
+        let l_wrist = self.gated(inp, LM_LEFT_WRIST, JVF8_DISTAL_MIN_CONF);
+        let r_wrist = self.gated(inp, LM_RIGHT_WRIST, JVF8_DISTAL_MIN_CONF);
+
+        // Drift (1), (2), (5): Gap detection (500ms derivative/OneEuro/ch18/ch22 reset, 2.0s baseline reset)
+        let filter_dt_sec = if self.has_last_timestamp {
+            let dt_ns = (inp.timestamp_ns as i128) - (self.last_timestamp_ns as i128);
+            if dt_ns >= JVF8_MAX_DERIVATIVE_DT_NS || dt_ns <= 0 {
+                for f in &mut self.foot_filters {
+                    f.reset();
+                }
+                if dt_ns >= JVF8_BASELINE_RESET_DT_NS || dt_ns <= 0 {
+                    self.has_baseline = false;
+                }
+                self.has_prev_ank_mid_y = false;
+                self.prev_ank_mid_y = 0.0;
+                self.has_prev_hip_mid = false;
+                self.prev_hip_mid_x = 0.0;
+                self.prev_hip_mid_y = 0.0;
+                self.ema_hip_vx2 = 0.0;
+                self.ema_hip_vy2 = 0.0;
+            }
+            if (1..JVF8_MAX_DERIVATIVE_DT_NS).contains(&dt_ns) {
+                (dt_ns as f64 * 1e-9) as f32
+            } else {
+                JVF8_NOMINAL_DT_SEC
+            }
+        } else {
+            JVF8_NOMINAL_DT_SEC
+        };
+
+        // Drift (2): O(1) causal stateful One-Euro Filter on 4 foot slots AFTER < 2-frame dropout hold
+        let l_ank_y = l_ank.map(|p| self.filter_foot_y(0, p.y, filter_dt_sec));
+        let r_ank_y = r_ank.map(|p| self.filter_foot_y(1, p.y, filter_dt_sec));
+        let l_heel_y = l_heel.map(|p| self.filter_foot_y(2, p.y, filter_dt_sec));
+        let r_heel_y = r_heel.map(|p| self.filter_foot_y(3, p.y, filter_dt_sec));
+
+        let sh_mid_y = Self::avg2_opt(l_sh.map(|p| p.y), r_sh.map(|p| p.y), eff_h * 0.30);
+        let hip_mid_y = Self::avg2_opt(l_hip.map(|p| p.y), r_hip.map(|p| p.y), sh_mid_y + eff_h * 0.22);
+        let raw_torso = if (hip_mid_y - sh_mid_y).abs().is_finite() {
+            (hip_mid_y - sh_mid_y).abs().max(JVF8_MIN_TORSO_PX)
+        } else {
+            JVF8_MIN_TORSO_PX
+        };
+        let ank_mid_y = Self::avg2_opt(l_ank_y, r_ank_y, hip_mid_y + raw_torso * 1.15);
+        let raw_leg = if (ank_mid_y - hip_mid_y).abs().is_finite() {
+            (ank_mid_y - hip_mid_y).abs().max(raw_torso * 0.85)
+        } else {
+            raw_torso * 0.85
+        };
+
+        // Drift (1): dt-invariant scale & baseline EMA
+        if !self.has_baseline {
+            self.sm_torso = raw_torso;
+            self.sm_leg = raw_leg;
+            self.sm_hip_y = hip_mid_y;
+            self.sm_shoulder_y = sh_mid_y;
+            self.sm_ankle_y = ank_mid_y;
+            self.has_baseline = true;
+        } else {
+            let a_scale = ((1.0 - (-(filter_dt_sec as f64) / 0.40).exp()) as f32).clamp(0.02, 0.35);
+            let a_base = ((1.0 - (-(filter_dt_sec as f64) / 0.80).exp()) as f32).clamp(0.01, 0.25);
+            self.sm_torso = Self::sanitize_f32(
+                self.sm_torso * (1.0 - a_scale) + raw_torso * a_scale,
+                raw_torso,
+            );
+            self.sm_leg = Self::sanitize_f32(
+                self.sm_leg * (1.0 - a_scale) + raw_leg * a_scale,
+                raw_leg,
+            );
+            self.sm_hip_y = Self::sanitize_f32(
+                self.sm_hip_y * (1.0 - a_base) + hip_mid_y * a_base,
+                hip_mid_y,
+            );
+            self.sm_shoulder_y = Self::sanitize_f32(
+                self.sm_shoulder_y * (1.0 - a_base) + sh_mid_y * a_base,
+                sh_mid_y,
+            );
+            self.sm_ankle_y = Self::sanitize_f32(
+                self.sm_ankle_y * (1.0 - a_base) + ank_mid_y * a_base,
+                ank_mid_y,
+            );
+        }
+
+        let scale = if self.sm_torso.is_finite() {
+            self.sm_torso.max(JVF8_MIN_TORSO_PX)
+        } else {
+            120.0
+        };
+        let leg_scale = if self.sm_leg.is_finite() {
+            self.sm_leg.max(JVF8_MIN_TORSO_PX)
+        } else {
+            140.0
+        };
+
+        ch[0] = Self::clamp_finite((self.sm_hip_y - hip_mid_y) / scale, -3.0, 3.0, 0.0);
+        ch[1] = Self::clamp_finite((self.sm_shoulder_y - sh_mid_y) / scale, -3.0, 3.0, 0.0);
+        ch[2] = match l_ank_y {
+            Some(ly) => Self::clamp_finite((self.sm_ankle_y - ly) / leg_scale, -3.0, 3.0, 0.0),
+            None => 0.0,
+        };
+        ch[3] = match r_ank_y {
+            Some(ry) => Self::clamp_finite((self.sm_ankle_y - ry) / leg_scale, -3.0, 3.0, 0.0),
+            None => 0.0,
+        };
+        ch[4] = match (l_ank_y, r_ank_y) {
+            (Some(ly), Some(ry)) => Self::clamp_finite((ly - ry) / leg_scale, -2.5, 2.5, 0.0),
+            _ => 0.0,
+        };
+
+        ch[5] = Self::knee_flexion_rad(l_hip, l_knee, l_ank);
+        ch[6] = Self::knee_flexion_rad(r_hip, r_knee, r_ank);
+        ch[7] = match (l_knee, r_knee) {
+            (Some(lk), Some(rk)) => Self::clamp_finite((lk.y - rk.y) / leg_scale, -2.5, 2.5, 0.0),
+            _ => 0.0,
+        };
+
+        ch[8] = match (l_heel_y, l_toe) {
+            (Some(lhy), Some(lt)) => Self::clamp_finite((lt.y - lhy) / scale, -1.5, 1.5, 0.0),
+            _ => 0.0,
+        };
+        ch[9] = match (r_heel_y, r_toe) {
+            (Some(rhy), Some(rt)) => Self::clamp_finite((rt.y - rhy) / scale, -1.5, 1.5, 0.0),
+            _ => 0.0,
+        };
+
+        let sh_span = match (l_sh, r_sh) {
+            (Some(ls), Some(rs)) => {
+                let d = (ls.x - rs.x).abs();
+                if d.is_finite() {
+                    d.max(scale * 0.25)
+                } else {
+                    scale * 0.65
+                }
+            }
+            _ => scale * 0.65,
+        };
+        let sh_sign = match (l_sh, r_sh) {
+            (Some(ls), Some(rs)) if ls.x < rs.x => 1.0f32,
+            _ => -1.0f32,
+        };
+        ch[10] = match (l_wrist, r_wrist) {
+            (Some(lw), Some(rw)) => {
+                Self::clamp_finite((lw.x - rw.x).abs() / sh_span, 0.0, 3.5, 1.0)
+            }
+            _ => 1.0,
+        };
+        ch[11] = match (l_wrist, r_wrist) {
+            (Some(lw), Some(rw)) => {
+                Self::clamp_finite(((rw.x - lw.x) * sh_sign) / sh_span, -2.5, 2.5, 1.0)
+            }
+            _ => 1.0,
+        };
+
+        // Drift (3): Explicit z_is_torso_normalized flag for ch[12]
+        ch[12] = match (has_3d, l_wrist, r_wrist) {
+            (true, Some(lw), Some(rw)) if lw.z_valid && rw.z_valid => {
+                let diff_z = if inp.z_is_torso_normalized {
+                    lw.z - rw.z
+                } else {
+                    (lw.z - rw.z) / scale
+                };
+                Self::clamp_finite(diff_z, -2.5, 2.5, 0.0)
+            }
+            _ => 0.0,
+        };
+
+        let yaw_ratio = match (l_sh, r_sh) {
+            (Some(ls), Some(rs)) => {
+                Self::clamp_finite((ls.x - rs.x).abs() / scale, 0.0, 2.0, 0.5)
+            }
+            _ => 0.5,
+        };
+        ch[13] = yaw_ratio;
+        ch[14] = Self::clamp_finite(scale / eff_h, 0.02, 1.0, 0.02);
+
+        // Drift (4): Per-landmark [0, 1] clip BEFORE averaging on ch[15] (NaN/Inf -> 0.0)
+        let distal_conf_at = |lm_idx: usize| -> f32 {
+            if (inp.present_mask & (1u32 << lm_idx)) == 0 {
+                return 0.0;
+            }
+            let c = inp.landmarks_xyzc[lm_idx][3];
+            if c.is_finite() {
+                c.clamp(0.0, 1.0)
+            } else {
+                0.0
+            }
+        };
+        let c_la = distal_conf_at(LM_LEFT_ANKLE);
+        let c_ra = distal_conf_at(LM_RIGHT_ANKLE);
+        let c_lw = distal_conf_at(LM_LEFT_WRIST);
+        let c_rw = distal_conf_at(LM_RIGHT_WRIST);
+        let mean_distal = Self::clamp_finite((c_la + c_ra + c_lw + c_rw) * 0.25, 0.0, 1.0, 0.0);
+        ch[15] = mean_distal;
+
+        ch[16] = Self::clamp_finite(inp.audio_hpss_whip_flux, 0.0, 4.0, 0.0);
+        ch[17] = Self::clamp_finite(inp.audio_local_mad_z, -2.0, 6.0, 0.0);
+
+        let proxy_ch18 = if self.has_prev_ank_mid_y && self.prev_ank_mid_y.is_finite() && ank_mid_y.is_finite() {
+            Self::clamp_finite(
+                (ank_mid_y - self.prev_ank_mid_y).abs() / (leg_scale * 0.12),
+                0.0,
+                6.0,
+                0.0,
+            )
+        } else {
+            0.0
+        };
+        if ank_mid_y.is_finite() {
+            self.prev_ank_mid_y = flush_denormal(ank_mid_y);
+            self.has_prev_ank_mid_y = true;
+        } else {
+            self.has_prev_ank_mid_y = false;
+        }
+        ch[18] = if inp.optical_knee_ankle_energy.is_finite() && inp.optical_knee_ankle_energy > 0.0 {
+            Self::clamp_finite(inp.optical_knee_ankle_energy, 0.0, 6.0, 0.0)
+        } else {
+            proxy_ch18
+        };
+
+        ch[19] = match (l_ank, r_ank) {
+            (Some(la), Some(ra)) if scale > 1e-4 => {
+                Self::clamp_finite((la.x - ra.x).abs() / scale, 0.0, 6.0, 0.0)
+            }
+            _ => 0.0,
+        };
+
+        match (l_wrist, r_wrist) {
+            (Some(lw), Some(rw)) => {
+                let mid_rel = (hip_mid_y - 0.5 * (lw.y + rw.y)) / scale;
+                let diff_y = (lw.y - rw.y) / scale;
+                ch[20] = Self::clamp_finite(mid_rel, -2.5, 3.0, 0.0);
+                ch[21] = Self::clamp_finite(diff_y, -3.0, 3.0, 0.0);
+            }
+            (Some(w_single), None) | (None, Some(w_single)) => {
+                let mid_rel = (hip_mid_y - w_single.y) / scale;
+                ch[20] = Self::clamp_finite(mid_rel, -2.5, 3.0, 0.0);
+                ch[21] = 0.0;
+            }
+            (None, None) => {
+                ch[20] = 0.0;
+                ch[21] = 0.0;
+            }
+        }
+
+        // Drift (5) & (6): Gap-reset + dt-invariant ch[22] comVertKeRatio EMA (tau = 0.2498s -> 0.125 @ 30 FPS)
+        let hip_mid_x = match (l_hip, r_hip) {
+            (Some(lh), Some(rh)) => Some(0.5 * (lh.x + rh.x)),
+            (Some(lh), None) => Some(lh.x),
+            (None, Some(rh)) => Some(rh.x),
+            (None, None) => None,
+        };
+        if let Some(hx) = hip_mid_x {
+            if hx.is_finite()
+                && hip_mid_y.is_finite()
+                && self.has_prev_hip_mid
+                && self.prev_hip_mid_x.is_finite()
+                && self.prev_hip_mid_y.is_finite()
+            {
+                let dx_hip = (hx - self.prev_hip_mid_x) / scale;
+                let dy_hip = (hip_mid_y - self.prev_hip_mid_y) / scale;
+                if dx_hip.is_finite() && dy_hip.is_finite() {
+                    let a_ke = ((1.0 - (-(filter_dt_sec as f64) / 0.2498).exp()) as f32)
+                        .clamp(0.01, 0.90);
+                    self.ema_hip_vx2 = flush_denormal(
+                        self.ema_hip_vx2 * (1.0 - a_ke) + (dx_hip * dx_hip) * a_ke,
+                    );
+                    self.ema_hip_vy2 = flush_denormal(
+                        self.ema_hip_vy2 * (1.0 - a_ke) + (dy_hip * dy_hip) * a_ke,
+                    );
+                    let ke_ratio = self.ema_hip_vy2 / (self.ema_hip_vy2 + self.ema_hip_vx2 + 1e-6);
+                    ch[22] = Self::clamp_finite(ke_ratio, 0.0, 1.0, 0.0);
+                } else {
+                    ch[22] = 0.0;
+                }
+            } else {
+                ch[22] = 0.0;
+            }
+            if hx.is_finite() && hip_mid_y.is_finite() {
+                self.prev_hip_mid_x = flush_denormal(hx);
+                self.prev_hip_mid_y = flush_denormal(hip_mid_y);
+                self.has_prev_hip_mid = true;
+            }
+        } else {
+            ch[22] = 0.0;
+        }
+
+        let d_elb_l = match (l_elbow, l_sh) {
+            (Some(le), Some(ls)) => {
+                let v = (le.y - ls.y) / scale;
+                if v.is_finite() { Some(v) } else { None }
+            }
+            _ => None,
+        };
+        let d_elb_r = match (r_elbow, r_sh) {
+            (Some(re), Some(rs)) => {
+                let v = (re.y - rs.y) / scale;
+                if v.is_finite() { Some(v) } else { None }
+            }
+            _ => None,
+        };
+        let elbow_rel_sh = Self::avg2_opt(d_elb_l, d_elb_r, 0.0);
+        ch[23] = Self::clamp_finite(elbow_rel_sh, -2.0, 2.5, 0.0);
+
+        // Drift (7): 5-point causal Savitzky-Golay velocity/accel/jerk, trip/walking flags, wrist_z_offset_norm
+        let ank_mid_norm = 0.5 * (ch[2] + ch[3]);
+        let ank_diff = (ch[2] - ch[3]).abs();
+        let mut asym = Self::clamp_finite(ank_diff, 0.0, 5.0, 0.0);
+        let mut hip_vel_out = 0.0f32;
+        let mut hip_accel_out = 0.0f32;
+        let mut ank_vel_out = 0.0f32;
+        let mut ank_accel_out = 0.0f32;
+        let mut ank_jerk_out = 0.0f32;
+        let mut trip_flag = false;
+        let mut walk_flag = false;
+
+        if self.has_last_timestamp {
+            let dt_ns = (inp.timestamp_ns as i128) - (self.last_timestamp_ns as i128);
+            if (1..JVF8_MAX_DERIVATIVE_DT_NS).contains(&dt_ns) {
+                let dt_sec = (dt_ns as f64 * 1e-9) as f32;
+                self.push_sg_history(ch[0], ank_mid_norm, ch[2], ch[3]);
+                let use_sg = self.sg_count >= JVF8_SG_WINDOW && (0.015..=0.080).contains(&dt_sec);
+                let raw_hip_vel = if use_sg {
+                    Self::sg_velocity_5(&self.sg_hip_hist, dt_sec)
+                } else {
+                    (ch[0] - self.prev_hip_norm) / dt_sec
+                };
+                let raw_ank_vel = if use_sg {
+                    Self::sg_velocity_5(&self.sg_ank_hist, dt_sec)
+                } else {
+                    (ank_mid_norm - self.prev_ankle_norm) / dt_sec
+                };
+                let raw_l_ank_vel = if use_sg {
+                    Self::sg_velocity_5(&self.sg_l_ank_hist, dt_sec)
+                } else {
+                    (ch[2] - self.prev_left_ankle_norm) / dt_sec
+                };
+                let raw_r_ank_vel = if use_sg {
+                    Self::sg_velocity_5(&self.sg_r_ank_hist, dt_sec)
+                } else {
+                    (ch[3] - self.prev_right_ankle_norm) / dt_sec
+                };
+
+                let hip_vel = Self::sanitize_f32(raw_hip_vel, 0.0);
+                let ank_vel = Self::sanitize_f32(raw_ank_vel, 0.0);
+                let l_ank_vel = Self::sanitize_f32(raw_l_ank_vel, 0.0);
+                let r_ank_vel = Self::sanitize_f32(raw_r_ank_vel, 0.0);
+
+                let hip_accel = Self::sanitize_f32((hip_vel - self.prev_hip_vel) / dt_sec, 0.0);
+                let ank_accel = Self::sanitize_f32((ank_vel - self.prev_ankle_vel) / dt_sec, 0.0);
+
+                let raw_jerk = if self.derivative_frame_count >= 1 {
+                    (ank_accel - self.prev_ankle_accel) / dt_sec
+                } else {
+                    0.0
+                };
+                let safe_jerk = Self::clamp_finite(
+                    raw_jerk,
+                    -JVF8_MAX_JERK_ABS,
+                    JVF8_MAX_JERK_ABS,
+                    0.0,
+                );
+                let raw_asym = ank_diff + (l_ank_vel - r_ank_vel).abs() * 0.05;
+                asym = Self::clamp_finite(raw_asym, 0.0, 5.0, 0.0);
+
+                hip_vel_out = hip_vel;
+                ank_vel_out = ank_vel;
+                hip_accel_out = hip_accel;
+                ank_accel_out = ank_accel;
+                ank_jerk_out = safe_jerk;
+
+                trip_flag = (safe_jerk.abs() >= JVF8_TRIP_JERK_THRESHOLD
+                    && asym >= JVF8_TRIP_ASYMMETRY_THRESHOLD)
+                    || (safe_jerk.abs() >= JVF8_TRIP_CATASTROPHIC_JERK_THRESHOLD
+                        && ank_accel <= JVF8_TRIP_CATASTROPHIC_ACCEL_MAX);
+
+                walk_flag = !trip_flag
+                    && ank_diff >= JVF8_WALKING_ANKLE_ASYM_MIN
+                    && ch[0] < JVF8_WALKING_MAX_HIP_LIFT
+                    && hip_vel.abs() < JVF8_WALKING_MAX_HIP_VEL
+                    && ch[2].min(ch[3]) <= JVF8_WALKING_PLANTED_ANKLE_MAX
+                    && ank_vel.abs() < JVF8_WALKING_MAX_ANKLE_VEL;
+
+                self.prev_hip_vel = hip_vel;
+                self.prev_ankle_vel = ank_vel;
+                self.prev_left_ankle_vel = l_ank_vel;
+                self.prev_right_ankle_vel = r_ank_vel;
+                self.prev_ankle_accel = ank_accel;
+                self.derivative_frame_count = self.derivative_frame_count.saturating_add(1);
+                self.last_dt_sec = dt_sec;
+            } else {
+                asym = 0.0;
+                self.prev_hip_vel = 0.0;
+                self.prev_ankle_vel = 0.0;
+                self.prev_left_ankle_vel = 0.0;
+                self.prev_right_ankle_vel = 0.0;
+                self.prev_ankle_accel = 0.0;
+                self.derivative_frame_count = 0;
+                self.sg_count = 0;
+                self.push_sg_history(ch[0], ank_mid_norm, ch[2], ch[3]);
+            }
+        } else {
+            self.derivative_frame_count = 0;
+            self.sg_count = 0;
+            self.push_sg_history(ch[0], ank_mid_norm, ch[2], ch[3]);
+        }
+
+        let wrist_z_offset_norm = match (has_3d, l_wrist, r_wrist) {
+            (true, Some(lw), Some(rw)) if lw.z_valid && rw.z_valid => {
+                let hip_mid_z = Self::avg2_opt(
+                    l_hip.filter(|p| p.z_valid).map(|p| p.z),
+                    r_hip.filter(|p| p.z_valid).map(|p| p.z),
+                    0.0,
+                );
+                let raw_behind = (lw.z - hip_mid_z).max(rw.z - hip_mid_z);
+                let behind_norm = if inp.z_is_torso_normalized {
+                    raw_behind
+                } else {
+                    raw_behind / scale
+                };
+                Self::clamp_finite(behind_norm, -2.5, 2.5, 0.0)
+            }
+            _ => 0.0,
+        };
+
+        self.last_timestamp_ns = inp.timestamp_ns;
+        self.has_last_timestamp = true;
+        self.prev_hip_norm = ch[0];
+        self.prev_ankle_norm = ank_mid_norm;
+        self.prev_left_ankle_norm = ch[2];
+        self.prev_right_ankle_norm = ch[3];
+
+        Jvf8StepOutput {
+            channels: ch,
+            torso_scale_px: scale,
+            leg_scale_px: leg_scale,
+            mean_distal_conf: mean_distal,
+            last_dt_sec: self.last_dt_sec,
+            hip_velocity_norm_per_sec: hip_vel_out,
+            hip_accel_norm_per_sec2: hip_accel_out,
+            ankle_velocity_norm_per_sec: ank_vel_out,
+            ankle_accel_norm_per_sec2: ank_accel_out,
+            ankle_jerk_norm_per_sec3: ank_jerk_out,
+            landing_asymmetry_norm: asym,
+            wrist_z_offset_norm,
+            has_world_3d: has_3d,
+            is_front_facing: yaw_ratio >= 0.34,
+            is_trip_jerk_flag: trip_flag,
+            is_walking_step_flag: walk_flag,
+        }
+    }
+
+    pub fn from_le_bytes(buf: &[u8]) -> Option<Self> {
+        if buf.len() < JVF8_STATE_BYTES {
+            return None;
+        }
+        let read_u32 = |byte_off: usize| -> u32 {
+            let mut b = [0u8; 4];
+            b.copy_from_slice(&buf[byte_off..byte_off + 4]);
+            u32::from_le_bytes(b)
+        };
+        let read_i64 = |byte_off: usize| -> i64 {
+            let mut b = [0u8; 8];
+            b.copy_from_slice(&buf[byte_off..byte_off + 8]);
+            i64::from_le_bytes(b)
+        };
+        let read_f32 = |byte_off: usize| -> f32 {
+            let mut b = [0u8; 4];
+            b.copy_from_slice(&buf[byte_off..byte_off + 4]);
+            let v = f32::from_le_bytes(b);
+            if v.is_finite() { flush_denormal(v) } else { 0.0 }
+        };
+
+        let magic = read_u32(0);
+        if magic != JVF8_STATE_MAGIC {
+            // Zero-initialized buffer (or unrecognized version) -> clean reset
+            return Some(Self::new());
+        }
+
+        let mut st = Self::new();
+        let flags = read_u32(4);
+        st.has_baseline = (flags & 1) != 0;
+        st.has_last_timestamp = (flags & 2) != 0;
+        st.has_prev_ank_mid_y = (flags & 4) != 0;
+        st.has_prev_hip_mid = (flags & 8) != 0;
+        st.last_timestamp_ns = read_i64(8);
+        st.derivative_frame_count = read_u32(16);
+        st.sg_count = (read_u32(20) as usize).min(JVF8_SG_WINDOW);
+        let valid_mask = read_u32(24);
+        let valid_z_mask = read_u32(28);
+
+        let raw_sm_torso = read_f32(32);
+        st.sm_torso = if raw_sm_torso >= JVF8_MIN_TORSO_PX { raw_sm_torso } else { 120.0 };
+        let raw_sm_leg = read_f32(36);
+        st.sm_leg = if raw_sm_leg >= JVF8_MIN_TORSO_PX { raw_sm_leg } else { 140.0 };
+        st.sm_hip_y = read_f32(40);
+        st.sm_shoulder_y = read_f32(44);
+        st.sm_ankle_y = read_f32(48);
+        st.prev_ank_mid_y = read_f32(52);
+        st.prev_hip_mid_x = read_f32(56);
+        st.prev_hip_mid_y = read_f32(60);
+        st.ema_hip_vx2 = read_f32(64).max(0.0);
+        st.ema_hip_vy2 = read_f32(68).max(0.0);
+        st.prev_hip_norm = read_f32(72);
+        st.prev_ankle_norm = read_f32(76);
+        st.prev_hip_vel = read_f32(80);
+        st.prev_ankle_vel = read_f32(84);
+        st.prev_left_ankle_norm = read_f32(88);
+        st.prev_right_ankle_norm = read_f32(92);
+        st.prev_left_ankle_vel = read_f32(96);
+        st.prev_right_ankle_vel = read_f32(100);
+        st.prev_ankle_accel = read_f32(104);
+        let raw_dt = read_f32(108);
+        st.last_dt_sec = if raw_dt > 1e-6 { raw_dt } else { JVF8_NOMINAL_DT_SEC };
+
+        for (slot, filt) in st.foot_filters.iter_mut().enumerate() {
+            let base = 112 + slot * 8;
+            filt.x_prev = read_f32(base);
+            filt.dx_prev = read_f32(base + 4);
+            filt.initialized = (flags & (1u32 << (4 + slot))) != 0;
+        }
+        for i in 0..JVF8_SG_WINDOW {
+            st.sg_hip_hist[i] = read_f32(144 + i * 4);
+            st.sg_ank_hist[i] = read_f32(164 + i * 4);
+            st.sg_l_ank_hist[i] = read_f32(184 + i * 4);
+            st.sg_r_ank_hist[i] = read_f32(204 + i * 4);
+        }
+        for i in 0..JVF8_NUM_LANDMARKS {
+            st.has_last_valid[i] = (valid_mask & (1u32 << i)) != 0;
+            st.last_valid_z_ok[i] = (valid_z_mask & (1u32 << i)) != 0;
+            st.last_valid_x[i] = read_f32(224 + i * 4);
+            st.last_valid_y[i] = read_f32(292 + i * 4);
+            st.last_valid_z[i] = read_f32(360 + i * 4);
+            st.dropout_frames[i] = read_u32(428 + i * 4).min(2);
+        }
+        Some(st)
+    }
+
+    pub fn to_le_bytes(&self, buf: &mut [u8]) -> bool {
+        if buf.len() < JVF8_STATE_BYTES {
+            return false;
+        }
+        let write_u32 = |b: &mut [u8], off: usize, v: u32| {
+            b[off..off + 4].copy_from_slice(&v.to_le_bytes());
+        };
+        let write_i64 = |b: &mut [u8], off: usize, v: i64| {
+            b[off..off + 8].copy_from_slice(&v.to_le_bytes());
+        };
+        let write_f32 = |b: &mut [u8], off: usize, v: f32| {
+            let sv = if v.is_finite() { flush_denormal(v) } else { 0.0 };
+            b[off..off + 4].copy_from_slice(&sv.to_le_bytes());
+        };
+
+        let mut flags = 0u32;
+        if self.has_baseline { flags |= 1; }
+        if self.has_last_timestamp { flags |= 2; }
+        if self.has_prev_ank_mid_y { flags |= 4; }
+        if self.has_prev_hip_mid { flags |= 8; }
+        for (slot, filt) in self.foot_filters.iter().enumerate() {
+            if filt.initialized {
+                flags |= 1u32 << (4 + slot);
+            }
+        }
+        let mut valid_mask = 0u32;
+        let mut valid_z_mask = 0u32;
+        for i in 0..JVF8_NUM_LANDMARKS {
+            if self.has_last_valid[i] {
+                valid_mask |= 1u32 << i;
+            }
+            if self.last_valid_z_ok[i] {
+                valid_z_mask |= 1u32 << i;
+            }
+        }
+
+        write_u32(buf, 0, JVF8_STATE_MAGIC);
+        write_u32(buf, 4, flags);
+        write_i64(buf, 8, self.last_timestamp_ns);
+        write_u32(buf, 16, self.derivative_frame_count);
+        write_u32(buf, 20, self.sg_count as u32);
+        write_u32(buf, 24, valid_mask);
+        write_u32(buf, 28, valid_z_mask);
+
+        write_f32(buf, 32, self.sm_torso);
+        write_f32(buf, 36, self.sm_leg);
+        write_f32(buf, 40, self.sm_hip_y);
+        write_f32(buf, 44, self.sm_shoulder_y);
+        write_f32(buf, 48, self.sm_ankle_y);
+        write_f32(buf, 52, self.prev_ank_mid_y);
+        write_f32(buf, 56, self.prev_hip_mid_x);
+        write_f32(buf, 60, self.prev_hip_mid_y);
+        write_f32(buf, 64, self.ema_hip_vx2);
+        write_f32(buf, 68, self.ema_hip_vy2);
+        write_f32(buf, 72, self.prev_hip_norm);
+        write_f32(buf, 76, self.prev_ankle_norm);
+        write_f32(buf, 80, self.prev_hip_vel);
+        write_f32(buf, 84, self.prev_ankle_vel);
+        write_f32(buf, 88, self.prev_left_ankle_norm);
+        write_f32(buf, 92, self.prev_right_ankle_norm);
+        write_f32(buf, 96, self.prev_left_ankle_vel);
+        write_f32(buf, 100, self.prev_right_ankle_vel);
+        write_f32(buf, 104, self.prev_ankle_accel);
+        write_f32(buf, 108, self.last_dt_sec);
+
+        for (slot, filt) in self.foot_filters.iter().enumerate() {
+            let base = 112 + slot * 8;
+            write_f32(buf, base, filt.x_prev);
+            write_f32(buf, base + 4, filt.dx_prev);
+        }
+        for i in 0..JVF8_SG_WINDOW {
+            write_f32(buf, 144 + i * 4, self.sg_hip_hist[i]);
+            write_f32(buf, 164 + i * 4, self.sg_ank_hist[i]);
+            write_f32(buf, 184 + i * 4, self.sg_l_ank_hist[i]);
+            write_f32(buf, 204 + i * 4, self.sg_r_ank_hist[i]);
+        }
+        for i in 0..JVF8_NUM_LANDMARKS {
+            write_f32(buf, 224 + i * 4, self.last_valid_x[i]);
+            write_f32(buf, 292 + i * 4, self.last_valid_y[i]);
+            write_f32(buf, 360 + i * 4, self.last_valid_z[i]);
+            write_u32(buf, 428 + i * 4, self.dropout_frames[i]);
+        }
+        buf[496..JVF8_STATE_BYTES].fill(0);
+        true
+    }
+}
+
+pub fn decode_jvf8_input_le(buf: &[u8]) -> Option<Jvf8StepInput> {
+    if buf.len() < JVF8_IN_BYTES {
+        return None;
+    }
+    let read_u32 = |off: usize| -> u32 {
+        let mut b = [0u8; 4];
+        b.copy_from_slice(&buf[off..off + 4]);
+        u32::from_le_bytes(b)
+    };
+    let read_i32 = |off: usize| -> i32 {
+        let mut b = [0u8; 4];
+        b.copy_from_slice(&buf[off..off + 4]);
+        i32::from_le_bytes(b)
+    };
+    let read_i64 = |off: usize| -> i64 {
+        let mut b = [0u8; 8];
+        b.copy_from_slice(&buf[off..off + 8]);
+        i64::from_le_bytes(b)
+    };
+    let read_f32 = |off: usize| -> f32 {
+        let mut b = [0u8; 4];
+        b.copy_from_slice(&buf[off..off + 4]);
+        f32::from_le_bytes(b)
+    };
+
+    let timestamp_ns = read_i64(0);
+    let image_width = read_i32(8);
+    let image_height = read_i32(12);
+    let in_flags = read_u32(16);
+    let audio_hpss_whip_flux = read_f32(20);
+    let audio_local_mad_z = read_f32(24);
+    let optical_knee_ankle_energy = read_f32(28);
+    let present_mask = read_u32(32);
+
+    let mut landmarks_xyzc = [[0.0f32; 4]; JVF8_NUM_LANDMARKS];
+    for (i, slot) in landmarks_xyzc.iter_mut().enumerate() {
+        let base = 40 + i * 16;
+        slot[0] = read_f32(base);
+        slot[1] = read_f32(base + 4);
+        slot[2] = read_f32(base + 8);
+        slot[3] = read_f32(base + 12);
+    }
+
+    Some(Jvf8StepInput {
+        timestamp_ns,
+        image_width,
+        image_height,
+        has_world_3d: (in_flags & 1) != 0,
+        z_is_torso_normalized: (in_flags & 2) != 0,
+        audio_hpss_whip_flux,
+        audio_local_mad_z,
+        optical_knee_ankle_energy,
+        present_mask,
+        landmarks_xyzc,
+    })
+}
+
+pub fn encode_jvf8_output_le(out: &Jvf8StepOutput, buf: &mut [u8]) -> bool {
+    if buf.len() < JVF8_OUT_BYTES {
+        return false;
+    }
+    let write_f32 = |b: &mut [u8], off: usize, v: f32| {
+        let sv = if v.is_finite() { flush_denormal(v) } else { 0.0 };
+        b[off..off + 4].copy_from_slice(&sv.to_le_bytes());
+    };
+    for (i, &c) in out.channels.iter().enumerate() {
+        write_f32(buf, i * 4, c);
+    }
+    write_f32(buf, 96, out.torso_scale_px);
+    write_f32(buf, 100, out.leg_scale_px);
+    write_f32(buf, 104, out.mean_distal_conf);
+    write_f32(buf, 108, out.last_dt_sec);
+    write_f32(buf, 112, out.hip_velocity_norm_per_sec);
+    write_f32(buf, 116, out.hip_accel_norm_per_sec2);
+    write_f32(buf, 120, out.ankle_velocity_norm_per_sec);
+    write_f32(buf, 124, out.ankle_accel_norm_per_sec2);
+    write_f32(buf, 128, out.ankle_jerk_norm_per_sec3);
+    write_f32(buf, 132, out.landing_asymmetry_norm);
+    write_f32(buf, 136, out.wrist_z_offset_norm);
+
+    let mut out_flags = 0u32;
+    if out.has_world_3d { out_flags |= 1; }
+    if out.is_front_facing { out_flags |= 2; }
+    if out.is_trip_jerk_flag { out_flags |= 4; }
+    if out.is_walking_step_flag { out_flags |= 8; }
+    buf[140..144].copy_from_slice(&out_flags.to_le_bytes());
+    buf[144..JVF8_OUT_BYTES].fill(0);
+    true
+}
+
+// ============================================================================
+// v10-M3 Priority 2: Trick Kinematic Gate SSoT (Live + Studio + Python)
+// ============================================================================
+pub const MOVE_REGULAR: i32 = 0;
+pub const MOVE_BOXER_STEP: i32 = 1;
+pub const MOVE_HEEL_TOE: i32 = 2;
+pub const MOVE_CRISS_CROSS: i32 = 3;
+pub const MOVE_DOUBLE_UNDER: i32 = 4;
+pub const MOVE_TRIPLE_UNDER: i32 = 5;
+pub const MOVE_HIGH_KNEES: i32 = 6;
+pub const MOVE_SIDE_SWING: i32 = 7;
+pub const MOVE_TOAD: i32 = 8;
+pub const MOVE_BACKWARD_SKIP: i32 = 9;
+pub const MOVE_DOUBLE_UNDER_CROSS: i32 = 10;
+pub const MOVE_SKIERS: i32 = 11;
+pub const MOVE_BELL_JUMP: i32 = 12;
+pub const MOVE_SPIN_360: i32 = 13;
+const MOVE_MAX_VALID_ORDINAL: i32 = 18;
+
+pub const MULT_SINGLE_UNDER: i32 = 0;
+pub const MULT_DOUBLE_UNDER: i32 = 1;
+pub const MULT_TRIPLE_UNDER: i32 = 2;
+
+pub const ARM_OPEN: usize = 0;
+pub const ARM_CRISS_CROSS: usize = 1;
+pub const ARM_EB_CROSS: usize = 2;
+pub const ARM_SIDE_SWING: usize = 3;
+pub const ARM_TOAD: usize = 4;
+
+pub const LEG_NEUTRAL: usize = 0;
+pub const LEG_BOXER_STEP: usize = 1;
+pub const LEG_HIGH_KNEES: usize = 2;
+pub const LEG_HEEL_TOE: usize = 3;
+pub const LEG_SKIERS: usize = 4;
+
+pub const REL_HELD: usize = 0;
+pub const REL_MIC_RELEASE: usize = 1;
+
+pub const EB2D_IN_BYTES: usize = 80;
+pub const STUDIO_MOVE_IN_BYTES: usize = 72;
+pub const TRICK_FACTOR_IN_BYTES: usize = 96;
+pub const TRICK_FACTOR_OUT_BYTES: usize = 96;
+
+const UNIFIED_DU_FLIGHT_MS_WITH_PASSES: i64 = 240;
+const UNIFIED_DU_FLIGHT_MS_KINEMATIC: i64 = 310;
+const UNIFIED_DU_AMP_RATIO_WITH_PASSES: f32 = 1.38;
+const UNIFIED_DU_AMP_RATIO_KINEMATIC: f32 = 1.62;
+const UNIFIED_DU_MIN_ABS_AMP: f32 = 0.10;
+
+const UNIFIED_TU_FLIGHT_MS_WITH_PASSES: i64 = 460;
+const UNIFIED_TU_FLIGHT_MS_KINEMATIC: i64 = 500;
+const UNIFIED_TU_AMP_RATIO_WITH_PASSES: f32 = 1.85;
+const UNIFIED_TU_AMP_RATIO_KINEMATIC: f32 = 2.05;
+const UNIFIED_TU_MIN_ABS_AMP: f32 = 0.16;
+
+const EB_2D_MAX_WRIST_SPAN_NORM: f32 = 0.56;
+const EB_2D_MAX_WRIST_HIP_DY_NORM: f32 = 0.45;
+const EB_2D_FORESHORTEN_RATIO_MAX: f32 = 0.78;
+
+#[inline]
+#[allow(clippy::too_many_arguments)]
+pub fn is_arm_tucked_behind_hip_2d(
+    sh_x: f32,
+    sh_y: f32,
+    elb_x: f32,
+    elb_y: f32,
+    wr_x: f32,
+    wr_y: f32,
+    hip_mid_x: f32,
+    torso_scale: f32,
+) -> bool {
+    if !sh_x.is_finite()
+        || !sh_y.is_finite()
+        || !elb_x.is_finite()
+        || !elb_y.is_finite()
+        || !wr_x.is_finite()
+        || !wr_y.is_finite()
+        || !hip_mid_x.is_finite()
+        || !torso_scale.is_finite()
+        || torso_scale <= 0.0
+    {
+        return false;
+    }
+    let upper_arm_len = ((elb_x - sh_x) as f64).hypot((elb_y - sh_y) as f64) as f32;
+    let forearm_len = ((wr_x - elb_x) as f64).hypot((wr_y - elb_y) as f64) as f32;
+    if upper_arm_len < torso_scale * 0.15 {
+        return false;
+    }
+    let foreshortened = (forearm_len / upper_arm_len.max(1e-3)) <= EB_2D_FORESHORTEN_RATIO_MAX;
+    let shoulder_side = sh_x - hip_mid_x;
+    let wrist_side = wr_x - hip_mid_x;
+    let crossed_behind_midline = (shoulder_side * wrist_side) < 0.0
+        && wrist_side.abs() >= torso_scale * 0.12
+        && wrist_side.abs() <= torso_scale * 0.65;
+    let elbow_near_torso = (elb_x - hip_mid_x).abs() <= torso_scale * 0.55;
+    foreshortened && crossed_behind_midline && elbow_near_torso
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn evaluate_eb_2d_geometry(
+    yaw_or_front_ok: bool,
+    allow_occlusion_fallback: bool,
+    l_sh_x: f32,
+    l_sh_y: f32,
+    l_elb_x: f32,
+    l_elb_y: f32,
+    l_wr_x: f32,
+    l_wr_y: f32,
+    l_wr_conf: f32,
+    r_sh_x: f32,
+    r_sh_y: f32,
+    r_elb_x: f32,
+    r_elb_y: f32,
+    r_wr_x: f32,
+    r_wr_y: f32,
+    r_wr_conf: f32,
+    hip_mid_x: f32,
+    hip_mid_y: f32,
+    torso_scale: f32,
+    wrist_span_norm: f32,
+) -> bool {
+    if !yaw_or_front_ok
+        || !l_wr_x.is_finite()
+        || !l_wr_y.is_finite()
+        || !r_wr_x.is_finite()
+        || !r_wr_y.is_finite()
+        || !hip_mid_x.is_finite()
+        || !hip_mid_y.is_finite()
+        || !torso_scale.is_finite()
+        || torso_scale <= 0.0
+        || !wrist_span_norm.is_finite()
+    {
+        return false;
+    }
+    let both_same_side = (l_wr_x > hip_mid_x && r_wr_x > hip_mid_x)
+        || (l_wr_x < hip_mid_x && r_wr_x < hip_mid_x);
+    let narrow_wrist_x = wrist_span_norm < EB_2D_MAX_WRIST_SPAN_NORM;
+    let both_near_hip_height = (l_wr_y - hip_mid_y).abs() <= torso_scale * EB_2D_MAX_WRIST_HIP_DY_NORM
+        && (r_wr_y - hip_mid_y).abs() <= torso_scale * EB_2D_MAX_WRIST_HIP_DY_NORM;
+
+    let left_behind = is_arm_tucked_behind_hip_2d(
+        l_sh_x, l_sh_y, l_elb_x, l_elb_y, l_wr_x, l_wr_y, hip_mid_x, torso_scale,
+    );
+    let right_behind = is_arm_tucked_behind_hip_2d(
+        r_sh_x, r_sh_y, r_elb_x, r_elb_y, r_wr_x, r_wr_y, hip_mid_x, torso_scale,
+    );
+    let one_wrist_low_conf_occluded = allow_occlusion_fallback
+        && l_wr_conf.is_finite()
+        && r_wr_conf.is_finite()
+        && ((l_wr_conf < 0.65 && r_wr_conf >= 0.78) || (r_wr_conf < 0.65 && l_wr_conf >= 0.78));
+
+    both_same_side
+        && narrow_wrist_x
+        && both_near_hip_height
+        && (left_behind || right_behind || one_wrist_low_conf_occluded)
+}
+
+pub fn classify_multiplicity(
+    flight_ms: i64,
+    jump_amplitude: f32,
+    rolling_jump_amp: f32,
+    multi_pass_evidence: i32,
+    neural_ready: bool,
+    neural_rope_idx: i32,
+    neural_rope_logit: f32,
+) -> i32 {
+    if flight_ms < 0 {
+        return MULT_SINGLE_UNDER;
+    }
+    let safe_amp = if jump_amplitude.is_finite() && jump_amplitude > 0.0 {
+        jump_amplitude
+    } else {
+        0.0
+    };
+    let safe_base = if rolling_jump_amp.is_finite() {
+        rolling_jump_amp.max(0.06)
+    } else {
+        0.08
+    };
+    let raw_ratio = safe_amp / safe_base;
+    let amp_ratio = if raw_ratio.is_finite() { raw_ratio } else { 0.0 };
+    let safe_logit = if neural_rope_logit.is_finite() {
+        neural_rope_logit
+    } else {
+        0.0
+    };
+
+    let is_triple_under = (flight_ms >= UNIFIED_TU_FLIGHT_MS_WITH_PASSES
+        && multi_pass_evidence >= 3
+        && safe_amp >= UNIFIED_TU_MIN_ABS_AMP
+        && amp_ratio >= UNIFIED_TU_AMP_RATIO_WITH_PASSES)
+        || (flight_ms >= UNIFIED_TU_FLIGHT_MS_KINEMATIC
+            && safe_amp >= UNIFIED_TU_MIN_ABS_AMP.max(0.16)
+            && amp_ratio >= UNIFIED_TU_AMP_RATIO_KINEMATIC)
+        || (neural_ready
+            && neural_rope_idx == 2
+            && safe_logit > 1.2
+            && flight_ms >= UNIFIED_TU_FLIGHT_MS_WITH_PASSES);
+
+    if is_triple_under {
+        return MULT_TRIPLE_UNDER;
+    }
+
+    let is_double_under = (flight_ms >= UNIFIED_DU_FLIGHT_MS_WITH_PASSES
+        && multi_pass_evidence >= 2
+        && safe_amp >= UNIFIED_DU_MIN_ABS_AMP
+        && amp_ratio >= UNIFIED_DU_AMP_RATIO_WITH_PASSES)
+        || (flight_ms >= UNIFIED_DU_FLIGHT_MS_KINEMATIC
+            && (multi_pass_evidence >= 2
+                || (safe_amp >= UNIFIED_DU_MIN_ABS_AMP
+                    && amp_ratio >= UNIFIED_DU_AMP_RATIO_KINEMATIC)))
+        || (neural_ready && neural_rope_idx == 1 && safe_logit > 1.0 && amp_ratio >= 1.35);
+
+    if is_double_under {
+        MULT_DOUBLE_UNDER
+    } else {
+        MULT_SINGLE_UNDER
+    }
+}
+
+pub fn fill_multiplicity_log_odds(
+    flight_ms: i64,
+    jump_amplitude: f32,
+    rolling_jump_amp: f32,
+    multi_pass_evidence: i32,
+    neural_ready: bool,
+    rope_mult_logits: Option<[f32; 3]>,
+) -> [f32; 3] {
+    let safe_amp = if jump_amplitude.is_finite() && jump_amplitude > 0.0 {
+        jump_amplitude
+    } else {
+        0.0
+    };
+    let safe_base = if rolling_jump_amp.is_finite() {
+        rolling_jump_amp.max(0.06)
+    } else {
+        0.08
+    };
+    let raw_ratio = safe_amp / safe_base;
+    let amp_ratio = if raw_ratio.is_finite() { raw_ratio } else { 0.0 };
+
+    let mut lo_single = 0.4f32;
+    let mut lo_double = -1.6f32;
+    let mut lo_triple = -2.6f32;
+
+    if flight_ms >= UNIFIED_DU_FLIGHT_MS_WITH_PASSES {
+        let bonus = ((flight_ms.saturating_sub(UNIFIED_DU_FLIGHT_MS_WITH_PASSES)) as f32 / 90.0)
+            .clamp(0.0, 1.8);
+        lo_double += bonus;
+    }
+    if amp_ratio >= UNIFIED_DU_AMP_RATIO_WITH_PASSES {
+        lo_double += ((amp_ratio - UNIFIED_DU_AMP_RATIO_WITH_PASSES) * 2.4).clamp(0.0, 1.8);
+    }
+    if multi_pass_evidence >= 2 {
+        lo_double += 1.6;
+        lo_single -= 0.8;
+    }
+
+    if flight_ms >= UNIFIED_TU_FLIGHT_MS_WITH_PASSES {
+        let bonus = ((flight_ms.saturating_sub(UNIFIED_TU_FLIGHT_MS_WITH_PASSES)) as f32 / 80.0)
+            .clamp(0.0, 2.2);
+        lo_triple += bonus;
+    }
+    if amp_ratio >= UNIFIED_TU_AMP_RATIO_WITH_PASSES {
+        lo_triple += ((amp_ratio - UNIFIED_TU_AMP_RATIO_WITH_PASSES) * 2.5).clamp(0.0, 2.0);
+    }
+    if multi_pass_evidence >= 3 {
+        lo_triple += 2.2;
+        lo_double -= 0.4;
+    }
+
+    if neural_ready {
+        if let Some(logits) = rope_mult_logits {
+            let n0 = if logits[0].is_finite() { logits[0].clamp(-4.0, 4.0) } else { 0.0 };
+            let n1 = if logits[1].is_finite() { logits[1].clamp(-4.0, 4.0) } else { 0.0 };
+            let n2 = if logits[2].is_finite() { logits[2].clamp(-4.0, 4.0) } else { 0.0 };
+            lo_single += n0 * 0.45;
+            lo_double += n1 * 0.65;
+            lo_triple += n2 * 0.70;
+        }
+    }
+
+    [lo_single, lo_double, lo_triple]
+}
+
+pub fn resolve_studio_onnx_move(
+    fallback_move_ordinal: i32,
+    cycle_dt_ms: i64,
+    is_degraded_fallback: bool,
+    rope_mult_logits: Option<[f32; 3]>,
+    arm_logits: Option<[f32; 4]>,
+    leg_logits: Option<[f32; 5]>,
+) -> i32 {
+    let raw_fb = if (0..=MOVE_MAX_VALID_ORDINAL).contains(&fallback_move_ordinal) {
+        fallback_move_ordinal
+    } else {
+        MOVE_REGULAR
+    };
+    let too_short_multi = ((1..=579).contains(&cycle_dt_ms) && raw_fb == MOVE_TRIPLE_UNDER)
+        || ((1..=489).contains(&cycle_dt_ms)
+            && (raw_fb == MOVE_DOUBLE_UNDER || raw_fb == MOVE_DOUBLE_UNDER_CROSS));
+    let safe_fallback = if too_short_multi { MOVE_REGULAR } else { raw_fb };
+
+    if is_degraded_fallback {
+        return safe_fallback;
+    }
+
+    let allow_tu = cycle_dt_ms >= 580;
+    let allow_du = cycle_dt_ms >= 490;
+    if let Some(rope) = rope_mult_logits {
+        let r0 = if rope[0].is_finite() { rope[0] } else { 0.0 };
+        let r1 = if rope[1].is_finite() { rope[1] } else { 0.0 };
+        let r2 = if rope[2].is_finite() { rope[2] } else { 0.0 };
+        if allow_tu && r2 > 1.2 && r2 >= r1 && r2 >= r0 {
+            return MOVE_TRIPLE_UNDER;
+        }
+        if allow_du && r1 > 1.0 && r1 >= r0 {
+            return MOVE_DOUBLE_UNDER;
+        }
+    }
+
+    // [v10-M1] Zero-Regression Kinematic Gate:
+    // Untrained ONNX trick logits cannot override REGULAR without physical kinematic confirmation.
+    if safe_fallback == MOVE_REGULAR {
+        return MOVE_REGULAR;
+    }
+
+    if let Some(arm) = arm_logits {
+        let a0 = if arm[0].is_finite() { arm[0] } else { 0.0 };
+        let a1 = if arm[1].is_finite() { arm[1] } else { 0.0 };
+        let a2 = if arm[2].is_finite() { arm[2] } else { 0.0 };
+        let a3 = if arm[3].is_finite() { arm[3] } else { 0.0 };
+        let cross_logit = a1.max(a2);
+        if cross_logit > 1.1 && cross_logit >= a0 && cross_logit >= a3 {
+            if safe_fallback == MOVE_TOAD {
+                return MOVE_TOAD;
+            }
+            if safe_fallback == MOVE_CRISS_CROSS || safe_fallback == MOVE_DOUBLE_UNDER_CROSS {
+                return MOVE_CRISS_CROSS;
+            }
+        }
+        if a3 > 1.1 && a3 >= a0 && safe_fallback == MOVE_SIDE_SWING {
+            return MOVE_SIDE_SWING;
+        }
+    }
+
+    if let Some(leg) = leg_logits {
+        let l0 = if leg[0].is_finite() { leg[0] } else { 0.0 };
+        let mut best_idx = 0usize;
+        let mut best_val = l0;
+        for (k, &raw_v) in leg.iter().enumerate().take(5).skip(1) {
+            let v = if raw_v.is_finite() { raw_v } else { f32::NEG_INFINITY };
+            if v > best_val {
+                best_val = v;
+                best_idx = k;
+            }
+        }
+        if best_idx != 0 && best_val > 1.1 {
+            let candidate = match best_idx {
+                1 => MOVE_BOXER_STEP,
+                2 => MOVE_HIGH_KNEES,
+                3 => MOVE_HEEL_TOE,
+                4 => MOVE_SKIERS,
+                _ => MOVE_REGULAR,
+            };
+            if candidate == safe_fallback {
+                return candidate;
+            }
+        }
+    }
+
+    safe_fallback
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct TrickFactorizedInput {
+    pub flight_ms: i64,
+    pub jump_gap_ms: i64,
+    pub jump_amplitude: f32,
+    pub rolling_jump_amp: f32,
+    pub audio_bursts_in_flight: i32,
+    pub visual_rope_passes_in_flight: i32,
+    pub had_cross: bool,
+    pub had_high_knee: bool,
+    pub had_toad: bool,
+    pub had_side_swing: bool,
+    pub had_heel_toe: bool,
+    pub had_boxer: bool,
+    pub had_skiers: bool,
+    pub had_eb_behind_back: bool,
+    pub had_mic_release: bool,
+    pub cadence_dropped_and_resumed: bool,
+    pub neural_ready: bool,
+    pub rope_mult_logits: Option<[f32; 3]>,
+    pub arm_logits: Option<[f32; 4]>,
+    pub leg_logits: Option<[f32; 5]>,
+    pub neural_rope_idx: i32,
+    pub neural_rope_logit: f32,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct TrickFactorizedOutput {
+    pub top1_move_ordinal: i32,
+    pub top1_confidence: f32,
+    pub top2_move_ordinal: i32,
+    pub top2_confidence: f32,
+    pub arm_factor_ordinal: i32,
+    pub leg_factor_ordinal: i32,
+    pub mult_factor_ordinal: i32,
+    pub release_factor_ordinal: i32,
+    pub is_double_under: bool,
+    pub is_triple_under: bool,
+    pub is_mic_release: bool,
+    pub arm_log_odds: [f32; 5],
+    pub leg_log_odds: [f32; 5],
+    pub mult_log_odds: [f32; 3],
+    pub release_log_odds: [f32; 2],
+}
+
+#[inline]
+fn trick_sigmoid(x: f32) -> f32 {
+    if !x.is_finite() {
+        return 0.5;
+    }
+    let clamped = x.clamp(-12.0, 12.0);
+    (1.0 / (1.0 + (-clamped as f64).exp())) as f32
+}
+
+#[inline]
+fn trick_sanitize_logit(v: f32) -> f32 {
+    if v.is_finite() {
+        v.clamp(-5.0, 5.0)
+    } else {
+        0.0
+    }
+}
+
+#[inline]
+fn trick_argmax(arr: &[f32]) -> usize {
+    if arr.is_empty() {
+        return 0;
+    }
+    let mut best = 0usize;
+    let mut best_val = if arr[0].is_finite() {
+        arr[0]
+    } else {
+        f32::NEG_INFINITY
+    };
+    for (i, &v) in arr.iter().enumerate().skip(1) {
+        if v.is_finite() && v > best_val {
+            best_val = v;
+            best = i;
+        }
+    }
+    best
+}
+
+pub fn resolve_trick_factorized(inp: &TrickFactorizedInput) -> TrickFactorizedOutput {
+    let multi_pass_evidence = inp.audio_bursts_in_flight.max(inp.visual_rope_passes_in_flight);
+    let mult_log_odds = fill_multiplicity_log_odds(
+        inp.flight_ms,
+        inp.jump_amplitude,
+        inp.rolling_jump_amp,
+        multi_pass_evidence,
+        inp.neural_ready,
+        inp.rope_mult_logits,
+    );
+    let mult_factor = classify_multiplicity(
+        inp.flight_ms,
+        inp.jump_amplitude,
+        inp.rolling_jump_amp,
+        multi_pass_evidence,
+        inp.neural_ready,
+        inp.neural_rope_idx,
+        inp.neural_rope_logit,
+    );
+    let is_triple_under = mult_factor == MULT_TRIPLE_UNDER
+        && (inp.jump_gap_ms <= 0 || inp.jump_gap_ms >= 580)
+        && inp.flight_ms >= 420;
+    let is_double_under = !is_triple_under
+        && mult_factor == MULT_DOUBLE_UNDER
+        && (inp.jump_gap_ms <= 0 || inp.jump_gap_ms >= 490 || inp.flight_ms >= 300);
+
+    // Arm Factor log-odds
+    let mut arm_log_odds = [0.25f32, -1.40, -1.60, -1.50, -1.80];
+    if inp.had_cross {
+        arm_log_odds[ARM_CRISS_CROSS] += 3.10;
+    }
+    if inp.had_eb_behind_back {
+        arm_log_odds[ARM_EB_CROSS] += 3.50;
+    }
+    if inp.had_side_swing && !inp.had_eb_behind_back {
+        arm_log_odds[ARM_SIDE_SWING] += 2.95;
+    }
+    if inp.had_toad {
+        arm_log_odds[ARM_TOAD] += 3.80;
+    }
+    if inp.neural_ready {
+        if let Some(arm) = inp.arm_logits {
+            let n_open = trick_sanitize_logit(arm[0]);
+            let n_cross = trick_sanitize_logit(arm[1]);
+            let n_eb = trick_sanitize_logit(arm[2]);
+            let n_side = trick_sanitize_logit(arm[3]);
+            arm_log_odds[ARM_OPEN] += n_open * 0.40;
+            // [v10-M1] Gate neural trick boosts behind physical kinematic evidence
+            if inp.had_cross || inp.had_eb_behind_back {
+                arm_log_odds[ARM_CRISS_CROSS] += n_cross.max(n_eb) * 1.35;
+            }
+            if inp.had_eb_behind_back {
+                arm_log_odds[ARM_EB_CROSS] += n_eb * 1.15;
+            }
+            if inp.had_side_swing && !inp.had_eb_behind_back {
+                arm_log_odds[ARM_SIDE_SWING] += n_side * 1.25;
+            }
+        }
+    }
+    let arm_factor = trick_argmax(&arm_log_odds) as i32;
+
+    // Leg Factor log-odds
+    let mut leg_log_odds = [0.25f32, -1.30, -1.40, -1.45, -1.45];
+    if inp.had_boxer {
+        leg_log_odds[LEG_BOXER_STEP] += 2.60;
+    }
+    if inp.had_high_knee {
+        leg_log_odds[LEG_HIGH_KNEES] += 2.85;
+    }
+    if inp.had_heel_toe {
+        leg_log_odds[LEG_HEEL_TOE] += 3.00;
+    }
+    if inp.had_skiers {
+        leg_log_odds[LEG_SKIERS] += 2.75;
+    }
+    if inp.neural_ready {
+        if let Some(leg) = inp.leg_logits {
+            leg_log_odds[LEG_NEUTRAL] += trick_sanitize_logit(leg[0]) * 0.40;
+            if inp.had_boxer {
+                leg_log_odds[LEG_BOXER_STEP] += trick_sanitize_logit(leg[1]) * 1.25;
+            }
+            if inp.had_high_knee {
+                leg_log_odds[LEG_HIGH_KNEES] += trick_sanitize_logit(leg[2]) * 1.30;
+            }
+            if inp.had_heel_toe {
+                leg_log_odds[LEG_HEEL_TOE] += trick_sanitize_logit(leg[3]) * 1.35;
+            }
+            if inp.had_skiers {
+                leg_log_odds[LEG_SKIERS] += trick_sanitize_logit(leg[4]) * 1.30;
+            }
+        }
+    }
+    let leg_factor = trick_argmax(&leg_log_odds) as i32;
+
+    // Release Factor log-odds (Mic Release)
+    let mut release_log_odds = [0.50f32, -1.80];
+    if inp.had_mic_release {
+        release_log_odds[REL_MIC_RELEASE] += 2.40;
+        if inp.cadence_dropped_and_resumed || inp.audio_bursts_in_flight == 0 {
+            release_log_odds[REL_MIC_RELEASE] += 1.20;
+        }
+    }
+    let release_factor = trick_argmax(&release_log_odds) as i32;
+    let is_mic_release = release_factor == REL_MIC_RELEASE as i32;
+
+    // Factorized priority resolution across Tier-A moves
+    let mut top1_move = MOVE_REGULAR;
+    let mut top1_conf = 0.40f32;
+    let mut top2_move = MOVE_REGULAR;
+    let mut top2_conf = 0.40f32;
+
+    let mut consider = |mv: i32, score: f32| {
+        let s = if score.is_finite() {
+            score.clamp(0.0, 0.99)
+        } else {
+            0.0
+        };
+        if s > top1_conf {
+            top2_move = top1_move;
+            top2_conf = top1_conf;
+            top1_move = mv;
+            top1_conf = s;
+        } else if s > top2_conf || top2_move == top1_move {
+            top2_move = mv;
+            top2_conf = s;
+        }
+    };
+
+    let any_cross = inp.had_eb_behind_back || inp.had_cross;
+    if is_triple_under {
+        consider(MOVE_TRIPLE_UNDER, 0.94f32.max(trick_sigmoid(mult_log_odds[2])));
+    }
+    let du_score = 0.90f32.max(trick_sigmoid(mult_log_odds[1]).min(0.98));
+    if is_double_under && any_cross {
+        consider(MOVE_DOUBLE_UNDER_CROSS, 0.92f32.max(du_score + 0.015).min(0.995));
+    }
+    if is_double_under {
+        consider(MOVE_DOUBLE_UNDER, du_score);
+    }
+    if inp.had_toad {
+        consider(MOVE_TOAD, 0.88f32.max(trick_sigmoid(arm_log_odds[ARM_TOAD])));
+    }
+    if inp.had_eb_behind_back {
+        consider(MOVE_CRISS_CROSS, 0.88f32.max(trick_sigmoid(arm_log_odds[ARM_EB_CROSS])));
+    } else if inp.had_cross {
+        consider(MOVE_CRISS_CROSS, 0.86f32.max(trick_sigmoid(arm_log_odds[ARM_CRISS_CROSS])));
+    }
+    if inp.had_side_swing {
+        consider(MOVE_SIDE_SWING, 0.82f32.max(trick_sigmoid(arm_log_odds[ARM_SIDE_SWING])));
+    }
+    if inp.had_heel_toe {
+        consider(MOVE_HEEL_TOE, 0.80f32.max(trick_sigmoid(leg_log_odds[LEG_HEEL_TOE])));
+    }
+    if inp.had_high_knee {
+        consider(MOVE_HIGH_KNEES, 0.78f32.max(trick_sigmoid(leg_log_odds[LEG_HIGH_KNEES])));
+    }
+    if inp.had_skiers {
+        consider(MOVE_SKIERS, 0.76f32.max(trick_sigmoid(leg_log_odds[LEG_SKIERS])));
+    }
+    if inp.had_boxer {
+        consider(MOVE_BOXER_STEP, 0.74f32.max(trick_sigmoid(leg_log_odds[LEG_BOXER_STEP])));
+    }
+
+    TrickFactorizedOutput {
+        top1_move_ordinal: top1_move,
+        top1_confidence: top1_conf,
+        top2_move_ordinal: top2_move,
+        top2_confidence: top2_conf,
+        arm_factor_ordinal: arm_factor,
+        leg_factor_ordinal: leg_factor,
+        mult_factor_ordinal: mult_factor,
+        release_factor_ordinal: release_factor,
+        is_double_under,
+        is_triple_under,
+        is_mic_release,
+        arm_log_odds,
+        leg_log_odds,
+        mult_log_odds,
+        release_log_odds,
+    }
+}
+
+pub fn decode_trick_factorized_input_le(buf: &[u8]) -> Option<TrickFactorizedInput> {
+    if buf.len() < TRICK_FACTOR_IN_BYTES {
+        return None;
+    }
+    let read_i32 = |off: usize| -> i32 {
+        let mut b = [0u8; 4];
+        b.copy_from_slice(&buf[off..off + 4]);
+        i32::from_le_bytes(b)
+    };
+    let read_u32 = |off: usize| -> u32 {
+        let mut b = [0u8; 4];
+        b.copy_from_slice(&buf[off..off + 4]);
+        u32::from_le_bytes(b)
+    };
+    let read_i64 = |off: usize| -> i64 {
+        let mut b = [0u8; 8];
+        b.copy_from_slice(&buf[off..off + 8]);
+        i64::from_le_bytes(b)
+    };
+    let read_f32 = |off: usize| -> f32 {
+        let mut b = [0u8; 4];
+        b.copy_from_slice(&buf[off..off + 4]);
+        f32::from_le_bytes(b)
+    };
+
+    let flags = read_u32(32);
+    let rope_mult_logits = if (flags & (1 << 11)) != 0 {
+        Some([read_f32(36), read_f32(40), read_f32(44)])
+    } else {
+        None
+    };
+    let arm_logits = if (flags & (1 << 12)) != 0 {
+        Some([read_f32(48), read_f32(52), read_f32(56), read_f32(60)])
+    } else {
+        None
+    };
+    let leg_logits = if (flags & (1 << 13)) != 0 {
+        Some([
+            read_f32(64),
+            read_f32(68),
+            read_f32(72),
+            read_f32(76),
+            read_f32(80),
+        ])
+    } else {
+        None
+    };
+
+    Some(TrickFactorizedInput {
+        flight_ms: read_i64(0),
+        jump_gap_ms: read_i64(8),
+        jump_amplitude: read_f32(16),
+        rolling_jump_amp: read_f32(20),
+        audio_bursts_in_flight: read_i32(24),
+        visual_rope_passes_in_flight: read_i32(28),
+        had_cross: (flags & (1 << 0)) != 0,
+        had_high_knee: (flags & (1 << 1)) != 0,
+        had_toad: (flags & (1 << 2)) != 0,
+        had_side_swing: (flags & (1 << 3)) != 0,
+        had_heel_toe: (flags & (1 << 4)) != 0,
+        had_boxer: (flags & (1 << 5)) != 0,
+        had_skiers: (flags & (1 << 6)) != 0,
+        had_eb_behind_back: (flags & (1 << 7)) != 0,
+        had_mic_release: (flags & (1 << 8)) != 0,
+        cadence_dropped_and_resumed: (flags & (1 << 9)) != 0,
+        neural_ready: (flags & (1 << 10)) != 0,
+        rope_mult_logits,
+        arm_logits,
+        leg_logits,
+        neural_rope_idx: read_i32(84),
+        neural_rope_logit: read_f32(88),
+    })
+}
+
+pub fn encode_trick_factorized_output_le(out: &TrickFactorizedOutput, buf: &mut [u8]) -> bool {
+    if buf.len() < TRICK_FACTOR_OUT_BYTES {
+        return false;
+    }
+    let write_i32 = |b: &mut [u8], off: usize, v: i32| {
+        b[off..off + 4].copy_from_slice(&v.to_le_bytes());
+    };
+    let write_f32 = |b: &mut [u8], off: usize, v: f32| {
+        let sv = if v.is_finite() { flush_denormal(v) } else { 0.0 };
+        b[off..off + 4].copy_from_slice(&sv.to_le_bytes());
+    };
+    write_i32(buf, 0, out.top1_move_ordinal);
+    write_f32(buf, 4, out.top1_confidence);
+    write_i32(buf, 8, out.top2_move_ordinal);
+    write_f32(buf, 12, out.top2_confidence);
+    write_i32(buf, 16, out.arm_factor_ordinal);
+    write_i32(buf, 20, out.leg_factor_ordinal);
+    write_i32(buf, 24, out.mult_factor_ordinal);
+    write_i32(buf, 28, out.release_factor_ordinal);
+
+    let mut flags = 0u32;
+    if out.is_double_under { flags |= 1; }
+    if out.is_triple_under { flags |= 2; }
+    if out.is_mic_release { flags |= 4; }
+    buf[32..36].copy_from_slice(&flags.to_le_bytes());
+
+    for (i, &v) in out.arm_log_odds.iter().enumerate() {
+        write_f32(buf, 36 + i * 4, v);
+    }
+    for (i, &v) in out.leg_log_odds.iter().enumerate() {
+        write_f32(buf, 56 + i * 4, v);
+    }
+    for (i, &v) in out.mult_log_odds.iter().enumerate() {
+        write_f32(buf, 76 + i * 4, v);
+    }
+    for (i, &v) in out.release_log_odds.iter().enumerate() {
+        write_f32(buf, 88 + i * 4, v);
+    }
+    true
+}
+
+// ============================================================================
+// v10-M3 Priority 3: SessionConsensusGate & Online ModeDecoder SSoT
+// ============================================================================
+pub const CONSENSUS_FEAT8_STRIDE: usize = 8; // [ch0, ch2, ch3, ch10, ch11, ch15, ch16, ch17]
+pub const CONSENSUS_SPLIT_PARAMS_BYTES: usize = 40;
+pub const CONSENSUS_PEAK_PARAMS_BYTES: usize = 56;
+pub const CONSENSUS_DEFAULT_SPLIT_GAP_MS: i64 = 1000;
+
+pub const MODE_DECODER_STATE_BYTES: usize = 96;
+pub const MODE_DECODER_IN_BYTES: usize = 40;
+pub const MODE_DECODER_OUT_BYTES: usize = 40;
+const MODE_DECODER_STATE_MAGIC: u32 = 0x4D44_4543; // "MDEC"
+
+pub const DECODER_EVENT_NONE: i32 = 0;
+pub const DECODER_EVENT_JUMP: i32 = 1;
+pub const DECODER_EVENT_TRIP: i32 = 2;
+
+pub const DECODER_SOURCE_VISION: i32 = 0;
+pub const DECODER_SOURCE_AUDIO: i32 = 1;
+pub const DECODER_SOURCE_FUSED: i32 = 2;
+
+pub const DECODER_MAX_CAPTURE_GAP_MS: i64 = 40;
+pub const DECODER_LIVE_MAX_CAPTURE_GAP_MS: i64 = 150;
+const DECODER_TRIP_COOLDOWN_DEDUP_MS: i64 = 450;
+const DECODER_PROB_THRESHOLD_LIVE: f32 = 0.48;
+
+#[inline]
+fn consensus_audio_support(feat8_row: &[f32]) -> bool {
+    let ch16 = feat8_row[6];
+    let ch17 = feat8_row[7];
+    ch16.is_finite() && ch17.is_finite() && (ch16 as f64) >= 0.60 && (ch17 as f64) >= 1.50
+}
+
+#[inline]
+fn consensus_delta(a: &[f32], b: &[f32]) -> f64 {
+    let mut result = 0.0f64;
+    for &slot in &[0usize, 1, 2] {
+        // slots 0, 1, 2 in feat8 correspond to ch[0], ch[2], ch[3]
+        if !a[slot].is_finite() || !b[slot].is_finite() {
+            return 0.0;
+        }
+        let d = ((a[slot] as f64) - (b[slot] as f64)).abs();
+        if d > result {
+            result = d;
+        }
+    }
+    result
+}
+
+#[inline]
+fn consensus_idle(
+    feat8_flat: &[f32],
+    i: usize,
+    start: usize,
+    end: usize,
+    threshold: f64,
+) -> bool {
+    let row_i = &feat8_flat[i * CONSENSUS_FEAT8_STRIDE..(i + 1) * CONSENSUS_FEAT8_STRIDE];
+    if consensus_audio_support(row_i) {
+        return false;
+    }
+    if end - start == 1 {
+        return 0.0 < threshold;
+    }
+    let d = if i == start {
+        let row_next =
+            &feat8_flat[(i + 1) * CONSENSUS_FEAT8_STRIDE..(i + 2) * CONSENSUS_FEAT8_STRIDE];
+        consensus_delta(row_i, row_next)
+    } else if i == end - 1 {
+        let row_prev = &feat8_flat[(i - 1) * CONSENSUS_FEAT8_STRIDE..i * CONSENSUS_FEAT8_STRIDE];
+        consensus_delta(row_prev, row_i)
+    } else {
+        let row_prev = &feat8_flat[(i - 1) * CONSENSUS_FEAT8_STRIDE..i * CONSENSUS_FEAT8_STRIDE];
+        let row_next =
+            &feat8_flat[(i + 1) * CONSENSUS_FEAT8_STRIDE..(i + 2) * CONSENSUS_FEAT8_STRIDE];
+        consensus_delta(row_prev, row_i).min(consensus_delta(row_i, row_next))
+    };
+    d < threshold
+}
+
+/// Both signs supported; strict `<` / `>` selects earliest tied extremum matching Python & Kotlin.
+pub fn consensus_prominence_feat8(
+    feat8_flat: &[f32],
+    start: usize,
+    end: usize,
+    slot: usize,
+) -> f64 {
+    if start >= end || slot >= CONSENSUS_FEAT8_STRIDE {
+        return 0.0;
+    }
+    let val_at = |idx: usize| -> f32 { feat8_flat[idx * CONSENSUS_FEAT8_STRIDE + slot] };
+    let mut min_index = start;
+    let mut max_index = start;
+    for i in (start + 1)..end {
+        if val_at(i) < val_at(min_index) {
+            min_index = i;
+        }
+        if val_at(i) > val_at(max_index) {
+            max_index = i;
+        }
+    }
+    let mut result = 0.0f64;
+    for kind in 0..2 {
+        let index = if kind == 0 { min_index } else { max_index };
+        if index > start && index < end - 1 {
+            let mut left = if kind == 0 {
+                f64::NEG_INFINITY
+            } else {
+                f64::INFINITY
+            };
+            let mut right = left;
+            for i in start..end {
+                let v = val_at(i) as f64;
+                if i < index {
+                    left = if kind == 0 { left.max(v) } else { left.min(v) };
+                } else if i > index {
+                    right = if kind == 0 { right.max(v) } else { right.min(v) };
+                }
+            }
+            let value = val_at(index) as f64;
+            let p = if kind == 0 {
+                (left - value).min(right - value)
+            } else {
+                (value - left).min(value - right)
+            };
+            if p > result {
+                result = p;
+            }
+        }
+    }
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn session_consensus_split(
+    timestamps_ms: &[i64],
+    feat8_flat: &[f32],
+    frame_count: usize,
+    max_gap_ms: i64,
+    use_features: bool,
+    min_pose_conf: f64,
+    min_low_conf_frames: usize,
+    min_activity_delta: f64,
+    min_idle_frames: usize,
+    out_ranges: &mut [(i32, i32)],
+) -> Option<usize> {
+    if max_gap_ms <= 0
+        || min_low_conf_frames == 0
+        || min_idle_frames == 0
+        || frame_count > timestamps_ms.len()
+        || feat8_flat.len() < frame_count.checked_mul(CONSENSUS_FEAT8_STRIDE)?
+        || out_ranges.len() < frame_count
+    {
+        return None;
+    }
+    if frame_count == 0 {
+        return Some(0);
+    }
+
+    let mut session_count = 0usize;
+    let mut append = |s: usize, e: usize| {
+        if s < e && session_count < out_ranges.len() {
+            out_ranges[session_count] = (s as i32, e as i32);
+            session_count += 1;
+        }
+    };
+
+    let split_idle = |s: usize,
+                      e: usize,
+                      delta: f64,
+                      min_run: usize,
+                      append_fn: &mut dyn FnMut(usize, usize)| {
+        if e - s < min_run {
+            append_fn(s, e);
+            return;
+        }
+        let mut current = s;
+        let mut i = s;
+        while i < e {
+            if !consensus_idle(feat8_flat, i, s, e, delta) {
+                i += 1;
+                continue;
+            }
+            let run_start = i;
+            i += 1;
+            while i < e && consensus_idle(feat8_flat, i, s, e, delta) {
+                i += 1;
+            }
+            if i - run_start >= min_run {
+                append_fn(current, run_start);
+                current = i;
+            }
+        }
+        append_fn(current, e);
+    };
+
+    let split_conf = |s: usize,
+                      e: usize,
+                      append_fn: &mut dyn FnMut(usize, usize)| {
+        let mut current = s;
+        let mut i = s;
+        while i < e {
+            let conf = feat8_flat[i * CONSENSUS_FEAT8_STRIDE + 5]; // ch[15]
+            if conf.is_finite() && (conf as f64) >= min_pose_conf {
+                i += 1;
+                continue;
+            }
+            let run_start = i;
+            i += 1;
+            while i < e {
+                let c = feat8_flat[i * CONSENSUS_FEAT8_STRIDE + 5];
+                if c.is_finite() && (c as f64) >= min_pose_conf {
+                    break;
+                }
+                i += 1;
+            }
+            if i - run_start >= min_low_conf_frames {
+                split_idle(current, run_start, min_activity_delta, min_idle_frames, append_fn);
+                current = i;
+            }
+        }
+        split_idle(current, e, min_activity_delta, min_idle_frames, append_fn);
+    };
+
+    let mut start = 0usize;
+    let mut i = 1usize;
+    while i <= frame_count {
+        let mut boundary = i == frame_count;
+        if !boundary {
+            let previous = timestamps_ms[i - 1];
+            let current = timestamps_ms[i];
+            boundary = current <= previous
+                || (previous <= i64::MAX - max_gap_ms && current > previous + max_gap_ms);
+        }
+        if boundary {
+            if !use_features {
+                append(start, i);
+            } else {
+                split_conf(start, i, &mut append);
+            }
+            start = i;
+        }
+        i += 1;
+    }
+
+    Some(session_count)
+}
+
+pub fn passes_kinematic_jump_gate_feat8(
+    feat8_flat: &[f32],
+    window_len: usize,
+    min_kinematic_lift: f64,
+    min_hip_lift: f64,
+    min_distal_conf: f64,
+) -> bool {
+    if window_len < 3 {
+        return false;
+    }
+    let Some(req) = window_len.checked_mul(CONSENSUS_FEAT8_STRIDE) else {
+        return false;
+    };
+    if feat8_flat.len() < req
+        || !min_kinematic_lift.is_finite()
+        || !min_hip_lift.is_finite()
+        || !min_distal_conf.is_finite()
+    {
+        return false;
+    }
+    let mut confidence = 0.0f64;
+    for i in 0..window_len {
+        let row = &feat8_flat[i * CONSENSUS_FEAT8_STRIDE..(i + 1) * CONSENSUS_FEAT8_STRIDE];
+        // ch[0]=row[0], ch[2]=row[1], ch[3]=row[2], ch[15]=row[5]
+        if !row[0].is_finite() || !row[1].is_finite() || !row[2].is_finite() || !row[5].is_finite() {
+            return false;
+        }
+        confidence += row[5] as f64;
+    }
+    if confidence / (window_len as f64) < min_distal_conf {
+        return false;
+    }
+    if consensus_prominence_feat8(feat8_flat, 0, window_len, 0) < min_hip_lift {
+        return false;
+    }
+    let ank_prom = consensus_prominence_feat8(feat8_flat, 0, window_len, 1)
+        .max(consensus_prominence_feat8(feat8_flat, 0, window_len, 2));
+    ank_prom >= min_kinematic_lift
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn passes_peak_consensus_gate_feat8(
+    feat8_flat: &[f32],
+    window_len: usize,
+    model_score: f64,
+    min_model_score: f64,
+    min_kinematic_lift: f64,
+    min_hip_lift: f64,
+    min_distal_conf: f64,
+    min_wrist_activity: f64,
+    allow_audio_bypass: bool,
+) -> bool {
+    if !model_score.is_finite()
+        || !min_model_score.is_finite()
+        || !min_wrist_activity.is_finite()
+        || model_score < min_model_score
+        || window_len < 3
+    {
+        return false;
+    }
+    let Some(req) = window_len.checked_mul(CONSENSUS_FEAT8_STRIDE) else {
+        return false;
+    };
+    if feat8_flat.len() < req {
+        return false;
+    }
+    let mut audio = false;
+    for i in 0..window_len {
+        let row = &feat8_flat[i * CONSENSUS_FEAT8_STRIDE..(i + 1) * CONSENSUS_FEAT8_STRIDE];
+        if !row[0].is_finite()
+            || !row[1].is_finite()
+            || !row[2].is_finite()
+            || !row[5].is_finite()
+            || !row[6].is_finite()
+            || !row[7].is_finite()
+        {
+            return false;
+        }
+        if min_wrist_activity > 0.0 && (!row[3].is_finite() || !row[4].is_finite()) {
+            return false;
+        }
+        if consensus_audio_support(row) {
+            audio = true;
+        }
+    }
+    if !passes_kinematic_jump_gate_feat8(
+        feat8_flat,
+        window_len,
+        min_kinematic_lift,
+        min_hip_lift,
+        min_distal_conf,
+    ) {
+        return false;
+    }
+    if allow_audio_bypass && audio {
+        return true;
+    }
+    let min_ank = consensus_prominence_feat8(feat8_flat, 0, window_len, 1)
+        .min(consensus_prominence_feat8(feat8_flat, 0, window_len, 2));
+    if min_ank < min_kinematic_lift * 0.55 {
+        return false;
+    }
+    if min_wrist_activity > 0.0 {
+        let max_wrist = consensus_prominence_feat8(feat8_flat, 0, window_len, 3)
+            .max(consensus_prominence_feat8(feat8_flat, 0, window_len, 4));
+        if max_wrist < min_wrist_activity {
+            return false;
+        }
+    }
+    true
+}
+
+pub fn select_peak_indices(
+    scores: &[f32],
+    timestamps_ms: &[i64],
+    threshold: f32,
+    max_gap_ms: i64,
+    min_refractory_ms: i64,
+    out_indices: &mut [i32],
+) -> usize {
+    let n = scores.len().min(timestamps_ms.len());
+    if n < 3 || !threshold.is_finite() || out_indices.is_empty() {
+        return 0;
+    }
+    let eff_gap = max_gap_ms.max(1);
+    let eff_ref = min_refractory_ms.max(0);
+    let mut count = 0usize;
+    let mut has_last_ts = false;
+    let mut last_ts = 0i64;
+    for i in 1..(n - 1) {
+        let ts = timestamps_ms[i];
+        let prev_frame_ts = timestamps_ms[i - 1];
+        if ts <= prev_frame_ts
+            || (prev_frame_ts <= i64::MAX - eff_gap && ts > prev_frame_ts + eff_gap)
+        {
+            has_last_ts = false;
+        }
+        let prev = scores[i - 1];
+        let cur = scores[i];
+        let next = scores[i + 1];
+        if prev.is_finite() && cur.is_finite() && next.is_finite() && cur >= threshold && cur >= prev && cur > next {
+            let ref_ok = !has_last_ts || ts.saturating_sub(last_ts) >= eff_ref;
+            if ref_ok {
+                if count < out_indices.len() {
+                    out_indices[count] = i as i32;
+                    count += 1;
+                }
+                last_ts = ts;
+                has_last_ts = true;
+            }
+        }
+    }
+    count
+}
+
+#[inline]
+fn round_jvm_long(x: f64) -> i64 {
+    if !x.is_finite() {
+        return 0;
+    }
+    if x >= 0.0 {
+        x.round() as i64
+    } else {
+        -((-x - 0.5).ceil() as i64)
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct OnlineModeDecoderInput {
+    pub timestamp_ms: i64,
+    pub hip_lift: f32,
+    pub curr_lift_mm: f32,
+    pub audio_z: f32,
+    pub p_jump: f32,
+    pub p_active: f32,
+    pub p_trip: f32,
+    pub is_trip_jerk_flag: bool,
+    pub is_walking_step_flag: bool,
+    pub is_degraded_fallback: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct OnlineModeDecoderOutput {
+    pub event_kind: i32,
+    pub source_code: i32,
+    pub timestamp_ms: i64,
+    pub sub_frame_timestamp_ms: f64,
+    pub flight_ms: i64,
+    pub confidence: f32,
+    pub jump_amplitude: f32,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct OnlineModeDecoderState {
+    pub last_jump_ms: i64,
+    pub last_trip_ms: i64,
+    pub prev_prob: f32,
+    pub prev_prev_prob: f32,
+    pub prev_ts: i64,
+    pub prev_prev_ts: i64,
+    pub prev_hip_lift: f32,
+    pub prev_lift_mm: f32,
+    pub prev_prev_lift_mm: f32,
+    pub prev_blocked_by_trip_or_walk: bool,
+    pub airborne_start_ms: i64,
+    pub last_flight_ms: i64,
+}
+
+impl Default for OnlineModeDecoderState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl OnlineModeDecoderState {
+    pub const fn new() -> Self {
+        Self {
+            last_jump_ms: i64::MIN,
+            last_trip_ms: i64::MIN,
+            prev_prob: 0.0,
+            prev_prev_prob: 0.0,
+            prev_ts: i64::MIN,
+            prev_prev_ts: i64::MIN,
+            prev_hip_lift: 0.0,
+            prev_lift_mm: 0.0,
+            prev_prev_lift_mm: 0.0,
+            prev_blocked_by_trip_or_walk: false,
+            airborne_start_ms: -1,
+            last_flight_ms: 0,
+        }
+    }
+
+    pub fn reset(&mut self) {
+        *self = Self::new();
+    }
+
+    pub fn step(&mut self, inp: &OnlineModeDecoderInput) -> OnlineModeDecoderOutput {
+        let ts = inp.timestamp_ms;
+        let safe_hip_lift = if inp.hip_lift.is_finite() {
+            flush_denormal(inp.hip_lift)
+        } else {
+            0.0
+        };
+        let safe_lift_mm = if inp.curr_lift_mm.is_finite() && inp.curr_lift_mm > 0.0 {
+            flush_denormal(inp.curr_lift_mm)
+        } else {
+            0.0
+        };
+        let safe_audio_z = if inp.audio_z.is_finite() {
+            flush_denormal(inp.audio_z)
+        } else {
+            0.0
+        };
+
+        if self.prev_ts != i64::MIN
+            && (ts <= self.prev_ts
+                || (self.prev_ts <= i64::MAX - DECODER_LIVE_MAX_CAPTURE_GAP_MS
+                    && ts > self.prev_ts + DECODER_LIVE_MAX_CAPTURE_GAP_MS))
+        {
+            self.last_jump_ms = i64::MIN;
+            self.last_trip_ms = i64::MIN;
+            self.prev_prob = 0.0;
+            self.prev_prev_prob = 0.0;
+            self.prev_prev_ts = i64::MIN;
+            self.prev_ts = i64::MIN;
+            self.prev_hip_lift = 0.0;
+            self.prev_prev_lift_mm = 0.0;
+            self.prev_lift_mm = 0.0;
+            self.prev_blocked_by_trip_or_walk = false;
+            self.airborne_start_ms = -1;
+        }
+
+        let p_trip_triggered = (inp.p_trip.is_finite() && inp.p_trip >= OFFLINE_TRIP_PROB_THRESHOLD)
+            || (inp.p_trip.is_infinite() && inp.p_trip.is_sign_positive());
+        if inp.is_trip_jerk_flag || p_trip_triggered {
+            let emit_trip = self.last_trip_ms == i64::MIN
+                || ts.saturating_sub(self.last_trip_ms) > DECODER_TRIP_COOLDOWN_DEDUP_MS;
+            self.last_trip_ms = ts;
+            self.prev_prev_prob = 0.0;
+            self.prev_prob = 0.0;
+            self.prev_prev_ts = i64::MIN;
+            self.prev_ts = ts;
+            self.prev_hip_lift = safe_hip_lift;
+            self.prev_prev_lift_mm = 0.0;
+            self.prev_lift_mm = 0.0;
+            self.prev_blocked_by_trip_or_walk = true;
+            self.airborne_start_ms = -1;
+            if emit_trip {
+                let trip_conf = if inp.p_trip.is_finite() {
+                    inp.p_trip.clamp(0.85, 1.0)
+                } else if inp.p_trip.is_infinite() && inp.p_trip.is_sign_positive() {
+                    1.0
+                } else {
+                    0.85
+                };
+                return OnlineModeDecoderOutput {
+                    event_kind: DECODER_EVENT_TRIP,
+                    source_code: DECODER_SOURCE_VISION,
+                    timestamp_ms: ts,
+                    sub_frame_timestamp_ms: ts as f64,
+                    flight_ms: 0,
+                    confidence: trip_conf,
+                    jump_amplitude: 0.0,
+                };
+            }
+            return OnlineModeDecoderOutput {
+                event_kind: DECODER_EVENT_NONE,
+                source_code: DECODER_SOURCE_VISION,
+                timestamp_ms: 0,
+                sub_frame_timestamp_ms: 0.0,
+                flight_ms: 0,
+                confidence: 0.0,
+                jump_amplitude: 0.0,
+            };
+        }
+
+        let is_airborne_now = safe_hip_lift > 0.08;
+        if is_airborne_now && self.airborne_start_ms < 0 {
+            self.airborne_start_ms = ts;
+        } else if !is_airborne_now && self.airborne_start_ms >= 0 {
+            self.last_flight_ms = ts.saturating_sub(self.airborne_start_ms).clamp(40, 900);
+            self.airborne_start_ms = -1;
+        }
+
+        let p = if inp.is_degraded_fallback {
+            if inp.p_jump.is_finite() {
+                (inp.p_jump * 0.7 + if safe_audio_z > 1.5 { 0.3 } else { 0.0 }).clamp(0.0, 1.0)
+            } else {
+                f32::NAN
+            }
+        } else {
+            inp.p_jump * (0.35 + 0.65 * inp.p_active)
+        };
+
+        if !p.is_finite() {
+            self.prev_prev_prob = self.prev_prob;
+            self.prev_prob = 0.0;
+            self.prev_prev_ts = self.prev_ts;
+            self.prev_ts = ts;
+            self.prev_hip_lift = safe_hip_lift;
+            self.prev_prev_lift_mm = self.prev_lift_mm;
+            self.prev_lift_mm = safe_lift_mm;
+            return OnlineModeDecoderOutput {
+                event_kind: DECODER_EVENT_NONE,
+                source_code: DECODER_SOURCE_VISION,
+                timestamp_ms: 0,
+                sub_frame_timestamp_ms: 0.0,
+                flight_ms: 0,
+                confidence: 0.0,
+                jump_amplitude: 0.0,
+            };
+        }
+
+        let mut out = OnlineModeDecoderOutput {
+            event_kind: DECODER_EVENT_NONE,
+            source_code: DECODER_SOURCE_VISION,
+            timestamp_ms: 0,
+            sub_frame_timestamp_ms: 0.0,
+            flight_ms: 0,
+            confidence: 0.0,
+            jump_amplitude: 0.0,
+        };
+
+        let in_post_trip_cooldown = self.prev_ts != i64::MIN
+            && self.last_trip_ms != i64::MIN
+            && self.prev_ts.saturating_sub(self.last_trip_ms) <= OFFLINE_POST_TRIP_COOLDOWN_MS;
+        let blocked =
+            self.prev_blocked_by_trip_or_walk || inp.is_walking_step_flag || in_post_trip_cooldown;
+        let has_calibrated_lift = self
+            .prev_prev_lift_mm
+            .max(self.prev_lift_mm)
+            .max(safe_lift_mm)
+            >= OFFLINE_MIN_CALIBRATED_LIFT_MM;
+        let raw_refractory_ok = self.prev_ts != i64::MIN
+            && (self.last_jump_ms == i64::MIN
+                || self.prev_ts.saturating_sub(self.last_jump_ms)
+                    >= OFFLINE_MIN_PHYSICAL_REFRACTORY_MS);
+
+        if !blocked
+            && has_calibrated_lift
+            && self.prev_prob >= DECODER_PROB_THRESHOLD_LIVE
+            && self.prev_prob >= self.prev_prev_prob
+            && self.prev_prob > p
+            && raw_refractory_ok
+        {
+            let step_ms = if self.prev_prev_ts != i64::MIN && self.prev_ts > self.prev_prev_ts {
+                ((self.prev_ts - self.prev_prev_ts) as f64).clamp(5.0, 100.0)
+            } else {
+                33.3333
+            };
+            let refined_ms = interpolate_peak_ms(
+                self.prev_prev_prob,
+                self.prev_prob,
+                p,
+                self.prev_ts as f64,
+                step_ms,
+            );
+            let safe_refined_ms = if refined_ms.is_finite() {
+                refined_ms
+            } else {
+                self.prev_ts as f64
+            };
+            let rounded_ms = round_jvm_long(safe_refined_ms);
+            if self.last_jump_ms == i64::MIN
+                || rounded_ms.saturating_sub(self.last_jump_ms) >= OFFLINE_MIN_PHYSICAL_REFRACTORY_MS
+            {
+                self.last_jump_ms = rounded_ms;
+                let src = if safe_audio_z > 1.4 && self.prev_hip_lift > 0.06 {
+                    DECODER_SOURCE_FUSED
+                } else if safe_audio_z > 1.6 {
+                    DECODER_SOURCE_AUDIO
+                } else {
+                    DECODER_SOURCE_VISION
+                };
+                out = OnlineModeDecoderOutput {
+                    event_kind: DECODER_EVENT_JUMP,
+                    source_code: src,
+                    timestamp_ms: rounded_ms,
+                    sub_frame_timestamp_ms: safe_refined_ms,
+                    flight_ms: self.last_flight_ms,
+                    confidence: self.prev_prob,
+                    jump_amplitude: self.prev_hip_lift.max(0.0),
+                };
+            }
+        }
+
+        self.prev_prev_prob = self.prev_prob;
+        self.prev_prob = flush_denormal(p);
+        self.prev_prev_ts = self.prev_ts;
+        self.prev_ts = ts;
+        self.prev_hip_lift = safe_hip_lift;
+        self.prev_prev_lift_mm = self.prev_lift_mm;
+        self.prev_lift_mm = safe_lift_mm;
+        self.prev_blocked_by_trip_or_walk = inp.is_walking_step_flag;
+
+        out
+    }
+
+    pub fn from_le_bytes(buf: &[u8]) -> Option<Self> {
+        if buf.len() < MODE_DECODER_STATE_BYTES {
+            return None;
+        }
+        let read_u32 = |off: usize| -> u32 {
+            let mut b = [0u8; 4];
+            b.copy_from_slice(&buf[off..off + 4]);
+            u32::from_le_bytes(b)
+        };
+        let read_i64 = |off: usize| -> i64 {
+            let mut b = [0u8; 8];
+            b.copy_from_slice(&buf[off..off + 8]);
+            i64::from_le_bytes(b)
+        };
+        let read_f32 = |off: usize| -> f32 {
+            let mut b = [0u8; 4];
+            b.copy_from_slice(&buf[off..off + 4]);
+            let v = f32::from_le_bytes(b);
+            if v.is_finite() { flush_denormal(v) } else { 0.0 }
+        };
+
+        if read_u32(0) != MODE_DECODER_STATE_MAGIC {
+            return Some(Self::new());
+        }
+        let flags = read_u32(4);
+        Some(Self {
+            last_jump_ms: read_i64(8),
+            last_trip_ms: read_i64(16),
+            prev_ts: read_i64(24),
+            prev_prev_ts: read_i64(32),
+            airborne_start_ms: read_i64(40),
+            last_flight_ms: read_i64(48).clamp(0, 900),
+            prev_prob: read_f32(56),
+            prev_prev_prob: read_f32(60),
+            prev_hip_lift: read_f32(64),
+            prev_lift_mm: read_f32(68),
+            prev_prev_lift_mm: read_f32(72),
+            prev_blocked_by_trip_or_walk: (flags & 1) != 0,
+        })
+    }
+
+    pub fn to_le_bytes(&self, buf: &mut [u8]) -> bool {
+        if buf.len() < MODE_DECODER_STATE_BYTES {
+            return false;
+        }
+        let write_u32 = |b: &mut [u8], off: usize, v: u32| {
+            b[off..off + 4].copy_from_slice(&v.to_le_bytes());
+        };
+        let write_i64 = |b: &mut [u8], off: usize, v: i64| {
+            b[off..off + 8].copy_from_slice(&v.to_le_bytes());
+        };
+        let write_f32 = |b: &mut [u8], off: usize, v: f32| {
+            let sv = if v.is_finite() { flush_denormal(v) } else { 0.0 };
+            b[off..off + 4].copy_from_slice(&sv.to_le_bytes());
+        };
+
+        let flags = if self.prev_blocked_by_trip_or_walk { 1u32 } else { 0u32 };
+        write_u32(buf, 0, MODE_DECODER_STATE_MAGIC);
+        write_u32(buf, 4, flags);
+        write_i64(buf, 8, self.last_jump_ms);
+        write_i64(buf, 16, self.last_trip_ms);
+        write_i64(buf, 24, self.prev_ts);
+        write_i64(buf, 32, self.prev_prev_ts);
+        write_i64(buf, 40, self.airborne_start_ms);
+        write_i64(buf, 48, self.last_flight_ms);
+        write_f32(buf, 56, self.prev_prob);
+        write_f32(buf, 60, self.prev_prev_prob);
+        write_f32(buf, 64, self.prev_hip_lift);
+        write_f32(buf, 68, self.prev_lift_mm);
+        write_f32(buf, 72, self.prev_prev_lift_mm);
+        buf[76..MODE_DECODER_STATE_BYTES].fill(0);
+        true
+    }
+}
+
+pub fn decode_mode_decoder_input_le(buf: &[u8]) -> Option<OnlineModeDecoderInput> {
+    if buf.len() < MODE_DECODER_IN_BYTES {
+        return None;
+    }
+    let read_i64 = |off: usize| -> i64 {
+        let mut b = [0u8; 8];
+        b.copy_from_slice(&buf[off..off + 8]);
+        i64::from_le_bytes(b)
+    };
+    let read_f32 = |off: usize| -> f32 {
+        let mut b = [0u8; 4];
+        b.copy_from_slice(&buf[off..off + 4]);
+        f32::from_le_bytes(b)
+    };
+    let read_u32 = |off: usize| -> u32 {
+        let mut b = [0u8; 4];
+        b.copy_from_slice(&buf[off..off + 4]);
+        u32::from_le_bytes(b)
+    };
+    let flags = read_u32(32);
+    Some(OnlineModeDecoderInput {
+        timestamp_ms: read_i64(0),
+        hip_lift: read_f32(8),
+        curr_lift_mm: read_f32(12),
+        audio_z: read_f32(16),
+        p_jump: read_f32(20),
+        p_active: read_f32(24),
+        p_trip: read_f32(28),
+        is_trip_jerk_flag: (flags & 1) != 0,
+        is_walking_step_flag: (flags & 2) != 0,
+        is_degraded_fallback: (flags & 4) != 0,
+    })
+}
+
+pub fn encode_mode_decoder_output_le(out: &OnlineModeDecoderOutput, buf: &mut [u8]) -> bool {
+    if buf.len() < MODE_DECODER_OUT_BYTES {
+        return false;
+    }
+    buf[0..4].copy_from_slice(&out.event_kind.to_le_bytes());
+    buf[4..8].copy_from_slice(&out.source_code.to_le_bytes());
+    buf[8..16].copy_from_slice(&out.timestamp_ms.to_le_bytes());
+    let sub_ms = if out.sub_frame_timestamp_ms.is_finite() {
+        out.sub_frame_timestamp_ms
+    } else {
+        out.timestamp_ms as f64
+    };
+    buf[16..24].copy_from_slice(&sub_ms.to_le_bytes());
+    buf[24..32].copy_from_slice(&out.flight_ms.to_le_bytes());
+    let conf = if out.confidence.is_finite() { out.confidence } else { 0.0 };
+    let amp = if out.jump_amplitude.is_finite() { out.jump_amplitude } else { 0.0 };
+    buf[32..36].copy_from_slice(&conf.to_le_bytes());
+    buf[36..40].copy_from_slice(&amp.to_le_bytes());
+    true
+}
+
 #[cfg(feature = "android")]
 mod android_jni {
     use super::*;
@@ -5682,6 +8308,644 @@ mod android_jni {
         }));
         res.unwrap_or(-1)
     }
+
+    #[no_mangle]
+    pub extern "system" fn Java_com_jumpropeai_nativebridge_JumpvexNativeBridge_nativeExtractJvf8StepDirect(
+        env: JNIEnv,
+        _class: JClass,
+        state_buf: JByteBuffer,
+        in_frame_buf: JByteBuffer,
+        out_frame_buf: JByteBuffer,
+    ) -> jint {
+        let res = catch_unwind(std::panic::AssertUnwindSafe(|| -> jint {
+            let get_buf = |buf: &JByteBuffer, req: usize| -> Result<*mut u8, jint> {
+                let p = match env.get_direct_buffer_address(buf) {
+                    Ok(ptr) if !ptr.is_null() => ptr,
+                    _ => return Err(-1),
+                };
+                let c = env.get_direct_buffer_capacity(buf).unwrap_or(0);
+                if c < req {
+                    return Err(-3);
+                }
+                Ok(p)
+            };
+            let st_ptr = match get_buf(&state_buf, JVF8_STATE_BYTES) {
+                Ok(p) => p,
+                Err(-1) => return -2,
+                Err(code) => return code,
+            };
+            let in_ptr = match get_buf(&in_frame_buf, JVF8_IN_BYTES) {
+                Ok(p) => p,
+                Err(code) => return code,
+            };
+            let out_ptr = match get_buf(&out_frame_buf, JVF8_OUT_BYTES) {
+                Ok(p) => p,
+                Err(-1) => return -2,
+                Err(code) => return code,
+            };
+
+            let st_addr = st_ptr as usize;
+            let in_addr = in_ptr as usize;
+            let out_addr = out_ptr as usize;
+            if ranges_overlap_sizes(st_addr, JVF8_STATE_BYTES, in_addr, JVF8_IN_BYTES)
+                || ranges_overlap_sizes(st_addr, JVF8_STATE_BYTES, out_addr, JVF8_OUT_BYTES)
+                || ranges_overlap_sizes(in_addr, JVF8_IN_BYTES, out_addr, JVF8_OUT_BYTES)
+            {
+                return -5;
+            }
+
+            let mut st_copy = [0u8; JVF8_STATE_BYTES];
+            let mut in_copy = [0u8; JVF8_IN_BYTES];
+            let mut out_copy = [0u8; JVF8_OUT_BYTES];
+            unsafe {
+                std::ptr::copy_nonoverlapping(st_ptr as *const u8, st_copy.as_mut_ptr(), JVF8_STATE_BYTES);
+                std::ptr::copy_nonoverlapping(in_ptr as *const u8, in_copy.as_mut_ptr(), JVF8_IN_BYTES);
+            }
+
+            let Some(mut extractor) = Jvf8ExtractorState::from_le_bytes(&st_copy) else {
+                return -3;
+            };
+            let Some(inp) = decode_jvf8_input_le(&in_copy) else {
+                return -3;
+            };
+            let out = extractor.step(&inp);
+            if !extractor.to_le_bytes(&mut st_copy) || !encode_jvf8_output_le(&out, &mut out_copy) {
+                return -3;
+            }
+            unsafe {
+                std::ptr::copy_nonoverlapping(st_copy.as_ptr(), st_ptr, JVF8_STATE_BYTES);
+                std::ptr::copy_nonoverlapping(out_copy.as_ptr(), out_ptr, JVF8_OUT_BYTES);
+            }
+            1
+        }));
+        res.unwrap_or(-4)
+    }
+
+    #[no_mangle]
+    #[allow(clippy::too_many_arguments)]
+    pub extern "system" fn Java_com_jumpropeai_nativebridge_JumpvexNativeBridge_nativeClassifyMultiplicity(
+        _env: JNIEnv,
+        _class: JClass,
+        flight_ms: jlong,
+        jump_amplitude: jfloat,
+        rolling_jump_amp: jfloat,
+        multi_pass_evidence: jint,
+        neural_ready: jboolean,
+        neural_rope_idx: jint,
+        neural_rope_logit: jfloat,
+    ) -> jint {
+        let res = catch_unwind(|| {
+            classify_multiplicity(
+                flight_ms,
+                jump_amplitude,
+                rolling_jump_amp,
+                multi_pass_evidence,
+                neural_ready != 0,
+                neural_rope_idx,
+                neural_rope_logit,
+            )
+        });
+        res.unwrap_or(MULT_SINGLE_UNDER)
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_com_jumpropeai_nativebridge_JumpvexNativeBridge_nativeEvaluateEb2dGeometryDirect(
+        env: JNIEnv,
+        _class: JClass,
+        in_buf: JByteBuffer,
+    ) -> jint {
+        let res = catch_unwind(std::panic::AssertUnwindSafe(|| -> jint {
+            let ptr = match env.get_direct_buffer_address(&in_buf) {
+                Ok(p) if !p.is_null() => p as *const u8,
+                _ => return -1,
+            };
+            let cap = env.get_direct_buffer_capacity(&in_buf).unwrap_or(0);
+            if cap < EB2D_IN_BYTES {
+                return -3;
+            }
+            let flags = unsafe { read_le_u32(ptr, 0) };
+            let ok = evaluate_eb_2d_geometry(
+                (flags & 1) != 0,
+                (flags & 2) != 0,
+                unsafe { read_le_f32(ptr, 1) },
+                unsafe { read_le_f32(ptr, 2) },
+                unsafe { read_le_f32(ptr, 3) },
+                unsafe { read_le_f32(ptr, 4) },
+                unsafe { read_le_f32(ptr, 5) },
+                unsafe { read_le_f32(ptr, 6) },
+                unsafe { read_le_f32(ptr, 7) },
+                unsafe { read_le_f32(ptr, 8) },
+                unsafe { read_le_f32(ptr, 9) },
+                unsafe { read_le_f32(ptr, 10) },
+                unsafe { read_le_f32(ptr, 11) },
+                unsafe { read_le_f32(ptr, 12) },
+                unsafe { read_le_f32(ptr, 13) },
+                unsafe { read_le_f32(ptr, 14) },
+                unsafe { read_le_f32(ptr, 15) },
+                unsafe { read_le_f32(ptr, 16) },
+                unsafe { read_le_f32(ptr, 17) },
+                unsafe { read_le_f32(ptr, 18) },
+            );
+            if ok { 1 } else { 0 }
+        }));
+        res.unwrap_or(-4)
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_com_jumpropeai_nativebridge_JumpvexNativeBridge_nativeResolveStudioOnnxMoveDirect(
+        env: JNIEnv,
+        _class: JClass,
+        in_buf: JByteBuffer,
+    ) -> jint {
+        let res = catch_unwind(std::panic::AssertUnwindSafe(|| -> jint {
+            let ptr = match env.get_direct_buffer_address(&in_buf) {
+                Ok(p) if !p.is_null() => p as *const u8,
+                _ => return -1,
+            };
+            let cap = env.get_direct_buffer_capacity(&in_buf).unwrap_or(0);
+            if cap < STUDIO_MOVE_IN_BYTES {
+                return -3;
+            }
+            let mut raw = [0u8; STUDIO_MOVE_IN_BYTES];
+            unsafe {
+                std::ptr::copy_nonoverlapping(ptr, raw.as_mut_ptr(), STUDIO_MOVE_IN_BYTES);
+            }
+            let read_i64_at = |off: usize| -> i64 {
+                let mut b = [0u8; 8];
+                b.copy_from_slice(&raw[off..off + 8]);
+                i64::from_le_bytes(b)
+            };
+            let read_i32_at = |off: usize| -> i32 {
+                let mut b = [0u8; 4];
+                b.copy_from_slice(&raw[off..off + 4]);
+                i32::from_le_bytes(b)
+            };
+            let read_u32_at = |off: usize| -> u32 {
+                let mut b = [0u8; 4];
+                b.copy_from_slice(&raw[off..off + 4]);
+                u32::from_le_bytes(b)
+            };
+            let read_f32_at = |off: usize| -> f32 {
+                let mut b = [0u8; 4];
+                b.copy_from_slice(&raw[off..off + 4]);
+                f32::from_le_bytes(b)
+            };
+
+            let cycle_dt_ms = read_i64_at(0);
+            let fallback_move = read_i32_at(8);
+            let flags = read_u32_at(12);
+            let rope = if (flags & 2) != 0 {
+                Some([read_f32_at(16), read_f32_at(20), read_f32_at(24)])
+            } else {
+                None
+            };
+            let arm = if (flags & 4) != 0 {
+                Some([
+                    read_f32_at(28),
+                    read_f32_at(32),
+                    read_f32_at(36),
+                    read_f32_at(40),
+                ])
+            } else {
+                None
+            };
+            let leg = if (flags & 8) != 0 {
+                Some([
+                    read_f32_at(44),
+                    read_f32_at(48),
+                    read_f32_at(52),
+                    read_f32_at(56),
+                    read_f32_at(60),
+                ])
+            } else {
+                None
+            };
+            resolve_studio_onnx_move(
+                fallback_move,
+                cycle_dt_ms,
+                (flags & 1) != 0,
+                rope,
+                arm,
+                leg,
+            )
+        }));
+        res.unwrap_or(-4)
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_com_jumpropeai_nativebridge_JumpvexNativeBridge_nativeResolveTrickFactorizedDirect(
+        env: JNIEnv,
+        _class: JClass,
+        in_buf: JByteBuffer,
+        out_buf: JByteBuffer,
+    ) -> jint {
+        let res = catch_unwind(std::panic::AssertUnwindSafe(|| -> jint {
+            let in_ptr = match env.get_direct_buffer_address(&in_buf) {
+                Ok(p) if !p.is_null() => p as *const u8,
+                _ => return -1,
+            };
+            let out_ptr = match env.get_direct_buffer_address(&out_buf) {
+                Ok(p) if !p.is_null() => p,
+                _ => return -2,
+            };
+            let in_cap = env.get_direct_buffer_capacity(&in_buf).unwrap_or(0);
+            let out_cap = env.get_direct_buffer_capacity(&out_buf).unwrap_or(0);
+            if in_cap < TRICK_FACTOR_IN_BYTES || out_cap < TRICK_FACTOR_OUT_BYTES {
+                return -3;
+            }
+            if ranges_overlap_sizes(
+                in_ptr as usize,
+                TRICK_FACTOR_IN_BYTES,
+                out_ptr as usize,
+                TRICK_FACTOR_OUT_BYTES,
+            ) {
+                return -5;
+            }
+            let mut in_copy = [0u8; TRICK_FACTOR_IN_BYTES];
+            let mut out_copy = [0u8; TRICK_FACTOR_OUT_BYTES];
+            unsafe {
+                std::ptr::copy_nonoverlapping(in_ptr, in_copy.as_mut_ptr(), TRICK_FACTOR_IN_BYTES);
+            }
+            let Some(inp) = decode_trick_factorized_input_le(&in_copy) else {
+                return -3;
+            };
+            let out = resolve_trick_factorized(&inp);
+            if !encode_trick_factorized_output_le(&out, &mut out_copy) {
+                return -3;
+            }
+            unsafe {
+                std::ptr::copy_nonoverlapping(out_copy.as_ptr(), out_ptr, TRICK_FACTOR_OUT_BYTES);
+            }
+            1
+        }));
+        res.unwrap_or(-4)
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_com_jumpropeai_nativebridge_JumpvexNativeBridge_nativeSessionConsensusSplitDirect(
+        env: JNIEnv,
+        _class: JClass,
+        ts_ms_buf: JByteBuffer,
+        feat8_buf: JByteBuffer,
+        frame_count: jint,
+        params_buf: JByteBuffer,
+        out_ranges_buf: JByteBuffer,
+    ) -> jint {
+        let res = catch_unwind(std::panic::AssertUnwindSafe(|| -> jint {
+            if frame_count < 0 {
+                return -3;
+            }
+            let p_ptr = match env.get_direct_buffer_address(&params_buf) {
+                Ok(p) if !p.is_null() => p as *const u8,
+                _ => return -1,
+            };
+            if env.get_direct_buffer_capacity(&params_buf).unwrap_or(0) < CONSENSUS_SPLIT_PARAMS_BYTES {
+                return -3;
+            }
+            let mut p_raw = [0u8; CONSENSUS_SPLIT_PARAMS_BYTES];
+            unsafe {
+                std::ptr::copy_nonoverlapping(p_ptr, p_raw.as_mut_ptr(), CONSENSUS_SPLIT_PARAMS_BYTES);
+            }
+            let read_i64_p = |off: usize| -> i64 {
+                let mut b = [0u8; 8];
+                b.copy_from_slice(&p_raw[off..off + 8]);
+                i64::from_le_bytes(b)
+            };
+            let read_f64_p = |off: usize| -> f64 {
+                let mut b = [0u8; 8];
+                b.copy_from_slice(&p_raw[off..off + 8]);
+                f64::from_le_bytes(b)
+            };
+            let read_i32_p = |off: usize| -> i32 {
+                let mut b = [0u8; 4];
+                b.copy_from_slice(&p_raw[off..off + 4]);
+                i32::from_le_bytes(b)
+            };
+            let read_u32_p = |off: usize| -> u32 {
+                let mut b = [0u8; 4];
+                b.copy_from_slice(&p_raw[off..off + 4]);
+                u32::from_le_bytes(b)
+            };
+
+            let max_gap_ms = read_i64_p(0);
+            let min_pose_conf = read_f64_p(8);
+            let min_activity_delta = read_f64_p(16);
+            let min_low_conf_frames = read_i32_p(24);
+            let min_idle_frames = read_i32_p(28);
+            let flags = read_u32_p(32);
+            if max_gap_ms <= 0 || min_low_conf_frames <= 0 || min_idle_frames <= 0 {
+                return -3;
+            }
+            if frame_count == 0 {
+                return 0;
+            }
+
+            let n = frame_count as usize;
+            let Some(req_ts) = n.checked_mul(8) else { return -3 };
+            let Some(req_feat) = n.checked_mul(CONSENSUS_FEAT8_STRIDE * 4) else { return -3 };
+            let req_out = req_ts;
+
+            let ts_ptr = match env.get_direct_buffer_address(&ts_ms_buf) {
+                Ok(p) if !p.is_null() => p as *const u8,
+                _ => return -1,
+            };
+            let feat_ptr = match env.get_direct_buffer_address(&feat8_buf) {
+                Ok(p) if !p.is_null() => p as *const u8,
+                _ => return -1,
+            };
+            let out_ptr = match env.get_direct_buffer_address(&out_ranges_buf) {
+                Ok(p) if !p.is_null() => p,
+                _ => return -2,
+            };
+            if env.get_direct_buffer_capacity(&ts_ms_buf).unwrap_or(0) < req_ts
+                || env.get_direct_buffer_capacity(&feat8_buf).unwrap_or(0) < req_feat
+                || env.get_direct_buffer_capacity(&out_ranges_buf).unwrap_or(0) < req_out
+            {
+                return -3;
+            }
+            if ranges_overlap_sizes(out_ptr as usize, req_out, ts_ptr as usize, req_ts)
+                || ranges_overlap_sizes(out_ptr as usize, req_out, feat_ptr as usize, req_feat)
+            {
+                return -5;
+            }
+
+            let mut ts_vec = vec![0i64; n];
+            let mut feat_vec = vec![0.0f32; n * CONSENSUS_FEAT8_STRIDE];
+            let mut out_ranges = vec![(0i32, 0i32); n];
+            unsafe {
+                for (i, slot) in ts_vec.iter_mut().enumerate() {
+                    *slot = read_le_i64(ts_ptr, i);
+                }
+                for (i, slot) in feat_vec.iter_mut().enumerate() {
+                    *slot = read_le_f32(feat_ptr, i);
+                }
+            }
+            let Some(cnt) = session_consensus_split(
+                &ts_vec,
+                &feat_vec,
+                n,
+                max_gap_ms,
+                (flags & 1) != 0,
+                min_pose_conf,
+                min_low_conf_frames as usize,
+                min_activity_delta,
+                min_idle_frames as usize,
+                &mut out_ranges,
+            ) else {
+                return -3;
+            };
+            unsafe {
+                for (k, &(s, e)) in out_ranges.iter().take(cnt).enumerate() {
+                    write_le_u32(out_ptr, k * 2, s as u32);
+                    write_le_u32(out_ptr, k * 2 + 1, e as u32);
+                }
+            }
+            cnt as jint
+        }));
+        res.unwrap_or(-4)
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_com_jumpropeai_nativebridge_JumpvexNativeBridge_nativeSessionConsensusEvalPeakDirect(
+        env: JNIEnv,
+        _class: JClass,
+        feat8_buf: JByteBuffer,
+        window_len: jint,
+        params_buf: JByteBuffer,
+    ) -> jint {
+        let res = catch_unwind(std::panic::AssertUnwindSafe(|| -> jint {
+            if window_len < 0 {
+                return -3;
+            }
+            let p_ptr = match env.get_direct_buffer_address(&params_buf) {
+                Ok(p) if !p.is_null() => p as *const u8,
+                _ => return -1,
+            };
+            if env.get_direct_buffer_capacity(&params_buf).unwrap_or(0) < CONSENSUS_PEAK_PARAMS_BYTES {
+                return -3;
+            }
+            let mut p_raw = [0u8; CONSENSUS_PEAK_PARAMS_BYTES];
+            unsafe {
+                std::ptr::copy_nonoverlapping(p_ptr, p_raw.as_mut_ptr(), CONSENSUS_PEAK_PARAMS_BYTES);
+            }
+            let read_f64_p = |off: usize| -> f64 {
+                let mut b = [0u8; 8];
+                b.copy_from_slice(&p_raw[off..off + 8]);
+                f64::from_le_bytes(b)
+            };
+            let read_u32_p = |off: usize| -> u32 {
+                let mut b = [0u8; 4];
+                b.copy_from_slice(&p_raw[off..off + 4]);
+                u32::from_le_bytes(b)
+            };
+
+            let model_score = read_f64_p(0);
+            let min_model_score = read_f64_p(8);
+            let min_kinematic_lift = read_f64_p(16);
+            let min_hip_lift = read_f64_p(24);
+            let min_distal_conf = read_f64_p(32);
+            let min_wrist_activity = read_f64_p(40);
+            let flags = read_u32_p(48);
+
+            let n = window_len as usize;
+            if n < 3 {
+                return 0;
+            }
+            let Some(req_feat) = n.checked_mul(CONSENSUS_FEAT8_STRIDE * 4) else {
+                return -3;
+            };
+            let feat_ptr = match env.get_direct_buffer_address(&feat8_buf) {
+                Ok(p) if !p.is_null() => p as *const u8,
+                _ => return -1,
+            };
+            if env.get_direct_buffer_capacity(&feat8_buf).unwrap_or(0) < req_feat {
+                return -3;
+            }
+
+            let mut feat_vec = vec![0.0f32; n * CONSENSUS_FEAT8_STRIDE];
+            unsafe {
+                for (i, slot) in feat_vec.iter_mut().enumerate() {
+                    *slot = read_le_f32(feat_ptr, i);
+                }
+            }
+            let passed = if (flags & 2) != 0 {
+                passes_kinematic_jump_gate_feat8(
+                    &feat_vec,
+                    n,
+                    min_kinematic_lift,
+                    min_hip_lift,
+                    min_distal_conf,
+                )
+            } else {
+                passes_peak_consensus_gate_feat8(
+                    &feat_vec,
+                    n,
+                    model_score,
+                    min_model_score,
+                    min_kinematic_lift,
+                    min_hip_lift,
+                    min_distal_conf,
+                    min_wrist_activity,
+                    (flags & 1) != 0,
+                )
+            };
+            if passed { 1 } else { 0 }
+        }));
+        res.unwrap_or(-4)
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_com_jumpropeai_nativebridge_JumpvexNativeBridge_nativeModeDecoderOnlineStepDirect(
+        env: JNIEnv,
+        _class: JClass,
+        state_buf: JByteBuffer,
+        in_buf: JByteBuffer,
+        out_buf: JByteBuffer,
+    ) -> jint {
+        let res = catch_unwind(std::panic::AssertUnwindSafe(|| -> jint {
+            let st_ptr = match env.get_direct_buffer_address(&state_buf) {
+                Ok(p) if !p.is_null() => p,
+                _ => return -2,
+            };
+            let in_ptr = match env.get_direct_buffer_address(&in_buf) {
+                Ok(p) if !p.is_null() => p as *const u8,
+                _ => return -1,
+            };
+            let out_ptr = match env.get_direct_buffer_address(&out_buf) {
+                Ok(p) if !p.is_null() => p,
+                _ => return -2,
+            };
+            if env.get_direct_buffer_capacity(&state_buf).unwrap_or(0) < MODE_DECODER_STATE_BYTES
+                || env.get_direct_buffer_capacity(&in_buf).unwrap_or(0) < MODE_DECODER_IN_BYTES
+                || env.get_direct_buffer_capacity(&out_buf).unwrap_or(0) < MODE_DECODER_OUT_BYTES
+            {
+                return -3;
+            }
+            if ranges_overlap_sizes(
+                st_ptr as usize,
+                MODE_DECODER_STATE_BYTES,
+                in_ptr as usize,
+                MODE_DECODER_IN_BYTES,
+            ) || ranges_overlap_sizes(
+                st_ptr as usize,
+                MODE_DECODER_STATE_BYTES,
+                out_ptr as usize,
+                MODE_DECODER_OUT_BYTES,
+            ) || ranges_overlap_sizes(
+                in_ptr as usize,
+                MODE_DECODER_IN_BYTES,
+                out_ptr as usize,
+                MODE_DECODER_OUT_BYTES,
+            ) {
+                return -5;
+            }
+
+            let mut st_copy = [0u8; MODE_DECODER_STATE_BYTES];
+            let mut in_copy = [0u8; MODE_DECODER_IN_BYTES];
+            let mut out_copy = [0u8; MODE_DECODER_OUT_BYTES];
+            unsafe {
+                std::ptr::copy_nonoverlapping(
+                    st_ptr as *const u8,
+                    st_copy.as_mut_ptr(),
+                    MODE_DECODER_STATE_BYTES,
+                );
+                std::ptr::copy_nonoverlapping(in_ptr, in_copy.as_mut_ptr(), MODE_DECODER_IN_BYTES);
+            }
+            let Some(mut state) = OnlineModeDecoderState::from_le_bytes(&st_copy) else {
+                return -3;
+            };
+            let Some(inp) = decode_mode_decoder_input_le(&in_copy) else {
+                return -3;
+            };
+            let out = state.step(&inp);
+            if !state.to_le_bytes(&mut st_copy) || !encode_mode_decoder_output_le(&out, &mut out_copy) {
+                return -3;
+            }
+            unsafe {
+                std::ptr::copy_nonoverlapping(st_copy.as_ptr(), st_ptr, MODE_DECODER_STATE_BYTES);
+                std::ptr::copy_nonoverlapping(out_copy.as_ptr(), out_ptr, MODE_DECODER_OUT_BYTES);
+            }
+            1
+        }));
+        res.unwrap_or(-4)
+    }
+
+    #[no_mangle]
+    #[allow(clippy::too_many_arguments)]
+    pub extern "system" fn Java_com_jumpropeai_nativebridge_JumpvexNativeBridge_nativeSelectPeakIndicesDirect(
+        env: JNIEnv,
+        _class: JClass,
+        scores_buf: JByteBuffer,
+        ts_ms_buf: JByteBuffer,
+        count: jint,
+        threshold: jfloat,
+        max_gap_ms: jlong,
+        min_refractory_ms: jlong,
+        out_idx_buf: JByteBuffer,
+    ) -> jint {
+        let res = catch_unwind(std::panic::AssertUnwindSafe(|| -> jint {
+            if count < 0 {
+                return -3;
+            }
+            if count < 3 || !threshold.is_finite() {
+                return 0;
+            }
+            let n = count as usize;
+            let Some(req_f32) = n.checked_mul(4) else { return -3 };
+            let Some(req_i64) = n.checked_mul(8) else { return -3 };
+
+            let sc_ptr = match env.get_direct_buffer_address(&scores_buf) {
+                Ok(p) if !p.is_null() => p as *const u8,
+                _ => return -1,
+            };
+            let ts_ptr = match env.get_direct_buffer_address(&ts_ms_buf) {
+                Ok(p) if !p.is_null() => p as *const u8,
+                _ => return -1,
+            };
+            let out_ptr = match env.get_direct_buffer_address(&out_idx_buf) {
+                Ok(p) if !p.is_null() => p,
+                _ => return -2,
+            };
+            if env.get_direct_buffer_capacity(&scores_buf).unwrap_or(0) < req_f32
+                || env.get_direct_buffer_capacity(&ts_ms_buf).unwrap_or(0) < req_i64
+                || env.get_direct_buffer_capacity(&out_idx_buf).unwrap_or(0) < req_f32
+            {
+                return -3;
+            }
+            if ranges_overlap_sizes(out_ptr as usize, req_f32, sc_ptr as usize, req_f32)
+                || ranges_overlap_sizes(out_ptr as usize, req_f32, ts_ptr as usize, req_i64)
+            {
+                return -5;
+            }
+
+            let mut scores = vec![0.0f32; n];
+            let mut ts_ms = vec![0i64; n];
+            let mut out_idx = vec![0i32; n];
+            unsafe {
+                for (i, slot) in scores.iter_mut().enumerate() {
+                    *slot = read_le_f32(sc_ptr, i);
+                }
+                for (i, slot) in ts_ms.iter_mut().enumerate() {
+                    *slot = read_le_i64(ts_ptr, i);
+                }
+            }
+            let kept = select_peak_indices(
+                &scores,
+                &ts_ms,
+                threshold,
+                max_gap_ms,
+                min_refractory_ms,
+                &mut out_idx,
+            );
+            unsafe {
+                for (k, &idx_val) in out_idx.iter().take(kept).enumerate() {
+                    write_le_u32(out_ptr, k, idx_val as u32);
+                }
+            }
+            kept as jint
+        }));
+        res.unwrap_or(-4)
+    }
 }
 
 // ============================================================================
@@ -6205,6 +9469,574 @@ mod python_bindings {
             .collect()
     }
 
+    #[pyfunction]
+    #[allow(clippy::too_many_arguments, clippy::useless_conversion)]
+    #[pyo3(signature = (
+        timestamps_ms,
+        landmarks_xyzc_flat,
+        eff_w,
+        eff_h,
+        has_world_3d=true,
+        z_is_torso_normalized=false,
+        audio_whip_flux=None,
+        audio_local_mad_z=None,
+        optical_knee_ankle_energy=None,
+        present_masks=None
+    ))]
+    fn py_extract_jvf8_sequence(
+        timestamps_ms: Vec<i64>,
+        landmarks_xyzc_flat: Vec<f32>,
+        eff_w: i32,
+        eff_h: i32,
+        has_world_3d: bool,
+        z_is_torso_normalized: bool,
+        audio_whip_flux: Option<Vec<f32>>,
+        audio_local_mad_z: Option<Vec<f32>>,
+        optical_knee_ankle_energy: Option<Vec<f32>>,
+        present_masks: Option<Vec<u32>>,
+    ) -> PyResult<(Vec<f32>, Vec<f32>)> {
+        let t_len = timestamps_ms.len();
+        let Some(req_lm) = t_len.checked_mul(JVF8_NUM_LANDMARKS * 4) else {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "py_extract_jvf8_sequence sequence length overflow",
+            ));
+        };
+        if landmarks_xyzc_flat.len() != req_lm {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "py_extract_jvf8_sequence requires landmarks_xyzc_flat of length T * 68",
+            ));
+        }
+        if let Some(ref w) = audio_whip_flux {
+            if w.len() != t_len {
+                return Err(pyo3::exceptions::PyValueError::new_err(
+                    "py_extract_jvf8_sequence audio_whip_flux length must match timestamps_ms",
+                ));
+            }
+        }
+        if let Some(ref m) = audio_local_mad_z {
+            if m.len() != t_len {
+                return Err(pyo3::exceptions::PyValueError::new_err(
+                    "py_extract_jvf8_sequence audio_local_mad_z length must match timestamps_ms",
+                ));
+            }
+        }
+        if let Some(ref o) = optical_knee_ankle_energy {
+            if o.len() != t_len {
+                return Err(pyo3::exceptions::PyValueError::new_err(
+                    "py_extract_jvf8_sequence optical_knee_ankle_energy length must match timestamps_ms",
+                ));
+            }
+        }
+        if let Some(ref pm) = present_masks {
+            if pm.len() != t_len {
+                return Err(pyo3::exceptions::PyValueError::new_err(
+                    "py_extract_jvf8_sequence present_masks length must match timestamps_ms",
+                ));
+            }
+        }
+
+        let mut extractor = Jvf8ExtractorState::new();
+        let mut out_feats = vec![0.0f32; t_len * JVF8_NUM_CHANNELS];
+        let mut out_aux = vec![0.0f32; t_len * 8];
+        let all_present = (1u32 << JVF8_NUM_LANDMARKS) - 1;
+
+        for (t, &ts_ms) in timestamps_ms.iter().enumerate() {
+            let mut lms = [[0.0f32; 4]; JVF8_NUM_LANDMARKS];
+            let base_lm = t * (JVF8_NUM_LANDMARKS * 4);
+            for (k, slot) in lms.iter_mut().enumerate() {
+                let off = base_lm + k * 4;
+                slot[0] = landmarks_xyzc_flat[off];
+                slot[1] = landmarks_xyzc_flat[off + 1];
+                slot[2] = landmarks_xyzc_flat[off + 2];
+                slot[3] = landmarks_xyzc_flat[off + 3];
+            }
+            let whip = audio_whip_flux.as_ref().map_or(0.0, |v| v[t]);
+            let mad = audio_local_mad_z.as_ref().map_or(0.0, |v| v[t]);
+            let opt = optical_knee_ankle_energy.as_ref().map_or(0.0, |v| v[t]);
+            let pmask = present_masks.as_ref().map_or(all_present, |v| v[t]);
+
+            let step_in = Jvf8StepInput {
+                timestamp_ns: ts_ms.saturating_mul(1_000_000),
+                image_width: eff_w,
+                image_height: eff_h,
+                has_world_3d,
+                z_is_torso_normalized,
+                audio_hpss_whip_flux: whip,
+                audio_local_mad_z: mad,
+                optical_knee_ankle_energy: opt,
+                present_mask: pmask,
+                landmarks_xyzc: lms,
+            };
+            let res = extractor.step(&step_in);
+            let f_off = t * JVF8_NUM_CHANNELS;
+            out_feats[f_off..f_off + JVF8_NUM_CHANNELS].copy_from_slice(&res.channels);
+
+            let a_off = t * 8;
+            out_aux[a_off] = res.torso_scale_px;
+            out_aux[a_off + 1] = res.leg_scale_px;
+            out_aux[a_off + 2] = res.ankle_jerk_norm_per_sec3;
+            out_aux[a_off + 3] = res.landing_asymmetry_norm;
+            out_aux[a_off + 4] = res.wrist_z_offset_norm;
+            out_aux[a_off + 5] = if res.is_front_facing { 1.0 } else { 0.0 };
+            out_aux[a_off + 6] = if res.is_trip_jerk_flag { 1.0 } else { 0.0 };
+            out_aux[a_off + 7] = if res.is_walking_step_flag { 1.0 } else { 0.0 };
+        }
+
+        Ok((out_feats, out_aux))
+    }
+
+    #[pyfunction]
+    #[pyo3(signature = (
+        flight_ms,
+        jump_amplitude,
+        rolling_jump_amp,
+        multi_pass_evidence,
+        neural_ready=false,
+        neural_rope_idx=0,
+        neural_rope_logit=0.0
+    ))]
+    fn py_classify_multiplicity(
+        flight_ms: i64,
+        jump_amplitude: f32,
+        rolling_jump_amp: f32,
+        multi_pass_evidence: i32,
+        neural_ready: bool,
+        neural_rope_idx: i32,
+        neural_rope_logit: f32,
+    ) -> i32 {
+        classify_multiplicity(
+            flight_ms,
+            jump_amplitude,
+            rolling_jump_amp,
+            multi_pass_evidence,
+            neural_ready,
+            neural_rope_idx,
+            neural_rope_logit,
+        )
+    }
+
+    #[pyfunction]
+    #[allow(clippy::too_many_arguments)]
+    fn py_evaluate_eb_2d_geometry(
+        yaw_or_front_ok: bool,
+        allow_occlusion_fallback: bool,
+        l_sh_x: f32,
+        l_sh_y: f32,
+        l_elb_x: f32,
+        l_elb_y: f32,
+        l_wr_x: f32,
+        l_wr_y: f32,
+        l_wr_conf: f32,
+        r_sh_x: f32,
+        r_sh_y: f32,
+        r_elb_x: f32,
+        r_elb_y: f32,
+        r_wr_x: f32,
+        r_wr_y: f32,
+        r_wr_conf: f32,
+        hip_mid_x: f32,
+        hip_mid_y: f32,
+        torso_scale: f32,
+        wrist_span_norm: f32,
+    ) -> bool {
+        evaluate_eb_2d_geometry(
+            yaw_or_front_ok,
+            allow_occlusion_fallback,
+            l_sh_x,
+            l_sh_y,
+            l_elb_x,
+            l_elb_y,
+            l_wr_x,
+            l_wr_y,
+            l_wr_conf,
+            r_sh_x,
+            r_sh_y,
+            r_elb_x,
+            r_elb_y,
+            r_wr_x,
+            r_wr_y,
+            r_wr_conf,
+            hip_mid_x,
+            hip_mid_y,
+            torso_scale,
+            wrist_span_norm,
+        )
+    }
+
+    #[pyfunction]
+    #[pyo3(signature = (
+        fallback_move_ordinal,
+        cycle_dt_ms=-1,
+        is_degraded_fallback=false,
+        rope_mult_logits=None,
+        arm_logits=None,
+        leg_logits=None
+    ))]
+    fn py_resolve_studio_onnx_move(
+        fallback_move_ordinal: i32,
+        cycle_dt_ms: i64,
+        is_degraded_fallback: bool,
+        rope_mult_logits: Option<Vec<f32>>,
+        arm_logits: Option<Vec<f32>>,
+        leg_logits: Option<Vec<f32>>,
+    ) -> i32 {
+        let rope = rope_mult_logits.and_then(|v| {
+            if v.len() >= 3 {
+                Some([v[0], v[1], v[2]])
+            } else {
+                None
+            }
+        });
+        let arm = arm_logits.and_then(|v| {
+            if v.len() >= 4 {
+                Some([v[0], v[1], v[2], v[3]])
+            } else {
+                None
+            }
+        });
+        let leg = leg_logits.and_then(|v| {
+            if v.len() >= 5 {
+                Some([v[0], v[1], v[2], v[3], v[4]])
+            } else {
+                None
+            }
+        });
+        resolve_studio_onnx_move(
+            fallback_move_ordinal,
+            cycle_dt_ms,
+            is_degraded_fallback,
+            rope,
+            arm,
+            leg,
+        )
+    }
+
+    #[pyfunction]
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+    #[pyo3(signature = (
+        flight_ms,
+        jump_gap_ms,
+        jump_amplitude,
+        rolling_jump_amp,
+        audio_bursts_in_flight,
+        visual_rope_passes_in_flight,
+        had_cross=false,
+        had_high_knee=false,
+        had_toad=false,
+        had_side_swing=false,
+        had_heel_toe=false,
+        had_boxer=false,
+        had_skiers=false,
+        had_eb_behind_back=false,
+        had_mic_release=false,
+        cadence_dropped_and_resumed=false,
+        neural_ready=false,
+        rope_mult_logits=None,
+        arm_logits=None,
+        leg_logits=None
+    ))]
+    fn py_resolve_trick_factorized(
+        flight_ms: i64,
+        jump_gap_ms: i64,
+        jump_amplitude: f32,
+        rolling_jump_amp: f32,
+        audio_bursts_in_flight: i32,
+        visual_rope_passes_in_flight: i32,
+        had_cross: bool,
+        had_high_knee: bool,
+        had_toad: bool,
+        had_side_swing: bool,
+        had_heel_toe: bool,
+        had_boxer: bool,
+        had_skiers: bool,
+        had_eb_behind_back: bool,
+        had_mic_release: bool,
+        cadence_dropped_and_resumed: bool,
+        neural_ready: bool,
+        rope_mult_logits: Option<Vec<f32>>,
+        arm_logits: Option<Vec<f32>>,
+        leg_logits: Option<Vec<f32>>,
+    ) -> (
+        i32,
+        f32,
+        i32,
+        f32,
+        i32,
+        i32,
+        i32,
+        i32,
+        Vec<f32>,
+        Vec<f32>,
+        Vec<f32>,
+        Vec<f32>,
+    ) {
+        let (rope_opt, rope_idx, rope_logit) = match rope_mult_logits {
+            Some(ref v) if !v.is_empty() => {
+                let idx = trick_argmax(v);
+                let logit = v[idx];
+                let arr = if v.len() >= 3 {
+                    Some([v[0], v[1], v[2]])
+                } else {
+                    None
+                };
+                (arr, idx as i32, logit)
+            }
+            _ => (None, 0, 0.0),
+        };
+        let arm_opt = arm_logits.and_then(|v| {
+            if v.len() >= 4 {
+                Some([v[0], v[1], v[2], v[3]])
+            } else {
+                None
+            }
+        });
+        let leg_opt = leg_logits.and_then(|v| {
+            if v.len() >= 5 {
+                Some([v[0], v[1], v[2], v[3], v[4]])
+            } else {
+                None
+            }
+        });
+        let inp = TrickFactorizedInput {
+            flight_ms,
+            jump_gap_ms,
+            jump_amplitude,
+            rolling_jump_amp,
+            audio_bursts_in_flight,
+            visual_rope_passes_in_flight,
+            had_cross,
+            had_high_knee,
+            had_toad,
+            had_side_swing,
+            had_heel_toe,
+            had_boxer,
+            had_skiers,
+            had_eb_behind_back,
+            had_mic_release,
+            cadence_dropped_and_resumed,
+            neural_ready,
+            rope_mult_logits: rope_opt,
+            arm_logits: arm_opt,
+            leg_logits: leg_opt,
+            neural_rope_idx: rope_idx,
+            neural_rope_logit: rope_logit,
+        };
+        let out = resolve_trick_factorized(&inp);
+        (
+            out.top1_move_ordinal,
+            out.top1_confidence,
+            out.top2_move_ordinal,
+            out.top2_confidence,
+            out.arm_factor_ordinal,
+            out.leg_factor_ordinal,
+            out.mult_factor_ordinal,
+            out.release_factor_ordinal,
+            out.arm_log_odds.to_vec(),
+            out.leg_log_odds.to_vec(),
+            out.mult_log_odds.to_vec(),
+            out.release_log_odds.to_vec(),
+        )
+    }
+
+    #[pyfunction]
+    #[allow(clippy::too_many_arguments, clippy::useless_conversion)]
+    #[pyo3(signature = (
+        timestamps_ms,
+        feat8_flat,
+        max_gap_ms=1000,
+        use_features=true,
+        min_pose_conf=0.30,
+        min_low_conf_frames=15,
+        min_activity_delta=0.008,
+        min_idle_frames=30
+    ))]
+    fn py_session_consensus_split(
+        timestamps_ms: Vec<i64>,
+        feat8_flat: Vec<f32>,
+        max_gap_ms: i64,
+        use_features: bool,
+        min_pose_conf: f64,
+        min_low_conf_frames: i32,
+        min_activity_delta: f64,
+        min_idle_frames: i32,
+    ) -> PyResult<Vec<(i32, i32)>> {
+        if max_gap_ms <= 0 || min_low_conf_frames <= 0 || min_idle_frames <= 0 {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "py_session_consensus_split requires positive max_gap_ms, min_low_conf_frames, and min_idle_frames",
+            ));
+        }
+        let n = timestamps_ms.len();
+        if feat8_flat.len() != n.saturating_mul(CONSENSUS_FEAT8_STRIDE) {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "py_session_consensus_split requires feat8_flat of length T * 8",
+            ));
+        }
+        if n == 0 {
+            return Ok(Vec::new());
+        }
+        let mut out = vec![(0i32, 0i32); n];
+        let Some(cnt) = session_consensus_split(
+            &timestamps_ms,
+            &feat8_flat,
+            n,
+            max_gap_ms,
+            use_features,
+            min_pose_conf,
+            min_low_conf_frames as usize,
+            min_activity_delta,
+            min_idle_frames as usize,
+            &mut out,
+        ) else {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "py_session_consensus_split invalid configuration",
+            ));
+        };
+        out.truncate(cnt);
+        Ok(out)
+    }
+
+    #[pyfunction]
+    #[allow(clippy::too_many_arguments)]
+    #[pyo3(signature = (
+        feat8_flat,
+        window_len,
+        model_score=1.0,
+        min_model_score=0.54,
+        min_kinematic_lift=0.020,
+        min_hip_lift=0.012,
+        min_distal_conf=0.40,
+        min_wrist_activity=0.0,
+        allow_audio_bypass=true,
+        kinematic_only=false
+    ))]
+    fn py_session_consensus_eval_peak(
+        feat8_flat: Vec<f32>,
+        window_len: usize,
+        model_score: f64,
+        min_model_score: f64,
+        min_kinematic_lift: f64,
+        min_hip_lift: f64,
+        min_distal_conf: f64,
+        min_wrist_activity: f64,
+        allow_audio_bypass: bool,
+        kinematic_only: bool,
+    ) -> bool {
+        if kinematic_only {
+            passes_kinematic_jump_gate_feat8(
+                &feat8_flat,
+                window_len,
+                min_kinematic_lift,
+                min_hip_lift,
+                min_distal_conf,
+            )
+        } else {
+            passes_peak_consensus_gate_feat8(
+                &feat8_flat,
+                window_len,
+                model_score,
+                min_model_score,
+                min_kinematic_lift,
+                min_hip_lift,
+                min_distal_conf,
+                min_wrist_activity,
+                allow_audio_bypass,
+            )
+        }
+    }
+
+    #[pyfunction]
+    #[allow(clippy::too_many_arguments, clippy::type_complexity, clippy::useless_conversion)]
+    #[pyo3(signature = (
+        timestamps_ms,
+        hip_lift,
+        curr_lift_mm,
+        audio_z,
+        p_jump,
+        p_active,
+        p_trip,
+        flags
+    ))]
+    fn py_mode_decoder_online_sequence(
+        timestamps_ms: Vec<i64>,
+        hip_lift: Vec<f32>,
+        curr_lift_mm: Vec<f32>,
+        audio_z: Vec<f32>,
+        p_jump: Vec<f32>,
+        p_active: Vec<f32>,
+        p_trip: Vec<f32>,
+        flags: Vec<u8>,
+    ) -> PyResult<Vec<(i32, i32, i64, f64, i64, f32, f32)>> {
+        let n = timestamps_ms.len();
+        if hip_lift.len() != n
+            || curr_lift_mm.len() != n
+            || audio_z.len() != n
+            || p_jump.len() != n
+            || p_active.len() != n
+            || p_trip.len() != n
+            || flags.len() != n
+        {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "py_mode_decoder_online_sequence requires equal-length input vectors",
+            ));
+        }
+        let mut st = OnlineModeDecoderState::new();
+        let mut events = Vec::new();
+        for i in 0..n {
+            let fl = flags[i];
+            let inp = OnlineModeDecoderInput {
+                timestamp_ms: timestamps_ms[i],
+                hip_lift: hip_lift[i],
+                curr_lift_mm: curr_lift_mm[i],
+                audio_z: audio_z[i],
+                p_jump: p_jump[i],
+                p_active: p_active[i],
+                p_trip: p_trip[i],
+                is_trip_jerk_flag: (fl & 1) != 0,
+                is_walking_step_flag: (fl & 2) != 0,
+                is_degraded_fallback: (fl & 4) != 0,
+            };
+            let out = st.step(&inp);
+            if out.event_kind != DECODER_EVENT_NONE {
+                events.push((
+                    out.event_kind,
+                    out.source_code,
+                    out.timestamp_ms,
+                    out.sub_frame_timestamp_ms,
+                    out.flight_ms,
+                    out.confidence,
+                    out.jump_amplitude,
+                ));
+            }
+        }
+        Ok(events)
+    }
+
+    #[pyfunction]
+    #[pyo3(signature = (scores, timestamps_ms, threshold, max_gap_ms=40, min_refractory_ms=100))]
+    fn py_select_peak_indices(
+        scores: Vec<f32>,
+        timestamps_ms: Vec<i64>,
+        threshold: f32,
+        max_gap_ms: i64,
+        min_refractory_ms: i64,
+    ) -> Vec<i32> {
+        let n = scores.len().min(timestamps_ms.len());
+        if n < 3 {
+            return Vec::new();
+        }
+        let mut out = vec![0i32; n];
+        let kept = select_peak_indices(
+            &scores,
+            &timestamps_ms,
+            threshold,
+            max_gap_ms,
+            min_refractory_ms,
+            &mut out,
+        );
+        out.truncate(kept);
+        out
+    }
+
     #[pymodule]
     fn jumpvex_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
         m.add_function(wrap_pyfunction!(py_interpolate_peak_ms, m)?)?;
@@ -6230,6 +10062,15 @@ mod python_bindings {
         m.add_function(wrap_pyfunction!(py_compute_percentile_f32, m)?)?;
         m.add_function(wrap_pyfunction!(py_compute_autocorrelation_sqi, m)?)?;
         m.add_function(wrap_pyfunction!(py_decode_offline_viterbi_dp, m)?)?;
+        m.add_function(wrap_pyfunction!(py_extract_jvf8_sequence, m)?)?;
+        m.add_function(wrap_pyfunction!(py_classify_multiplicity, m)?)?;
+        m.add_function(wrap_pyfunction!(py_evaluate_eb_2d_geometry, m)?)?;
+        m.add_function(wrap_pyfunction!(py_resolve_studio_onnx_move, m)?)?;
+        m.add_function(wrap_pyfunction!(py_resolve_trick_factorized, m)?)?;
+        m.add_function(wrap_pyfunction!(py_session_consensus_split, m)?)?;
+        m.add_function(wrap_pyfunction!(py_session_consensus_eval_peak, m)?)?;
+        m.add_function(wrap_pyfunction!(py_mode_decoder_online_sequence, m)?)?;
+        m.add_function(wrap_pyfunction!(py_select_peak_indices, m)?)?;
         Ok(())
     }
 }
@@ -7425,5 +11266,631 @@ mod tests {
             &mut out_fi, &mut out_ts, &mut out_sub, &mut out_sc,
         );
         assert_eq!(kept_nonzero, 0, "positive lift gate must reject 2.0 mm lift");
+    }
+
+    fn parse_f32_token(tok: &str) -> f32 {
+        match tok.trim() {
+            "NaN" | "nan" => f32::NAN,
+            "Infinity" | "inf" | "+Infinity" => f32::INFINITY,
+            "-Infinity" | "-inf" => f32::NEG_INFINITY,
+            other => other.parse::<f32>().unwrap_or(0.0),
+        }
+    }
+
+    fn parse_f64_token(tok: &str) -> f64 {
+        match tok.trim() {
+            "NaN" | "nan" => f64::NAN,
+            "Infinity" | "inf" | "+Infinity" => f64::INFINITY,
+            "-Infinity" | "-inf" => f64::NEG_INFINITY,
+            other => other.parse::<f64>().unwrap_or(0.0),
+        }
+    }
+
+    fn lm_name_to_idx(name: &str) -> Option<usize> {
+        match name {
+            "NOSE" => Some(0),
+            "LEFT_SHOULDER" => Some(1),
+            "RIGHT_SHOULDER" => Some(2),
+            "LEFT_ELBOW" => Some(3),
+            "RIGHT_ELBOW" => Some(4),
+            "LEFT_WRIST" => Some(5),
+            "RIGHT_WRIST" => Some(6),
+            "LEFT_HIP" => Some(7),
+            "RIGHT_HIP" => Some(8),
+            "LEFT_KNEE" => Some(9),
+            "RIGHT_KNEE" => Some(10),
+            "LEFT_ANKLE" => Some(11),
+            "RIGHT_ANKLE" => Some(12),
+            "LEFT_HEEL" => Some(13),
+            "RIGHT_HEEL" => Some(14),
+            "LEFT_FOOT_INDEX" => Some(15),
+            "RIGHT_FOOT_INDEX" => Some(16),
+            _ => None,
+        }
+    }
+
+    fn make_standing_jvf8_input(ts_ns: i64, hip_y: f32, ank_y: f32) -> Jvf8StepInput {
+        let mut lms = [[0.0f32; 4]; JVF8_NUM_LANDMARKS];
+        lms[0] = [240.0, hip_y - 170.0, 0.0, 0.96];
+        lms[LM_LEFT_SHOULDER] = [200.0, hip_y - 120.0, 0.0, 0.95];
+        lms[LM_RIGHT_SHOULDER] = [280.0, hip_y - 120.0, 0.0, 0.95];
+        lms[LM_LEFT_ELBOW] = [175.0, hip_y - 68.0, 0.0, 0.92];
+        lms[LM_RIGHT_ELBOW] = [305.0, hip_y - 68.0, 0.0, 0.92];
+        lms[LM_LEFT_WRIST] = [160.0, hip_y - 10.0, 0.0, 0.90];
+        lms[LM_RIGHT_WRIST] = [320.0, hip_y - 10.0, 0.0, 0.90];
+        lms[LM_LEFT_HIP] = [210.0, hip_y, 0.0, 0.95];
+        lms[LM_RIGHT_HIP] = [270.0, hip_y, 0.0, 0.95];
+        lms[LM_LEFT_KNEE] = [208.0, hip_y + 90.0, 0.0, 0.94];
+        lms[LM_RIGHT_KNEE] = [272.0, hip_y + 90.0, 0.0, 0.94];
+        lms[LM_LEFT_ANKLE] = [206.0, ank_y, 0.0, 0.93];
+        lms[LM_RIGHT_ANKLE] = [274.0, ank_y, 0.0, 0.93];
+        lms[LM_LEFT_HEEL] = [204.0, ank_y + 10.0, 0.0, 0.91];
+        lms[LM_RIGHT_HEEL] = [276.0, ank_y + 10.0, 0.0, 0.91];
+        lms[LM_LEFT_FOOT_INDEX] = [212.0, ank_y + 16.0, 0.0, 0.91];
+        lms[LM_RIGHT_FOOT_INDEX] = [268.0, ank_y + 16.0, 0.0, 0.91];
+        Jvf8StepInput {
+            timestamp_ns: ts_ns,
+            image_width: 480,
+            image_height: 640,
+            has_world_3d: true,
+            z_is_torso_normalized: true,
+            audio_hpss_whip_flux: 0.0,
+            audio_local_mad_z: 0.0,
+            optical_knee_ankle_energy: 0.0,
+            present_mask: (1u32 << JVF8_NUM_LANDMARKS) - 1,
+            landmarks_xyzc: lms,
+        }
+    }
+
+    #[test]
+    fn test_jvf8_golden_vectors_30_frames_and_state_roundtrip() {
+        let tsv = include_str!("../../../test/resources/jvf8_golden_vectors.tsv");
+        let mut st_raw_z = Jvf8ExtractorState::new();
+        let mut st_buf = [0u8; JVF8_STATE_BYTES];
+        let mut out_buf = [0u8; JVF8_OUT_BYTES];
+        let mut frames = 0usize;
+        let one_euro_chs = [2usize, 3, 4, 8, 9, 18];
+
+        for line in tsv.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with("ts_ms") {
+                continue;
+            }
+            let cols: Vec<&str> = trimmed.split('\t').collect();
+            assert_eq!(cols.len(), 3);
+            let ts_ms = cols[0].parse::<i64>().unwrap_or(0);
+            let mut lms_raw = [[0.0f32; 4]; JVF8_NUM_LANDMARKS];
+            let mut lms_norm_z = [[0.0f32; 4]; JVF8_NUM_LANDMARKS];
+            let mut mask = 0u32;
+            for tok in cols[1].split(';') {
+                let kv: Vec<&str> = tok.split(':').collect();
+                if kv.len() != 2 {
+                    continue;
+                }
+                let Some(idx) = lm_name_to_idx(kv[0]) else {
+                    continue;
+                };
+                let nums: Vec<f32> = kv[1].split(',').map(parse_f32_token).collect();
+                if nums.len() >= 4 {
+                    mask |= 1u32 << idx;
+                    lms_raw[idx] = [nums[0], nums[1], nums[3], nums[2]];
+                    lms_norm_z[idx] = [
+                        nums[0],
+                        nums[1],
+                        (nums[3] / 120.0).clamp(-3.0, 3.0),
+                        nums[2],
+                    ];
+                }
+            }
+            let expected: Vec<f32> = cols[2].split(',').map(parse_f32_token).collect();
+            assert_eq!(expected.len(), JVF8_NUM_CHANNELS);
+
+            let inp_raw = Jvf8StepInput {
+                timestamp_ns: ts_ms * 1_000_000,
+                image_width: 480,
+                image_height: 640,
+                has_world_3d: true,
+                z_is_torso_normalized: false,
+                audio_hpss_whip_flux: 0.0,
+                audio_local_mad_z: 0.0,
+                optical_knee_ankle_energy: 0.0,
+                present_mask: mask,
+                landmarks_xyzc: lms_raw,
+            };
+            let out_raw = st_raw_z.step(&inp_raw);
+
+            // Roundtrip via serialized 512-byte state buffer (zero-init on frame 0 == clean reset)
+            let Some(mut st_norm_z) = Jvf8ExtractorState::from_le_bytes(&st_buf) else {
+                panic!("state decode failed");
+            };
+            let inp_norm = Jvf8StepInput {
+                z_is_torso_normalized: true,
+                landmarks_xyzc: lms_norm_z,
+                ..inp_raw
+            };
+            let out_norm = st_norm_z.step(&inp_norm);
+            assert!(st_norm_z.to_le_bytes(&mut st_buf));
+            assert!(encode_jvf8_output_le(&out_norm, &mut out_buf));
+
+            for ch in 0..JVF8_NUM_CHANNELS {
+                assert!(out_raw.channels[ch].is_finite());
+                assert!(out_norm.channels[ch].is_finite());
+                assert!(
+                    (out_raw.channels[ch] - out_norm.channels[ch]).abs() < 1e-4,
+                    "frame {} ch[{}] z_is_torso_normalized mismatch: {} vs {}",
+                    frames,
+                    ch,
+                    out_raw.channels[ch],
+                    out_norm.channels[ch]
+                );
+                let tol = if one_euro_chs.contains(&ch) { 0.20 } else { 0.025 };
+                let diff = (out_norm.channels[ch] - expected[ch]).abs();
+                assert!(
+                    diff <= tol,
+                    "frame {} ch[{}] golden drift: got={} exp={} diff={} tol={}",
+                    frames,
+                    ch,
+                    out_norm.channels[ch],
+                    expected[ch],
+                    diff,
+                    tol
+                );
+            }
+            frames += 1;
+        }
+        assert_eq!(frames, 30);
+    }
+
+    #[test]
+    fn test_jvf8_all_7_forensic_drift_fixes_and_nan_guards() {
+        // Buffer boundary rejections
+        assert!(Jvf8ExtractorState::from_le_bytes(&[0u8; JVF8_STATE_BYTES - 1]).is_none());
+        assert!(decode_jvf8_input_le(&[0u8; JVF8_IN_BYTES - 1]).is_none());
+        let mut short_out = [0u8; JVF8_OUT_BYTES - 1];
+        let dummy_out = Jvf8ExtractorState::new().step(&make_standing_jvf8_input(0, 300.0, 480.0));
+        assert!(!encode_jvf8_output_le(&dummy_out, &mut short_out));
+
+        // Drift (1) & (6): 30 FPS vs 60 FPS dt-invariant EMA convergence on sm_hip_y and ch[22]
+        let mut st_30 = Jvf8ExtractorState::new();
+        let mut st_60 = Jvf8ExtractorState::new();
+        let _ = st_30.step(&make_standing_jvf8_input(0, 300.0, 480.0));
+        let _ = st_60.step(&make_standing_jvf8_input(0, 300.0, 480.0));
+        let mut out30_last = dummy_out;
+        let mut out60_last = dummy_out;
+        for i in 1..=30 {
+            let mut inp = make_standing_jvf8_input(i * 33_333_333, 270.0, 450.0);
+            inp.landmarks_xyzc[LM_LEFT_HIP][0] += (i as f32) * 0.5;
+            inp.landmarks_xyzc[LM_RIGHT_HIP][0] += (i as f32) * 0.5;
+            out30_last = st_30.step(&inp);
+        }
+        for i in 1..=60 {
+            let mut inp = make_standing_jvf8_input(i * 16_666_667, 270.0, 450.0);
+            inp.landmarks_xyzc[LM_LEFT_HIP][0] += (i as f32) * 0.25;
+            inp.landmarks_xyzc[LM_RIGHT_HIP][0] += (i as f32) * 0.25;
+            out60_last = st_60.step(&inp);
+        }
+        assert!(
+            (st_30.sm_hip_y - st_60.sm_hip_y).abs() < 1.0,
+            "dt-invariant baseline EMA must converge similarly at 30 vs 60 FPS: {} vs {}",
+            st_30.sm_hip_y,
+            st_60.sm_hip_y
+        );
+        assert!(out30_last.channels[22].is_finite() && out60_last.channels[22].is_finite());
+
+        // Drift (1) & (5): 500ms gap resets ch[18] & ch[22]; 2.5s gap also resets baseline (ch[0] == 0)
+        let after_500ms = st_30.step(&make_standing_jvf8_input(1_600_000_000, 260.0, 440.0));
+        assert_eq!(after_500ms.channels[18], 0.0, "500ms gap must reset ch[18] prev_ank_mid_y");
+        assert_eq!(after_500ms.channels[22], 0.0, "500ms gap must reset ch[22] hip KE EMA");
+        let after_2500ms = st_30.step(&make_standing_jvf8_input(4_200_000_000, 220.0, 400.0));
+        assert_eq!(after_2500ms.channels[0], 0.0, "2.5s gap must reset baseline sm_hip_y");
+
+        // Drift (2): < 2-frame dropout hold feeds stateful One-Euro without discontinuity, 3rd drop clears
+        let mut st_drop = Jvf8ExtractorState::new();
+        let _ = st_drop.step(&make_standing_jvf8_input(0, 300.0, 480.0));
+        let mut drop_in = make_standing_jvf8_input(33_000_000, 300.0, 460.0);
+        drop_in.landmarks_xyzc[LM_LEFT_ANKLE][3] = 0.05; // drop 1 -> held
+        let d1 = st_drop.step(&drop_in);
+        drop_in.timestamp_ns = 66_000_000;
+        let d2 = st_drop.step(&drop_in); // drop 2 -> held
+        drop_in.timestamp_ns = 99_000_000;
+        let d3 = st_drop.step(&drop_in); // drop 3 -> None -> ch[2] = 0.0
+        assert!(d1.channels[2].is_finite() && d2.channels[2].is_finite());
+        assert_eq!(d3.channels[2], 0.0, "3rd consecutive low-conf frame must release hold to 0.0");
+
+        // Drift (3) & (4): w4a01 NaN Z + has_world_3d=false + w4a02 per-landmark [0, 1] clip
+        let mut st_nan = Jvf8ExtractorState::new();
+        let mut nan_in = make_standing_jvf8_input(0, 300.0, 480.0);
+        nan_in.landmarks_xyzc[LM_LEFT_WRIST][2] = f32::NAN;
+        nan_in.landmarks_xyzc[LM_RIGHT_WRIST][2] = 0.4;
+        nan_in.landmarks_xyzc[LM_LEFT_ANKLE][3] = f32::NAN;
+        nan_in.landmarks_xyzc[LM_RIGHT_ANKLE][3] = 0.92;
+        nan_in.landmarks_xyzc[LM_LEFT_WRIST][3] = 0.88;
+        nan_in.landmarks_xyzc[LM_RIGHT_WRIST][3] = f32::INFINITY;
+        let nan_out = st_nan.step(&nan_in);
+        assert_eq!(nan_out.channels[12], 0.0, "NaN wrist Z must zero ch[12]");
+        assert_eq!(nan_out.wrist_z_offset_norm, 0.0, "NaN wrist Z must zero wrist_z_offset_norm");
+        assert!((nan_out.channels[15] - 0.45).abs() < 1e-4, "w4a02 ch[15] must equal 0.45");
+
+        let mut no3d_in = make_standing_jvf8_input(33_000_000, 300.0, 480.0);
+        no3d_in.has_world_3d = false;
+        no3d_in.landmarks_xyzc[LM_LEFT_WRIST][2] = 0.8;
+        no3d_in.landmarks_xyzc[LM_RIGHT_WRIST][2] = -0.8;
+        let no3d_out = st_nan.step(&no3d_in);
+        assert_eq!(no3d_out.channels[12], 0.0, "has_world_3d=false must zero ch[12]");
+        assert_eq!(no3d_out.wrist_z_offset_norm, 0.0);
+
+        // Drift (7): 5-point SG walking step detection (planted foot + asymmetric lift + low hip lift)
+        let mut st_walk = Jvf8ExtractorState::new();
+        for f in 0..6 {
+            let mut w_in = make_standing_jvf8_input((f as i64) * 33_000_000, 300.0, 480.0);
+            if f >= 1 {
+                w_in.landmarks_xyzc[LM_LEFT_ANKLE][1] = 430.0; // lifted > 0.20 leg_scale
+                w_in.landmarks_xyzc[LM_RIGHT_ANKLE][1] = 480.0; // planted
+            }
+            let w_out = st_walk.step(&w_in);
+            if f == 5 {
+                assert!(w_out.is_walking_step_flag, "asymmetric planted foot step must set walking flag");
+            }
+        }
+    }
+
+    #[test]
+    fn test_priority2_trick_kinematic_gate_v10m1_and_eb2d_and_multiplicity() {
+        // v10-M1 invariant: high untrained armLogits[1] = 2.5f WITHOUT physical cross MUST resolve REGULAR
+        let untrained_arm = Some([-0.4f32, 2.5, 2.1, -0.3]);
+        let untrained_leg = Some([-0.2f32, 2.4, 1.9, 1.5, 1.2]);
+        assert_eq!(
+            resolve_studio_onnx_move(
+                MOVE_REGULAR,
+                380,
+                false,
+                Some([1.2, -0.5, -1.0]),
+                untrained_arm,
+                untrained_leg
+            ),
+            MOVE_REGULAR,
+            "Studio ONNX must not emit false CRISS_CROSS when physical fallback is REGULAR"
+        );
+        // Genuine physical cross + neural support resolves CRISS_CROSS
+        assert_eq!(
+            resolve_studio_onnx_move(
+                MOVE_CRISS_CROSS,
+                380,
+                false,
+                Some([1.2, -0.5, -1.0]),
+                untrained_arm,
+                None
+            ),
+            MOVE_CRISS_CROSS
+        );
+        // Studio DU/TU cycle_dt_ms guard
+        assert_eq!(
+            resolve_studio_onnx_move(MOVE_DOUBLE_UNDER, 420, false, None, None, None),
+            MOVE_REGULAR
+        );
+        assert_eq!(
+            resolve_studio_onnx_move(MOVE_REGULAR, 520, false, Some([0.1, 1.8, -0.5]), None, None),
+            MOVE_DOUBLE_UNDER
+        );
+
+        // Live TrickClassifier factorized resolution: high armLogits[1]=2.5 without had_cross -> MOVE_REGULAR
+        let base_inp = TrickFactorizedInput {
+            flight_ms: 190,
+            jump_gap_ms: 360,
+            jump_amplitude: 0.09,
+            rolling_jump_amp: 0.08,
+            audio_bursts_in_flight: 1,
+            visual_rope_passes_in_flight: 1,
+            had_cross: false,
+            had_high_knee: false,
+            had_toad: false,
+            had_side_swing: false,
+            had_heel_toe: false,
+            had_boxer: false,
+            had_skiers: false,
+            had_eb_behind_back: false,
+            had_mic_release: false,
+            cadence_dropped_and_resumed: false,
+            neural_ready: true,
+            rope_mult_logits: Some([1.2, -0.8, -1.5]),
+            arm_logits: untrained_arm,
+            leg_logits: untrained_leg,
+            neural_rope_idx: 0,
+            neural_rope_logit: 1.2,
+        };
+        let out_reg = resolve_trick_factorized(&base_inp);
+        assert_eq!(out_reg.top1_move_ordinal, MOVE_REGULAR);
+        assert_eq!(out_reg.arm_factor_ordinal, ARM_OPEN as i32);
+        assert_eq!(out_reg.leg_factor_ordinal, LEG_NEUTRAL as i32);
+
+        // Genuine physical wrist crossing -> MOVE_CRISS_CROSS
+        let mut cross_inp = base_inp;
+        cross_inp.had_cross = true;
+        let out_cross = resolve_trick_factorized(&cross_inp);
+        assert_eq!(out_cross.top1_move_ordinal, MOVE_CRISS_CROSS);
+        assert!(out_cross.top1_confidence >= 0.86);
+
+        // TrickFactorized LE buffer encode/decode roundtrip + undersized rejection
+        assert!(decode_trick_factorized_input_le(&[0u8; TRICK_FACTOR_IN_BYTES - 1]).is_none());
+        let mut tf_out_buf = [0u8; TRICK_FACTOR_OUT_BYTES];
+        assert!(encode_trick_factorized_output_le(&out_cross, &mut tf_out_buf));
+
+        // 2D EB geometry: right arm tucked behind midline on left side + left wrist also on left side
+        let eb_ok = evaluate_eb_2d_geometry(
+            true,
+            true,
+            200.0,
+            180.0,
+            185.0,
+            245.0,
+            210.0,
+            295.0,
+            0.90,
+            280.0,
+            180.0,
+            255.0,
+            275.0,
+            218.0,
+            295.0,
+            0.88,
+            240.0,
+            300.0,
+            120.0,
+            0.10,
+        );
+        assert!(eb_ok, "valid 2D behind-hip foreshortened EB posture must pass");
+        let eb_open = evaluate_eb_2d_geometry(
+            true,
+            true,
+            200.0,
+            180.0,
+            175.0,
+            232.0,
+            160.0,
+            290.0,
+            0.90,
+            280.0,
+            180.0,
+            305.0,
+            232.0,
+            320.0,
+            290.0,
+            0.90,
+            240.0,
+            300.0,
+            120.0,
+            2.0,
+        );
+        assert!(!eb_open, "open regular posture must not pass 2D EB geometry");
+
+        // classify_multiplicity edge cases: negative, 0, NaN, DU, TU
+        assert_eq!(
+            classify_multiplicity(-50, f32::NAN, f32::NAN, 3, true, 2, f32::INFINITY),
+            MULT_SINGLE_UNDER
+        );
+        assert_eq!(
+            classify_multiplicity(0, 0.0, 0.0, 0, false, 0, 0.0),
+            MULT_SINGLE_UNDER
+        );
+        assert_eq!(
+            classify_multiplicity(260, 0.14, 0.08, 2, false, 0, 0.0),
+            MULT_DOUBLE_UNDER
+        );
+        assert_eq!(
+            classify_multiplicity(480, 0.20, 0.08, 3, false, 0, 0.0),
+            MULT_TRIPLE_UNDER
+        );
+    }
+
+    #[test]
+    fn test_priority3_session_consensus_117_python_golden_vectors() {
+        let tsv = include_str!("../../../test/resources/ai08/python_parity.tsv");
+        let mut cases = 0usize;
+        for line in tsv.lines() {
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let p: Vec<&str> = line.split('\t').collect();
+            let encoded = p.last().copied().unwrap_or("");
+            let mut feat8 = Vec::<f32>::new();
+            let mut win_len = 0usize;
+            let mut valid_kin = true;
+            if !encoded.is_empty() {
+                for row_str in encoded.split(';') {
+                    let ch20: Vec<f32> = row_str.split(',').map(parse_f32_token).collect();
+                    if ch20.len() >= 18 {
+                        if !ch20[0].is_finite()
+                            || !ch20[2].is_finite()
+                            || !ch20[3].is_finite()
+                            || !ch20[15].is_finite()
+                        {
+                            valid_kin = false;
+                        }
+                        feat8.extend_from_slice(&[
+                            ch20[0], ch20[2], ch20[3], ch20[10], ch20[11], ch20[15], ch20[16],
+                            ch20[17],
+                        ]);
+                        win_len += 1;
+                    }
+                }
+            }
+
+            if p[0] == "peak" {
+                let score = parse_f64_token(p[2]);
+                let exp_kin = if valid_kin { p[3] == "true" } else { false };
+                let exp_con = p[4] == "true";
+                let got_kin =
+                    passes_kinematic_jump_gate_feat8(&feat8, win_len, 0.020, 0.012, 0.40);
+                let got_con = passes_peak_consensus_gate_feat8(
+                    &feat8, win_len, score, 0.54, 0.020, 0.012, 0.40, 0.0, true,
+                );
+                assert_eq!(got_kin, exp_kin, "kinematic mismatch on case {}", p[1]);
+                assert_eq!(got_con, exp_con, "consensus mismatch on case {}", p[1]);
+            } else {
+                let max_gap_ms = p[2].parse::<i64>().unwrap_or(1000);
+                let use_features = p[3] == "true";
+                let ts: Vec<i64> = if p[5].is_empty() {
+                    Vec::new()
+                } else {
+                    p[5].split(',').map(|s| s.parse::<i64>().unwrap_or(0)).collect()
+                };
+                let mut out_ranges = vec![(0i32, 0i32); ts.len().max(1)];
+                let cnt = session_consensus_split(
+                    &ts,
+                    &feat8,
+                    ts.len(),
+                    max_gap_ms,
+                    use_features,
+                    0.30,
+                    15,
+                    0.008,
+                    30,
+                    &mut out_ranges,
+                )
+                .unwrap_or(0);
+                let actual = out_ranges[..cnt]
+                    .iter()
+                    .map(|(s, e)| format!("{}:{}", s, e))
+                    .collect::<Vec<_>>()
+                    .join(",");
+                assert_eq!(actual, p[4], "session split mismatch on case {}", p[1]);
+            }
+            cases += 1;
+        }
+        assert_eq!(cases, 117);
+    }
+
+    #[test]
+    fn test_priority3_online_mode_decoder_and_select_peak_indices() {
+        // select_peak_indices golden cases
+        let mut out_idx = [0i32; 16];
+        let c1 = select_peak_indices(
+            &[0.1, 0.8, 0.8, 0.1, 0.1, 0.9, 0.1],
+            &[0, 33, 66, 99, 132, 166, 199],
+            0.5,
+            40,
+            100,
+            &mut out_idx,
+        );
+        assert_eq!(&out_idx[..c1], &[2, 5]);
+        let c2 = select_peak_indices(
+            &[0.1, f32::NAN, 0.1, 0.9, 0.1, f32::INFINITY, 0.1],
+            &[0, 33, 66, 99, 132, 165, 198],
+            0.5,
+            40,
+            100,
+            &mut out_idx,
+        );
+        assert_eq!(&out_idx[..c2], &[3]);
+        assert_eq!(
+            select_peak_indices(&[0.1, 0.9, 0.1], &[0, 33, 66], f32::NAN, 40, 100, &mut out_idx),
+            0
+        );
+
+        // OnlineModeDecoderState: zero-initialized buffer clean reset + trip NaN confidence guard
+        let mut st_buf = [0u8; MODE_DECODER_STATE_BYTES];
+        let Some(mut dec) = OnlineModeDecoderState::from_le_bytes(&st_buf) else {
+            panic!("decoder state decode failed");
+        };
+        let trip_out = dec.step(&OnlineModeDecoderInput {
+            timestamp_ms: 100,
+            hip_lift: 0.0,
+            curr_lift_mm: 0.0,
+            audio_z: 0.0,
+            p_jump: 0.9,
+            p_active: 0.9,
+            p_trip: f32::NAN,
+            is_trip_jerk_flag: true,
+            is_walking_step_flag: false,
+            is_degraded_fallback: false,
+        });
+        assert_eq!(trip_out.event_kind, DECODER_EVENT_TRIP);
+        assert!(
+            trip_out.confidence.is_finite() && (trip_out.confidence - 0.85).abs() < 1e-6,
+            "NaN p_trip on jerk trip must produce finite 0.85 confidence"
+        );
+
+        // Within 220ms post-trip cooldown -> jump peak suppressed
+        let _ = dec.step(&OnlineModeDecoderInput {
+            timestamp_ms: 133,
+            hip_lift: 0.12,
+            curr_lift_mm: 25.0,
+            audio_z: 0.0,
+            p_jump: 0.30,
+            p_active: 1.0,
+            p_trip: 0.0,
+            is_trip_jerk_flag: false,
+            is_walking_step_flag: false,
+            is_degraded_fallback: false,
+        });
+        let _ = dec.step(&OnlineModeDecoderInput {
+            timestamp_ms: 166,
+            hip_lift: 0.14,
+            curr_lift_mm: 28.0,
+            audio_z: 0.0,
+            p_jump: 0.92,
+            p_active: 1.0,
+            p_trip: 0.0,
+            is_trip_jerk_flag: false,
+            is_walking_step_flag: false,
+            is_degraded_fallback: false,
+        });
+        let suppressed = dec.step(&OnlineModeDecoderInput {
+            timestamp_ms: 199,
+            hip_lift: 0.05,
+            curr_lift_mm: 20.0,
+            audio_z: 0.0,
+            p_jump: 0.20,
+            p_active: 1.0,
+            p_trip: 0.0,
+            is_trip_jerk_flag: false,
+            is_walking_step_flag: false,
+            is_degraded_fallback: false,
+        });
+        assert_eq!(suppressed.event_kind, DECODER_EVENT_NONE);
+
+        // > 150ms capture gap resets cooldown & history cleanly, allowing valid jump >= 15mm lift
+        let _ = dec.step(&OnlineModeDecoderInput {
+            timestamp_ms: 500,
+            hip_lift: 0.02,
+            curr_lift_mm: 18.0,
+            audio_z: 0.0,
+            p_jump: 0.20,
+            p_active: 1.0,
+            p_trip: 0.0,
+            is_trip_jerk_flag: false,
+            is_walking_step_flag: false,
+            is_degraded_fallback: false,
+        });
+        let _ = dec.step(&OnlineModeDecoderInput {
+            timestamp_ms: 533,
+            hip_lift: 0.14,
+            curr_lift_mm: 30.0,
+            audio_z: 1.8,
+            p_jump: 0.90,
+            p_active: 1.0,
+            p_trip: 0.0,
+            is_trip_jerk_flag: false,
+            is_walking_step_flag: false,
+            is_degraded_fallback: false,
+        });
+        let jump_ev = dec.step(&OnlineModeDecoderInput {
+            timestamp_ms: 566,
+            hip_lift: 0.02,
+            curr_lift_mm: 10.0,
+            audio_z: 1.8,
+            p_jump: 0.20,
+            p_active: 1.0,
+            p_trip: 0.0,
+            is_trip_jerk_flag: false,
+            is_walking_step_flag: false,
+            is_degraded_fallback: false,
+        });
+        assert_eq!(jump_ev.event_kind, DECODER_EVENT_JUMP);
+        assert_eq!(jump_ev.source_code, DECODER_SOURCE_FUSED);
+        assert!(jump_ev.flight_ms >= 40);
+        assert!(dec.to_le_bytes(&mut st_buf));
+        let mut out_bytes = [0u8; MODE_DECODER_OUT_BYTES];
+        assert!(encode_mode_decoder_output_le(&jump_ev, &mut out_bytes));
     }
 }

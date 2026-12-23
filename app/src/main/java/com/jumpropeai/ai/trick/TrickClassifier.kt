@@ -5,9 +5,10 @@ import com.jumpropeai.ai.KineticMove
 import com.jumpropeai.ai.PoseFrame
 import com.jumpropeai.ai.signal.FeatureFrame
 import com.jumpropeai.ai.temporal.TemporalOutput
+import com.jumpropeai.nativebridge.JumpvexNativeBridge
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import kotlin.math.abs
-import kotlin.math.exp
-import kotlin.math.hypot
 import kotlin.math.max
 
 enum class ArmFactor {
@@ -116,10 +117,22 @@ class TrickClassifier {
             KineticMove.TOAD
         )
 
+        private val ALL_MOVES = KineticMove.entries.toTypedArray()
+        private val ALL_ARM_FACTORS = ArmFactor.entries.toTypedArray()
+        private val ALL_LEG_FACTORS = LegFactor.entries.toTypedArray()
+        private val ALL_MULT_FACTORS = MultFactor.entries.toTypedArray()
+        private val ALL_RELEASE_FACTORS = ReleaseFactor.entries.toTypedArray()
+
+        private val multLogOddsInScratch: ThreadLocal<ByteBuffer> = ThreadLocal.withInitial {
+            ByteBuffer.allocateDirect(JumpvexNativeBridge.TRICK_FACTOR_IN_BYTES).order(ByteOrder.LITTLE_ENDIAN)
+        }
+        private val multLogOddsOutScratch: ThreadLocal<ByteBuffer> = ThreadLocal.withInitial {
+            ByteBuffer.allocateDirect(JumpvexNativeBridge.TRICK_FACTOR_OUT_BYTES).order(ByteOrder.LITTLE_ENDIAN)
+        }
+
         /**
          * Shared Zero-GC multiplicity classifier used by both [TrickClassifier] and
-         * [com.jumpropeai.ai.KineticTrickCoach] so Double-Under and Triple-Under gates
-         * remain 100% consistent across Live and Studio pipelines.
+         * [com.jumpropeai.ai.KineticTrickCoach] backed by Rust `classify_multiplicity` SSoT.
          */
         fun classifyMultiplicity(
             flightMs: Long,
@@ -130,38 +143,21 @@ class TrickClassifier {
             neuralRopeIdx: Int = 0,
             neuralRopeLogit: Float = 0f
         ): MultFactor {
-            val safeAmp = if (jumpAmplitude.isFinite() && jumpAmplitude > 0f) jumpAmplitude else 0f
-            val safeBase = if (rollingJumpAmp.isFinite()) max(rollingJumpAmp, 0.06f) else 0.08f
-            val ampRatio = safeAmp / safeBase
-            val safeLogit = if (neuralRopeLogit.isFinite()) neuralRopeLogit else 0f
-
-            val isTripleUnder =
-                (flightMs >= UNIFIED_TU_FLIGHT_MS_WITH_PASSES &&
-                    multiPassEvidence >= 3 &&
-                    safeAmp >= UNIFIED_TU_MIN_ABS_AMP &&
-                    ampRatio >= UNIFIED_TU_AMP_RATIO_WITH_PASSES) ||
-                    (flightMs >= UNIFIED_TU_FLIGHT_MS_KINEMATIC &&
-                        safeAmp >= max(UNIFIED_TU_MIN_ABS_AMP, 0.16f) &&
-                        ampRatio >= UNIFIED_TU_AMP_RATIO_KINEMATIC) ||
-                    (neuralReady && neuralRopeIdx == 2 && safeLogit > 1.2f && flightMs >= UNIFIED_TU_FLIGHT_MS_WITH_PASSES)
-
-            if (isTripleUnder) return MultFactor.TRIPLE_UNDER
-
-            val isDoubleUnder =
-                (flightMs >= UNIFIED_DU_FLIGHT_MS_WITH_PASSES &&
-                    multiPassEvidence >= 2 &&
-                    safeAmp >= UNIFIED_DU_MIN_ABS_AMP &&
-                    ampRatio >= UNIFIED_DU_AMP_RATIO_WITH_PASSES) ||
-                    (flightMs >= UNIFIED_DU_FLIGHT_MS_KINEMATIC &&
-                        (multiPassEvidence >= 2 || (safeAmp >= UNIFIED_DU_MIN_ABS_AMP && ampRatio >= UNIFIED_DU_AMP_RATIO_KINEMATIC))) ||
-                    (neuralReady && neuralRopeIdx == 1 && safeLogit > 1.0f && ampRatio >= 1.35f)
-
-            return if (isDoubleUnder) MultFactor.DOUBLE_UNDER else MultFactor.SINGLE_UNDER
+            val idx = JumpvexNativeBridge.classifyMultiplicity(
+                flightMs = flightMs,
+                jumpAmplitude = jumpAmplitude,
+                rollingJumpAmp = rollingJumpAmp,
+                multiPassEvidence = multiPassEvidence,
+                neuralReady = neuralReady,
+                neuralRopeIdx = neuralRopeIdx,
+                neuralRopeLogit = neuralRopeLogit
+            )
+            return ALL_MULT_FACTORS[idx.coerceIn(0, ALL_MULT_FACTORS.size - 1)]
         }
 
         /**
          * Writes factorized multiplicity log-odds into a pre-allocated 3-element array
-         * `[SINGLE_UNDER, DOUBLE_UNDER, TRIPLE_UNDER]` without heap allocation.
+         * `[SINGLE_UNDER, DOUBLE_UNDER, TRIPLE_UNDER]` via Rust `resolve_trick_factorized` SSoT.
          */
         fun fillMultiplicityLogOdds(
             outLogOdds: FloatArray,
@@ -173,54 +169,30 @@ class TrickClassifier {
             ropeMultLogits: FloatArray?
         ) {
             if (outLogOdds.size < 3) return
-            val safeAmp = if (jumpAmplitude.isFinite() && jumpAmplitude > 0f) jumpAmplitude else 0f
-            val safeBase = if (rollingJumpAmp.isFinite()) max(rollingJumpAmp, 0.06f) else 0.08f
-            val ampRatio = safeAmp / safeBase
-
-            var loSingle = 0.4f
-            var loDouble = -1.6f
-            var loTriple = -2.6f
-
-            if (flightMs >= UNIFIED_DU_FLIGHT_MS_WITH_PASSES) {
-                loDouble += ((flightMs - UNIFIED_DU_FLIGHT_MS_WITH_PASSES) / 90f).coerceIn(0f, 1.8f)
+            val inBuf = multLogOddsInScratch.get() ?: return
+            val outBuf = multLogOddsOutScratch.get() ?: return
+            var flags = if (neuralReady) (1 shl 10) else 0
+            if (ropeMultLogits != null && ropeMultLogits.size >= 3) {
+                flags = flags or (1 shl 11)
+                inBuf.putFloat(JumpvexNativeBridge.TRICK_FACTOR_IN_ROPE_LOGITS_OFFSET, ropeMultLogits[0])
+                inBuf.putFloat(JumpvexNativeBridge.TRICK_FACTOR_IN_ROPE_LOGITS_OFFSET + 4, ropeMultLogits[1])
+                inBuf.putFloat(JumpvexNativeBridge.TRICK_FACTOR_IN_ROPE_LOGITS_OFFSET + 8, ropeMultLogits[2])
             }
-            if (ampRatio >= UNIFIED_DU_AMP_RATIO_WITH_PASSES) {
-                loDouble += ((ampRatio - UNIFIED_DU_AMP_RATIO_WITH_PASSES) * 2.4f).coerceIn(0f, 1.8f)
+            inBuf.putLong(JumpvexNativeBridge.TRICK_FACTOR_IN_FLIGHT_MS_OFFSET, flightMs)
+            inBuf.putLong(JumpvexNativeBridge.TRICK_FACTOR_IN_JUMP_GAP_MS_OFFSET, -1L)
+            inBuf.putFloat(JumpvexNativeBridge.TRICK_FACTOR_IN_JUMP_AMP_OFFSET, jumpAmplitude)
+            inBuf.putFloat(JumpvexNativeBridge.TRICK_FACTOR_IN_ROLLING_AMP_OFFSET, rollingJumpAmp)
+            inBuf.putInt(JumpvexNativeBridge.TRICK_FACTOR_IN_AUDIO_BURSTS_OFFSET, multiPassEvidence)
+            inBuf.putInt(JumpvexNativeBridge.TRICK_FACTOR_IN_VISUAL_PASSES_OFFSET, 0)
+            inBuf.putInt(JumpvexNativeBridge.TRICK_FACTOR_IN_FLAGS_OFFSET, flags)
+            inBuf.putInt(JumpvexNativeBridge.TRICK_FACTOR_IN_NEURAL_ROPE_IDX_OFFSET, 0)
+            inBuf.putFloat(JumpvexNativeBridge.TRICK_FACTOR_IN_NEURAL_ROPE_LOGIT_OFFSET, 0f)
+            inBuf.putInt(92, 0)
+            if (JumpvexNativeBridge.resolveTrickFactorizedDirect(inBuf, outBuf)) {
+                outLogOdds[0] = outBuf.getFloat(JumpvexNativeBridge.TRICK_FACTOR_OUT_MULT_LOG_ODDS_OFFSET)
+                outLogOdds[1] = outBuf.getFloat(JumpvexNativeBridge.TRICK_FACTOR_OUT_MULT_LOG_ODDS_OFFSET + 4)
+                outLogOdds[2] = outBuf.getFloat(JumpvexNativeBridge.TRICK_FACTOR_OUT_MULT_LOG_ODDS_OFFSET + 8)
             }
-            if (multiPassEvidence >= 2) {
-                loDouble += 1.6f
-                loSingle -= 0.8f
-            }
-
-            if (flightMs >= UNIFIED_TU_FLIGHT_MS_WITH_PASSES) {
-                loTriple += ((flightMs - UNIFIED_TU_FLIGHT_MS_WITH_PASSES) / 80f).coerceIn(0f, 2.2f)
-            }
-            if (ampRatio >= UNIFIED_TU_AMP_RATIO_WITH_PASSES) {
-                loTriple += ((ampRatio - UNIFIED_TU_AMP_RATIO_WITH_PASSES) * 2.5f).coerceIn(0f, 2.0f)
-            }
-            if (multiPassEvidence >= 3) {
-                loTriple += 2.2f
-                loDouble -= 0.4f
-            }
-
-            if (neuralReady && ropeMultLogits != null && ropeMultLogits.size >= 3) {
-                val n0 = if (ropeMultLogits[0].isFinite()) ropeMultLogits[0].coerceIn(-4f, 4f) else 0f
-                val n1 = if (ropeMultLogits[1].isFinite()) ropeMultLogits[1].coerceIn(-4f, 4f) else 0f
-                val n2 = if (ropeMultLogits[2].isFinite()) ropeMultLogits[2].coerceIn(-4f, 4f) else 0f
-                loSingle += n0 * 0.45f
-                loDouble += n1 * 0.65f
-                loTriple += n2 * 0.70f
-            }
-
-            outLogOdds[0] = loSingle
-            outLogOdds[1] = loDouble
-            outLogOdds[2] = loTriple
-        }
-
-        internal fun sigmoid(x: Float): Float {
-            if (!x.isFinite()) return 0.5f
-            val clamped = x.coerceIn(-12f, 12f)
-            return (1.0 / (1.0 + exp(-clamped.toDouble()))).toFloat()
         }
     }
 
@@ -239,11 +211,15 @@ class TrickClassifier {
     private var ringCursor = 0
     private var ringCount = 0
 
-    // Pre-allocated Zero-GC factorized log-odds buffers (Arm x Leg x Mult x Release)
-    private val armLogOdds = FloatArray(ArmFactor.entries.size)
-    private val legLogOdds = FloatArray(LegFactor.entries.size)
-    private val multLogOdds = FloatArray(MultFactor.entries.size)
-    private val releaseLogOdds = FloatArray(ReleaseFactor.entries.size)
+    // Pre-allocated Zero-GC factorized log-odds buffers & DirectByteBuffers (Arm x Leg x Mult x Release)
+    private val armLogOdds = FloatArray(ALL_ARM_FACTORS.size)
+    private val legLogOdds = FloatArray(ALL_LEG_FACTORS.size)
+    private val multLogOdds = FloatArray(ALL_MULT_FACTORS.size)
+    private val releaseLogOdds = FloatArray(ALL_RELEASE_FACTORS.size)
+    private val trickFactorInBuf: ByteBuffer =
+        ByteBuffer.allocateDirect(JumpvexNativeBridge.TRICK_FACTOR_IN_BYTES).order(ByteOrder.LITTLE_ENDIAN)
+    private val trickFactorOutBuf: ByteBuffer =
+        ByteBuffer.allocateDirect(JumpvexNativeBridge.TRICK_FACTOR_OUT_BYTES).order(ByteOrder.LITTLE_ENDIAN)
 
     private var crissCrossStreakFrames = 0
     private var eb2dStreakFrames = 0
@@ -407,24 +383,30 @@ class TrickClassifier {
             feature.wristZOffsetNorm.isFinite() && feature.wristZOffsetNorm >= 0.30f
 
         // 2) 2D-Live EB path when hasWorld3D == false:
-        //    Uses 2D wrist-behind-hip / narrow wrist-X / shoulder-elbow foreshortening geometry proxy
-        val eb2dCandidate = if (!feature.hasWorld3D && yawOk && lWrist != null && rWrist != null &&
-            lWrist.x.isFinite() && lWrist.y.isFinite() && rWrist.x.isFinite() && rWrist.y.isFinite()
-        ) {
-            val bothSameSideOfHip = (lWrist.x > hipMidX && rWrist.x > hipMidX) ||
-                (lWrist.x < hipMidX && rWrist.x < hipMidX)
-            val narrowWristX = wristSpanNorm < EB_2D_MAX_WRIST_SPAN_NORM
-            val bothNearHipHeight = abs(lWrist.y - hipMidY) <= torsoScale * EB_2D_MAX_WRIST_HIP_DY_NORM &&
-                abs(rWrist.y - hipMidY) <= torsoScale * EB_2D_MAX_WRIST_HIP_DY_NORM
-
-            // Check shoulder-elbow-wrist foreshortening or behind-hip tuck on at least one arm
-            val leftBehindProxy = isArmTuckedBehindHip2D(lShoulder, lElbow, lWrist, hipMidX, torsoScale)
-            val rightBehindProxy = isArmTuckedBehindHip2D(rShoulder, rElbow, rWrist, hipMidX, torsoScale)
-            val oneWristLowConfOccluded = (lWrist.confidence < 0.65f && rWrist.confidence >= 0.78f) ||
-                (rWrist.confidence < 0.65f && lWrist.confidence >= 0.78f)
-
-            bothSameSideOfHip && narrowWristX && bothNearHipHeight &&
-                (leftBehindProxy || rightBehindProxy || oneWristLowConfOccluded)
+        //    Delegated to Rust `evaluate_eb_2d_geometry` SSoT via JumpvexNativeBridge
+        val eb2dCandidate = if (!feature.hasWorld3D && yawOk && lWrist != null && rWrist != null) {
+            JumpvexNativeBridge.evaluateEb2dGeometry(
+                yawOrFrontOk = true,
+                allowOcclusionFallback = true,
+                lShX = lShoulder?.x ?: Float.NaN,
+                lShY = lShoulder?.y ?: Float.NaN,
+                lElbX = lElbow?.x ?: Float.NaN,
+                lElbY = lElbow?.y ?: Float.NaN,
+                lWrX = lWrist.x,
+                lWrY = lWrist.y,
+                lWrConf = lWrist.confidence,
+                rShX = rShoulder?.x ?: Float.NaN,
+                rShY = rShoulder?.y ?: Float.NaN,
+                rElbX = rElbow?.x ?: Float.NaN,
+                rElbY = rElbow?.y ?: Float.NaN,
+                rWrX = rWrist.x,
+                rWrY = rWrist.y,
+                rWrConf = rWrist.confidence,
+                hipMidX = hipMidX,
+                hipMidY = hipMidY,
+                torsoScale = torsoScale,
+                wristSpanNorm = wristSpanNorm
+            )
         } else {
             false
         }
@@ -526,40 +508,6 @@ class TrickClassifier {
         if (ringCount < RING_SIZE) ringCount++
     }
 
-    /**
-     * 2D geometric proxy for an arm tucked behind the back during an EB cross:
-     * detects forearm foreshortening relative to upper arm OR elbow pulled close to torso
-     * while the wrist crosses behind/near the hip midline.
-     */
-    private fun isArmTuckedBehindHip2D(
-        shoulder: com.jumpropeai.ai.LandmarkPoint?,
-        elbow: com.jumpropeai.ai.LandmarkPoint?,
-        wrist: com.jumpropeai.ai.LandmarkPoint?,
-        hipMidX: Float,
-        torsoScale: Float
-    ): Boolean {
-        if (shoulder == null || elbow == null || wrist == null) return false
-        if (!shoulder.x.isFinite() || !shoulder.y.isFinite() ||
-            !elbow.x.isFinite() || !elbow.y.isFinite() ||
-            !wrist.x.isFinite() || !wrist.y.isFinite()
-        ) return false
-
-        val upperArmLen = hypot((elbow.x - shoulder.x).toDouble(), (elbow.y - shoulder.y).toDouble()).toFloat()
-        val forearmLen = hypot((wrist.x - elbow.x).toDouble(), (wrist.y - elbow.y).toDouble()).toFloat()
-        if (upperArmLen < torsoScale * 0.15f) return false
-
-        val foreshortened = (forearmLen / max(upperArmLen, 1e-3f)) <= EB_2D_FORESHORTEN_RATIO_MAX
-        // Elbow stays on its own shoulder side while wrist crosses to the opposite side of hip midline
-        val shoulderSide = shoulder.x - hipMidX
-        val wristSide = wrist.x - hipMidX
-        val crossedBehindMidline = (shoulderSide * wristSide) < 0f &&
-            abs(wristSide) >= torsoScale * 0.12f &&
-            abs(wristSide) <= torsoScale * 0.65f
-        val elbowNearTorso = abs(elbow.x - hipMidX) <= torsoScale * 0.55f
-
-        return foreshortened && crossedBehindMidline && elbowNearTorso
-    }
-
     @Synchronized
     fun classifyJump(
         jumpTimestampMs: Long,
@@ -629,35 +577,78 @@ class TrickClassifier {
         lastEbCrossDisambiguated = hadEbBehindBack
         lastEbCross2dLive = hadEb2dLive
 
-        // Factorized neural primitive posteriors (if not degraded)
         val neuralReady = !temporal.isDegradedFallback
         val ropeIdx = argMax(temporal.ropeMultLogits)
-
-        // 1. Multiplicity Factor (unified threshold contract with KineticTrickCoach)
-        val multiPassEvidence = max(audioBurstsInFlight, visualRopePassesInFlight)
         val ropeLogit = if (ropeIdx in temporal.ropeMultLogits.indices) temporal.ropeMultLogits[ropeIdx] else 0f
-        fillMultiplicityLogOdds(
-            outLogOdds = multLogOdds,
-            flightMs = flightMs,
-            jumpAmplitude = jumpAmplitude,
-            rollingJumpAmp = rollingJumpAmp,
-            multiPassEvidence = multiPassEvidence,
-            neuralReady = neuralReady,
-            ropeMultLogits = temporal.ropeMultLogits
-        )
-        val multFactor = classifyMultiplicity(
-            flightMs = flightMs,
-            jumpAmplitude = jumpAmplitude,
-            rollingJumpAmp = rollingJumpAmp,
-            multiPassEvidence = multiPassEvidence,
-            neuralReady = neuralReady,
-            neuralRopeIdx = ropeIdx,
-            neuralRopeLogit = ropeLogit
-        )
-        val isTripleUnder = multFactor == MultFactor.TRIPLE_UNDER &&
-            (jumpGapMs <= 0L || jumpGapMs >= 580L) && flightMs >= 420L
-        val isDoubleUnder = !isTripleUnder && multFactor == MultFactor.DOUBLE_UNDER &&
-            (jumpGapMs <= 0L || jumpGapMs >= 490L || flightMs >= 300L)
+
+        var inFlags = 0
+        if (hadCross) inFlags = inFlags or (1 shl 0)
+        if (hadHighKnee) inFlags = inFlags or (1 shl 1)
+        if (hadToad) inFlags = inFlags or (1 shl 2)
+        if (hadSideSwing) inFlags = inFlags or (1 shl 3)
+        if (hadHeelToe) inFlags = inFlags or (1 shl 4)
+        if (hadBoxer) inFlags = inFlags or (1 shl 5)
+        if (hadSkiers) inFlags = inFlags or (1 shl 6)
+        if (hadEbBehindBack) inFlags = inFlags or (1 shl 7)
+        if (hadMicRelease) inFlags = inFlags or (1 shl 8)
+        if (cadenceDroppedAndResumed) inFlags = inFlags or (1 shl 9)
+        if (neuralReady) inFlags = inFlags or (1 shl 10)
+        if (temporal.ropeMultLogits.size >= 3) {
+            inFlags = inFlags or (1 shl 11)
+            for (k in 0 until 3) {
+                trickFactorInBuf.putFloat(JumpvexNativeBridge.TRICK_FACTOR_IN_ROPE_LOGITS_OFFSET + k * 4, temporal.ropeMultLogits[k])
+            }
+        }
+        if (temporal.armLogits.size >= 4) {
+            inFlags = inFlags or (1 shl 12)
+            for (k in 0 until 4) {
+                trickFactorInBuf.putFloat(JumpvexNativeBridge.TRICK_FACTOR_IN_ARM_LOGITS_OFFSET + k * 4, temporal.armLogits[k])
+            }
+        }
+        if (temporal.legLogits.size >= 5) {
+            inFlags = inFlags or (1 shl 13)
+            for (k in 0 until 5) {
+                trickFactorInBuf.putFloat(JumpvexNativeBridge.TRICK_FACTOR_IN_LEG_LOGITS_OFFSET + k * 4, temporal.legLogits[k])
+            }
+        }
+
+        trickFactorInBuf.putLong(JumpvexNativeBridge.TRICK_FACTOR_IN_FLIGHT_MS_OFFSET, flightMs)
+        trickFactorInBuf.putLong(JumpvexNativeBridge.TRICK_FACTOR_IN_JUMP_GAP_MS_OFFSET, jumpGapMs)
+        trickFactorInBuf.putFloat(JumpvexNativeBridge.TRICK_FACTOR_IN_JUMP_AMP_OFFSET, jumpAmplitude)
+        trickFactorInBuf.putFloat(JumpvexNativeBridge.TRICK_FACTOR_IN_ROLLING_AMP_OFFSET, rollingJumpAmp)
+        trickFactorInBuf.putInt(JumpvexNativeBridge.TRICK_FACTOR_IN_AUDIO_BURSTS_OFFSET, audioBurstsInFlight)
+        trickFactorInBuf.putInt(JumpvexNativeBridge.TRICK_FACTOR_IN_VISUAL_PASSES_OFFSET, visualRopePassesInFlight)
+        trickFactorInBuf.putInt(JumpvexNativeBridge.TRICK_FACTOR_IN_FLAGS_OFFSET, inFlags)
+        trickFactorInBuf.putInt(JumpvexNativeBridge.TRICK_FACTOR_IN_NEURAL_ROPE_IDX_OFFSET, ropeIdx)
+        trickFactorInBuf.putFloat(JumpvexNativeBridge.TRICK_FACTOR_IN_NEURAL_ROPE_LOGIT_OFFSET, ropeLogit)
+        trickFactorInBuf.putInt(92, 0)
+
+        JumpvexNativeBridge.resolveTrickFactorizedDirect(trickFactorInBuf, trickFactorOutBuf)
+
+        val top1Ord = trickFactorOutBuf.getInt(JumpvexNativeBridge.TRICK_FACTOR_OUT_TOP1_MOVE_OFFSET)
+        val top1Conf = trickFactorOutBuf.getFloat(JumpvexNativeBridge.TRICK_FACTOR_OUT_TOP1_CONF_OFFSET)
+        val top2Ord = trickFactorOutBuf.getInt(JumpvexNativeBridge.TRICK_FACTOR_OUT_TOP2_MOVE_OFFSET)
+        val top2Conf = trickFactorOutBuf.getFloat(JumpvexNativeBridge.TRICK_FACTOR_OUT_TOP2_CONF_OFFSET)
+        val armOrd = trickFactorOutBuf.getInt(JumpvexNativeBridge.TRICK_FACTOR_OUT_ARM_FACTOR_OFFSET)
+        val legOrd = trickFactorOutBuf.getInt(JumpvexNativeBridge.TRICK_FACTOR_OUT_LEG_FACTOR_OFFSET)
+        val multOrd = trickFactorOutBuf.getInt(JumpvexNativeBridge.TRICK_FACTOR_OUT_MULT_FACTOR_OFFSET)
+        val relOrd = trickFactorOutBuf.getInt(JumpvexNativeBridge.TRICK_FACTOR_OUT_RELEASE_FACTOR_OFFSET)
+        val outFlags = trickFactorOutBuf.getInt(JumpvexNativeBridge.TRICK_FACTOR_OUT_FLAGS_OFFSET)
+
+        for (k in 0 until 5) {
+            armLogOdds[k] = trickFactorOutBuf.getFloat(JumpvexNativeBridge.TRICK_FACTOR_OUT_ARM_LOG_ODDS_OFFSET + k * 4)
+            legLogOdds[k] = trickFactorOutBuf.getFloat(JumpvexNativeBridge.TRICK_FACTOR_OUT_LEG_LOG_ODDS_OFFSET + k * 4)
+        }
+        for (k in 0 until 3) {
+            multLogOdds[k] = trickFactorOutBuf.getFloat(JumpvexNativeBridge.TRICK_FACTOR_OUT_MULT_LOG_ODDS_OFFSET + k * 4)
+        }
+        for (k in 0 until 2) {
+            releaseLogOdds[k] = trickFactorOutBuf.getFloat(JumpvexNativeBridge.TRICK_FACTOR_OUT_REL_LOG_ODDS_OFFSET + k * 4)
+        }
+
+        val isDoubleUnder = (outFlags and 1) != 0
+        val isTripleUnder = (outFlags and 2) != 0
+        val isMicRelease = (outFlags and 4) != 0
 
         // Freeze rollingJumpAmp during DU/TU streaks so consecutive reps never degrade
         if (isDoubleUnder || isTripleUnder) {
@@ -674,128 +665,18 @@ class TrickClassifier {
             }
         }
 
-        // 2. Arm Factor log-odds
-        armLogOdds[ArmFactor.OPEN.ordinal] = 0.25f
-        armLogOdds[ArmFactor.CRISS_CROSS.ordinal] = -1.40f
-        armLogOdds[ArmFactor.EB_CROSS.ordinal] = -1.60f
-        armLogOdds[ArmFactor.SIDE_SWING.ordinal] = -1.50f
-        armLogOdds[ArmFactor.TOAD_ARM.ordinal] = -1.80f
+        val armFactor = ALL_ARM_FACTORS[armOrd.coerceIn(0, ALL_ARM_FACTORS.size - 1)]
+        val legFactor = ALL_LEG_FACTORS[legOrd.coerceIn(0, ALL_LEG_FACTORS.size - 1)]
+        val multFactor = ALL_MULT_FACTORS[multOrd.coerceIn(0, ALL_MULT_FACTORS.size - 1)]
+        val releaseFactor = ALL_RELEASE_FACTORS[relOrd.coerceIn(0, ALL_RELEASE_FACTORS.size - 1)]
+        val top1Move = ALL_MOVES[top1Ord.coerceIn(0, ALL_MOVES.size - 1)]
+        val top2Move = ALL_MOVES[top2Ord.coerceIn(0, ALL_MOVES.size - 1)]
 
-        if (hadCross) armLogOdds[ArmFactor.CRISS_CROSS.ordinal] += 3.10f
-        if (hadEbBehindBack) armLogOdds[ArmFactor.EB_CROSS.ordinal] += 3.50f
-        if (hadSideSwing && !hadEbBehindBack) armLogOdds[ArmFactor.SIDE_SWING.ordinal] += 2.95f
-        if (hadToad) armLogOdds[ArmFactor.TOAD_ARM.ordinal] += 3.80f
-        if (neuralReady && temporal.armLogits.size >= 4) {
-            val nOpen = sanitizeLogit(temporal.armLogits[0])
-            val nCross = sanitizeLogit(temporal.armLogits[1])
-            val nEb = sanitizeLogit(temporal.armLogits[2])
-            val nSide = sanitizeLogit(temporal.armLogits[3])
-            armLogOdds[ArmFactor.OPEN.ordinal] += nOpen * 0.40f
-            // [v10-M1] Gate neural trick boosts behind physical kinematic evidence
-            if (hadCross || hadEbBehindBack) {
-                armLogOdds[ArmFactor.CRISS_CROSS.ordinal] += max(nCross, nEb) * 1.35f
-            }
-            if (hadEbBehindBack) {
-                armLogOdds[ArmFactor.EB_CROSS.ordinal] += nEb * 1.15f
-            }
-            if (hadSideSwing && !hadEbBehindBack) {
-                armLogOdds[ArmFactor.SIDE_SWING.ordinal] += nSide * 1.25f
-            }
-        }
-        val armFactor = ArmFactor.entries[argMax(armLogOdds)]
-
-        // 3. Leg Factor log-odds
-        legLogOdds[LegFactor.NEUTRAL.ordinal] = 0.25f
-        legLogOdds[LegFactor.BOXER_STEP.ordinal] = -1.30f
-        legLogOdds[LegFactor.HIGH_KNEES.ordinal] = -1.40f
-        legLogOdds[LegFactor.HEEL_TOE.ordinal] = -1.45f
-        legLogOdds[LegFactor.SKIERS.ordinal] = -1.45f
-
-        if (hadBoxer) legLogOdds[LegFactor.BOXER_STEP.ordinal] += 2.60f
-        if (hadHighKnee) legLogOdds[LegFactor.HIGH_KNEES.ordinal] += 2.85f
-        if (hadHeelToe) legLogOdds[LegFactor.HEEL_TOE.ordinal] += 3.00f
-        if (hadSkiers) legLogOdds[LegFactor.SKIERS.ordinal] += 2.75f
-        if (neuralReady && temporal.legLogits.size >= 5) {
-            legLogOdds[LegFactor.NEUTRAL.ordinal] += sanitizeLogit(temporal.legLogits[0]) * 0.40f
-            if (hadBoxer) legLogOdds[LegFactor.BOXER_STEP.ordinal] += sanitizeLogit(temporal.legLogits[1]) * 1.25f
-            if (hadHighKnee) legLogOdds[LegFactor.HIGH_KNEES.ordinal] += sanitizeLogit(temporal.legLogits[2]) * 1.30f
-            if (hadHeelToe) legLogOdds[LegFactor.HEEL_TOE.ordinal] += sanitizeLogit(temporal.legLogits[3]) * 1.35f
-            if (hadSkiers) legLogOdds[LegFactor.SKIERS.ordinal] += sanitizeLogit(temporal.legLogits[4]) * 1.30f
-        }
-        val legFactor = LegFactor.entries[argMax(legLogOdds)]
-
-        // 4. Release Factor log-odds (Mic Release)
-        releaseLogOdds[ReleaseFactor.HELD.ordinal] = 0.50f
-        releaseLogOdds[ReleaseFactor.MIC_RELEASE.ordinal] = -1.80f
-        if (hadMicRelease) {
-            releaseLogOdds[ReleaseFactor.MIC_RELEASE.ordinal] += 2.40f
-            if (cadenceDroppedAndResumed || audioBurstsInFlight == 0) {
-                releaseLogOdds[ReleaseFactor.MIC_RELEASE.ordinal] += 1.20f
-            }
-        }
-        val releaseFactor = ReleaseFactor.entries[argMax(releaseLogOdds)]
-        val isMicRelease = releaseFactor == ReleaseFactor.MIC_RELEASE
         lastMicReleaseDetected = isMicRelease
         lastArmFactor = armFactor
         lastLegFactor = legFactor
         lastMultFactor = multFactor
         lastReleaseFactor = releaseFactor
-
-        // Zero-GC factorized priority resolution across Tier-A moves
-        var top1Move = KineticMove.REGULAR
-        var top1Conf = 0.40f
-        var top2Move = KineticMove.REGULAR
-        var top2Conf = 0.40f
-
-        fun consider(move: KineticMove, score: Float) {
-            val s = if (score.isFinite()) score.coerceIn(0f, 0.99f) else 0f
-            if (s > top1Conf) {
-                top2Move = top1Move
-                top2Conf = top1Conf
-                top1Move = move
-                top1Conf = s
-            } else if (s > top2Conf || top2Move == top1Move) {
-                top2Move = move
-                top2Conf = s
-            }
-        }
-
-        // [v10-M1] Require physical kinematic evidence before emitting any arm/leg trick
-        val anyCross = hadEbBehindBack || hadCross
-
-        if (isTripleUnder) {
-            consider(KineticMove.TRIPLE_UNDER, max(0.94f, sigmoid(multLogOdds[2])))
-        }
-        val duScore = max(0.90f, sigmoid(multLogOdds[1]).coerceAtMost(0.98f))
-        if (isDoubleUnder && anyCross) {
-            consider(KineticMove.DOUBLE_UNDER_CROSS, max(0.92f, duScore + 0.015f).coerceAtMost(0.995f))
-        }
-        if (isDoubleUnder) {
-            consider(KineticMove.DOUBLE_UNDER, duScore)
-        }
-        if (hadToad) {
-            consider(KineticMove.TOAD, max(0.88f, sigmoid(armLogOdds[ArmFactor.TOAD_ARM.ordinal])))
-        }
-        if (hadEbBehindBack) {
-            consider(KineticMove.CRISS_CROSS, max(0.88f, sigmoid(armLogOdds[ArmFactor.EB_CROSS.ordinal])))
-        } else if (hadCross) {
-            consider(KineticMove.CRISS_CROSS, max(0.86f, sigmoid(armLogOdds[ArmFactor.CRISS_CROSS.ordinal])))
-        }
-        if (hadSideSwing) {
-            consider(KineticMove.SIDE_SWING, max(0.82f, sigmoid(armLogOdds[ArmFactor.SIDE_SWING.ordinal])))
-        }
-        if (hadHeelToe) {
-            consider(KineticMove.HEEL_TOE, max(0.80f, sigmoid(legLogOdds[LegFactor.HEEL_TOE.ordinal])))
-        }
-        if (hadHighKnee) {
-            consider(KineticMove.HIGH_KNEES, max(0.78f, sigmoid(legLogOdds[LegFactor.HIGH_KNEES.ordinal])))
-        }
-        if (hadSkiers) {
-            consider(KineticMove.SKIERS, max(0.76f, sigmoid(legLogOdds[LegFactor.SKIERS.ordinal])))
-        }
-        if (hadBoxer) {
-            consider(KineticMove.BOXER_STEP, max(0.74f, sigmoid(legLogOdds[LegFactor.BOXER_STEP.ordinal])))
-        }
 
         return TrickPrediction(
             top1 = top1Move,
@@ -807,8 +688,6 @@ class TrickClassifier {
             isEbBehindBack = hadEbBehindBack
         )
     }
-
-    private fun sanitizeLogit(v: Float): Float = if (v.isFinite()) v.coerceIn(-5f, 5f) else 0f
 
     private fun argMax(arr: FloatArray): Int {
         if (arr.isEmpty()) return 0
