@@ -3850,6 +3850,7 @@ class VideoJumpAnalyzer(private val context: Context) {
     }
 
     companion object {
+        private val ALL_MOVES = KineticMove.entries.toTypedArray()
         private const val TURBO_WORKER_WARMUP_MS = 600L
         private const val STUDIO_IDLE_POST_ROLL_COOLDOWN_MS = 2000L
         private const val STUDIO_IDLE_VISUAL_WAKE_AUDIO = 4.5f
@@ -3865,7 +3866,6 @@ class VideoJumpAnalyzer(private val context: Context) {
             fallbackMove: KineticMove,
             cycleDtMs: Long = -1L
         ): KineticMove {
-            val moves = KineticMove.entries
             val ord = com.jumpropeai.nativebridge.JumpvexNativeBridge.resolveStudioOnnxMove(
                 fallbackMoveOrdinal = fallbackMove.ordinal,
                 cycleDtMs = cycleDtMs,
@@ -3874,7 +3874,7 @@ class VideoJumpAnalyzer(private val context: Context) {
                 armLogits = temporal.armLogits,
                 legLogits = temporal.legLogits
             )
-            return moves[ord.coerceIn(0, moves.size - 1)]
+            return ALL_MOVES[ord.coerceIn(0, ALL_MOVES.size - 1)]
         }
 
         internal fun copyYuv420PlanesToNv21(

@@ -3336,6 +3336,14 @@ object JumpvexNativeBridge {
     private fun sanitizeFiniteF32(v: Float, fb: Float): Float =
         if (v.isFinite()) flushDenormal(v) else fb
 
+    private fun oneEuroSmoothingFactor(dt: Float, cutoff: Float): Float {
+        if (!dt.isFinite() || !cutoff.isFinite() || dt <= 0f || cutoff <= 0f) return 0f
+        val r = (2.0 * PI).toFloat() * cutoff * dt
+        if (r == Float.POSITIVE_INFINITY) return 1.0f
+        if (!r.isFinite() || r <= 0f) return 0f
+        return (r / (r + 1.0f)).coerceIn(0f, 1f)
+    }
+
     private fun oneEuroStepScalar(
         s: Jvf8JvmScratch,
         slot: Int,
@@ -3351,15 +3359,15 @@ object JumpvexNativeBridge {
             s.footInit[slot] = true
             return safeY
         }
-        val tau = (2.0 * PI).toFloat()
-        val rD = tau * 1.0f * safeDt
-        val aD = rD / (rD + 1.0f)
-        val dx = (safeY - s.footXPrev[slot]) / safeDt
+        val aD = oneEuroSmoothingFactor(safeDt, 1.0f)
+        val dxRaw = (safeY.toDouble() - s.footXPrev[slot].toDouble()) / safeDt.toDouble()
+        val dx = dxRaw.coerceIn(-Float.MAX_VALUE.toDouble(), Float.MAX_VALUE.toDouble()).toFloat()
         val edx = flushDenormal(aD * dx + (1.0f - aD) * s.footDxPrev[slot])
         val cutoff = 1.2f + 0.05f * abs(edx)
-        val rX = tau * cutoff * safeDt
-        val aX = rX / (rX + 1.0f)
-        val xHat = flushDenormal(aX * safeY + (1.0f - aX) * s.footXPrev[slot])
+        val aX = oneEuroSmoothingFactor(safeDt, cutoff)
+        val xHat = flushDenormal(
+            (aX.toDouble() * safeY.toDouble() + (1.0 - aX).toDouble() * s.footXPrev[slot].toDouble()).toFloat()
+        )
         return if (xHat.isFinite() && edx.isFinite()) {
             s.footXPrev[slot] = xHat
             s.footDxPrev[slot] = edx
@@ -3458,7 +3466,8 @@ object JumpvexNativeBridge {
             hasPrevAnkY = (flags and 4) != 0
             hasPrevHipMid = (flags and 8) != 0
             lastTsNs = stateDirect.getLong(8)
-            derivCount = stateDirect.getInt(16).coerceAtLeast(0)
+            val rawDerivU32 = stateDirect.getInt(16).toLong() and 0xFFFF_FFFFL
+            derivCount = rawDerivU32.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
             sgCount = stateDirect.getInt(20).coerceIn(0, 5)
             val validMask = stateDirect.getInt(24)
             val validZMask = stateDirect.getInt(28)
@@ -3466,7 +3475,7 @@ object JumpvexNativeBridge {
             val rt = sanitizeFiniteF32(stateDirect.getFloat(32), 120f)
             smTorso = if (rt >= 24f) rt else 120f
             val rl = sanitizeFiniteF32(stateDirect.getFloat(36), 140f)
-            smLeg = if (rl >= 24f) rl else 140f
+            smLeg = if (rl >= 24f * 0.85f) rl else 140f
             smHipY = sanitizeFiniteF32(stateDirect.getFloat(40), 0f)
             smShoulderY = sanitizeFiniteF32(stateDirect.getFloat(44), 0f)
             smAnkleY = sanitizeFiniteF32(stateDirect.getFloat(48), 0f)
@@ -3592,11 +3601,9 @@ object JumpvexNativeBridge {
         if (hasLastTs) {
             val rawDiff = tsNs - lastTsNs
             val nonMonotonic = tsNs <= lastTsNs
-            val hugeGap = (tsNs > 0L && lastTsNs < 0L && (tsNs.toDouble() - lastTsNs.toDouble()) >= 500_000_000.0) ||
-                (!nonMonotonic && rawDiff >= 500_000_000L)
-            val resetBase = nonMonotonic ||
-                (tsNs > 0L && lastTsNs < 0L && (tsNs.toDouble() - lastTsNs.toDouble()) >= 2_000_000_000.0) ||
-                (!nonMonotonic && rawDiff >= 2_000_000_000L)
+            val overflow = !nonMonotonic && rawDiff < 0L
+            val hugeGap = overflow || (!nonMonotonic && rawDiff >= 500_000_000L)
+            val resetBase = nonMonotonic || overflow || (!nonMonotonic && rawDiff >= 2_000_000_000L)
             if (nonMonotonic || hugeGap) {
                 for (slot in 0 until 4) {
                     s.footXPrev[slot] = 0f
@@ -3758,8 +3765,8 @@ object JumpvexNativeBridge {
             val dyHip = (hipMidY - prevHipMidY) / scale
             if (dxHip.isFinite() && dyHip.isFinite()) {
                 val aKe = (1.0 - exp(-filterDtSec.toDouble() / 0.2498)).toFloat().coerceIn(0.01f, 0.90f)
-                emaHipVx2 = flushDenormal(emaHipVx2 * (1f - aKe) + (dxHip * dxHip) * aKe)
-                emaHipVy2 = flushDenormal(emaHipVy2 * (1f - aKe) + (dyHip * dyHip) * aKe)
+                emaHipVx2 = sanitizeFiniteF32(emaHipVx2 * (1f - aKe) + (dxHip * dxHip) * aKe, 0f)
+                emaHipVy2 = sanitizeFiniteF32(emaHipVy2 * (1f - aKe) + (dyHip * dyHip) * aKe, 0f)
                 s.ch[22] = clampFiniteF32(emaHipVy2 / (emaHipVy2 + emaHipVx2 + 1e-6f), 0f, 1f, 0f)
             } else {
                 s.ch[22] = 0f
@@ -3798,7 +3805,7 @@ object JumpvexNativeBridge {
             if (hasPositiveGap) {
                 val dtSec = (dtNsSafe.toDouble() * 1e-9).toFloat()
                 sgCount = jvf8PushSg(s, sgCount, s.ch[0], ankMidNorm, s.ch[2], s.ch[3])
-                val useSg = sgCount >= 5 && dtSec in 0.015f..0.080f
+                val useSg = sgCount >= 5 && dtNsSafe in 15_000_000L..80_000_000L
                 val rawHipVel = if (useSg) jvf8SgVel5(s.sgHip, dtSec) else (s.ch[0] - prevHipNorm) / dtSec
                 val rawAnkVel = if (useSg) jvf8SgVel5(s.sgAnk, dtSec) else (ankMidNorm - prevAnkleNorm) / dtSec
                 val rawLVel = if (useSg) jvf8SgVel5(s.sgLAnk, dtSec) else (s.ch[2] - prevLAnkNorm) / dtSec
@@ -4580,7 +4587,7 @@ object JumpvexNativeBridge {
                 0 -> if (isTripleUnder) { mv = 5; rawScore = max(0.94f, trickSigmoidJvm(s.multLogOdds[2])) }
                 1 -> if (isDoubleUnder && anyCross) {
                     val duSc = max(0.90f, min(trickSigmoidJvm(s.multLogOdds[1]), 0.98f))
-                    mv = 10; rawScore = min(max(0.92f, duSc + 0.015f), 0.995f)
+                    mv = 10; rawScore = max(0.92f, duSc + 0.015f)
                 }
                 2 -> if (isDoubleUnder) { mv = 4; rawScore = max(0.90f, min(trickSigmoidJvm(s.multLogOdds[1]), 0.98f)) }
                 3 -> if (hadToad) { mv = 8; rawScore = max(0.88f, trickSigmoidJvm(s.armLogOdds[4])) }

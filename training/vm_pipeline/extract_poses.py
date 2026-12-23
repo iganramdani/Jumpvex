@@ -82,7 +82,6 @@ CORE_MIN_CONF = 0.35
 ONE_EURO_MIN_CUTOFF = 1.2
 ONE_EURO_BETA = 0.05
 ONE_EURO_D_CUTOFF = 1.0
-ONE_EURO_FOOT_LANDMARKS = ("LEFT_ANKLE", "RIGHT_ANKLE", "LEFT_HEEL", "RIGHT_HEEL")
 
 # [AI-06] 9–11 frame HPSS Sub-Band Split & Coincidence Guard (mirrored with Rust libjumpvex_core & JumpvexNativeBridge.kt)
 HPSS_WINDOW_FRAMES = 11
@@ -137,54 +136,6 @@ def highpass_wind_filter(
             z2 = 0.0
             y = 0.0
         out[i] = 0.0 if abs(y) < 1e-12 else float(y)
-    return out
-
-
-def one_euro_filter_series(
-    values: list[float],
-    dt_sec: float,
-    min_cutoff: float = ONE_EURO_MIN_CUTOFF,
-    beta: float = ONE_EURO_BETA,
-    d_cutoff: float = ONE_EURO_D_CUTOFF,
-) -> list[float]:
-    """Mirror Rust `OneEuroFilter` via `jumpvex_core.py_one_euro_filter_series` with exact Python fallback."""
-    if not values:
-        return []
-    if HAS_RUST_DSP and hasattr(_jvx_rust, "py_one_euro_filter_series"):
-        return list(_jvx_rust.py_one_euro_filter_series(values, dt_sec, min_cutoff, beta, d_cutoff))
-    safe_min_cutoff = min_cutoff if (math.isfinite(min_cutoff) and min_cutoff > 1e-6) else 1.0
-    safe_beta = beta if (math.isfinite(beta) and beta >= 0.0) else 0.0
-    safe_d_cutoff = d_cutoff if (math.isfinite(d_cutoff) and d_cutoff > 1e-6) else 1.0
-    tau = 2.0 * math.pi
-    out: list[float] = []
-    initialized = False
-    x_prev = 0.0
-    dx_prev = 0.0
-    for x in values:
-        if not math.isfinite(x):
-            out.append(x_prev if initialized else 0.0)
-            continue
-        if not initialized or not math.isfinite(dt_sec) or dt_sec <= 1e-6:
-            x_prev = 0.0 if abs(x) < 1e-12 else x
-            dx_prev = 0.0
-            initialized = True
-            out.append(x_prev)
-            continue
-        r_d = tau * safe_d_cutoff * dt_sec
-        a_d = max(0.0, min(1.0, r_d / (r_d + 1.0))) if (math.isfinite(r_d) and r_d > 0.0) else 0.0
-        dx = (x - x_prev) / dt_sec
-        dx_hat = a_d * dx + (1.0 - a_d) * dx_prev
-        if abs(dx_hat) < 1e-12:
-            dx_hat = 0.0
-        cutoff = safe_min_cutoff + safe_beta * abs(dx_hat)
-        r = tau * cutoff * dt_sec
-        a = max(0.0, min(1.0, r / (r + 1.0))) if (math.isfinite(r) and r > 0.0) else 0.0
-        x_hat = a * x + (1.0 - a) * x_prev
-        if abs(x_hat) < 1e-12:
-            x_hat = 0.0
-        out.append(x_hat)
-        x_prev = x_hat
-        dx_prev = dx_hat
     return out
 
 
@@ -649,18 +600,32 @@ def extract_jvf8_sequence_with_aux(
             hip_x = l_hip[0] if l_hip else r_hip[0]
         else:
             hip_x = None
-        if hip_x is not None and prev_hip_x is not None and prev_hip_y is not None:
+        if (
+            hip_x is not None
+            and math.isfinite(hip_x)
+            and math.isfinite(hip_y)
+            and prev_hip_x is not None
+            and prev_hip_y is not None
+            and math.isfinite(prev_hip_x)
+            and math.isfinite(prev_hip_y)
+        ):
             dx_hip = (hip_x - prev_hip_x) / scale
             dy_hip = (hip_y - prev_hip_y) / scale
-            a_ke = min(0.90, max(0.01, 1.0 - math.exp(-filter_dt_sec / 0.2498)))
-            ema_hip_vx2 = ema_hip_vx2 * (1.0 - a_ke) + (dx_hip * dx_hip) * a_ke
-            ema_hip_vy2 = ema_hip_vy2 * (1.0 - a_ke) + (dy_hip * dy_hip) * a_ke
-            ch[22] = float(np.clip(ema_hip_vy2 / (ema_hip_vy2 + ema_hip_vx2 + 1e-6), 0.0, 1.0))
+            if math.isfinite(dx_hip) and math.isfinite(dy_hip):
+                a_ke = min(0.90, max(0.01, 1.0 - math.exp(-filter_dt_sec / 0.2498)))
+                vx2_next = ema_hip_vx2 * (1.0 - a_ke) + (dx_hip * dx_hip) * a_ke
+                vy2_next = ema_hip_vy2 * (1.0 - a_ke) + (dy_hip * dy_hip) * a_ke
+                ema_hip_vx2 = 0.0 if (not math.isfinite(vx2_next) or abs(vx2_next) < 1e-12) else vx2_next
+                ema_hip_vy2 = 0.0 if (not math.isfinite(vy2_next) or abs(vy2_next) < 1e-12) else vy2_next
+                ke_ratio = ema_hip_vy2 / (ema_hip_vy2 + ema_hip_vx2 + 1e-6)
+                ch[22] = float(np.clip(ke_ratio, 0.0, 1.0)) if math.isfinite(ke_ratio) else 0.0
+            else:
+                ch[22] = 0.0
         else:
             ch[22] = 0.0
-        if hip_x is not None:
-            prev_hip_x = hip_x
-            prev_hip_y = hip_y
+        if hip_x is not None and math.isfinite(hip_x) and math.isfinite(hip_y):
+            prev_hip_x = _flush_denormal_py(hip_x)
+            prev_hip_y = _flush_denormal_py(hip_y)
         d_el_l = (l_elb[1] - l_sh[1]) / scale if (l_elb and l_sh) else None
         d_el_r = (r_elb[1] - r_sh[1]) / scale if (r_elb and r_sh) else None
         if d_el_l is not None and d_el_r is not None:
@@ -693,7 +658,7 @@ def extract_jvf8_sequence_with_aux(
                     sg_ank.pop(0)
                     sg_l_ank.pop(0)
                     sg_r_ank.pop(0)
-                use_sg = len(sg_hip) >= 5 and 0.015 <= dt_s <= 0.080
+                use_sg = len(sg_hip) >= 5 and 15_000_000 <= dt_ns <= 80_000_000
                 hip_vel = _sg_vel5_py(sg_hip, dt_s) if use_sg else ((c0 - prev_hip_norm) / dt_s)
                 ank_vel = _sg_vel5_py(sg_ank, dt_s) if use_sg else ((ank_mid_norm - prev_ank_norm) / dt_s)
                 l_ank_vel = _sg_vel5_py(sg_l_ank, dt_s) if use_sg else ((c2 - prev_l_ank_norm) / dt_s)

@@ -88,7 +88,13 @@ impl OneEuroFilter {
 
     #[inline]
     fn smoothing_factor(dt: f32, cutoff: f32) -> f32 {
+        if !dt.is_finite() || !cutoff.is_finite() || dt <= 0.0 || cutoff <= 0.0 {
+            return 0.0;
+        }
         let r = TAU * cutoff * dt;
+        if r == f32::INFINITY {
+            return 1.0;
+        }
         if !r.is_finite() || r <= 0.0 {
             return 0.0;
         }
@@ -4100,11 +4106,13 @@ impl Jvf8ExtractorState {
                 if dx_hip.is_finite() && dy_hip.is_finite() {
                     let a_ke = ((1.0 - (-(filter_dt_sec as f64) / 0.2498).exp()) as f32)
                         .clamp(0.01, 0.90);
-                    self.ema_hip_vx2 = flush_denormal(
+                    self.ema_hip_vx2 = Self::sanitize_f32(
                         self.ema_hip_vx2 * (1.0 - a_ke) + (dx_hip * dx_hip) * a_ke,
+                        0.0,
                     );
-                    self.ema_hip_vy2 = flush_denormal(
+                    self.ema_hip_vy2 = Self::sanitize_f32(
                         self.ema_hip_vy2 * (1.0 - a_ke) + (dy_hip * dy_hip) * a_ke,
+                        0.0,
                     );
                     let ke_ratio = self.ema_hip_vy2 / (self.ema_hip_vy2 + self.ema_hip_vx2 + 1e-6);
                     ch[22] = Self::clamp_finite(ke_ratio, 0.0, 1.0, 0.0);
@@ -4157,7 +4165,7 @@ impl Jvf8ExtractorState {
             if (1..JVF8_MAX_DERIVATIVE_DT_NS).contains(&dt_ns) {
                 let dt_sec = (dt_ns as f64 * 1e-9) as f32;
                 self.push_sg_history(ch[0], ank_mid_norm, ch[2], ch[3]);
-                let use_sg = self.sg_count >= JVF8_SG_WINDOW && (0.015..=0.080).contains(&dt_sec);
+                let use_sg = self.sg_count >= JVF8_SG_WINDOW && (15_000_000..=80_000_000).contains(&dt_ns);
                 let raw_hip_vel = if use_sg {
                     Self::sg_velocity_5(&self.sg_hip_hist, dt_sec)
                 } else {
@@ -4224,7 +4232,8 @@ impl Jvf8ExtractorState {
                 self.prev_left_ankle_vel = l_ank_vel;
                 self.prev_right_ankle_vel = r_ank_vel;
                 self.prev_ankle_accel = ank_accel;
-                self.derivative_frame_count = self.derivative_frame_count.saturating_add(1);
+                self.derivative_frame_count =
+                    self.derivative_frame_count.saturating_add(1).min(i32::MAX as u32);
                 self.last_dt_sec = dt_sec;
             } else {
                 asym = 0.0;
@@ -4322,7 +4331,7 @@ impl Jvf8ExtractorState {
         st.has_prev_ank_mid_y = (flags & 4) != 0;
         st.has_prev_hip_mid = (flags & 8) != 0;
         st.last_timestamp_ns = read_i64(8);
-        st.derivative_frame_count = read_u32(16);
+        st.derivative_frame_count = read_u32(16).min(i32::MAX as u32);
         st.sg_count = (read_u32(20) as usize).min(JVF8_SG_WINDOW);
         let valid_mask = read_u32(24);
         let valid_z_mask = read_u32(28);
@@ -4330,7 +4339,7 @@ impl Jvf8ExtractorState {
         let raw_sm_torso = read_f32(32);
         st.sm_torso = if raw_sm_torso >= JVF8_MIN_TORSO_PX { raw_sm_torso } else { 120.0 };
         let raw_sm_leg = read_f32(36);
-        st.sm_leg = if raw_sm_leg >= JVF8_MIN_TORSO_PX { raw_sm_leg } else { 140.0 };
+        st.sm_leg = if raw_sm_leg >= JVF8_MIN_TORSO_PX * 0.85 { raw_sm_leg } else { 140.0 };
         st.sm_hip_y = read_f32(40);
         st.sm_shoulder_y = read_f32(44);
         st.sm_ankle_y = read_f32(48);
@@ -4413,7 +4422,7 @@ impl Jvf8ExtractorState {
         write_u32(buf, 0, JVF8_STATE_MAGIC);
         write_u32(buf, 4, flags);
         write_i64(buf, 8, self.last_timestamp_ns);
-        write_u32(buf, 16, self.derivative_frame_count);
+        write_u32(buf, 16, self.derivative_frame_count.min(i32::MAX as u32));
         write_u32(buf, 20, self.sg_count as u32);
         write_u32(buf, 24, valid_mask);
         write_u32(buf, 28, valid_z_mask);
@@ -5142,7 +5151,7 @@ pub fn resolve_trick_factorized(inp: &TrickFactorizedInput) -> TrickFactorizedOu
     }
     let du_score = 0.90f32.max(trick_sigmoid(mult_log_odds[1]).min(0.98));
     if is_double_under && any_cross {
-        consider(MOVE_DOUBLE_UNDER_CROSS, 0.92f32.max(du_score + 0.015).min(0.995));
+        consider(MOVE_DOUBLE_UNDER_CROSS, 0.92f32.max(du_score + 0.015));
     }
     if is_double_under {
         consider(MOVE_DOUBLE_UNDER, du_score);
@@ -11892,5 +11901,106 @@ mod tests {
         assert!(dec.to_le_bytes(&mut st_buf));
         let mut out_bytes = [0u8; MODE_DECODER_OUT_BYTES];
         assert!(encode_mode_decoder_output_le(&jump_ev, &mut out_bytes));
+    }
+
+    #[test]
+    fn test_checkpoint1_jvf8_a01_f05_f06_f10_f13_p2r28() {
+        // [A-01] torso = 24 px -> sm_leg = 20.4 px must survive state serialization roundtrip without 140 px reset
+        let mut small0 = make_standing_jvf8_input(0, 300.0, 318.0);
+        small0.landmarks_xyzc[LM_LEFT_SHOULDER][1] = 276.0;
+        small0.landmarks_xyzc[LM_RIGHT_SHOULDER][1] = 276.0;
+        let mut st_mem = Jvf8ExtractorState::new();
+        let _ = st_mem.step(&small0);
+        assert!((st_mem.sm_leg - 20.4).abs() < 1e-5);
+
+        let mut st_buf = [0u8; JVF8_STATE_BYTES];
+        assert!(st_mem.to_le_bytes(&mut st_buf));
+        let Some(mut st_ser) = Jvf8ExtractorState::from_le_bytes(&st_buf) else {
+            panic!("A-01 state reload failed");
+        };
+        assert!(
+            (st_ser.sm_leg - 20.4).abs() < 1e-5,
+            "sm_leg=20.4 must not reset to 140.0 on reload, got {}",
+            st_ser.sm_leg
+        );
+        let mut small1 = small0;
+        small1.timestamp_ns = 33_333_333;
+        small1.landmarks_xyzc[LM_LEFT_ANKLE][1] = 290.0;
+        small1.landmarks_xyzc[LM_RIGHT_ANKLE][1] = 290.0;
+        let out_mem = st_mem.step(&small1);
+        let out_ser = st_ser.step(&small1);
+        assert!(
+            (out_mem.channels[2] - out_ser.channels[2]).abs() < 1e-6 && out_ser.channels[2] > 0.50,
+            "A-01 ch[2] collapsed after state reload: mem={} ser={}",
+            out_mem.channels[2],
+            out_ser.channels[2]
+        );
+
+        // [F-05] (i64::MIN, 0) timestamp delta must reset baseline cleanly and preserve positive nominal dt
+        let mut st_ts = Jvf8ExtractorState::new();
+        let _ = st_ts.step(&make_standing_jvf8_input(i64::MIN, 300.0, 480.0));
+        let out_wrap = st_ts.step(&make_standing_jvf8_input(0, 260.0, 440.0));
+        assert!(out_wrap.last_dt_sec > 0.0 && (out_wrap.last_dt_sec - JVF8_NOMINAL_DT_SEC).abs() < 1e-6);
+        assert_eq!(out_wrap.channels[0], 0.0, "F-05 wrapping delta must reset baseline");
+
+        // [F-06] Extreme finite hip swings (-1e22 -> +1e22, dx_hip ~ 1.6e20 -> dx^2 = +Inf) must not poison ema_hip_vx2/vy2
+        let mut st_ke = Jvf8ExtractorState::new();
+        let mut ke0 = make_standing_jvf8_input(0, 300.0, 480.0);
+        ke0.landmarks_xyzc[LM_LEFT_HIP][0] = -1.0e22;
+        ke0.landmarks_xyzc[LM_RIGHT_HIP][0] = -1.0e22;
+        let _ = st_ke.step(&ke0);
+        let mut ke1 = make_standing_jvf8_input(33_333_333, 300.0, 480.0);
+        ke1.landmarks_xyzc[LM_LEFT_HIP][0] = 1.0e22;
+        ke1.landmarks_xyzc[LM_RIGHT_HIP][0] = 1.0e22;
+        let out_ke1 = st_ke.step(&ke1);
+        assert!(st_ke.ema_hip_vx2.is_finite() && st_ke.ema_hip_vy2.is_finite());
+        assert_eq!(out_ke1.channels[22], 0.0);
+        // Normal frame resets prev_hip_mid to normal coordinates, next vertical jump frame must recover ch[22] > 0.5
+        let _ = st_ke.step(&make_standing_jvf8_input(66_666_666, 300.0, 480.0));
+        let out_ke_recover = st_ke.step(&make_standing_jvf8_input(100_000_000, 260.0, 440.0));
+        assert!(
+            out_ke_recover.channels[22] > 0.5,
+            "F-06 ch[22] remained poisoned at {}",
+            out_ke_recover.channels[22]
+        );
+
+        // [F-10] OneEuroFilter extreme swing where TAU * cutoff * dt overflows f32 to +Inf
+        let mut oef = OneEuroFilter::new(1.2, 0.05, 1.0);
+        let _ = oef.filter(-1.0e37, 100.0);
+        let x_inf_r = oef.filter(1.0e37, 100.0);
+        assert!(x_inf_r.is_finite() && (x_inf_r - 1.0e37).abs() < 1.0e31);
+
+        // [F-13] u32::MAX in derivative_frame_count byte slot clamps to i32::MAX
+        st_buf[16..20].copy_from_slice(&u32::MAX.to_le_bytes());
+        let Some(st_u32) = Jvf8ExtractorState::from_le_bytes(&st_buf) else {
+            panic!("F-13 decode failed");
+        };
+        assert_eq!(st_u32.derivative_frame_count, i32::MAX as u32);
+
+        // [P2R-28] Exact dt_ns = 15_000_000 (15 ms) must activate 5-point Savitzky-Golay velocity
+        let mut st_sg = Jvf8ExtractorState::new();
+        let hip_ys = [300.0f32, 300.0, 300.0, 300.0, 252.0];
+        let mut last_out = dummy_jvf8_out_for_test(&mut st_sg, 0, hip_ys[0]);
+        for i in 1..5 {
+            last_out = dummy_jvf8_out_for_test(&mut st_sg, (i as i64) * 15_000_000, hip_ys[i]);
+        }
+        let dt_15ms = (15_000_000f64 * 1e-9) as f32;
+        let expected_sg = Jvf8ExtractorState::sg_velocity_5(&st_sg.sg_hip_hist, dt_15ms);
+        let finite_diff = (st_sg.sg_hip_hist[4] - st_sg.sg_hip_hist[3]) / dt_15ms;
+        assert!(
+            (expected_sg - finite_diff).abs() > 1.0,
+            "SG and finite-diff must differ on step trajectory"
+        );
+        assert!(
+            (last_out.hip_velocity_norm_per_sec - expected_sg).abs() < 1e-4,
+            "P2R-28 exact 15_000_000 ns failed to activate SG: got={} exp_sg={} fd={}",
+            last_out.hip_velocity_norm_per_sec,
+            expected_sg,
+            finite_diff
+        );
+    }
+
+    fn dummy_jvf8_out_for_test(st: &mut Jvf8ExtractorState, ts_ns: i64, hip_y: f32) -> Jvf8StepOutput {
+        st.step(&make_standing_jvf8_input(ts_ns, hip_y, 480.0))
     }
 }
