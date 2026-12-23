@@ -7,6 +7,8 @@ import com.jumpropeai.ai.signal.PhysicalScaleCalibrator
 import com.jumpropeai.ai.temporal.TemporalOutput
 import com.jumpropeai.audio.FluxSample
 import com.jumpropeai.nativebridge.JumpvexNativeBridge
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.ln
@@ -251,7 +253,6 @@ class StandardSkipDecoder(
         private const val DEFAULT_LEG_HEIGHT_MM = PhysicalScaleCalibrator.DEFAULT_ATHLETE_HEIGHT_MM * 0.50f
         private const val POST_TRIP_COOLDOWN_MS = 220L
         private const val TRIP_COOLDOWN_DEDUP_MS = 450L
-        private const val PROB_THRESHOLD_LIVE = 0.48f
         private const val PROB_THRESHOLD_STUDIO = 0.54f
         private const val TRIP_PROB_THRESHOLD = 0.72f
 
@@ -279,33 +280,15 @@ class StandardSkipDecoder(
             require(scores.size == timestamps.size)
             if (scores.size < 3 || !threshold.isFinite()) return IntArray(0)
             val selected = IntArray(scores.size)
-            var count = 0
-            var hasLastTs = false
-            var lastTs = 0L
-            var i = 1
-            while (i < scores.lastIndex) {
-                val ts = timestamps[i]
-                val previousFrameTs = timestamps[i - 1]
-                if (ts <= previousFrameTs ||
-                    (previousFrameTs <= Long.MAX_VALUE - MAX_CAPTURE_GAP_MS &&
-                        ts > previousFrameTs + MAX_CAPTURE_GAP_MS)
-                ) {
-                    hasLastTs = false
-                }
-                val prev = scores[i - 1]
-                val current = scores[i]
-                val next = scores[i + 1]
-                if (prev.isFinite() && current.isFinite() && next.isFinite() &&
-                    current >= threshold && current >= prev && current > next
-                ) {
-                    if (!hasLastTs || ts - lastTs >= MIN_JUMP_REFRACTORY_MS) {
-                        selected[count++] = i
-                        lastTs = ts
-                        hasLastTs = true
-                    }
-                }
-                i++
-            }
+            val count = JumpvexNativeBridge.selectPeakIndices(
+                scores = scores,
+                timestampsMs = timestamps,
+                count = scores.size,
+                threshold = threshold,
+                maxGapMs = MAX_CAPTURE_GAP_MS,
+                minRefractoryMs = MIN_JUMP_REFRACTORY_MS,
+                outIndices = selected
+            )
             return selected.copyOf(count)
         }
 
@@ -560,36 +543,26 @@ class StandardSkipDecoder(
         }
     }
 
-    private var lastJumpMs = Long.MIN_VALUE
-    private var lastTripMs = Long.MIN_VALUE
-    private var prevProb = 0f
-    private var prevPrevProb = 0f
-    private var prevTs = Long.MIN_VALUE
-    private var prevPrevTs = Long.MIN_VALUE
-    private var prevHipLift = 0f
-    private var prevLiftMm = 0f
-    private var prevPrevLiftMm = 0f
-    private var prevBlockedByTripOrWalk = false
-    private var airborneStartMs = -1L
-    private var lastFlightMs = 0L
+    private val onlineStateDirect: ByteBuffer =
+        ByteBuffer.allocateDirect(JumpvexNativeBridge.MODE_DECODER_STATE_BYTES)
+            .order(ByteOrder.LITTLE_ENDIAN)
+    private val onlineInDirect: ByteBuffer =
+        ByteBuffer.allocateDirect(JumpvexNativeBridge.MODE_DECODER_IN_BYTES)
+            .order(ByteOrder.LITTLE_ENDIAN)
+    private val onlineOutDirect: ByteBuffer =
+        ByteBuffer.allocateDirect(JumpvexNativeBridge.MODE_DECODER_OUT_BYTES)
+            .order(ByteOrder.LITTLE_ENDIAN)
 
     fun bindScaleCalibrator(calibrator: PhysicalScaleCalibrator?) {
         scaleCalibrator = calibrator
     }
 
     override fun reset() {
-        lastJumpMs = Long.MIN_VALUE
-        lastTripMs = Long.MIN_VALUE
-        prevProb = 0f
-        prevPrevProb = 0f
-        prevTs = Long.MIN_VALUE
-        prevPrevTs = Long.MIN_VALUE
-        prevHipLift = 0f
-        prevLiftMm = 0f
-        prevPrevLiftMm = 0f
-        prevBlockedByTripOrWalk = false
-        airborneStartMs = -1L
-        lastFlightMs = 0L
+        var off = 0
+        while (off < JumpvexNativeBridge.MODE_DECODER_STATE_BYTES) {
+            onlineStateDirect.putInt(off, 0)
+            off += 4
+        }
     }
 
     private fun computeVerticalLiftMm(feature: FeatureFrame): Float {
@@ -611,137 +584,70 @@ class StandardSkipDecoder(
     }
 
     override fun processFrame(feature: FeatureFrame, temporal: TemporalOutput): DecodedEvent? {
-        val ts = feature.timestampMs
-        if (prevTs != Long.MIN_VALUE && (ts <= prevTs ||
-                (prevTs <= Long.MAX_VALUE - LIVE_MAX_CAPTURE_GAP_MS &&
-                    ts > prevTs + LIVE_MAX_CAPTURE_GAP_MS))
-        ) {
-            // Capture sessions are independent; never carry a peak or refractory state across a gap.
-            lastJumpMs = Long.MIN_VALUE
-            lastTripMs = Long.MIN_VALUE
-            prevProb = 0f
-            prevPrevProb = 0f
-            prevPrevTs = Long.MIN_VALUE
-            prevTs = Long.MIN_VALUE
-            prevHipLift = 0f
-            prevPrevLiftMm = 0f
-            prevLiftMm = 0f
-            prevBlockedByTripOrWalk = false
-            airborneStartMs = -1L
-        }
-        if (feature.isTripJerkFlag || temporal.pTrip >= TRIP_PROB_THRESHOLD) {
-            val emitTrip = lastTripMs == Long.MIN_VALUE || (ts - lastTripMs) > TRIP_COOLDOWN_DEDUP_MS
-            lastTripMs = ts
-            prevPrevProb = 0f
-            prevProb = 0f
-            prevPrevTs = Long.MIN_VALUE
-            prevTs = ts
-            prevHipLift = feature.channels[0]
-            prevPrevLiftMm = 0f
-            prevLiftMm = 0f
-            prevBlockedByTripOrWalk = true
-            airborneStartMs = -1L
-            return if (emitTrip) {
-                DecodedEvent(
-                    timestampMs = ts,
-                    isRightFoot = false,
-                    confidence = maxOf(temporal.pTrip, 0.85f),
-                    source = StepSource.VISION,
-                    isTrip = true
-                )
-            } else {
-                null
-            }
-        }
-
-        val hipLift = feature.channels[0]
+        val hipLift = if (feature.channels.isNotEmpty()) feature.channels[0] else 0f
         val currLiftMm = computeVerticalLiftMm(feature)
-        val isAirborneNow = hipLift > 0.08f
-        if (isAirborneNow && airborneStartMs < 0L) {
-            airborneStartMs = ts
-        } else if (!isAirborneNow && airborneStartMs >= 0L) {
-            lastFlightMs = (ts - airborneStartMs).coerceIn(40L, 900L)
-            airborneStartMs = -1L
-        }
-
-        val audioZ = if (feature.channels.size > 17 && feature.channels[17].isFinite()) feature.channels[17] else 0f
-        val p = if (temporal.isDegradedFallback) {
-            // Deterministic fallback combines hip lift + audio MAD
-            (temporal.pJump * 0.7f + (if (audioZ > 1.5f) 0.3f else 0f)).coerceIn(0f, 1f)
+        val audioZ = if (feature.channels.size > 17 && feature.channels[17].isFinite()) {
+            feature.channels[17]
         } else {
-            temporal.pJump * (0.35f + 0.65f * temporal.pActive)
+            0f
         }
-        if (!p.isFinite()) {
-            prevPrevProb = prevProb
-            prevProb = 0f
-            prevPrevTs = prevTs
-            prevTs = ts
-            prevHipLift = hipLift
-            prevPrevLiftMm = prevLiftMm
-            prevLiftMm = currLiftMm
+        val inFlags =
+            (if (feature.isTripJerkFlag) 1 else 0) or
+                (if (feature.isWalkingStepFlag) 2 else 0) or
+                (if (temporal.isDegradedFallback) 4 else 0)
+
+        onlineInDirect.putLong(0, feature.timestampMs)
+        onlineInDirect.putFloat(8, hipLift)
+        onlineInDirect.putFloat(12, currLiftMm)
+        onlineInDirect.putFloat(16, audioZ)
+        onlineInDirect.putFloat(20, temporal.pJump)
+        onlineInDirect.putFloat(24, temporal.pActive)
+        onlineInDirect.putFloat(28, temporal.pTrip)
+        onlineInDirect.putInt(32, inFlags)
+        onlineInDirect.putInt(36, 0)
+
+        if (!JumpvexNativeBridge.modeDecoderOnlineStepDirect(
+                onlineStateDirect,
+                onlineInDirect,
+                onlineOutDirect
+            )
+        ) {
             return null
         }
 
-        var event: DecodedEvent? = null
-        val inPostTripCooldown = prevTs != Long.MIN_VALUE &&
-            lastTripMs != Long.MIN_VALUE &&
-            (prevTs - lastTripMs) <= POST_TRIP_COOLDOWN_MS
-        val blocked = prevBlockedByTripOrWalk ||
-            feature.isWalkingStepFlag ||
-            inPostTripCooldown
-        val hasCalibratedLift = maxOf(prevPrevLiftMm, prevLiftMm, currLiftMm) >= MIN_CALIBRATED_LIFT_MM
-        val rawRefractoryOk = prevTs != Long.MIN_VALUE &&
-            (lastJumpMs == Long.MIN_VALUE || (prevTs - lastJumpMs) >= MIN_JUMP_REFRACTORY_MS)
-        // 3-point local peak detector on causal probability stream + calibrated kinematic phase lock
-        if (!blocked &&
-            hasCalibratedLift &&
-            prevProb >= PROB_THRESHOLD_LIVE &&
-            prevProb >= prevPrevProb &&
-            prevProb > p &&
-            rawRefractoryOk
-        ) {
-            val stepMs = if (prevPrevTs != Long.MIN_VALUE && prevTs > prevPrevTs) {
-                (prevTs - prevPrevTs).toDouble().coerceIn(5.0, 100.0)
-            } else {
-                33.3333
-            }
-            val refinedMs = JumpvexNativeBridge.interpolatePeakMs(
-                yPrev = prevPrevProb,
-                yCurr = prevProb,
-                yNext = p,
-                frameTimestampMs = prevTs.toDouble(),
-                frameStepMs = stepMs
-            )
-            val safeRefinedMs = if (refinedMs.isFinite()) refinedMs else prevTs.toDouble()
-            val roundedMs = safeRefinedMs.roundToLong()
-            if (lastJumpMs == Long.MIN_VALUE || (roundedMs - lastJumpMs) >= MIN_JUMP_REFRACTORY_MS) {
-                lastJumpMs = roundedMs
-                val src = when {
-                    audioZ > 1.4f && prevHipLift > 0.06f -> StepSource.FUSED
-                    audioZ > 1.6f -> StepSource.AUDIO
-                    else -> StepSource.VISION
-                }
-                event = DecodedEvent(
-                    timestampMs = roundedMs,
-                    isRightFoot = true,
-                    confidence = prevProb,
-                    source = src,
-                    jumpAmplitude = max(0f, prevHipLift),
-                    flightMs = lastFlightMs,
-                    subFrameTimestampMs = refinedMs
-                )
-            }
+        val eventKind = onlineOutDirect.getInt(0)
+        if (eventKind == JumpvexNativeBridge.DECODER_EVENT_NONE) {
+            return null
         }
+        val src = when (onlineOutDirect.getInt(4)) {
+            JumpvexNativeBridge.DECODER_SOURCE_FUSED -> StepSource.FUSED
+            JumpvexNativeBridge.DECODER_SOURCE_AUDIO -> StepSource.AUDIO
+            else -> StepSource.VISION
+        }
+        val outTsMs = onlineOutDirect.getLong(8)
+        val outSubMs = onlineOutDirect.getDouble(16)
+        val outFlightMs = onlineOutDirect.getLong(24)
+        val outConf = onlineOutDirect.getFloat(32)
+        val outAmp = onlineOutDirect.getFloat(36)
 
-        prevPrevProb = prevProb
-        prevProb = p
-        prevPrevTs = prevTs
-        prevTs = ts
-        prevHipLift = hipLift
-        prevPrevLiftMm = prevLiftMm
-        prevLiftMm = currLiftMm
-        prevBlockedByTripOrWalk = feature.isWalkingStepFlag
-        return event
+        if (eventKind == JumpvexNativeBridge.DECODER_EVENT_TRIP) {
+            return DecodedEvent(
+                timestampMs = outTsMs,
+                isRightFoot = false,
+                confidence = outConf,
+                source = src,
+                isTrip = true
+            )
+        }
+        return DecodedEvent(
+            timestampMs = outTsMs,
+            isRightFoot = true,
+            confidence = outConf,
+            source = src,
+            jumpAmplitude = outAmp,
+            flightMs = outFlightMs,
+            subFrameTimestampMs = outSubMs
+        )
     }
 
     override fun finalizeBatch(features: List<FeatureFrame>, temporals: List<TemporalOutput>): List<DecodedEvent> {

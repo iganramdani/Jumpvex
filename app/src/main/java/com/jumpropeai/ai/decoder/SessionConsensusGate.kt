@@ -1,17 +1,34 @@
 package com.jumpropeai.ai.decoder
 
 import com.jumpropeai.ai.signal.FeatureFrame
-import kotlin.math.abs
+import com.jumpropeai.nativebridge.JumpvexNativeBridge
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import kotlin.math.max
 import kotlin.math.min
 
-/** Offline AI-08 gates matching eval_holdout.py. One instance owns reusable session output.
+/** Offline AI-08 gates matching eval_holdout.py, backed by Rust SSoT (with Zero-GC JVM fallback).
  * Capacity is chosen once before scanning; all gate/segmentation loops allocate nothing.
  * Not thread safe. Ranges are half-open frame indexes, never timestamp lookups.
  */
 class SessionConsensusGate(capacity: Int) {
     private val starts = IntArray(capacity)
     private val ends = IntArray(capacity)
+    private val bufCapacity = max(1, capacity)
+    private val tsDirect: ByteBuffer =
+        ByteBuffer.allocateDirect(bufCapacity * 8).order(ByteOrder.LITTLE_ENDIAN)
+    private var feat8Direct: ByteBuffer =
+        ByteBuffer.allocateDirect(bufCapacity * JumpvexNativeBridge.CONSENSUS_FEAT8_STRIDE * 4)
+            .order(ByteOrder.LITTLE_ENDIAN)
+    private val outRangesDirect: ByteBuffer =
+        ByteBuffer.allocateDirect(bufCapacity * 8).order(ByteOrder.LITTLE_ENDIAN)
+    private val splitParamsDirect: ByteBuffer =
+        ByteBuffer.allocateDirect(JumpvexNativeBridge.CONSENSUS_SPLIT_PARAMS_BYTES)
+            .order(ByteOrder.LITTLE_ENDIAN)
+    private val peakParamsDirect: ByteBuffer =
+        ByteBuffer.allocateDirect(JumpvexNativeBridge.CONSENSUS_PEAK_PARAMS_BYTES)
+            .order(ByteOrder.LITTLE_ENDIAN)
+
     var sessionCount = 0
         private set
 
@@ -23,9 +40,15 @@ class SessionConsensusGate(capacity: Int) {
 
         /** Both signs are supported. Strict comparisons select the earliest tied extremum, as Python does. */
         internal fun prominence(f: List<FeatureFrame>, start: Int, end: Int, channel: Int): Double {
+            if (start < 0 || start >= end || end > f.size) return 0.0
+            var i = start
+            while (i < end) {
+                if (!f[i].channels[channel].isFinite()) return 0.0
+                i++
+            }
             var minIndex = start
             var maxIndex = start
-            var i = start + 1
+            i = start + 1
             while (i < end) {
                 if (f[i].channels[channel] < f[minIndex].channels[channel]) minIndex = i
                 if (f[i].channels[channel] > f[maxIndex].channels[channel]) maxIndex = i
@@ -51,7 +74,33 @@ class SessionConsensusGate(capacity: Int) {
                 }
                 kind++
             }
-            return result
+            return if (result.isFinite()) result else 0.0
+        }
+    }
+
+    private fun ensureFeat8Capacity(framesNeeded: Int) {
+        val reqBytes = framesNeeded.toLong() * JumpvexNativeBridge.CONSENSUS_FEAT8_STRIDE.toLong() * 4L
+        if (feat8Direct.capacity().toLong() < reqBytes) {
+            feat8Direct = ByteBuffer.allocateDirect(reqBytes.toInt()).order(ByteOrder.LITTLE_ENDIAN)
+        }
+    }
+
+    /** Packs FeatureFrame slice [start, start + count) into zero-based feat8 layout [ch0, ch2, ch3, ch10, ch11, ch15, ch16, ch17]. */
+    private fun packFeat8(frames: List<FeatureFrame>, start: Int, count: Int) {
+        ensureFeat8Capacity(count)
+        var i = 0
+        while (i < count) {
+            val c = frames[start + i].channels
+            val base = i * JumpvexNativeBridge.CONSENSUS_FEAT8_STRIDE * 4
+            feat8Direct.putFloat(base, c[0])
+            feat8Direct.putFloat(base + 4, c[2])
+            feat8Direct.putFloat(base + 8, c[3])
+            feat8Direct.putFloat(base + 12, c[10])
+            feat8Direct.putFloat(base + 16, c[11])
+            feat8Direct.putFloat(base + 20, c[15])
+            feat8Direct.putFloat(base + 24, c[16])
+            feat8Direct.putFloat(base + 28, c[17])
+            i++
         }
     }
 
@@ -69,140 +118,104 @@ class SessionConsensusGate(capacity: Int) {
         require(maxGapMs > 0L && minLowConfFrames > 0 && minIdleFrames > 0)
         require(frameCount >= 0 && frameCount <= frames.size && frameCount <= starts.size)
         sessionCount = 0
-        var start = 0
-        var i = 1
-        while (i <= frameCount) {
-            var boundary = i == frameCount
-            if (!boundary) {
-                val previous = frames[i - 1].timestampMs
-                val current = frames[i].timestampMs
-                // Ordered comparison also avoids overflow for extreme Long timestamps.
-                boundary = current <= previous ||
-                    (previous <= Long.MAX_VALUE - maxGapMs && current > previous + maxGapMs)
-            }
-            if (boundary) {
-                if (!useFeatures) append(start, i)
-                else splitConfidence(frames, start, i, minPoseConf, minLowConfFrames,
-                    minActivityDelta, minIdleFrames)
-                start = i
-            }
+        if (frameCount == 0) return 0
+
+        var i = 0
+        while (i < frameCount) {
+            tsDirect.putLong(i * 8, frames[i].timestampMs)
             i++
         }
+        if (useFeatures) {
+            packFeat8(frames, 0, frameCount)
+        }
+        splitParamsDirect.putLong(0, maxGapMs)
+        splitParamsDirect.putDouble(8, minPoseConf)
+        splitParamsDirect.putDouble(16, minActivityDelta)
+        splitParamsDirect.putInt(24, minLowConfFrames)
+        splitParamsDirect.putInt(28, minIdleFrames)
+        splitParamsDirect.putInt(32, if (useFeatures) 1 else 0)
+        splitParamsDirect.putInt(36, 0)
+
+        val cnt = JumpvexNativeBridge.sessionConsensusSplitDirect(
+            tsDirect,
+            feat8Direct,
+            frameCount,
+            splitParamsDirect,
+            outRangesDirect
+        )
+        if (cnt <= 0) {
+            sessionCount = 0
+            return 0
+        }
+        val lim = min(cnt, starts.size)
+        var k = 0
+        while (k < lim) {
+            starts[k] = outRangesDirect.getInt(k * 8)
+            ends[k] = outRangesDirect.getInt(k * 8 + 4)
+            k++
+        }
+        sessionCount = lim
         return sessionCount
     }
-
-    private fun append(start: Int, end: Int) {
-        if (start >= end) return
-        starts[sessionCount] = start
-        ends[sessionCount] = end
-        sessionCount++
-    }
-
-    private fun splitConfidence(f: List<FeatureFrame>, start: Int, end: Int,
-        minConf: Double, minRun: Int, delta: Double, idleRun: Int) {
-        var current = start
-        var i = start
-        while (i < end) {
-            val confidence = f[i].channels[15]
-            if (confidence.isFinite() && confidence.toDouble() >= minConf) { i++; continue }
-            val runStart = i++
-            while (i < end) {
-                val c = f[i].channels[15]
-                if (c.isFinite() && c.toDouble() >= minConf) break
-                i++
-            }
-            if (i - runStart >= minRun) {
-                splitIdle(f, current, runStart, delta, idleRun)
-                current = i
-            }
-        }
-        splitIdle(f, current, end, delta, idleRun)
-    }
-
-    private fun splitIdle(f: List<FeatureFrame>, start: Int, end: Int, delta: Double, minRun: Int) {
-        if (end - start < minRun) { append(start, end); return }
-        var current = start
-        var i = start
-        while (i < end) {
-            if (!idle(f, i, start, end, delta)) { i++; continue }
-            val runStart = i++
-            while (i < end && idle(f, i, start, end, delta)) i++
-            if (i - runStart >= minRun) {
-                append(current, runStart)
-                current = i
-            }
-        }
-        append(current, end)
-    }
-
-    private fun idle(f: List<FeatureFrame>, i: Int, start: Int, end: Int, threshold: Double): Boolean {
-        if (audioSupport(f[i].channels)) return false
-        if (end - start == 1) return 0.0 < threshold
-        val d = if (i == start) delta(f[i].channels, f[i + 1].channels)
-        else if (i == end - 1) delta(f[i - 1].channels, f[i].channels)
-        else min(delta(f[i - 1].channels, f[i].channels), delta(f[i].channels, f[i + 1].channels))
-        return d < threshold
-    }
-
-    private fun delta(a: FloatArray, b: FloatArray): Double {
-        var result = 0.0
-        var channel = 0
-        while (channel <= 3) {
-            if (!a[channel].isFinite() || !b[channel].isFinite()) return 0.0
-            result = max(result, abs(a[channel].toDouble() - b[channel].toDouble()))
-            channel += if (channel == 0) 2 else 1
-        }
-        return result
-    }
-
-    private fun audioSupport(c: FloatArray): Boolean = c[16].isFinite() && c[17].isFinite() &&
-        c[16].toDouble() >= 0.60 && c[17].toDouble() >= 1.50
-
 
     /** Unlike the Python standalone helper, invalid kinematic inputs fail closed here.
      * The Python consensus wrapper already applies the same finite rejection.
      */
     // @HotPath
-    fun passesKinematicJumpGate(f: List<FeatureFrame>, start: Int = 0, end: Int = f.size,
-        minKinematicLift: Double = 0.020, minHipLift: Double = 0.012,
-        minDistalConf: Double = 0.40): Boolean {
+    fun passesKinematicJumpGate(
+        f: List<FeatureFrame>,
+        start: Int = 0,
+        end: Int = f.size,
+        minKinematicLift: Double = 0.020,
+        minHipLift: Double = 0.012,
+        minDistalConf: Double = 0.40
+    ): Boolean {
         if (start < 0 || end > f.size || end - start < 3) return false
-        var confidence = 0.0
-        var i = start
-        while (i < end) {
-            val c = f[i].channels
-            if (!c[0].isFinite() || !c[2].isFinite() || !c[3].isFinite() || !c[15].isFinite()) return false
-            confidence += c[15].toDouble()
-            i++
-        }
-        return confidence / (end - start) >= minDistalConf &&
-            prominence(f, start, end, 0) >= minHipLift &&
-            max(prominence(f, start, end, 2), prominence(f, start, end, 3)) >= minKinematicLift
+        val windowLen = end - start
+        packFeat8(f, start, windowLen)
+        peakParamsDirect.putDouble(0, 1.0)
+        peakParamsDirect.putDouble(8, 0.0)
+        peakParamsDirect.putDouble(16, minKinematicLift)
+        peakParamsDirect.putDouble(24, minHipLift)
+        peakParamsDirect.putDouble(32, minDistalConf)
+        peakParamsDirect.putDouble(40, 0.0)
+        peakParamsDirect.putInt(48, 2)
+        peakParamsDirect.putInt(52, 0)
+        return JumpvexNativeBridge.sessionConsensusEvalPeakDirect(
+            feat8Direct,
+            windowLen,
+            peakParamsDirect
+        ) == 1
     }
 
     // @HotPath
-    fun passesPeakConsensusGate(f: List<FeatureFrame>, modelScore: Double,
-        start: Int = 0, end: Int = f.size, minModelScore: Double = 0.54,
-        minKinematicLift: Double = 0.020, minHipLift: Double = 0.012,
-        minDistalConf: Double = 0.40, minWristActivity: Double = 0.0,
-        allowAudioBypass: Boolean = true): Boolean {
-        if (!modelScore.isFinite() || !minWristActivity.isFinite() ||
-            modelScore < minModelScore || start < 0 || end > f.size) return false
-        var audio = false
-        var i = start
-        while (i < end) {
-            val c = f[i].channels
-            if (!c[0].isFinite() || !c[2].isFinite() || !c[3].isFinite() ||
-                !c[15].isFinite() || !c[16].isFinite() || !c[17].isFinite()) return false
-            if (minWristActivity > 0.0 && (!c[10].isFinite() || !c[11].isFinite())) return false
-            if (audioSupport(c)) audio = true
-            i++
-        }
-        if (!passesKinematicJumpGate(f, start, end, minKinematicLift, minHipLift, minDistalConf)) return false
-        if (allowAudioBypass && audio) return true
-        if (min(prominence(f, start, end, 2), prominence(f, start, end, 3)) < minKinematicLift * 0.55) return false
-        if (minWristActivity > 0.0 &&
-            max(prominence(f, start, end, 10), prominence(f, start, end, 11)) < minWristActivity) return false
-        return true
+    fun passesPeakConsensusGate(
+        f: List<FeatureFrame>,
+        modelScore: Double,
+        start: Int = 0,
+        end: Int = f.size,
+        minModelScore: Double = 0.54,
+        minKinematicLift: Double = 0.020,
+        minHipLift: Double = 0.012,
+        minDistalConf: Double = 0.40,
+        minWristActivity: Double = 0.0,
+        allowAudioBypass: Boolean = true
+    ): Boolean {
+        if (start < 0 || end > f.size || end - start < 3) return false
+        val windowLen = end - start
+        packFeat8(f, start, windowLen)
+        peakParamsDirect.putDouble(0, modelScore)
+        peakParamsDirect.putDouble(8, minModelScore)
+        peakParamsDirect.putDouble(16, minKinematicLift)
+        peakParamsDirect.putDouble(24, minHipLift)
+        peakParamsDirect.putDouble(32, minDistalConf)
+        peakParamsDirect.putDouble(40, minWristActivity)
+        peakParamsDirect.putInt(48, if (allowAudioBypass) 1 else 0)
+        peakParamsDirect.putInt(52, 0)
+        return JumpvexNativeBridge.sessionConsensusEvalPeakDirect(
+            feat8Direct,
+            windowLen,
+            peakParamsDirect
+        ) == 1
     }
 }

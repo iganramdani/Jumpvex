@@ -2,6 +2,9 @@ package com.jumpropeai.ai.decoder
 
 import com.jumpropeai.ai.signal.FeatureFrame
 import com.jumpropeai.ai.temporal.TemporalOutput
+import com.jumpropeai.nativebridge.JumpvexNativeBridge
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -282,5 +285,61 @@ class SessionConsensusGateTest {
             minDistalConf = 0.30f
         )
         assertEquals(0, nonzeroLiftEvents.count { !it.isTrip })
+    }
+
+    @Test fun prominenceRejectsNanAndOverflowCapacityGuard() {
+        val f = bounce()
+        f[3].channels[0] = Float.NaN
+        assertEquals(0.0, SessionConsensusGate.prominence(f, 0, f.size, 0), 1e-12)
+
+        val buf = ByteBuffer.allocateDirect(5 * JumpvexNativeBridge.CONSENSUS_FEAT8_STRIDE * 4)
+            .order(ByteOrder.LITTLE_ENDIAN)
+        val vals = floatArrayOf(0f, 1f, Float.NaN, 0f, 0f)
+        for (i in vals.indices) {
+            buf.putFloat(i * JumpvexNativeBridge.CONSENSUS_FEAT8_STRIDE * 4, vals[i])
+        }
+        assertEquals(0.0, JumpvexNativeBridge.consensusProminenceDirect(buf, 0, 5, 0), 1e-12)
+        // Guard against 32-bit Int overflow at end = 67_108_864 (67_108_864 * 8 * 4 wraps to -2147483648)
+        assertEquals(0.0, JumpvexNativeBridge.consensusProminenceDirect(buf, 0, 67_108_864, 0), 1e-12)
+    }
+
+    @Test fun onlineProcessFrameDelegatesToSsoTAndResetsCleanly() {
+        val decoder = StandardSkipDecoder()
+        fun mkFrame(tsMs: Long, hipLift: Float, audioZ: Float = 0f, trip: Boolean = false): FeatureFrame {
+            val ch = FloatArray(FeatureFrame.NUM_CHANNELS)
+            ch[0] = hipLift
+            ch[2] = hipLift
+            ch[3] = hipLift
+            ch[15] = 0.9f
+            ch[17] = audioZ
+            val f = FeatureFrame(tsMs, ch, 100f, 100f, 0.9f, false, true)
+            f.isTripJerkFlag = trip
+            return f
+        }
+        fun mkTemp(tsMs: Long, pJump: Float, pActive: Float = 0.95f, pTrip: Float = 0f): TemporalOutput =
+            TemporalOutput(tsMs, pJump, 0f, 0f, pActive, pTrip, FloatArray(4), FloatArray(7), FloatArray(3))
+
+        // Rising then falling peak with sufficient lift emits jump (isRightFoot=true)
+        assertNull(decoder.processFrame(mkFrame(0L, 0.02f), mkTemp(0L, 0.20f)))
+        assertNull(decoder.processFrame(mkFrame(33L, 0.12f, audioZ = 2.0f), mkTemp(33L, 0.90f)))
+        val jumpEv = decoder.processFrame(mkFrame(66L, 0.02f, audioZ = 2.0f), mkTemp(66L, 0.25f))
+        assertNotNull(jumpEv)
+        assertFalse(jumpEv!!.isTrip)
+        assertTrue(jumpEv.isRightFoot)
+        assertEquals(StepSource.FUSED, jumpEv.source)
+
+        // Reset clears 96B state so an identical sequence at ts=0 reproduces the exact jump
+        decoder.reset()
+        assertNull(decoder.processFrame(mkFrame(0L, 0.02f), mkTemp(0L, 0.20f)))
+        assertNull(decoder.processFrame(mkFrame(33L, 0.12f, audioZ = 2.0f), mkTemp(33L, 0.90f)))
+        val jumpEv2 = decoder.processFrame(mkFrame(66L, 0.02f, audioZ = 2.0f), mkTemp(66L, 0.25f))
+        assertNotNull(jumpEv2)
+        assertEquals(jumpEv.timestampMs, jumpEv2!!.timestampMs)
+
+        // Trip flag emits trip event with isRightFoot=false
+        val tripEv = decoder.processFrame(mkFrame(100L, 0.01f, trip = true), mkTemp(100L, 0.10f, pTrip = 0.90f))
+        assertNotNull(tripEv)
+        assertTrue(tripEv!!.isTrip)
+        assertFalse(tripEv.isRightFoot)
     }
 }
