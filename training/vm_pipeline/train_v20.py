@@ -2625,11 +2625,14 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
     jgt_targets = mw_res[_mw_idx] if use_jgt else None
     win_group_ids_t = torch.from_numpy(win_group_ids).long()
     _raw_win_w = sample_win_weights if sample_win_weights is not None else win_tier_weights
-    win_weights_t = (
-        torch.as_tensor(_raw_win_w, dtype=torch.float32)
-        if (bool(extra_loss_weighting) and _raw_win_w is not None and len(_raw_win_w) == len(x_raw))
-        else None
-    )
+    if bool(extra_loss_weighting) and _raw_win_w is not None:
+        if len(_raw_win_w) != len(x_raw):
+            raise ValueError(
+                f"[T2-12] window weight length mismatch: len(weights)={len(_raw_win_w)} != len(x_raw)={len(x_raw)}"
+            )
+        win_weights_t = torch.as_tensor(_raw_win_w, dtype=torch.float32)
+    else:
+        win_weights_t = None
     num_dro_groups = max(1, int(win_group_ids.max()) + 1) if len(win_group_ids) else 1
     dro_q = torch.ones(num_dro_groups, device=device, dtype=torch.float32) / float(num_dro_groups)
     if len(x_raw) == 0:
@@ -2644,8 +2647,22 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
         live = LiveCausalJvx10(hidden=int(live_hidden), num_layers=int(live_layers), variant='rg_lru').to(device)
     elif str(live_arch) == 'jvx10_mingru':
         live = LiveCausalJvx10(hidden=int(live_hidden), num_layers=int(live_layers), variant='mingru').to(device)
-    else:
+    elif str(live_arch) == 'jvx9':
         live = LiveCausalJvx9().to(device)
+    else:
+        raise ValueError(
+            f"[T2-02] unsupported live_arch={live_arch!r}; expected 'jvx9', 'jvx10_rglru', or 'jvx10_mingru'"
+        )
+    _w_desc = (
+        f"weighted(min={float(win_weights_t.min()):.3f},mean={float(win_weights_t.mean()):.3f},max={float(win_weights_t.max()):.3f})"
+        if win_weights_t is not None
+        else "unweighted"
+    )
+    print(
+        f"[T2-01] effective_config live_arch={live_arch} studio_arch={studio_arch} "
+        f"windows={len(x_raw)} dro_groups={num_dro_groups} {_w_desc}",
+        flush=True,
+    )
     if live_only:
         studio = None
     elif studio_arch == 'v18':
