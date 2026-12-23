@@ -11893,7 +11893,7 @@ mod tests {
         short_gap_du_inp.audio_bursts_in_flight = 2;
         let out_short_gap = resolve_trick_factorized(&short_gap_du_inp);
         assert_ne!(
-            out_short_gap.top1_ordinal, MOVE_DOUBLE_UNDER,
+            out_short_gap.top1_move_ordinal, MOVE_DOUBLE_UNDER,
             "150ms inter-jump gap must not classify as DOUBLE_UNDER even with inflated flight_ms"
         );
 
