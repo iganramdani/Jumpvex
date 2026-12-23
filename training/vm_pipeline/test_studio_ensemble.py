@@ -241,6 +241,37 @@ class TestBudgetVerificationAndBenchmark(unittest.TestCase):
         self.assertFalse(report["passed"])
         self.assertTrue(any("not found" in e for e in report["errors"]))
 
+    def test_verify_ensemble_budget_rejects_empty_file_empty_lengths_and_missing_gate(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            empty_onnx = Path(tmp) / "empty.onnx"
+            empty_onnx.write_bytes(b"")
+            rep_empty = verify_ensemble_budget(
+                empty_onnx,
+                session_runner=lambda x: np.zeros((1, x.shape[1], 5), dtype=np.float32),
+                lengths=(1,),
+            )
+            self.assertFalse(rep_empty["passed"])
+            self.assertTrue(any("empty (0 bytes)" in e for e in rep_empty["errors"]))
+
+            valid_onnx = Path(tmp) / "valid.onnx"
+            valid_onnx.write_bytes(b"\x00" * 1024)
+            rep_no_len = verify_ensemble_budget(
+                valid_onnx,
+                session_runner=lambda x: np.zeros((1, x.shape[1], 5), dtype=np.float32),
+                lengths=(),
+            )
+            self.assertFalse(rep_no_len["passed"])
+            self.assertTrue(any("No valid verification sequence lengths" in e for e in rep_no_len["errors"]))
+
+            rep_missing_gate = verify_ensemble_budget(
+                valid_onnx,
+                session_runner=lambda x: np.zeros((1, x.shape[1], 5), dtype=np.float32),
+                reference_gate_fn=lambda x: np.full((1, 1), 0.5, dtype=np.float32),
+                lengths=(1,),
+            )
+            self.assertFalse(rep_missing_gate["passed"])
+            self.assertTrue(any("clip_gate_prob output not found" in e for e in rep_missing_gate["errors"]))
+
     def test_benchmark_oof_ensembles_and_cli_roundtrip(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_dir = Path(tmp)
@@ -559,6 +590,40 @@ class TestTorchStudioEnsembleExport(unittest.TestCase):
             )
             self.assertFalse(res_legacy["has_clip_gate"])
             self.assertEqual(res_legacy["output_names"], ["logits"])
+
+    def test_atomic_export_preserves_existing_file_and_cleans_temp_on_failure(self) -> None:
+        import torch
+        from train_v20 import StudioModernTcn
+
+        folds = [
+            StudioModernTcn(
+                in_ch=DEFAULT_IN_CHANNELS,
+                out_ch=DEFAULT_OUT_CHANNELS,
+                hidden=16,
+                global_gatekeeper=False,
+            ).eval()
+            for _ in range(2)
+        ]
+        sentinel = b"EXISTING_VALID_ONNX_SENTINEL"
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            out_onnx = tmp_dir / "studio_ensemble.onnx"
+            out_onnx.write_bytes(sentinel)
+
+            with self.assertRaises(ValueError):
+                export_fused_ensemble_onnx(
+                    folds,
+                    out_onnx,
+                    mode="logit_avg",
+                    verify=True,
+                    max_mb=0.0001,
+                    verify_lengths=(1,),
+                )
+
+            # Existing artifact must remain untouched and zero temp files may linger.
+            self.assertEqual(out_onnx.read_bytes(), sentinel)
+            leftovers = [p.name for p in tmp_dir.iterdir() if ".tmp.onnx" in p.name]
+            self.assertEqual(leftovers, [])
 
 
 if __name__ == "__main__":
