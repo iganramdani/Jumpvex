@@ -115,13 +115,12 @@ class MetricsTracker(
             peakRpm = rpm
         }
 
-        // ACSM Jump Rope MET curve scaled by athlete body weight & rope resistance
+        // 2024 Adult Compendium of Physical Activities (jump rope MET by cadence)
         val baseMet = when {
             rpm >= 160 -> 13.2
             rpm >= 120 -> 12.3
             rpm >= 100 -> 11.8
-            rpm >= 80 -> 10.5
-            else -> 8.8
+            else -> 8.3
         }
         val effectiveMet = baseMet * ropeType.metMultiplier
         val deltaSec = if (prevJumpMs != null) {

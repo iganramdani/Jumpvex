@@ -724,7 +724,7 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
             _uiState.update { state ->
                 state.copy(
                     workoutProgress = progress,
-                    currentMove = if (TrickClassifier.TRICKS_ENABLED && isDoubleUnder) KineticMove.DOUBLE_UNDER else KineticMove.REGULAR,
+                    currentMove = if (isDoubleUnder) KineticMove.DOUBLE_UNDER else KineticMove.REGULAR,
                     metrics = state.metrics.copy(
                         jumpCount = metricsTracker.jumpCount,
                         elapsedMs = elapsedMs,
@@ -910,8 +910,10 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
                 frame = frame,
                 audioHpssWhipFlux = latestAudioWhip,
                 audioLocalMadZ = latestAudioMadZ,
-                opticalKneeAnkleEnergy = latestOpticalKneeAnkleEnergy,
-                opticalSubFootRopeEnergy = latestOpticalSubFootRopeEnergy
+                // [P2R-01] Pass 0f so Rust JVF8 computes the unified ankle-velocity proxy for ch[18]
+                // matching VideoJumpAnalyzer Studio and Python extract_poses.py training parity.
+                opticalKneeAnkleEnergy = 0f,
+                opticalSubFootRopeEnergy = 0f
             ) { gridTsNs, gridChannels ->
                 System.arraycopy(gridChannels, 0, liveGridFeature.channels, 0, FeatureFrame.NUM_CHANNELS)
                 liveGridFeature.timestampMs = gridTsNs / 1_000_000L
@@ -1014,7 +1016,10 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
             val temporalV18 = latestLiveTemporalV18
             if (!isShuffleMode && jumpsAccepted > 0 && temporalV18 != null) {
                 val peakMs = candidate?.peakTimeMs ?: nowMs
-                val estFlightMs = candidate?.let { ((it.landTimeMs - it.peakTimeMs) * 2L).coerceIn(100L, 650L) } ?: 160L
+                val estFlightMs = candidate?.let {
+                    if (it.flightDurationMs > 0L) it.flightDurationMs.coerceIn(80L, 650L)
+                    else ((it.landTimeMs - it.peakTimeMs) * 2L).coerceIn(100L, 650L)
+                } ?: 160L
                 val halfWinMs = (estFlightMs * 0.6f).toLong().coerceIn(90L, 320L)
                 val audioBursts = countRecentAudioBurstsInFlight(audioSnapshot, peakMs, halfWinMs)
                 val visualPasses = countRecentVisualPassesInFlight(peakMs, halfWinMs)
@@ -1027,7 +1032,7 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
                     temporal = temporalV18,
                     hasWorld3D = frame.capabilities.hasWorld3D
                 )
-                val resolvedMove = if (TrickClassifier.TRICKS_ENABLED) v18Trick.top1 else KineticMove.REGULAR
+                val resolvedMove = v18Trick.top1
                 val (countsCopy, comboCopy) = synchronized(liveStateLock) {
                     liveV18MoveCounts[resolvedMove] = (liveV18MoveCounts[resolvedMove] ?: 0) + jumpsAccepted
                     if (resolvedMove != KineticMove.REGULAR) {
@@ -1567,7 +1572,7 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
             formScore = formSnap.overallScore,
             beatSyncScore = beatSnap.beatSyncScore,
             detectedBpm = beatSnap.detectedBpm,
-            comboCount = if (!TrickClassifier.TRICKS_ENABLED) 0 else if (liveMovesSnap.isNotEmpty()) liveComboSnap else kineticTrickCoach.comboCount,
+            comboCount = if (liveMovesSnap.isNotEmpty()) liveComboSnap else kineticTrickCoach.comboCount,
             ropeTypeLabel = state.ropeType.label,
             moveBreakdown = moveStrMap,
             avgJumpHeightCm = plyoSnap.avgJumpHeightCm,

@@ -23,7 +23,8 @@ data class JumpCandidate(
     val isSoft: Boolean = false,
     val droppedFramesSinceLast: Int = 0,
     val isSpeedSprint: Boolean = false,
-    val sprintStartMs: Long = -1L
+    val sprintStartMs: Long = -1L,
+    val flightDurationMs: Long = 0L
 )
 
 data class JumpDetectionResult(
@@ -415,6 +416,7 @@ class JumpDetector(
             var isSoft = false
             var amp = 0f
             var prom = 0f
+            var measuredFlightMs = 0L
 
             val prevSm = ring[i - 1].smoothedY
             val curSm = cur.smoothedY
@@ -449,6 +451,42 @@ class JumpDetector(
                 prom = min(rise, drop)
                 amp = max(rise, drop)
                 val sym = prom / (amp + 1e-5f)
+
+                // [T3-01] Zero-GC true airborne flight duration via 65% takeoff/landing crossing.
+                // Compute timestamps relative to peak t0 so 32-bit Float never loses precision on high-uptime/epoch ms.
+                if (lIdx < i && rIdx > i) {
+                    val takeoffThreshY = curSm + 0.65f * (lMax - curSm)
+                    var takeoffRelMs = (ring[lIdx].timestampMs - t0).toFloat()
+                    var kL = i - 1
+                    while (kL >= lIdx) {
+                        val yK = ring[kL].smoothedY
+                        if (yK >= takeoffThreshY) {
+                            val yNext = ring[kL + 1].smoothedY
+                            val denom = yK - yNext
+                            val frac = if (denom > 1e-5f) ((takeoffThreshY - yNext) / denom).coerceIn(0f, 1f) else 0f
+                            takeoffRelMs = (ring[kL + 1].timestampMs - t0).toFloat() -
+                                frac * (ring[kL + 1].timestampMs - ring[kL].timestampMs).toFloat()
+                            break
+                        }
+                        kL--
+                    }
+                    val landThreshY = curSm + 0.65f * (rMax - curSm)
+                    var landRelMs = (ring[rIdx].timestampMs - t0).toFloat()
+                    var kR = i + 1
+                    while (kR <= rIdx) {
+                        val yK = ring[kR].smoothedY
+                        if (yK >= landThreshY) {
+                            val yPrev = ring[kR - 1].smoothedY
+                            val denom = yK - yPrev
+                            val frac = if (denom > 1e-5f) ((landThreshY - yPrev) / denom).coerceIn(0f, 1f) else 0f
+                            landRelMs = (ring[kR - 1].timestampMs - t0).toFloat() +
+                                frac * (ring[kR].timestampMs - ring[kR - 1].timestampMs).toFloat()
+                            break
+                        }
+                        kR++
+                    }
+                    measuredFlightMs = (landRelMs - takeoffRelMs).toLong().coerceIn(80L, 650L)
+                }
 
                 // Multi-Landmark Coherence across {NOSE, L_SH, R_SH, L_HIP, R_HIP}
                 val vP = cur.lmYs
@@ -561,7 +599,8 @@ class JumpDetector(
                         isSoft = isSoft,
                         droppedFramesSinceLast = droppedSinceLastCandidate,
                         isSpeedSprint = inSprint,
-                        sprintStartMs = if (inSprint) sprintStartMs else -1L
+                        sprintStartMs = if (inSprint) sprintStartMs else -1L,
+                        flightDurationMs = if (measuredFlightMs > 0L) measuredFlightMs else 150L
                     )
                     jumpDetected = !isSoft
                     lastJumpPeakMs = t0
