@@ -346,7 +346,16 @@
       "nativeRtsZeroPhaseKalman1DDirect",
       "nativeComputePercentileDirect",
       "nativeComputeAutocorrelationSqiDirect",
-      "nativeDecodeOfflineViterbiDpDirect"
+      "nativeDecodeOfflineViterbiDpDirect",
+      "nativeExtractJvf8StepDirect",
+      "nativeClassifyMultiplicity",
+      "nativeEvaluateEb2dGeometryDirect",
+      "nativeResolveStudioOnnxMoveDirect",
+      "nativeResolveTrickFactorizedDirect",
+      "nativeSessionConsensusSplitDirect",
+      "nativeSessionConsensusEvalPeakDirect",
+      "nativeModeDecoderOnlineStepDirect",
+      "nativeSelectPeakIndicesDirect"
     ],
     "pyo3_exports": [
       "py_interpolate_peak_ms",
@@ -371,7 +380,16 @@
       "py_rts_zero_phase_kalman_1d",
       "py_compute_percentile_f32",
       "py_compute_autocorrelation_sqi",
-      "py_decode_offline_viterbi_dp"
+      "py_decode_offline_viterbi_dp",
+      "py_extract_jvf8_sequence",
+      "py_classify_multiplicity",
+      "py_evaluate_eb_2d_geometry",
+      "py_resolve_studio_onnx_move",
+      "py_resolve_trick_factorized",
+      "py_session_consensus_split",
+      "py_session_consensus_eval_peak",
+      "py_mode_decoder_online_sequence",
+      "py_select_peak_indices"
     ]
   },
   "wiring_policy": {

@@ -82,7 +82,6 @@ CORE_MIN_CONF = 0.35
 ONE_EURO_MIN_CUTOFF = 1.2
 ONE_EURO_BETA = 0.05
 ONE_EURO_D_CUTOFF = 1.0
-ONE_EURO_FOOT_LANDMARKS = ("LEFT_ANKLE", "RIGHT_ANKLE", "LEFT_HEEL", "RIGHT_HEEL")
 
 # [AI-06] 9–11 frame HPSS Sub-Band Split & Coincidence Guard (mirrored with Rust libjumpvex_core & JumpvexNativeBridge.kt)
 HPSS_WINDOW_FRAMES = 11
@@ -137,54 +136,6 @@ def highpass_wind_filter(
             z2 = 0.0
             y = 0.0
         out[i] = 0.0 if abs(y) < 1e-12 else float(y)
-    return out
-
-
-def one_euro_filter_series(
-    values: list[float],
-    dt_sec: float,
-    min_cutoff: float = ONE_EURO_MIN_CUTOFF,
-    beta: float = ONE_EURO_BETA,
-    d_cutoff: float = ONE_EURO_D_CUTOFF,
-) -> list[float]:
-    """Mirror Rust `OneEuroFilter` via `jumpvex_core.py_one_euro_filter_series` with exact Python fallback."""
-    if not values:
-        return []
-    if HAS_RUST_DSP and hasattr(_jvx_rust, "py_one_euro_filter_series"):
-        return list(_jvx_rust.py_one_euro_filter_series(values, dt_sec, min_cutoff, beta, d_cutoff))
-    safe_min_cutoff = min_cutoff if (math.isfinite(min_cutoff) and min_cutoff > 1e-6) else 1.0
-    safe_beta = beta if (math.isfinite(beta) and beta >= 0.0) else 0.0
-    safe_d_cutoff = d_cutoff if (math.isfinite(d_cutoff) and d_cutoff > 1e-6) else 1.0
-    tau = 2.0 * math.pi
-    out: list[float] = []
-    initialized = False
-    x_prev = 0.0
-    dx_prev = 0.0
-    for x in values:
-        if not math.isfinite(x):
-            out.append(x_prev if initialized else 0.0)
-            continue
-        if not initialized or not math.isfinite(dt_sec) or dt_sec <= 1e-6:
-            x_prev = 0.0 if abs(x) < 1e-12 else x
-            dx_prev = 0.0
-            initialized = True
-            out.append(x_prev)
-            continue
-        r_d = tau * safe_d_cutoff * dt_sec
-        a_d = max(0.0, min(1.0, r_d / (r_d + 1.0))) if (math.isfinite(r_d) and r_d > 0.0) else 0.0
-        dx = (x - x_prev) / dt_sec
-        dx_hat = a_d * dx + (1.0 - a_d) * dx_prev
-        if abs(dx_hat) < 1e-12:
-            dx_hat = 0.0
-        cutoff = safe_min_cutoff + safe_beta * abs(dx_hat)
-        r = tau * cutoff * dt_sec
-        a = max(0.0, min(1.0, r / (r + 1.0))) if (math.isfinite(r) and r > 0.0) else 0.0
-        x_hat = a * x + (1.0 - a) * x_prev
-        if abs(x_hat) < 1e-12:
-            x_hat = 0.0
-        out.append(x_hat)
-        x_prev = x_hat
-        dx_prev = dx_hat
     return out
 
 
@@ -343,69 +294,131 @@ def knee_flexion_rad(hip, knee, ank) -> float:
     return float(max(0.0, min(2.6, math.pi - math.acos(cos_t))))
 
 
-def extract_20ch_from_pose_tsv(
-    pose_path: Path, wav_path: Path, eff_w: int, eff_h: int, has_world_3d: bool = True
-) -> tuple[np.ndarray, np.ndarray]:
-    """Extract (timestamps_ms[T], features[T, 20]) matching Kotlin `KinematicSignalExtractor`."""
+def _flush_denormal_py(x: float) -> float:
+    return 0.0 if abs(x) < 1e-12 else float(x)
+
+
+def _one_euro_step_py(state: list, slot: int, raw_y: float, dt_sec: float) -> float:
+    if not math.isfinite(raw_y):
+        return 0.0
+    safe_y = _flush_denormal_py(raw_y)
+    safe_dt = dt_sec if (math.isfinite(dt_sec) and dt_sec > 1e-6) else (1.0 / 30.0)
+    init, x_prev, dx_prev = state[slot]
+    if not init:
+        state[slot] = (True, safe_y, 0.0)
+        return safe_y
+    tau = 2.0 * math.pi
+    r_d = tau * ONE_EURO_D_CUTOFF * safe_dt
+    a_d = r_d / (r_d + 1.0)
+    dx = (safe_y - x_prev) / safe_dt
+    edx = _flush_denormal_py(a_d * dx + (1.0 - a_d) * dx_prev)
+    cutoff = ONE_EURO_MIN_CUTOFF + ONE_EURO_BETA * abs(edx)
+    r_x = tau * cutoff * safe_dt
+    a_x = r_x / (r_x + 1.0)
+    x_hat = _flush_denormal_py(a_x * safe_y + (1.0 - a_x) * x_prev)
+    if math.isfinite(x_hat) and math.isfinite(edx):
+        state[slot] = (True, x_hat, edx)
+        return x_hat
+    return x_prev
+
+
+def _sg_vel5_py(hist: list[float], dt_sec: float) -> float:
+    return (
+        26.0 * hist[0]
+        - 27.0 * hist[1]
+        - 40.0 * hist[2]
+        - 13.0 * hist[3]
+        + 54.0 * hist[4]
+    ) / (70.0 * dt_sec)
+
+
+def extract_jvf8_sequence_with_aux(
+    pose_path: Path,
+    wav_path: Path,
+    eff_w: int,
+    eff_h: int,
+    has_world_3d: bool = True,
+    z_is_torso_normalized: bool = False,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Extract (timestamps_ms[T], features[T, 24], aux_telemetry[T, 8]) via Rust SSoT or aligned Python fallback."""
     aud_ts, aud_whip, aud_mad = compute_audio_200hz_features(wav_path)
     has_aud = len(aud_ts) > 0
 
-    rows = []
+    rows: list[tuple[int, int, list[float]]] = []
     with open(pose_path, "r", encoding="utf-8") as f:
         for line in f:
             line = line.strip()
             if not line or line.startswith("#") or line.startswith("ts_ms"):
                 continue
             parts = line.split("\t")
-            if len(parts) < 3:
+            if len(parts) < 2:
                 continue
             ts = int(float(parts[0]))
-            opt_subfoot = 0.0
             vals = [0.0] * (17 * 4)
-            for tok in parts[1:]:
-                if ":" not in tok:
+            present_mask = 0
+            for col_tok in parts[1:]:
+                if ":" not in col_tok:
                     continue
-                k, vstr = tok.split(":", 1)
-                if k == "OPT":
-                    ov = vstr.split(",")
-                    if len(ov) >= 1:
-                        opt_subfoot = float(ov[0])
-                elif k in LM_IDX:
-                    iv = vstr.split(",")
-                    if len(iv) >= 3:
-                        idx = LM_IDX[k]
-                        x = float(iv[0])
-                        y = float(iv[1])
-                        c = float(iv[2])
-                        z = float(iv[3]) if len(iv) >= 4 else 0.0
-                        vals[idx * 4 : idx * 4 + 4] = [x, y, z, c]
-            rows.append((ts, opt_subfoot, vals))
+                for tok in col_tok.split(";"):
+                    if ":" not in tok:
+                        continue
+                    k, vstr = tok.split(":", 1)
+                    if k in LM_IDX:
+                        iv = vstr.split(",")
+                        if len(iv) >= 3:
+                            idx = LM_IDX[k]
+                            x = float(iv[0])
+                            y = float(iv[1])
+                            c = float(iv[2])
+                            z = float(iv[3]) if len(iv) >= 4 else 0.0
+                            vals[idx * 4 : idx * 4 + 4] = [x, y, z, c]
+                            present_mask |= 1 << idx
+            rows.append((ts, present_mask, vals))
 
     t_len = len(rows)
     if t_len == 0:
-        return np.zeros(0, np.int64), np.zeros((0, NUM_CHANNELS), np.float32)
+        return (
+            np.zeros(0, np.int64),
+            np.zeros((0, NUM_CHANNELS), np.float32),
+            np.zeros((0, 8), np.float32),
+        )
 
-    # [SIG-01] Mirror Kotlin/Rust One-Euro Filter on foot landmark Y series
-    if t_len >= 2:
-        dts = [(rows[i][0] - rows[i - 1][0]) * 1e-3 for i in range(1, t_len) if rows[i][0] > rows[i - 1][0]]
-        dt_sec = float(np.median(dts)) if dts else (1.0 / 30.0)
-    else:
-        dt_sec = 1.0 / 30.0
-    for lm_name in ONE_EURO_FOOT_LANDMARKS:
-        idx = LM_IDX[lm_name]
-        y_idx = idx * 4 + 1
-        c_idx = idx * 4 + 3
-        raw_ys = [
-            r[2][y_idx] if (r[2][c_idx] >= DISTAL_MIN_CONF and math.isfinite(r[2][y_idx])) else float("nan")
-            for r in rows
-        ]
-        filt_ys = one_euro_filter_series(raw_ys, dt_sec)
-        for i, fy in enumerate(filt_ys):
-            if rows[i][2][c_idx] >= DISTAL_MIN_CONF and math.isfinite(fy):
-                rows[i][2][y_idx] = fy
+    ts_arr = np.asarray([r[0] for r in rows], dtype=np.int64)
+    whip_list = [0.0] * t_len
+    mad_list = [0.0] * t_len
+    if has_aud:
+        for t, ts in enumerate(ts_arr):
+            a_idx = int(np.searchsorted(aud_ts, ts))
+            a0 = max(0, a_idx - 2)
+            a1 = min(len(aud_ts), a_idx + 3)
+            if a1 > a0:
+                whip_list[t] = float(np.clip(aud_whip[a0:a1].max(), 0.0, 4.0))
+                mad_list[t] = float(np.clip(aud_mad[a0:a1].max(), -2.0, 6.0))
 
-    ts_arr = np.zeros(t_len, dtype=np.int64)
+    if HAS_RUST_DSP and hasattr(_jvx_rust, "py_extract_jvf8_sequence"):
+        flat_xyzc = [v for r in rows for v in r[2]]
+        pmask_list = [r[1] for r in rows]
+        out_feats, out_aux = _jvx_rust.py_extract_jvf8_sequence(
+            ts_arr.tolist(),
+            flat_xyzc,
+            int(eff_w),
+            int(eff_h),
+            bool(has_world_3d),
+            bool(z_is_torso_normalized),
+            whip_list,
+            mad_list,
+            None,
+            pmask_list,
+        )
+        return (
+            ts_arr,
+            np.asarray(out_feats, dtype=np.float32).reshape(t_len, NUM_CHANNELS),
+            np.asarray(out_aux, dtype=np.float32).reshape(t_len, 8),
+        )
+
     feats = np.zeros((t_len, NUM_CHANNELS), dtype=np.float32)
+    aux = np.zeros((t_len, 8), dtype=np.float32)
+    safe_eff_h = float(max(int(eff_h), 1))
 
     sm_torso = 120.0
     sm_leg = 140.0
@@ -413,24 +426,43 @@ def extract_20ch_from_pose_tsv(
     sm_sh_y = 0.0
     sm_ank_y = 0.0
     has_base = False
-    last_valid = [None] * 17
+    last_valid: list[tuple[float, float, float, bool] | None] = [None] * 17
     drop_cnt = [0] * 17
-    prev_ank_y = None
-    prev_hip_x = None
-    prev_hip_y = None
+    foot_state: list[tuple[bool, float, float]] = [(False, 0.0, 0.0)] * 4
+    prev_ank_y: float | None = None
+    prev_hip_x: float | None = None
+    prev_hip_y: float | None = None
     ema_hip_vy2 = 0.0
     ema_hip_vx2 = 0.0
 
-    for t, (ts, opt_subfoot, vals) in enumerate(rows):
-        ts_arr[t] = ts
+    last_ts_ns: int | None = None
+    prev_hip_norm = 0.0
+    prev_ank_norm = 0.0
+    prev_l_ank_norm = 0.0
+    prev_r_ank_norm = 0.0
+    prev_ank_vel = 0.0
+    prev_ank_accel = 0.0
+    deriv_frame_cnt = 0
+    sg_hip: list[float] = []
+    sg_ank: list[float] = []
+    sg_l_ank: list[float] = []
+    sg_r_ank: list[float] = []
+
+    for t, (ts, present_mask, vals) in enumerate(rows):
+        ts_ns = int(ts) * 1_000_000
 
         def get_lm(name: str, min_c: float):
             idx = LM_IDX[name]
-            x, y, z, c = vals[idx * 4 : idx * 4 + 4]
-            if c >= min_c and math.isfinite(x) and math.isfinite(y):
-                last_valid[idx] = (x, y, z, c)
-                drop_cnt[idx] = 0
-                return (x, y, z, c)
+            if (present_mask & (1 << idx)) != 0:
+                x, y, z, c = vals[idx * 4 : idx * 4 + 4]
+                if c >= min_c and math.isfinite(x) and math.isfinite(y):
+                    z_ok = math.isfinite(z)
+                    sx = _flush_denormal_py(x)
+                    sy = _flush_denormal_py(y)
+                    sz = _flush_denormal_py(z) if z_ok else 0.0
+                    last_valid[idx] = (sx, sy, sz, z_ok)
+                    drop_cnt[idx] = 0
+                    return (sx, sy, sz, z_ok)
             if last_valid[idx] is not None and drop_cnt[idx] < 2:
                 drop_cnt[idx] += 1
                 return last_valid[idx]
@@ -453,26 +485,49 @@ def extract_20ch_from_pose_tsv(
         l_wr = get_lm("LEFT_WRIST", DISTAL_MIN_CONF)
         r_wr = get_lm("RIGHT_WRIST", DISTAL_MIN_CONF)
 
-        def avg2(a, b, fb):
-            if a is not None and b is not None:
-                return 0.5 * (a[1] + b[1])
-            return a[1] if a is not None else (b[1] if b is not None else fb)
+        if last_ts_ns is not None:
+            dt_ns = ts_ns - last_ts_ns
+            if dt_ns >= 500_000_000 or dt_ns <= 0:
+                foot_state = [(False, 0.0, 0.0)] * 4
+                if dt_ns >= 2_000_000_000 or dt_ns <= 0:
+                    has_base = False
+                prev_ank_y = None
+                prev_hip_x = None
+                prev_hip_y = None
+                ema_hip_vx2 = 0.0
+                ema_hip_vy2 = 0.0
+            filter_dt_sec = (dt_ns * 1e-9) if (0 < dt_ns < 500_000_000) else (1.0 / 30.0)
+        else:
+            dt_ns = 0
+            filter_dt_sec = 1.0 / 30.0
 
-        sh_y = avg2(l_sh, r_sh, eff_h * 0.30)
-        hip_y = avg2(l_hip, r_hip, sh_y + eff_h * 0.22)
+        l_ank_y = _one_euro_step_py(foot_state, 0, l_ank[1], filter_dt_sec) if l_ank else None
+        r_ank_y = _one_euro_step_py(foot_state, 1, r_ank[1], filter_dt_sec) if r_ank else None
+        l_heel_y = _one_euro_step_py(foot_state, 2, l_heel[1], filter_dt_sec) if l_heel else None
+        r_heel_y = _one_euro_step_py(foot_state, 3, r_heel[1], filter_dt_sec) if r_heel else None
+
+        def avg2_val(a: float | None, b: float | None, fb: float) -> float:
+            if a is not None and b is not None:
+                return 0.5 * (a + b)
+            return a if a is not None else (b if b is not None else fb)
+
+        sh_y = avg2_val(l_sh[1] if l_sh else None, r_sh[1] if r_sh else None, safe_eff_h * 0.30)
+        hip_y = avg2_val(l_hip[1] if l_hip else None, r_hip[1] if r_hip else None, sh_y + safe_eff_h * 0.22)
         raw_torso = max(abs(hip_y - sh_y), MIN_TORSO_PX)
-        ank_y = avg2(l_ank, r_ank, hip_y + raw_torso * 1.15)
+        ank_y = avg2_val(l_ank_y, r_ank_y, hip_y + raw_torso * 1.15)
         raw_leg = max(abs(ank_y - hip_y), raw_torso * 0.85)
 
         if not has_base:
             sm_torso, sm_leg, sm_hip_y, sm_sh_y, sm_ank_y = raw_torso, raw_leg, hip_y, sh_y, ank_y
             has_base = True
         else:
-            sm_torso = sm_torso * 0.92 + raw_torso * 0.08
-            sm_leg = sm_leg * 0.92 + raw_leg * 0.08
-            sm_hip_y = sm_hip_y * 0.96 + hip_y * 0.04
-            sm_sh_y = sm_sh_y * 0.96 + sh_y * 0.04
-            sm_ank_y = sm_ank_y * 0.96 + ank_y * 0.04
+            a_scale = min(0.35, max(0.02, 1.0 - math.exp(-filter_dt_sec / 0.40)))
+            a_base = min(0.25, max(0.01, 1.0 - math.exp(-filter_dt_sec / 0.80)))
+            sm_torso = sm_torso * (1.0 - a_scale) + raw_torso * a_scale
+            sm_leg = sm_leg * (1.0 - a_scale) + raw_leg * a_scale
+            sm_hip_y = sm_hip_y * (1.0 - a_base) + hip_y * a_base
+            sm_sh_y = sm_sh_y * (1.0 - a_base) + sh_y * a_base
+            sm_ank_y = sm_ank_y * (1.0 - a_base) + ank_y * a_base
 
         scale = max(sm_torso, MIN_TORSO_PX)
         leg_scale = max(sm_leg, MIN_TORSO_PX)
@@ -480,46 +535,50 @@ def extract_20ch_from_pose_tsv(
         ch = feats[t]
         ch[0] = np.clip((sm_hip_y - hip_y) / scale, -3.0, 3.0)
         ch[1] = np.clip((sm_sh_y - sh_y) / scale, -3.0, 3.0)
-        ch[2] = np.clip((sm_ank_y - l_ank[1]) / leg_scale, -3.0, 3.0) if l_ank else 0.0
-        ch[3] = np.clip((sm_ank_y - r_ank[1]) / leg_scale, -3.0, 3.0) if r_ank else 0.0
-        ch[4] = np.clip((l_ank[1] - r_ank[1]) / leg_scale, -2.5, 2.5) if (l_ank and r_ank) else 0.0
+        ch[2] = np.clip((sm_ank_y - l_ank_y) / leg_scale, -3.0, 3.0) if (l_ank_y is not None) else 0.0
+        ch[3] = np.clip((sm_ank_y - r_ank_y) / leg_scale, -3.0, 3.0) if (r_ank_y is not None) else 0.0
+        ch[4] = (
+            np.clip((l_ank_y - r_ank_y) / leg_scale, -2.5, 2.5)
+            if (l_ank_y is not None and r_ank_y is not None)
+            else 0.0
+        )
         ch[5] = knee_flexion_rad(l_hip, l_kn, l_ank)
         ch[6] = knee_flexion_rad(r_hip, r_kn, r_ank)
         ch[7] = np.clip((l_kn[1] - r_kn[1]) / leg_scale, -2.5, 2.5) if (l_kn and r_kn) else 0.0
-        ch[8] = np.clip((l_toe[1] - l_heel[1]) / scale, -1.5, 1.5) if (l_heel and l_toe) else 0.0
-        ch[9] = np.clip((r_toe[1] - r_heel[1]) / scale, -1.5, 1.5) if (r_heel and r_toe) else 0.0
+        ch[8] = np.clip((l_toe[1] - l_heel_y) / scale, -1.5, 1.5) if (l_heel_y is not None and l_toe) else 0.0
+        ch[9] = np.clip((r_toe[1] - r_heel_y) / scale, -1.5, 1.5) if (r_heel_y is not None and r_toe) else 0.0
 
         sh_span = max(abs(l_sh[0] - r_sh[0]), scale * 0.25) if (l_sh and r_sh) else scale * 0.65
         sh_sign = 1.0 if (l_sh and r_sh and l_sh[0] < r_sh[0]) else -1.0
         ch[10] = np.clip(abs(l_wr[0] - r_wr[0]) / sh_span, 0.0, 3.5) if (l_wr and r_wr) else 1.0
         ch[11] = np.clip(((r_wr[0] - l_wr[0]) * sh_sign) / sh_span, -2.5, 2.5) if (l_wr and r_wr) else 1.0
-        ch[12] = (
-            float(np.clip((l_wr[2] - r_wr[2]) / scale, -2.5, 2.5))
-            if (has_world_3d and l_wr and r_wr and math.isfinite(l_wr[2]) and math.isfinite(r_wr[2]))
-            else 0.0
-        )
+        if has_world_3d and l_wr and r_wr and l_wr[3] and r_wr[3]:
+            raw_dz = (l_wr[2] - r_wr[2]) if z_is_torso_normalized else ((l_wr[2] - r_wr[2]) / scale)
+            ch[12] = float(np.clip(raw_dz, -2.5, 2.5)) if math.isfinite(raw_dz) else 0.0
+        else:
+            ch[12] = 0.0
         ch[13] = np.clip(abs(l_sh[0] - r_sh[0]) / scale, 0.0, 2.0) if (l_sh and r_sh) else 0.5
-        ch[14] = np.clip(scale / max(eff_h, 1), 0.02, 1.0)
+        ch[14] = np.clip(scale / safe_eff_h, 0.02, 1.0)
 
-        d_confs = [
-            (c if math.isfinite(c) else 0.0)
-            for c in (vals[LM_IDX[k] * 4 + 3] for k in ("LEFT_ANKLE", "RIGHT_ANKLE", "LEFT_WRIST", "RIGHT_WRIST"))
-        ]
+        d_confs = []
+        for k in ("LEFT_ANKLE", "RIGHT_ANKLE", "LEFT_WRIST", "RIGHT_WRIST"):
+            lm_i = LM_IDX[k]
+            if (present_mask & (1 << lm_i)) == 0:
+                d_confs.append(0.0)
+            else:
+                rc = vals[lm_i * 4 + 3]
+                d_confs.append(min(1.0, max(0.0, rc)) if math.isfinite(rc) else 0.0)
         ch[15] = float(np.clip(sum(d_confs) * 0.25, 0.0, 1.0))
 
-        if has_aud:
-            a_idx = int(np.searchsorted(aud_ts, ts))
-            a0 = max(0, a_idx - 2)
-            a1 = min(len(aud_ts), a_idx + 3)
-            if a1 > a0:
-                ch[16] = float(np.clip(aud_whip[a0:a1].max(), 0.0, 4.0))
-                ch[17] = float(np.clip(aud_mad[a0:a1].max(), -2.0, 6.0))
+        ch[16] = float(np.clip(whip_list[t], 0.0, 4.0))
+        ch[17] = float(np.clip(mad_list[t], -2.0, 6.0))
 
-        # Proxy optical-flow lower-body velocity when extracted from pose TSVs (exact luma when --mp4-dir used)
-        if prev_ank_y is not None:
+        if prev_ank_y is not None and math.isfinite(prev_ank_y) and math.isfinite(ank_y):
             ch[18] = float(np.clip(abs(ank_y - prev_ank_y) / (leg_scale * 0.12), 0.0, 6.0))
-        prev_ank_y = ank_y
-        # ch19 (`ankleStanceWidthNorm`): pure 2D horizontal ankle spread normalized by torso scale [0..6]
+        else:
+            ch[18] = 0.0
+        prev_ank_y = ank_y if math.isfinite(ank_y) else None
+
         if l_ank and r_ank and math.isfinite(l_ank[0]) and math.isfinite(r_ank[0]) and scale > 1e-4:
             raw_stance = abs(l_ank[0] - r_ank[0]) / scale
             ch[19] = float(np.clip(raw_stance, 0.0, 6.0)) if math.isfinite(raw_stance) else 0.0
@@ -536,22 +595,37 @@ def extract_20ch_from_pose_tsv(
             ch[20] = 0.0
             ch[21] = 0.0
         if l_hip and r_hip:
-            hip_x = 0.5 * (l_hip[0] + r_hip[0])
+            hip_x: float | None = 0.5 * (l_hip[0] + r_hip[0])
         elif l_hip or r_hip:
             hip_x = l_hip[0] if l_hip else r_hip[0]
         else:
             hip_x = None
-        if hip_x is not None and prev_hip_x is not None and prev_hip_y is not None:
+        if (
+            hip_x is not None
+            and math.isfinite(hip_x)
+            and math.isfinite(hip_y)
+            and prev_hip_x is not None
+            and prev_hip_y is not None
+            and math.isfinite(prev_hip_x)
+            and math.isfinite(prev_hip_y)
+        ):
             dx_hip = (hip_x - prev_hip_x) / scale
             dy_hip = (hip_y - prev_hip_y) / scale
-            ema_hip_vx2 = ema_hip_vx2 * 0.875 + (dx_hip * dx_hip) * 0.125
-            ema_hip_vy2 = ema_hip_vy2 * 0.875 + (dy_hip * dy_hip) * 0.125
-            ch[22] = float(np.clip(ema_hip_vy2 / (ema_hip_vy2 + ema_hip_vx2 + 1e-6), 0.0, 1.0))
+            if math.isfinite(dx_hip) and math.isfinite(dy_hip):
+                a_ke = min(0.90, max(0.01, 1.0 - math.exp(-filter_dt_sec / 0.2498)))
+                vx2_next = ema_hip_vx2 * (1.0 - a_ke) + (dx_hip * dx_hip) * a_ke
+                vy2_next = ema_hip_vy2 * (1.0 - a_ke) + (dy_hip * dy_hip) * a_ke
+                ema_hip_vx2 = 0.0 if (not math.isfinite(vx2_next) or abs(vx2_next) < 1e-12) else vx2_next
+                ema_hip_vy2 = 0.0 if (not math.isfinite(vy2_next) or abs(vy2_next) < 1e-12) else vy2_next
+                ke_ratio = ema_hip_vy2 / (ema_hip_vy2 + ema_hip_vx2 + 1e-6)
+                ch[22] = float(np.clip(ke_ratio, 0.0, 1.0)) if math.isfinite(ke_ratio) else 0.0
+            else:
+                ch[22] = 0.0
         else:
             ch[22] = 0.0
-        if hip_x is not None:
-            prev_hip_x = hip_x
-            prev_hip_y = hip_y
+        if hip_x is not None and math.isfinite(hip_x) and math.isfinite(hip_y):
+            prev_hip_x = _flush_denormal_py(hip_x)
+            prev_hip_y = _flush_denormal_py(hip_y)
         d_el_l = (l_elb[1] - l_sh[1]) / scale if (l_elb and l_sh) else None
         d_el_r = (r_elb[1] - r_sh[1]) / scale if (r_elb and r_sh) else None
         if d_el_l is not None and d_el_r is not None:
@@ -561,6 +635,114 @@ def extract_20ch_from_pose_tsv(
         else:
             ch[23] = 0.0
 
+        # Drift (7): 5-point causal Savitzky-Golay velocity/accel/jerk, trip/walking flags, wrist_z_offset_norm
+        c0 = float(ch[0])
+        c2 = float(ch[2])
+        c3 = float(ch[3])
+        ank_mid_norm = 0.5 * (c2 + c3)
+        ank_diff = abs(c2 - c3)
+        asym = min(5.0, max(0.0, ank_diff))
+        safe_jerk = 0.0
+        trip_flag = False
+        walk_flag = False
+
+        if last_ts_ns is not None:
+            if 0 < dt_ns < 500_000_000:
+                dt_s = dt_ns * 1e-9
+                sg_hip.append(c0)
+                sg_ank.append(ank_mid_norm)
+                sg_l_ank.append(c2)
+                sg_r_ank.append(c3)
+                if len(sg_hip) > 5:
+                    sg_hip.pop(0)
+                    sg_ank.pop(0)
+                    sg_l_ank.pop(0)
+                    sg_r_ank.pop(0)
+                use_sg = len(sg_hip) >= 5 and 15_000_000 <= dt_ns <= 80_000_000
+                hip_vel = _sg_vel5_py(sg_hip, dt_s) if use_sg else ((c0 - prev_hip_norm) / dt_s)
+                ank_vel = _sg_vel5_py(sg_ank, dt_s) if use_sg else ((ank_mid_norm - prev_ank_norm) / dt_s)
+                l_ank_vel = _sg_vel5_py(sg_l_ank, dt_s) if use_sg else ((c2 - prev_l_ank_norm) / dt_s)
+                r_ank_vel = _sg_vel5_py(sg_r_ank, dt_s) if use_sg else ((c3 - prev_r_ank_norm) / dt_s)
+                hip_vel = hip_vel if math.isfinite(hip_vel) else 0.0
+                ank_vel = ank_vel if math.isfinite(ank_vel) else 0.0
+                l_ank_vel = l_ank_vel if math.isfinite(l_ank_vel) else 0.0
+                r_ank_vel = r_ank_vel if math.isfinite(r_ank_vel) else 0.0
+                ank_accel = (ank_vel - prev_ank_vel) / dt_s
+                ank_accel = ank_accel if math.isfinite(ank_accel) else 0.0
+                raw_jerk = ((ank_accel - prev_ank_accel) / dt_s) if deriv_frame_cnt >= 1 else 0.0
+                safe_jerk = min(20000.0, max(-20000.0, raw_jerk)) if math.isfinite(raw_jerk) else 0.0
+                raw_asym = ank_diff + abs(l_ank_vel - r_ank_vel) * 0.05
+                asym = min(5.0, max(0.0, raw_asym)) if math.isfinite(raw_asym) else 0.0
+                trip_flag = (abs(safe_jerk) >= 4500.0 and asym >= 0.35) or (
+                    abs(safe_jerk) >= 8500.0 and ank_accel <= -160.0
+                )
+                walk_flag = (
+                    not trip_flag
+                    and ank_diff >= 0.20
+                    and c0 < 0.045
+                    and abs(hip_vel) < 0.95
+                    and min(c2, c3) <= 0.025
+                    and abs(ank_vel) < 2.4
+                )
+                prev_ank_vel = ank_vel
+                prev_ank_accel = ank_accel
+                deriv_frame_cnt += 1
+            else:
+                asym = 0.0
+                prev_ank_vel = 0.0
+                prev_ank_accel = 0.0
+                deriv_frame_cnt = 0
+                sg_hip = [c0]
+                sg_ank = [ank_mid_norm]
+                sg_l_ank = [c2]
+                sg_r_ank = [c3]
+        else:
+            deriv_frame_cnt = 0
+            sg_hip = [c0]
+            sg_ank = [ank_mid_norm]
+            sg_l_ank = [c2]
+            sg_r_ank = [c3]
+
+        if has_world_3d and l_wr and r_wr and l_wr[3] and r_wr[3]:
+            lh_z = l_hip[2] if (l_hip and l_hip[3]) else None
+            rh_z = r_hip[2] if (r_hip and r_hip[3]) else None
+            hip_mid_z = avg2_val(lh_z, rh_z, 0.0)
+            raw_behind = max(l_wr[2] - hip_mid_z, r_wr[2] - hip_mid_z)
+            behind_norm = raw_behind if z_is_torso_normalized else (raw_behind / scale)
+            wrist_z_off = min(2.5, max(-2.5, behind_norm)) if math.isfinite(behind_norm) else 0.0
+        else:
+            wrist_z_off = 0.0
+
+        last_ts_ns = ts_ns
+        prev_hip_norm = c0
+        prev_ank_norm = ank_mid_norm
+        prev_l_ank_norm = c2
+        prev_r_ank_norm = c3
+
+        aux[t, 0] = float(scale)
+        aux[t, 1] = float(leg_scale)
+        aux[t, 2] = float(safe_jerk)
+        aux[t, 3] = float(asym)
+        aux[t, 4] = float(wrist_z_off)
+        aux[t, 5] = 1.0 if float(ch[13]) >= 0.34 else 0.0
+        aux[t, 6] = 1.0 if trip_flag else 0.0
+        aux[t, 7] = 1.0 if walk_flag else 0.0
+
+    return ts_arr, feats, aux
+
+
+def extract_20ch_from_pose_tsv(
+    pose_path: Path, wav_path: Path, eff_w: int, eff_h: int, has_world_3d: bool = True
+) -> tuple[np.ndarray, np.ndarray]:
+    """Extract (timestamps_ms[T], features[T, 24]) matching Kotlin `KinematicSignalExtractor` & Rust `Jvf8ExtractorState`."""
+    ts_arr, feats, _ = extract_jvf8_sequence_with_aux(
+        pose_path,
+        wav_path,
+        eff_w,
+        eff_h,
+        has_world_3d=has_world_3d,
+        z_is_torso_normalized=False,
+    )
     return ts_arr, feats
 
 

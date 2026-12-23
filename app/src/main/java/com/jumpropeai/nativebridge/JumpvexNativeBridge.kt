@@ -6,6 +6,7 @@ import java.util.Arrays
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.acos
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.cos
@@ -3259,5 +3260,2120 @@ object JumpvexNativeBridge {
         outTsMsBuf: ByteBuffer,
         outSubMsBuf: ByteBuffer,
         outScoresBuf: ByteBuffer
+    ): Int
+
+    // =========================================================================
+    // v10-M3 Priority 1: Full 24-ch JVF8 Kinematic Signal Extractor SSoT
+    // =========================================================================
+    const val JVF8_NUM_LANDMARKS = 17
+    const val JVF8_NUM_CHANNELS = 24
+    const val JVF8_STATE_BYTES = 512
+    const val JVF8_IN_BYTES = 312
+    const val JVF8_OUT_BYTES = 160
+    private const val JVF8_STATE_MAGIC = 0x4A564638
+
+    const val JVF8_IN_TIMESTAMP_NS_OFFSET = 0
+    const val JVF8_IN_IMAGE_WIDTH_OFFSET = 8
+    const val JVF8_IN_IMAGE_HEIGHT_OFFSET = 12
+    const val JVF8_IN_FLAGS_OFFSET = 16
+    const val JVF8_IN_AUDIO_WHIP_OFFSET = 20
+    const val JVF8_IN_AUDIO_MAD_Z_OFFSET = 24
+    const val JVF8_IN_OPTICAL_ENERGY_OFFSET = 28
+    const val JVF8_IN_PRESENT_MASK_OFFSET = 32
+    const val JVF8_IN_LANDMARKS_OFFSET = 40
+
+    const val JVF8_IN_FLAG_HAS_WORLD_3D = 1
+    const val JVF8_IN_FLAG_Z_IS_TORSO_NORMALIZED = 2
+
+    const val JVF8_OUT_CHANNELS_OFFSET = 0
+    const val JVF8_OUT_TORSO_SCALE_OFFSET = 96
+    const val JVF8_OUT_LEG_SCALE_OFFSET = 100
+    const val JVF8_OUT_MEAN_DISTAL_CONF_OFFSET = 104
+    const val JVF8_OUT_LAST_DT_SEC_OFFSET = 108
+    const val JVF8_OUT_HIP_VEL_OFFSET = 112
+    const val JVF8_OUT_HIP_ACCEL_OFFSET = 116
+    const val JVF8_OUT_ANKLE_VEL_OFFSET = 120
+    const val JVF8_OUT_ANKLE_ACCEL_OFFSET = 124
+    const val JVF8_OUT_ANKLE_JERK_OFFSET = 128
+    const val JVF8_OUT_LANDING_ASYM_OFFSET = 132
+    const val JVF8_OUT_WRIST_Z_OFFSET = 136
+    const val JVF8_OUT_FLAGS_OFFSET = 140
+
+    const val JVF8_OUT_FLAG_HAS_WORLD_3D = 1
+    const val JVF8_OUT_FLAG_IS_FRONT_FACING = 2
+    const val JVF8_OUT_FLAG_IS_TRIP_JERK = 4
+    const val JVF8_OUT_FLAG_IS_WALKING_STEP = 8
+
+    private class Jvf8JvmScratch {
+        val ch = FloatArray(JVF8_NUM_CHANNELS)
+        val gatedX = FloatArray(JVF8_NUM_LANDMARKS)
+        val gatedY = FloatArray(JVF8_NUM_LANDMARKS)
+        val gatedZ = FloatArray(JVF8_NUM_LANDMARKS)
+        val gatedZOk = BooleanArray(JVF8_NUM_LANDMARKS)
+        val gatedValid = BooleanArray(JVF8_NUM_LANDMARKS)
+        val footXPrev = FloatArray(4)
+        val footDxPrev = FloatArray(4)
+        val footInit = BooleanArray(4)
+        val sgHip = FloatArray(5)
+        val sgAnk = FloatArray(5)
+        val sgLAnk = FloatArray(5)
+        val sgRAnk = FloatArray(5)
+        val lastX = FloatArray(JVF8_NUM_LANDMARKS)
+        val lastY = FloatArray(JVF8_NUM_LANDMARKS)
+        val lastZ = FloatArray(JVF8_NUM_LANDMARKS)
+        val lastZOk = BooleanArray(JVF8_NUM_LANDMARKS)
+        val hasLast = BooleanArray(JVF8_NUM_LANDMARKS)
+        val drops = IntArray(JVF8_NUM_LANDMARKS)
+    }
+
+    private val jvf8JvmScratch: ThreadLocal<Jvf8JvmScratch> = ThreadLocal.withInitial {
+        Jvf8JvmScratch()
+    }
+
+    private fun clampFiniteF32(v: Float, lo: Float, hi: Float, fb: Float): Float =
+        if (v.isFinite()) flushDenormal(v.coerceIn(lo, hi)) else fb
+
+    private fun sanitizeFiniteF32(v: Float, fb: Float): Float =
+        if (v.isFinite()) flushDenormal(v) else fb
+
+    private fun oneEuroSmoothingFactor(dt: Float, cutoff: Float): Float {
+        if (!dt.isFinite() || !cutoff.isFinite() || dt <= 0f || cutoff <= 0f) return 0f
+        val r = (2.0 * PI).toFloat() * cutoff * dt
+        if (r == Float.POSITIVE_INFINITY) return 1.0f
+        if (!r.isFinite() || r <= 0f) return 0f
+        return (r / (r + 1.0f)).coerceIn(0f, 1f)
+    }
+
+    private fun oneEuroStepScalar(
+        s: Jvf8JvmScratch,
+        slot: Int,
+        rawY: Float,
+        dtSec: Float
+    ): Float {
+        if (!rawY.isFinite()) return 0f
+        val safeY = flushDenormal(rawY)
+        val safeDt = if (dtSec.isFinite() && dtSec > 1e-6f) dtSec else (1.0f / 30.0f)
+        if (!s.footInit[slot]) {
+            s.footXPrev[slot] = safeY
+            s.footDxPrev[slot] = 0f
+            s.footInit[slot] = true
+            return safeY
+        }
+        val aD = oneEuroSmoothingFactor(safeDt, 1.0f)
+        val dxRaw = (safeY.toDouble() - s.footXPrev[slot].toDouble()) / safeDt.toDouble()
+        val dx = dxRaw.coerceIn(-Float.MAX_VALUE.toDouble(), Float.MAX_VALUE.toDouble()).toFloat()
+        val edx = flushDenormal(aD * dx + (1.0f - aD) * s.footDxPrev[slot])
+        val cutoff = 1.2f + 0.05f * abs(edx)
+        val aX = oneEuroSmoothingFactor(safeDt, cutoff)
+        val xHat = flushDenormal(
+            (aX.toDouble() * safeY.toDouble() + (1.0 - aX).toDouble() * s.footXPrev[slot].toDouble()).toFloat()
+        )
+        return if (xHat.isFinite() && edx.isFinite()) {
+            s.footXPrev[slot] = xHat
+            s.footDxPrev[slot] = edx
+            xHat
+        } else {
+            s.footXPrev[slot]
+        }
+    }
+
+    private fun jvf8KneeFlexion(s: Jvf8JvmScratch, hIdx: Int, kIdx: Int, aIdx: Int): Float {
+        if (!s.gatedValid[hIdx] || !s.gatedValid[kIdx] || !s.gatedValid[aIdx]) return 0f
+        val ax = (s.gatedX[hIdx] - s.gatedX[kIdx]).toDouble()
+        val ay = (s.gatedY[hIdx] - s.gatedY[kIdx]).toDouble()
+        val bx = (s.gatedX[aIdx] - s.gatedX[kIdx]).toDouble()
+        val by = (s.gatedY[aIdx] - s.gatedY[kIdx]).toDouble()
+        val mag = hypot(ax, ay) * hypot(bx, by)
+        if (!mag.isFinite() || mag < 1e-4) return 0f
+        val cosTheta = ((ax * bx + ay * by) / mag).coerceIn(-1.0, 1.0)
+        val inner = acos(cosTheta).toFloat()
+        return clampFiniteF32(PI.toFloat() - inner, 0f, 2.6f, 0f)
+    }
+
+    private fun jvf8SgVel5(hist: FloatArray, dtSec: Float): Float =
+        (26f * hist[0] - 27f * hist[1] - 40f * hist[2] - 13f * hist[3] + 54f * hist[4]) / (70f * dtSec)
+
+    fun extractJvf8StepDirect(
+        stateDirect: ByteBuffer,
+        inFrameDirect: ByteBuffer,
+        outFrameDirect: ByteBuffer
+    ): Boolean {
+        if (!stateDirect.isDirect || !inFrameDirect.isDirect || !outFrameDirect.isDirect) return false
+        if (stateDirect.order() != ByteOrder.LITTLE_ENDIAN ||
+            inFrameDirect.order() != ByteOrder.LITTLE_ENDIAN ||
+            outFrameDirect.order() != ByteOrder.LITTLE_ENDIAN
+        ) {
+            return false
+        }
+        if (stateDirect.capacity() < JVF8_STATE_BYTES ||
+            inFrameDirect.capacity() < JVF8_IN_BYTES ||
+            outFrameDirect.capacity() < JVF8_OUT_BYTES
+        ) {
+            return false
+        }
+        if (stateDirect === inFrameDirect ||
+            stateDirect === outFrameDirect ||
+            inFrameDirect === outFrameDirect
+        ) {
+            return false
+        }
+        if (isNativeLoaded.get()) {
+            return nativeExtractJvf8StepDirect(stateDirect, inFrameDirect, outFrameDirect) == 1
+        }
+        val s = jvf8JvmScratch.get() ?: return false
+        return jvf8StepFallback(stateDirect, inFrameDirect, outFrameDirect, s)
+    }
+
+    private fun jvf8StepFallback(
+        stateDirect: ByteBuffer,
+        inDirect: ByteBuffer,
+        outDirect: ByteBuffer,
+        s: Jvf8JvmScratch
+    ): Boolean {
+        val magic = stateDirect.getInt(0)
+        var hasBaseline = false
+        var hasLastTs = false
+        var hasPrevAnkY = false
+        var hasPrevHipMid = false
+        var lastTsNs = 0L
+        var derivCount = 0
+        var sgCount = 0
+        var smTorso = 120f
+        var smLeg = 140f
+        var smHipY = 0f
+        var smShoulderY = 0f
+        var smAnkleY = 0f
+        var prevAnkMidY = 0f
+        var prevHipMidX = 0f
+        var prevHipMidY = 0f
+        var emaHipVx2 = 0f
+        var emaHipVy2 = 0f
+        var prevHipNorm = 0f
+        var prevAnkleNorm = 0f
+        var prevHipVel = 0f
+        var prevAnkleVel = 0f
+        var prevLAnkNorm = 0f
+        var prevRAnkNorm = 0f
+        var prevLAnkVel = 0f
+        var prevRAnkVel = 0f
+        var prevAnkleAccel = 0f
+        var lastDtSec = 1.0f / 30.0f
+
+        if (magic == JVF8_STATE_MAGIC) {
+            val flags = stateDirect.getInt(4)
+            hasBaseline = (flags and 1) != 0
+            hasLastTs = (flags and 2) != 0
+            hasPrevAnkY = (flags and 4) != 0
+            hasPrevHipMid = (flags and 8) != 0
+            lastTsNs = stateDirect.getLong(8)
+            val rawDerivU32 = stateDirect.getInt(16).toLong() and 0xFFFF_FFFFL
+            derivCount = rawDerivU32.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+            sgCount = stateDirect.getInt(20).coerceIn(0, 5)
+            val validMask = stateDirect.getInt(24)
+            val validZMask = stateDirect.getInt(28)
+
+            val rt = sanitizeFiniteF32(stateDirect.getFloat(32), 120f)
+            smTorso = if (rt >= 24f) rt else 120f
+            val rl = sanitizeFiniteF32(stateDirect.getFloat(36), 140f)
+            smLeg = if (rl >= 24f * 0.85f) rl else 140f
+            smHipY = sanitizeFiniteF32(stateDirect.getFloat(40), 0f)
+            smShoulderY = sanitizeFiniteF32(stateDirect.getFloat(44), 0f)
+            smAnkleY = sanitizeFiniteF32(stateDirect.getFloat(48), 0f)
+            prevAnkMidY = sanitizeFiniteF32(stateDirect.getFloat(52), 0f)
+            prevHipMidX = sanitizeFiniteF32(stateDirect.getFloat(56), 0f)
+            prevHipMidY = sanitizeFiniteF32(stateDirect.getFloat(60), 0f)
+            emaHipVx2 = sanitizeFiniteF32(stateDirect.getFloat(64), 0f).coerceAtLeast(0f)
+            emaHipVy2 = sanitizeFiniteF32(stateDirect.getFloat(68), 0f).coerceAtLeast(0f)
+            prevHipNorm = sanitizeFiniteF32(stateDirect.getFloat(72), 0f)
+            prevAnkleNorm = sanitizeFiniteF32(stateDirect.getFloat(76), 0f)
+            prevHipVel = sanitizeFiniteF32(stateDirect.getFloat(80), 0f)
+            prevAnkleVel = sanitizeFiniteF32(stateDirect.getFloat(84), 0f)
+            prevLAnkNorm = sanitizeFiniteF32(stateDirect.getFloat(88), 0f)
+            prevRAnkNorm = sanitizeFiniteF32(stateDirect.getFloat(92), 0f)
+            prevLAnkVel = sanitizeFiniteF32(stateDirect.getFloat(96), 0f)
+            prevRAnkVel = sanitizeFiniteF32(stateDirect.getFloat(100), 0f)
+            prevAnkleAccel = sanitizeFiniteF32(stateDirect.getFloat(104), 0f)
+            val rdt = sanitizeFiniteF32(stateDirect.getFloat(108), 0f)
+            lastDtSec = if (rdt > 1e-6f) rdt else (1.0f / 30.0f)
+
+            for (slot in 0 until 4) {
+                val base = 112 + slot * 8
+                s.footXPrev[slot] = sanitizeFiniteF32(stateDirect.getFloat(base), 0f)
+                s.footDxPrev[slot] = sanitizeFiniteF32(stateDirect.getFloat(base + 4), 0f)
+                s.footInit[slot] = (flags and (1 shl (4 + slot))) != 0
+            }
+            for (i in 0 until 5) {
+                s.sgHip[i] = sanitizeFiniteF32(stateDirect.getFloat(144 + i * 4), 0f)
+                s.sgAnk[i] = sanitizeFiniteF32(stateDirect.getFloat(164 + i * 4), 0f)
+                s.sgLAnk[i] = sanitizeFiniteF32(stateDirect.getFloat(184 + i * 4), 0f)
+                s.sgRAnk[i] = sanitizeFiniteF32(stateDirect.getFloat(204 + i * 4), 0f)
+            }
+            for (i in 0 until JVF8_NUM_LANDMARKS) {
+                s.hasLast[i] = (validMask and (1 shl i)) != 0
+                s.lastZOk[i] = (validZMask and (1 shl i)) != 0
+                s.lastX[i] = sanitizeFiniteF32(stateDirect.getFloat(224 + i * 4), 0f)
+                s.lastY[i] = sanitizeFiniteF32(stateDirect.getFloat(292 + i * 4), 0f)
+                s.lastZ[i] = sanitizeFiniteF32(stateDirect.getFloat(360 + i * 4), 0f)
+                s.drops[i] = stateDirect.getInt(428 + i * 4).coerceIn(0, 2)
+            }
+        } else {
+            for (slot in 0 until 4) {
+                s.footXPrev[slot] = 0f
+                s.footDxPrev[slot] = 0f
+                s.footInit[slot] = false
+            }
+            for (i in 0 until 5) {
+                s.sgHip[i] = 0f
+                s.sgAnk[i] = 0f
+                s.sgLAnk[i] = 0f
+                s.sgRAnk[i] = 0f
+            }
+            for (i in 0 until JVF8_NUM_LANDMARKS) {
+                s.hasLast[i] = false
+                s.lastZOk[i] = false
+                s.lastX[i] = 0f
+                s.lastY[i] = 0f
+                s.lastZ[i] = 0f
+                s.drops[i] = 0
+            }
+        }
+
+        val tsNs = inDirect.getLong(JVF8_IN_TIMESTAMP_NS_OFFSET)
+        val effH = max(inDirect.getInt(JVF8_IN_IMAGE_HEIGHT_OFFSET), 1).toFloat()
+        val inFlags = inDirect.getInt(JVF8_IN_FLAGS_OFFSET)
+        val has3D = (inFlags and JVF8_IN_FLAG_HAS_WORLD_3D) != 0
+        val zIsNorm = (inFlags and JVF8_IN_FLAG_Z_IS_TORSO_NORMALIZED) != 0
+        val whip = inDirect.getFloat(JVF8_IN_AUDIO_WHIP_OFFSET)
+        val madZ = inDirect.getFloat(JVF8_IN_AUDIO_MAD_Z_OFFSET)
+        val optEnergy = inDirect.getFloat(JVF8_IN_OPTICAL_ENERGY_OFFSET)
+        val presentMask = inDirect.getInt(JVF8_IN_PRESENT_MASK_OFFSET)
+
+        for (i in 0 until JVF8_NUM_CHANNELS) s.ch[i] = 0f
+        for (i in 0 until JVF8_NUM_LANDMARKS) {
+            if (i == 0) {
+                s.gatedValid[0] = false
+                continue
+            }
+            val minConf = if (i == 1 || i == 2 || i == 7 || i == 8) 0.35f else 0.40f
+            val present = (presentMask and (1 shl i)) != 0
+            var ok = false
+            if (present) {
+                val base = JVF8_IN_LANDMARKS_OFFSET + i * 16
+                val x = inDirect.getFloat(base)
+                val y = inDirect.getFloat(base + 4)
+                val z = inDirect.getFloat(base + 8)
+                val c = inDirect.getFloat(base + 12)
+                if (c >= minConf && x.isFinite() && y.isFinite()) {
+                    val zValid = z.isFinite()
+                    val sx = flushDenormal(x)
+                    val sy = flushDenormal(y)
+                    val sz = if (zValid) flushDenormal(z) else 0f
+                    s.lastX[i] = sx
+                    s.lastY[i] = sy
+                    s.lastZ[i] = sz
+                    s.lastZOk[i] = zValid
+                    s.hasLast[i] = true
+                    s.drops[i] = 0
+                    s.gatedX[i] = sx
+                    s.gatedY[i] = sy
+                    s.gatedZ[i] = sz
+                    s.gatedZOk[i] = zValid
+                    s.gatedValid[i] = true
+                    ok = true
+                }
+            }
+            if (!ok) {
+                if (s.hasLast[i] && s.drops[i] < 2) {
+                    s.drops[i] += 1
+                    s.gatedX[i] = s.lastX[i]
+                    s.gatedY[i] = s.lastY[i]
+                    s.gatedZ[i] = s.lastZ[i]
+                    s.gatedZOk[i] = s.lastZOk[i]
+                    s.gatedValid[i] = true
+                } else {
+                    s.gatedValid[i] = false
+                }
+            }
+        }
+
+        val hasPositiveGap: Boolean
+        val dtNsSafe: Long
+        if (hasLastTs) {
+            val rawDiff = tsNs - lastTsNs
+            val nonMonotonic = tsNs <= lastTsNs
+            val overflow = !nonMonotonic && rawDiff < 0L
+            val hugeGap = overflow || (!nonMonotonic && rawDiff >= 500_000_000L)
+            val resetBase = nonMonotonic || overflow || (!nonMonotonic && rawDiff >= 2_000_000_000L)
+            if (nonMonotonic || hugeGap) {
+                for (slot in 0 until 4) {
+                    s.footXPrev[slot] = 0f
+                    s.footDxPrev[slot] = 0f
+                    s.footInit[slot] = false
+                }
+                if (resetBase) hasBaseline = false
+                hasPrevAnkY = false
+                prevAnkMidY = 0f
+                hasPrevHipMid = false
+                prevHipMidX = 0f
+                prevHipMidY = 0f
+                emaHipVx2 = 0f
+                emaHipVy2 = 0f
+                hasPositiveGap = false
+                dtNsSafe = 0L
+            } else {
+                hasPositiveGap = true
+                dtNsSafe = rawDiff
+            }
+        } else {
+            hasPositiveGap = false
+            dtNsSafe = 0L
+        }
+        val filterDtSec = if (hasPositiveGap) (dtNsSafe.toDouble() * 1e-9).toFloat() else (1.0f / 30.0f)
+
+        val hasLAnk = s.gatedValid[11]
+        val hasRAnk = s.gatedValid[12]
+        val hasLHeel = s.gatedValid[13]
+        val hasRHeel = s.gatedValid[14]
+        val lAnkY = if (hasLAnk) oneEuroStepScalar(s, 0, s.gatedY[11], filterDtSec) else 0f
+        val rAnkY = if (hasRAnk) oneEuroStepScalar(s, 1, s.gatedY[12], filterDtSec) else 0f
+        val lHeelY = if (hasLHeel) oneEuroStepScalar(s, 2, s.gatedY[13], filterDtSec) else 0f
+        val rHeelY = if (hasRHeel) oneEuroStepScalar(s, 3, s.gatedY[14], filterDtSec) else 0f
+
+        val shMidY = when {
+            s.gatedValid[1] && s.gatedValid[2] -> 0.5f * (s.gatedY[1] + s.gatedY[2])
+            s.gatedValid[1] -> s.gatedY[1]
+            s.gatedValid[2] -> s.gatedY[2]
+            else -> effH * 0.30f
+        }
+        val hipMidY = when {
+            s.gatedValid[7] && s.gatedValid[8] -> 0.5f * (s.gatedY[7] + s.gatedY[8])
+            s.gatedValid[7] -> s.gatedY[7]
+            s.gatedValid[8] -> s.gatedY[8]
+            else -> shMidY + effH * 0.22f
+        }
+        val rawTorsoDiff = abs(hipMidY - shMidY)
+        val rawTorso = if (rawTorsoDiff.isFinite()) max(rawTorsoDiff, 24f) else 24f
+        val ankMidY = when {
+            hasLAnk && hasRAnk -> 0.5f * (lAnkY + rAnkY)
+            hasLAnk -> lAnkY
+            hasRAnk -> rAnkY
+            else -> hipMidY + rawTorso * 1.15f
+        }
+        val rawLegDiff = abs(ankMidY - hipMidY)
+        val rawLeg = if (rawLegDiff.isFinite()) max(rawLegDiff, rawTorso * 0.85f) else rawTorso * 0.85f
+
+        if (!hasBaseline) {
+            smTorso = rawTorso
+            smLeg = rawLeg
+            smHipY = hipMidY
+            smShoulderY = shMidY
+            smAnkleY = ankMidY
+            hasBaseline = true
+        } else {
+            val aScale = (1.0 - exp(-filterDtSec.toDouble() / 0.40)).toFloat().coerceIn(0.02f, 0.35f)
+            val aBase = (1.0 - exp(-filterDtSec.toDouble() / 0.80)).toFloat().coerceIn(0.01f, 0.25f)
+            smTorso = sanitizeFiniteF32(smTorso * (1f - aScale) + rawTorso * aScale, rawTorso)
+            smLeg = sanitizeFiniteF32(smLeg * (1f - aScale) + rawLeg * aScale, rawLeg)
+            smHipY = sanitizeFiniteF32(smHipY * (1f - aBase) + hipMidY * aBase, hipMidY)
+            smShoulderY = sanitizeFiniteF32(smShoulderY * (1f - aBase) + shMidY * aBase, shMidY)
+            smAnkleY = sanitizeFiniteF32(smAnkleY * (1f - aBase) + ankMidY * aBase, ankMidY)
+        }
+
+        val scale = if (smTorso.isFinite()) max(smTorso, 24f) else 120f
+        val legScale = if (smLeg.isFinite()) max(smLeg, 24f) else 140f
+
+        s.ch[0] = clampFiniteF32((smHipY - hipMidY) / scale, -3f, 3f, 0f)
+        s.ch[1] = clampFiniteF32((smShoulderY - shMidY) / scale, -3f, 3f, 0f)
+        s.ch[2] = if (hasLAnk) clampFiniteF32((smAnkleY - lAnkY) / legScale, -3f, 3f, 0f) else 0f
+        s.ch[3] = if (hasRAnk) clampFiniteF32((smAnkleY - rAnkY) / legScale, -3f, 3f, 0f) else 0f
+        s.ch[4] = if (hasLAnk && hasRAnk) clampFiniteF32((lAnkY - rAnkY) / legScale, -2.5f, 2.5f, 0f) else 0f
+        s.ch[5] = jvf8KneeFlexion(s, 7, 9, 11)
+        s.ch[6] = jvf8KneeFlexion(s, 8, 10, 12)
+        s.ch[7] = if (s.gatedValid[9] && s.gatedValid[10]) {
+            clampFiniteF32((s.gatedY[9] - s.gatedY[10]) / legScale, -2.5f, 2.5f, 0f)
+        } else 0f
+        s.ch[8] = if (hasLHeel && s.gatedValid[15]) {
+            clampFiniteF32((s.gatedY[15] - lHeelY) / scale, -1.5f, 1.5f, 0f)
+        } else 0f
+        s.ch[9] = if (hasRHeel && s.gatedValid[16]) {
+            clampFiniteF32((s.gatedY[16] - rHeelY) / scale, -1.5f, 1.5f, 0f)
+        } else 0f
+
+        val shSpan = if (s.gatedValid[1] && s.gatedValid[2]) {
+            val d = abs(s.gatedX[1] - s.gatedX[2])
+            if (d.isFinite()) max(d, scale * 0.25f) else scale * 0.65f
+        } else scale * 0.65f
+        val shSign = if (s.gatedValid[1] && s.gatedValid[2] && s.gatedX[1] < s.gatedX[2]) 1f else -1f
+        val hasLW = s.gatedValid[5]
+        val hasRW = s.gatedValid[6]
+        s.ch[10] = if (hasLW && hasRW) clampFiniteF32(abs(s.gatedX[5] - s.gatedX[6]) / shSpan, 0f, 3.5f, 1f) else 1f
+        s.ch[11] = if (hasLW && hasRW) clampFiniteF32(((s.gatedX[6] - s.gatedX[5]) * shSign) / shSpan, -2.5f, 2.5f, 1f) else 1f
+        s.ch[12] = if (has3D && hasLW && hasRW && s.gatedZOk[5] && s.gatedZOk[6]) {
+            val dz = if (zIsNorm) (s.gatedZ[5] - s.gatedZ[6]) else (s.gatedZ[5] - s.gatedZ[6]) / scale
+            clampFiniteF32(dz, -2.5f, 2.5f, 0f)
+        } else 0f
+        val yawRatio = if (s.gatedValid[1] && s.gatedValid[2]) {
+            clampFiniteF32(abs(s.gatedX[1] - s.gatedX[2]) / scale, 0f, 2.0f, 0.5f)
+        } else 0.5f
+        s.ch[13] = yawRatio
+        s.ch[14] = clampFiniteF32(scale / effH, 0.02f, 1.0f, 0.02f)
+
+        val cLa = jvf8RawDistalConf(inDirect, presentMask, 11)
+        val cRa = jvf8RawDistalConf(inDirect, presentMask, 12)
+        val cLw = jvf8RawDistalConf(inDirect, presentMask, 5)
+        val cRw = jvf8RawDistalConf(inDirect, presentMask, 6)
+        val meanDistal = clampFiniteF32((cLa + cRa + cLw + cRw) * 0.25f, 0f, 1f, 0f)
+        s.ch[15] = meanDistal
+        s.ch[16] = clampFiniteF32(whip, 0f, 4f, 0f)
+        s.ch[17] = clampFiniteF32(madZ, -2f, 6f, 0f)
+
+        val proxyCh18 = if (hasPrevAnkY && prevAnkMidY.isFinite() && ankMidY.isFinite()) {
+            clampFiniteF32(abs(ankMidY - prevAnkMidY) / (legScale * 0.12f), 0f, 6f, 0f)
+        } else 0f
+        if (ankMidY.isFinite()) {
+            prevAnkMidY = flushDenormal(ankMidY)
+            hasPrevAnkY = true
+        } else {
+            hasPrevAnkY = false
+        }
+        s.ch[18] = if (optEnergy.isFinite() && optEnergy > 0f) clampFiniteF32(optEnergy, 0f, 6f, 0f) else proxyCh18
+        s.ch[19] = if (hasLAnk && hasRAnk && scale > 1e-4f) {
+            clampFiniteF32(abs(s.gatedX[11] - s.gatedX[12]) / scale, 0f, 6f, 0f)
+        } else 0f
+
+        if (hasLW && hasRW) {
+            s.ch[20] = clampFiniteF32((hipMidY - 0.5f * (s.gatedY[5] + s.gatedY[6])) / scale, -2.5f, 3.0f, 0f)
+            s.ch[21] = clampFiniteF32((s.gatedY[5] - s.gatedY[6]) / scale, -3.0f, 3.0f, 0f)
+        } else if (hasLW || hasRW) {
+            val wy = if (hasLW) s.gatedY[5] else s.gatedY[6]
+            s.ch[20] = clampFiniteF32((hipMidY - wy) / scale, -2.5f, 3.0f, 0f)
+            s.ch[21] = 0f
+        } else {
+            s.ch[20] = 0f
+            s.ch[21] = 0f
+        }
+
+        val hasHipX = s.gatedValid[7] || s.gatedValid[8]
+        val hipMidX = when {
+            s.gatedValid[7] && s.gatedValid[8] -> 0.5f * (s.gatedX[7] + s.gatedX[8])
+            s.gatedValid[7] -> s.gatedX[7]
+            s.gatedValid[8] -> s.gatedX[8]
+            else -> Float.NaN
+        }
+        if (hasHipX && hipMidX.isFinite() && hipMidY.isFinite() && hasPrevHipMid && prevHipMidX.isFinite() && prevHipMidY.isFinite()) {
+            val dxHip = (hipMidX - prevHipMidX) / scale
+            val dyHip = (hipMidY - prevHipMidY) / scale
+            if (dxHip.isFinite() && dyHip.isFinite()) {
+                val aKe = (1.0 - exp(-filterDtSec.toDouble() / 0.2498)).toFloat().coerceIn(0.01f, 0.90f)
+                emaHipVx2 = sanitizeFiniteF32(emaHipVx2 * (1f - aKe) + (dxHip * dxHip) * aKe, 0f)
+                emaHipVy2 = sanitizeFiniteF32(emaHipVy2 * (1f - aKe) + (dyHip * dyHip) * aKe, 0f)
+                s.ch[22] = clampFiniteF32(emaHipVy2 / (emaHipVy2 + emaHipVx2 + 1e-6f), 0f, 1f, 0f)
+            } else {
+                s.ch[22] = 0f
+            }
+        } else {
+            s.ch[22] = 0f
+        }
+        if (hasHipX && hipMidX.isFinite() && hipMidY.isFinite()) {
+            prevHipMidX = flushDenormal(hipMidX)
+            prevHipMidY = flushDenormal(hipMidY)
+            hasPrevHipMid = true
+        }
+
+        val dElbL = if (s.gatedValid[3] && s.gatedValid[1]) (s.gatedY[3] - s.gatedY[1]) / scale else Float.NaN
+        val dElbR = if (s.gatedValid[4] && s.gatedValid[2]) (s.gatedY[4] - s.gatedY[2]) / scale else Float.NaN
+        val elbRel = when {
+            dElbL.isFinite() && dElbR.isFinite() -> 0.5f * (dElbL + dElbR)
+            dElbL.isFinite() -> dElbL
+            dElbR.isFinite() -> dElbR
+            else -> 0f
+        }
+        s.ch[23] = clampFiniteF32(elbRel, -2.0f, 2.5f, 0f)
+
+        val ankMidNorm = 0.5f * (s.ch[2] + s.ch[3])
+        val ankDiff = abs(s.ch[2] - s.ch[3])
+        var asym = clampFiniteF32(ankDiff, 0f, 5f, 0f)
+        var hipVelOut = 0f
+        var hipAccelOut = 0f
+        var ankVelOut = 0f
+        var ankAccelOut = 0f
+        var ankJerkOut = 0f
+        var tripFlag = false
+        var walkFlag = false
+
+        if (hasLastTs) {
+            if (hasPositiveGap) {
+                val dtSec = (dtNsSafe.toDouble() * 1e-9).toFloat()
+                sgCount = jvf8PushSg(s, sgCount, s.ch[0], ankMidNorm, s.ch[2], s.ch[3])
+                val useSg = sgCount >= 5 && dtNsSafe in 15_000_000L..80_000_000L
+                val rawHipVel = if (useSg) jvf8SgVel5(s.sgHip, dtSec) else (s.ch[0] - prevHipNorm) / dtSec
+                val rawAnkVel = if (useSg) jvf8SgVel5(s.sgAnk, dtSec) else (ankMidNorm - prevAnkleNorm) / dtSec
+                val rawLVel = if (useSg) jvf8SgVel5(s.sgLAnk, dtSec) else (s.ch[2] - prevLAnkNorm) / dtSec
+                val rawRVel = if (useSg) jvf8SgVel5(s.sgRAnk, dtSec) else (s.ch[3] - prevRAnkNorm) / dtSec
+                val hipVel = sanitizeFiniteF32(rawHipVel, 0f)
+                val ankVel = sanitizeFiniteF32(rawAnkVel, 0f)
+                val lVel = sanitizeFiniteF32(rawLVel, 0f)
+                val rVel = sanitizeFiniteF32(rawRVel, 0f)
+                val hipAccel = sanitizeFiniteF32((hipVel - prevHipVel) / dtSec, 0f)
+                val ankAccel = sanitizeFiniteF32((ankVel - prevAnkleVel) / dtSec, 0f)
+                val rawJerk = if (derivCount >= 1) (ankAccel - prevAnkleAccel) / dtSec else 0f
+                val safeJerk = clampFiniteF32(rawJerk, -20_000f, 20_000f, 0f)
+                asym = clampFiniteF32(ankDiff + abs(lVel - rVel) * 0.05f, 0f, 5f, 0f)
+
+                hipVelOut = hipVel
+                hipAccelOut = hipAccel
+                ankVelOut = ankVel
+                ankAccelOut = ankAccel
+                ankJerkOut = safeJerk
+                tripFlag = (abs(safeJerk) >= 4_500f && asym >= 0.35f) ||
+                    (abs(safeJerk) >= 8_500f && ankAccel <= -160f)
+                walkFlag = !tripFlag &&
+                    ankDiff >= 0.20f &&
+                    s.ch[0] < 0.045f &&
+                    abs(hipVel) < 0.95f &&
+                    min(s.ch[2], s.ch[3]) <= 0.025f &&
+                    abs(ankVel) < 2.4f
+
+                prevHipVel = hipVel
+                prevAnkleVel = ankVel
+                prevLAnkVel = lVel
+                prevRAnkVel = rVel
+                prevAnkleAccel = ankAccel
+                if (derivCount < Int.MAX_VALUE) derivCount += 1
+                lastDtSec = dtSec
+            } else {
+                asym = 0f
+                prevHipVel = 0f
+                prevAnkleVel = 0f
+                prevLAnkVel = 0f
+                prevRAnkVel = 0f
+                prevAnkleAccel = 0f
+                derivCount = 0
+                sgCount = jvf8PushSg(s, 0, s.ch[0], ankMidNorm, s.ch[2], s.ch[3])
+            }
+        } else {
+            derivCount = 0
+            sgCount = jvf8PushSg(s, 0, s.ch[0], ankMidNorm, s.ch[2], s.ch[3])
+        }
+
+        val wristZNorm = if (has3D && hasLW && hasRW && s.gatedZOk[5] && s.gatedZOk[6]) {
+            val lHzOk = s.gatedValid[7] && s.gatedZOk[7]
+            val rHzOk = s.gatedValid[8] && s.gatedZOk[8]
+            val hipMidZ = when {
+                lHzOk && rHzOk -> 0.5f * (s.gatedZ[7] + s.gatedZ[8])
+                lHzOk -> s.gatedZ[7]
+                rHzOk -> s.gatedZ[8]
+                else -> 0f
+            }
+            val rawBehind = max(s.gatedZ[5] - hipMidZ, s.gatedZ[6] - hipMidZ)
+            val behindNorm = if (zIsNorm) rawBehind else rawBehind / scale
+            clampFiniteF32(behindNorm, -2.5f, 2.5f, 0f)
+        } else 0f
+
+        lastTsNs = tsNs
+        hasLastTs = true
+        prevHipNorm = s.ch[0]
+        prevAnkleNorm = ankMidNorm
+        prevLAnkNorm = s.ch[2]
+        prevRAnkNorm = s.ch[3]
+
+        // Serialize updated state back to stateDirect
+        var stFlags = 0
+        if (hasBaseline) stFlags = stFlags or 1
+        if (hasLastTs) stFlags = stFlags or 2
+        if (hasPrevAnkY) stFlags = stFlags or 4
+        if (hasPrevHipMid) stFlags = stFlags or 8
+        for (slot in 0 until 4) {
+            if (s.footInit[slot]) stFlags = stFlags or (1 shl (4 + slot))
+        }
+        var validMaskOut = 0
+        var validZMaskOut = 0
+        for (i in 0 until JVF8_NUM_LANDMARKS) {
+            if (s.hasLast[i]) validMaskOut = validMaskOut or (1 shl i)
+            if (s.lastZOk[i]) validZMaskOut = validZMaskOut or (1 shl i)
+        }
+        stateDirect.putInt(0, JVF8_STATE_MAGIC)
+        stateDirect.putInt(4, stFlags)
+        stateDirect.putLong(8, lastTsNs)
+        stateDirect.putInt(16, derivCount)
+        stateDirect.putInt(20, sgCount)
+        stateDirect.putInt(24, validMaskOut)
+        stateDirect.putInt(28, validZMaskOut)
+        stateDirect.putFloat(32, smTorso)
+        stateDirect.putFloat(36, smLeg)
+        stateDirect.putFloat(40, smHipY)
+        stateDirect.putFloat(44, smShoulderY)
+        stateDirect.putFloat(48, smAnkleY)
+        stateDirect.putFloat(52, prevAnkMidY)
+        stateDirect.putFloat(56, prevHipMidX)
+        stateDirect.putFloat(60, prevHipMidY)
+        stateDirect.putFloat(64, emaHipVx2)
+        stateDirect.putFloat(68, emaHipVy2)
+        stateDirect.putFloat(72, prevHipNorm)
+        stateDirect.putFloat(76, prevAnkleNorm)
+        stateDirect.putFloat(80, prevHipVel)
+        stateDirect.putFloat(84, prevAnkleVel)
+        stateDirect.putFloat(88, prevLAnkNorm)
+        stateDirect.putFloat(92, prevRAnkNorm)
+        stateDirect.putFloat(96, prevLAnkVel)
+        stateDirect.putFloat(100, prevRAnkVel)
+        stateDirect.putFloat(104, prevAnkleAccel)
+        stateDirect.putFloat(108, lastDtSec)
+        for (slot in 0 until 4) {
+            val base = 112 + slot * 8
+            stateDirect.putFloat(base, s.footXPrev[slot])
+            stateDirect.putFloat(base + 4, s.footDxPrev[slot])
+        }
+        for (i in 0 until 5) {
+            stateDirect.putFloat(144 + i * 4, s.sgHip[i])
+            stateDirect.putFloat(164 + i * 4, s.sgAnk[i])
+            stateDirect.putFloat(184 + i * 4, s.sgLAnk[i])
+            stateDirect.putFloat(204 + i * 4, s.sgRAnk[i])
+        }
+        for (i in 0 until JVF8_NUM_LANDMARKS) {
+            stateDirect.putFloat(224 + i * 4, s.lastX[i])
+            stateDirect.putFloat(292 + i * 4, s.lastY[i])
+            stateDirect.putFloat(360 + i * 4, s.lastZ[i])
+            stateDirect.putInt(428 + i * 4, s.drops[i])
+        }
+        for (off in 496 until JVF8_STATE_BYTES step 4) {
+            stateDirect.putInt(off, 0)
+        }
+
+        // Encode output
+        for (i in 0 until JVF8_NUM_CHANNELS) {
+            outDirect.putFloat(i * 4, s.ch[i])
+        }
+        outDirect.putFloat(JVF8_OUT_TORSO_SCALE_OFFSET, scale)
+        outDirect.putFloat(JVF8_OUT_LEG_SCALE_OFFSET, legScale)
+        outDirect.putFloat(JVF8_OUT_MEAN_DISTAL_CONF_OFFSET, meanDistal)
+        outDirect.putFloat(JVF8_OUT_LAST_DT_SEC_OFFSET, lastDtSec)
+        outDirect.putFloat(JVF8_OUT_HIP_VEL_OFFSET, hipVelOut)
+        outDirect.putFloat(JVF8_OUT_HIP_ACCEL_OFFSET, hipAccelOut)
+        outDirect.putFloat(JVF8_OUT_ANKLE_VEL_OFFSET, ankVelOut)
+        outDirect.putFloat(JVF8_OUT_ANKLE_ACCEL_OFFSET, ankAccelOut)
+        outDirect.putFloat(JVF8_OUT_ANKLE_JERK_OFFSET, ankJerkOut)
+        outDirect.putFloat(JVF8_OUT_LANDING_ASYM_OFFSET, asym)
+        outDirect.putFloat(JVF8_OUT_WRIST_Z_OFFSET, wristZNorm)
+        var outFlags = 0
+        if (has3D) outFlags = outFlags or JVF8_OUT_FLAG_HAS_WORLD_3D
+        if (yawRatio >= 0.34f) outFlags = outFlags or JVF8_OUT_FLAG_IS_FRONT_FACING
+        if (tripFlag) outFlags = outFlags or JVF8_OUT_FLAG_IS_TRIP_JERK
+        if (walkFlag) outFlags = outFlags or JVF8_OUT_FLAG_IS_WALKING_STEP
+        outDirect.putInt(JVF8_OUT_FLAGS_OFFSET, outFlags)
+        for (off in 144 until JVF8_OUT_BYTES step 4) {
+            outDirect.putInt(off, 0)
+        }
+        return true
+    }
+
+    private fun jvf8RawDistalConf(inDirect: ByteBuffer, presentMask: Int, lmIdx: Int): Float {
+        if ((presentMask and (1 shl lmIdx)) == 0) return 0f
+        val c = inDirect.getFloat(JVF8_IN_LANDMARKS_OFFSET + lmIdx * 16 + 12)
+        return if (c.isFinite()) c.coerceIn(0f, 1f) else 0f
+    }
+
+    private fun jvf8PushSg(
+        s: Jvf8JvmScratch,
+        sgCount: Int,
+        hipVal: Float,
+        ankVal: Float,
+        lAnkVal: Float,
+        rAnkVal: Float
+    ): Int {
+        if (sgCount < 5) {
+            s.sgHip[sgCount] = hipVal
+            s.sgAnk[sgCount] = ankVal
+            s.sgLAnk[sgCount] = lAnkVal
+            s.sgRAnk[sgCount] = rAnkVal
+            return sgCount + 1
+        }
+        for (i in 0 until 4) {
+            s.sgHip[i] = s.sgHip[i + 1]
+            s.sgAnk[i] = s.sgAnk[i + 1]
+            s.sgLAnk[i] = s.sgLAnk[i + 1]
+            s.sgRAnk[i] = s.sgRAnk[i + 1]
+        }
+        s.sgHip[4] = hipVal
+        s.sgAnk[4] = ankVal
+        s.sgLAnk[4] = lAnkVal
+        s.sgRAnk[4] = rAnkVal
+        return 5
+    }
+
+    // =========================================================================
+    // v10-M3 Priority 2: Trick Kinematic Gate SSoT (Live + Studio)
+    // =========================================================================
+    const val EB2D_IN_BYTES = 80
+    const val STUDIO_MOVE_IN_BYTES = 72
+    const val TRICK_FACTOR_IN_BYTES = 96
+    const val TRICK_FACTOR_OUT_BYTES = 96
+
+    const val TRICK_FACTOR_IN_FLIGHT_MS_OFFSET = 0
+    const val TRICK_FACTOR_IN_JUMP_GAP_MS_OFFSET = 8
+    const val TRICK_FACTOR_IN_JUMP_AMP_OFFSET = 16
+    const val TRICK_FACTOR_IN_ROLLING_AMP_OFFSET = 20
+    const val TRICK_FACTOR_IN_AUDIO_BURSTS_OFFSET = 24
+    const val TRICK_FACTOR_IN_VISUAL_PASSES_OFFSET = 28
+    const val TRICK_FACTOR_IN_FLAGS_OFFSET = 32
+    const val TRICK_FACTOR_IN_ROPE_LOGITS_OFFSET = 36
+    const val TRICK_FACTOR_IN_ARM_LOGITS_OFFSET = 48
+    const val TRICK_FACTOR_IN_LEG_LOGITS_OFFSET = 64
+    const val TRICK_FACTOR_IN_NEURAL_ROPE_IDX_OFFSET = 84
+    const val TRICK_FACTOR_IN_NEURAL_ROPE_LOGIT_OFFSET = 88
+
+    const val TRICK_FACTOR_OUT_TOP1_MOVE_OFFSET = 0
+    const val TRICK_FACTOR_OUT_TOP1_CONF_OFFSET = 4
+    const val TRICK_FACTOR_OUT_TOP2_MOVE_OFFSET = 8
+    const val TRICK_FACTOR_OUT_TOP2_CONF_OFFSET = 12
+    const val TRICK_FACTOR_OUT_ARM_FACTOR_OFFSET = 16
+    const val TRICK_FACTOR_OUT_LEG_FACTOR_OFFSET = 20
+    const val TRICK_FACTOR_OUT_MULT_FACTOR_OFFSET = 24
+    const val TRICK_FACTOR_OUT_RELEASE_FACTOR_OFFSET = 28
+    const val TRICK_FACTOR_OUT_FLAGS_OFFSET = 32
+    const val TRICK_FACTOR_OUT_ARM_LOG_ODDS_OFFSET = 36
+    const val TRICK_FACTOR_OUT_LEG_LOG_ODDS_OFFSET = 56
+    const val TRICK_FACTOR_OUT_MULT_LOG_ODDS_OFFSET = 76
+    const val TRICK_FACTOR_OUT_REL_LOG_ODDS_OFFSET = 88
+
+    private val eb2dScratchDirect: ThreadLocal<ByteBuffer> = ThreadLocal.withInitial {
+        ByteBuffer.allocateDirect(EB2D_IN_BYTES).order(ByteOrder.LITTLE_ENDIAN)
+    }
+    private val studioMoveScratchDirect: ThreadLocal<ByteBuffer> = ThreadLocal.withInitial {
+        ByteBuffer.allocateDirect(STUDIO_MOVE_IN_BYTES).order(ByteOrder.LITTLE_ENDIAN)
+    }
+
+    private class TrickFactorJvmScratch {
+        val ropeLogits = FloatArray(3)
+        val armLogits = FloatArray(4)
+        val legLogits = FloatArray(5)
+        val armLogOdds = FloatArray(5)
+        val legLogOdds = FloatArray(5)
+        val multLogOdds = FloatArray(3)
+        val relLogOdds = FloatArray(2)
+    }
+
+    private val trickFactorJvmScratch: ThreadLocal<TrickFactorJvmScratch> = ThreadLocal.withInitial {
+        TrickFactorJvmScratch()
+    }
+
+    fun classifyMultiplicity(
+        flightMs: Long,
+        jumpAmplitude: Float,
+        rollingJumpAmp: Float,
+        multiPassEvidence: Int,
+        neuralReady: Boolean = false,
+        neuralRopeIdx: Int = 0,
+        neuralRopeLogit: Float = 0f
+    ): Int {
+        if (isNativeLoaded.get()) {
+            return nativeClassifyMultiplicity(
+                flightMs,
+                jumpAmplitude,
+                rollingJumpAmp,
+                multiPassEvidence,
+                neuralReady,
+                neuralRopeIdx,
+                neuralRopeLogit
+            )
+        }
+        return classifyMultiplicityJvm(
+            flightMs,
+            jumpAmplitude,
+            rollingJumpAmp,
+            multiPassEvidence,
+            neuralReady,
+            neuralRopeIdx,
+            neuralRopeLogit
+        )
+    }
+
+    private fun classifyMultiplicityJvm(
+        flightMs: Long,
+        jumpAmplitude: Float,
+        rollingJumpAmp: Float,
+        multiPassEvidence: Int,
+        neuralReady: Boolean,
+        neuralRopeIdx: Int,
+        neuralRopeLogit: Float
+    ): Int {
+        if (flightMs < 0L) return 0
+        val safeAmp = if (jumpAmplitude.isFinite() && jumpAmplitude > 0f) jumpAmplitude else 0f
+        val safeBase = if (rollingJumpAmp.isFinite()) max(rollingJumpAmp, 0.06f) else 0.08f
+        val rawRatio = safeAmp / safeBase
+        val ampRatio = if (rawRatio.isFinite()) rawRatio else 0f
+        val safeLogit = if (neuralRopeLogit.isFinite()) neuralRopeLogit else 0f
+
+        val isTriple = (flightMs >= 460L && multiPassEvidence >= 3 && safeAmp >= 0.16f && ampRatio >= 1.85f) ||
+            (flightMs >= 500L && safeAmp >= 0.16f && ampRatio >= 2.05f) ||
+            (neuralReady && neuralRopeIdx == 2 && safeLogit > 1.2f && flightMs >= 460L)
+        if (isTriple) return 2
+
+        val isDouble = (flightMs >= 240L && multiPassEvidence >= 2 && safeAmp >= 0.10f && ampRatio >= 1.38f) ||
+            (flightMs >= 310L && (multiPassEvidence >= 2 || (safeAmp >= 0.10f && ampRatio >= 1.62f))) ||
+            (neuralReady && neuralRopeIdx == 1 && safeLogit > 1.0f && ampRatio >= 1.35f)
+        return if (isDouble) 1 else 0
+    }
+
+    private fun isArmTuckedBehindHip2dJvm(
+        shX: Float,
+        shY: Float,
+        elbX: Float,
+        elbY: Float,
+        wrX: Float,
+        wrY: Float,
+        hipMidX: Float,
+        torsoScale: Float
+    ): Boolean {
+        if (!shX.isFinite() || !shY.isFinite() || !elbX.isFinite() || !elbY.isFinite() ||
+            !wrX.isFinite() || !wrY.isFinite() || !hipMidX.isFinite() ||
+            !torsoScale.isFinite() || torsoScale <= 0f
+        ) {
+            return false
+        }
+        val upperArmLen = hypot((elbX - shX).toDouble(), (elbY - shY).toDouble()).toFloat()
+        val forearmLen = hypot((wrX - elbX).toDouble(), (wrY - elbY).toDouble()).toFloat()
+        if (upperArmLen < torsoScale * 0.15f) return false
+        val foreshortened = (forearmLen / max(upperArmLen, 1e-3f)) <= 0.78f
+        val shoulderSide = shX - hipMidX
+        val wristSide = wrX - hipMidX
+        val crossedBehind = (shoulderSide * wristSide) < 0f &&
+            abs(wristSide) >= torsoScale * 0.12f &&
+            abs(wristSide) <= torsoScale * 0.65f
+        val elbowNearTorso = abs(elbX - hipMidX) <= torsoScale * 0.55f
+        return foreshortened && crossedBehind && elbowNearTorso
+    }
+
+    fun evaluateEb2dGeometryDirect(inDirect: ByteBuffer): Int {
+        if (!inDirect.isDirect || inDirect.order() != ByteOrder.LITTLE_ENDIAN || inDirect.capacity() < EB2D_IN_BYTES) {
+            return -3
+        }
+        if (isNativeLoaded.get()) {
+            return nativeEvaluateEb2dGeometryDirect(inDirect)
+        }
+        val flags = inDirect.getInt(0)
+        val ok = evaluateEb2dGeometryJvm(
+            yawOrFrontOk = (flags and 1) != 0,
+            allowOcclusionFallback = (flags and 2) != 0,
+            lShX = inDirect.getFloat(4),
+            lShY = inDirect.getFloat(8),
+            lElbX = inDirect.getFloat(12),
+            lElbY = inDirect.getFloat(16),
+            lWrX = inDirect.getFloat(20),
+            lWrY = inDirect.getFloat(24),
+            lWrConf = inDirect.getFloat(28),
+            rShX = inDirect.getFloat(32),
+            rShY = inDirect.getFloat(36),
+            rElbX = inDirect.getFloat(40),
+            rElbY = inDirect.getFloat(44),
+            rWrX = inDirect.getFloat(48),
+            rWrY = inDirect.getFloat(52),
+            rWrConf = inDirect.getFloat(56),
+            hipMidX = inDirect.getFloat(60),
+            hipMidY = inDirect.getFloat(64),
+            torsoScale = inDirect.getFloat(68),
+            wristSpanNorm = inDirect.getFloat(72)
+        )
+        return if (ok) 1 else 0
+    }
+
+    fun evaluateEb2dGeometry(
+        yawOrFrontOk: Boolean,
+        allowOcclusionFallback: Boolean,
+        lShX: Float,
+        lShY: Float,
+        lElbX: Float,
+        lElbY: Float,
+        lWrX: Float,
+        lWrY: Float,
+        lWrConf: Float,
+        rShX: Float,
+        rShY: Float,
+        rElbX: Float,
+        rElbY: Float,
+        rWrX: Float,
+        rWrY: Float,
+        rWrConf: Float,
+        hipMidX: Float,
+        hipMidY: Float,
+        torsoScale: Float,
+        wristSpanNorm: Float
+    ): Boolean {
+        if (isNativeLoaded.get()) {
+            val buf = eb2dScratchDirect.get()
+            if (buf != null) {
+                var flags = 0
+                if (yawOrFrontOk) flags = flags or 1
+                if (allowOcclusionFallback) flags = flags or 2
+                buf.putInt(0, flags)
+                buf.putFloat(4, lShX)
+                buf.putFloat(8, lShY)
+                buf.putFloat(12, lElbX)
+                buf.putFloat(16, lElbY)
+                buf.putFloat(20, lWrX)
+                buf.putFloat(24, lWrY)
+                buf.putFloat(28, lWrConf)
+                buf.putFloat(32, rShX)
+                buf.putFloat(36, rShY)
+                buf.putFloat(40, rElbX)
+                buf.putFloat(44, rElbY)
+                buf.putFloat(48, rWrX)
+                buf.putFloat(52, rWrY)
+                buf.putFloat(56, rWrConf)
+                buf.putFloat(60, hipMidX)
+                buf.putFloat(64, hipMidY)
+                buf.putFloat(68, torsoScale)
+                buf.putFloat(72, wristSpanNorm)
+                buf.putInt(76, 0)
+                val res = nativeEvaluateEb2dGeometryDirect(buf)
+                if (res >= 0) return res == 1
+            }
+        }
+        return evaluateEb2dGeometryJvm(
+            yawOrFrontOk, allowOcclusionFallback,
+            lShX, lShY, lElbX, lElbY, lWrX, lWrY, lWrConf,
+            rShX, rShY, rElbX, rElbY, rWrX, rWrY, rWrConf,
+            hipMidX, hipMidY, torsoScale, wristSpanNorm
+        )
+    }
+
+    private fun evaluateEb2dGeometryJvm(
+        yawOrFrontOk: Boolean,
+        allowOcclusionFallback: Boolean,
+        lShX: Float,
+        lShY: Float,
+        lElbX: Float,
+        lElbY: Float,
+        lWrX: Float,
+        lWrY: Float,
+        lWrConf: Float,
+        rShX: Float,
+        rShY: Float,
+        rElbX: Float,
+        rElbY: Float,
+        rWrX: Float,
+        rWrY: Float,
+        rWrConf: Float,
+        hipMidX: Float,
+        hipMidY: Float,
+        torsoScale: Float,
+        wristSpanNorm: Float
+    ): Boolean {
+        if (!yawOrFrontOk || !lWrX.isFinite() || !lWrY.isFinite() || !rWrX.isFinite() || !rWrY.isFinite() ||
+            !hipMidX.isFinite() || !hipMidY.isFinite() || !torsoScale.isFinite() || torsoScale <= 0f ||
+            !wristSpanNorm.isFinite()
+        ) {
+            return false
+        }
+        val bothSameSide = (lWrX > hipMidX && rWrX > hipMidX) || (lWrX < hipMidX && rWrX < hipMidX)
+        val narrowWristX = wristSpanNorm < 0.56f
+        val bothNearHipHeight = abs(lWrY - hipMidY) <= torsoScale * 0.45f &&
+            abs(rWrY - hipMidY) <= torsoScale * 0.45f
+        val leftBehind = isArmTuckedBehindHip2dJvm(lShX, lShY, lElbX, lElbY, lWrX, lWrY, hipMidX, torsoScale)
+        val rightBehind = isArmTuckedBehindHip2dJvm(rShX, rShY, rElbX, rElbY, rWrX, rWrY, hipMidX, torsoScale)
+        val occluded = allowOcclusionFallback && lWrConf.isFinite() && rWrConf.isFinite() &&
+            ((lWrConf < 0.65f && rWrConf >= 0.78f) || (rWrConf < 0.65f && lWrConf >= 0.78f))
+        return bothSameSide && narrowWristX && bothNearHipHeight && (leftBehind || rightBehind || occluded)
+    }
+
+    fun resolveStudioOnnxMoveDirect(inDirect: ByteBuffer): Int {
+        if (!inDirect.isDirect || inDirect.order() != ByteOrder.LITTLE_ENDIAN || inDirect.capacity() < STUDIO_MOVE_IN_BYTES) {
+            return -3
+        }
+        if (isNativeLoaded.get()) {
+            return nativeResolveStudioOnnxMoveDirect(inDirect)
+        }
+        val s = trickFactorJvmScratch.get() ?: return 0
+        val cycleDtMs = inDirect.getLong(0)
+        val fallbackMove = inDirect.getInt(8)
+        val flags = inDirect.getInt(12)
+        val hasRope = (flags and 2) != 0
+        val hasArm = (flags and 4) != 0
+        val hasLeg = (flags and 8) != 0
+        if (hasRope) {
+            for (i in 0 until 3) s.ropeLogits[i] = inDirect.getFloat(16 + i * 4)
+        }
+        if (hasArm) {
+            for (i in 0 until 4) s.armLogits[i] = inDirect.getFloat(28 + i * 4)
+        }
+        if (hasLeg) {
+            for (i in 0 until 5) s.legLogits[i] = inDirect.getFloat(44 + i * 4)
+        }
+        return resolveStudioOnnxMoveJvm(
+            fallbackMoveOrdinal = fallbackMove,
+            cycleDtMs = cycleDtMs,
+            isDegradedFallback = (flags and 1) != 0,
+            ropeMultLogits = if (hasRope) s.ropeLogits else null,
+            armLogits = if (hasArm) s.armLogits else null,
+            legLogits = if (hasLeg) s.legLogits else null
+        )
+    }
+
+    fun resolveStudioOnnxMove(
+        fallbackMoveOrdinal: Int,
+        cycleDtMs: Long,
+        isDegradedFallback: Boolean,
+        ropeMultLogits: FloatArray?,
+        armLogits: FloatArray?,
+        legLogits: FloatArray?
+    ): Int {
+        if (isNativeLoaded.get()) {
+            val buf = studioMoveScratchDirect.get()
+            if (buf != null) {
+                var flags = 0
+                if (isDegradedFallback) flags = flags or 1
+                if (ropeMultLogits != null && ropeMultLogits.size >= 3) {
+                    flags = flags or 2
+                    for (i in 0 until 3) buf.putFloat(16 + i * 4, ropeMultLogits[i])
+                }
+                if (armLogits != null && armLogits.size >= 4) {
+                    flags = flags or 4
+                    for (i in 0 until 4) buf.putFloat(28 + i * 4, armLogits[i])
+                }
+                if (legLogits != null && legLogits.size >= 5) {
+                    flags = flags or 8
+                    for (i in 0 until 5) buf.putFloat(44 + i * 4, legLogits[i])
+                }
+                buf.putLong(0, cycleDtMs)
+                buf.putInt(8, fallbackMoveOrdinal)
+                buf.putInt(12, flags)
+                buf.putLong(64, 0L)
+                val res = nativeResolveStudioOnnxMoveDirect(buf)
+                if (res >= 0) return res
+            }
+        }
+        return resolveStudioOnnxMoveJvm(
+            fallbackMoveOrdinal, cycleDtMs, isDegradedFallback,
+            ropeMultLogits, armLogits, legLogits
+        )
+    }
+
+    private fun resolveStudioOnnxMoveJvm(
+        fallbackMoveOrdinal: Int,
+        cycleDtMs: Long,
+        isDegradedFallback: Boolean,
+        ropeMultLogits: FloatArray?,
+        armLogits: FloatArray?,
+        legLogits: FloatArray?
+    ): Int {
+        val rawFb = if (fallbackMoveOrdinal in 0..18) fallbackMoveOrdinal else 0
+        val tooShortMulti = (cycleDtMs in 1L..579L && rawFb == 5) ||
+            (cycleDtMs in 1L..489L && (rawFb == 4 || rawFb == 10))
+        val safeFallback = if (tooShortMulti) 0 else rawFb
+        if (isDegradedFallback) return safeFallback
+
+        val allowTu = cycleDtMs >= 580L
+        val allowDu = cycleDtMs >= 490L
+        if (ropeMultLogits != null && ropeMultLogits.size >= 3) {
+            val r0 = if (ropeMultLogits[0].isFinite()) ropeMultLogits[0] else 0f
+            val r1 = if (ropeMultLogits[1].isFinite()) ropeMultLogits[1] else 0f
+            val r2 = if (ropeMultLogits[2].isFinite()) ropeMultLogits[2] else 0f
+            if (allowTu && r2 > 1.2f && r2 >= r1 && r2 >= r0) return 5
+            if (allowDu && r1 > 1.0f && r1 >= r0) return 4
+        }
+        if (safeFallback == 0) return 0
+
+        if (armLogits != null && armLogits.size >= 4) {
+            val a0 = if (armLogits[0].isFinite()) armLogits[0] else 0f
+            val a1 = if (armLogits[1].isFinite()) armLogits[1] else 0f
+            val a2 = if (armLogits[2].isFinite()) armLogits[2] else 0f
+            val a3 = if (armLogits[3].isFinite()) armLogits[3] else 0f
+            val crossLogit = max(a1, a2)
+            if (crossLogit > 1.1f && crossLogit >= a0 && crossLogit >= a3) {
+                if (safeFallback == 8) return 8
+                if (safeFallback == 3 || safeFallback == 10) return safeFallback
+            }
+            if (a3 > 1.1f && a3 >= a0 && safeFallback == 7) return 7
+        }
+
+        if (legLogits != null && legLogits.size >= 5) {
+            var bestIdx = 0
+            var bestVal = if (legLogits[0].isFinite()) legLogits[0] else 0f
+            for (k in 1..4) {
+                val v = if (legLogits[k].isFinite()) legLogits[k] else Float.NEGATIVE_INFINITY
+                if (v > bestVal) {
+                    bestVal = v
+                    bestIdx = k
+                }
+            }
+            if (bestIdx != 0 && bestVal > 1.1f) {
+                val candidate = when (bestIdx) {
+                    1 -> 1
+                    2 -> 6
+                    3 -> 2
+                    4 -> 11
+                    else -> 0
+                }
+                if (candidate == safeFallback) return candidate
+            }
+        }
+        return safeFallback
+    }
+
+    fun resolveTrickFactorizedDirect(inDirect: ByteBuffer, outDirect: ByteBuffer): Boolean {
+        if (!inDirect.isDirect || !outDirect.isDirect) return false
+        if (inDirect.order() != ByteOrder.LITTLE_ENDIAN || outDirect.order() != ByteOrder.LITTLE_ENDIAN) {
+            return false
+        }
+        if (inDirect.capacity() < TRICK_FACTOR_IN_BYTES || outDirect.capacity() < TRICK_FACTOR_OUT_BYTES) {
+            return false
+        }
+        if (inDirect === outDirect) return false
+        if (isNativeLoaded.get()) {
+            return nativeResolveTrickFactorizedDirect(inDirect, outDirect) == 1
+        }
+        val s = trickFactorJvmScratch.get() ?: return false
+        return resolveTrickFactorizedJvm(inDirect, outDirect, s)
+    }
+
+    private fun trickSigmoidJvm(x: Float): Float {
+        if (!x.isFinite()) return 0.5f
+        val clamped = x.coerceIn(-12f, 12f)
+        return (1.0 / (1.0 + exp(-clamped.toDouble()))).toFloat()
+    }
+
+    private fun trickSanitizeLogitJvm(v: Float): Float =
+        if (v.isFinite()) v.coerceIn(-5f, 5f) else 0f
+
+    private fun trickArgmaxJvm(arr: FloatArray, len: Int): Int {
+        var best = 0
+        var bestVal = if (arr[0].isFinite()) arr[0] else Float.NEGATIVE_INFINITY
+        for (i in 1 until len) {
+            val v = arr[i]
+            if (v.isFinite() && v > bestVal) {
+                bestVal = v
+                best = i
+            }
+        }
+        return best
+    }
+
+    private fun resolveTrickFactorizedJvm(
+        inDirect: ByteBuffer,
+        outDirect: ByteBuffer,
+        s: TrickFactorJvmScratch
+    ): Boolean {
+        val flightMs = inDirect.getLong(TRICK_FACTOR_IN_FLIGHT_MS_OFFSET)
+        val jumpGapMs = inDirect.getLong(TRICK_FACTOR_IN_JUMP_GAP_MS_OFFSET)
+        val jumpAmp = inDirect.getFloat(TRICK_FACTOR_IN_JUMP_AMP_OFFSET)
+        val rollingAmp = inDirect.getFloat(TRICK_FACTOR_IN_ROLLING_AMP_OFFSET)
+        val audioBursts = inDirect.getInt(TRICK_FACTOR_IN_AUDIO_BURSTS_OFFSET)
+        val visualPasses = inDirect.getInt(TRICK_FACTOR_IN_VISUAL_PASSES_OFFSET)
+        val flags = inDirect.getInt(TRICK_FACTOR_IN_FLAGS_OFFSET)
+        val neuralRopeIdx = inDirect.getInt(TRICK_FACTOR_IN_NEURAL_ROPE_IDX_OFFSET)
+        val neuralRopeLogit = inDirect.getFloat(TRICK_FACTOR_IN_NEURAL_ROPE_LOGIT_OFFSET)
+
+        val hadCross = (flags and (1 shl 0)) != 0
+        val hadHighKnee = (flags and (1 shl 1)) != 0
+        val hadToad = (flags and (1 shl 2)) != 0
+        val hadSideSwing = (flags and (1 shl 3)) != 0
+        val hadHeelToe = (flags and (1 shl 4)) != 0
+        val hadBoxer = (flags and (1 shl 5)) != 0
+        val hadSkiers = (flags and (1 shl 6)) != 0
+        val hadEb = (flags and (1 shl 7)) != 0
+        val hadMicRelease = (flags and (1 shl 8)) != 0
+        val cadenceDropped = (flags and (1 shl 9)) != 0
+        val neuralReady = (flags and (1 shl 10)) != 0
+        val hasRopeLogits = (flags and (1 shl 11)) != 0
+        val hasArmLogits = (flags and (1 shl 12)) != 0
+        val hasLegLogits = (flags and (1 shl 13)) != 0
+
+        val multiPass = max(audioBursts, visualPasses)
+        val safeAmp = if (jumpAmp.isFinite() && jumpAmp > 0f) jumpAmp else 0f
+        val safeBase = if (rollingAmp.isFinite()) max(rollingAmp, 0.06f) else 0.08f
+        val rawRatio = safeAmp / safeBase
+        val ampRatio = if (rawRatio.isFinite()) rawRatio else 0f
+
+        var loSingle = 0.4f
+        var loDouble = -1.6f
+        var loTriple = -2.6f
+        if (flightMs >= 240L) {
+            loDouble += ((flightMs - 240L).toFloat() / 90f).coerceIn(0f, 1.8f)
+        }
+        if (ampRatio >= 1.38f) {
+            loDouble += ((ampRatio - 1.38f) * 2.4f).coerceIn(0f, 1.8f)
+        }
+        if (multiPass >= 2) {
+            loDouble += 1.6f
+            loSingle -= 0.8f
+        }
+        if (flightMs >= 460L) {
+            loTriple += ((flightMs - 460L).toFloat() / 80f).coerceIn(0f, 2.2f)
+        }
+        if (ampRatio >= 1.85f) {
+            loTriple += ((ampRatio - 1.85f) * 2.5f).coerceIn(0f, 2.0f)
+        }
+        if (multiPass >= 3) {
+            loTriple += 2.2f
+            loDouble -= 0.4f
+        }
+        if (neuralReady && hasRopeLogits) {
+            val r0 = inDirect.getFloat(TRICK_FACTOR_IN_ROPE_LOGITS_OFFSET)
+            val r1 = inDirect.getFloat(TRICK_FACTOR_IN_ROPE_LOGITS_OFFSET + 4)
+            val r2 = inDirect.getFloat(TRICK_FACTOR_IN_ROPE_LOGITS_OFFSET + 8)
+            loSingle += (if (r0.isFinite()) r0.coerceIn(-4f, 4f) else 0f) * 0.45f
+            loDouble += (if (r1.isFinite()) r1.coerceIn(-4f, 4f) else 0f) * 0.65f
+            loTriple += (if (r2.isFinite()) r2.coerceIn(-4f, 4f) else 0f) * 0.70f
+        }
+        s.multLogOdds[0] = loSingle
+        s.multLogOdds[1] = loDouble
+        s.multLogOdds[2] = loTriple
+
+        val multFactor = classifyMultiplicityJvm(
+            flightMs, jumpAmp, rollingAmp, multiPass, neuralReady, neuralRopeIdx, neuralRopeLogit
+        )
+        val isTripleUnder = multFactor == 2 && (jumpGapMs <= 0L || jumpGapMs >= 580L) && flightMs >= 420L
+        val isDoubleUnder = !isTripleUnder && multFactor == 1 &&
+            (jumpGapMs <= 0L || jumpGapMs >= 490L || flightMs >= 300L)
+
+        s.armLogOdds[0] = 0.25f
+        s.armLogOdds[1] = -1.40f
+        s.armLogOdds[2] = -1.60f
+        s.armLogOdds[3] = -1.50f
+        s.armLogOdds[4] = -1.80f
+        if (hadCross) s.armLogOdds[1] += 3.10f
+        if (hadEb) s.armLogOdds[2] += 3.50f
+        if (hadSideSwing && !hadEb) s.armLogOdds[3] += 2.95f
+        if (hadToad) s.armLogOdds[4] += 3.80f
+        if (neuralReady && hasArmLogits) {
+            val nOpen = trickSanitizeLogitJvm(inDirect.getFloat(TRICK_FACTOR_IN_ARM_LOGITS_OFFSET))
+            val nCross = trickSanitizeLogitJvm(inDirect.getFloat(TRICK_FACTOR_IN_ARM_LOGITS_OFFSET + 4))
+            val nEb = trickSanitizeLogitJvm(inDirect.getFloat(TRICK_FACTOR_IN_ARM_LOGITS_OFFSET + 8))
+            val nSide = trickSanitizeLogitJvm(inDirect.getFloat(TRICK_FACTOR_IN_ARM_LOGITS_OFFSET + 12))
+            s.armLogOdds[0] += nOpen * 0.40f
+            if (hadCross || hadEb) s.armLogOdds[1] += max(nCross, nEb) * 1.35f
+            if (hadEb) s.armLogOdds[2] += nEb * 1.15f
+            if (hadSideSwing && !hadEb) s.armLogOdds[3] += nSide * 1.25f
+        }
+        val armFactor = trickArgmaxJvm(s.armLogOdds, 5)
+
+        s.legLogOdds[0] = 0.25f
+        s.legLogOdds[1] = -1.30f
+        s.legLogOdds[2] = -1.40f
+        s.legLogOdds[3] = -1.45f
+        s.legLogOdds[4] = -1.45f
+        if (hadBoxer) s.legLogOdds[1] += 2.60f
+        if (hadHighKnee) s.legLogOdds[2] += 2.85f
+        if (hadHeelToe) s.legLogOdds[3] += 3.00f
+        if (hadSkiers) s.legLogOdds[4] += 2.75f
+        if (neuralReady && hasLegLogits) {
+            s.legLogOdds[0] += trickSanitizeLogitJvm(inDirect.getFloat(TRICK_FACTOR_IN_LEG_LOGITS_OFFSET)) * 0.40f
+            if (hadBoxer) s.legLogOdds[1] += trickSanitizeLogitJvm(inDirect.getFloat(TRICK_FACTOR_IN_LEG_LOGITS_OFFSET + 4)) * 1.25f
+            if (hadHighKnee) s.legLogOdds[2] += trickSanitizeLogitJvm(inDirect.getFloat(TRICK_FACTOR_IN_LEG_LOGITS_OFFSET + 8)) * 1.30f
+            if (hadHeelToe) s.legLogOdds[3] += trickSanitizeLogitJvm(inDirect.getFloat(TRICK_FACTOR_IN_LEG_LOGITS_OFFSET + 12)) * 1.35f
+            if (hadSkiers) s.legLogOdds[4] += trickSanitizeLogitJvm(inDirect.getFloat(TRICK_FACTOR_IN_LEG_LOGITS_OFFSET + 16)) * 1.30f
+        }
+        val legFactor = trickArgmaxJvm(s.legLogOdds, 5)
+
+        s.relLogOdds[0] = 0.50f
+        s.relLogOdds[1] = -1.80f
+        if (hadMicRelease) {
+            s.relLogOdds[1] += 2.40f
+            if (cadenceDropped || audioBursts == 0) s.relLogOdds[1] += 1.20f
+        }
+        val relFactor = trickArgmaxJvm(s.relLogOdds, 2)
+        val isMicRelease = relFactor == 1
+
+        var top1Move = 0
+        var top1Conf = 0.40f
+        var top2Move = 0
+        var top2Conf = 0.40f
+
+        val anyCross = hadEb || hadCross
+        for (step in 0 until 10) {
+            var mv = -1
+            var rawScore = 0f
+            when (step) {
+                0 -> if (isTripleUnder) { mv = 5; rawScore = max(0.94f, trickSigmoidJvm(s.multLogOdds[2])) }
+                1 -> if (isDoubleUnder && anyCross) {
+                    val duSc = max(0.90f, min(trickSigmoidJvm(s.multLogOdds[1]), 0.98f))
+                    mv = 10; rawScore = max(0.92f, duSc + 0.015f)
+                }
+                2 -> if (isDoubleUnder) { mv = 4; rawScore = max(0.90f, min(trickSigmoidJvm(s.multLogOdds[1]), 0.98f)) }
+                3 -> if (hadToad) { mv = 8; rawScore = max(0.88f, trickSigmoidJvm(s.armLogOdds[4])) }
+                4 -> if (hadEb) { mv = 3; rawScore = max(0.88f, trickSigmoidJvm(s.armLogOdds[2])) }
+                else if (hadCross) { mv = 3; rawScore = max(0.86f, trickSigmoidJvm(s.armLogOdds[1])) }
+                5 -> if (hadSideSwing) { mv = 7; rawScore = max(0.82f, trickSigmoidJvm(s.armLogOdds[3])) }
+                6 -> if (hadHeelToe) { mv = 2; rawScore = max(0.80f, trickSigmoidJvm(s.legLogOdds[3])) }
+                7 -> if (hadHighKnee) { mv = 6; rawScore = max(0.78f, trickSigmoidJvm(s.legLogOdds[2])) }
+                8 -> if (hadSkiers) { mv = 11; rawScore = max(0.76f, trickSigmoidJvm(s.legLogOdds[4])) }
+                9 -> if (hadBoxer) { mv = 1; rawScore = max(0.74f, trickSigmoidJvm(s.legLogOdds[1])) }
+            }
+            if (mv >= 0) {
+                val sc = if (rawScore.isFinite()) rawScore.coerceIn(0f, 0.99f) else 0f
+                if (sc > top1Conf) {
+                    top2Move = top1Move
+                    top2Conf = top1Conf
+                    top1Move = mv
+                    top1Conf = sc
+                } else if (sc > top2Conf || top2Move == top1Move) {
+                    top2Move = mv
+                    top2Conf = sc
+                }
+            }
+        }
+
+        outDirect.putInt(TRICK_FACTOR_OUT_TOP1_MOVE_OFFSET, top1Move)
+        outDirect.putFloat(TRICK_FACTOR_OUT_TOP1_CONF_OFFSET, top1Conf)
+        outDirect.putInt(TRICK_FACTOR_OUT_TOP2_MOVE_OFFSET, top2Move)
+        outDirect.putFloat(TRICK_FACTOR_OUT_TOP2_CONF_OFFSET, top2Conf)
+        outDirect.putInt(TRICK_FACTOR_OUT_ARM_FACTOR_OFFSET, armFactor)
+        outDirect.putInt(TRICK_FACTOR_OUT_LEG_FACTOR_OFFSET, legFactor)
+        outDirect.putInt(TRICK_FACTOR_OUT_MULT_FACTOR_OFFSET, multFactor)
+        outDirect.putInt(TRICK_FACTOR_OUT_RELEASE_FACTOR_OFFSET, relFactor)
+        var outFlags = 0
+        if (isDoubleUnder) outFlags = outFlags or 1
+        if (isTripleUnder) outFlags = outFlags or 2
+        if (isMicRelease) outFlags = outFlags or 4
+        outDirect.putInt(TRICK_FACTOR_OUT_FLAGS_OFFSET, outFlags)
+        for (i in 0 until 5) outDirect.putFloat(TRICK_FACTOR_OUT_ARM_LOG_ODDS_OFFSET + i * 4, s.armLogOdds[i])
+        for (i in 0 until 5) outDirect.putFloat(TRICK_FACTOR_OUT_LEG_LOG_ODDS_OFFSET + i * 4, s.legLogOdds[i])
+        for (i in 0 until 3) outDirect.putFloat(TRICK_FACTOR_OUT_MULT_LOG_ODDS_OFFSET + i * 4, s.multLogOdds[i])
+        for (i in 0 until 2) outDirect.putFloat(TRICK_FACTOR_OUT_REL_LOG_ODDS_OFFSET + i * 4, s.relLogOdds[i])
+        return true
+    }
+
+    // =========================================================================
+    // v10-M3 Priority 3: SessionConsensusGate & Online ModeDecoder SSoT
+    // =========================================================================
+    const val CONSENSUS_FEAT8_STRIDE = 8
+    const val CONSENSUS_SPLIT_PARAMS_BYTES = 40
+    const val CONSENSUS_PEAK_PARAMS_BYTES = 56
+
+    const val MODE_DECODER_STATE_BYTES = 96
+    const val MODE_DECODER_IN_BYTES = 40
+    const val MODE_DECODER_OUT_BYTES = 40
+    private const val MODE_DECODER_STATE_MAGIC = 0x4D444543
+
+    const val DECODER_EVENT_NONE = 0
+    const val DECODER_EVENT_JUMP = 1
+    const val DECODER_EVENT_TRIP = 2
+
+    const val DECODER_SOURCE_VISION = 0
+    const val DECODER_SOURCE_AUDIO = 1
+    const val DECODER_SOURCE_FUSED = 2
+
+    private val peakSelectScoresDirect: ThreadLocal<ByteBuffer?> = ThreadLocal()
+    private val peakSelectTsDirect: ThreadLocal<ByteBuffer?> = ThreadLocal()
+    private val peakSelectOutDirect: ThreadLocal<ByteBuffer?> = ThreadLocal()
+
+    private fun consensusFeatAt(feat8Buf: ByteBuffer, frameIdx: Int, slot: Int): Float =
+        feat8Buf.getFloat((frameIdx * CONSENSUS_FEAT8_STRIDE + slot) * 4)
+
+    private fun consensusAudioSupportDirect(feat8Buf: ByteBuffer, frameIdx: Int): Boolean {
+        val ch16 = consensusFeatAt(feat8Buf, frameIdx, 6)
+        val ch17 = consensusFeatAt(feat8Buf, frameIdx, 7)
+        return ch16.isFinite() && ch17.isFinite() && ch16.toDouble() >= 0.60 && ch17.toDouble() >= 1.50
+    }
+
+    private fun consensusDeltaDirect(feat8Buf: ByteBuffer, idxA: Int, idxB: Int): Double {
+        var result = 0.0
+        for (slot in 0..2) {
+            val va = consensusFeatAt(feat8Buf, idxA, slot)
+            val vb = consensusFeatAt(feat8Buf, idxB, slot)
+            if (!va.isFinite() || !vb.isFinite()) return 0.0
+            val d = abs(va.toDouble() - vb.toDouble())
+            if (d > result) result = d
+        }
+        return result
+    }
+
+    private fun consensusIdleDirect(
+        feat8Buf: ByteBuffer,
+        i: Int,
+        start: Int,
+        end: Int,
+        threshold: Double
+    ): Boolean {
+        if (consensusAudioSupportDirect(feat8Buf, i)) return false
+        if (end - start == 1) return 0.0 < threshold
+        val d = when (i) {
+            start -> consensusDeltaDirect(feat8Buf, i, i + 1)
+            end - 1 -> consensusDeltaDirect(feat8Buf, i - 1, i)
+            else -> min(consensusDeltaDirect(feat8Buf, i - 1, i), consensusDeltaDirect(feat8Buf, i, i + 1))
+        }
+        return d < threshold
+    }
+
+    private fun consensusAppendRangeDirect(
+        outRangesDirect: ByteBuffer,
+        sessionCount: Int,
+        maxSessions: Int,
+        start: Int,
+        end: Int
+    ): Int {
+        if (start >= end || sessionCount >= maxSessions) return sessionCount
+        outRangesDirect.putInt(sessionCount * 8, start)
+        outRangesDirect.putInt(sessionCount * 8 + 4, end)
+        return sessionCount + 1
+    }
+
+    private fun consensusSplitIdleDirect(
+        feat8Buf: ByteBuffer,
+        start: Int,
+        end: Int,
+        minActivityDelta: Double,
+        minIdleFrames: Int,
+        outRangesDirect: ByteBuffer,
+        initialCount: Int,
+        maxSessions: Int
+    ): Int {
+        var cnt = initialCount
+        if (end - start < minIdleFrames) {
+            return consensusAppendRangeDirect(outRangesDirect, cnt, maxSessions, start, end)
+        }
+        var current = start
+        var i = start
+        while (i < end) {
+            if (!consensusIdleDirect(feat8Buf, i, start, end, minActivityDelta)) {
+                i++
+                continue
+            }
+            val runStart = i++
+            while (i < end && consensusIdleDirect(feat8Buf, i, start, end, minActivityDelta)) i++
+            if (i - runStart >= minIdleFrames) {
+                cnt = consensusAppendRangeDirect(outRangesDirect, cnt, maxSessions, current, runStart)
+                current = i
+            }
+        }
+        return consensusAppendRangeDirect(outRangesDirect, cnt, maxSessions, current, end)
+    }
+
+    private fun consensusSplitConfDirect(
+        feat8Buf: ByteBuffer,
+        start: Int,
+        end: Int,
+        minPoseConf: Double,
+        minLowConfFrames: Int,
+        minActivityDelta: Double,
+        minIdleFrames: Int,
+        outRangesDirect: ByteBuffer,
+        initialCount: Int,
+        maxSessions: Int
+    ): Int {
+        var cnt = initialCount
+        var current = start
+        var i = start
+        while (i < end) {
+            val c0 = consensusFeatAt(feat8Buf, i, 5)
+            if (c0.isFinite() && c0.toDouble() >= minPoseConf) {
+                i++
+                continue
+            }
+            val runStart = i++
+            while (i < end) {
+                val ck = consensusFeatAt(feat8Buf, i, 5)
+                if (ck.isFinite() && ck.toDouble() >= minPoseConf) break
+                i++
+            }
+            if (i - runStart >= minLowConfFrames) {
+                cnt = consensusSplitIdleDirect(
+                    feat8Buf, current, runStart, minActivityDelta, minIdleFrames,
+                    outRangesDirect, cnt, maxSessions
+                )
+                current = i
+            }
+        }
+        return consensusSplitIdleDirect(
+            feat8Buf, current, end, minActivityDelta, minIdleFrames,
+            outRangesDirect, cnt, maxSessions
+        )
+    }
+
+    const val MAX_CONSENSUS_FRAMES = 200_000
+
+    fun consensusProminenceDirect(
+        feat8Direct: ByteBuffer,
+        start: Int,
+        end: Int,
+        slot: Int
+    ): Double {
+        if (!feat8Direct.isDirect || feat8Direct.order() != ByteOrder.LITTLE_ENDIAN ||
+            start < 0 || start >= end || slot !in 0 until CONSENSUS_FEAT8_STRIDE ||
+            feat8Direct.capacity().toLong() < end.toLong() * CONSENSUS_FEAT8_STRIDE.toLong() * 4L
+        ) {
+            return 0.0
+        }
+        for (i in start until end) {
+            if (!consensusFeatAt(feat8Direct, i, slot).isFinite()) return 0.0
+        }
+        var minIndex = start
+        var maxIndex = start
+        for (i in start + 1 until end) {
+            val v = consensusFeatAt(feat8Direct, i, slot)
+            if (v < consensusFeatAt(feat8Direct, minIndex, slot)) minIndex = i
+            if (v > consensusFeatAt(feat8Direct, maxIndex, slot)) maxIndex = i
+        }
+        var result = 0.0
+        for (kind in 0..1) {
+            val index = if (kind == 0) minIndex else maxIndex
+            if (index > start && index < end - 1) {
+                var left = if (kind == 0) Double.NEGATIVE_INFINITY else Double.POSITIVE_INFINITY
+                var right = left
+                for (i in start until end) {
+                    val v = consensusFeatAt(feat8Direct, i, slot).toDouble()
+                    if (i < index) left = if (kind == 0) max(left, v) else min(left, v)
+                    else if (i > index) right = if (kind == 0) max(right, v) else min(right, v)
+                }
+                val value = consensusFeatAt(feat8Direct, index, slot).toDouble()
+                val p = if (kind == 0) min(left - value, right - value) else min(value - left, value - right)
+                if (p > result) result = p
+            }
+        }
+        return if (result.isFinite()) result else 0.0
+    }
+
+    fun sessionConsensusSplitDirect(
+        tsMsDirect: ByteBuffer,
+        feat8Direct: ByteBuffer,
+        frameCount: Int,
+        paramsDirect: ByteBuffer,
+        outRangesDirect: ByteBuffer
+    ): Int {
+        if (frameCount < 0 || frameCount > MAX_CONSENSUS_FRAMES) return -3
+        if (!tsMsDirect.isDirect || !feat8Direct.isDirect || !paramsDirect.isDirect || !outRangesDirect.isDirect) {
+            return -1
+        }
+        if (tsMsDirect.order() != ByteOrder.LITTLE_ENDIAN ||
+            feat8Direct.order() != ByteOrder.LITTLE_ENDIAN ||
+            paramsDirect.order() != ByteOrder.LITTLE_ENDIAN ||
+            outRangesDirect.order() != ByteOrder.LITTLE_ENDIAN
+        ) {
+            return -3
+        }
+        if (paramsDirect.capacity() < CONSENSUS_SPLIT_PARAMS_BYTES) return -3
+        if (outRangesDirect === tsMsDirect || outRangesDirect === feat8Direct || outRangesDirect === paramsDirect) {
+            return -5
+        }
+        val maxGapMs = paramsDirect.getLong(0)
+        val minPoseConf = paramsDirect.getDouble(8)
+        val minActivityDelta = paramsDirect.getDouble(16)
+        val minLowConfFrames = paramsDirect.getInt(24)
+        val minIdleFrames = paramsDirect.getInt(28)
+        val flags = paramsDirect.getInt(32)
+        val useFeatures = (flags and 1) != 0
+        if (maxGapMs <= 0L || minLowConfFrames <= 0 || minIdleFrames <= 0) return -3
+        if (useFeatures && (!minPoseConf.isFinite() || !minActivityDelta.isFinite())) return -3
+        if (frameCount == 0) return 0
+
+        val reqTs = frameCount.toLong() * 8L
+        val reqFeat = frameCount.toLong() * 32L
+        if (tsMsDirect.capacity().toLong() < reqTs ||
+            feat8Direct.capacity().toLong() < reqFeat ||
+            outRangesDirect.capacity().toLong() < reqTs
+        ) {
+            return -3
+        }
+        if (isNativeLoaded.get()) {
+            return nativeSessionConsensusSplitDirect(tsMsDirect, feat8Direct, frameCount, paramsDirect, outRangesDirect)
+        }
+        var sessionCount = 0
+        var start = 0
+        var i = 1
+        while (i <= frameCount) {
+            var boundary = i == frameCount
+            if (!boundary) {
+                val previous = tsMsDirect.getLong((i - 1) * 8)
+                val current = tsMsDirect.getLong(i * 8)
+                boundary = current <= previous ||
+                    (previous <= Long.MAX_VALUE - maxGapMs && current > previous + maxGapMs)
+            }
+            if (boundary) {
+                sessionCount = if (!useFeatures) {
+                    consensusAppendRangeDirect(outRangesDirect, sessionCount, frameCount, start, i)
+                } else {
+                    consensusSplitConfDirect(
+                        feat8Direct, start, i, minPoseConf, minLowConfFrames,
+                        minActivityDelta, minIdleFrames, outRangesDirect, sessionCount, frameCount
+                    )
+                }
+                start = i
+            }
+            i++
+        }
+        return sessionCount
+    }
+
+    fun sessionConsensusEvalPeakDirect(
+        feat8Direct: ByteBuffer,
+        windowLen: Int,
+        paramsDirect: ByteBuffer
+    ): Int {
+        if (windowLen < 0 || windowLen > MAX_CONSENSUS_FRAMES) return -3
+        if (!feat8Direct.isDirect || !paramsDirect.isDirect) return -1
+        if (feat8Direct.order() != ByteOrder.LITTLE_ENDIAN || paramsDirect.order() != ByteOrder.LITTLE_ENDIAN) {
+            return -3
+        }
+        if (paramsDirect.capacity() < CONSENSUS_PEAK_PARAMS_BYTES) return -3
+        if (feat8Direct === paramsDirect) return -5
+        if (windowLen < 3) return 0
+        val reqFeat = windowLen.toLong() * 32L
+        if (feat8Direct.capacity().toLong() < reqFeat) return -3
+        if (isNativeLoaded.get()) {
+            return nativeSessionConsensusEvalPeakDirect(feat8Direct, windowLen, paramsDirect)
+        }
+        val modelScore = paramsDirect.getDouble(0)
+        val minModelScore = paramsDirect.getDouble(8)
+        val minKinematicLift = paramsDirect.getDouble(16)
+        val minHipLift = paramsDirect.getDouble(24)
+        val minDistalConf = paramsDirect.getDouble(32)
+        val minWristActivity = paramsDirect.getDouble(40)
+        val flags = paramsDirect.getInt(48)
+        val allowAudioBypass = (flags and 1) != 0
+        val kinematicOnly = (flags and 2) != 0
+
+        if (!minKinematicLift.isFinite() || !minHipLift.isFinite() || !minDistalConf.isFinite()) return 0
+        if (!kinematicOnly) {
+            if (!modelScore.isFinite() || !minModelScore.isFinite() || !minWristActivity.isFinite()) return 0
+            if (modelScore < minModelScore) return 0
+        }
+
+        var confSum = 0.0
+        var audio = false
+        for (i in 0 until windowLen) {
+            val c0 = consensusFeatAt(feat8Direct, i, 0)
+            val c2 = consensusFeatAt(feat8Direct, i, 1)
+            val c3 = consensusFeatAt(feat8Direct, i, 2)
+            val c15 = consensusFeatAt(feat8Direct, i, 5)
+            if (!c0.isFinite() || !c2.isFinite() || !c3.isFinite() || !c15.isFinite()) return 0
+            if (!kinematicOnly) {
+                val c16 = consensusFeatAt(feat8Direct, i, 6)
+                val c17 = consensusFeatAt(feat8Direct, i, 7)
+                if (!c16.isFinite() || !c17.isFinite()) return 0
+                if (minWristActivity > 0.0) {
+                    val c10 = consensusFeatAt(feat8Direct, i, 3)
+                    val c11 = consensusFeatAt(feat8Direct, i, 4)
+                    if (!c10.isFinite() || !c11.isFinite()) return 0
+                }
+                if (c16.toDouble() >= 0.60 && c17.toDouble() >= 1.50) audio = true
+            }
+            confSum += c15.toDouble()
+        }
+        if (confSum / windowLen.toDouble() < minDistalConf) return 0
+        if (consensusProminenceDirect(feat8Direct, 0, windowLen, 0) < minHipLift) return 0
+        val promL = consensusProminenceDirect(feat8Direct, 0, windowLen, 1)
+        val promR = consensusProminenceDirect(feat8Direct, 0, windowLen, 2)
+        if (max(promL, promR) < minKinematicLift) return 0
+        if (kinematicOnly) return 1
+
+        if (allowAudioBypass && audio) return 1
+        if (min(promL, promR) < minKinematicLift * 0.55) return 0
+        if (minWristActivity > 0.0) {
+            val maxWrist = max(
+                consensusProminenceDirect(feat8Direct, 0, windowLen, 3),
+                consensusProminenceDirect(feat8Direct, 0, windowLen, 4)
+            )
+            if (maxWrist < minWristActivity) return 0
+        }
+        return 1
+    }
+
+    private fun saturatingSubLong(a: Long, b: Long): Long {
+        val diff = a - b
+        if (((a xor b) and (a xor diff)) < 0L) {
+            return if (a >= 0L) Long.MAX_VALUE else Long.MIN_VALUE
+        }
+        return diff
+    }
+
+    fun modeDecoderOnlineStepDirect(
+        stateDirect: ByteBuffer,
+        inDirect: ByteBuffer,
+        outDirect: ByteBuffer
+    ): Boolean {
+        if (!stateDirect.isDirect || !inDirect.isDirect || !outDirect.isDirect) return false
+        if (stateDirect.order() != ByteOrder.LITTLE_ENDIAN ||
+            inDirect.order() != ByteOrder.LITTLE_ENDIAN ||
+            outDirect.order() != ByteOrder.LITTLE_ENDIAN
+        ) {
+            return false
+        }
+        if (stateDirect.capacity() < MODE_DECODER_STATE_BYTES ||
+            inDirect.capacity() < MODE_DECODER_IN_BYTES ||
+            outDirect.capacity() < MODE_DECODER_OUT_BYTES
+        ) {
+            return false
+        }
+        if (stateDirect === inDirect || stateDirect === outDirect || inDirect === outDirect) {
+            return false
+        }
+        if (isNativeLoaded.get()) {
+            return nativeModeDecoderOnlineStepDirect(stateDirect, inDirect, outDirect) == 1
+        }
+        return modeDecoderOnlineStepJvm(stateDirect, inDirect, outDirect)
+    }
+
+    private fun modeDecoderOnlineStepJvm(
+        stateDirect: ByteBuffer,
+        inDirect: ByteBuffer,
+        outDirect: ByteBuffer
+    ): Boolean {
+        var lastJumpMs = Long.MIN_VALUE
+        var lastTripMs = Long.MIN_VALUE
+        var prevTs = Long.MIN_VALUE
+        var prevPrevTs = Long.MIN_VALUE
+        var airborneStartMs = -1L
+        var lastFlightMs = 0L
+        var prevProb = 0f
+        var prevPrevProb = 0f
+        var prevHipLift = 0f
+        var prevLiftMm = 0f
+        var prevPrevLiftMm = 0f
+        var prevBlocked = false
+
+        if (stateDirect.getInt(0) == MODE_DECODER_STATE_MAGIC) {
+            val stFlags = stateDirect.getInt(4)
+            lastJumpMs = stateDirect.getLong(8)
+            lastTripMs = stateDirect.getLong(16)
+            prevTs = stateDirect.getLong(24)
+            prevPrevTs = stateDirect.getLong(32)
+            airborneStartMs = stateDirect.getLong(40)
+            lastFlightMs = stateDirect.getLong(48).coerceIn(0L, 900L)
+            prevProb = sanitizeFiniteF32(stateDirect.getFloat(56), 0f)
+            prevPrevProb = sanitizeFiniteF32(stateDirect.getFloat(60), 0f)
+            prevHipLift = sanitizeFiniteF32(stateDirect.getFloat(64), 0f)
+            prevLiftMm = sanitizeFiniteF32(stateDirect.getFloat(68), 0f)
+            prevPrevLiftMm = sanitizeFiniteF32(stateDirect.getFloat(72), 0f)
+            prevBlocked = (stFlags and 1) != 0
+        }
+
+        val ts = inDirect.getLong(0)
+        val safeHipLift = sanitizeFiniteF32(inDirect.getFloat(8), 0f)
+        val rawLiftMm = inDirect.getFloat(12)
+        val safeLiftMm = if (rawLiftMm.isFinite() && rawLiftMm > 0f) flushDenormal(rawLiftMm) else 0f
+        val safeAudioZ = sanitizeFiniteF32(inDirect.getFloat(16), 0f)
+        val pJump = inDirect.getFloat(20)
+        val pActive = inDirect.getFloat(24)
+        val pTrip = inDirect.getFloat(28)
+        val inFlags = inDirect.getInt(32)
+        val isTripJerk = (inFlags and 1) != 0
+        val isWalkingStep = (inFlags and 2) != 0
+        val isDegraded = (inFlags and 4) != 0
+
+        if (prevTs != Long.MIN_VALUE &&
+            (ts <= prevTs || (prevTs <= Long.MAX_VALUE - 150L && ts > prevTs + 150L))
+        ) {
+            lastJumpMs = Long.MIN_VALUE
+            lastTripMs = Long.MIN_VALUE
+            prevProb = 0f
+            prevPrevProb = 0f
+            prevPrevTs = Long.MIN_VALUE
+            prevTs = Long.MIN_VALUE
+            prevHipLift = 0f
+            prevPrevLiftMm = 0f
+            prevLiftMm = 0f
+            prevBlocked = false
+            airborneStartMs = -1L
+        }
+
+        var eventKind = DECODER_EVENT_NONE
+        var sourceCode = DECODER_SOURCE_VISION
+        var outTsMs = 0L
+        var outSubMs = 0.0
+        var outFlightMs = 0L
+        var outConf = 0f
+        var outAmp = 0f
+
+        val pTripTriggered = (pTrip.isFinite() && pTrip >= 0.72f) || (pTrip == Float.POSITIVE_INFINITY)
+        if (isTripJerk || pTripTriggered) {
+            val emitTrip = lastTripMs == Long.MIN_VALUE || saturatingSubLong(ts, lastTripMs) > 450L
+            lastTripMs = ts
+            prevPrevProb = 0f
+            prevProb = 0f
+            prevPrevTs = Long.MIN_VALUE
+            prevTs = ts
+            prevHipLift = safeHipLift
+            prevPrevLiftMm = 0f
+            prevLiftMm = 0f
+            prevBlocked = true
+            airborneStartMs = -1L
+            if (emitTrip) {
+                eventKind = DECODER_EVENT_TRIP
+                sourceCode = DECODER_SOURCE_VISION
+                outTsMs = ts
+                outSubMs = ts.toDouble()
+                outFlightMs = 0L
+                outConf = when {
+                    pTrip.isFinite() -> pTrip.coerceIn(0.85f, 1.0f)
+                    pTrip == Float.POSITIVE_INFINITY -> 1.0f
+                    else -> 0.85f
+                }
+                outAmp = 0f
+            }
+        } else {
+            val isAirborneNow = safeHipLift > 0.08f
+            if (isAirborneNow && airborneStartMs < 0L) {
+                airborneStartMs = ts
+            } else if (!isAirborneNow && airborneStartMs >= 0L) {
+                lastFlightMs = saturatingSubLong(ts, airborneStartMs).coerceIn(40L, 900L)
+                airborneStartMs = -1L
+            }
+
+            val p = if (isDegraded) {
+                if (pJump.isFinite()) (pJump * 0.7f + if (safeAudioZ > 1.5f) 0.3f else 0f).coerceIn(0f, 1f) else Float.NaN
+            } else {
+                pJump * (0.35f + 0.65f * pActive)
+            }
+
+            if (!p.isFinite()) {
+                prevPrevProb = prevProb
+                prevProb = 0f
+                prevPrevTs = prevTs
+                prevTs = ts
+                prevHipLift = safeHipLift
+                prevPrevLiftMm = prevLiftMm
+                prevLiftMm = safeLiftMm
+            } else {
+                val inCooldown = prevTs != Long.MIN_VALUE && lastTripMs != Long.MIN_VALUE &&
+                    saturatingSubLong(prevTs, lastTripMs) <= 220L
+                val blocked = prevBlocked || isWalkingStep || inCooldown
+                val hasLift = max(prevPrevLiftMm, max(prevLiftMm, safeLiftMm)) >= 15.0f
+                val rawRefOk = prevTs != Long.MIN_VALUE &&
+                    (lastJumpMs == Long.MIN_VALUE || saturatingSubLong(prevTs, lastJumpMs) >= 100L)
+
+                if (!blocked && hasLift && prevProb >= 0.48f && prevProb >= prevPrevProb && prevProb > p && rawRefOk) {
+                    val stepMs = if (prevPrevTs != Long.MIN_VALUE && prevTs > prevPrevTs) {
+                        saturatingSubLong(prevTs, prevPrevTs).toDouble().coerceIn(5.0, 100.0)
+                    } else 33.3333
+                    val refinedMs = interpolatePeakMs(prevPrevProb, prevProb, p, prevTs.toDouble(), stepMs)
+                    val safeRefined = if (refinedMs.isFinite()) refinedMs else prevTs.toDouble()
+                    val roundedMs = Math.round(safeRefined)
+                    if (lastJumpMs == Long.MIN_VALUE || saturatingSubLong(roundedMs, lastJumpMs) >= 100L) {
+                        lastJumpMs = roundedMs
+                        eventKind = DECODER_EVENT_JUMP
+                        sourceCode = if (safeAudioZ > 1.4f && prevHipLift > 0.06f) {
+                            DECODER_SOURCE_FUSED
+                        } else if (safeAudioZ > 1.6f) {
+                            DECODER_SOURCE_AUDIO
+                        } else {
+                            DECODER_SOURCE_VISION
+                        }
+                        outTsMs = roundedMs
+                        outSubMs = safeRefined
+                        outFlightMs = lastFlightMs
+                        outConf = prevProb
+                        outAmp = max(prevHipLift, 0f)
+                    }
+                }
+                prevPrevProb = prevProb
+                prevProb = flushDenormal(p)
+                prevPrevTs = prevTs
+                prevTs = ts
+                prevHipLift = safeHipLift
+                prevPrevLiftMm = prevLiftMm
+                prevLiftMm = safeLiftMm
+                prevBlocked = isWalkingStep
+            }
+        }
+
+        stateDirect.putInt(0, MODE_DECODER_STATE_MAGIC)
+        stateDirect.putInt(4, if (prevBlocked) 1 else 0)
+        stateDirect.putLong(8, lastJumpMs)
+        stateDirect.putLong(16, lastTripMs)
+        stateDirect.putLong(24, prevTs)
+        stateDirect.putLong(32, prevPrevTs)
+        stateDirect.putLong(40, airborneStartMs)
+        stateDirect.putLong(48, lastFlightMs)
+        stateDirect.putFloat(56, prevProb)
+        stateDirect.putFloat(60, prevPrevProb)
+        stateDirect.putFloat(64, prevHipLift)
+        stateDirect.putFloat(68, prevLiftMm)
+        stateDirect.putFloat(72, prevPrevLiftMm)
+        for (off in 76 until MODE_DECODER_STATE_BYTES step 4) {
+            stateDirect.putInt(off, 0)
+        }
+
+        outDirect.putInt(0, eventKind)
+        outDirect.putInt(4, sourceCode)
+        outDirect.putLong(8, outTsMs)
+        outDirect.putDouble(16, if (outSubMs.isFinite()) outSubMs else outTsMs.toDouble())
+        outDirect.putLong(24, outFlightMs)
+        outDirect.putFloat(32, if (outConf.isFinite()) outConf else 0f)
+        outDirect.putFloat(36, if (outAmp.isFinite()) outAmp else 0f)
+        return true
+    }
+
+    fun selectPeakIndicesDirect(
+        scoresDirect: ByteBuffer,
+        tsMsDirect: ByteBuffer,
+        count: Int,
+        threshold: Float,
+        maxGapMs: Long,
+        minRefractoryMs: Long,
+        outIndicesDirect: ByteBuffer
+    ): Int {
+        if (count < 0 || count > MAX_CONSENSUS_FRAMES) return -3
+        if (!scoresDirect.isDirect || !tsMsDirect.isDirect || !outIndicesDirect.isDirect) return -1
+        if (scoresDirect.order() != ByteOrder.LITTLE_ENDIAN ||
+            tsMsDirect.order() != ByteOrder.LITTLE_ENDIAN ||
+            outIndicesDirect.order() != ByteOrder.LITTLE_ENDIAN
+        ) {
+            return -3
+        }
+        if (outIndicesDirect === scoresDirect || outIndicesDirect === tsMsDirect) return -5
+        if (count < 3 || !threshold.isFinite()) return 0
+        val reqF32 = count.toLong() * 4L
+        val reqI64 = count.toLong() * 8L
+        if (scoresDirect.capacity().toLong() < reqF32 ||
+            tsMsDirect.capacity().toLong() < reqI64 ||
+            outIndicesDirect.capacity().toLong() < reqF32
+        ) {
+            return -3
+        }
+        if (isNativeLoaded.get()) {
+            return nativeSelectPeakIndicesDirect(
+                scoresDirect, tsMsDirect, count, threshold, maxGapMs, minRefractoryMs, outIndicesDirect
+            )
+        }
+        val effGap = max(maxGapMs, 1L)
+        val effRef = max(minRefractoryMs, 0L)
+        var kept = 0
+        var hasLastTs = false
+        var lastTs = 0L
+        for (i in 1 until count - 1) {
+            val ts = tsMsDirect.getLong(i * 8)
+            val prevFrameTs = tsMsDirect.getLong((i - 1) * 8)
+            if (ts <= prevFrameTs || (prevFrameTs <= Long.MAX_VALUE - effGap && ts > prevFrameTs + effGap)) {
+                hasLastTs = false
+            }
+            val prev = scoresDirect.getFloat((i - 1) * 4)
+            val cur = scoresDirect.getFloat(i * 4)
+            val next = scoresDirect.getFloat((i + 1) * 4)
+            if (prev.isFinite() && cur.isFinite() && next.isFinite() && cur >= threshold && cur >= prev && cur > next) {
+                val refOk = !hasLastTs || saturatingSubLong(ts, lastTs) >= effRef
+                if (refOk) {
+                    outIndicesDirect.putInt(kept * 4, i)
+                    kept++
+                    lastTs = ts
+                    hasLastTs = true
+                }
+            }
+        }
+        return kept
+    }
+
+    fun selectPeakIndices(
+        scores: FloatArray,
+        timestampsMs: LongArray,
+        count: Int,
+        threshold: Float,
+        maxGapMs: Long,
+        minRefractoryMs: Long,
+        outIndices: IntArray
+    ): Int {
+        val n = min(count, min(scores.size, timestampsMs.size))
+        if (n < 3 || !threshold.isFinite() || outIndices.isEmpty()) return 0
+        if (isNativeLoaded.get() && n <= 65_536) {
+            val scBuf = acquireDirectScratch(peakSelectScoresDirect, n * 4)
+            val tsBuf = acquireDirectScratch(peakSelectTsDirect, n * 8)
+            val outBuf = acquireDirectScratch(peakSelectOutDirect, n * 4)
+            for (i in 0 until n) {
+                scBuf.putFloat(i * 4, scores[i])
+                tsBuf.putLong(i * 8, timestampsMs[i])
+            }
+            val keptNative = nativeSelectPeakIndicesDirect(
+                scBuf, tsBuf, n, threshold, maxGapMs, minRefractoryMs, outBuf
+            )
+            if (keptNative >= 0) {
+                val lim = min(keptNative, outIndices.size)
+                for (k in 0 until lim) outIndices[k] = outBuf.getInt(k * 4)
+                return lim
+            }
+        }
+        val effGap = max(maxGapMs, 1L)
+        val effRef = max(minRefractoryMs, 0L)
+        var kept = 0
+        var hasLastTs = false
+        var lastTs = 0L
+        for (i in 1 until n - 1) {
+            val ts = timestampsMs[i]
+            val prevFrameTs = timestampsMs[i - 1]
+            if (ts <= prevFrameTs || (prevFrameTs <= Long.MAX_VALUE - effGap && ts > prevFrameTs + effGap)) {
+                hasLastTs = false
+            }
+            val prev = scores[i - 1]
+            val cur = scores[i]
+            val next = scores[i + 1]
+            if (prev.isFinite() && cur.isFinite() && next.isFinite() && cur >= threshold && cur >= prev && cur > next) {
+                val refOk = !hasLastTs || saturatingSubLong(ts, lastTs) >= effRef
+                if (refOk) {
+                    if (kept < outIndices.size) {
+                        outIndices[kept] = i
+                        kept++
+                    }
+                    lastTs = ts
+                    hasLastTs = true
+                }
+            }
+        }
+        return kept
+    }
+
+    @JvmStatic
+    private external fun nativeExtractJvf8StepDirect(
+        stateBuf: ByteBuffer,
+        inFrameBuf: ByteBuffer,
+        outFrameBuf: ByteBuffer
+    ): Int
+
+    @JvmStatic
+    private external fun nativeClassifyMultiplicity(
+        flightMs: Long,
+        jumpAmplitude: Float,
+        rollingJumpAmp: Float,
+        multiPassEvidence: Int,
+        neuralReady: Boolean,
+        neuralRopeIdx: Int,
+        neuralRopeLogit: Float
+    ): Int
+
+    @JvmStatic
+    private external fun nativeEvaluateEb2dGeometryDirect(
+        inBuf: ByteBuffer
+    ): Int
+
+    @JvmStatic
+    private external fun nativeResolveStudioOnnxMoveDirect(
+        inBuf: ByteBuffer
+    ): Int
+
+    @JvmStatic
+    private external fun nativeResolveTrickFactorizedDirect(
+        inBuf: ByteBuffer,
+        outBuf: ByteBuffer
+    ): Int
+
+    @JvmStatic
+    private external fun nativeSessionConsensusSplitDirect(
+        tsMsBuf: ByteBuffer,
+        feat8Buf: ByteBuffer,
+        frameCount: Int,
+        paramsBuf: ByteBuffer,
+        outRangesBuf: ByteBuffer
+    ): Int
+
+    @JvmStatic
+    private external fun nativeSessionConsensusEvalPeakDirect(
+        feat8Buf: ByteBuffer,
+        windowLen: Int,
+        paramsBuf: ByteBuffer
+    ): Int
+
+    @JvmStatic
+    private external fun nativeModeDecoderOnlineStepDirect(
+        stateBuf: ByteBuffer,
+        inBuf: ByteBuffer,
+        outBuf: ByteBuffer
+    ): Int
+
+    @JvmStatic
+    private external fun nativeSelectPeakIndicesDirect(
+        scoresBuf: ByteBuffer,
+        tsMsBuf: ByteBuffer,
+        count: Int,
+        threshold: Float,
+        maxGapMs: Long,
+        minRefractoryMs: Long,
+        outIdxBuf: ByteBuffer
     ): Int
 }
