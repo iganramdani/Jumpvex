@@ -125,6 +125,7 @@ jobs:
           if [[ "$VERSION_TAG" != v* ]]; then
             VERSION_TAG="dev-${GITHUB_SHA::7}"
           fi
+          echo "ARTIFACT_TAG=${VERSION_TAG//\//-}" >> "$GITHUB_ENV"
           RELEASE_APK="app/build/outputs/apk/release/app-release.apk"
           if [ ! -f "$RELEASE_APK" ] && [ -f "app/build/outputs/apk/release/app-release-unsigned.apk" ]; then
             RELEASE_APK="app/build/outputs/apk/release/app-release-unsigned.apk"
@@ -142,7 +143,7 @@ jobs:
       - name: Upload Build Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: Jumpvex-APKs-${{ github.ref_name }}
+          name: Jumpvex-APKs-${{ env.ARTIFACT_TAG }}
           path: dist/*
 
       - name: Publish GitHub Release (Tag Push)
