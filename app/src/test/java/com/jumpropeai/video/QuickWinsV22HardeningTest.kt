@@ -440,7 +440,7 @@ class QuickWinsV22HardeningTest {
                 BodyLandmark.RIGHT_ANKLE to LandmarkPoint(265f, 540f - liftPx, 0.95f)
             )
             val res = detector.processFrame(
-                PoseFrame(landmarks = lms, timestampMs = ts, imageWidth = 480, imageHeight = 640),
+                PoseFrame(landmarks = lms, timestampMs = ts, imageWidth = 480, imageHeight = 640, isMirrored = false),
                 isCountingActive = true
             )
             if (res.jumpDetected && res.candidate != null) {
