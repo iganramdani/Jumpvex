@@ -20,7 +20,9 @@ import argparse
 import inspect
 import json
 import math
+import os
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
@@ -648,7 +650,9 @@ def verify_ensemble_budget(
 
     file_size_bytes = int(path.stat().st_size)
     file_size_mb = file_size_bytes / (1024.0 * 1024.0)
-    if file_size_mb > float(max_mb):
+    if file_size_bytes <= 0:
+        errors.append(f"ONNX file is empty (0 bytes): {path}")
+    elif file_size_mb > float(max_mb):
         errors.append(
             f"ONNX file size {file_size_mb:.3f} MB exceeds Helio G85 budget {float(max_mb):.3f} MB"
         )
@@ -687,6 +691,8 @@ def verify_ensemble_budget(
     max_gate_diff: float | None = None
 
     if runner is not None:
+        if reference_gate_fn is not None and gate_runner is None:
+            errors.append("Expected clip_gate_prob output not found in ONNX graph")
         rng = np.random.default_rng(seed)
         for seq_len in lengths:
             t_len = int(seq_len)
@@ -765,6 +771,9 @@ def verify_ensemble_budget(
                 except Exception as exc:
                     errors.append(f"clip_gate_prob inference failed at T={t_len}: {exc}")
 
+    if runner is not None and not tested_lengths:
+        errors.append("No valid verification sequence lengths were tested")
+
     report = {
         "passed": len(errors) == 0,
         "onnx_path": str(path),
@@ -841,16 +850,13 @@ def export_fused_ensemble_onnx(
         onnx_kwargs["dynamo"] = False
 
     out_names = ["logits", "clip_gate_prob"] if effective_clip_gate else ["logits"]
-    torch.onnx.export(
-        wrapper,
-        dummy_input,
-        str(out_file),
-        input_names=["features"],
-        output_names=out_names,
-        dynamic_axes={"features": {1: "seq_len"}, "logits": {1: "seq_len"}},
-        opset_version=int(opset_version),
-        **onnx_kwargs,
+    fd, tmp_name = tempfile.mkstemp(
+        dir=str(out_file.parent),
+        prefix=f".{out_file.stem}.",
+        suffix=".tmp.onnx",
     )
+    os.close(fd)
+    tmp_onnx = Path(tmp_name)
 
     result: dict[str, Any] = {
         "onnx_path": str(out_file),
@@ -864,32 +870,50 @@ def export_fused_ensemble_onnx(
         "opset_version": int(opset_version),
     }
 
-    if verify:
-        def _pt_reference(sample_np: np.ndarray) -> np.ndarray:
-            with torch.no_grad():
-                tensor_in = torch.from_numpy(sample_np)
-                out = wrapper(tensor_in)
-                logits_t = out[0] if effective_clip_gate else out
-                return logits_t.cpu().numpy().astype(np.float32)
-
-        def _pt_gate_reference(sample_np: np.ndarray) -> np.ndarray:
-            with torch.no_grad():
-                tensor_in = torch.from_numpy(sample_np)
-                out = wrapper(tensor_in)
-                return out[1].cpu().numpy().astype(np.float32)
-
-        verification = verify_ensemble_budget(
-            out_file,
-            reference_fn=_pt_reference,
-            reference_gate_fn=_pt_gate_reference if effective_clip_gate else None,
-            in_ch=int(in_ch),
-            expected_out_ch=expected_out_ch,
-            max_mb=max_mb,
-            max_diff=max_diff,
-            lengths=verify_lengths,
-            raise_on_failure=True,
+    try:
+        torch.onnx.export(
+            wrapper,
+            dummy_input,
+            str(tmp_onnx),
+            input_names=["features"],
+            output_names=out_names,
+            dynamic_axes={"features": {1: "seq_len"}, "logits": {1: "seq_len"}},
+            opset_version=int(opset_version),
+            **onnx_kwargs,
         )
-        result["verification"] = verification
+
+        if verify:
+            def _pt_reference(sample_np: np.ndarray) -> np.ndarray:
+                with torch.no_grad():
+                    tensor_in = torch.from_numpy(sample_np)
+                    out = wrapper(tensor_in)
+                    logits_t = out[0] if effective_clip_gate else out
+                    return logits_t.cpu().numpy().astype(np.float32)
+
+            def _pt_gate_reference(sample_np: np.ndarray) -> np.ndarray:
+                with torch.no_grad():
+                    tensor_in = torch.from_numpy(sample_np)
+                    out = wrapper(tensor_in)
+                    return out[1].cpu().numpy().astype(np.float32)
+
+            verification = verify_ensemble_budget(
+                tmp_onnx,
+                reference_fn=_pt_reference,
+                reference_gate_fn=_pt_gate_reference if effective_clip_gate else None,
+                in_ch=int(in_ch),
+                expected_out_ch=expected_out_ch,
+                max_mb=max_mb,
+                max_diff=max_diff,
+                lengths=verify_lengths,
+                raise_on_failure=True,
+            )
+            verification["onnx_path"] = str(out_file)
+            result["verification"] = verification
+
+        os.replace(tmp_onnx, out_file)
+    finally:
+        if tmp_onnx.exists():
+            tmp_onnx.unlink(missing_ok=True)
     return result
 
 
@@ -980,6 +1004,22 @@ def _load_npz_archive(path: Path) -> dict[str, np.ndarray]:
         raise FileNotFoundError(f"OOF archive not found: {path}")
     with np.load(path) as npz:
         return {k: npz[k] for k in npz.files}
+
+
+def _atomic_write_text(path: Path, content: str) -> None:
+    """Write UTF-8 text atomically via a sibling temp file + os.replace."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp")
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(content)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_path, path)
+    finally:
+        if tmp_path.exists():
+            tmp_path.unlink(missing_ok=True)
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
@@ -1149,8 +1189,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             for err in verification["errors"]:
                 print(f"[ensemble] ERROR: {err}", file=sys.stderr, flush=True)
             if args.json_report is not None:
-                args.json_report.parent.mkdir(parents=True, exist_ok=True)
-                args.json_report.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+                _atomic_write_text(args.json_report, json.dumps(report, indent=2) + "\n")
             return 1
 
     if args.checkpoints is not None:
@@ -1190,8 +1229,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error("Specify one of --checkpoints, --verify-only, or --benchmark-oof")
 
     if args.json_report is not None:
-        args.json_report.parent.mkdir(parents=True, exist_ok=True)
-        args.json_report.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+        _atomic_write_text(args.json_report, json.dumps(report, indent=2) + "\n")
 
     return 0
 
