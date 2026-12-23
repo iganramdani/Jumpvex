@@ -910,8 +910,10 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
                 frame = frame,
                 audioHpssWhipFlux = latestAudioWhip,
                 audioLocalMadZ = latestAudioMadZ,
-                opticalKneeAnkleEnergy = latestOpticalKneeAnkleEnergy,
-                opticalSubFootRopeEnergy = latestOpticalSubFootRopeEnergy
+                // [P2R-01] Pass 0f so Rust JVF8 computes the unified ankle-velocity proxy for ch[18]
+                // matching VideoJumpAnalyzer Studio and Python extract_poses.py training parity.
+                opticalKneeAnkleEnergy = 0f,
+                opticalSubFootRopeEnergy = 0f
             ) { gridTsNs, gridChannels ->
                 System.arraycopy(gridChannels, 0, liveGridFeature.channels, 0, FeatureFrame.NUM_CHANNELS)
                 liveGridFeature.timestampMs = gridTsNs / 1_000_000L
