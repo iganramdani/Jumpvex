@@ -156,7 +156,10 @@ class Wave4AiHardeningTest {
             // Swap left and right wrist X so wrists are crossed
             m[BodyLandmark.LEFT_WRIST] = LandmarkPoint(430f, 540f, 0.95f)
             m[BodyLandmark.RIGHT_WRIST] = LandmarkPoint(290f, 540f, 0.95f)
-            val crossCh = FloatArray(FeatureFrame.NUM_CHANNELS).apply { this[13] = 0.85f }
+            val crossCh = FloatArray(FeatureFrame.NUM_CHANNELS).apply {
+                this[11] = -0.35f
+                this[13] = 0.85f
+            }
             clf.observeFrame(
                 PoseFrame(m, ts, 720, 1280, false, PoseCapabilities.DEFAULT),
                 featureFrame(ts, crossCh)
