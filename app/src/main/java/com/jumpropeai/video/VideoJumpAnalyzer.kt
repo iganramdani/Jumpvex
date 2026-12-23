@@ -1768,8 +1768,6 @@ class VideoJumpAnalyzer(private val context: Context) {
                     var argbScratch: IntArray? = null
                     var poseBitmap: Bitmap? = null
                     var ref2Nv21: ByteArray = ByteArray(0)
-                    var ref2ArgbScratch: IntArray? = null
-                    var ref2Bitmap: Bitmap? = null
                     var ref2W: Int = 0
                     var ref2H: Int = 0
                     var dsW: Int = 0
@@ -1779,11 +1777,13 @@ class VideoJumpAnalyzer(private val context: Context) {
                     var gateDecision: GateDecision = GateDecision.ACTIVE
                 }
 
-                val allSlots = Array(5) { HeavyFrameSlot() }
-                val freeSlots = Channel<HeavyFrameSlot>(5)
+                // [T1-2] 3 slots (producer + 1 queued + consumer) cuts HeavyFrameSlot RAM by 40%
+                // while keeping per-slot ref2Nv21 isolated from producer/consumer race (T1-6).
+                val allSlots = Array(3) { HeavyFrameSlot() }
+                val freeSlots = Channel<HeavyFrameSlot>(3)
                 for (s in allSlots) freeSlots.trySend(s)
                 val workChannel = Channel<HeavyFrameSlot>(
-                    capacity = 2,
+                    capacity = 1,
                     onUndeliveredElement = { undelivered -> freeSlots.trySend(undelivered) }
                 )
 
@@ -1877,45 +1877,55 @@ class VideoJumpAnalyzer(private val context: Context) {
                                                             vRowBuf = vBuf!!
                                                         )
                                                     }
-                                                    if (!effectiveShuffle && miniVarCollector.needsMoreCrops()) {
-                                                        val ref2Step = computeRef2EyeDownsampleStep(imgW, imgH)
-                                                        if (ref2Step < dsStep) {
-                                                            val rw = ((imgW / ref2Step) and 1.inv()).coerceAtLeast(2)
-                                                            val rh = ((imgH / ref2Step) and 1.inv()).coerceAtLeast(2)
-                                                            val rSize = rw * rh * 3 / 2
-                                                            if (slot.ref2Nv21.size != rSize) {
-                                                                slot.ref2Nv21 = ByteArray(rSize)
+                                                    // [T1-1] Evaluate IdleFrameGate exactly once before copying Ref2 NV21
+                                                    val decision = idleGate.evaluate(
+                                                        timestampMs = currentMs,
+                                                        yPlane = slot.nv21,
+                                                        width = dsW,
+                                                        height = dsH,
+                                                        audioFlux200Hz = audioFlux200Hz
+                                                    )
+                                                    slot.gateDecision = decision
+                                                    if (decision != GateDecision.SKIP_IDLE &&
+                                                        !effectiveShuffle &&
+                                                        miniVarCollector.needsMoreCrops()
+                                                    ) {
+                                                        runCatching {
+                                                            val ref2Step = computeRef2EyeDownsampleStep(imgW, imgH)
+                                                            if (ref2Step < dsStep) {
+                                                                val rw = ((imgW / ref2Step) and 1.inv()).coerceAtLeast(2)
+                                                                val rh = ((imgH / ref2Step) and 1.inv()).coerceAtLeast(2)
+                                                                val rSize = rw * rh * 3 / 2
+                                                                if (slot.ref2Nv21.size != rSize) {
+                                                                    slot.ref2Nv21 = ByteArray(rSize)
+                                                                }
+                                                                if (ref2Step == 1) {
+                                                                    yuv420ToNv21(outputImage, slot.ref2Nv21, rw, rh)
+                                                                } else {
+                                                                    yuv420ToNv21Downsampled(
+                                                                        image = outputImage,
+                                                                        out = slot.ref2Nv21,
+                                                                        step = ref2Step,
+                                                                        outW = rw,
+                                                                        outH = rh,
+                                                                        yRowBuf = yBuf!!,
+                                                                        uRowBuf = uBuf!!,
+                                                                        vRowBuf = vBuf!!
+                                                                    )
+                                                                }
+                                                                slot.ref2W = rw
+                                                                slot.ref2H = rh
                                                             }
-                                                            if (ref2Step == 1) {
-                                                                yuv420ToNv21(outputImage, slot.ref2Nv21, rw, rh)
-                                                            } else {
-                                                                yuv420ToNv21Downsampled(
-                                                                    image = outputImage,
-                                                                    out = slot.ref2Nv21,
-                                                                    step = ref2Step,
-                                                                    outW = rw,
-                                                                    outH = rh,
-                                                                    yRowBuf = yBuf!!,
-                                                                    uRowBuf = uBuf!!,
-                                                                    vRowBuf = vBuf!!
-                                                                )
-                                                            }
-                                                            slot.ref2W = rw
-                                                            slot.ref2H = rh
+                                                        }.onFailure {
+                                                            slot.ref2W = 0
+                                                            slot.ref2H = 0
                                                         }
                                                     }
                                                 } finally {
                                                     runCatching { outputImage.close() }
                                                     runCatching { codec.releaseOutputBuffer(outIdx, false) }
                                                 }
-
-                                                val decision = idleGate.evaluate(
-                                                    timestampMs = currentMs,
-                                                    yPlane = slot.nv21,
-                                                    width = dsW,
-                                                    height = dsH,
-                                                    audioFlux200Hz = audioFlux200Hz
-                                                )
+                                                val decision = slot.gateDecision
                                                 slot.dsW = dsW
                                                 slot.dsH = dsH
                                                 slot.currentMs = currentMs
@@ -1959,6 +1969,8 @@ class VideoJumpAnalyzer(private val context: Context) {
                             var pendingSkippedSlot: HeavyFrameSlot? = null
                             var wasIdleBefore = false
                             var lastWantUi = false
+                            var sharedRef2ArgbScratch: IntArray? = null
+                            var sharedRef2Bitmap: Bitmap? = null
 
                             fun buildUiPreviewOrNull(srcBmp: Bitmap?): Bitmap? {
                                 val nowWallMs = System.nanoTime() / 1_000_000L
@@ -2103,16 +2115,16 @@ class VideoJumpAnalyzer(private val context: Context) {
                                                     if (!effectiveShuffle) {
                                                         val eyeBmp = if (slot.ref2W > 0 && slot.ref2H > 0) {
                                                             val rPixels = slot.ref2W * slot.ref2H
-                                                            val rArgb = slot.ref2ArgbScratch?.takeIf { it.size >= rPixels }
-                                                                ?: IntArray(rPixels).also { slot.ref2ArgbScratch = it }
-                                                            slot.ref2Bitmap = nv21ToUnrotatedArgbBitmap(
+                                                            val rArgb = sharedRef2ArgbScratch?.takeIf { it.size >= rPixels }
+                                                                ?: IntArray(rPixels).also { sharedRef2ArgbScratch = it }
+                                                            sharedRef2Bitmap = nv21ToUnrotatedArgbBitmap(
                                                                 nv21 = slot.ref2Nv21,
                                                                 width = slot.ref2W,
                                                                 height = slot.ref2H,
                                                                 argbBuf = rArgb,
-                                                                reuseBitmap = slot.ref2Bitmap
+                                                                reuseBitmap = sharedRef2Bitmap
                                                             )
-                                                            slot.ref2Bitmap ?: slot.poseBitmap
+                                                            sharedRef2Bitmap ?: slot.poseBitmap
                                                         } else {
                                                             slot.poseBitmap
                                                         }
@@ -2179,6 +2191,9 @@ class VideoJumpAnalyzer(private val context: Context) {
                                 workChannel.cancel()
                                 freeSlots.cancel()
                                 throw t
+                            } finally {
+                                runCatching { sharedRef2Bitmap?.recycle() }
+                                sharedRef2Bitmap = null
                             }
                         }
                     }
@@ -2188,8 +2203,8 @@ class VideoJumpAnalyzer(private val context: Context) {
                     for (s in allSlots) {
                         runCatching { s.poseBitmap?.recycle() }
                         s.poseBitmap = null
-                        runCatching { s.ref2Bitmap?.recycle() }
-                        s.ref2Bitmap = null
+                        s.ref2W = 0
+                        s.ref2H = 0
                     }
                 }
                 pass0SkippedFrames = idleGate.totalSkipped
