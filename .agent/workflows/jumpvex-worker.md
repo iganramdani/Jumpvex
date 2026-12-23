@@ -15,7 +15,10 @@ Accepts `{{args}}`:
 1. **Budget Discipline:** Reserve high-tier Antigravity shots (~8-9/week) strictly for major cross-layer audits or breakthrough ML/physics architecture (e.g., `JGT-v12`, Stage 4 Distillation -> `v9.0.0`), never routine tasks.
 2. **Coordinator owns:** `.agent/*` (`STATE.md`, `MEMORY.md`, `skills/*/SKILL.md`), `docs/Quick_Wins.md`, branch merging, publishing to `main`, and `evolve_engine.py` promotions.
 3. **External AI Worker owns:** Only the assigned disjoint file scope. Workers never edit `.agent/*`, `docs/Quick_Wins.md`, `WorkoutCardRenderer.kt`, or locked eval files.
-4. **Mobile-Friendly Bootstrap & Delivery Protocol:**
+4. **Isolated Worker Branch, Frequent Checkpoints & GitHub MCP First:**
+   - Every worker or scoped wave MUST work on an isolated branch (`worker/<wave>`) created from `main` and push frequent checkpoints to that branch (NEVER push or merge directly to `main` without explicit user approval).
+   - Use GitHub MCP directly for pure-text pushes, Draft PR creation, and CI status/log checks; reserve verified Termux `git bundle` deliveries strictly for binary payloads (`.onnx`, `.jvxmodel`) or when GitHub MCP is unavailable.
+5. **Mobile-Friendly Bootstrap & Delivery Protocol:**
    - Include auto `git clone https://github.com/iganramdani/Jumpvex.git` in the prompt (worker may lack local repo or push auth).
    - If the worker cannot push directly, require a clean `.patch` + concise `.txt` verification report packed into **ONE single `.zip` file**, and cap worker chat replies to **max 5 lines**.
 
