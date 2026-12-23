@@ -4381,7 +4381,7 @@ object JumpvexNativeBridge {
             val crossLogit = max(a1, a2)
             if (crossLogit > 1.1f && crossLogit >= a0 && crossLogit >= a3) {
                 if (safeFallback == 8) return 8
-                if (safeFallback == 3 || safeFallback == 10) return 3
+                if (safeFallback == 3 || safeFallback == 10) return safeFallback
             }
             if (a3 > 1.1f && a3 >= a0 && safeFallback == 7) return 7
         }
@@ -4780,6 +4780,8 @@ object JumpvexNativeBridge {
         )
     }
 
+    const val MAX_CONSENSUS_FRAMES = 200_000
+
     fun consensusProminenceDirect(
         feat8Direct: ByteBuffer,
         start: Int,
@@ -4788,9 +4790,12 @@ object JumpvexNativeBridge {
     ): Double {
         if (!feat8Direct.isDirect || feat8Direct.order() != ByteOrder.LITTLE_ENDIAN ||
             start < 0 || start >= end || slot !in 0 until CONSENSUS_FEAT8_STRIDE ||
-            feat8Direct.capacity() < end * CONSENSUS_FEAT8_STRIDE * 4
+            feat8Direct.capacity().toLong() < end.toLong() * CONSENSUS_FEAT8_STRIDE.toLong() * 4L
         ) {
             return 0.0
+        }
+        for (i in start until end) {
+            if (!consensusFeatAt(feat8Direct, i, slot).isFinite()) return 0.0
         }
         var minIndex = start
         var maxIndex = start
@@ -4815,7 +4820,7 @@ object JumpvexNativeBridge {
                 if (p > result) result = p
             }
         }
-        return result
+        return if (result.isFinite()) result else 0.0
     }
 
     fun sessionConsensusSplitDirect(
@@ -4825,7 +4830,7 @@ object JumpvexNativeBridge {
         paramsDirect: ByteBuffer,
         outRangesDirect: ByteBuffer
     ): Int {
-        if (frameCount < 0) return -3
+        if (frameCount < 0 || frameCount > MAX_CONSENSUS_FRAMES) return -3
         if (!tsMsDirect.isDirect || !feat8Direct.isDirect || !paramsDirect.isDirect || !outRangesDirect.isDirect) {
             return -1
         }
@@ -4846,7 +4851,9 @@ object JumpvexNativeBridge {
         val minLowConfFrames = paramsDirect.getInt(24)
         val minIdleFrames = paramsDirect.getInt(28)
         val flags = paramsDirect.getInt(32)
+        val useFeatures = (flags and 1) != 0
         if (maxGapMs <= 0L || minLowConfFrames <= 0 || minIdleFrames <= 0) return -3
+        if (useFeatures && (!minPoseConf.isFinite() || !minActivityDelta.isFinite())) return -3
         if (frameCount == 0) return 0
 
         val reqTs = frameCount.toLong() * 8L
@@ -4860,7 +4867,6 @@ object JumpvexNativeBridge {
         if (isNativeLoaded.get()) {
             return nativeSessionConsensusSplitDirect(tsMsDirect, feat8Direct, frameCount, paramsDirect, outRangesDirect)
         }
-        val useFeatures = (flags and 1) != 0
         var sessionCount = 0
         var start = 0
         var i = 1
@@ -4893,7 +4899,7 @@ object JumpvexNativeBridge {
         windowLen: Int,
         paramsDirect: ByteBuffer
     ): Int {
-        if (windowLen < 0) return -3
+        if (windowLen < 0 || windowLen > MAX_CONSENSUS_FRAMES) return -3
         if (!feat8Direct.isDirect || !paramsDirect.isDirect) return -1
         if (feat8Direct.order() != ByteOrder.LITTLE_ENDIAN || paramsDirect.order() != ByteOrder.LITTLE_ENDIAN) {
             return -3
@@ -5127,7 +5133,7 @@ object JumpvexNativeBridge {
 
                 if (!blocked && hasLift && prevProb >= 0.48f && prevProb >= prevPrevProb && prevProb > p && rawRefOk) {
                     val stepMs = if (prevPrevTs != Long.MIN_VALUE && prevTs > prevPrevTs) {
-                        (prevTs - prevPrevTs).toDouble().coerceIn(5.0, 100.0)
+                        saturatingSubLong(prevTs, prevPrevTs).toDouble().coerceIn(5.0, 100.0)
                     } else 33.3333
                     val refinedMs = interpolatePeakMs(prevPrevProb, prevProb, p, prevTs.toDouble(), stepMs)
                     val safeRefined = if (refinedMs.isFinite()) refinedMs else prevTs.toDouble()
@@ -5196,7 +5202,7 @@ object JumpvexNativeBridge {
         minRefractoryMs: Long,
         outIndicesDirect: ByteBuffer
     ): Int {
-        if (count < 0) return -3
+        if (count < 0 || count > MAX_CONSENSUS_FRAMES) return -3
         if (!scoresDirect.isDirect || !tsMsDirect.isDirect || !outIndicesDirect.isDirect) return -1
         if (scoresDirect.order() != ByteOrder.LITTLE_ENDIAN ||
             tsMsDirect.order() != ByteOrder.LITTLE_ENDIAN ||

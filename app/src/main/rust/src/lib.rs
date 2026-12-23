@@ -617,14 +617,14 @@ pub fn evaluate_optical_roi_diff(
     let edge_contrast = flush_denormal(edge_sum / edge_denom);
 
     let mut row_signed = [0.0f32; OPTICAL_ROI_MAX_H];
-    for r in 0..h {
+    for (r, row_s) in row_signed.iter_mut().enumerate().take(h) {
         let row_off = r * w;
         let mut s_sum = 0i32;
         for c in 0..w {
             let p = row_off + c;
             s_sum += curr_y[p] as i32 - prev_y[p] as i32;
         }
-        row_signed[r] = s_sum as f32 / (w as f32);
+        *row_s = s_sum as f32 / (w as f32);
     }
     let median_signed_delta = {
         let mut sort_buf = row_signed;
@@ -675,7 +675,7 @@ pub fn evaluate_optical_roi_diff(
     let mut mean_row = 0.0f32;
     let mut total_centered = 0.0f32;
 
-    for r in 0..h {
+    for (r, row_avg_slot) in row_avgs.iter_mut().enumerate().take(h) {
         let row_off = r * w;
         let mut row_acc = 0.0f32;
         for c in 0..w {
@@ -689,7 +689,7 @@ pub fn evaluate_optical_roi_diff(
         }
         total_centered += row_acc;
         let r_avg = row_acc / (w as f32);
-        row_avgs[r] = r_avg;
+        *row_avg_slot = r_avg;
         mean_row += r_avg;
         if r_avg > peak_row {
             second_row = peak_row;
@@ -903,14 +903,14 @@ pub struct OpticalRoiRadonResult {
 
 fn median_row_signed_delta(curr_y: &[u8], ref_y: &[u8], w: usize, h: usize) -> i32 {
     let mut sort_buf = [0.0f32; OPTICAL_ROI_MAX_H];
-    for r in 0..h {
+    for (r, slot) in sort_buf.iter_mut().enumerate().take(h) {
         let row_off = r * w;
         let mut s_sum = 0i32;
         for c in 0..w {
             let p = row_off + c;
             s_sum += curr_y[p] as i32 - ref_y[p] as i32;
         }
-        sort_buf[r] = s_sum as f32 / (w as f32);
+        *slot = s_sum as f32 / (w as f32);
     }
     for i in 1..h {
         let key = sort_buf[i];
@@ -1282,7 +1282,7 @@ pub fn compute_dual_path_superflux_sfm(
     let imp1 = impact_end.min(n);
     let mut impact_sf = 0.0f32;
     if imp0 < imp1 {
-        for k in imp0..imp1 {
+        for (k, &cm) in curr_mag.iter().enumerate().take(imp1).skip(imp0) {
             let lo = k.saturating_sub(radius);
             let hi = k.saturating_add(radius).min(n - 1);
             let mut ref_max = 0.0f32;
@@ -1292,7 +1292,7 @@ pub fn compute_dual_path_superflux_sfm(
                     ref_max = s;
                 }
             }
-            let cur = sanitize_flux(curr_mag[k]);
+            let cur = sanitize_flux(cm);
             let diff = cur - ref_max;
             if diff > 0.0 {
                 impact_sf += diff;
@@ -1309,7 +1309,7 @@ pub fn compute_dual_path_superflux_sfm(
         let mut log_sum = 0.0f64;
         let mut pow_sum = 0.0f64;
         let count = (who1 - who0) as f64;
-        for k in who0..who1 {
+        for (k, &cm) in curr_mag.iter().enumerate().take(who1).skip(who0) {
             let lo = k.saturating_sub(radius);
             let hi = k.saturating_add(radius).min(n - 1);
             let mut ref_max = 0.0f32;
@@ -1319,7 +1319,7 @@ pub fn compute_dual_path_superflux_sfm(
                     ref_max = s;
                 }
             }
-            let cur = sanitize_flux(curr_mag[k]);
+            let cur = sanitize_flux(cm);
             let diff = cur - ref_max;
             if diff > 0.0 {
                 whoosh_sf += diff;
@@ -2013,7 +2013,7 @@ const REF3_HPF_A2: f32 = 0.9672274;
 /// Single source of truth replacing duplicate FFT implementations in `MiniVarPanel.kt` and `StftAudioEngine.kt`.
 pub fn fft_radix2_in_place(re: &mut [f32], im: &mut [f32]) -> bool {
     let n = re.len();
-    if n < 2 || n > 16384 || n != im.len() || (n & (n - 1)) != 0 {
+    if !(2..=16384).contains(&n) || n != im.len() || (n & (n - 1)) != 0 {
         return false;
     }
     let mut j: usize = 0;
@@ -2311,15 +2311,15 @@ pub fn map_upright_norm_to_raw_bitmap(
     raw_h: i32,
     rotation_degrees: i32,
 ) -> (f32, f32) {
-    let rot = ((rotation_degrees % 360) + 360) % 360;
+    let rot = rotation_degrees.rem_euclid(360);
     let (rx, ry) = match rot {
         90 => (norm_y, 1.0 - norm_x),
         180 => (1.0 - norm_x, 1.0 - norm_y),
         270 => (1.0 - norm_y, norm_x),
         _ => (norm_x, norm_y),
     };
-    let max_x = (raw_w - 1).max(1) as f32;
-    let max_y = (raw_h - 1).max(1) as f32;
+    let max_x = raw_w.saturating_sub(1).max(1) as f32;
+    let max_y = raw_h.saturating_sub(1).max(1) as f32;
     (rx * max_x, ry * max_y)
 }
 
@@ -2383,7 +2383,7 @@ pub fn crop_square_rgb_u8_from_argb(
         return false;
     }
 
-    let rot = ((rotation_degrees % 360) + 360) % 360;
+    let rot = rotation_degrees.rem_euclid(360);
     let max_roi_x = (roi_w - 1) as f32;
     let max_roi_y = (roi_h - 1) as f32;
     let inv_out = 1.0 / (out_size as f32);
@@ -3168,7 +3168,12 @@ pub fn decode_offline_viterbi_dp(
         .min(out_ts_ms.len())
         .min(out_sub_ms.len())
         .min(out_scores.len());
-    if n < 3 || max_out == 0 || !score_threshold.is_finite() || !active_weight.is_finite() {
+    if n < 3
+        || max_out == 0
+        || offline_split_gap_ms <= 0
+        || !score_threshold.is_finite()
+        || !active_weight.is_finite()
+    {
         return 0;
     }
 
@@ -3208,7 +3213,8 @@ pub fn decode_offline_viterbi_dp(
             let prev_ts = timestamps_ms[seg_end - 1];
             let cur_ts = timestamps_ms[seg_end];
             let is_gap = cur_ts <= prev_ts
-                || (prev_ts <= i64::MAX - offline_split_gap_ms
+                || (offline_split_gap_ms > 0
+                    && prev_ts <= i64::MAX - offline_split_gap_ms
                     && cur_ts > prev_ts + offline_split_gap_ms);
             if is_gap {
                 break;
@@ -3482,11 +3488,10 @@ pub fn decode_offline_viterbi_dp(
                     write_idx
                 };
 
-                for k in 0..kept_count {
+                for &c_idx in selected_buf.iter().take(kept_count) {
                     if total_written >= max_out {
                         break;
                     }
-                    let c_idx = selected_buf[k];
                     out_frame_idx[total_written] = cand_frame_idx[c_idx] as i32;
                     out_ts_ms[total_written] = cand_ts_ms[c_idx];
                     out_sub_ms[total_written] = cand_sub_ms[c_idx];
@@ -4898,7 +4903,7 @@ pub fn resolve_studio_onnx_move(
                 return MOVE_TOAD;
             }
             if safe_fallback == MOVE_CRISS_CROSS || safe_fallback == MOVE_DOUBLE_UNDER_CROSS {
-                return MOVE_CRISS_CROSS;
+                return safe_fallback;
             }
         }
         if a3 > 1.1 && a3 >= a0 && safe_fallback == MOVE_SIDE_SWING {
@@ -5394,6 +5399,8 @@ fn consensus_idle(
     d < threshold
 }
 
+pub const MAX_CONSENSUS_FRAMES: usize = 200_000;
+
 /// Both signs supported; strict `<` / `>` selects earliest tied extremum matching Python & Kotlin.
 pub fn consensus_prominence_feat8(
     feat8_flat: &[f32],
@@ -5404,7 +5411,18 @@ pub fn consensus_prominence_feat8(
     if start >= end || slot >= CONSENSUS_FEAT8_STRIDE {
         return 0.0;
     }
+    let Some(req_len) = end.checked_mul(CONSENSUS_FEAT8_STRIDE) else {
+        return 0.0;
+    };
+    if feat8_flat.len() < req_len {
+        return 0.0;
+    }
     let val_at = |idx: usize| -> f32 { feat8_flat[idx * CONSENSUS_FEAT8_STRIDE + slot] };
+    for i in start..end {
+        if !val_at(i).is_finite() {
+            return 0.0;
+        }
+    }
     let mut min_index = start;
     let mut max_index = start;
     for i in (start + 1)..end {
@@ -5444,7 +5462,7 @@ pub fn consensus_prominence_feat8(
             }
         }
     }
-    result
+    if result.is_finite() { result } else { 0.0 }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -5463,9 +5481,16 @@ pub fn session_consensus_split(
     if max_gap_ms <= 0
         || min_low_conf_frames == 0
         || min_idle_frames == 0
+        || frame_count > MAX_CONSENSUS_FRAMES
         || frame_count > timestamps_ms.len()
-        || feat8_flat.len() < frame_count.checked_mul(CONSENSUS_FEAT8_STRIDE)?
         || out_ranges.len() < frame_count
+    {
+        return None;
+    }
+    if use_features
+        && (!min_pose_conf.is_finite()
+            || !min_activity_delta.is_finite()
+            || feat8_flat.len() < frame_count.checked_mul(CONSENSUS_FEAT8_STRIDE)?)
     {
         return None;
     }
@@ -5722,6 +5747,12 @@ fn round_jvm_long(x: f64) -> i64 {
     if !x.is_finite() {
         return 0;
     }
+    if x <= i64::MIN as f64 {
+        return i64::MIN;
+    }
+    if x >= i64::MAX as f64 {
+        return i64::MAX;
+    }
     if x >= 0.0 {
         x.round() as i64
     } else {
@@ -5948,7 +5979,7 @@ impl OnlineModeDecoderState {
             && raw_refractory_ok
         {
             let step_ms = if self.prev_prev_ts != i64::MIN && self.prev_ts > self.prev_prev_ts {
-                ((self.prev_ts - self.prev_prev_ts) as f64).clamp(5.0, 100.0)
+                (self.prev_ts.saturating_sub(self.prev_prev_ts) as f64).clamp(5.0, 100.0)
             } else {
                 33.3333
             };
@@ -6128,6 +6159,41 @@ pub fn encode_mode_decoder_output_le(out: &OnlineModeDecoderOutput, buf: &mut [u
     buf[32..36].copy_from_slice(&conf.to_le_bytes());
     buf[36..40].copy_from_slice(&amp.to_le_bytes());
     true
+}
+
+pub fn decode_mode_decoder_output_le(buf: &[u8]) -> Option<OnlineModeDecoderOutput> {
+    if buf.len() < MODE_DECODER_OUT_BYTES {
+        return None;
+    }
+    let read_i32 = |off: usize| -> i32 {
+        let mut b = [0u8; 4];
+        b.copy_from_slice(&buf[off..off + 4]);
+        i32::from_le_bytes(b)
+    };
+    let read_i64 = |off: usize| -> i64 {
+        let mut b = [0u8; 8];
+        b.copy_from_slice(&buf[off..off + 8]);
+        i64::from_le_bytes(b)
+    };
+    let read_f64 = |off: usize| -> f64 {
+        let mut b = [0u8; 8];
+        b.copy_from_slice(&buf[off..off + 8]);
+        f64::from_le_bytes(b)
+    };
+    let read_f32 = |off: usize| -> f32 {
+        let mut b = [0u8; 4];
+        b.copy_from_slice(&buf[off..off + 4]);
+        f32::from_le_bytes(b)
+    };
+    Some(OnlineModeDecoderOutput {
+        event_kind: read_i32(0),
+        source_code: read_i32(4),
+        timestamp_ms: read_i64(8),
+        sub_frame_timestamp_ms: read_f64(16),
+        flight_ms: read_i64(24),
+        confidence: read_f32(32),
+        jump_amplitude: read_f32(36),
+    })
 }
 
 #[cfg(feature = "android")]
@@ -8601,7 +8667,7 @@ mod android_jni {
         out_ranges_buf: JByteBuffer,
     ) -> jint {
         let res = catch_unwind(std::panic::AssertUnwindSafe(|| -> jint {
-            if frame_count < 0 {
+            if frame_count < 0 || (frame_count as usize) > MAX_CONSENSUS_FRAMES {
                 return -3;
             }
             let p_ptr = match env.get_direct_buffer_address(&params_buf) {
@@ -8642,7 +8708,11 @@ mod android_jni {
             let min_low_conf_frames = read_i32_p(24);
             let min_idle_frames = read_i32_p(28);
             let flags = read_u32_p(32);
+            let use_features = (flags & 1) != 0;
             if max_gap_ms <= 0 || min_low_conf_frames <= 0 || min_idle_frames <= 0 {
+                return -3;
+            }
+            if use_features && (!min_pose_conf.is_finite() || !min_activity_delta.is_finite()) {
                 return -3;
             }
             if frame_count == 0 {
@@ -8679,7 +8749,8 @@ mod android_jni {
             }
 
             let mut ts_vec = vec![0i64; n];
-            let mut feat_vec = vec![0.0f32; n * CONSENSUS_FEAT8_STRIDE];
+            let feat_len = if use_features { n * CONSENSUS_FEAT8_STRIDE } else { 0 };
+            let mut feat_vec = vec![0.0f32; feat_len];
             let mut out_ranges = vec![(0i32, 0i32); n];
             unsafe {
                 for (i, slot) in ts_vec.iter_mut().enumerate() {
@@ -8694,7 +8765,7 @@ mod android_jni {
                 &feat_vec,
                 n,
                 max_gap_ms,
-                (flags & 1) != 0,
+                use_features,
                 min_pose_conf,
                 min_low_conf_frames as usize,
                 min_activity_delta,
@@ -8723,7 +8794,7 @@ mod android_jni {
         params_buf: JByteBuffer,
     ) -> jint {
         let res = catch_unwind(std::panic::AssertUnwindSafe(|| -> jint {
-            if window_len < 0 {
+            if window_len < 0 || (window_len as usize) > MAX_CONSENSUS_FRAMES {
                 return -3;
             }
             let p_ptr = match env.get_direct_buffer_address(&params_buf) {
@@ -8771,32 +8842,47 @@ mod android_jni {
                 return -3;
             }
 
-            let mut feat_vec = vec![0.0f32; n * CONSENSUS_FEAT8_STRIDE];
-            unsafe {
-                for (i, slot) in feat_vec.iter_mut().enumerate() {
-                    *slot = read_le_f32(feat_ptr, i);
+            let eval_slice = |slice: &[f32]| -> bool {
+                if (flags & 2) != 0 {
+                    passes_kinematic_jump_gate_feat8(
+                        slice,
+                        n,
+                        min_kinematic_lift,
+                        min_hip_lift,
+                        min_distal_conf,
+                    )
+                } else {
+                    passes_peak_consensus_gate_feat8(
+                        slice,
+                        n,
+                        model_score,
+                        min_model_score,
+                        min_kinematic_lift,
+                        min_hip_lift,
+                        min_distal_conf,
+                        min_wrist_activity,
+                        (flags & 1) != 0,
+                    )
                 }
-            }
-            let passed = if (flags & 2) != 0 {
-                passes_kinematic_jump_gate_feat8(
-                    &feat_vec,
-                    n,
-                    min_kinematic_lift,
-                    min_hip_lift,
-                    min_distal_conf,
-                )
+            };
+
+            let passed = if n <= 64 {
+                let mut feat_stack = [0.0f32; 64 * CONSENSUS_FEAT8_STRIDE];
+                let total_f32 = n * CONSENSUS_FEAT8_STRIDE;
+                unsafe {
+                    for (i, slot) in feat_stack.iter_mut().take(total_f32).enumerate() {
+                        *slot = read_le_f32(feat_ptr, i);
+                    }
+                }
+                eval_slice(&feat_stack[..total_f32])
             } else {
-                passes_peak_consensus_gate_feat8(
-                    &feat_vec,
-                    n,
-                    model_score,
-                    min_model_score,
-                    min_kinematic_lift,
-                    min_hip_lift,
-                    min_distal_conf,
-                    min_wrist_activity,
-                    (flags & 1) != 0,
-                )
+                let mut feat_vec = vec![0.0f32; n * CONSENSUS_FEAT8_STRIDE];
+                unsafe {
+                    for (i, slot) in feat_vec.iter_mut().enumerate() {
+                        *slot = read_le_f32(feat_ptr, i);
+                    }
+                }
+                eval_slice(&feat_vec)
             };
             if passed { 1 } else { 0 }
         }));
@@ -8893,7 +8979,7 @@ mod android_jni {
         out_idx_buf: JByteBuffer,
     ) -> jint {
         let res = catch_unwind(std::panic::AssertUnwindSafe(|| -> jint {
-            if count < 0 {
+            if count < 0 || (count as usize) > MAX_CONSENSUS_FRAMES {
                 return -3;
             }
             if count < 3 || !threshold.is_finite() {
@@ -8989,7 +9075,7 @@ mod python_bindings {
     }
 
     #[pyfunction]
-    #[pyo3(signature = (impact_band, whoosh_band, hpss_window=11, coincidence_window=9, min_impact_perc=0.02, min_whoosh_perc=0.02))]
+    #[pyo3(signature = (impact_band, whoosh_band, hpss_window=11, coincidence_window=9, min_impact_perc=0.015, min_whoosh_perc=0.003))]
     fn py_hpss_subband_isolate(
         impact_band: Vec<f32>,
         whoosh_band: Vec<f32>,
@@ -9304,7 +9390,7 @@ mod python_bindings {
     }
 
     #[pyfunction]
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments, clippy::useless_conversion)]
     fn py_decode_simcc_1d(
         simcc_x: Vec<f32>,
         simcc_y: Vec<f32>,
@@ -9315,7 +9401,37 @@ mod python_bindings {
         window_radius: i32,
         temperature: f32,
     ) -> PyResult<Vec<f32>> {
-        let mut out = vec![0.0f32; num_keypoints.saturating_mul(3)];
+        if num_keypoints == 0
+            || num_bins_x == 0
+            || num_bins_y == 0
+            || !split_ratio.is_finite()
+            || split_ratio <= 0.0
+        {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "decode_simcc_1d received invalid dimensions or split_ratio",
+            ));
+        }
+        let Some(req_x) = num_keypoints.checked_mul(num_bins_x) else {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "decode_simcc_1d x dimension overflow",
+            ));
+        };
+        let Some(req_y) = num_keypoints.checked_mul(num_bins_y) else {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "decode_simcc_1d y dimension overflow",
+            ));
+        };
+        let Some(out_len) = num_keypoints.checked_mul(3) else {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "decode_simcc_1d output dimension overflow",
+            ));
+        };
+        if simcc_x.len() < req_x || simcc_y.len() < req_y {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "decode_simcc_1d received buffer shorter than num_keypoints * num_bins",
+            ));
+        }
+        let mut out = vec![0.0f32; out_len];
         if !decode_simcc_1d(
             &simcc_x,
             &simcc_y,
@@ -9335,8 +9451,29 @@ mod python_bindings {
     }
 
     #[pyfunction]
+    #[allow(clippy::useless_conversion)]
     fn py_eval_catmull_rom_6ch_batch(in_packed: Vec<f32>, count: usize, u: f32) -> PyResult<Vec<f32>> {
-        let mut out = vec![0.0f32; count.saturating_mul(6)];
+        if count == 0 || !u.is_finite() {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "eval_catmull_rom_6ch_batch requires count > 0 and finite u",
+            ));
+        }
+        let Some(req_in) = count.checked_mul(24) else {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "eval_catmull_rom_6ch_batch input dimension overflow",
+            ));
+        };
+        let Some(req_out) = count.checked_mul(6) else {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "eval_catmull_rom_6ch_batch output dimension overflow",
+            ));
+        };
+        if in_packed.len() < req_in {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "eval_catmull_rom_6ch_batch received buffer shorter than count * 24",
+            ));
+        }
+        let mut out = vec![0.0f32; req_out];
         if !eval_catmull_rom_6ch_batch(&in_packed, count, u, &mut out) {
             return Err(pyo3::exceptions::PyValueError::new_err(
                 "eval_catmull_rom_6ch_batch received invalid count or buffer lengths",
@@ -9426,7 +9563,7 @@ mod python_bindings {
     }
 
     #[pyfunction]
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments, clippy::useless_conversion)]
     fn py_decode_offline_viterbi_dp(
         timestamps_ms: Vec<i64>,
         p_jump: Vec<f32>,
@@ -9443,10 +9580,31 @@ mod python_bindings {
         min_distal_conf: f32,
         default_leg_height_mm: f32,
         offline_split_gap_ms: i64,
-    ) -> Vec<(i32, i64, f64, f32)> {
+    ) -> PyResult<Vec<(i32, i64, f64, f32)>> {
+        if offline_split_gap_ms <= 0 {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "py_decode_offline_viterbi_dp requires offline_split_gap_ms > 0",
+            ));
+        }
         let n = timestamps_ms.len();
+        if n > MAX_CONSENSUS_FRAMES {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "py_decode_offline_viterbi_dp exceeds MAX_CONSENSUS_FRAMES",
+            ));
+        }
+        if p_jump.len() != n
+            || p_active.len() != n
+            || p_trip.len() != n
+            || lift_mm.len() != n
+            || distal_conf.len() != n
+            || flags.len() != n
+        {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "py_decode_offline_viterbi_dp requires all 7 input arrays to have equal length",
+            ));
+        }
         if n < 3 {
-            return Vec::new();
+            return Ok(Vec::new());
         }
         let mut out_fi = vec![0i32; n];
         let mut out_ts = vec![0i64; n];
@@ -9473,9 +9631,9 @@ mod python_bindings {
             &mut out_sub,
             &mut out_sc,
         );
-        (0..kept)
+        Ok((0..kept)
             .map(|k| (out_fi[k], out_ts[k], out_sub[k], out_sc[k]))
-            .collect()
+            .collect())
     }
 
     #[pyfunction]
@@ -9851,7 +10009,7 @@ mod python_bindings {
     #[allow(clippy::too_many_arguments, clippy::useless_conversion)]
     #[pyo3(signature = (
         timestamps_ms,
-        feat8_flat,
+        feat8_flat=None,
         max_gap_ms=1000,
         use_features=true,
         min_pose_conf=0.30,
@@ -9861,7 +10019,7 @@ mod python_bindings {
     ))]
     fn py_session_consensus_split(
         timestamps_ms: Vec<i64>,
-        feat8_flat: Vec<f32>,
+        feat8_flat: Option<Vec<f32>>,
         max_gap_ms: i64,
         use_features: bool,
         min_pose_conf: f64,
@@ -9874,19 +10032,52 @@ mod python_bindings {
                 "py_session_consensus_split requires positive max_gap_ms, min_low_conf_frames, and min_idle_frames",
             ));
         }
-        let n = timestamps_ms.len();
-        if feat8_flat.len() != n.saturating_mul(CONSENSUS_FEAT8_STRIDE) {
+        if !min_pose_conf.is_finite() || !min_activity_delta.is_finite() {
             return Err(pyo3::exceptions::PyValueError::new_err(
-                "py_session_consensus_split requires feat8_flat of length T * 8",
+                "py_session_consensus_split requires finite min_pose_conf and min_activity_delta",
             ));
         }
+        let n = timestamps_ms.len();
+        if n > MAX_CONSENSUS_FRAMES {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "py_session_consensus_split exceeds MAX_CONSENSUS_FRAMES",
+            ));
+        }
+        let Some(req_feat) = n.checked_mul(CONSENSUS_FEAT8_STRIDE) else {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "py_session_consensus_split feature dimension overflow",
+            ));
+        };
+        let feat_slice: &[f32] = match feat8_flat.as_deref() {
+            Some(f) => {
+                if use_features && f.len() != req_feat {
+                    return Err(pyo3::exceptions::PyValueError::new_err(
+                        "py_session_consensus_split requires feat8_flat of length T * 8 when use_features=True",
+                    ));
+                }
+                if !use_features && !f.is_empty() && f.len() != req_feat {
+                    return Err(pyo3::exceptions::PyValueError::new_err(
+                        "py_session_consensus_split non-empty feat8_flat must have length T * 8",
+                    ));
+                }
+                f
+            }
+            None => {
+                if use_features && n > 0 {
+                    return Err(pyo3::exceptions::PyValueError::new_err(
+                        "py_session_consensus_split requires feat8_flat when use_features=True",
+                    ));
+                }
+                &[]
+            }
+        };
         if n == 0 {
             return Ok(Vec::new());
         }
         let mut out = vec![(0i32, 0i32); n];
         let Some(cnt) = session_consensus_split(
             &timestamps_ms,
-            &feat8_flat,
+            feat_slice,
             n,
             max_gap_ms,
             use_features,
@@ -9915,7 +10106,7 @@ mod python_bindings {
         min_hip_lift=0.012,
         min_distal_conf=0.40,
         min_wrist_activity=0.0,
-        allow_audio_bypass=true,
+        allow_audio_bypass=false,
         kinematic_only=false
     ))]
     fn py_session_consensus_eval_peak(
@@ -9976,6 +10167,11 @@ mod python_bindings {
         flags: Vec<u8>,
     ) -> PyResult<Vec<(i32, i32, i64, f64, i64, f32, f32)>> {
         let n = timestamps_ms.len();
+        if n > MAX_CONSENSUS_FRAMES {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "py_mode_decoder_online_sequence exceeds MAX_CONSENSUS_FRAMES",
+            ));
+        }
         if hip_lift.len() != n
             || curr_lift_mm.len() != n
             || audio_z.len() != n
@@ -10021,6 +10217,7 @@ mod python_bindings {
     }
 
     #[pyfunction]
+    #[allow(clippy::useless_conversion)]
     #[pyo3(signature = (scores, timestamps_ms, threshold, max_gap_ms=40, min_refractory_ms=100))]
     fn py_select_peak_indices(
         scores: Vec<f32>,
@@ -10028,10 +10225,25 @@ mod python_bindings {
         threshold: f32,
         max_gap_ms: i64,
         min_refractory_ms: i64,
-    ) -> Vec<i32> {
-        let n = scores.len().min(timestamps_ms.len());
+    ) -> PyResult<Vec<i32>> {
+        if scores.len() != timestamps_ms.len() {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "py_select_peak_indices requires equal-length scores and timestamps_ms",
+            ));
+        }
+        if max_gap_ms <= 0 || min_refractory_ms < 0 {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "py_select_peak_indices requires max_gap_ms > 0 and min_refractory_ms >= 0",
+            ));
+        }
+        let n = scores.len();
+        if n > MAX_CONSENSUS_FRAMES {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "py_select_peak_indices exceeds MAX_CONSENSUS_FRAMES",
+            ));
+        }
         if n < 3 {
-            return Vec::new();
+            return Ok(Vec::new());
         }
         let mut out = vec![0i32; n];
         let kept = select_peak_indices(
@@ -10043,7 +10255,7 @@ mod python_bindings {
             &mut out,
         );
         out.truncate(kept);
-        out
+        Ok(out)
     }
 
     #[pymodule]
@@ -11899,8 +12111,34 @@ mod tests {
         assert_eq!(jump_ev.source_code, DECODER_SOURCE_FUSED);
         assert!(jump_ev.flight_ms >= 40);
         assert!(dec.to_le_bytes(&mut st_buf));
+        let Some(dec_rt) = OnlineModeDecoderState::from_le_bytes(&st_buf) else {
+            panic!("decoder state roundtrip decode failed");
+        };
+        assert_eq!(dec_rt.last_jump_ms, dec.last_jump_ms);
+        assert_eq!(dec_rt.last_trip_ms, dec.last_trip_ms);
+        assert_eq!(dec_rt.prev_ts, dec.prev_ts);
+        assert_eq!(dec_rt.prev_prev_ts, dec.prev_prev_ts);
+        assert_eq!(dec_rt.airborne_start_ms, dec.airborne_start_ms);
+        assert_eq!(dec_rt.last_flight_ms, dec.last_flight_ms);
+        assert!((dec_rt.prev_prob - dec.prev_prob).abs() < 1e-6);
+        assert!((dec_rt.prev_prev_prob - dec.prev_prev_prob).abs() < 1e-6);
+        assert!((dec_rt.prev_hip_lift - dec.prev_hip_lift).abs() < 1e-6);
+        assert!((dec_rt.prev_lift_mm - dec.prev_lift_mm).abs() < 1e-6);
+        assert!((dec_rt.prev_prev_lift_mm - dec.prev_prev_lift_mm).abs() < 1e-6);
+        assert_eq!(dec_rt.prev_blocked_by_trip_or_walk, dec.prev_blocked_by_trip_or_walk);
+
         let mut out_bytes = [0u8; MODE_DECODER_OUT_BYTES];
         assert!(encode_mode_decoder_output_le(&jump_ev, &mut out_bytes));
+        let Some(out_rt) = decode_mode_decoder_output_le(&out_bytes) else {
+            panic!("decoder output roundtrip decode failed");
+        };
+        assert_eq!(out_rt.event_kind, jump_ev.event_kind);
+        assert_eq!(out_rt.source_code, jump_ev.source_code);
+        assert_eq!(out_rt.timestamp_ms, jump_ev.timestamp_ms);
+        assert!((out_rt.sub_frame_timestamp_ms - jump_ev.sub_frame_timestamp_ms).abs() < 1e-9);
+        assert_eq!(out_rt.flight_ms, jump_ev.flight_ms);
+        assert!((out_rt.confidence - jump_ev.confidence).abs() < 1e-6);
+        assert!((out_rt.jump_amplitude - jump_ev.jump_amplitude).abs() < 1e-6);
     }
 
     #[test]
@@ -12002,5 +12240,302 @@ mod tests {
 
     fn dummy_jvf8_out_for_test(st: &mut Jvf8ExtractorState, ts_ns: i64, hip_y: f32) -> Jvf8StepOutput {
         st.step(&make_standing_jvf8_input(ts_ns, hip_y, 480.0))
+    }
+
+    #[test]
+    fn test_checkpoint2_consensus_decoder_tricks_pyo3_bounds_and_hygiene() {
+        // [F-02] Oversized frame_count > MAX_CONSENSUS_FRAMES is rejected cleanly
+        let over_n = MAX_CONSENSUS_FRAMES + 1;
+        let over_ts = vec![0i64; over_n];
+        let mut over_ranges = vec![(0i32, 0i32); over_n];
+        assert!(
+            session_consensus_split(&over_ts, &[], over_n, 1000, false, 0.30, 15, 0.008, 30, &mut over_ranges)
+                .is_none(),
+            "F-02 oversized frame_count must return None"
+        );
+
+        // [P2R-06] Timestamp-only split (use_features=false) works with empty feat8_flat, while non-finite min_pose_conf fails when use_features=true
+        let ts_only = [0i64, 33, 66, 2000, 2033];
+        let mut ranges_small = [(0i32, 0i32); 5];
+        let cnt_ts = session_consensus_split(
+            &ts_only,
+            &[],
+            ts_only.len(),
+            1000,
+            false,
+            0.30,
+            15,
+            0.008,
+            30,
+            &mut ranges_small,
+        );
+        assert_eq!(cnt_ts, Some(2));
+        assert_eq!(&ranges_small[..2], &[(0, 3), (3, 5)]);
+        assert!(
+            session_consensus_split(
+                &ts_only,
+                &[0.5f32; 40],
+                ts_only.len(),
+                1000,
+                true,
+                f64::NAN,
+                15,
+                0.008,
+                30,
+                &mut ranges_small
+            )
+            .is_none()
+        );
+
+        // [F-07] Studio ONNX move resolution must preserve MOVE_DOUBLE_UNDER_CROSS when arm_logits confirms cross and rope_mult_logits is None
+        let cross_arm = Some([-0.4f32, 2.2, 0.5, -0.3]);
+        assert_eq!(
+            resolve_studio_onnx_move(
+                MOVE_DOUBLE_UNDER_CROSS,
+                520,
+                false,
+                None,
+                cross_arm,
+                None
+            ),
+            MOVE_DOUBLE_UNDER_CROSS,
+            "F-07 DOUBLE_UNDER_CROSS must not be downgraded to CRISS_CROSS"
+        );
+        assert_eq!(
+            resolve_studio_onnx_move(MOVE_CRISS_CROSS, 520, false, None, cross_arm, None),
+            MOVE_CRISS_CROSS
+        );
+
+        // [F-09] consensus_prominence_feat8 returns 0.0 whenever any value in [start, end) is non-finite
+        let mut feat8_nan = [0.0f32; 5 * CONSENSUS_FEAT8_STRIDE];
+        feat8_nan[1 * CONSENSUS_FEAT8_STRIDE] = 1.0;
+        feat8_nan[2 * CONSENSUS_FEAT8_STRIDE] = f32::NAN;
+        assert_eq!(
+            consensus_prominence_feat8(&feat8_nan, 0, 4, 0),
+            0.0,
+            "F-09 NaN inside [start, end) must yield 0.0 prominence"
+        );
+        // NaN outside [start, end) at frame 4 does not poison valid [0, 3) window
+        feat8_nan[2 * CONSENSUS_FEAT8_STRIDE] = 0.0;
+        feat8_nan[4 * CONSENSUS_FEAT8_STRIDE] = f32::NAN;
+        assert!((consensus_prominence_feat8(&feat8_nan, 0, 3, 0) - 1.0).abs() < 1e-6);
+
+        // [F-11] round_jvm_long positive, negative, half-ties, NaN, i64::MIN/MAX
+        assert_eq!(round_jvm_long(0.0), 0);
+        assert_eq!(round_jvm_long(0.5), 1);
+        assert_eq!(round_jvm_long(1.5), 2);
+        assert_eq!(round_jvm_long(0.49999999999999994), 0);
+        assert_eq!(round_jvm_long(-0.5), 0);
+        assert_eq!(round_jvm_long(-1.5), -1);
+        assert_eq!(round_jvm_long(-1.6), -2);
+        assert_eq!(round_jvm_long(f64::NAN), 0);
+        assert_eq!(round_jvm_long(i64::MIN as f64), i64::MIN);
+        assert_eq!(round_jvm_long(i64::MAX as f64), i64::MAX);
+        assert_eq!(round_jvm_long(-1.0e30), i64::MIN);
+        assert_eq!(round_jvm_long(1.0e30), i64::MAX);
+
+        // [F-12] saturating_sub on extreme prev_ts - prev_prev_ts never overflows
+        let mut dec_ext = OnlineModeDecoderState::new();
+        dec_ext.prev_prev_ts = i64::MIN + 1;
+        dec_ext.prev_ts = 100;
+        dec_ext.prev_prev_prob = 0.20;
+        dec_ext.prev_prob = 0.90;
+        dec_ext.prev_lift_mm = 30.0;
+        dec_ext.prev_hip_lift = 0.12;
+        let ev_ext = dec_ext.step(&OnlineModeDecoderInput {
+            timestamp_ms: 133,
+            hip_lift: 0.02,
+            curr_lift_mm: 20.0,
+            audio_z: 0.1,
+            p_jump: 0.20,
+            p_active: 1.0,
+            p_trip: 0.0,
+            is_trip_jerk_flag: false,
+            is_walking_step_flag: false,
+            is_degraded_fallback: false,
+        });
+        assert_eq!(ev_ext.event_kind, DECODER_EVENT_JUMP);
+        assert_eq!(ev_ext.source_code, DECODER_SOURCE_VISION);
+
+        // [F-14] select_peak_indices: refractory suppression, gap-reset re-arm, out_indices truncation, negative ts
+        let sc_ref = [0.1f32, 0.9, 0.1, 0.85, 0.1, 0.95, 0.1];
+        let ts_ref = [-500i64, -467, -434, -410, -300, -267, -234]; // idx 3 within 100ms of idx 1 -> suppressed; gap -410 -> -300 (>40ms) resets refractory!
+        let mut out_full = [0i32; 8];
+        let kept_full = select_peak_indices(&sc_ref, &ts_ref, 0.5, 40, 100, &mut out_full);
+        assert_eq!(&out_full[..kept_full], &[1, 5]);
+        let mut out_trunc = [0i32; 1];
+        let kept_trunc = select_peak_indices(&sc_ref, &ts_ref, 0.5, 40, 100, &mut out_trunc);
+        assert_eq!(kept_trunc, 1);
+        assert_eq!(out_trunc[0], 1);
+
+        // [F-14] OnlineModeDecoderState::step: DECODER_SOURCE_AUDIO, walking step block, p_trip=+Inf vs -Inf, 450ms trip dedup
+        let mut dec2 = OnlineModeDecoderState::new();
+        // 1) DECODER_SOURCE_AUDIO (audio_z > 1.6 with prev_hip_lift <= 0.06)
+        let _ = dec2.step(&OnlineModeDecoderInput {
+            timestamp_ms: 0,
+            hip_lift: 0.02,
+            curr_lift_mm: 22.0,
+            audio_z: 1.9,
+            p_jump: 0.20,
+            p_active: 1.0,
+            p_trip: f32::NEG_INFINITY, // -Inf must NOT trigger trip
+            is_trip_jerk_flag: false,
+            is_walking_step_flag: false,
+            is_degraded_fallback: false,
+        });
+        let _ = dec2.step(&OnlineModeDecoderInput {
+            timestamp_ms: 33,
+            hip_lift: 0.04, // <= 0.06 so not FUSED
+            curr_lift_mm: 25.0,
+            audio_z: 1.9,
+            p_jump: 0.88,
+            p_active: 1.0,
+            p_trip: 0.0,
+            is_trip_jerk_flag: false,
+            is_walking_step_flag: false,
+            is_degraded_fallback: false,
+        });
+        let ev_audio = dec2.step(&OnlineModeDecoderInput {
+            timestamp_ms: 66,
+            hip_lift: 0.01,
+            curr_lift_mm: 18.0,
+            audio_z: 1.9, // > 1.6 -> AUDIO
+            p_jump: 0.20,
+            p_active: 1.0,
+            p_trip: 0.0,
+            is_trip_jerk_flag: false,
+            is_walking_step_flag: false,
+            is_degraded_fallback: false,
+        });
+        assert_eq!(ev_audio.event_kind, DECODER_EVENT_JUMP);
+        assert_eq!(ev_audio.source_code, DECODER_SOURCE_AUDIO);
+
+        // 2) Walking step flag blocks peak emission
+        let _ = dec2.step(&OnlineModeDecoderInput {
+            timestamp_ms: 200,
+            hip_lift: 0.03,
+            curr_lift_mm: 25.0,
+            audio_z: 0.0,
+            p_jump: 0.89,
+            p_active: 1.0,
+            p_trip: 0.0,
+            is_trip_jerk_flag: false,
+            is_walking_step_flag: true,
+            is_degraded_fallback: false,
+        });
+        let ev_walk_blocked = dec2.step(&OnlineModeDecoderInput {
+            timestamp_ms: 233,
+            hip_lift: 0.01,
+            curr_lift_mm: 18.0,
+            audio_z: 0.0,
+            p_jump: 0.20,
+            p_active: 1.0,
+            p_trip: 0.0,
+            is_trip_jerk_flag: false,
+            is_walking_step_flag: false,
+            is_degraded_fallback: false,
+        });
+        assert_eq!(ev_walk_blocked.event_kind, DECODER_EVENT_NONE);
+
+        // 3) p_trip = +Inf triggers TRIP with confidence 1.0; second trip within <= 450ms is deduplicated; > 450ms emits
+        let trip1 = dec2.step(&OnlineModeDecoderInput {
+            timestamp_ms: 300,
+            hip_lift: 0.0,
+            curr_lift_mm: 0.0,
+            audio_z: 0.0,
+            p_jump: 0.1,
+            p_active: 0.9,
+            p_trip: f32::INFINITY,
+            is_trip_jerk_flag: false,
+            is_walking_step_flag: false,
+            is_degraded_fallback: false,
+        });
+        assert_eq!(trip1.event_kind, DECODER_EVENT_TRIP);
+        assert!((trip1.confidence - 1.0).abs() < 1e-6);
+
+        // Step in <= 150ms increments so live capture gap reset (>150ms) does not wipe last_trip_ms
+        for &idle_ts in &[400i64, 500, 600] {
+            let _ = dec2.step(&OnlineModeDecoderInput {
+                timestamp_ms: idle_ts,
+                hip_lift: 0.0,
+                curr_lift_mm: 0.0,
+                audio_z: 0.0,
+                p_jump: 0.05,
+                p_active: 0.5,
+                p_trip: 0.0,
+                is_trip_jerk_flag: false,
+                is_walking_step_flag: false,
+                is_degraded_fallback: false,
+            });
+        }
+        // At ts = 700 (700 - 300 = 400 <= 450ms) -> deduplicated
+        let trip_dedup = dec2.step(&OnlineModeDecoderInput {
+            timestamp_ms: 700,
+            hip_lift: 0.0,
+            curr_lift_mm: 0.0,
+            audio_z: 0.0,
+            p_jump: 0.1,
+            p_active: 0.9,
+            p_trip: 0.80,
+            is_trip_jerk_flag: false,
+            is_walking_step_flag: false,
+            is_degraded_fallback: false,
+        });
+        assert_eq!(trip_dedup.event_kind, DECODER_EVENT_NONE);
+
+        // Step past 450ms since last_trip_ms=700 (700 -> 820 -> 940 -> 1060 -> 1160: 1160 - 700 = 460 > 450ms)
+        for &idle_ts in &[820i64, 940, 1060] {
+            let _ = dec2.step(&OnlineModeDecoderInput {
+                timestamp_ms: idle_ts,
+                hip_lift: 0.0,
+                curr_lift_mm: 0.0,
+                audio_z: 0.0,
+                p_jump: 0.05,
+                p_active: 0.5,
+                p_trip: 0.0,
+                is_trip_jerk_flag: false,
+                is_walking_step_flag: false,
+                is_degraded_fallback: false,
+            });
+        }
+        let trip2 = dec2.step(&OnlineModeDecoderInput {
+            timestamp_ms: 1160,
+            hip_lift: 0.0,
+            curr_lift_mm: 0.0,
+            audio_z: 0.0,
+            p_jump: 0.1,
+            p_active: 0.9,
+            p_trip: 0.90,
+            is_trip_jerk_flag: false,
+            is_walking_step_flag: false,
+            is_degraded_fallback: false,
+        });
+        assert_eq!(trip2.event_kind, DECODER_EVENT_TRIP);
+        assert!((trip2.confidence - 0.90).abs() < 1e-6);
+
+        // [P2R-25] map_upright_norm_to_raw_bitmap with i32::MIN dimensions never panics on raw_w - 1
+        let (bx, by) = map_upright_norm_to_raw_bitmap(0.5, 0.25, i32::MIN, 0, 0);
+        assert!((bx - 0.5).abs() < 1e-6 && (by - 0.25).abs() < 1e-6);
+
+        // [P2R-26] decode_offline_viterbi_dp with negative/zero offline_split_gap_ms never overflows
+        let ts_v = [0i64, 33, 66, 99];
+        let pj_v = [0.1f32, 0.9, 0.1, 0.1];
+        let pa_v = [0.9f32; 4];
+        let pt_v = [0.0f32; 4];
+        let lm_v = [20.0f32; 4];
+        let dc_v = [0.9f32; 4];
+        let fl_v = [0u8; 4];
+        let mut o_fi = [0i32; 4];
+        let mut o_ts = [0i64; 4];
+        let mut o_sub = [0.0f64; 4];
+        let mut o_sc = [0.0f32; 4];
+        assert_eq!(
+            decode_offline_viterbi_dp(
+                &ts_v, &pj_v, &pa_v, &pt_v, &lm_v, &dc_v, &fl_v,
+                0.5, 0.65, 100, 0.0, 0.0, 0.30, 875.0, i64::MIN,
+                &mut o_fi, &mut o_ts, &mut o_sub, &mut o_sc
+            ),
+            0
+        );
     }
 }

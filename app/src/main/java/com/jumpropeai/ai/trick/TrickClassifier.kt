@@ -623,7 +623,17 @@ class TrickClassifier {
         trickFactorInBuf.putFloat(JumpvexNativeBridge.TRICK_FACTOR_IN_NEURAL_ROPE_LOGIT_OFFSET, ropeLogit)
         trickFactorInBuf.putInt(92, 0)
 
-        JumpvexNativeBridge.resolveTrickFactorizedDirect(trickFactorInBuf, trickFactorOutBuf)
+        if (!JumpvexNativeBridge.resolveTrickFactorizedDirect(trickFactorInBuf, trickFactorOutBuf)) {
+            return TrickPrediction(
+                top1 = KineticMove.REGULAR,
+                top1Confidence = 0.40f,
+                top2 = KineticMove.REGULAR,
+                top2Confidence = 0.40f,
+                usedWorld3D = hasWorld3D,
+                releaseFactor = ReleaseFactor.HELD,
+                isEbBehindBack = hadEbBehindBack
+            )
+        }
 
         val top1Ord = trickFactorOutBuf.getInt(JumpvexNativeBridge.TRICK_FACTOR_OUT_TOP1_MOVE_OFFSET)
         val top1Conf = trickFactorOutBuf.getFloat(JumpvexNativeBridge.TRICK_FACTOR_OUT_TOP1_CONF_OFFSET)
