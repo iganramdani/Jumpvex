@@ -600,7 +600,7 @@ else:
     class StudioEnsembleWrapper:  # type: ignore[no-redef]
         """Placeholder raising a clear ImportError when PyTorch is not installed."""
 
-        def __init__(self, *args: Any, **kwargs: Any) -> None:
+        def __init__(self, *_args: Any, **_kwargs: Any) -> None:
             _require_torch()
 
 
