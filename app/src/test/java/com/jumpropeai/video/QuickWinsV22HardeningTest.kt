@@ -1,8 +1,9 @@
 package com.jumpropeai.video
 
+import com.jumpropeai.ai.JumpDetector
 import com.jumpropeai.ai.KineticMove
-import com.jumpropeai.ai.trick.TrickClassifier
 import com.jumpropeai.ai.NeuralFramePrediction
+import com.jumpropeai.metrics.MetricsTracker
 import com.jumpropeai.ai.BodyLandmark
 import com.jumpropeai.ai.LandmarkPoint
 import com.jumpropeai.ai.PoseFrame
@@ -413,5 +414,53 @@ class QuickWinsV22HardeningTest {
             KineticMove.TOAD,
             VideoJumpAnalyzer.resolveStudioOnnxMove(highCrossTemporal, KineticMove.TOAD, cycleDtMs = 465L)
         )
+    }
+
+    @Test
+    fun jumpDetector_measuresRealSingleUnderFlightMsEvenAtHighUptimeTimestamps() {
+        val detector = JumpDetector()
+        val baseTs = 1_700_000_000_000L // Epoch-scale ms (> 24-bit Float precision limit)
+        var emittedFlightMs = -1L
+        // 40 frames at 30 FPS (33 ms/frame): steady stand -> single 260 ms jump cycle -> steady stand
+        for (f in 0 until 45) {
+            val ts = baseTs + f * 33L
+            val liftPx = if (f in 12..20) {
+                val u = (f - 12).toFloat() / 8f
+                (sin(u * PI) * 42.0).toFloat()
+            } else {
+                0f
+            }
+            val lms = mapOf(
+                BodyLandmark.NOSE to LandmarkPoint(240f, 150f - liftPx, 0.95f),
+                BodyLandmark.LEFT_SHOULDER to LandmarkPoint(210f, 210f - liftPx, 0.95f),
+                BodyLandmark.RIGHT_SHOULDER to LandmarkPoint(270f, 210f - liftPx, 0.95f),
+                BodyLandmark.LEFT_HIP to LandmarkPoint(215f, 360f - liftPx, 0.95f),
+                BodyLandmark.RIGHT_HIP to LandmarkPoint(265f, 360f - liftPx, 0.95f),
+                BodyLandmark.LEFT_ANKLE to LandmarkPoint(215f, 540f - liftPx, 0.95f),
+                BodyLandmark.RIGHT_ANKLE to LandmarkPoint(265f, 540f - liftPx, 0.95f)
+            )
+            val res = detector.processFrame(
+                PoseFrame(landmarks = lms, timestampMs = ts, imageWidth = 480, imageHeight = 640),
+                isCountingActive = true
+            )
+            if (res.jumpDetected && res.candidate != null) {
+                emittedFlightMs = res.candidate!!.flightDurationMs
+            }
+        }
+        assertTrue(
+            "Expected measured Single Under flightDurationMs in 110..260 ms (not inflated >=530 ms or truncated 80 ms), got $emittedFlightMs",
+            emittedFlightMs in 110L..260L
+        )
+    }
+
+    @Test
+    fun metricsTracker_uses2024Compendium83MetBelow100Rpm() {
+        val tracker = MetricsTracker(userWeightKg = 60.0)
+        // 85 RPM cadence (~706 ms/jump -> < 100 RPM -> 8.3 MET)
+        tracker.recordJump(1_000L)
+        val kcalAfterFirst = tracker.estimatedCalories
+        // First jump uses default deltaSec=0.55s at 8.3 MET, 60 kg: (8.3 * 3.5 * 60 / 200 / 60) * 0.55 = 0.0798875
+        val expectedFirst = (8.3 * 3.5 * 60.0 / 200.0 / 60.0) * 0.55
+        assertEquals(expectedFirst, kcalAfterFirst, 1e-6)
     }
 }

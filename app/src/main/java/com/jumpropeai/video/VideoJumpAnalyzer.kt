@@ -1408,6 +1408,7 @@ class VideoJumpAnalyzer(private val context: Context) {
                                                     val dsH: Int
                                                     var ref2W = 0
                                                     var ref2H = 0
+                                                    var decision = GateDecision.ACTIVE
                                                     try {
                                                         val imgW = outputImage.width
                                                         val imgH = outputImage.height
@@ -1445,32 +1446,49 @@ class VideoJumpAnalyzer(private val context: Context) {
                                                                 vRowBuf = vBuf!!
                                                             )
                                                         }
+                                                        // [T1-1] Evaluate localIdleGate exactly once before copying Ref2 NV21
+                                                        decision = localIdleGate.evaluate(
+                                                            timestampMs = currentMs,
+                                                            yPlane = nv21Buf,
+                                                            width = dsW,
+                                                            height = dsH,
+                                                            audioFlux200Hz = audioFlux200Hz
+                                                        )
                                                         // High-res (>=360px short edge) Ref2 Eyes extraction on <=16 active frames only
-                                                        if (!isWarmupFrame && !effectiveShuffle && miniVarCollector.needsMoreCrops()) {
-                                                            val ref2Step = computeRef2EyeDownsampleStep(imgW, imgH)
-                                                            if (ref2Step < dsStep) {
-                                                                val rw = ((imgW / ref2Step) and 1.inv()).coerceAtLeast(2)
-                                                                val rh = ((imgH / ref2Step) and 1.inv()).coerceAtLeast(2)
-                                                                val rSize = rw * rh * 3 / 2
-                                                                if (ref2Nv21Buf.size != rSize) {
-                                                                    ref2Nv21Buf = ByteArray(rSize)
+                                                        if (decision != GateDecision.SKIP_IDLE &&
+                                                            !isWarmupFrame &&
+                                                            !effectiveShuffle &&
+                                                            miniVarCollector.needsMoreCrops()
+                                                        ) {
+                                                            runCatching {
+                                                                val ref2Step = computeRef2EyeDownsampleStep(imgW, imgH)
+                                                                if (ref2Step < dsStep) {
+                                                                    val rw = ((imgW / ref2Step) and 1.inv()).coerceAtLeast(2)
+                                                                    val rh = ((imgH / ref2Step) and 1.inv()).coerceAtLeast(2)
+                                                                    val rSize = rw * rh * 3 / 2
+                                                                    if (ref2Nv21Buf.size != rSize) {
+                                                                        ref2Nv21Buf = ByteArray(rSize)
+                                                                    }
+                                                                    if (ref2Step == 1) {
+                                                                        yuv420ToNv21(outputImage, ref2Nv21Buf, rw, rh)
+                                                                    } else {
+                                                                        yuv420ToNv21Downsampled(
+                                                                            image = outputImage,
+                                                                            out = ref2Nv21Buf,
+                                                                            step = ref2Step,
+                                                                            outW = rw,
+                                                                            outH = rh,
+                                                                            yRowBuf = yBuf!!,
+                                                                            uRowBuf = uBuf!!,
+                                                                            vRowBuf = vBuf!!
+                                                                        )
+                                                                    }
+                                                                    ref2W = rw
+                                                                    ref2H = rh
                                                                 }
-                                                                if (ref2Step == 1) {
-                                                                    yuv420ToNv21(outputImage, ref2Nv21Buf, rw, rh)
-                                                                } else {
-                                                                    yuv420ToNv21Downsampled(
-                                                                        image = outputImage,
-                                                                        out = ref2Nv21Buf,
-                                                                        step = ref2Step,
-                                                                        outW = rw,
-                                                                        outH = rh,
-                                                                        yRowBuf = yBuf!!,
-                                                                        uRowBuf = uBuf!!,
-                                                                        vRowBuf = vBuf!!
-                                                                    )
-                                                                }
-                                                                ref2W = rw
-                                                                ref2H = rh
+                                                            }.onFailure {
+                                                                ref2W = 0
+                                                                ref2H = 0
                                                             }
                                                         }
                                                     } finally {
@@ -1480,13 +1498,6 @@ class VideoJumpAnalyzer(private val context: Context) {
 
                                                     val effW = if (isRotated90or270) dsH else dsW
                                                     val effH = if (isRotated90or270) dsW else dsH
-                                                    val decision = localIdleGate.evaluate(
-                                                        timestampMs = currentMs,
-                                                        yPlane = nv21Buf,
-                                                        width = dsW,
-                                                        height = dsH,
-                                                        audioFlux200Hz = audioFlux200Hz
-                                                    )
                                                     when (decision) {
                                                         GateDecision.SKIP_IDLE -> {
                                                             wasIdle = true
@@ -1930,7 +1941,6 @@ class VideoJumpAnalyzer(private val context: Context) {
                                                 slot.dsH = dsH
                                                 slot.currentMs = currentMs
                                                 slot.prevProcMs = prevProcMs
-                                                slot.gateDecision = decision
 
                                                 if (decision != GateDecision.SKIP_IDLE) {
                                                     val neededPixels = dsW * dsH

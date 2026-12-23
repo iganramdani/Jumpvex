@@ -452,10 +452,11 @@ class JumpDetector(
                 amp = max(rise, drop)
                 val sym = prom / (amp + 1e-5f)
 
-                // [T3-01] Zero-GC true airborne flight duration via 65% takeoff/landing crossing
+                // [T3-01] Zero-GC true airborne flight duration via 65% takeoff/landing crossing.
+                // Compute timestamps relative to peak t0 so 32-bit Float never loses precision on high-uptime/epoch ms.
                 if (lIdx < i && rIdx > i) {
                     val takeoffThreshY = curSm + 0.65f * (lMax - curSm)
-                    var takeoffTs = ring[lIdx].timestampMs.toFloat()
+                    var takeoffRelMs = (ring[lIdx].timestampMs - t0).toFloat()
                     var kL = i - 1
                     while (kL >= lIdx) {
                         val yK = ring[kL].smoothedY
@@ -463,14 +464,14 @@ class JumpDetector(
                             val yNext = ring[kL + 1].smoothedY
                             val denom = yK - yNext
                             val frac = if (denom > 1e-5f) ((takeoffThreshY - yNext) / denom).coerceIn(0f, 1f) else 0f
-                            takeoffTs = ring[kL + 1].timestampMs.toFloat() -
+                            takeoffRelMs = (ring[kL + 1].timestampMs - t0).toFloat() -
                                 frac * (ring[kL + 1].timestampMs - ring[kL].timestampMs).toFloat()
                             break
                         }
                         kL--
                     }
                     val landThreshY = curSm + 0.65f * (rMax - curSm)
-                    var landTs = ring[rIdx].timestampMs.toFloat()
+                    var landRelMs = (ring[rIdx].timestampMs - t0).toFloat()
                     var kR = i + 1
                     while (kR <= rIdx) {
                         val yK = ring[kR].smoothedY
@@ -478,13 +479,13 @@ class JumpDetector(
                             val yPrev = ring[kR - 1].smoothedY
                             val denom = yK - yPrev
                             val frac = if (denom > 1e-5f) ((landThreshY - yPrev) / denom).coerceIn(0f, 1f) else 0f
-                            landTs = ring[kR - 1].timestampMs.toFloat() +
+                            landRelMs = (ring[kR - 1].timestampMs - t0).toFloat() +
                                 frac * (ring[kR].timestampMs - ring[kR - 1].timestampMs).toFloat()
                             break
                         }
                         kR++
                     }
-                    measuredFlightMs = (landTs - takeoffTs).toLong().coerceIn(80L, 650L)
+                    measuredFlightMs = (landRelMs - takeoffRelMs).toLong().coerceIn(80L, 650L)
                 }
 
                 // Multi-Landmark Coherence across {NOSE, L_SH, R_SH, L_HIP, R_HIP}
