@@ -136,6 +136,67 @@ def parse_kotlin_channel_bounds(path: Path) -> dict[int, tuple[float, float]]:
     return bounds
 
 
+
+def parse_rust_channel_bounds(path: Path) -> dict[int, tuple[float, float]]:
+    """Extract numeric clamp_finite/clamp bounds for JVF8 ch[0..23] from Rust lib.rs SSoT."""
+    if not path.is_file():
+        return {}
+    lines = path.read_text(encoding="utf-8").splitlines()
+    text = "\n".join(lines)
+    bounds: dict[int, tuple[float, float]] = {}
+
+    knee_bounds: tuple[float, float] | None = None
+    m_knee = re.search(
+        r"fn\s+knee_flexion_rad\b[\s\S]*?Self::clamp_finite\([^,]+,\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)",
+        text,
+    )
+    if m_knee:
+        knee_bounds = (float(m_knee.group(1)), float(m_knee.group(2)))
+
+    yaw_bounds: tuple[float, float] | None = None
+    m_yaw = re.search(
+        r"let\s+yaw_ratio\s*=[\s\S]{0,220}?Self::clamp_finite\([^,]+,\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)",
+        text,
+    )
+    if m_yaw:
+        yaw_bounds = (float(m_yaw.group(1)), float(m_yaw.group(2)))
+
+    distal_bounds: tuple[float, float] | None = None
+    m_distal = re.search(
+        r"let\s+mean_distal\s*=\s*Self::clamp_finite\([^,]+,\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)",
+        text,
+    )
+    if m_distal:
+        distal_bounds = (float(m_distal.group(1)), float(m_distal.group(2)))
+
+    clamp_re = re.compile(
+        r"Self::clamp_finite\([\s\S]*?,\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,\s*-?\d+(?:\.\d+)?\s*\)"
+    )
+    assign_re = re.compile(r"\bch\[(\d+)\]\s*=")
+
+    for idx, line in enumerate(lines):
+        m_ch = assign_re.search(line)
+        if not m_ch:
+            continue
+        ch_idx = int(m_ch.group(1))
+        if ch_idx in bounds:
+            continue
+        if "knee_flexion_rad(" in line and knee_bounds is not None:
+            bounds[ch_idx] = knee_bounds
+            continue
+        if "yaw_ratio" in line and yaw_bounds is not None:
+            bounds[ch_idx] = yaw_bounds
+            continue
+        if "mean_distal" in line and distal_bounds is not None:
+            bounds[ch_idx] = distal_bounds
+            continue
+        window = "\n".join(lines[idx : min(idx + 8, len(lines))])
+        m_c = clamp_re.search(window)
+        if m_c:
+            bounds[ch_idx] = (float(m_c.group(1)), float(m_c.group(2)))
+    return bounds
+
+
 def parse_python_channel_bounds(path: Path) -> dict[int, tuple[float, float]]:
     """Extract numeric np.clip(..., min, max) bounds for JVF8 ch[0..23] from extract_poses.py."""
     text = path.read_text(encoding="utf-8")
@@ -281,6 +342,10 @@ def validate_layer1_contract(
         )
 
     live_bounds = parse_kotlin_channel_bounds(kt_file)
+    if len(live_bounds) < len(expected_channels) and rust_lib.is_file():
+        rust_bounds = parse_rust_channel_bounds(rust_lib)
+        for k, v in rust_bounds.items():
+            live_bounds.setdefault(k, v)
     py_bounds = parse_python_channel_bounds(py_file) if py_file.is_file() else {}
     bounds_checked = 0
     py_bounds_checked = 0
