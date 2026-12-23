@@ -5046,7 +5046,9 @@ pub fn resolve_trick_factorized(inp: &TrickFactorizedInput) -> TrickFactorizedOu
         && inp.flight_ms >= 420;
     let is_double_under = !is_triple_under
         && mult_factor == MULT_DOUBLE_UNDER
-        && (inp.jump_gap_ms <= 0 || inp.jump_gap_ms >= 490 || inp.flight_ms >= 300);
+        && (inp.jump_gap_ms <= 0
+            || inp.jump_gap_ms >= 490
+            || (inp.flight_ms >= 300 && inp.jump_gap_ms >= 380));
 
     // Arm Factor log-odds
     let mut arm_log_odds = [0.25f32, -1.40, -1.60, -1.50, -1.80];
@@ -11883,6 +11885,17 @@ mod tests {
             2.0,
         );
         assert!(!eb_open, "open regular posture must not pass 2D EB geometry");
+
+        // T3-02 parity guard: sub-380ms inter-jump gap (e.g. 150ms double-trigger) must NEVER emit DU
+        let mut short_gap_du_inp = base_inp;
+        short_gap_du_inp.flight_ms = 320;
+        short_gap_du_inp.jump_gap_ms = 150;
+        short_gap_du_inp.audio_bursts_in_flight = 2;
+        let out_short_gap = resolve_trick_factorized(&short_gap_du_inp);
+        assert_ne!(
+            out_short_gap.top1_ordinal, MOVE_DOUBLE_UNDER,
+            "150ms inter-jump gap must not classify as DOUBLE_UNDER even with inflated flight_ms"
+        );
 
         // classify_multiplicity edge cases: negative, 0, NaN, DU, TU
         assert_eq!(

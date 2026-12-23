@@ -278,6 +278,44 @@ class KinematicTripJerkRejectionTest {
     }
 
     @Test
+    fun `three quarter angle wide open basic jump with 3D wrist Z depth must stay REGULAR`() {
+        val extractor = KinematicSignalExtractor()
+        val classifier = TrickClassifier()
+
+        // Mirrors bug_test_video.mp4 witness: 3/4 angle creates large wristDiffZNorm & wristZOffsetNorm,
+        // while wrists remain wide apart on opposite sides of the body (wristSpanNorm ~ 2.0).
+        for (i in 0 until 4) {
+            val tsMs = (i + 1) * 33L
+            val frame3D = makePoseFrame(
+                timestampMs = tsMs,
+                hipY = 270f,
+                leftAnkleY = 445f,
+                rightAnkleY = 445f,
+                leftWristX = 160f,
+                rightWristX = 320f, // wide open on opposite sides of hip midpoint (240px)
+                leftWristZ = -0.25f,
+                rightWristZ = 0.65f, // 3/4 camera angle depth asymmetry
+                hipZ = 0.0f,
+                hasWorld3D = true
+            )
+            val feat3D = extractor.extract(frame3D, timestampNs = tsMs * 1_000_000L)
+            classifier.observeFrame(frame3D, feat3D)
+        }
+
+        val pred = classifier.classifyJump(
+            jumpTimestampMs = 132L,
+            jumpAmplitude = 0.22f,
+            flightMs = 180L,
+            audioBurstsInFlight = 1,
+            visualRopePassesInFlight = 1,
+            temporal = makeTemporal(132L, pJump = 0.90f),
+            hasWorld3D = true
+        )
+        assertFalse("Wide-open 3/4 basic jump must NOT flag EB behind-the-back", classifier.lastEbCrossDisambiguated)
+        assertEquals("Wide-open 3/4 basic jump must classify as REGULAR", KineticMove.REGULAR, pred.top1)
+    }
+
+    @Test
     fun guardsZeroDtAndNanLandmarksWithoutPoisoningJerkState() {
         val extractor = KinematicSignalExtractor()
         extractor.extract(makePoseFrame(100L), timestampNs = 100_000_000L)
