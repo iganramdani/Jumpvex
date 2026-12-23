@@ -1553,7 +1553,7 @@ class VideoJumpAnalyzer(private val context: Context) {
         val miniVarCacheFile: File,
         val miniVarCollector: MiniVarEvidenceCollector,
         var miniVarSummary: MiniVarSummary,
-        val videoFingerprint: String,
+        val videoFingerprint: VideoContentFingerprint,
         val hasMiniVarModels: Boolean,
         val sidecarHit: Boolean
     )
