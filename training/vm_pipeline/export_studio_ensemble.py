@@ -318,6 +318,12 @@ def infer_studio_arch_from_state_dict(
         # so checkpoints omitting gate_bias_scale do not silently apply a -3.5 logit veto at export.
         "gate_bias_scale": float(cfg.get("gate_bias_scale", 0.0)),
         "studio_tslib_enhance": studio_tslib_enhance,
+        "use_missing_ch19_emb": bool(
+            cfg.get(
+                "use_missing_ch19_emb",
+                "missing_ch19_val" in state_dict and "missing_ch19_stem_bias" in state_dict,
+            )
+        ),
     }
 
 
@@ -453,6 +459,8 @@ def load_studio_fold_model(
         _merge_nested_config(model_cfg, payload["config"])
     if isinstance(payload.get("model_config"), dict):
         _merge_nested_config(model_cfg, payload["model_config"])
+    if isinstance(payload.get("hp"), dict):
+        _merge_nested_config(model_cfg, payload["hp"])
     if isinstance(config_override, dict):
         _merge_nested_config(model_cfg, config_override)
     if gate_bias_scale_override is not None:

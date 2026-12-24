@@ -665,6 +665,79 @@ class TestTorchStudioEnsembleExport(unittest.TestCase):
         with self.assertRaises(ValueError):
             StudioEnsembleWrapper(folds, logit_temperature=-0.5)
 
+    def test_missing_ch19_default_keys_and_onnx_parity(self) -> None:
+        import onnx
+        import onnxruntime as ort
+        import torch
+        from train_v20 import StudioMultiScaleGru, apply_ch19_bout_dropout, ch19_self_distillation_loss
+
+        torch.manual_seed(87)
+        legacy = StudioMultiScaleGru(hidden=48).eval()
+        enabled = StudioMultiScaleGru(hidden=48, use_missing_ch19_emb=True).eval()
+        self.assertNotIn("missing_ch19_val", legacy.state_dict())
+        self.assertNotIn("missing_ch19_stem_bias", legacy.state_dict())
+        self.assertEqual(
+            set(enabled.state_dict()) - set(legacy.state_dict()),
+            {"missing_ch19_val", "missing_ch19_stem_bias"},
+        )
+        StudioMultiScaleGru(hidden=48).load_state_dict(legacy.state_dict(), strict=True)
+        inferred = infer_studio_arch_from_state_dict(enabled.state_dict(), {})
+        self.assertTrue(inferred["use_missing_ch19_emb"])
+
+        x = torch.randn(3, 12, DEFAULT_IN_CHANNELS)
+        x[1, :, 19] = 0.0
+        dropped, dropped_mask, had_ch19 = apply_ch19_bout_dropout(
+            x, 1.0, rand=torch.zeros(3)
+        )
+        self.assertEqual(dropped_mask.tolist(), [True, False, True])
+        self.assertEqual(had_ch19.tolist(), [True, False, True])
+        self.assertTrue(torch.equal(dropped[dropped_mask, :, 19], torch.zeros(2, 12)))
+        student = torch.zeros(2, 4, DEFAULT_OUT_CHANNELS, requires_grad=True)
+        teacher = torch.ones(2, 4, DEFAULT_OUT_CHANNELS)
+        self.assertAlmostEqual(float(ch19_self_distillation_loss(student, teacher)), 1.0, places=6)
+
+        folds = [
+            StudioMultiScaleGru(hidden=48, use_missing_ch19_emb=True).eval()
+            for _ in range(5)
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            ckpt = Path(tmp) / "fold0.pt"
+            torch.save(
+                {
+                    "studio_state_dict": folds[0].state_dict(),
+                    "model_config": {"use_missing_ch19_emb": True},
+                },
+                ckpt,
+            )
+            self.assertTrue(load_studio_fold_model(ckpt).use_missing_ch19_emb)
+            out = Path(tmp) / "missing_ch19.onnx"
+            result = export_fused_ensemble_onnx(
+                folds,
+                out,
+                mode="logit_avg",
+                verify=True,
+                verify_lengths=(10, 47, 180),
+                logit_temperature=0.40,
+            )
+            self.assertLess(out.stat().st_size, 3 * 1024 * 1024)
+            self.assertEqual(result["opset_version"], 17)
+            model = onnx.load(str(out))
+            self.assertEqual(model.opset_import[0].version, 17)
+            session = ort.InferenceSession(str(out), providers=["CPUExecutionProvider"])
+            wrapper = StudioEnsembleWrapper(folds, mode="logit_avg", logit_temperature=0.40).eval()
+            rng = np.random.default_rng(87)
+            for length in (10, 47, 180):
+                for zero_ch19 in (False, True):
+                    sample = rng.normal(0.0, 0.5, size=(1, length, DEFAULT_IN_CHANNELS)).astype(np.float32)
+                    if zero_ch19:
+                        sample[:, :, 19] = 0.0
+                    else:
+                        sample[:, :, 19] += 1.0
+                    with torch.no_grad():
+                        expected = wrapper(torch.from_numpy(sample)).numpy()
+                    actual = session.run(None, {"features": sample})[0]
+                    self.assertLessEqual(float(np.max(np.abs(actual - expected))), 1e-4)
+
 
 if __name__ == "__main__":
     unittest.main()

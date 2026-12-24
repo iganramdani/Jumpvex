@@ -453,7 +453,7 @@ class StudioMultiScaleGru(nn.Module):
                  shuffle_veto_scale=3.0, shuffle_veto_thresh=0.50, head_dropout=0.25,
                  mask_ch19=False, mask_wrist_y=False, mask_extra24=False,
                  dilated_glu_tcn=False, global_gatekeeper=False, gate_bias_scale=1.0,
-                 studio_tslib_enhance=False):
+                 studio_tslib_enhance=False, use_missing_ch19_emb=False):
         super().__init__()
         self.register_buffer('norm_mean', torch.zeros(in_ch))
         self.register_buffer('norm_std', torch.ones(in_ch))
@@ -473,7 +473,14 @@ class StudioMultiScaleGru(nn.Module):
         self.global_gatekeeper = bool(global_gatekeeper)
         self.gate_bias_scale = float(gate_bias_scale)
         self.studio_tslib_enhance = bool(studio_tslib_enhance)
+        self.use_missing_ch19_emb = bool(use_missing_ch19_emb)
         self._last_clip_gate_logit = None
+        if self.use_missing_ch19_emb:
+            self.missing_ch19_val = nn.Parameter(torch.zeros(1, 1, 1))
+            self.missing_ch19_stem_bias = nn.Parameter(torch.zeros(1, 1, hidden))
+        else:
+            self.missing_ch19_val = None
+            self.missing_ch19_stem_bias = None
         self.stem = nn.Linear(in_ch + 30, hidden)
         self.gru = nn.GRU(hidden, hidden // 2, num_layers=2, batch_first=True, bidirectional=True, dropout=0.25)
         tcn_dilations = (1, 2, 4, 8, 16) if self.dilated_glu_tcn else (1, 2, 4)
@@ -719,10 +726,18 @@ class StudioMultiScaleGru(nn.Module):
     def encode_sequence(self, features: torch.Tensor) -> torch.Tensor:
         """Run shared normalization, kinematic coupling, BiGRU, multi-scale TCN, and local SE encoder."""
         clean = torch.nan_to_num(features, nan=0.0, posinf=8.0, neginf=-8.0)
+        missing_mask = None
+        if self.use_missing_ch19_emb and clean.shape[-1] >= 20:
+            has_ch19 = (clean[:, :, 19:20].abs().amax(dim=1, keepdim=True) > 1e-4).to(clean.dtype)
+            missing_mask = 1.0 - has_ch19
+            ch19 = has_ch19 * clean[:, :, 19:20] + missing_mask * self.missing_ch19_val
+            clean = torch.cat([clean[:, :, :19], ch19, clean[:, :, 20:]], dim=-1)
         normed = ((clean - self.norm_mean) / self.norm_std.clamp(min=1e-4)).clamp(-8.0, 8.0) * self.channel_mask
         coup = self._kinematic_coupling(normed, extended_lags=self.dilated_glu_tcn)
         enriched = torch.cat([normed, coup], dim=-1)
         x = F.relu(self.stem(enriched))
+        if missing_mask is not None:
+            x = x + missing_mask * self.missing_ch19_stem_bias
         g, _ = self.gru(x)
         h = x + g
         c = h.transpose(1, 2)
@@ -1611,6 +1626,36 @@ def distillation_loss(student_logits, teacher_probs, mask=None, temperature=2.0,
             ch_w[4:] = 0.25
     elem_w = valid.to(kl.dtype) * ch_w
     return (kl * elem_w).sum() / elem_w.sum().clamp(min=1e-6)
+
+
+def apply_ch19_bout_dropout(features, drop_prob, rand=None):
+    """Zero ch19 for whole sequences that originally had ch19; returns (x, dropped, had_ch19)."""
+    if features.ndim != 3 or features.shape[-1] < 20 or float(drop_prob) <= 0.0:
+        empty = torch.zeros(features.shape[0], dtype=torch.bool, device=features.device)
+        return features, empty, empty
+    had_ch19 = features[:, :, 19].abs().amax(dim=1) > 1e-4
+    draws = torch.rand(features.shape[0], device=features.device) if rand is None else rand.to(features.device)
+    dropped = had_ch19 & (draws < float(drop_prob))
+    if not bool(dropped.any()):
+        return features, dropped, had_ch19
+    out = features.clone()
+    out[dropped, :, 19] = 0.0
+    return out, dropped, had_ch19
+
+
+def ch19_self_distillation_loss(student_logits, teacher_logits, mask=None):
+    """Masked MSE on jump-event logit channels 0:3 for positive self-distillation."""
+    if student_logits.numel() == 0 or teacher_logits is None or student_logits.shape != teacher_logits.shape:
+        return _zero_loss(student_logits)
+    student = student_logits[..., :3]
+    teacher = teacher_logits.detach()[..., :3].to(device=student.device, dtype=student.dtype)
+    valid = torch.isfinite(student) & torch.isfinite(teacher)
+    if mask is not None:
+        valid = valid & (mask.to(student.device) > 0)
+    if not bool(valid.any()):
+        return _zero_loss(student_logits)
+    sq = (student - teacher).pow(2)
+    return (sq * valid.to(sq.dtype)).sum() / valid.to(sq.dtype).sum().clamp(min=1.0)
 
 
 JGT_PEAK_MASS = 3.40  # Forensic-calibrated peak+shoulder mass (exp-061) after p3.detach() cured p3 notch
@@ -2599,9 +2644,16 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
           clean4_hn_weight=1.25, clean4_hn_topk_frac=0.10, clean4_hn_margin=None,
           clean4_count_weight=0.35, clean4_count_delta=1.5,
           live_arch='jvx9', live_hidden=48, live_layers=3,
-          telemetry_dir=None, fold_index=None, win_tier_ids=None, win_tier_weights=None, target_signal_mode='legacy_bilateral'):
+          telemetry_dir=None, fold_index=None, win_tier_ids=None, win_tier_weights=None, target_signal_mode='legacy_bilateral',
+          use_missing_ch19_emb=False, ch19_bout_drop_prob=0.0, ch19_distill_weight=0.0):
     if studio_only and live_only:
         raise ValueError('Cannot set both studio_only and live_only')
+    if bool(use_missing_ch19_emb) and studio_arch not in ('v20', 'v21_glu'):
+        raise ValueError('use_missing_ch19_emb is implemented for StudioMultiScaleGru (v20/v21_glu) only')
+    if not (0.0 <= float(ch19_bout_drop_prob) <= 1.0):
+        raise ValueError('ch19_bout_drop_prob must be in [0.0, 1.0]')
+    if float(ch19_distill_weight) < 0.0:
+        raise ValueError('ch19_distill_weight must be >= 0.0')
     torch.manual_seed(seed)
     np.random.seed(seed)
     use_distill = (float(distill_alpha) > 0.0) and bool(teacher_probs_map)
@@ -2701,6 +2753,7 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
             global_gatekeeper=bool(global_gatekeeper),
             gate_bias_scale=float(gate_bias_scale),
             studio_tslib_enhance=bool(studio_tslib_enhance),
+            use_missing_ch19_emb=bool(use_missing_ch19_emb),
         ).to(device)
     if studio is not None and studio_arch != 'v18' and hasattr(studio, 'norm_mean') and hasattr(studio, 'norm_std'):
         studio.norm_mean.copy_(mean_d)
@@ -2989,7 +3042,7 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                 opt_drop = torch.rand(xb_aug.shape[0], 1, device=device) < 0.20
                 xb_aug = xb_aug.clone()
                 xb_aug[..., 18] = xb_aug[..., 18].masked_fill(opt_drop, float(_drop_mean[18].item()))
-                if 0.0 < float(p_ch19_drop) < 1.0:
+                if float(ch19_bout_drop_prob) <= 0.0 and 0.0 < float(p_ch19_drop) < 1.0:
                     ch19_drop = torch.rand(xb_aug.shape[0], 1, device=device) < float(p_ch19_drop)
                     xb_aug[..., 19] = xb_aug[..., 19].masked_fill(ch19_drop, float(_drop_mean[19].item()))
                 if xb_aug.shape[-1] >= 22 and 0.0 < float(p_wrist_y_drop) < 1.0:
@@ -3000,7 +3053,15 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                     ex_drop = torch.rand(xb_aug.shape[0], 1, device=device) < float(p_extra24_drop)
                     xb_aug[..., 22] = xb_aug[..., 22].masked_fill(ex_drop, float(_drop_mean[22].item()))
                     xb_aug[..., 23] = xb_aug[..., 23].masked_fill(ex_drop, float(_drop_mean[23].item()))
+            ch19_intact = None
+            ch19_dropped = None
+            if float(ch19_bout_drop_prob) > 0.0:
+                ch19_intact = xb_aug
+                xb_aug, ch19_dropped, _ch19_had = apply_ch19_bout_dropout(
+                    xb_aug, float(ch19_bout_drop_prob)
+                )
             frame_hn = nf_aug > 0.5
+            studio_out = None
             loss = torch.tensor(0.0, device=device)
             ep_focal = ep_count = ep_margin = ep_shuf = ep_sc = ep_ec = ep_gate = ep_distill = ep_jgt = ep_nlse = ep_pvn = ep_emam = ep_pb = 0.0
             d_alpha = min(max(float(distill_alpha), 0.0), 1.0) if use_distill else 0.0
@@ -3270,6 +3331,26 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                     float(gate_loss.item()), float(jgt_loss.item()), float(nlse_loss.item()),
                     float(preveto_nlse_loss.item()), float(emam_loss.item()), float(pb_loss.item()),
                 )
+            if (
+                studio is not None and studio_out is not None
+                and float(ch19_distill_weight) > 0.0
+                and ch19_intact is not None and ch19_dropped is not None
+                and bool(ch19_dropped.any())
+            ):
+                positive_sample = (yb_aug[..., :3] > 0.5).any(dim=(1, 2))
+                distill_mask = ch19_dropped & positive_sample
+                if bool(distill_mask.any()):
+                    was_training = studio.training
+                    studio.eval()
+                    with torch.no_grad():
+                        teacher_logits = studio(ch19_intact[distill_mask])
+                    if was_training:
+                        studio.train()
+                    ch19_sd_loss = float(ch19_distill_weight) * ch19_self_distillation_loss(
+                        studio_out[distill_mask], teacher_logits, mask=mb_aug[distill_mask]
+                    )
+                    loss = loss + ch19_sd_loss
+                    ep_distill += float(ch19_sd_loss.item())
             if live is not None and str(loss_mode) == 'clean4':
                 live_out = live(((xb_aug - mean_d) / std_d).clamp(-8.0, 8.0))
                 lf_loss = unified_asymmetric_focal_loss(
@@ -3746,6 +3827,9 @@ def main():
     p.add_argument('--weight-decay', type=float, default=None)
     p.add_argument('--p-audio-dropout', type=float, default=None)
     p.add_argument('--p-ch19-drop', type=float, default=None)
+    p.add_argument('--use-missing-ch19-emb', action=argparse.BooleanOptionalAction, default=None)
+    p.add_argument('--ch19-bout-drop-prob', type=float, default=None)
+    p.add_argument('--ch19-distill-weight', type=float, default=None)
     p.add_argument('--head-dropout', type=float, default=None)
     p.add_argument('--studio-hidden', type=int, default=None)
     p.add_argument('--feature-noise-std', type=float, default=None)
@@ -3850,6 +3934,12 @@ def main():
     args.weight_decay = float(_pick(args.weight_decay, cfg_train, 'weight_decay', 2e-3))
     args.p_audio_dropout = float(_pick(args.p_audio_dropout, cfg_train, 'p_audio_dropout', 0.35))
     args.p_ch19_drop = float(_pick(args.p_ch19_drop, cfg_train, 'p_ch19_drop', 0.70))
+    args.use_missing_ch19_emb = bool(_pick(
+        args.use_missing_ch19_emb, cfg_model, 'use_missing_ch19_emb',
+        cfg_train.get('use_missing_ch19_emb', False),
+    ))
+    args.ch19_bout_drop_prob = float(_pick(args.ch19_bout_drop_prob, cfg_train, 'ch19_bout_drop_prob', 0.0))
+    args.ch19_distill_weight = float(_pick(args.ch19_distill_weight, cfg_train, 'ch19_distill_weight', 0.0))
     args.head_dropout = float(_pick(args.head_dropout, cfg_model, 'head_dropout', 0.25))
     args.studio_hidden = int(_pick(args.studio_hidden, cfg_model, 'studio_hidden', 48))
     args.feature_noise_std = float(_pick(args.feature_noise_std, cfg_train, 'feature_noise_std', 0.0))
@@ -3988,7 +4078,9 @@ def main():
               margin_weight=args.margin_weight, shuffle_loss_weight=args.shuffle_loss_weight,
               shuffle_veto_scale=args.shuffle_veto_scale, shuffle_veto_thresh=args.shuffle_veto_thresh,
               weight_decay=args.weight_decay, p_audio_dropout=args.p_audio_dropout,
-              p_ch19_drop=args.p_ch19_drop, head_dropout=args.head_dropout,
+              p_ch19_drop=args.p_ch19_drop, use_missing_ch19_emb=args.use_missing_ch19_emb,
+              ch19_bout_drop_prob=args.ch19_bout_drop_prob,
+              ch19_distill_weight=args.ch19_distill_weight, head_dropout=args.head_dropout,
               studio_hidden=args.studio_hidden, feature_noise_std=args.feature_noise_std,
               time_mask_prob=args.time_mask_prob, p_wrist_y_drop=args.p_wrist_y_drop,
               p_extra24_drop=args.p_extra24_drop,
@@ -4082,6 +4174,7 @@ def main():
                 'shuffle_veto_thresh': float(args.shuffle_veto_thresh),
                 'head_dropout': float(args.head_dropout),
                 'mask_ch19': (float(args.p_ch19_drop) >= 1.0),
+                'use_missing_ch19_emb': bool(args.use_missing_ch19_emb),
                 'mask_wrist_y': (float(args.p_wrist_y_drop) >= 1.0),
                 'mask_extra24': (float(args.p_extra24_drop) >= 1.0),
                 'global_gatekeeper': bool(args.global_gatekeeper),
