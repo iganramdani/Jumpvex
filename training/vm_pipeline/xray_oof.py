@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+from bisect import bisect_left, insort
 from pathlib import Path
 from typing import Any
 
@@ -1191,17 +1192,576 @@ def fit_cv_temperature_scaling(
 
     return out
 
-def main() -> None:
+# --- Offline hysteresis / semi-Markov bout decoder (default OFF; zero training) ---
+#
+# Frame-unit contract: decode_hysteresis_bout_peaks() is agnostic to the caller's
+# frame rate; its defaults (min_peak_dist=3, max_gap_frames=10) follow the brief's
+# 10 FPS reference (gap 10 = 1.0 s). Prepared OOF session scores, however, run at
+# the native feature rate (~30 FPS, 33 ms timestamps in features_v18.jvxbin), so
+# the nested-CV sweep grid below expresses max_gap_frames in native session frames
+# (15/30/45 ~= 0.5/1.0/1.5 s) and keeps min_peak_dist=3 native frames (= 100 ms,
+# matching the Android decoder refractory floor). Applying gap=10 directly to
+# 30 FPS scores would close a bout after 0.33 s, below the median jump interval.
+
+HYSTERESIS_THR_ENTER_GRID: tuple[float, ...] = (0.65, 0.75, 0.85)
+HYSTERESIS_THR_STAY_GRID: tuple[float, ...] = (0.40, 0.50, 0.60)
+HYSTERESIS_MAX_GAP_GRID: tuple[int, ...] = (15, 30, 45)
+HYSTERESIS_MIN_BOUT_GRID: tuple[int, ...] = (1, 2, 3)
+
+
+def _validate_hysteresis_params(
+    thr_enter: float,
+    thr_stay: float,
+    min_peak_dist: int,
+    max_gap_frames: int,
+    min_bout_jumps: int,
+) -> tuple[float, float, int, int, int]:
+    for name, val in (("thr_enter", thr_enter), ("thr_stay", thr_stay)):
+        if isinstance(val, bool) or not np.isfinite(float(val)) or not 0.0 <= float(val) <= 1.0:
+            raise ValueError(f"{name} must be a finite probability in [0, 1] (got {val!r})")
+    if float(thr_stay) > float(thr_enter):
+        raise ValueError(f"thr_stay ({thr_stay}) must be <= thr_enter ({thr_enter})")
+    normalized: list[int] = []
+    for name, val, lo in (
+        ("min_peak_dist", min_peak_dist, 1),
+        ("max_gap_frames", max_gap_frames, 0),
+        ("min_bout_jumps", min_bout_jumps, 1),
+    ):
+        try:
+            ivalue = int(val)  # type: ignore[arg-type]
+        except (TypeError, ValueError, OverflowError):
+            raise ValueError(f"{name} must be an integer >= {lo} (got {val!r})") from None
+        if isinstance(val, bool) or ivalue != val or ivalue < lo:
+            raise ValueError(f"{name} must be an integer >= {lo} (got {val!r})")
+        normalized.append(ivalue)
+    return float(thr_enter), float(thr_stay), normalized[0], normalized[1], normalized[2]
+
+
+def decode_hysteresis_bout_peaks(
+    probs: np.ndarray,
+    thr_enter: float = 0.75,
+    thr_stay: float = 0.50,
+    min_peak_dist: int = 3,
+    max_gap_frames: int = 10,
+    min_bout_jumps: int = 3,
+    *,
+    features: np.ndarray | None = None,
+    min_kinematic_lift: float = 0.0,
+    min_hip_lift: float = 0.0,
+    is_ijrc: bool = False,
+) -> np.ndarray:
+    """Deterministic dual-threshold hysteresis bout decoder over frame probabilities.
+
+    A bout opens only on a local-maximum peak >= ``thr_enter``. While the bout is
+    active, weaker rhythmic peaks >= ``thr_stay`` are rescued as long as each new
+    peak lands within ``max_gap_frames`` of the previous accepted peak (a gap of
+    exactly ``max_gap_frames`` still counts as inside the bout). A longer gap
+    closes the bout, so a later weak peak (< ``thr_enter``) cannot re-trigger it.
+    Completed bouts with fewer than ``min_bout_jumps`` peaks are discarded, which
+    removes isolated false-positive blips on hard-negative videos.
+
+    Peak candidates use the existing Android-parity local-maximum rule (interior
+    frame, ``p[i] >= p[i-1]`` and ``p[i] > p[i+1]``, so a plateau yields its last
+    frame and a constant all-ones signal yields no peaks), followed by
+    strongest-first ``min_peak_dist`` suppression. Non-finite samples fail closed:
+    a candidate whose 3-frame neighbourhood contains NaN/Inf is rejected, and
+    finite values are clipped to [0, 1].
+
+    Optional kinematic gating (``min_kinematic_lift`` / ``min_hip_lift``, both
+    default 0.0 for Android parity) requires the session ``features`` array
+    ([T, >=4], channels 0=hip, 2/3=ankles) and reuses the shared
+    ``eval_holdout.passes_kinematic_jump_gate`` prominence rule over a +/-7 frame
+    window, with the distal-confidence term disabled so only the requested lifts
+    apply. Requesting a lift without features raises instead of silently
+    ignoring the gate. Returns sorted int64 peak frame indices.
+    """
+    thr_enter, thr_stay, min_peak_dist, max_gap_frames, min_bout_jumps = _validate_hysteresis_params(
+        thr_enter, thr_stay, min_peak_dist, max_gap_frames, min_bout_jumps
+    )
+    for name, val in (("min_kinematic_lift", min_kinematic_lift), ("min_hip_lift", min_hip_lift)):
+        if isinstance(val, bool) or not np.isfinite(float(val)) or float(val) < 0.0:
+            raise ValueError(f"{name} must be finite and >= 0 (got {val!r})")
+    arr = np.asarray(probs, dtype=np.float64)
+    if arr.ndim != 1:
+        raise ValueError(f"probs must be 1-D [T] (got shape {arr.shape})")
+    n_frames = int(arr.shape[0])
+    empty = np.empty(0, dtype=np.int64)
+    if n_frames < 3:
+        return empty
+
+    finite = np.isfinite(arr)
+    clean = np.clip(np.where(finite, arr, 0.0), 0.0, 1.0)
+    core = clean[1:-1]
+    cand_mask = (
+        (core >= thr_stay)
+        & (core >= clean[:-2])
+        & (core > clean[2:])
+        & finite[1:-1]
+        & finite[:-2]
+        & finite[2:]
+    )
+    candidates = 1 + np.flatnonzero(cand_mask)
+    if candidates.size == 0:
+        return empty
+
+    if float(min_kinematic_lift) > 0.0 or float(min_hip_lift) > 0.0:
+        if features is None:
+            raise ValueError("features are required when min_kinematic_lift/min_hip_lift > 0")
+        feats = np.asarray(features, dtype=np.float64)
+        if feats.ndim != 2 or feats.shape[0] != n_frames or feats.shape[1] < 4:
+            raise ValueError(f"features must have shape [T, >=4] matching probs (got {feats.shape}, T={n_frames})")
+        feats = np.nan_to_num(feats, nan=0.0, posinf=0.0, neginf=0.0)
+        # Lazy import: the default probs-only path stays pure NumPy, and the
+        # prominence formula keeps a single source of truth in eval_holdout.
+        from eval_holdout import passes_kinematic_jump_gate
+
+        candidates = np.array(
+            [
+                int(idx)
+                for idx in candidates
+                if passes_kinematic_jump_gate(
+                    feats[max(0, int(idx) - 7) : min(n_frames, int(idx) + 8)],
+                    min_kinematic_lift=float(min_kinematic_lift),
+                    min_hip_lift=float(min_hip_lift),
+                    min_distal_conf=0.0,
+                    is_ijrc=bool(is_ijrc),
+                )
+            ],
+            dtype=np.int64,
+        )
+        if candidates.size == 0:
+            return empty
+
+    if min_peak_dist > 1 and candidates.size > 1:
+        # Strongest-first suppression (scipy find_peaks distance semantics): a
+        # weak peak just before a strong enter peak must not block the bout.
+        order = candidates[np.argsort(-clean[candidates], kind="stable")]
+        kept: list[int] = []
+        for raw_idx in order:
+            idx = int(raw_idx)
+            pos = bisect_left(kept, idx)
+            if pos > 0 and idx - kept[pos - 1] < min_peak_dist:
+                continue
+            if pos < len(kept) and kept[pos] - idx < min_peak_dist:
+                continue
+            insort(kept, idx)
+        candidates = np.array(kept, dtype=np.int64)
+
+    accepted: list[int] = []
+    bout: list[int] = []
+    last_peak = -1
+
+    def _close_bout() -> None:
+        if len(bout) >= min_bout_jumps:
+            accepted.extend(bout)
+
+    for raw_idx in candidates:
+        idx = int(raw_idx)
+        if bout and idx - last_peak > max_gap_frames:
+            _close_bout()
+            bout = []
+        if not bout:
+            if clean[idx] >= thr_enter:
+                bout = [idx]
+                last_peak = idx
+        else:
+            bout.append(idx)
+            last_peak = idx
+    _close_bout()
+    return np.array(accepted, dtype=np.int64)
+
+
+def default_hysteresis_param_grid() -> list[dict[str, Any]]:
+    """Compact (thr_enter, thr_stay, max_gap_frames, min_bout_jumps) sweep grid (81 combos)."""
+    return [
+        {
+            "thr_enter": float(thr_enter),
+            "thr_stay": float(thr_stay),
+            "max_gap_frames": int(max_gap),
+            "min_bout_jumps": int(min_bout),
+        }
+        for thr_enter in HYSTERESIS_THR_ENTER_GRID
+        for thr_stay in HYSTERESIS_THR_STAY_GRID
+        if thr_stay <= thr_enter
+        for max_gap in HYSTERESIS_MAX_GAP_GRID
+        for min_bout in HYSTERESIS_MIN_BOUT_GRID
+    ]
+
+
+def _hysteresis_peaks_for_record(
+    rec: Any,
+    params: dict[str, Any],
+    *,
+    min_peak_dist: int,
+    min_kinematic_lift: float,
+    min_hip_lift: float,
+) -> list[int]:
+    """Decode every session of a prepared record; bouts never cross session splits."""
+    peaks: list[int] = []
+    use_lift_gate = float(min_kinematic_lift) > 0.0 or float(min_hip_lift) > 0.0
+    for start, end, scores in rec.sessions:
+        local = decode_hysteresis_bout_peaks(
+            np.asarray(scores, dtype=np.float64),
+            thr_enter=float(params["thr_enter"]),
+            thr_stay=float(params["thr_stay"]),
+            min_peak_dist=int(min_peak_dist),
+            max_gap_frames=int(params["max_gap_frames"]),
+            min_bout_jumps=int(params["min_bout_jumps"]),
+            features=(np.asarray(rec.features)[int(start) : int(end)] if use_lift_gate else None),
+            min_kinematic_lift=float(min_kinematic_lift),
+            min_hip_lift=float(min_hip_lift),
+            is_ijrc=bool(getattr(rec, "is_ijrc", False)),
+        )
+        peaks.extend(int(start) + int(idx) for idx in local)
+    return peaks
+
+
+def _peak_list_metrics(
+    prepared: list[Any],
+    indices: list[int],
+    peaks_by_index: dict[int, list[int]],
+    neg_intervals: dict[str, list[tuple[int, int]]],
+) -> dict[str, Any]:
+    """Aggregate count metrics; Total FP = peaks inside reviewed negative intervals."""
+    total_gt = total_pred = total_abs_err = total_fp = max_single_neg_fp = 0
+    for idx in indices:
+        rec = prepared[idx]
+        peaks = peaks_by_index[idx]
+        gt = int(rec.gt_jumps)
+        total_gt += gt
+        total_pred += len(peaks)
+        total_abs_err += abs(len(peaks) - gt)
+        windows = neg_intervals.get(str(rec.name).removesuffix("#mlkit"), [])
+        timestamps = rec.timestamps
+        fp = 0
+        for pk in peaks:
+            if 0 <= int(pk) < len(timestamps):
+                ts_ms = int(timestamps[int(pk)])
+                if any(s <= ts_ms < e for s, e in windows):
+                    fp += 1
+        total_fp += fp
+        max_single_neg_fp = max(max_single_neg_fp, fp)
+    if total_gt > 0:
+        strict = max(0.0, 100.0 * (1.0 - total_abs_err / total_gt))
+        vol = max(0.0, 100.0 * (1.0 - abs(total_pred - total_gt) / total_gt))
+    else:
+        strict = 100.0 if total_abs_err == 0 else 0.0
+        vol = 100.0 if total_pred == 0 else 0.0
+    return {
+        "videos": len(indices),
+        "total_gt": total_gt,
+        "total_pred": total_pred,
+        "total_abs_err": total_abs_err,
+        "strict_acc": strict,
+        "vol_acc": vol,
+        "total_fp": total_fp,
+        "max_single_neg_fp": max_single_neg_fp,
+    }
+
+
+def _rounded_metrics(metrics: dict[str, Any]) -> dict[str, Any]:
+    return {
+        **metrics,
+        "strict_acc": round(float(metrics["strict_acc"]), 2),
+        "vol_acc": round(float(metrics["vol_acc"]), 2),
+    }
+
+
+def run_hysteresis_nested_cv(
+    prepared: list[Any],
+    fold_indices: list[list[int]],
+    neg_intervals: dict[str, list[tuple[int, int]]],
+    cal_mod: Any,
+    *,
+    param_grid: list[dict[str, Any]] | None = None,
+    standard_threshold: float = 0.75,
+    min_peak_dist: int = 3,
+    min_kinematic_lift: float = 0.0,
+    min_hip_lift: float = 0.0,
+) -> dict[str, Any]:
+    """Leak-free nested-CV hysteresis sweep over prepared OOF records.
+
+    ``fold_indices`` must partition ``prepared`` exactly once (held-out folds).
+    For each fold, hysteresis parameters are selected strictly on the remaining
+    folds (max StrictAcc, then min Total FP, then min Max Single Neg FP, then
+    closest to the 0.75/0.50/30/3 defaults) and evaluated only on the held-out
+    fold; held-out predictions are then aggregated over all videos. The standard
+    baseline is the existing fixed-threshold session-consensus decoder
+    (``cal_mod.accepted_peaks`` with ``Candidate(standard_threshold, kin, hip,
+    0.30, 0.0)``, matching the X-Ray v2 focus decoder), so it is never fitted on
+    any fold. Note the asymmetry: hysteresis here is probs-only (plus optional
+    lift gates), while the standard decoder also applies its distal/bilateral
+    consensus gate.
+    """
+    if len(fold_indices) < 2:
+        raise ValueError(f"nested CV requires >= 2 folds (got {len(fold_indices)})")
+    flat = [int(idx) for fold in fold_indices for idx in fold]
+    if sorted(flat) != list(range(len(prepared))) or any(len(fold) == 0 for fold in fold_indices):
+        raise ValueError("fold_indices must partition prepared exactly once into non-empty folds")
+    grid = list(param_grid) if param_grid is not None else default_hysteresis_param_grid()
+    if not grid:
+        raise ValueError("param_grid must not be empty")
+    for params in grid:
+        _validate_hysteresis_params(
+            float(params["thr_enter"]),
+            float(params["thr_stay"]),
+            int(min_peak_dist),
+            int(params["max_gap_frames"]),
+            int(params["min_bout_jumps"]),
+        )
+    if not np.isfinite(float(standard_threshold)) or not 0.0 <= float(standard_threshold) <= 1.0:
+        raise ValueError(f"standard_threshold must be in [0, 1] (got {standard_threshold!r})")
+
+    standard_cand = cal_mod.Candidate(
+        float(standard_threshold), float(min_kinematic_lift), float(min_hip_lift), 0.30, 0.0
+    )
+    standard_peaks = {idx: [int(pk) for pk in cal_mod.accepted_peaks(prepared[idx], standard_cand)]
+                      for idx in range(len(prepared))}
+    hysteresis_peaks = [
+        {
+            idx: _hysteresis_peaks_for_record(
+                prepared[idx],
+                params,
+                min_peak_dist=int(min_peak_dist),
+                min_kinematic_lift=float(min_kinematic_lift),
+                min_hip_lift=float(min_hip_lift),
+            )
+            for idx in range(len(prepared))
+        }
+        for params in grid
+    ]
+
+    def _selection_key(params: dict[str, Any], metrics: dict[str, Any]) -> tuple[Any, ...]:
+        closeness = (
+            abs(float(params["thr_enter"]) - 0.75)
+            + abs(float(params["thr_stay"]) - 0.50)
+            + abs(int(params["max_gap_frames"]) - 30) / 30.0
+            + abs(int(params["min_bout_jumps"]) - 3) / 3.0
+        )
+        return (
+            float(metrics["strict_acc"]),
+            -int(metrics["total_fp"]),
+            -int(metrics["max_single_neg_fp"]),
+            -closeness,
+            float(params["thr_enter"]),
+            float(params["thr_stay"]),
+            -int(params["max_gap_frames"]),
+            int(params["min_bout_jumps"]),
+        )
+
+    all_idx = list(range(len(prepared)))
+    held_hysteresis_peaks: dict[int, list[int]] = {}
+    per_fold: list[dict[str, Any]] = []
+    for fold_id, held_idx in enumerate(fold_indices):
+        held_set = {int(idx) for idx in held_idx}
+        train_idx = [idx for idx in all_idx if idx not in held_set]
+        best_params: dict[str, Any] | None = None
+        best_train_metrics: dict[str, Any] | None = None
+        best_key: tuple[Any, ...] | None = None
+        best_grid_pos = -1
+        for grid_pos, params in enumerate(grid):
+            train_metrics = _peak_list_metrics(prepared, train_idx, hysteresis_peaks[grid_pos], neg_intervals)
+            key = _selection_key(params, train_metrics)
+            if best_key is None or key > best_key:
+                best_key, best_params, best_train_metrics, best_grid_pos = key, params, train_metrics, grid_pos
+        assert best_params is not None and best_train_metrics is not None
+        for idx in held_idx:
+            held_hysteresis_peaks[int(idx)] = hysteresis_peaks[best_grid_pos][int(idx)]
+        per_fold.append(
+            {
+                "fold": fold_id,
+                "held_out_videos": len(held_idx),
+                "selected_params": dict(best_params),
+                "train_metrics": _rounded_metrics(best_train_metrics),
+                "held_out_hysteresis": _rounded_metrics(
+                    _peak_list_metrics(prepared, [int(i) for i in held_idx], hysteresis_peaks[best_grid_pos], neg_intervals)
+                ),
+                "held_out_standard": _rounded_metrics(
+                    _peak_list_metrics(prepared, [int(i) for i in held_idx], standard_peaks, neg_intervals)
+                ),
+            }
+        )
+
+    standard_metrics = _rounded_metrics(_peak_list_metrics(prepared, all_idx, standard_peaks, neg_intervals))
+    hysteresis_metrics = _rounded_metrics(_peak_list_metrics(prepared, all_idx, held_hysteresis_peaks, neg_intervals))
+    return {
+        "schema_version": "hysteresis_nested_cv_v1.0",
+        "videos_scored": len(prepared),
+        "folds": len(fold_indices),
+        "grid_size": len(grid),
+        "min_peak_dist": int(min_peak_dist),
+        "decoder_min_kinematic_lift": round(float(min_kinematic_lift), 4),
+        "decoder_min_hip_lift": round(float(min_hip_lift), 4),
+        "standard": {"threshold": round(float(standard_threshold), 2), **standard_metrics},
+        "hysteresis_nested_cv": hysteresis_metrics,
+        "delta": {
+            "strict_acc_pp": round(hysteresis_metrics["strict_acc"] - standard_metrics["strict_acc"], 2),
+            "vol_acc_pp": round(hysteresis_metrics["vol_acc"] - standard_metrics["vol_acc"], 2),
+            "total_fp": int(hysteresis_metrics["total_fp"]) - int(standard_metrics["total_fp"]),
+            "max_single_neg_fp": int(hysteresis_metrics["max_single_neg_fp"])
+            - int(standard_metrics["max_single_neg_fp"]),
+        },
+        "per_fold": per_fold,
+    }
+
+
+def format_hysteresis_sweep_table(report: dict[str, Any]) -> str:
+    """Format the standard vs nested-CV hysteresis comparison table."""
+    std = report.get("standard", {})
+    hys = report.get("hysteresis_nested_cv", {})
+    delta = report.get("delta", {})
+    lines = [
+        f"=== HYSTERESIS NESTED-CV SWEEP ({report.get('folds', 0)} folds, "
+        f"{report.get('videos_scored', 0)} vids, grid={report.get('grid_size', 0)}, "
+        f"kin={report.get('decoder_min_kinematic_lift', 0.0):.3f} "
+        f"hip={report.get('decoder_min_hip_lift', 0.0):.3f}) ===",
+        f"{'decoder':28s} | {'StrictAcc':>9s} | {'VolAcc':>7s} | {'Total FP':>8s} | Max Single Neg FP",
+        f"{'Standard fixed@' + format(std.get('threshold', 0.75), '.2f'):28s} | "
+        f"{std.get('strict_acc', 0.0):8.2f}% | {std.get('vol_acc', 0.0):6.2f}% | "
+        f"{std.get('total_fp', 0):8d} | {std.get('max_single_neg_fp', 0)}",
+        f"{'Nested-CV hysteresis':28s} | "
+        f"{hys.get('strict_acc', 0.0):8.2f}% | {hys.get('vol_acc', 0.0):6.2f}% | "
+        f"{hys.get('total_fp', 0):8d} | {hys.get('max_single_neg_fp', 0)}",
+        f"{'delta (hyst - standard)':28s} | {delta.get('strict_acc_pp', 0.0):+8.2f}pp | "
+        f"{delta.get('vol_acc_pp', 0.0):+6.2f}pp | {delta.get('total_fp', 0):+8d} | "
+        f"{delta.get('max_single_neg_fp', 0):+d}",
+        "-- SELECTED PARAMS PER HELD-OUT FOLD (fit on remaining folds only) --",
+    ]
+    for fold in report.get("per_fold", []):
+        params = fold.get("selected_params", {})
+        held = fold.get("held_out_hysteresis", {})
+        lines.append(
+            f"fold {fold.get('fold', '?')}: thr_enter={params.get('thr_enter', 0.0):.2f} "
+            f"thr_stay={params.get('thr_stay', 0.0):.2f} max_gap_frames={params.get('max_gap_frames', 0)} "
+            f"min_bout_jumps={params.get('min_bout_jumps', 0)} | held-out "
+            f"{held.get('strict_acc', 0.0):.2f}%/{held.get('total_fp', 0)}FP "
+            f"(n={fold.get('held_out_videos', 0)})"
+        )
+    lines.append(
+        "note: hysteresis is probs-only (plus optional lift gates); standard keeps its "
+        "session-consensus gate (distal=0.30). max_gap_frames are native session frames (~30 FPS)."
+    )
+    return "\n".join(lines)
+
+
+def _run_hysteresis_sweep_cli(args: argparse.Namespace) -> dict[str, Any]:
+    """Load OOF fold .npz files + feature cache and run the nested-CV sweep (lazy imports)."""
+    # Lazy imports keep the default X-Ray path pure NumPy and torch-free; the
+    # sweep needs the canonical prepared-record builder and grouped fold splits.
+    import ai08_calibration
+    import calibrate_ai08 as cal
+    import train_v18
+
+    oof_logits: dict[str, np.ndarray] = {}
+    fold_of_name: dict[str, int] | None = None
+    if args.oof_fold_dir is not None:
+        fold_of_name = {}
+        fold_files: list[tuple[int, Path]] = []
+        for path in sorted(args.oof_fold_dir.glob("oof_fold_*.npz")):
+            suffix = path.stem.removeprefix("oof_fold_")
+            if not suffix.isdigit():
+                raise ValueError(f"Cannot parse fold index from {path.name}")
+            fold_files.append((int(suffix), path))
+        if len(fold_files) < 2:
+            raise ValueError(f"--oof-fold-dir needs >= 2 oof_fold_*.npz files (found {len(fold_files)})")
+        if len({fold_id for fold_id, _ in fold_files}) != len(fold_files):
+            raise ValueError("Duplicate fold index in --oof-fold-dir")
+        for fold_id, path in sorted(fold_files):
+            with np.load(path, allow_pickle=False) as npz:
+                for name in npz.files:
+                    if name in oof_logits:
+                        raise ValueError(f"Video {name} appears in multiple OOF fold files")
+                    oof_logits[name] = np.asarray(npz[name], dtype=np.float32)
+                    fold_of_name[name] = fold_id
+    else:
+        with np.load(args.oof_scores, allow_pickle=False) as npz:
+            oof_logits = {name: np.asarray(npz[name], dtype=np.float32) for name in npz.files}
+    if not oof_logits:
+        raise ValueError("No OOF logits loaded")
+    _assert_zero_holdout_leakage(set(oof_logits), args.holdout_manifest)
+
+    records = [
+        rec
+        for rec in train_v18.load_features_v18(args.features)
+        if not str(rec["name"]).endswith("#mlkit") and str(rec["name"]) in oof_logits
+    ]
+    record_names = [str(rec["name"]) for rec in records]
+    if len(record_names) != len(set(record_names)):
+        raise ValueError("Duplicate video names in feature cache")
+    missing = sorted(set(oof_logits) - set(record_names))
+    if missing:
+        raise ValueError(f"OOF videos missing from feature cache: {missing[:5]}")
+
+    prepared = cal.prepare_records(records, session=None, oof_logits=oof_logits)
+    if fold_of_name is not None:
+        fold_ids = sorted(set(fold_of_name.values()))
+        fold_indices = [
+            [idx for idx, rec in enumerate(records) if fold_of_name[str(rec["name"])] == fold_id]
+            for fold_id in fold_ids
+        ]
+    else:
+        groups = ai08_calibration.load_verified_groups_map(args.groups)
+        if not groups:
+            raise ValueError(f"Missing verified groups: {args.groups}")
+        fold_indices = [
+            val_idx
+            for _train_idx, val_idx in ai08_calibration.build_grouped_kfold_splits(records, groups, n_splits=5)
+        ]
+    return run_hysteresis_nested_cv(
+        prepared,
+        fold_indices,
+        _load_neg_intervals(args.intervals),
+        cal,
+        standard_threshold=float(args.standard_threshold),
+        min_kinematic_lift=float(args.min_kinematic_lift),
+        min_hip_lift=float(args.min_hip_lift),
+    )
+
+
+def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--oof-scores", type=Path, required=True)
-    parser.add_argument("--summary-json", type=Path, required=True)
+    parser.add_argument("--oof-scores", type=Path, default=None,
+                        help="Merged OOF .npz (required unless --oof-fold-dir is used with --hysteresis-sweep)")
+    parser.add_argument("--summary-json", type=Path, default=None,
+                        help="calibrate_ai08 summary JSON (required unless --hysteresis-sweep)")
     parser.add_argument("--manifest", type=Path, default=Path("training/dataset/manifest_all.tsv"))
     parser.add_argument("--intervals", type=Path, default=Path("training/dataset/intervals.csv"))
     parser.add_argument("--oof-diag", type=Path, nargs="*", default=None)
     parser.add_argument("--holdout-manifest", type=Path, default=Path("training/dataset/manifest_holdout20.tsv"))
     parser.add_argument("--output", type=Path, default=None)
-    args = parser.parse_args()
+    parser.add_argument("--hysteresis-sweep", action="store_true", default=False,
+                        help="Run the offline hysteresis nested-CV sweep instead of the X-Ray report (default OFF)")
+    parser.add_argument("--oof-fold-dir", type=Path, default=None,
+                        help="Directory of oof_fold_*.npz files; fold membership defines the nested-CV folds")
+    parser.add_argument("--features", type=Path, default=Path("training/dataset/features_v18.jvxbin"),
+                        help="Feature cache for --hysteresis-sweep prepared records")
+    parser.add_argument("--groups", type=Path, default=Path("training/dataset/verified_groups.csv"),
+                        help="Verified groups CSV for grouped folds when --oof-scores is used")
+    parser.add_argument("--standard-threshold", type=float, default=0.75,
+                        help="Fixed standard-decoder threshold for the sweep comparison")
+    parser.add_argument("--min-kinematic-lift", type=float, default=0.0,
+                        help="Optional ankle-lift gate for both decoders in the sweep (default 0.0)")
+    parser.add_argument("--min-hip-lift", type=float, default=0.0,
+                        help="Optional hip-lift gate for both decoders in the sweep (default 0.0)")
+    return parser
 
+
+def main(argv: list[str] | None = None) -> None:
+    parser = _build_parser()
+    args = parser.parse_args(argv)
+
+    if args.hysteresis_sweep:
+        if (args.oof_fold_dir is None) == (args.oof_scores is None):
+            parser.error("--hysteresis-sweep requires exactly one of --oof-fold-dir or --oof-scores")
+        report = _run_hysteresis_sweep_cli(args)
+        print(format_hysteresis_sweep_table(report), flush=True)
+        if args.output is not None:
+            args.output.parent.mkdir(parents=True, exist_ok=True)
+            args.output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+        return
+
+    if args.oof_scores is None or args.summary_json is None:
+        parser.error("--oof-scores and --summary-json are required unless --hysteresis-sweep is used")
     report = build_xray_report(
         args.oof_scores,
         args.summary_json,

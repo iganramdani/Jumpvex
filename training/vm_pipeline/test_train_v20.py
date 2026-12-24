@@ -1,3 +1,6 @@
+import inspect
+import itertools
+import json
 import math
 import sys
 import tempfile
@@ -2106,6 +2109,533 @@ class TrainV20Tests(unittest.TestCase):
         # 4. Live branch falls back to max(eff_nlse_w, eff_preveto_nlse_w) when neg_lse_weight=0.0
         train_src = inspect.getsource(v20.train)
         self.assertIn('eff_live_nlse_w = max(eff_nlse_w, eff_preveto_nlse_w)', train_src)
+
+
+class EmRelabelExp088aTests(unittest.TestCase):
+    """exp-088a count-constrained 1-iter EM/DP pseudo-peak relabeling (default OFF)."""
+
+    @staticmethod
+    def _positive_record(name='pos.mp4', gt=2, t_len=80, centers=(20, 50)):
+        feats = np.zeros((t_len, v20.NUM_CHANNELS), dtype=np.float32)
+        for c in centers:
+            for d, v in ((-1, 0.1), (0, 0.2), (1, 0.1)):
+                if 0 <= c + d < t_len:
+                    feats[c + d, 0] = feats[c + d, 2] = feats[c + d, 3] = v
+        return {'name': name, 'feats': feats, 'ts': np.arange(t_len, dtype=np.int64) * 100,
+                'gt_jumps': gt, 'is_ijrc': 0}
+
+    @staticmethod
+    def _oof_logits(t_len, centers):
+        logits = np.full((t_len, 19), -8.0, dtype=np.float32)
+        for c in centers:
+            logits[c, 0] = 8.0
+            logits[c, 3] = 8.0
+        return logits
+
+    def test_dp_exact_k_gap_and_beats_greedy_trap(self):
+        # Greedy takes t=2 (10) and is then blocked from both 9s (gap=3) -> 10.
+        # Exact DP takes t=0 and t=4 -> 18.
+        score = np.array([9, 0, 10, 0, 9, 0, 0], dtype=np.float64)
+        peaks = v20.select_count_constrained_peaks_dp(score, 2, min_gap_frames=3)
+        self.assertEqual(peaks.tolist(), [0, 4])
+        self.assertEqual(float(score[peaks].sum()), 18.0)
+        self.assertTrue(bool((np.diff(peaks) >= 3).all()))
+
+    def test_dp_matches_brute_force_optimum(self):
+        rng = np.random.default_rng(0)
+        for _ in range(200):
+            t_len = int(rng.integers(1, 16))
+            gap = int(rng.integers(1, 5))
+            k_max = (t_len - 1) // gap + 1
+            k = int(rng.integers(0, k_max + 1))
+            score = rng.integers(-3, 4, size=t_len).astype(np.float64)  # many ties
+            peaks = v20.select_count_constrained_peaks_dp(score, k, min_gap_frames=gap)
+            self.assertEqual(len(peaks), k)
+            if k > 1:
+                self.assertTrue(bool((np.diff(peaks) >= gap).all()))
+            best = max(
+                (float(score[list(c)].sum()) for c in itertools.combinations(range(t_len), k)
+                 if all(c[i + 1] - c[i] >= gap for i in range(k - 1))),
+                default=0.0,
+            )
+            self.assertAlmostEqual(float(score[peaks].sum()) if k else 0.0, best, places=9)
+
+    def test_dp_edge_cases(self):
+        self.assertEqual(v20.select_count_constrained_peaks_dp([1.0, 2.0], 0).tolist(), [])
+        with self.assertRaisesRegex(ValueError, 'infeasible'):
+            v20.select_count_constrained_peaks_dp(np.zeros(5), 3, min_gap_frames=3)  # needs T>=7
+        with self.assertRaisesRegex(ValueError, 'min_gap_frames'):
+            v20.select_count_constrained_peaks_dp(np.zeros(5), 1, min_gap_frames=0)
+        # Non-finite scores never crash exact-K selection.
+        messy = np.array([np.nan, np.inf, 0.0, -np.inf, 1.0, 0.0, 0.5])
+        peaks = v20.select_count_constrained_peaks_dp(messy, 2, min_gap_frames=3)
+        self.assertEqual(len(peaks), 2)
+        self.assertEqual(int(peaks[0]), 1)  # +Inf sanitized to very positive
+        # Large case from the brief: T=1500, K=300 stays exact and gap-valid.
+        big = v20.select_count_constrained_peaks_dp(
+            np.random.default_rng(1).random(1500), 300, min_gap_frames=3)
+        self.assertEqual(len(big), 300)
+        self.assertTrue(bool((np.diff(big) >= 3).all()))
+
+    def test_gaussian_pseudo_targets_match_existing_builder(self):
+        rec = self._positive_record()
+        original = v20.build_count_calibrated_targets(rec)
+        self.assertEqual(np.flatnonzero(original[:, 0] == 1.0).tolist(), [20, 50])
+        pseudo = v20.build_em_pseudo_peak_targets(rec['feats'], [20, 50], is_ijrc=False)
+        self.assertTrue(np.array_equal(original, pseudo))
+        # Discrete Gaussian shoulders (0.45, 1.0, 0.45) on ch0..2, active ch3 +-15.
+        self.assertEqual(pseudo[19, 0], np.float32(0.45))
+        self.assertEqual(pseudo[21, 2], np.float32(0.45))
+        self.assertEqual(float(pseudo[5, 3]), 1.0)
+        self.assertEqual(float(pseudo[4, 3]), 0.0)
+
+    def test_negative_record_never_relabeled(self):
+        rec = self._positive_record(name='neg.mp4', gt=0)
+        hot = np.full((80, 19), 8.0, dtype=np.float32)  # mock OOF screams jumps
+        _, y, _, _ = v20.make_windows(
+            [rec], length=80, stride=80,
+            em_oof_logits_map={'neg.mp4': hot}, em_relabel_blend=1.0)
+        self.assertEqual(float(y.abs().max()), 0.0)
+        targets = np.zeros((80, 19), dtype=np.float32)
+        out = v20.apply_em_relabel_to_targets(targets, rec, rec['feats'], hot, blend=1.0)
+        self.assertIs(out, targets)
+
+    def test_missing_mismatched_and_infeasible_fall_back_to_original(self):
+        rec = self._positive_record()
+        base = v20.make_windows([rec], length=80, stride=80)[1].numpy()
+        logits = self._oof_logits(80, (30, 60))
+        for oof_map in ({'other.mp4': logits}, {'pos.mp4': logits[:40]}):
+            y = v20.make_windows([rec], length=80, stride=80,
+                                 em_oof_logits_map=oof_map, em_relabel_blend=1.0)[1].numpy()
+            self.assertTrue(np.array_equal(y, base))
+        # Infeasible exact-K: gt=40, gap=3 needs T>=118 > 80.
+        crowded = self._positive_record(gt=40)
+        crowded_base = v20.make_windows([crowded], length=80, stride=80)[1].numpy()
+        y = v20.make_windows([crowded], length=80, stride=80,
+                             em_oof_logits_map={'pos.mp4': logits},
+                             em_relabel_blend=1.0, em_min_gap_frames=3)[1].numpy()
+        self.assertTrue(np.array_equal(y, crowded_base))
+
+    def test_blend_zero_is_bit_identical_and_defaults_off(self):
+        rec = self._positive_record()
+        base = v20.make_windows([rec], length=80, stride=80)[1].numpy()
+        off = v20.make_windows(
+            [rec], length=80, stride=80,
+            em_oof_logits_map={'pos.mp4': self._oof_logits(80, (30, 60))},
+            em_relabel_blend=0.0)[1].numpy()
+        self.assertTrue(np.array_equal(off, base))
+        params = inspect.signature(v20.train).parameters
+        self.assertIsNone(params['em_relabel_oof_dir'].default)
+        self.assertEqual(float(params['em_relabel_blend'].default), 0.0)
+        self.assertEqual(float(params['em_kinematic_alpha'].default), 0.25)
+        self.assertEqual(int(params['em_min_gap_frames'].default), 3)
+        # Zero validation leakage: EM map is wired into exactly one
+        # make_windows call in train() (the train-records call, never val).
+        self.assertEqual(inspect.getsource(v20.train).count('em_oof_logits_map=em_oof_map'), 1)
+
+    def test_blend_semantics(self):
+        rec = self._positive_record()
+        oof_map = {'pos.mp4': self._oof_logits(80, (30, 60))}
+        kw = dict(length=80, stride=80, em_oof_logits_map=oof_map, em_kinematic_alpha=0.0)
+        base = v20.make_windows([rec], length=80, stride=80)[1].numpy()
+        full = v20.make_windows([rec], em_relabel_blend=1.0, **kw)[1].numpy()
+        half = v20.make_windows([rec], em_relabel_blend=0.5, **kw)[1].numpy()
+        # Full blend: peaks move to the exact-K DP positions.
+        self.assertEqual(np.flatnonzero(full[0, :, 0] == 1.0).tolist(), [30, 60])
+        # Half blend is the exact midpoint over all channels.
+        self.assertTrue(np.array_equal(half, 0.5 * base + 0.5 * full))
+        # 0.7 blend: 70% DP peak, 30% residual heuristic peak.
+        y70 = v20.make_windows([rec], em_relabel_blend=0.7, **kw)[1].numpy()
+        self.assertAlmostEqual(float(y70[0, 30, 0]), 0.7, places=6)
+        self.assertAlmostEqual(float(y70[0, 20, 0]), 0.3, places=6)
+
+    def test_kinematic_alpha_prior(self):
+        rec = self._positive_record()  # kinematic bumps at 20 and 50
+        flat_oof = np.full((80, 19), -8.0, dtype=np.float32)
+        targets = v20.build_count_calibrated_targets(rec)
+        kin_only = v20.apply_em_relabel_to_targets(
+            targets, rec, rec['feats'], flat_oof, blend=1.0, kinematic_alpha=1.0)
+        self.assertEqual(np.flatnonzero(kin_only[:, 0] == 1.0).tolist(), [20, 50])
+        # Pure flat OOF: constant score, ties resolve to earliest gap-spaced peaks.
+        oof_only = v20.apply_em_relabel_to_targets(
+            targets, rec, rec['feats'], flat_oof, blend=1.0, kinematic_alpha=0.0)
+        self.assertEqual(np.flatnonzero(oof_only[:, 0] == 1.0).tolist(), [0, 3])
+
+    def test_oof_dir_loading(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            np.savez_compressed(root / 'oof_fold_0.npz', **{'a.mp4': self._oof_logits(10, (3,))})
+            np.savez_compressed(root / 'oof_fold_1.npz', **{'b.mp4': self._oof_logits(12, (4,))})
+            np.savez_compressed(root / 'oof_studio_scores_v20.npz',
+                                **{'merged.mp4': self._oof_logits(10, (3,))})
+            loaded = v20.load_em_relabel_oof_map(root)
+            self.assertEqual(sorted(loaded), ['a.mp4', 'b.mp4'])  # fold shards preferred
+            self.assertEqual(loaded['a.mp4'].shape, (10, 19))
+            single = v20.load_em_relabel_oof_map(root / 'oof_studio_scores_v20.npz')
+            self.assertEqual(sorted(single), ['merged.mp4'])
+            self.assertEqual(v20.load_em_relabel_oof_map(root / 'does_not_exist'), {})
+            self.assertEqual(v20.load_em_relabel_oof_map(None), {})
+
+    def test_runner_plumbing_defaults_off_and_overrides(self):
+        import jvx_train_runner as runner
+        cfg_path = Path(__file__).resolve().parents[1] / 'configs' / 'active_config.json'
+        raw_cfg = json.loads(cfg_path.read_text(encoding='utf-8'))
+        hp = runner.extract_hp_from_config(raw_cfg)  # active_config has no em_* keys
+        self.assertIsNone(hp['em_relabel_oof_dir'])
+        self.assertEqual(hp['em_relabel_blend'], 0.0)
+        self.assertEqual(hp['em_kinematic_alpha'], 0.25)
+        self.assertEqual(hp['em_min_gap_frames'], 3)
+        raw_cfg['training'].update({
+            'em_relabel_oof_dir': '/tmp/exp086a_oof', 'em_relabel_blend': 0.7,
+            'em_kinematic_alpha': 0.1, 'em_min_gap_frames': 5})
+        hp = runner.extract_hp_from_config(raw_cfg)
+        self.assertEqual(hp['em_relabel_oof_dir'], '/tmp/exp086a_oof')
+        self.assertEqual(hp['em_relabel_blend'], 0.7)
+        self.assertEqual(hp['em_kinematic_alpha'], 0.1)
+        self.assertEqual(hp['em_min_gap_frames'], 5)
+        args = runner.parse_args(['--exp-id', 'x', '--out-dir', '/tmp/x'])
+        self.assertIsNone(args.em_relabel_oof_dir)
+        self.assertIsNone(args.em_relabel_blend)
+        args = runner.parse_args(['--exp-id', 'x', '--out-dir', '/tmp/x',
+                                  '--em-relabel-oof-dir', '/tmp/oof',
+                                  '--em-relabel-blend', '0.7'])
+        self.assertEqual(str(args.em_relabel_oof_dir), '/tmp/oof')
+        self.assertEqual(args.em_relabel_blend, 0.7)
+
+    def test_train_smoke_with_em_relabeling_on(self):
+        import io
+        from contextlib import redirect_stdout
+        rec_pos = self._positive_record()
+        rec_neg = self._positive_record(name='neg.mp4', gt=0)
+        with tempfile.TemporaryDirectory() as d:
+            np.savez_compressed(
+                Path(d) / 'oof_fold_0.npz',
+                **{'pos.mp4': self._oof_logits(80, (30, 60)),
+                   'neg.mp4': np.full((80, 19), 8.0, dtype=np.float32)})
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                _, studio, _, _ = v20.train(
+                    [rec_pos, rec_neg], epochs=1, batch_size=2, device='cpu',
+                    val_records=[rec_pos, rec_neg], studio_only=True, studio_hidden=16,
+                    em_relabel_oof_dir=d, em_relabel_blend=0.7)
+            self.assertIsNotNone(studio)
+            self.assertIn('1/1 positive train records relabeled', buf.getvalue())
+
+
+class DensityHeadExp089aTests(unittest.TestCase):
+    """exp-089a 1D density head + exact 1D CDF Wasserstein OT loss (default OFF)."""
+
+    @staticmethod
+    def _peak_target(t_len=40, center=10):
+        y = torch.zeros(1, t_len)
+        y[0, center - 1] = 0.45
+        y[0, center] = 1.0
+        y[0, center + 1] = 0.45
+        return y  # integral 1.9 (one Gaussian jump peak)
+
+    def test_legacy_state_dict_keys_exact_when_off(self):
+        torch.manual_seed(0)
+        off = v20.StudioMultiScaleGru(hidden=16)
+        on = v20.StudioMultiScaleGru(hidden=16, use_density_head=True)
+        off_keys, on_keys = set(off.state_dict()), set(on.state_dict())
+        self.assertFalse(off.use_density_head)
+        self.assertIsNone(off.density_head)
+        self.assertEqual([k for k in off_keys if 'density_head' in k], [])
+        # ON adds exactly the two density_head tensors, nothing else.
+        self.assertEqual(on_keys - off_keys, {'density_head.weight', 'density_head.bias'})
+        self.assertEqual(off_keys - on_keys, set())
+        self.assertEqual(tuple(on.density_head.weight.shape), (1, 16))
+        # Legacy checkpoint loads strict into OFF model; mismatches are loud.
+        v20.StudioMultiScaleGru(hidden=16).load_state_dict(off.state_dict(), strict=True)
+        with self.assertRaises(RuntimeError):
+            v20.StudioMultiScaleGru(hidden=16).load_state_dict(on.state_dict(), strict=True)
+        with self.assertRaises(RuntimeError):
+            v20.StudioMultiScaleGru(hidden=16, use_density_head=True).load_state_dict(
+                off.state_dict(), strict=True)
+        # Default constructor signature keeps the head OFF.
+        sig = inspect.signature(v20.StudioMultiScaleGru.__init__).parameters
+        self.assertIs(sig['use_density_head'].default, False)
+
+    def test_forward_default_unchanged_and_density_paths(self):
+        torch.manual_seed(1)
+        on = v20.StudioMultiScaleGru(hidden=16, use_density_head=True).eval()
+        off = v20.StudioMultiScaleGru(hidden=16).eval()
+        x = torch.randn(2, 24, v20.NUM_CHANNELS)
+        with torch.no_grad():
+            logits = on(x)  # default: logits only, legacy [B, T, 19] contract
+            self.assertIsInstance(logits, torch.Tensor)
+            self.assertEqual(tuple(logits.shape), (2, 24, 19))
+            logits2, density = on(x, return_density=True)
+            logits3, density3 = on.forward_with_aux(x)
+            self.assertTrue(torch.allclose(logits, logits2))
+            self.assertTrue(torch.allclose(logits, logits3))
+            self.assertEqual(tuple(density.shape), (2, 24, 1))
+            self.assertTrue(bool((density >= 0).all()))
+            self.assertTrue(torch.allclose(density, density3))
+            # Init density integral is O(jumps/window), not softplus(0)*T.
+            self.assertLess(float(density.mean()), 0.2)
+            out = on.forward_with_shuffle(x, return_density=True)
+            self.assertEqual(len(out), 3)
+            self.assertEqual(tuple(out[2].shape), (2, 24, 1))
+            self.assertEqual(len(on.forward_with_shuffle(x)), 2)
+            self.assertEqual(len(on.forward_with_shuffle(x, return_embed=True)), 3)
+            self.assertEqual(len(on.forward_with_shuffle(
+                x, return_embed=True, return_density=True)), 4)
+            with self.assertRaisesRegex(ValueError, 'use_density_head=False'):
+                off(x, return_density=True)
+            with self.assertRaisesRegex(ValueError, 'use_density_head=False'):
+                off.forward_with_aux(x)
+
+    def test_ot_loss_zero_w1_when_p_equals_q(self):
+        y = self._peak_target()
+        mask = torch.ones_like(y)
+        mask[0, 30:] = 0.0  # padding tail: p == q still exact under the mask
+        total, comp = v20.compute_density_ot_loss(
+            y.clone(), y, mask, torch.tensor([1.9]), return_components=True)
+        self.assertEqual(comp['w1'], 0.0)
+        self.assertAlmostEqual(float(total), 0.0, places=6)
+        # [B, T, C] target / [B, T, 1] density / mask shapes are accepted.
+        y3 = torch.zeros(1, 40, 19)
+        y3[..., 0] = y
+        total3, comp3 = v20.compute_density_ot_loss(
+            y.clone().unsqueeze(-1), y3, mask.unsqueeze(-1),
+            torch.tensor([1.9]), return_components=True)
+        self.assertEqual(comp3['w1'], 0.0)
+        self.assertAlmostEqual(float(total3), float(total), places=6)
+
+    def test_ot_loss_exact_w1_value_and_temporal_shift_increase(self):
+        # Hand-checkable exact W1: delta at t=0 vs delta at t=3, T=4, eps->0
+        # gives (1/4) * (|1-0| + |1-0| + |1-0| + |1-1|) = 0.75.
+        y = torch.tensor([[1.0, 0.0, 0.0, 0.0]])
+        d = torch.tensor([[0.0, 0.0, 0.0, 1.0]])
+        _, comp = v20.compute_density_ot_loss(
+            d, y, torch.ones_like(y), torch.tensor([1.0]),
+            eps=1e-9, return_components=True)
+        self.assertAlmostEqual(comp['w1'], 0.75, places=5)
+        self.assertAlmostEqual(comp['count'], 0.0, places=6)
+        # Same integral, mass shifted temporally away => W1 strictly grows
+        # (~shift / valid_len for a translated peak).
+        y = self._peak_target(t_len=40, center=10)
+        w1s = []
+        for shift in (0, 3, 8, 15):
+            d = torch.roll(y, shift, dims=1)
+            _, comp = v20.compute_density_ot_loss(
+                d, y, torch.ones_like(y), torch.tensor([1.9]),
+                return_components=True)
+            w1s.append(comp['w1'])
+        self.assertEqual(w1s[0], 0.0)
+        self.assertTrue(all(b > a for a, b in zip(w1s, w1s[1:])), w1s)
+        self.assertAlmostEqual(w1s[1], 3.0 / 40.0, places=3)
+
+    def test_ot_loss_mixed_positive_negative_gradients_finite(self):
+        torch.manual_seed(2)
+        d = (torch.rand(4, 32) * 0.1).requires_grad_(True)
+        y = torch.zeros(4, 32)
+        y[0, 8] = y[1, 20] = 1.0  # 2 positives, 2 negatives (gt=0)
+        gt = torch.tensor([1.0, 1.0, 0.0, 0.0])
+        loss, comp = v20.compute_density_ot_loss(
+            d, y, torch.ones_like(y), gt, return_components=True)
+        self.assertTrue(torch.isfinite(loss))
+        loss.backward()
+        self.assertTrue(bool(torch.isfinite(d.grad).all()))
+        # Negative rows: only count-integral penalty => gradient pushes
+        # density down everywhere (strictly positive dLoss/dd).
+        self.assertTrue(bool((d.grad[2:] > 0).all()))
+        # Negative-only batch with zero density is exactly zero (no 0/0 CDF).
+        zero = v20.compute_density_ot_loss(
+            torch.zeros(2, 16), torch.zeros(2, 16), torch.ones(2, 16),
+            torch.zeros(2))
+        self.assertEqual(float(zero), 0.0)
+        # Negative mass is penalized by exactly count_weight * integral.
+        neg = v20.compute_density_ot_loss(
+            torch.full((1, 10), 0.1), torch.zeros(1, 10), torch.ones(1, 10),
+            torch.zeros(1), count_weight=0.5)
+        self.assertAlmostEqual(float(neg), 0.5, places=6)
+        # Non-finite density/target/mask never produce NaN loss or gradients.
+        messy = torch.tensor([[float('nan'), float('inf'), 0.05, -1.0]],
+                             requires_grad=True)
+        loss = v20.compute_density_ot_loss(
+            messy, torch.tensor([[0.0, 1.0, float('nan'), 0.0]]),
+            torch.tensor([[1.0, 1.0, float('nan'), 1.0]]), torch.tensor([1.0]))
+        self.assertTrue(torch.isfinite(loss))
+        loss.backward()
+        self.assertTrue(bool(torch.isfinite(messy.grad).all()))
+        with self.assertRaisesRegex(ValueError, 'count_weight'):
+            v20.compute_density_ot_loss(d.detach(), y, None, gt, count_weight=-0.1)
+
+    def test_config_plumbing_defaults_off_and_overrides(self):
+        params = inspect.signature(v20.train).parameters
+        self.assertIs(params['use_density_head'].default, False)
+        self.assertEqual(float(params['density_ot_weight'].default), 0.0)
+        self.assertEqual(float(params['density_count_weight'].default), 0.5)
+        import jvx_train_runner as runner
+        cfg_path = Path(__file__).resolve().parents[1] / 'configs' / 'active_config.json'
+        raw_cfg = json.loads(cfg_path.read_text(encoding='utf-8'))
+        hp = runner.extract_hp_from_config(raw_cfg)  # no density keys in active config
+        self.assertIs(hp['use_density_head'], False)
+        self.assertEqual(hp['density_ot_weight'], 0.0)
+        self.assertEqual(hp['density_count_weight'], 0.5)
+        raw_cfg['model']['use_density_head'] = True
+        raw_cfg['training'].update({'density_ot_weight': 0.1, 'density_count_weight': 0.25})
+        hp = runner.extract_hp_from_config(raw_cfg)
+        self.assertIs(hp['use_density_head'], True)
+        self.assertEqual(hp['density_ot_weight'], 0.1)
+        self.assertEqual(hp['density_count_weight'], 0.25)
+        args = runner.parse_args(['--exp-id', 'x', '--out-dir', '/tmp/x'])
+        self.assertIsNone(args.use_density_head)
+        self.assertIsNone(args.density_ot_weight)
+        self.assertIsNone(args.density_count_weight)
+        args = runner.parse_args(['--exp-id', 'x', '--out-dir', '/tmp/x',
+                                  '--use-density-head', '--density-ot-weight', '0.1',
+                                  '--density-count-weight', '0.25'])
+        self.assertIs(args.use_density_head, True)
+        self.assertEqual(args.density_ot_weight, 0.1)
+        self.assertEqual(args.density_count_weight, 0.25)
+
+    def test_train_smoke_density_updates_head_weights(self):
+        import io
+        from contextlib import redirect_stdout
+        rec_pos = EmRelabelExp088aTests._positive_record()
+        rec_neg = EmRelabelExp088aTests._positive_record(name='neg.mp4', gt=0)
+        for loss_mode in ('legacy', 'clean4'):
+            # Replicate the exact pre-train init: train() seeds torch first,
+            # then constructs the studio model with these defaults.
+            torch.manual_seed(42)
+            init = v20.StudioMultiScaleGru(hidden=16, use_density_head=True)
+            w0 = init.density_head.weight.detach().clone()
+            b0 = init.density_head.bias.detach().clone()
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                _, studio, _, _ = v20.train(
+                    [rec_pos, rec_neg], epochs=1, batch_size=2, device='cpu',
+                    val_records=[rec_pos, rec_neg], studio_only=True,
+                    studio_hidden=16, warmup_epochs=0, use_ema=False,
+                    loss_mode=loss_mode,
+                    use_density_head=True, density_ot_weight=0.1,
+                    density_count_weight=0.5)
+            self.assertIsNotNone(studio)
+            self.assertIn('[exp-089a] density OT loss ON', buf.getvalue())
+            self.assertIn('density=', buf.getvalue())
+            self.assertTrue(studio.use_density_head)
+            self.assertIn('density_head.weight', studio.state_dict())
+            # 1 epoch of OT loss must move the density head off its init.
+            self.assertFalse(torch.allclose(studio.density_head.weight.detach(), w0))
+            self.assertFalse(torch.allclose(studio.density_head.bias.detach(), b0))
+            with torch.no_grad():
+                logits, density = studio(
+                    torch.randn(1, 32, v20.NUM_CHANNELS), return_density=True)
+            self.assertEqual(tuple(logits.shape), (1, 32, 19))
+            self.assertTrue(bool((density >= 0).all()))
+
+    def test_train_density_weight_without_head_is_disabled_not_fatal(self):
+        import io
+        from contextlib import redirect_stdout
+        rec_pos = EmRelabelExp088aTests._positive_record()
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            _, studio, _, _ = v20.train(
+                [rec_pos], epochs=1, batch_size=2, device='cpu',
+                studio_only=True, studio_hidden=16, warmup_epochs=0,
+                use_ema=False, density_ot_weight=0.1)  # head OFF (default)
+        self.assertIn('density OT loss disabled', buf.getvalue())
+        self.assertEqual([k for k in studio.state_dict() if 'density_head' in k], [])
+        with self.assertRaisesRegex(ValueError, 'StudioMultiScaleGru'):
+            v20.train([rec_pos], epochs=1, studio_only=True, studio_arch='v18',
+                      use_density_head=True, density_ot_weight=0.1)
+
+
+    def test_moderntcn_density_head_both_variants_default_off_and_forward(self):
+        sig = inspect.signature(v20.StudioModernTcn.__init__).parameters
+        self.assertIs(sig['use_density_head'].default, False)
+        x = torch.randn(2, 24, v20.NUM_CHANNELS)
+        for use_top_gru in (False, True):
+            with self.subTest(use_top_gru=use_top_gru):
+                torch.manual_seed(10 + int(use_top_gru))
+                off = v20.StudioModernTcn(hidden=16, use_top_gru=use_top_gru).eval()
+                on = v20.StudioModernTcn(
+                    hidden=16, use_top_gru=use_top_gru, use_density_head=True).eval()
+                off_keys, on_keys = set(off.state_dict()), set(on.state_dict())
+                self.assertFalse(off.use_density_head)
+                self.assertIsNone(off.density_head)
+                self.assertEqual([k for k in off_keys if 'density_head' in k], [])
+                self.assertEqual(on_keys - off_keys,
+                                 {'density_head.weight', 'density_head.bias'})
+                self.assertEqual(off_keys - on_keys, set())
+                self.assertEqual(tuple(on.density_head.weight.shape), (1, 16))
+                v20.StudioModernTcn(
+                    hidden=16, use_top_gru=use_top_gru).load_state_dict(
+                        off.state_dict(), strict=True)
+                with self.assertRaises(RuntimeError):
+                    v20.StudioModernTcn(
+                        hidden=16, use_top_gru=use_top_gru).load_state_dict(
+                            on.state_dict(), strict=True)
+                with torch.no_grad():
+                    logits = on(x)
+                    logits2, density = on(x, return_density=True)
+                    logits3, density3 = on.forward_with_aux(x)
+                    self.assertIsInstance(logits, torch.Tensor)
+                    self.assertEqual(tuple(logits.shape), (2, 24, 19))
+                    self.assertTrue(torch.allclose(logits, logits2))
+                    self.assertTrue(torch.allclose(logits, logits3))
+                    self.assertEqual(tuple(density.shape), (2, 24, 1))
+                    self.assertTrue(bool((density >= 0).all()))
+                    self.assertTrue(torch.allclose(density, density3))
+                    self.assertLess(float(density.mean()), 0.2)
+                    self.assertEqual(len(on.forward_with_shuffle(x)), 2)
+                    self.assertEqual(
+                        len(on.forward_with_shuffle(x, return_density=True)), 3)
+                    self.assertEqual(
+                        len(on.forward_with_shuffle(x, return_embed=True)), 3)
+                    self.assertEqual(len(on.forward_with_shuffle(
+                        x, return_embed=True, return_density=True)), 4)
+                with self.assertRaisesRegex(ValueError, 'use_density_head=False'):
+                    off(x, return_density=True)
+                with self.assertRaisesRegex(ValueError, 'use_density_head=False'):
+                    off.forward_with_aux(x)
+
+    def test_train_smoke_moderntcn_density_updates_head_both_arches(self):
+        import io
+        from contextlib import redirect_stdout
+        rec_pos = EmRelabelExp088aTests._positive_record()
+        rec_neg = EmRelabelExp088aTests._positive_record(name='neg.mp4', gt=0)
+        for studio_arch in ('v22_moderntcn', 'v22_moderntcn_gru'):
+            for loss_mode in ('legacy', 'clean4'):
+                with self.subTest(studio_arch=studio_arch, loss_mode=loss_mode):
+                    # train() seeds torch before constructing StudioModernTcn.
+                    torch.manual_seed(42)
+                    init = v20.StudioModernTcn(
+                        hidden=16,
+                        use_top_gru=(studio_arch == 'v22_moderntcn_gru'),
+                        use_density_head=True,
+                    )
+                    w0 = init.density_head.weight.detach().clone()
+                    b0 = init.density_head.bias.detach().clone()
+                    buf = io.StringIO()
+                    with redirect_stdout(buf):
+                        _, studio, _, _ = v20.train(
+                            [rec_pos, rec_neg], epochs=1, batch_size=2,
+                            device='cpu', val_records=[rec_pos, rec_neg],
+                            studio_only=True, studio_arch=studio_arch,
+                            studio_hidden=16, warmup_epochs=0, use_ema=False,
+                            loss_mode=loss_mode, use_density_head=True,
+                            density_ot_weight=0.1, density_count_weight=0.5)
+                    self.assertIsInstance(studio, v20.StudioModernTcn)
+                    self.assertEqual(
+                        studio.use_top_gru, studio_arch == 'v22_moderntcn_gru')
+                    self.assertIn('[exp-089a] density OT loss ON', buf.getvalue())
+                    self.assertIn('density=', buf.getvalue())
+                    self.assertTrue(studio.use_density_head)
+                    self.assertIn('density_head.weight', studio.state_dict())
+                    self.assertFalse(torch.allclose(
+                        studio.density_head.weight.detach(), w0))
+                    self.assertFalse(torch.allclose(
+                        studio.density_head.bias.detach(), b0))
+                    with torch.no_grad():
+                        logits, density = studio(
+                            torch.randn(1, 32, v20.NUM_CHANNELS),
+                            return_density=True)
+                    self.assertEqual(tuple(logits.shape), (1, 32, 19))
+                    self.assertTrue(bool((density >= 0).all()))
 
 
 if __name__ == '__main__':

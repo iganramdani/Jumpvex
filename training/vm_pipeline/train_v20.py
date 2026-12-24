@@ -453,7 +453,7 @@ class StudioMultiScaleGru(nn.Module):
                  shuffle_veto_scale=3.0, shuffle_veto_thresh=0.50, head_dropout=0.25,
                  mask_ch19=False, mask_wrist_y=False, mask_extra24=False,
                  dilated_glu_tcn=False, global_gatekeeper=False, gate_bias_scale=1.0,
-                 studio_tslib_enhance=False):
+                 studio_tslib_enhance=False, use_density_head=False):
         super().__init__()
         self.register_buffer('norm_mean', torch.zeros(in_ch))
         self.register_buffer('norm_std', torch.ones(in_ch))
@@ -514,6 +514,20 @@ class StudioMultiScaleGru(nn.Module):
             )
         else:
             self.tslib_enhancer = None
+        # exp-089a auxiliary 1D density head (training-only, default OFF so
+        # legacy state-dicts load with strict=True and zero extra keys).
+        # Never used by the default forward(), so ONNX tracing/export strips
+        # it entirely (zero Android/ONNX Runtime overhead).
+        self.use_density_head = bool(use_density_head)
+        if self.use_density_head:
+            self.density_head = nn.Linear(hidden, 1)
+            # Small weights + bias -3 => softplus(-3) ~= 0.049 jumps/frame,
+            # i.e. integral ~= 9.3 over a 192-frame window at init instead of
+            # softplus(0) * 192 ~= 133, keeping the count loss O(1) at step 0.
+            nn.init.normal_(self.density_head.weight, mean=0.0, std=0.01)
+            nn.init.constant_(self.density_head.bias, -3.0)
+        else:
+            self.density_head = None
 
     @staticmethod
     def _kinematic_coupling(normed: torch.Tensor, extended_lags: bool = False) -> torch.Tensor:
@@ -743,7 +757,17 @@ class StudioMultiScaleGru(nn.Module):
             h_fused = self.tslib_enhancer(normed, h_fused)
         return h_fused
 
-    def forward_with_shuffle(self, features: torch.Tensor, return_embed: bool = False):
+    def _density_from_hidden(self, h_fused: torch.Tensor) -> torch.Tensor:
+        """Non-negative per-frame jump density d_t >= 0, shape [B, T, 1] (exp-089a)."""
+        if self.density_head is None:
+            raise ValueError(
+                'density output requested but use_density_head=False; '
+                'construct StudioMultiScaleGru(use_density_head=True) to enable it'
+            )
+        return F.softplus(self.density_head(h_fused))
+
+    def forward_with_shuffle(self, features: torch.Tensor, return_embed: bool = False,
+                             return_density: bool = False):
         h_fused = self.encode_sequence(features)
         raw_logits = self.head(self.head_drop(h_fused))
         if not torch.jit.is_tracing():
@@ -780,13 +804,30 @@ class StudioMultiScaleGru(nn.Module):
                     logits = torch.cat([logits[..., :3] + gate_bias, logits[..., 3:]], dim=-1)
         elif not torch.jit.is_tracing():
             self._last_clip_gate_logit = None
+        if return_density:
+            density = self._density_from_hidden(h_fused)
+            if return_embed:
+                return logits, shuffle_logits, h_fused, density
+            return logits, shuffle_logits, density
         if return_embed:
             return logits, shuffle_logits, h_fused
         return logits, shuffle_logits
 
-    def forward(self, features: torch.Tensor) -> torch.Tensor:
+    def forward(self, features: torch.Tensor, return_density: bool = False):
+        """Default forward is unchanged ([B, T, out_ch] logits only, ONNX contract).
+
+        With return_density=True (training only, requires use_density_head=True)
+        returns (logits, density) where density is [B, T, 1] and >= 0.
+        """
+        if return_density:
+            logits, _, density = self.forward_with_shuffle(features, return_density=True)
+            return logits, density
         logits, _ = self.forward_with_shuffle(features)
         return logits
+
+    def forward_with_aux(self, features: torch.Tensor):
+        """Return (logits, density) for exp-089a training; never used by ONNX export."""
+        return self.forward(features, return_density=True)
 
     @torch.no_grad()
     def forward_diagnostics(self, features: torch.Tensor) -> dict:
@@ -886,6 +927,7 @@ class StudioModernTcn(nn.Module):
         global_gatekeeper: bool = False,
         gate_bias_scale: float = 0.0,
         studio_tslib_enhance: bool = False,
+        use_density_head: bool = False,
     ):
         super().__init__()
         if hidden < 8 or (hidden % 2) != 0:
@@ -968,6 +1010,16 @@ class StudioModernTcn(nn.Module):
             )
         else:
             self.tslib_enhancer = None
+        # exp-089a auxiliary 1D density head (training-only, default OFF so
+        # legacy StudioModernTcn state-dicts load strict with zero extra
+        # keys). Default forward() never uses it, so ONNX export strips it.
+        self.use_density_head = bool(use_density_head)
+        if self.use_density_head:
+            self.density_head = nn.Linear(hidden, 1)
+            nn.init.normal_(self.density_head.weight, mean=0.0, std=0.01)
+            nn.init.constant_(self.density_head.bias, -3.0)
+        else:
+            self.density_head = None
 
     def encode_sequence(self, features: torch.Tensor) -> torch.Tensor:
         clean = torch.nan_to_num(features, nan=0.0, posinf=8.0, neginf=-8.0)
@@ -985,7 +1037,17 @@ class StudioModernTcn(nn.Module):
             h = self.tslib_enhancer(normed, h)
         return h
 
-    def forward_with_shuffle(self, features: torch.Tensor, return_embed: bool = False):
+    def _density_from_hidden(self, h_fused: torch.Tensor) -> torch.Tensor:
+        """Non-negative per-frame jump density d_t >= 0, shape [B, T, 1] (exp-089a)."""
+        if self.density_head is None:
+            raise ValueError(
+                'density output requested but use_density_head=False; '
+                'construct StudioModernTcn(use_density_head=True) to enable it'
+            )
+        return F.softplus(self.density_head(h_fused))
+
+    def forward_with_shuffle(self, features: torch.Tensor, return_embed: bool = False,
+                             return_density: bool = False):
         h_fused = self.encode_sequence(features)
         raw_logits = self.head(self.head_drop(h_fused))
         if not torch.jit.is_tracing():
@@ -1019,13 +1081,30 @@ class StudioModernTcn(nn.Module):
                     logits = torch.cat([logits[..., :3] + gate_bias, logits[..., 3:]], dim=-1)
         elif not torch.jit.is_tracing():
             self._last_clip_gate_logit = None
+        if return_density:
+            density = self._density_from_hidden(h_fused)
+            if return_embed:
+                return logits, shuffle_logits, h_fused, density
+            return logits, shuffle_logits, density
         if return_embed:
             return logits, shuffle_logits, h_fused
         return logits, shuffle_logits
 
-    def forward(self, features: torch.Tensor) -> torch.Tensor:
+    def forward(self, features: torch.Tensor, return_density: bool = False):
+        """Default forward is unchanged ([B, T, out_ch] logits only, ONNX contract).
+
+        With return_density=True (training only, requires use_density_head=True)
+        returns (logits, density) where density is [B, T, 1] and >= 0.
+        """
+        if return_density:
+            logits, _, density = self.forward_with_shuffle(features, return_density=True)
+            return logits, density
         logits, _ = self.forward_with_shuffle(features)
         return logits
+
+    def forward_with_aux(self, features: torch.Tensor):
+        """Return (logits, density) for exp-089a training; never used by ONNX export."""
+        return self.forward(features, return_density=True)
 
     @torch.no_grad()
     def forward_diagnostics(self, features: torch.Tensor) -> dict:
@@ -1579,6 +1658,120 @@ def expected_count_loss(logits, targets, mask=None, beta=0.25):
     return F.smooth_l1_loss(pred_ratio[pos_pair], tgt_ratio[pos_pair], beta=float(beta), reduction='mean')
 
 
+def compute_density_ot_loss(density_pred, target_peaks, valid_mask, gt_counts,
+                            count_weight=0.5, eps=1e-6, sample_weights=None,
+                            return_components=False):
+    """exp-089a 1D density-map + exact 1D CDF Wasserstein-1 (OT) count loss.
+
+    Args:
+        density_pred: [B, T] or [B, T, 1] non-negative per-frame density d_t
+            (extra trailing channels are ignored, channel 0 is used).
+        target_peaks: [B, T] / [B, T, 1] / [B, T, C] soft peak targets y_t
+            (channel 0 when C > 1, matching the ch0 Gaussian peak target).
+        valid_mask: [B, T] / [B, T, 1] / [B, T, C] mask m_t in [0, 1], or None.
+        gt_counts: [B] ground-truth jump count N per sample/window.
+        count_weight: relative balance of the count-integral term vs W1.
+        eps: smoothing constant in the normalized distributions p and q.
+        sample_weights: optional [B] per-sample weights (as in other losses).
+        return_components: also return {'count': ..., 'w1': ...} detached floats
+            (count = weighted mean over valid samples, w1 = weighted mean over
+            positive samples only, 0.0 when the batch has no positives).
+
+    Per sample, with Nhat = sum_t m_t d_t:
+        count_err = |Nhat - N| / max(N, 1)      (negative N=0 => exactly Nhat)
+        W1 (positives only) = (1 / sum_t m_t) * sum_t m_t |P_t - Q_t|
+            p_t = (m_t d_t + eps) / sum_tau (m_tau d_tau + eps), P = cumsum(p)
+            q_t = (m_t y_t + eps) / sum_tau (m_tau y_tau + eps), Q = cumsum(q)
+    Total = count_weight * mean(count_err) + mean_{N>0}(W1). Negative videos
+    get ONLY the count-integral penalty (no normalized CDF, no 0/0). Samples
+    with no valid frames are excluded. Non-finite inputs are sanitized so
+    loss and gradients stay finite. Exact closed form, O(T), no Sinkhorn.
+    """
+    if not np.isfinite(float(count_weight)) or float(count_weight) < 0.0:
+        raise ValueError(f'count_weight must be finite and >= 0, got {count_weight}')
+    if not np.isfinite(float(eps)) or float(eps) <= 0.0:
+        raise ValueError(f'eps must be finite and > 0, got {eps}')
+
+    def _to_1d(t, name):
+        if t is None:
+            return None
+        t = torch.as_tensor(t) if not isinstance(t, torch.Tensor) else t
+        if t.ndim == 3:
+            t = t[..., 0]
+        if t.ndim != 2:
+            raise ValueError(f'{name} must be [B, T] or [B, T, C], got shape {tuple(t.shape)}')
+        return t
+
+    d = _to_1d(density_pred, 'density_pred')
+    if d.numel() == 0:
+        zero = _zero_loss(d.float()) if d.is_floating_point() else torch.tensor(0.0)
+        return (zero, {'count': 0.0, 'w1': 0.0}) if return_components else zero
+    dtype, device = d.dtype if d.is_floating_point() else torch.float32, d.device
+    d = d.to(dtype=dtype)
+    y = _to_1d(target_peaks, 'target_peaks').to(device=device, dtype=dtype)
+    if y.shape != d.shape:
+        raise ValueError(f'target_peaks shape {tuple(y.shape)} != density_pred shape {tuple(d.shape)}')
+    if valid_mask is None:
+        m = torch.ones_like(d)
+    else:
+        m = _to_1d(valid_mask, 'valid_mask').to(device=device, dtype=dtype)
+        if m.shape != d.shape:
+            raise ValueError(f'valid_mask shape {tuple(m.shape)} != density_pred shape {tuple(d.shape)}')
+    gt = torch.as_tensor(gt_counts, device=device, dtype=dtype).reshape(-1) \
+        if not isinstance(gt_counts, torch.Tensor) else gt_counts.to(device=device, dtype=dtype).reshape(-1)
+    if gt.shape[0] != d.shape[0]:
+        raise ValueError(f'gt_counts length {gt.shape[0]} != batch size {d.shape[0]}')
+
+    # Sanitize: density/target/mask/count are all >= 0 by construction
+    # (softplus head, Gaussian targets, binary mask); clamp guards direct calls.
+    d_safe = torch.nan_to_num(d, nan=0.0, posinf=0.0, neginf=0.0).clamp(min=0.0)
+    y_safe = torch.nan_to_num(y, nan=0.0, posinf=0.0, neginf=0.0).clamp(min=0.0)
+    m_safe = torch.nan_to_num(m, nan=0.0, posinf=0.0, neginf=0.0).clamp(0.0, 1.0)
+    gt_safe = torch.nan_to_num(gt, nan=0.0, posinf=0.0, neginf=0.0).clamp(min=0.0)
+
+    valid_len = m_safe.sum(dim=1)
+    has_valid = valid_len > 0.5
+    if sample_weights is not None:
+        sw = torch.nan_to_num(
+            sample_weights.to(device=device, dtype=dtype).reshape(-1),
+            nan=0.0, posinf=0.0, neginf=0.0,
+        ).clamp(min=0.0)
+        if sw.shape[0] != d.shape[0]:
+            raise ValueError(f'sample_weights length {sw.shape[0]} != batch size {d.shape[0]}')
+    else:
+        sw = torch.ones(d.shape[0], device=device, dtype=dtype)
+    w_all = sw * has_valid.to(dtype)
+    if float(w_all.detach().sum().item()) <= 1e-6:
+        zero = _zero_loss(d_safe)
+        return (zero, {'count': 0.0, 'w1': 0.0}) if return_components else zero
+
+    # Count-integral term (all valid samples; N=0 reduces to exactly Nhat).
+    n_hat = (m_safe * d_safe).sum(dim=1)
+    count_err = (n_hat - gt_safe).abs() / gt_safe.clamp(min=1.0)
+    count_mean = (count_err * w_all).sum() / w_all.sum().clamp(min=1e-6)
+
+    # Exact 1D CDF Wasserstein-1, positive videos only.
+    pos = (gt_safe > 0.0) & has_valid
+    w_pos = sw * pos.to(dtype)
+    if float(w_pos.detach().sum().item()) > 1e-6:
+        eps_f = float(eps)
+        p_num = m_safe * d_safe + eps_f
+        q_num = m_safe * y_safe + eps_f
+        p = p_num / p_num.sum(dim=1, keepdim=True).clamp(min=1e-12)
+        q = q_num / q_num.sum(dim=1, keepdim=True).clamp(min=1e-12)
+        cdf_diff = (torch.cumsum(p, dim=1) - torch.cumsum(q, dim=1)).abs()
+        w1_per = (m_safe * cdf_diff).sum(dim=1) / valid_len.clamp(min=1.0)
+        w1_mean = (w1_per * w_pos).sum() / w_pos.sum().clamp(min=1e-6)
+    else:
+        w1_mean = _zero_loss(d_safe)
+
+    total = float(count_weight) * count_mean + w1_mean
+    if return_components:
+        return total, {'count': float(count_mean.detach().item()),
+                       'w1': float(w1_mean.detach().item())}
+    return total
+
+
 def distillation_loss(student_logits, teacher_probs, mask=None, temperature=2.0, teacher_mask=None):
     """Temperature-scaled Bernoulli KL distillation loss from Studio OOF soft probabilities."""
     if student_logits.numel() == 0 or teacher_probs is None or student_logits.shape != teacher_probs.shape:
@@ -2054,13 +2247,229 @@ def run_masked_motion_ssl_pretrain(model, loader, device, epochs, mask_ratio, lr
     return final_mse
 
 
+# ---------------------------------------------------------------------------
+# exp-088a: count-constrained 1-iteration EM/DP pseudo-peak relabeling.
+# Training-target-only (zero inference cost), default OFF: with
+# em_relabel_blend=0.0 or no frozen OOF dir none of these helpers run and
+# targets stay bit-identical to the heuristic builder. Static precomputation
+# before epoch 1 only; validation records are never relabeled.
+# ---------------------------------------------------------------------------
+
+def select_count_constrained_peaks_dp(score_1d, target_count, min_gap_frames=3):
+    """Exact 1D DP: select exactly K indices maximizing sum(score[t_i]).
+
+    Constraint: 0 <= t_1 < t_2 < ... < t_K < T with t_{i+1} - t_i >=
+    min_gap_frames. O(K*T) via a running prefix maximum of the previous DP
+    row, so T=1500, K=300 is milliseconds on CPU. Ties resolve to the
+    earliest indices (deterministic). Non-finite scores are sanitized
+    (NaN/-Inf -> very negative, +Inf -> very positive) so exact-K selection
+    never crashes on frozen OOF artifacts. K=0 returns an empty array;
+    infeasible requests (T < (K-1)*min_gap_frames + 1) raise ValueError.
+    """
+    score = np.asarray(score_1d, dtype=np.float64)
+    if score.ndim != 1:
+        raise ValueError('score_1d must be one-dimensional')
+    k_target = int(target_count)
+    gap = int(min_gap_frames)
+    if gap < 1:
+        raise ValueError('min_gap_frames must be >= 1')
+    if k_target < 0:
+        raise ValueError('target_count must be >= 0')
+    t_len = len(score)
+    if k_target == 0:
+        return np.empty(0, dtype=np.int64)
+    if t_len < (k_target - 1) * gap + 1:
+        raise ValueError(
+            f'infeasible exact-{k_target} selection: T={t_len} < '
+            f'(K-1)*min_gap_frames+1={(k_target - 1) * gap + 1}')
+    s = np.nan_to_num(score, nan=-1e18, posinf=1e18, neginf=-1e18)
+    # f_prev[t] = best total selecting k-1 peaks with the (k-1)-th peak at t.
+    f_prev = s.copy()
+    parents = []  # parents[k-2][t] = index of (k-1)-th peak when k-th is at t
+    for k in range(2, k_target + 1):
+        pref_val = np.maximum.accumulate(f_prev)
+        # Earliest argmax prefix: record positions where the prefix max grows.
+        rec = np.empty(t_len, dtype=bool)
+        rec[0] = True
+        rec[1:] = f_prev[1:] > pref_val[:-1]
+        rec_pos = np.flatnonzero(rec)
+        pref_arg = rec_pos[np.searchsorted(rec_pos, np.arange(t_len), side='right') - 1]
+        f_cur = np.full(t_len, -np.inf, dtype=np.float64)
+        parent = np.full(t_len, -1, dtype=np.int64)
+        lo = (k - 1) * gap  # earliest feasible position of the k-th peak
+        # f_cur[t] = s[t] + max_{u <= t-gap} f_prev[u]
+        f_cur[lo:] = s[lo:] + pref_val[lo - gap:t_len - gap]
+        parent[lo:] = pref_arg[lo - gap:t_len - gap]
+        parents.append(parent)
+        f_prev = f_cur
+    last = int(np.argmax(f_prev))  # first maximum -> earliest last peak on ties
+    peaks = [last]
+    for parent in reversed(parents):
+        last = int(parent[last])
+        peaks.append(last)
+    return np.asarray(peaks[::-1], dtype=np.int64)
+
+
+def build_em_pseudo_peak_targets(feats, peak_indices, is_ijrc=False):
+    """[T, NUM_OUTPUTS] soft targets for DP peaks, mirroring the heuristic builder.
+
+    Same convention as build_count_calibrated_targets (train_v18.py): discrete
+    Gaussian shoulders (-1, 0, +1) = (0.45, 1.0, 0.45) max-combined on ch0 plus
+    bilateral ch1/ch2 (single alternating leg channel for IJRC), ch3 active
+    envelope +-15 frames, kinematic primitive channels gated to active frames.
+    """
+    feats = np.asarray(feats, dtype=np.float32)
+    t_len = len(feats)
+    y = np.zeros((t_len, NUM_OUTPUTS), dtype=np.float32)
+    for idx_p, p in enumerate(np.asarray(peak_indices, dtype=np.int64).tolist()):
+        p = int(p)
+        if not 0 <= p < t_len:
+            continue
+        for dt, val in ((-1, 0.45), (0, 1.0), (1, 0.45)):
+            kk = p + dt
+            if 0 <= kk < t_len:
+                y[kk, 0] = max(y[kk, 0], val)
+                if is_ijrc:
+                    is_right = (feats[p, 4] > 0.0) if abs(feats[p, 4]) > 0.08 else ((idx_p % 2) == 0)
+                    ch_lr = 2 if is_right else 1
+                    y[kk, ch_lr] = max(y[kk, ch_lr], val)
+                else:
+                    y[kk, 1] = max(y[kk, 1], val)
+                    y[kk, 2] = max(y[kk, 2], val)
+        a0, a1 = max(0, p - 15), min(t_len, p + 16)
+        y[a0:a1, 3] = 1.0
+    active_mask = y[:, 3] > 0.5
+    if active_mask.any():
+        y[active_mask, 5] = 1.0
+        y[active_mask, 9] = 1.0
+        y[active_mask, 16] = 1.0
+        cross_mask = active_mask & (feats[:, 11] < -0.10)
+        y[cross_mask, 5] = 0.0
+        y[cross_mask, 6] = 1.0
+        hk_mask = active_mask & (np.maximum(feats[:, 5], feats[:, 6]) > 1.05)
+        y[hk_mask, 9] = 0.0
+        y[hk_mask, 11] = 1.0
+    return y
+
+
+def build_em_relabel_score(feats, oof_logits, is_ijrc=False, kinematic_alpha=0.25):
+    """DP score in [0, 1]: (1-alpha)*OOF jump prob + alpha*kinematic prior.
+
+    OOF probability uses the canonical aggregate_jump_scores aggregation.
+    The kinematic prior is the freestyle_max_ank signal of the target builder
+    (0.45*hip + 0.35*max_ank + 0.10*bilat_ank + 0.10*aud_mad*0.25),
+    max-normalized per video to [0, 1] (monotonic, so peak ordering is
+    preserved exactly; percentile clipping would saturate Gaussian shoulders
+    into ties with the true peak). Non-positive signals map to zeros.
+    alpha=0 is pure OOF, alpha=1 pure kinematic.
+    """
+    logits = np.asarray(oof_logits, dtype=np.float64)
+    if logits.ndim != 2 or logits.shape[1] < 4:
+        raise ValueError('oof_logits must be [T, >=4]')
+    logits = np.nan_to_num(logits, nan=-16.0, posinf=16.0, neginf=-16.0)
+    oof_prob = aggregate_jump_scores(logits, bool(is_ijrc))
+    f = np.nan_to_num(np.asarray(feats, dtype=np.float64), nan=0.0, posinf=8.0, neginf=-8.0)
+    hip, l_ank, r_ank = f[:, 0], f[:, 2], f[:, 3]
+    aud_mad = np.clip(f[:, 17], 0.0, 4.0)
+    kin = (0.45 * hip + 0.35 * np.maximum(l_ank, r_ank)
+           + 0.10 * 0.5 * (l_ank + r_ank) + 0.10 * aud_mad * 0.25)
+    kin_max = float(kin.max()) if len(kin) else 0.0
+    kin_norm = np.clip(kin / kin_max, 0.0, 1.0) if kin_max > 0.0 else np.zeros_like(kin)
+    alpha = min(max(float(kinematic_alpha), 0.0), 1.0)
+    return (1.0 - alpha) * np.clip(oof_prob, 0.0, 1.0) + alpha * kin_norm
+
+
+def apply_em_relabel_to_targets(targets, rec, feats, oof_logits, blend=0.0,
+                                kinematic_alpha=0.25, min_gap_frames=3, forbidden=None):
+    """Blend heuristic targets toward exact-K DP pseudo-peaks, or fall back.
+
+    Returns `targets` itself (bit-identical) when disabled (blend<=0), when
+    gt_jumps == 0 (zero-jump absolute protection: negatives are never
+    relabeled), when the OOF entry is missing or shape/length-mismatched, or
+    when exact-K selection is infeasible or forced into a forbidden negative
+    interval. Otherwise returns (1-blend)*original + blend*pseudo over all
+    channels (blend=1.0 is full DP pseudo-peaks).
+    """
+    b = min(max(float(blend), 0.0), 1.0)
+    gt = int(rec.get('gt_jumps', 0) or 0)
+    if b <= 0.0 or gt <= 0 or oof_logits is None:
+        return targets
+    t_len = len(targets)
+    feats_arr = np.asarray(feats)
+    logits = np.asarray(oof_logits)
+    gap = max(1, int(min_gap_frames))
+    if (feats_arr.ndim != 2 or feats_arr.shape != (t_len, NUM_CHANNELS)
+            or logits.ndim != 2 or logits.shape[0] != t_len or logits.shape[1] < 4
+            or t_len < (gt - 1) * gap + 1):
+        return targets
+    is_ijrc = int(rec.get('is_ijrc') or 0) == 1
+    score = build_em_relabel_score(feats_arr, logits, is_ijrc=is_ijrc,
+                                   kinematic_alpha=kinematic_alpha)
+    forb = None
+    if forbidden is not None:
+        forb_arr = np.asarray(forbidden, dtype=bool)
+        if forb_arr.shape == (t_len,) and forb_arr.any():
+            forb = forb_arr
+            score = score.copy()
+            score[forb] = -1e9  # DP avoids negative intervals unless forced
+    try:
+        peaks = select_count_constrained_peaks_dp(score, gt, min_gap_frames=gap)
+    except ValueError:
+        return targets
+    if forb is not None and bool(forb[peaks].any()):
+        return targets
+    pseudo = build_em_pseudo_peak_targets(feats_arr, peaks, is_ijrc=is_ijrc)
+    return ((1.0 - b) * np.asarray(targets, dtype=np.float32) + b * pseudo).astype(np.float32)
+
+
+def load_em_relabel_oof_map(oof_dir):
+    """Load frozen OOF logits {video_name: [T, NUM_OUTPUTS] float32} for exp-088a.
+
+    Accepts a directory of oof_fold_*.npz shards (preferred; keys are base
+    video names, values full-length Studio logits), a directory containing
+    oof_studio_scores_v20.npz, or a single .npz file. Missing/corrupt sources
+    warn and yield {} so training falls back to original targets. The first
+    occurrence of a video wins (fold shards are disjoint by construction).
+    """
+    if not oof_dir:
+        return {}
+    path = Path(oof_dir)
+    if path.is_file() and path.suffix == '.npz':
+        files = [path]
+    elif path.is_dir():
+        files = sorted(path.glob('oof_fold_*.npz'))
+        if not files and (path / 'oof_studio_scores_v20.npz').is_file():
+            files = [path / 'oof_studio_scores_v20.npz']
+    else:
+        files = []
+    if not files:
+        print(f'[exp-088a] WARNING: no OOF npz found at {path}; '
+              'EM relabeling disabled, original targets kept', flush=True)
+        return {}
+    out = {}
+    for fp in files:
+        try:
+            with np.load(fp, allow_pickle=False) as z:
+                for k in z.files:
+                    if k not in out:
+                        out[k] = np.asarray(z[k], dtype=np.float32)
+        except Exception as exc:
+            print(f'[exp-088a] WARNING: skipping unreadable OOF file {fp}: {exc}', flush=True)
+    print(f'[exp-088a] Loaded frozen OOF logits for {len(out)} videos from {path}', flush=True)
+    return out
+
+
 def make_windows(records, length=192, stride=96, neg_intervals=None,
                  return_hard_neg=False, return_neg_frame_mask=False,
                  return_group_ids=False, groups_map=None,
                  teacher_probs_map=None, return_teacher_probs=False,
-                 jgt_distill_map=None, return_jgt_targets=False, target_signal_mode='legacy_bilateral'):
+                 jgt_distill_map=None, return_jgt_targets=False, target_signal_mode='legacy_bilateral',
+                 em_oof_logits_map=None, em_relabel_blend=0.0,
+                 em_kinematic_alpha=0.25, em_min_gap_frames=3):
     xs, ys, ms, nfs, tps, tms, jgts, positive, hard_neg, gids = [], [], [], [], [], [], [], [], [], []
     group_vocab = {}
+    em_enabled = bool(em_oof_logits_map) and float(em_relabel_blend) > 0.0
+    em_eligible = em_relabeled = 0
     for rec in records:
         feats = np.nan_to_num(np.asarray(rec['feats'], dtype=np.float32), nan=0.0, posinf=8.0, neginf=-8.0)
         if feats.ndim != 2 or feats.shape[1] != NUM_CHANNELS or len(feats) == 0:
@@ -2080,6 +2489,20 @@ def make_windows(records, length=192, stride=96, neg_intervals=None,
                     in_span = (ts_ms >= float(start_ms)) & (ts_ms < float(end_ms))
                     forbidden |= in_span
         targets = np.nan_to_num(build_count_calibrated_targets({**rec, 'feats': feats, 'forbidden_centers': forbidden, 'target_signal_mode': target_signal_mode}), nan=0.0)
+        if em_enabled and not is_zero_gt:
+            # exp-088a 1-iter EM relabeling (train records only; zero-jump
+            # records never reach here, missing OOF entries fall back cleanly).
+            em_eligible += 1
+            cand = em_oof_logits_map.get(str(rec.get('name', '')))
+            if cand is None:
+                cand = em_oof_logits_map.get(base_name)
+            relabeled = apply_em_relabel_to_targets(
+                targets, rec, feats, cand, blend=float(em_relabel_blend),
+                kinematic_alpha=float(em_kinematic_alpha),
+                min_gap_frames=int(em_min_gap_frames), forbidden=forbidden)
+            if relabeled is not targets:
+                em_relabeled += 1
+            targets = relabeled
         targets[forbidden, :4] = 0.0
         neg_frames_rec = np.ones(len(feats), dtype=np.float32) if is_zero_gt else forbidden.astype(np.float32)
         t_rec = None
@@ -2133,6 +2556,11 @@ def make_windows(records, length=192, stride=96, neg_intervals=None,
             positive.append(is_pos)
             hard_neg.append(bool((is_zero_gt or has_forb) and not is_pos))
             gids.append(rec_gid)
+    if em_enabled:
+        print(f'[exp-088a] EM relabel blend={float(em_relabel_blend):.2f} '
+              f'alpha={float(em_kinematic_alpha):.2f} gap={int(em_min_gap_frames)}: '
+              f'{em_relabeled}/{em_eligible} positive train records relabeled '
+              f'({em_eligible - em_relabeled} fallback to original targets)', flush=True)
     if not xs:
         out = [torch.empty(0, length, NUM_CHANNELS), torch.empty(0, length, NUM_OUTPUTS),
                torch.empty(0, length, 1), np.empty(0, bool)]
@@ -2599,13 +3027,50 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
           clean4_hn_weight=1.25, clean4_hn_topk_frac=0.10, clean4_hn_margin=None,
           clean4_count_weight=0.35, clean4_count_delta=1.5,
           live_arch='jvx9', live_hidden=48, live_layers=3,
-          telemetry_dir=None, fold_index=None, win_tier_ids=None, win_tier_weights=None, target_signal_mode='legacy_bilateral'):
+          telemetry_dir=None, fold_index=None, win_tier_ids=None, win_tier_weights=None, target_signal_mode='legacy_bilateral',
+          em_relabel_oof_dir=None, em_relabel_blend=0.0, em_kinematic_alpha=0.25, em_min_gap_frames=3,
+          use_density_head=False, density_ot_weight=0.0, density_count_weight=0.5):
     if studio_only and live_only:
         raise ValueError('Cannot set both studio_only and live_only')
+    if not np.isfinite(float(density_ot_weight)) or float(density_ot_weight) < 0.0:
+        raise ValueError(f'density_ot_weight must be finite and >= 0, got {density_ot_weight}')
+    if not np.isfinite(float(density_count_weight)) or float(density_count_weight) < 0.0:
+        raise ValueError(f'density_count_weight must be finite and >= 0, got {density_count_weight}')
+    # exp-089a: auxiliary density loss is active only when BOTH the head is
+    # enabled and its weight is > 0; default OFF keeps training bit-identical.
+    density_active = bool(use_density_head) and float(density_ot_weight) > 0.0
+    if float(density_ot_weight) > 0.0 and not bool(use_density_head):
+        print('[exp-089a] WARNING: density_ot_weight > 0 but use_density_head=False; '
+              'density OT loss disabled', flush=True)
+    if bool(use_density_head) and (live_only or studio_arch == 'v18'):
+        raise ValueError(
+            'use_density_head=True requires StudioMultiScaleGru or StudioModernTcn '
+            f"(studio_arch v20/v21_glu/v22_moderntcn/v22_moderntcn_gru), "
+            f"got studio_arch={studio_arch!r} live_only={live_only}"
+        )
+    if density_active:
+        print(f'[exp-089a] density OT loss ON weight={float(density_ot_weight):.4f} '
+              f'count_weight={float(density_count_weight):.4f}', flush=True)
+    if not 0.0 <= float(em_relabel_blend) <= 1.0:
+        raise ValueError(f'em_relabel_blend must be in [0.0, 1.0], got {em_relabel_blend}')
+    if not 0.0 <= float(em_kinematic_alpha) <= 1.0:
+        raise ValueError(f'em_kinematic_alpha must be in [0.0, 1.0], got {em_kinematic_alpha}')
+    if int(em_min_gap_frames) < 1:
+        raise ValueError(f'em_min_gap_frames must be >= 1, got {em_min_gap_frames}')
     torch.manual_seed(seed)
     np.random.seed(seed)
     use_distill = (float(distill_alpha) > 0.0) and bool(teacher_probs_map)
     use_jgt = (float(jgt_distill_weight) > 0.0) and bool(jgt_distill_map)
+    # exp-088a: strictly 1-iteration static relabeling of train targets from a
+    # frozen prior OOF run, precomputed here before epoch 1. Default OFF
+    # (blend=0.0 / no dir) loads nothing and leaves targets bit-identical.
+    em_oof_map = None
+    if float(em_relabel_blend) > 0.0:
+        if em_relabel_oof_dir:
+            em_oof_map = load_em_relabel_oof_map(em_relabel_oof_dir) or None
+        else:
+            print('[exp-088a] WARNING: em_relabel_blend > 0 but em_relabel_oof_dir '
+                  'is None; original targets kept', flush=True)
     mw_res = make_windows(
         apply_reviewed_zero_jump_overrides(records),
         neg_intervals=neg_intervals, return_hard_neg=True, return_neg_frame_mask=True,
@@ -2615,6 +3080,10 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
         jgt_distill_map=jgt_distill_map if use_jgt else None,
         return_jgt_targets=use_jgt,
         target_signal_mode=target_signal_mode,
+        em_oof_logits_map=em_oof_map,
+        em_relabel_blend=float(em_relabel_blend),
+        em_kinematic_alpha=float(em_kinematic_alpha),
+        em_min_gap_frames=int(em_min_gap_frames),
     )
     x_raw, y, m, positive, hard_neg, neg_frames, win_group_ids = mw_res[:7]
     _mw_idx = 7
@@ -2684,6 +3153,7 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
             global_gatekeeper=bool(global_gatekeeper),
             gate_bias_scale=float(gate_bias_scale),
             studio_tslib_enhance=bool(studio_tslib_enhance),
+            use_density_head=bool(use_density_head),
         ).to(device)
     else:
         hid = int(studio_hidden)
@@ -2701,6 +3171,7 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
             global_gatekeeper=bool(global_gatekeeper),
             gate_bias_scale=float(gate_bias_scale),
             studio_tslib_enhance=bool(studio_tslib_enhance),
+            use_density_head=bool(use_density_head),
         ).to(device)
     if studio is not None and studio_arch != 'v18' and hasattr(studio, 'norm_mean') and hasattr(studio, 'norm_std'):
         studio.norm_mean.copy_(mean_d)
@@ -2743,6 +3214,8 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
 
     vx_raw, vy, vm, vhn, vnf = (None, None, None, None, None)
     if val_records:
+        # Zero validation leakage: exp-088a EM relabeling is never applied to
+        # val_records (no em_* arguments here, defaults are OFF).
         vx_raw, vy, vm, _, vhn, vnf = make_windows(
             apply_reviewed_zero_jump_overrides(val_records),
             neg_intervals=neg_intervals, return_hard_neg=True, return_neg_frame_mask=True,
@@ -2885,7 +3358,7 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
             supcon_proj.train()
         if live is not None:
             live.train()
-        train_losses, focal_losses, count_losses, margin_losses, shuffle_losses, sc_losses, ec_losses, gate_losses, distill_losses, jgt_losses, nlse_losses, pvn_losses, emam_losses, pb_losses = [], [], [], [], [], [], [], [], [], [], [], [], [], []
+        train_losses, focal_losses, count_losses, margin_losses, shuffle_losses, sc_losses, ec_losses, gate_losses, distill_losses, jgt_losses, nlse_losses, pvn_losses, emam_losses, pb_losses, density_losses = [], [], [], [], [], [], [], [], [], [], [], [], [], [], []
         tier_acc = {tid: {'n': 0, 'w_sum': 0.0, 'f_sum': 0.0} for tid in range(len(FR_TIER_NAMES))}
         obs_w_vals = []
         if int(extra_max_windows) > 0 and win_tier_ids is not None and len(win_tier_ids) == len(positive):
@@ -3002,7 +3475,8 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                     xb_aug[..., 23] = xb_aug[..., 23].masked_fill(ex_drop, float(_drop_mean[23].item()))
             frame_hn = nf_aug > 0.5
             loss = torch.tensor(0.0, device=device)
-            ep_focal = ep_count = ep_margin = ep_shuf = ep_sc = ep_ec = ep_gate = ep_distill = ep_jgt = ep_nlse = ep_pvn = ep_emam = ep_pb = 0.0
+            ep_focal = ep_count = ep_margin = ep_shuf = ep_sc = ep_ec = ep_gate = ep_distill = ep_jgt = ep_nlse = ep_pvn = ep_emam = ep_pb = ep_density = 0.0
+            density_pred = None
             d_alpha = min(max(float(distill_alpha), 0.0), 1.0) if use_distill else 0.0
             _jw = max(0, int(jgt_warmup_epochs))
             _jgt_ramp = 1.0 if _jw <= 0 else min(1.0, max(0.0, float(epoch + 1 - _jw) / 10.0))
@@ -3015,7 +3489,10 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
             eff_pb_w = float(pause_boundary_weight) * _jgt_ramp
             if studio is not None and str(loss_mode) == 'clean4':
                 if float(shuffle_loss_weight) > 0.0 and hasattr(studio, 'forward_with_shuffle'):
-                    studio_out, shuffle_logits = studio.forward_with_shuffle(xb_aug)
+                    if density_active:
+                        studio_out, shuffle_logits, density_pred = studio.forward_with_shuffle(xb_aug, return_density=True)
+                    else:
+                        studio_out, shuffle_logits = studio.forward_with_shuffle(xb_aug)
                     shuf_target = frame_hn.float() * 0.90 + 0.05
                     valid_m = (mb_aug > 0).float()
                     if float(shuf_fp_boost) > 0.0:
@@ -3027,7 +3504,10 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                     shuf_w = valid_m * wb.view(-1, 1, 1) if wb is not None else valid_m
                     shuf_loss = float(shuffle_loss_weight) * (shuf_bce * shuf_w).sum() / shuf_w.sum().clamp(min=1e-6 if wb is not None else 1.0)
                 else:
-                    studio_out = studio(xb_aug)
+                    if density_active:
+                        studio_out, density_pred = studio(xb_aug, return_density=True)
+                    else:
+                        studio_out = studio(xb_aug)
                     shuf_loss = torch.tensor(0.0, device=device)
                 raw_logits_out = getattr(studio, '_last_raw_logits', None)
                 hn_target_logits = raw_logits_out if raw_logits_out is not None else studio_out
@@ -3120,11 +3600,16 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                 shuf_per_sample = None
                 if hasattr(studio, 'forward_with_shuffle'):
                     if use_supcon:
-                        studio_out, shuffle_logits, h_embed = studio.forward_with_shuffle(xb_aug, return_embed=True)
+                        if density_active:
+                            studio_out, shuffle_logits, h_embed, density_pred = studio.forward_with_shuffle(xb_aug, return_embed=True, return_density=True)
+                        else:
+                            studio_out, shuffle_logits, h_embed = studio.forward_with_shuffle(xb_aug, return_embed=True)
                         h_proj = supcon_proj(h_embed) if supcon_proj is not None else h_embed
                         sc_loss = float(supcon_weight) * supervised_contrastive_loss(
                             h_proj, frame_hn, mask=mb_aug, temperature=float(supcon_temp),
                         )
+                    elif density_active:
+                        studio_out, shuffle_logits, density_pred = studio.forward_with_shuffle(xb_aug, return_density=True)
                     else:
                         studio_out, shuffle_logits = studio.forward_with_shuffle(xb_aug)
                     shuf_target = frame_hn.float() * 0.90 + 0.05
@@ -3149,7 +3634,10 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                         shuf_loss = float(shuffle_loss_weight) * (shuf_bce * shuf_w).sum() / shuf_w.sum().clamp(min=1e-6 if wb is not None else 1.0)
                 else:
                     comb_wb = (dro_wb * wb) if (use_dro and wb is not None) else (dro_wb if use_dro else wb)
-                    studio_out = studio(xb_aug)
+                    if density_active:
+                        studio_out, density_pred = studio(xb_aug, return_density=True)
+                    else:
+                        studio_out = studio(xb_aug)
                     shuf_loss = torch.tensor(0.0, device=device)
                 if use_dro:
                     f_loss, f_per_sample = event_peak_focal_loss(
@@ -3270,6 +3758,19 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                     float(gate_loss.item()), float(jgt_loss.item()), float(nlse_loss.item()),
                     float(preveto_nlse_loss.item()), float(emam_loss.item()), float(pb_loss.item()),
                 )
+            if density_active and density_pred is not None:
+                # Window GT count from masked ch0 Gaussian mass (1.9 per jump:
+                # 0.45+1.0+0.45). Mass-based, so EM-blended targets (exp-088a),
+                # synthetic-HN zeroing, and pause-interval zeroing all stay
+                # consistent; zero-mass windows take the negative-only path.
+                _y0_mass = ((yb_aug[..., 0].clamp(min=0.0)) * (mb_aug[..., 0] > 0).float()).sum(dim=1)
+                _gt_counts = torch.round(_y0_mass / 1.9)
+                _density_loss = float(density_ot_weight) * compute_density_ot_loss(
+                    density_pred, yb_aug[..., 0], mb_aug, _gt_counts,
+                    count_weight=float(density_count_weight), sample_weights=wb,
+                )
+                loss = loss + _density_loss
+                ep_density = float(_density_loss.item())
             if live is not None and str(loss_mode) == 'clean4':
                 live_out = live(((xb_aug - mean_d) / std_d).clamp(-8.0, 8.0))
                 lf_loss = unified_asymmetric_focal_loss(
@@ -3439,7 +3940,7 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
             margin_losses.append(ep_margin); shuffle_losses.append(ep_shuf)
             sc_losses.append(ep_sc); ec_losses.append(ep_ec)
             gate_losses.append(ep_gate); distill_losses.append(ep_distill)
-            jgt_losses.append(ep_jgt); nlse_losses.append(ep_nlse); pvn_losses.append(ep_pvn); emam_losses.append(ep_emam); pb_losses.append(ep_pb)
+            jgt_losses.append(ep_jgt); nlse_losses.append(ep_nlse); pvn_losses.append(ep_pvn); emam_losses.append(ep_emam); pb_losses.append(ep_pb); density_losses.append(ep_density)
         cur_lr = float(optimizer.param_groups[0]['lr'])
         scheduler.step()
         if use_swa and (epoch + 1) >= swa_start_epoch:
@@ -3460,6 +3961,7 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
         pvn_mean = sum(pvn_losses) / max(1, len(pvn_losses))
         emam_mean = sum(emam_losses) / max(1, len(emam_losses))
         pb_mean = sum(pb_losses) / max(1, len(pb_losses))
+        density_mean = sum(density_losses) / max(1, len(density_losses))
         sc_tag = f" sc={sc_mean:.4f}" if float(supcon_weight) > 0.0 else ""
         ec_tag = f" expcnt={ec_mean:.4f}" if float(expected_count_weight) > 0.0 else ""
         gate_tag = f" gate={g_mean:.4f}" if (bool(global_gatekeeper) and float(clip_gate_weight) > 0.0) else ""
@@ -3469,6 +3971,7 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
         pvn_tag = f" pvnlse={pvn_mean:.4f}" if float(preveto_nlse_weight) > 0.0 else ""
         emam_tag = f" emam={emam_mean:.4f}" if float(ema_margin_weight) > 0.0 else ""
         pb_tag = f" pb={pb_mean:.4f}" if float(pause_boundary_weight) > 0.0 else ""
+        density_tag = f" density={density_mean:.4f}" if density_active else ""
 
         if vx_raw is not None:
             if live is not None:
@@ -3554,7 +4057,7 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                                   'margin': round(m_mean, 5), 'shuf': round(s_mean, 5), 'sc': round(sc_mean, 5),
                                   'ec': round(ec_mean, 5), 'gate': round(g_mean, 5), 'distill': round(d_mean, 5),
                                   'jgt': round(jgt_mean, 5), 'nlse': round(nlse_mean, 5), 'pvnlse': round(pvn_mean, 5),
-                                  'emam': round(emam_mean, 5), 'pb': round(pb_mean, 5)},
+                                  'emam': round(emam_mean, 5), 'pb': round(pb_mean, 5), 'density': round(density_mean, 5)},
                         'tier_losses': {**tier_summary, 'weight_applied_check': {'observed_w_std': round(obs_w_std, 5), 'is_noop': tier_noop}},
                         'val': {'val_loss': round(val_mean, 5), 'val_shuf': round(val_shuf_mean, 5), 'val_max_p': round(val_max_p, 4),
                                 'val_pos_ratio': round(ratio, 3), 'val_agg80': round(agg80, 4), 'val_neg_max': round(val_neg_max, 4),
@@ -3571,7 +4074,7 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                         p75 = (ep_pareto.get('thresholds') or {}).get('0.75')
                         p75_tag = f" val@0.75={p75['strict_acc']:.1f}%/{p75['neg_fp']}FP" if p75 else ""
                         print(f"[v20] epoch={epoch+1}/{epochs} lr={cur_lr:.2e} train={train_mean:.4f} "
-                              f"(focal={f_mean:.4f} count={c_mean:.4f} margin={m_mean:.4f} shuf={s_mean:.4f}{sc_tag}{ec_tag}{gate_tag}{distill_tag}{jgt_tag}{nlse_tag}{pvn_tag}{emam_tag}{pb_tag}) "
+                              f"(focal={f_mean:.4f} count={c_mean:.4f} margin={m_mean:.4f} shuf={s_mean:.4f}{sc_tag}{ec_tag}{gate_tag}{distill_tag}{jgt_tag}{nlse_tag}{pvn_tag}{emam_tag}{pb_tag}{density_tag}) "
                               f"val={val_mean:.4f} val_shuf={val_shuf_mean:.4f} val_max_p={val_max_p:.3f} "
                               f"val_pos_ratio={ratio:.2f}{p080_tag} val_agg80={agg80:.2f}{r_tag} val_neg_max={val_neg_max:.3f} "
                               f"val_neg_fp50={neg_fp50:.4f} ckpt_score={ckpt_score:.4f}{p75_tag}", flush=True)
@@ -3589,7 +4092,7 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
                     studio.load_state_dict(raw_studio_backup)
         elif epoch == 0 or (epoch + 1) % 10 == 0 or epoch + 1 == epochs:
             print(f"[v20] refit epoch={epoch+1}/{epochs} lr={cur_lr:.2e} train={train_mean:.4f} "
-                  f"(focal={f_mean:.4f} count={c_mean:.4f} margin={m_mean:.4f} shuf={s_mean:.4f}{sc_tag}{ec_tag}{gate_tag}{distill_tag}{jgt_tag}{nlse_tag}{pvn_tag}{emam_tag}{pb_tag})", flush=True)
+                  f"(focal={f_mean:.4f} count={c_mean:.4f} margin={m_mean:.4f} shuf={s_mean:.4f}{sc_tag}{ec_tag}{gate_tag}{distill_tag}{jgt_tag}{nlse_tag}{pvn_tag}{emam_tag}{pb_tag}{density_tag})", flush=True)
 
     # Validation-gated Top-K Checkpoint Soup (averages top-K best-val epochs from the generalization sweet spot)
     if soup_k >= 2 and len(top_k_studio) >= 2 and studio is not None and vx_raw is not None:
@@ -3822,6 +4325,20 @@ def main():
     p.add_argument('--live-arch', type=str, default=None, choices=['jvx9', 'jvx10_rglru', 'jvx10_mingru'])
     p.add_argument('--live-hidden', type=int, default=None)
     p.add_argument('--live-layers', type=int, default=None)
+    p.add_argument('--em-relabel-oof-dir', type=Path, default=None,
+                   help='exp-088a: dir of frozen oof_fold_*.npz for 1-iter EM/DP pseudo-peak relabeling (default OFF)')
+    p.add_argument('--em-relabel-blend', type=float, default=None,
+                   help='exp-088a blend in [0,1]: 0=original targets (default), 1=full DP pseudo-peaks')
+    p.add_argument('--em-kinematic-alpha', type=float, default=None,
+                   help='exp-088a kinematic prior weight in DP score (default 0.25)')
+    p.add_argument('--em-min-gap-frames', type=int, default=None,
+                   help='exp-088a minimum DP peak spacing in frames (default 3)')
+    p.add_argument('--use-density-head', action=argparse.BooleanOptionalAction, default=None,
+                   help='exp-089a auxiliary 1D density head (default OFF; stripped from ONNX export)')
+    p.add_argument('--density-ot-weight', type=float, default=None,
+                   help='exp-089a density OT loss weight (default 0.0 = OFF; requires --use-density-head)')
+    p.add_argument('--density-count-weight', type=float, default=None,
+                   help='exp-089a count-integral vs W1 balance inside density loss (default 0.5)')
     args = p.parse_args()
     cfg_model, cfg_train = {}, {}
     if args.config is not None:
@@ -3930,8 +4447,26 @@ def main():
     args.live_arch = str(_pick(args.live_arch, cfg_model, 'live_arch', 'jvx9'))
     args.live_hidden = int(_pick(args.live_hidden, cfg_model, 'live_hidden', 48))
     args.live_layers = int(_pick(args.live_layers, cfg_model, 'live_layers', 3))
+    _em_oof_dir = _pick(args.em_relabel_oof_dir, cfg_train, 'em_relabel_oof_dir', None)
+    args.em_relabel_oof_dir = str(_em_oof_dir) if _em_oof_dir else None
+    args.em_relabel_blend = float(_pick(args.em_relabel_blend, cfg_train, 'em_relabel_blend', 0.0))
+    args.em_kinematic_alpha = float(_pick(args.em_kinematic_alpha, cfg_train, 'em_kinematic_alpha', 0.25))
+    args.em_min_gap_frames = int(_pick(args.em_min_gap_frames, cfg_train, 'em_min_gap_frames', 3))
+    args.use_density_head = bool(_pick(args.use_density_head, cfg_model, 'use_density_head', cfg_train.get('use_density_head', False)))
+    args.density_ot_weight = float(_pick(args.density_ot_weight, cfg_train, 'density_ot_weight', cfg_model.get('density_ot_weight', 0.0)))
+    args.density_count_weight = float(_pick(args.density_count_weight, cfg_train, 'density_count_weight', cfg_model.get('density_count_weight', 0.5)))
     if args.extra_max_windows < 0:
         p.error('--extra-max-windows must be >= 0')
+    if not 0.0 <= args.em_relabel_blend <= 1.0:
+        p.error('--em-relabel-blend must be in [0.0, 1.0]')
+    if not 0.0 <= args.em_kinematic_alpha <= 1.0:
+        p.error('--em-kinematic-alpha must be in [0.0, 1.0]')
+    if args.em_min_gap_frames < 1:
+        p.error('--em-min-gap-frames must be >= 1')
+    if not np.isfinite(args.density_ot_weight) or args.density_ot_weight < 0.0:
+        p.error('--density-ot-weight must be finite and >= 0')
+    if not np.isfinite(args.density_count_weight) or args.density_count_weight < 0.0:
+        p.error('--density-count-weight must be finite and >= 0')
     if not (0.0 <= args.extra_neg_ratio <= 1.0):
         p.error('--extra-neg-ratio must be in [0.0, 1.0]')
     if args.batch_size < 1 or (args.num_threads is not None and args.num_threads < 1):
@@ -4056,7 +4591,14 @@ def main():
               clean4_count_delta=args.clean4_count_delta,
               live_arch=args.live_arch,
               live_hidden=args.live_hidden,
-              live_layers=args.live_layers)
+              live_layers=args.live_layers,
+              em_relabel_oof_dir=args.em_relabel_oof_dir,
+              em_relabel_blend=args.em_relabel_blend,
+              em_kinematic_alpha=args.em_kinematic_alpha,
+              em_min_gap_frames=args.em_min_gap_frames,
+              use_density_head=args.use_density_head,
+              density_ot_weight=args.density_ot_weight,
+              density_count_weight=args.density_count_weight)
 
     oof_scores = {}
     if args.oof_epochs > 0 and args.mode != 'refit-final':
@@ -4087,6 +4629,9 @@ def main():
                 'global_gatekeeper': bool(args.global_gatekeeper),
                 'gate_bias_scale': float(args.gate_bias_scale),
                 'studio_tslib_enhance': bool(args.studio_tslib_enhance),
+                'use_density_head': bool(args.use_density_head),
+                'density_ot_weight': float(args.density_ot_weight),
+                'density_count_weight': float(args.density_count_weight),
             }
             torch.save(
                 {
