@@ -183,7 +183,7 @@ class TestPostTrainXrayV2(unittest.TestCase):
 
         class _LogitCalMod(_FakeCalMod):
             @staticmethod
-            def prepare_records(recs, session=None, oof_logits=None):
+            def prepare_records(recs, _session=None, oof_logits=None):
                 out = []
                 for r in recs:
                     lg = oof_logits[r["name"]]
