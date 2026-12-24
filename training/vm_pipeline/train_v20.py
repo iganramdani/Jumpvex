@@ -2058,7 +2058,7 @@ def make_windows(records, length=192, stride=96, neg_intervals=None,
                  return_hard_neg=False, return_neg_frame_mask=False,
                  return_group_ids=False, groups_map=None,
                  teacher_probs_map=None, return_teacher_probs=False,
-                 jgt_distill_map=None, return_jgt_targets=False):
+                 jgt_distill_map=None, return_jgt_targets=False, target_signal_mode='legacy_bilateral'):
     xs, ys, ms, nfs, tps, tms, jgts, positive, hard_neg, gids = [], [], [], [], [], [], [], [], [], []
     group_vocab = {}
     for rec in records:
@@ -2079,7 +2079,7 @@ def make_windows(records, length=192, stride=96, neg_intervals=None,
                 for start_ms, end_ms in spans:
                     in_span = (ts_ms >= float(start_ms)) & (ts_ms < float(end_ms))
                     forbidden |= in_span
-        targets = np.nan_to_num(build_count_calibrated_targets({**rec, 'feats': feats, 'forbidden_centers': forbidden}), nan=0.0)
+        targets = np.nan_to_num(build_count_calibrated_targets({**rec, 'feats': feats, 'forbidden_centers': forbidden, 'target_signal_mode': target_signal_mode}), nan=0.0)
         targets[forbidden, :4] = 0.0
         neg_frames_rec = np.ones(len(feats), dtype=np.float32) if is_zero_gt else forbidden.astype(np.float32)
         t_rec = None
@@ -2447,7 +2447,7 @@ def _fr_eval_val_pareto_and_gate(studio, val_records, neg_intervals, device, thr
                 for lo, hi, sc in (s_p0 if use_raw_p0 else s_agg):
                     acc, _ = decode_session_peaks(
                         sc, feats, ts, lo, hi, is_ijrc=is_ijrc, threshold=thr,
-                        min_kinematic_lift=0.012, min_hip_lift=0.008, min_distal_conf=0.30,
+                        min_kinematic_lift=0.0, min_hip_lift=0.0, min_distal_conf=0.30,
                         min_wrist_activity=0.0, session_consensus=True,
                         candidate_peaks=standard_peak_candidates(sc, thr), consensus_fn=passes_peak_consensus_gate,
                     )
@@ -2599,7 +2599,7 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
           clean4_hn_weight=1.25, clean4_hn_topk_frac=0.10, clean4_hn_margin=None,
           clean4_count_weight=0.35, clean4_count_delta=1.5,
           live_arch='jvx9', live_hidden=48, live_layers=3,
-          telemetry_dir=None, fold_index=None, win_tier_ids=None, win_tier_weights=None):
+          telemetry_dir=None, fold_index=None, win_tier_ids=None, win_tier_weights=None, target_signal_mode='legacy_bilateral'):
     if studio_only and live_only:
         raise ValueError('Cannot set both studio_only and live_only')
     torch.manual_seed(seed)
@@ -2614,6 +2614,7 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
         return_teacher_probs=use_distill,
         jgt_distill_map=jgt_distill_map if use_jgt else None,
         return_jgt_targets=use_jgt,
+        target_signal_mode=target_signal_mode,
     )
     x_raw, y, m, positive, hard_neg, neg_frames, win_group_ids = mw_res[:7]
     _mw_idx = 7
@@ -2745,6 +2746,7 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
         vx_raw, vy, vm, _, vhn, vnf = make_windows(
             apply_reviewed_zero_jump_overrides(val_records),
             neg_intervals=neg_intervals, return_hard_neg=True, return_neg_frame_mask=True,
+            target_signal_mode=target_signal_mode,
         )
         if len(vx_raw) == 0:
             vx_raw = None
@@ -3912,6 +3914,7 @@ def main():
     args.ckpt_agg80_weight = float(_pick(args.ckpt_agg80_weight, cfg_train, 'ckpt_agg80_weight', 0.60))
     args.ckpt_agg80_cap = float(_pick(args.ckpt_agg80_cap, cfg_train, 'ckpt_agg80_cap', 0.55))
     args.ckpt_neg_max_weight = float(_pick(args.ckpt_neg_max_weight, cfg_train, 'ckpt_neg_max_weight', 0.60))
+    args.target_signal_mode = str(cfg_train.get('target_signal_mode', 'legacy_bilateral'))
     args.ckpt_neg_max_thresh = float(_pick(args.ckpt_neg_max_thresh, cfg_train, 'ckpt_neg_max_thresh', 0.70))
     args.loss_mode = str(_pick(args.loss_mode, cfg_train, 'loss_mode', 'legacy'))
     args.clean4_tversky_weight = float(_pick(args.clean4_tversky_weight, cfg_train, 'clean4_tversky_weight', 0.35))
@@ -4039,6 +4042,7 @@ def main():
               ckpt_agg80_weight=args.ckpt_agg80_weight,
               ckpt_agg80_cap=args.ckpt_agg80_cap,
               ckpt_neg_max_weight=args.ckpt_neg_max_weight,
+              target_signal_mode=args.target_signal_mode,
               ckpt_neg_max_thresh=args.ckpt_neg_max_thresh,
               loss_mode=args.loss_mode,
               clean4_tversky_weight=args.clean4_tversky_weight,

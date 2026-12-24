@@ -1,9 +1,9 @@
 {
-  "experiment_id": "exp-082a",
-  "parent_run_id": "exp-077a",
+  "experiment_id": "exp-086a",
+  "parent_run_id": "exp-084b",
   "author": "agent",
-  "hypothesis": "Balanced weighted additive HN5+HN4 screening on top of reigning champion exp-077a base (2,959 Gate-0 ExtraClean + 59 JumpScore Gaps @w=1.0): appending +286 4-Ref Gold HN5 Boxing/Footwork @w=0.65 and +402 4-Ref Gold HN4 Cardio/Dance @w=0.35 (~327 effective extra HN vs 402 in exp-081a) preserves exp-077a Hold-Out 26 recall (>=90%) while slashing sole Hold-Out offender boxing_neg_VID_20261211_115633_422.mp4 from 9-14 FP down to <=5 FP.",
-  "code_diff_summary": "Add --additive-weights per-source sample_weight support to jvx_train_runner.py (preserving anti-w^2 & cross-source dedup), stage exp-082a config metadata, and clean up 3 stale unit tests referencing archived harvest scripts so all 217 Python CI tests pass.",
+  "hypothesis": "Promote verified 2-fold screening winner exp-084b (target_signal_mode=freestyle_max_ank, extra_max_windows=4200, ckpt_agg80_cap=0.85, ckpt_neg_max_weight=0.25, plain best_single with soup_top_k=1 and swa_start_frac=0.0 after exp-085 retired Soup k=3 and SWA 0.75) plus zero-leakage CV post-hoc temperature scaling baked into ONNX export to full 5-fold Kaggle T4 x2 training to clear v10.0.0 gates (OOF-170 >= 86.0% / <= 35 FP, Hold-Out 26 >= 95.0% / 0 FP).",
+  "code_diff_summary": "Consolidate verified exp-084b winner into main: parameterize target_signal_mode=freestyle_max_ank in train_v18/train_v20/jvx_train_runner, default X-Ray v2 and train_v20 validation grid to Android-parity 0.0/0.0 lifts, add zero-leakage K-fold CV temperature scaling helper in xray_oof, and add --temperature ONNX logit scaling support in export_studio_ensemble.",
   "model": {
     "studio_arch": "v22_moderntcn_gru",
     "studio_hidden": 64,
@@ -74,7 +74,7 @@
     "neg_lse_topk_frac": 0.1,
     "shuf_fp_boost": 0.0,
     "pause_boundary_weight": 0.6,
-    "extra_max_windows": 1400,
+    "extra_max_windows": 4200,
     "extra_neg_ratio": 0.48,
     "extra_loss_weighting": true,
     "jgt_peak_mass": 3.95,
@@ -88,10 +88,11 @@
     "ema_margin_momentum": 0.95,
     "ckpt_val_weight": 0.65,
     "ckpt_agg80_weight": 0.85,
-    "ckpt_agg80_cap": 0.65,
+    "ckpt_agg80_cap": 0.85,
     "focal_gamma_pos": 0.0,
     "preveto_nlse_weight": 0.0,
-    "ckpt_neg_max_weight": 1.0,
-    "ckpt_neg_max_thresh": 0.7
+    "ckpt_neg_max_weight": 0.25,
+    "ckpt_neg_max_thresh": 0.7,
+    "target_signal_mode": "freestyle_max_ank"
   }
 }

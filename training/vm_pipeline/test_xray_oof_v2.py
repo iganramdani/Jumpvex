@@ -155,6 +155,81 @@ class TestPostTrainXrayV2(unittest.TestCase):
         self.assertIn("CHANNEL P0/P3 SHIFT vs exp075a", txt)
         self.assertIn("neg_zero.mp4", txt)
 
+    def test_android_parity_default_and_cv_temperature_scaling(self) -> None:
+        ts = np.arange(40, dtype=np.int64) * 100
+        # Raw logits at +0.6 produce sigmoid ~0.646 (below 0.75); at T=0.40 -> +1.5 -> sigmoid ~0.818 (above 0.75)
+        pos_logits = np.full((40, 4), -4.0, dtype=np.float32)
+        pos_logits[:10, 0] = 0.6
+        pos_logits[:10, 3] = 2.0
+        neg_logits = np.full((40, 4), -4.0, dtype=np.float32)
+
+        fold_recs = {
+            0: [
+                {"name": "f0_pos.mp4", "gt_jumps": 10, "ts": ts, "feats": np.zeros((40, 24), dtype=np.float32)},
+                {"name": "f0_neg.mp4", "gt_jumps": 0, "ts": ts, "feats": np.zeros((40, 24), dtype=np.float32)},
+            ],
+            1: [
+                {"name": "f1_pos.mp4", "gt_jumps": 10, "ts": ts, "feats": np.zeros((40, 24), dtype=np.float32)},
+                {"name": "f1_neg.mp4", "gt_jumps": 0, "ts": ts, "feats": np.zeros((40, 24), dtype=np.float32)},
+            ],
+        }
+        oof_logits = {
+            "f0_pos.mp4": pos_logits,
+            "f0_neg.mp4": neg_logits,
+            "f1_pos.mp4": pos_logits,
+            "f1_neg.mp4": neg_logits,
+        }
+        neg_iv = {"f0_neg.mp4": [(0, 4000)], "f1_neg.mp4": [(0, 4000)]}
+
+        class _LogitCalMod(_FakeCalMod):
+            @staticmethod
+            def prepare_records(recs, _session=None, oof_logits=None):
+                out = []
+                for r in recs:
+                    lg = oof_logits[r["name"]]
+                    p0 = 1.0 / (1.0 + np.exp(-lg[:, 0]))
+                    p3 = 1.0 / (1.0 + np.exp(-lg[:, 3]))
+                    scores = (p0 * (0.35 + 0.65 * p3)).astype(np.float32)
+                    out.append(_FakePrepared(r["name"], int(r["gt_jumps"]), scores, r["ts"]))
+                return out
+
+        prep_raw = _LogitCalMod.prepare_records(fold_recs[0] + fold_recs[1], None, oof_logits)
+        rep = xray_oof.compute_post_train_xray_v2(prep_raw, neg_iv, _LogitCalMod(), n_bootstrap=100)
+        self.assertEqual(rep["decoder_min_kinematic_lift"], 0.0)
+        self.assertEqual(rep["decoder_min_hip_lift"], 0.0)
+
+        ts_res = xray_oof.fit_cv_temperature_scaling(
+            fold_recs,
+            oof_logits,
+            neg_iv,
+            _LogitCalMod(),
+            baseline_prepared=prep_raw,
+            thresholds=(0.75,),
+            temp_grid=(0.40, 1.00),
+            n_bootstrap=200,
+        )
+        r75 = ts_res["results"]["thr_0.75"]
+        self.assertEqual(r75["recommended_global_temperature"], 0.4)
+        self.assertEqual(r75["fold_selected_temperatures"], {"fold_0": 0.4, "fold_1": 0.4})
+        self.assertEqual(r75["cv_strict"], 100.0)
+        self.assertEqual(r75["cv_fp"], 0)
+        self.assertGreater(r75["paired_bootstrap_vs_baseline"]["delta_strict_pp"], 50.0)
+
+    def test_freestyle_max_ank_target_recovers_alternating_single_leg_peaks(self) -> None:
+        import train_v18 as tv18
+
+        t = 120
+        feats = np.zeros((t, 24), dtype=np.float32)
+        # Simulate alternating single-leg footwork: left ankle lifts at even peaks, right at odd peaks (min_ank == 0)
+        for idx, frame in enumerate(range(10, 110, 10)):
+            feats[frame, 0] = 0.025  # modest hip lift
+            feats[frame, 1 if idx % 2 == 0 else 2] = 0.09  # single-leg ankle lift
+        rec_base = {"name": "alt_footwork.mp4", "gt_jumps": 10, "is_ijrc": False, "feats": feats}
+        tgt_leg = tv18.build_count_calibrated_targets({**rec_base, "target_signal_mode": "legacy_bilateral"})
+        tgt_max = tv18.build_count_calibrated_targets({**rec_base, "target_signal_mode": "freestyle_max_ank"})
+        self.assertEqual(tgt_max.shape, (t, tv18.NUM_OUTPUTS))
+        self.assertGreater(float(tgt_max[:, 0].sum()), float(tgt_leg[:, 0].sum()))
+
 
 if __name__ == "__main__":
     unittest.main()

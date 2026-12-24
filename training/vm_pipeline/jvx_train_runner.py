@@ -381,6 +381,7 @@ def extract_hp_from_config(raw_cfg: dict[str, Any]) -> dict[str, Any]:
         "clean4_hn_margin": (None if ct.get("clean4_hn_margin") is None else float(ct["clean4_hn_margin"])),
         "clean4_count_weight": float(ct.get("clean4_count_weight", 0.35)),
         "clean4_count_delta": float(ct.get("clean4_count_delta", 1.5)),
+        "target_signal_mode": str(ct.get("target_signal_mode", "legacy_bilateral")),
     }
 
 
@@ -553,13 +554,16 @@ def main(argv: list[str] | None = None) -> int:
 
     arm_oof_logits: dict[str, np.ndarray] = {}
     arm_val_recs: list[dict[str, Any]] = []
+    fold_val_recs: dict[int, list[dict[str, Any]]] = {}
     fold_reports: dict[str, dict[str, Any]] = {}
 
     for fold_idx in folds_to_run:
         tr_idx, va_idx = folds[fold_idx]
         tr_core = [core_records[i] for i in tr_idx]
         va_recs = [core_records[i] for i in va_idx]
-        arm_val_recs.extend([r for r in va_recs if not str(r["name"]).endswith("#mlkit")])
+        clean_va = [r for r in va_recs if not str(r["name"]).endswith("#mlkit")]
+        fold_val_recs[fold_idx] = clean_va
+        arm_val_recs.extend(clean_va)
 
         saved_oof = arm_out / f"oof_fold_{fold_idx}.npz"
         saved_sum = arm_out / f"fold_{fold_idx}_summary.json"
@@ -710,7 +714,39 @@ def main(argv: list[str] | None = None) -> int:
             dataset_dir=ds_dir,
         )
         _atomic_write_json(arm_out / "xray_v2_report.json", xrep)
-        print("\n" + xr.format_post_train_xray_v2(xrep), flush=True)
+        print("\n[ANDROID PARITY 0.0/0.0]\n" + xr.format_post_train_xray_v2(xrep), flush=True)
+        xrep_leg = xr.compute_post_train_xray_v2(
+            cand_prep,
+            neg_intervals,
+            cal,
+            baseline_prepared=base_prep,
+            baseline_label=base_label,
+            raw_oof_logits=arm_oof_logits,
+            base_oof_logits=base_oof,
+            dataset_dir=ds_dir,
+            min_kinematic_lift=0.012,
+            min_hip_lift=0.008,
+        )
+        _atomic_write_json(arm_out / "xray_v2_legacy_012_008.json", xrep_leg)
+        print("\n[LEGACY 0.012/0.008 REF]\n" + xr.format_post_train_xray_v2(xrep_leg), flush=True)
+        if len(fold_val_recs) >= 2:
+            ts_rep = xr.fit_cv_temperature_scaling(
+                fold_val_recs,
+                arm_oof_logits,
+                neg_intervals,
+                cal,
+                baseline_prepared=base_prep,
+            )
+            _atomic_write_json(arm_out / "temp_scaling_report.json", ts_rep)
+            for tk, tv_res in ts_rep["results"].items():
+                print(
+                    f"[CV-TEMP-SCALING] {args.exp_id} @{tv_res['threshold']:.2f}: "
+                    f"cv={tv_res['cv_strict']:.2f}%/{tv_res['cv_vol']:.2f}%/{tv_res['cv_fp']}FP | "
+                    f"T_global={tv_res['recommended_global_temperature']:.3f} "
+                    f"T_med={tv_res['median_fold_temperature']:.3f} "
+                    f"folds={tv_res['fold_selected_temperatures']}",
+                    flush=True,
+                )
 
     return 0
 
