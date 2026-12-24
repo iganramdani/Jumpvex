@@ -59,6 +59,73 @@ class TestV19PipelineAI06(unittest.TestCase):
         self.assertTrue(all(x == x for x in nan_who))
         self.assertTrue(all(x == x for x in nan_gated))
 
+    def test_p2r02_audio_ch16_ch17_strict_causality_and_no_future_leakage(self):
+        import tempfile
+        import wave
+        import numpy as np
+
+        # Part 1: Direct hpss_subband_isolate_causal zero-future-leakage check
+        n = 128
+        imp_a = [0.02] * n
+        who_a = [0.01] * n
+        imp_a[20] = 1.40
+        who_a[50] = 1.10
+        imp_a[55] = 1.30
+        imp_b = list(imp_a)
+        who_b = list(who_a)
+        for i in range(61, n):
+            imp_b[i] = 4.50
+            who_b[i] = 3.80
+        oi_a, ow_a, og_a = extract_poses.hpss_subband_isolate_causal(
+            imp_a, who_a, hpss_window=11, coincidence_window=9, min_impact_perc=0.02, min_whoosh_perc=0.02
+        )
+        oi_b, ow_b, og_b = extract_poses.hpss_subband_isolate_causal(
+            imp_b, who_b, hpss_window=11, coincidence_window=9, min_impact_perc=0.02, min_whoosh_perc=0.02
+        )
+        self.assertTrue(np.array_equal(oi_a[:61], oi_b[:61]))
+        self.assertTrue(np.array_equal(ow_a[:61], ow_b[:61]))
+        self.assertTrue(np.array_equal(og_a[:61], og_b[:61]))
+        self.assertAlmostEqual(float(og_a[20]), 0.0, places=5)
+        self.assertGreater(float(og_a[55]), 0.5)
+
+        # Part 2: End-to-end WAV ch16/ch17 strict causality (identical 0..1.5s, divergent 1.5..3.0s)
+        sr = 16000
+        total_n = sr * 3
+        t = np.arange(total_n, dtype=np.float64) / sr
+        sig_a = np.zeros(total_n, dtype=np.float64)
+        for center in (0.40, 0.95):
+            w_env = np.exp(-0.5 * ((t - center) / 0.008) ** 2)
+            i_env = np.exp(-0.5 * ((t - (center + 0.015)) / 0.012) ** 2)
+            sig_a += 0.55 * w_env * np.sin(2.0 * np.pi * 4200.0 * t)
+            sig_a += 0.55 * i_env * np.sin(2.0 * np.pi * 130.0 * t)
+        sig_b = sig_a.copy()
+        rng = np.random.default_rng(42)
+        split = int(1.50 * sr)
+        sig_b[split:] += 0.70 * rng.standard_normal(total_n - split)
+
+        def write_wav(path: Path, samples: np.ndarray) -> None:
+            pcm = np.clip(samples * 32767.0, -32768.0, 32767.0).astype(np.int16)
+            with wave.open(str(path), "wb") as wf:
+                wf.setnchannels(1)
+                wf.setsampwidth(2)
+                wf.setframerate(sr)
+                wf.writeframes(pcm.tobytes())
+
+        with tempfile.TemporaryDirectory() as td:
+            wa = Path(td) / "a.wav"
+            wb = Path(td) / "b.wav"
+            write_wav(wa, sig_a)
+            write_wav(wb, sig_b)
+            ts_a, whip_a, mad_a = extract_poses.compute_audio_200hz_features(wa)
+            ts_b, whip_b, mad_b = extract_poses.compute_audio_200hz_features(wb)
+            self.assertTrue(np.array_equal(ts_a, ts_b))
+            # All STFT frames whose 256-sample window (16ms) finishes strictly before 1.50s
+            mask = ts_a <= 1450.0
+            self.assertGreater(int(mask.sum()), 200)
+            self.assertEqual(float(np.max(np.abs(whip_a[mask] - whip_b[mask]))), 0.0)
+            self.assertEqual(float(np.max(np.abs(mad_a[mask] - mad_b[mask]))), 0.0)
+            self.assertGreater(float(whip_a[mask].max()), 0.1)
+
 
 class TestV19PipelineAI01(unittest.TestCase):
     def test_ai01_ankle_foot_dropout_occludes_feet_and_preserves_jump_targets(self):

@@ -207,6 +207,88 @@ def hpss_subband_isolate(
     return out_imp, out_who, out_gated
 
 
+def hpss_subband_isolate_causal(
+    impact_band,
+    whoosh_band,
+    hpss_window: int = HPSS_WINDOW_FRAMES,
+    coincidence_window: int = COINCIDENCE_WINDOW_FRAMES,
+    min_impact_perc: float = SUBBAND_MIN_IMPACT_PERC,
+    min_whoosh_perc: float = SUBBAND_MIN_WHOOSH_PERC,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """[P2R-02] Strictly causal 9-11 frame HPSS sub-band isolation (zero future lookahead),
+    matching Rust `SubBandHpssRing::step` and Android Live `StftAudioEngine` bit-for-bit.
+    """
+    imp_list = [float(v) for v in impact_band]
+    who_list = [float(v) for v in whoosh_band]
+    n = min(len(imp_list), len(who_list))
+    if n == 0:
+        z = np.zeros(0, dtype=np.float32)
+        return z, z.copy(), z.copy()
+    imp_list = imp_list[:n]
+    who_list = who_list[:n]
+
+    eff_hpss = 9 if int(hpss_window) <= 9 else 11
+    eff_coinc = max(1, min(9, int(coincidence_window)))
+    safe_min_imp = float(min_impact_perc) if (math.isfinite(min_impact_perc) and min_impact_perc >= 0.0) else 0.02
+    safe_min_who = float(min_whoosh_perc) if (math.isfinite(min_whoosh_perc) and min_whoosh_perc >= 0.0) else 0.02
+
+    if HAS_RUST_DSP and hasattr(_jvx_rust, "py_hpss_subband_isolate_causal"):
+        o_imp, o_who, o_gated = _jvx_rust.py_hpss_subband_isolate_causal(
+            imp_list, who_list, eff_hpss, eff_coinc, safe_min_imp, safe_min_who
+        )
+        return (
+            np.asarray(o_imp, dtype=np.float32),
+            np.asarray(o_who, dtype=np.float32),
+            np.asarray(o_gated, dtype=np.float32),
+        )
+
+    # Pure-Python fallback mirroring Rust `SubBandHpssRing::step` bit-for-bit
+    out_imp = np.zeros(n, dtype=np.float32)
+    out_who = np.zeros(n, dtype=np.float32)
+    out_gated = np.zeros(n, dtype=np.float32)
+    imp_hist = [0.0] * eff_hpss
+    who_hist = [0.0] * eff_hpss
+    imp_perc_ring = [0.0] * eff_coinc
+    who_perc_ring = [0.0] * eff_coinc
+    hpss_head = 0
+    hpss_count = 0
+    coinc_head = 0
+    coinc_count = 0
+
+    for i in range(n):
+        imp = _sanitize_flux(imp_list[i])
+        who = _sanitize_flux(who_list[i])
+        imp_hist[hpss_head] = imp
+        who_hist[hpss_head] = who
+        hpss_head = (hpss_head + 1) % eff_hpss
+        if hpss_count < eff_hpss:
+            hpss_count += 1
+
+        imp_floor = float(np.median(imp_hist[:hpss_count]))
+        who_floor = float(np.median(who_hist[:hpss_count]))
+        imp_p = max(0.0, imp - imp_floor)
+        who_p = max(0.0, who - who_floor)
+        imp_p = 0.0 if abs(imp_p) < 1e-12 else imp_p
+        who_p = 0.0 if abs(who_p) < 1e-12 else who_p
+        out_imp[i] = imp_p
+        out_who[i] = who_p
+
+        imp_perc_ring[coinc_head] = imp_p
+        who_perc_ring[coinc_head] = who_p
+        coinc_head = (coinc_head + 1) % eff_coinc
+        if coinc_count < eff_coinc:
+            coinc_count += 1
+
+        recent_imp = max(imp_perc_ring[:coinc_count])
+        recent_who = max(who_perc_ring[:coinc_count])
+        active_now = (imp_p >= safe_min_imp) or (who_p >= safe_min_who)
+        if active_now and recent_imp >= safe_min_imp and recent_who >= safe_min_who:
+            g = math.sqrt(recent_imp * recent_who)
+            out_gated[i] = 0.0 if abs(g) < 1e-12 else g
+
+    return out_imp, out_who, out_gated
+
+
 # Landmark order in poses/*.tsv (17 landmarks x 4: x, y, z, conf)
 LM_NAMES = [
     "NOSE", "LEFT_SHOULDER", "RIGHT_SHOULDER", "LEFT_ELBOW", "RIGHT_ELBOW",
@@ -217,8 +299,16 @@ LM_NAMES = [
 LM_IDX = {name: i for i, name in enumerate(LM_NAMES)}
 
 
-def compute_audio_200hz_features(wav_path: Path) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Compute 200 Hz (5 ms hop) 11-frame HPSS sub-band coincident whip flux & local adaptive MAD Z-score."""
+def compute_audio_200hz_features(
+    wav_path: Path,
+    causal: bool = True,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Compute 200 Hz (5 ms hop) 11-frame HPSS sub-band coincident whip flux & local adaptive MAD Z-score.
+
+    [P2R-02] Defaults to `causal=True` (zero future lookahead): uses causal `SubBandHpssRing::step`
+    isolation and a trailing 2.5 s (500-frame) causal MAD window for both `ch16` (`audioHpssWhipFlux`)
+    and `ch17` (`audioLocalMadZ`) to match Android Live serving without training-serving skew.
+    """
     if not wav_path.exists():
         return np.zeros(0, np.float32), np.zeros(0, np.float32), np.zeros(0, np.float32)
     with wave.open(str(wav_path), "rb") as wf:
@@ -254,8 +344,9 @@ def compute_audio_200hz_features(wav_path: Path) -> tuple[np.ndarray, np.ndarray
             whoosh_flux[i] = float(flux[whoosh_mask].mean()) if whoosh_mask.any() else 0.0
         prev_log_mag = log_mag
 
-    # [AI-06] 11-frame HPSS sub-band split & 45ms coincidence guard (single-source Rust PyO3 + NumPy parity)
-    _, _, isolated = hpss_subband_isolate(
+    # [AI-06] / [P2R-02] 11-frame HPSS sub-band split & 45ms coincidence guard
+    hpss_fn = hpss_subband_isolate_causal if causal else hpss_subband_isolate
+    _, _, isolated = hpss_fn(
         impact_flux,
         whoosh_flux,
         hpss_window=HPSS_WINDOW_FRAMES,
@@ -264,8 +355,24 @@ def compute_audio_200hz_features(wav_path: Path) -> tuple[np.ndarray, np.ndarray
         min_whoosh_perc=SUBBAND_MIN_WHOOSH_PERC,
     )
 
-    # 2.5s (500-frame) sliding local adaptive MAD Z-score
     mad_z = np.zeros(n_frames, dtype=np.float32)
+    if causal:
+        # [P2R-02] Strictly causal 2.5s (500-frame) trailing MAD window for both ch16 and ch17
+        whip_flux = np.zeros(n_frames, dtype=np.float32)
+        win_len = 500
+        for i in range(n_frames):
+            a = max(0, i - win_len + 1)
+            b = i + 1
+            sub = isolated[a:b:max(1, (b - a) // 64)]
+            med = float(np.median(sub)) + 1e-5
+            mad = float(np.median(np.abs(sub - med))) + 1e-4
+            val = float(isolated[i])
+            raw_z = (val - med) / mad
+            mad_z[i] = float(np.clip(raw_z, -2.0, 6.0))
+            whip_flux[i] = 0.0 if val <= 0.0 else float(np.clip(raw_z, 0.0, 12.0) / 6.0)
+        return ts_ms, whip_flux, mad_z
+
+    # Legacy non-causal path (causal=False only)
     half_w = 250
     for i in range(n_frames):
         a = max(0, i - half_w)
@@ -275,7 +382,7 @@ def compute_audio_200hz_features(wav_path: Path) -> tuple[np.ndarray, np.ndarray
         mad = float(np.median(np.abs(sub - med))) + 1e-4
         mad_z[i] = float(np.clip((isolated[i] - med) / mad, -2.0, 6.0))
 
-    # Global [0..2] whip flux matching NeuralAudioRopeIsolator
+    # Global [0..2] whip flux matching legacy NeuralAudioRopeIsolator
     g_med = float(np.median(isolated)) + 1e-5
     g_mad = float(np.median(np.abs(isolated - g_med))) + 1e-4
     whip_flux = np.clip((isolated - g_med) / g_mad, 0.0, 12.0) / 6.0
