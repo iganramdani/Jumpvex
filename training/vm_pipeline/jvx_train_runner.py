@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import math
 import os
 import pathlib
 import re
@@ -388,6 +389,12 @@ def extract_hp_from_config(raw_cfg: dict[str, Any]) -> dict[str, Any]:
         "em_relabel_blend": float(ct.get("em_relabel_blend", 0.0)),
         "em_kinematic_alpha": float(ct.get("em_kinematic_alpha", 0.25)),
         "em_min_gap_frames": int(ct.get("em_min_gap_frames", 3)),
+        # exp-089a 1D density head + exact CDF Wasserstein OT loss (default
+        # OFF; absent keys keep legacy training/ONNX bit-identical, and the
+        # density head is stripped from ONNX export when enabled).
+        "use_density_head": bool(cm.get("use_density_head", ct.get("use_density_head", False))),
+        "density_ot_weight": float(ct.get("density_ot_weight", cm.get("density_ot_weight", 0.0))),
+        "density_count_weight": float(ct.get("density_count_weight", cm.get("density_count_weight", 0.5))),
     }
 
 
@@ -421,6 +428,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                    help="exp-088a kinematic prior weight in DP score (default 0.25)")
     p.add_argument("--em-min-gap-frames", type=int, default=None,
                    help="exp-088a minimum DP peak spacing in frames (default 3)")
+    p.add_argument("--use-density-head", action=argparse.BooleanOptionalAction, default=None,
+                   help="exp-089a auxiliary 1D density head (default OFF; stripped from ONNX export)")
+    p.add_argument("--density-ot-weight", type=float, default=None,
+                   help="exp-089a density OT loss weight (default 0.0 = OFF; requires --use-density-head)")
+    p.add_argument("--density-count-weight", type=float, default=None,
+                   help="exp-089a count-integral vs W1 balance inside density loss (default 0.5)")
     return p.parse_args(argv)
 
 
@@ -449,6 +462,26 @@ def main(argv: list[str] | None = None) -> int:
         raise ValueError(f"em_kinematic_alpha must be in [0.0, 1.0], got {hp['em_kinematic_alpha']}")
     if hp["em_min_gap_frames"] < 1:
         raise ValueError(f"em_min_gap_frames must be >= 1, got {hp['em_min_gap_frames']}")
+    # exp-089a CLI overrides config; all defaults keep density loss OFF.
+    if args.use_density_head is not None:
+        hp["use_density_head"] = bool(args.use_density_head)
+    if args.density_ot_weight is not None:
+        hp["density_ot_weight"] = float(args.density_ot_weight)
+    if args.density_count_weight is not None:
+        hp["density_count_weight"] = float(args.density_count_weight)
+    if not math.isfinite(hp["density_ot_weight"]) or hp["density_ot_weight"] < 0.0:
+        raise ValueError(f"density_ot_weight must be finite and >= 0, got {hp['density_ot_weight']}")
+    if not math.isfinite(hp["density_count_weight"]) or hp["density_count_weight"] < 0.0:
+        raise ValueError(f"density_count_weight must be finite and >= 0, got {hp['density_count_weight']}")
+    if hp["use_density_head"] and hp["density_ot_weight"] > 0.0:
+        print(
+            f"[exp-089a] density OT loss ON weight={hp['density_ot_weight']:.4f} "
+            f"count_weight={hp['density_count_weight']:.4f} (density head stripped from ONNX)",
+            flush=True,
+        )
+    elif hp["density_ot_weight"] > 0.0:
+        print("[exp-089a] WARNING: density_ot_weight > 0 but use_density_head=False; "
+              "density OT loss disabled", flush=True)
     if hp["em_relabel_blend"] > 0.0:
         print(
             f"[exp-088a] EM relabel ON blend={hp['em_relabel_blend']:.2f} "

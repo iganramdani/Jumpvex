@@ -278,6 +278,12 @@ def infer_studio_arch_from_state_dict(
             any(k.startswith("tslib_enhancer.") for k in state_dict),
         )
     )
+    # exp-089a: density_head.* keys in the checkpoint are ground truth for
+    # construction (strict load); model_config/hp may also declare it. A
+    # config declaring use_density_head=True for a legacy checkpoint without
+    # the keys still loads cleanly as a legacy model. The head is training-
+    # only: the default forward() never uses it, so ONNX tracing strips it.
+    use_density_head = any(k.startswith("density_head.") for k in state_dict)
 
     ch_mask = state_dict.get("channel_mask")
     mask_ch19 = bool(cfg.get("mask_ch19", False))
@@ -318,6 +324,7 @@ def infer_studio_arch_from_state_dict(
         # so checkpoints omitting gate_bias_scale do not silently apply a -3.5 logit veto at export.
         "gate_bias_scale": float(cfg.get("gate_bias_scale", 0.0)),
         "studio_tslib_enhance": studio_tslib_enhance,
+        "use_density_head": use_density_head,
     }
 
 
@@ -453,6 +460,12 @@ def load_studio_fold_model(
         _merge_nested_config(model_cfg, payload["config"])
     if isinstance(payload.get("model_config"), dict):
         _merge_nested_config(model_cfg, payload["model_config"])
+    if isinstance(payload.get("hp"), dict):
+        # jvx_train_runner checkpoints store hyperparameters under "hp";
+        # surface exp-089a density metadata without overriding model_config.
+        for _k in ("use_density_head", "density_ot_weight", "density_count_weight"):
+            if _k in payload["hp"]:
+                model_cfg.setdefault(_k, payload["hp"][_k])
     if isinstance(config_override, dict):
         _merge_nested_config(model_cfg, config_override)
     if gate_bias_scale_override is not None:

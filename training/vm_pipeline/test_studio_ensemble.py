@@ -666,5 +666,134 @@ class TestTorchStudioEnsembleExport(unittest.TestCase):
             StudioEnsembleWrapper(folds, logit_temperature=-0.5)
 
 
+@unittest.skipUnless(HAS_TORCH, "torch not installed")
+class TestDensityHeadEnsembleExport(unittest.TestCase):
+    """exp-089a: density_head checkpoints load/infer, stripped from ONNX."""
+
+    def test_infer_density_head_from_state_dict_keys(self) -> None:
+        base_sd = {
+            "norm_mean": np.zeros(24, dtype=np.float32),
+            "channel_mask": np.ones(24, dtype=np.float32),
+            "stem.weight": np.zeros((48, 54), dtype=np.float32),
+            "convs.0.weight": np.zeros((48, 48, 3), dtype=np.float32),
+            "head.weight": np.zeros((19, 48), dtype=np.float32),
+        }
+        self.assertIs(infer_studio_arch_from_state_dict(base_sd)["use_density_head"], False)
+        dens_sd = dict(base_sd)
+        dens_sd["density_head.weight"] = np.zeros((1, 48), dtype=np.float32)
+        dens_sd["density_head.bias"] = np.zeros((1,), dtype=np.float32)
+        self.assertIs(infer_studio_arch_from_state_dict(dens_sd)["use_density_head"], True)
+        # model_config declaring density for a legacy checkpoint (no keys)
+        # still constructs the legacy model so strict load succeeds.
+        self.assertIs(
+            infer_studio_arch_from_state_dict(
+                base_sd, {"use_density_head": True})["use_density_head"],
+            False,
+        )
+
+    def test_density_checkpoint_export_opset17_parity_no_density_nodes(self) -> None:
+        import torch
+        from train_v20 import StudioMultiScaleGru
+
+        try:
+            import onnx
+        except ImportError:
+            self.skipTest("onnx not installed")
+
+        torch.manual_seed(7)
+        folds = [
+            StudioMultiScaleGru(
+                in_ch=DEFAULT_IN_CHANNELS, out_ch=DEFAULT_OUT_CHANNELS,
+                hidden=48, use_density_head=True,
+            ).eval()
+            for _ in range(2)
+        ]
+        for m in folds:
+            self.assertIn("density_head.weight", m.state_dict())
+        sample = torch.randn(1, 32, DEFAULT_IN_CHANNELS, dtype=torch.float32)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            ckpt_paths = []
+            # Fold 0: train_v20 model_config metadata pattern.
+            p0 = tmp_dir / "studio_fold0.pt"
+            torch.save(
+                {
+                    "fold_index": 0,
+                    "studio_state_dict": folds[0].state_dict(),
+                    "model_config": {
+                        "in_ch": DEFAULT_IN_CHANNELS,
+                        "out_ch": DEFAULT_OUT_CHANNELS,
+                        "hidden": 48,
+                        "studio_arch": "v20",
+                        "use_density_head": True,
+                        "density_ot_weight": 0.1,
+                        "density_count_weight": 0.5,
+                    },
+                },
+                str(p0),
+            )
+            # Fold 1: jvx_train_runner hp metadata pattern.
+            p1 = tmp_dir / "studio_fold1.pt"
+            torch.save(
+                {
+                    "arm": "exp089a",
+                    "fold_index": 1,
+                    "studio_state_dict": folds[1].state_dict(),
+                    "hp": {"use_density_head": True, "density_ot_weight": 0.1,
+                           "density_count_weight": 0.5},
+                },
+                str(p1),
+            )
+            # Fold 1b: bare state_dict, density detected from keys alone.
+            p1b = tmp_dir / "studio_fold1_bare.pt"
+            torch.save(folds[1].state_dict(), str(p1b))
+            ckpt_paths = [p0, p1]
+
+            for path, ref_model in ((p0, folds[0]), (p1, folds[1]), (p1b, folds[1])):
+                reloaded = load_studio_fold_model(path, map_location="cpu")
+                self.assertTrue(reloaded.use_density_head)
+                self.assertIsNotNone(reloaded.density_head)
+                with torch.no_grad():
+                    np.testing.assert_allclose(
+                        reloaded(sample).numpy(), ref_model(sample).numpy(), atol=1e-6)
+                    # Density path still available on the reloaded checkpoint.
+                    _, density = reloaded(sample, return_density=True)
+                self.assertEqual(tuple(density.shape), (1, 32, 1))
+                self.assertTrue(bool((density >= 0).all()))
+
+            models = [load_studio_fold_model(p, map_location="cpu") for p in ckpt_paths]
+            out_onnx = tmp_dir / "studio_ensemble_density.onnx"
+            result = export_fused_ensemble_onnx(
+                models,
+                out_onnx,
+                mode="logit_avg",
+                opset_version=17,
+                verify=True,
+                max_mb=3.0,
+                max_diff=1e-4,
+                verify_lengths=(1, 192, 900),
+            )
+            self.assertTrue(out_onnx.is_file())
+            self.assertEqual(result["opset_version"], 17)
+            ver = result["verification"]
+            self.assertTrue(ver["passed"], msg=f"Verification failed: {ver}")
+            self.assertLessEqual(ver["file_size_mb"], 3.0)
+            self.assertLessEqual(ver["max_abs_diff"], 1e-4)
+
+            onnx_model = onnx.load(str(out_onnx))
+            opsets = {o.domain: o.version for o in onnx_model.opset_import}
+            self.assertEqual(opsets.get("", opsets.get("ai.onnx")), 17)
+            graph_names = []
+            for node in onnx_model.graph.node:
+                graph_names.append(node.name)
+                graph_names.extend(node.input)
+                graph_names.extend(node.output)
+            graph_names.extend(init.name for init in onnx_model.graph.initializer)
+            graph_names.extend(v.name for v in onnx_model.graph.value_info)
+            density_names = [n for n in graph_names if "density_head" in n]
+            self.assertEqual(density_names, [])
+
+
 if __name__ == "__main__":
     unittest.main()

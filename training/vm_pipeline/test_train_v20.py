@@ -2322,5 +2322,227 @@ class EmRelabelExp088aTests(unittest.TestCase):
             self.assertIn('1/1 positive train records relabeled', buf.getvalue())
 
 
+class DensityHeadExp089aTests(unittest.TestCase):
+    """exp-089a 1D density head + exact 1D CDF Wasserstein OT loss (default OFF)."""
+
+    @staticmethod
+    def _peak_target(t_len=40, center=10):
+        y = torch.zeros(1, t_len)
+        y[0, center - 1] = 0.45
+        y[0, center] = 1.0
+        y[0, center + 1] = 0.45
+        return y  # integral 1.9 (one Gaussian jump peak)
+
+    def test_legacy_state_dict_keys_exact_when_off(self):
+        torch.manual_seed(0)
+        off = v20.StudioMultiScaleGru(hidden=16)
+        on = v20.StudioMultiScaleGru(hidden=16, use_density_head=True)
+        off_keys, on_keys = set(off.state_dict()), set(on.state_dict())
+        self.assertFalse(off.use_density_head)
+        self.assertIsNone(off.density_head)
+        self.assertEqual([k for k in off_keys if 'density_head' in k], [])
+        # ON adds exactly the two density_head tensors, nothing else.
+        self.assertEqual(on_keys - off_keys, {'density_head.weight', 'density_head.bias'})
+        self.assertEqual(off_keys - on_keys, set())
+        self.assertEqual(tuple(on.density_head.weight.shape), (1, 16))
+        # Legacy checkpoint loads strict into OFF model; mismatches are loud.
+        v20.StudioMultiScaleGru(hidden=16).load_state_dict(off.state_dict(), strict=True)
+        with self.assertRaises(RuntimeError):
+            v20.StudioMultiScaleGru(hidden=16).load_state_dict(on.state_dict(), strict=True)
+        with self.assertRaises(RuntimeError):
+            v20.StudioMultiScaleGru(hidden=16, use_density_head=True).load_state_dict(
+                off.state_dict(), strict=True)
+        # Default constructor signature keeps the head OFF.
+        sig = inspect.signature(v20.StudioMultiScaleGru.__init__).parameters
+        self.assertIs(sig['use_density_head'].default, False)
+
+    def test_forward_default_unchanged_and_density_paths(self):
+        torch.manual_seed(1)
+        on = v20.StudioMultiScaleGru(hidden=16, use_density_head=True).eval()
+        off = v20.StudioMultiScaleGru(hidden=16).eval()
+        x = torch.randn(2, 24, v20.NUM_CHANNELS)
+        with torch.no_grad():
+            logits = on(x)  # default: logits only, legacy [B, T, 19] contract
+            self.assertIsInstance(logits, torch.Tensor)
+            self.assertEqual(tuple(logits.shape), (2, 24, 19))
+            logits2, density = on(x, return_density=True)
+            logits3, density3 = on.forward_with_aux(x)
+            self.assertTrue(torch.allclose(logits, logits2))
+            self.assertTrue(torch.allclose(logits, logits3))
+            self.assertEqual(tuple(density.shape), (2, 24, 1))
+            self.assertTrue(bool((density >= 0).all()))
+            self.assertTrue(torch.allclose(density, density3))
+            # Init density integral is O(jumps/window), not softplus(0)*T.
+            self.assertLess(float(density.mean()), 0.2)
+            out = on.forward_with_shuffle(x, return_density=True)
+            self.assertEqual(len(out), 3)
+            self.assertEqual(tuple(out[2].shape), (2, 24, 1))
+            self.assertEqual(len(on.forward_with_shuffle(x)), 2)
+            self.assertEqual(len(on.forward_with_shuffle(x, return_embed=True)), 3)
+            self.assertEqual(len(on.forward_with_shuffle(
+                x, return_embed=True, return_density=True)), 4)
+            with self.assertRaisesRegex(ValueError, 'use_density_head=False'):
+                off(x, return_density=True)
+            with self.assertRaisesRegex(ValueError, 'use_density_head=False'):
+                off.forward_with_aux(x)
+
+    def test_ot_loss_zero_w1_when_p_equals_q(self):
+        y = self._peak_target()
+        mask = torch.ones_like(y)
+        mask[0, 30:] = 0.0  # padding tail: p == q still exact under the mask
+        total, comp = v20.compute_density_ot_loss(
+            y.clone(), y, mask, torch.tensor([1.9]), return_components=True)
+        self.assertEqual(comp['w1'], 0.0)
+        self.assertAlmostEqual(float(total), 0.0, places=6)
+        # [B, T, C] target / [B, T, 1] density / mask shapes are accepted.
+        y3 = torch.zeros(1, 40, 19)
+        y3[..., 0] = y
+        total3, comp3 = v20.compute_density_ot_loss(
+            y.clone().unsqueeze(-1), y3, mask.unsqueeze(-1),
+            torch.tensor([1.9]), return_components=True)
+        self.assertEqual(comp3['w1'], 0.0)
+        self.assertAlmostEqual(float(total3), float(total), places=6)
+
+    def test_ot_loss_exact_w1_value_and_temporal_shift_increase(self):
+        # Hand-checkable exact W1: delta at t=0 vs delta at t=3, T=4, eps->0
+        # gives (1/4) * (|1-0| + |1-0| + |1-0| + |1-1|) = 0.75.
+        y = torch.tensor([[1.0, 0.0, 0.0, 0.0]])
+        d = torch.tensor([[0.0, 0.0, 0.0, 1.0]])
+        _, comp = v20.compute_density_ot_loss(
+            d, y, torch.ones_like(y), torch.tensor([1.0]),
+            eps=1e-9, return_components=True)
+        self.assertAlmostEqual(comp['w1'], 0.75, places=5)
+        self.assertAlmostEqual(comp['count'], 0.0, places=6)
+        # Same integral, mass shifted temporally away => W1 strictly grows
+        # (~shift / valid_len for a translated peak).
+        y = self._peak_target(t_len=40, center=10)
+        w1s = []
+        for shift in (0, 3, 8, 15):
+            d = torch.roll(y, shift, dims=1)
+            _, comp = v20.compute_density_ot_loss(
+                d, y, torch.ones_like(y), torch.tensor([1.9]),
+                return_components=True)
+            w1s.append(comp['w1'])
+        self.assertEqual(w1s[0], 0.0)
+        self.assertTrue(all(b > a for a, b in zip(w1s, w1s[1:])), w1s)
+        self.assertAlmostEqual(w1s[1], 3.0 / 40.0, places=3)
+
+    def test_ot_loss_mixed_positive_negative_gradients_finite(self):
+        torch.manual_seed(2)
+        d = (torch.rand(4, 32) * 0.1).requires_grad_(True)
+        y = torch.zeros(4, 32)
+        y[0, 8] = y[1, 20] = 1.0  # 2 positives, 2 negatives (gt=0)
+        gt = torch.tensor([1.0, 1.0, 0.0, 0.0])
+        loss, comp = v20.compute_density_ot_loss(
+            d, y, torch.ones_like(y), gt, return_components=True)
+        self.assertTrue(torch.isfinite(loss))
+        loss.backward()
+        self.assertTrue(bool(torch.isfinite(d.grad).all()))
+        # Negative rows: only count-integral penalty => gradient pushes
+        # density down everywhere (strictly positive dLoss/dd).
+        self.assertTrue(bool((d.grad[2:] > 0).all()))
+        # Negative-only batch with zero density is exactly zero (no 0/0 CDF).
+        zero = v20.compute_density_ot_loss(
+            torch.zeros(2, 16), torch.zeros(2, 16), torch.ones(2, 16),
+            torch.zeros(2))
+        self.assertEqual(float(zero), 0.0)
+        # Negative mass is penalized by exactly count_weight * integral.
+        neg = v20.compute_density_ot_loss(
+            torch.full((1, 10), 0.1), torch.zeros(1, 10), torch.ones(1, 10),
+            torch.zeros(1), count_weight=0.5)
+        self.assertAlmostEqual(float(neg), 0.5, places=6)
+        # Non-finite density/target/mask never produce NaN loss or gradients.
+        messy = torch.tensor([[float('nan'), float('inf'), 0.05, -1.0]],
+                             requires_grad=True)
+        loss = v20.compute_density_ot_loss(
+            messy, torch.tensor([[0.0, 1.0, float('nan'), 0.0]]),
+            torch.tensor([[1.0, 1.0, float('nan'), 1.0]]), torch.tensor([1.0]))
+        self.assertTrue(torch.isfinite(loss))
+        loss.backward()
+        self.assertTrue(bool(torch.isfinite(messy.grad).all()))
+        with self.assertRaisesRegex(ValueError, 'count_weight'):
+            v20.compute_density_ot_loss(d.detach(), y, None, gt, count_weight=-0.1)
+
+    def test_config_plumbing_defaults_off_and_overrides(self):
+        params = inspect.signature(v20.train).parameters
+        self.assertIs(params['use_density_head'].default, False)
+        self.assertEqual(float(params['density_ot_weight'].default), 0.0)
+        self.assertEqual(float(params['density_count_weight'].default), 0.5)
+        import jvx_train_runner as runner
+        cfg_path = Path(__file__).resolve().parents[1] / 'configs' / 'active_config.json'
+        raw_cfg = json.loads(cfg_path.read_text(encoding='utf-8'))
+        hp = runner.extract_hp_from_config(raw_cfg)  # no density keys in active config
+        self.assertIs(hp['use_density_head'], False)
+        self.assertEqual(hp['density_ot_weight'], 0.0)
+        self.assertEqual(hp['density_count_weight'], 0.5)
+        raw_cfg['model']['use_density_head'] = True
+        raw_cfg['training'].update({'density_ot_weight': 0.1, 'density_count_weight': 0.25})
+        hp = runner.extract_hp_from_config(raw_cfg)
+        self.assertIs(hp['use_density_head'], True)
+        self.assertEqual(hp['density_ot_weight'], 0.1)
+        self.assertEqual(hp['density_count_weight'], 0.25)
+        args = runner.parse_args(['--exp-id', 'x', '--out-dir', '/tmp/x'])
+        self.assertIsNone(args.use_density_head)
+        self.assertIsNone(args.density_ot_weight)
+        self.assertIsNone(args.density_count_weight)
+        args = runner.parse_args(['--exp-id', 'x', '--out-dir', '/tmp/x',
+                                  '--use-density-head', '--density-ot-weight', '0.1',
+                                  '--density-count-weight', '0.25'])
+        self.assertIs(args.use_density_head, True)
+        self.assertEqual(args.density_ot_weight, 0.1)
+        self.assertEqual(args.density_count_weight, 0.25)
+
+    def test_train_smoke_density_updates_head_weights(self):
+        import io
+        from contextlib import redirect_stdout
+        rec_pos = EmRelabelExp088aTests._positive_record()
+        rec_neg = EmRelabelExp088aTests._positive_record(name='neg.mp4', gt=0)
+        for loss_mode in ('legacy', 'clean4'):
+            # Replicate the exact pre-train init: train() seeds torch first,
+            # then constructs the studio model with these defaults.
+            torch.manual_seed(42)
+            init = v20.StudioMultiScaleGru(hidden=16, use_density_head=True)
+            w0 = init.density_head.weight.detach().clone()
+            b0 = init.density_head.bias.detach().clone()
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                _, studio, _, _ = v20.train(
+                    [rec_pos, rec_neg], epochs=1, batch_size=2, device='cpu',
+                    val_records=[rec_pos, rec_neg], studio_only=True,
+                    studio_hidden=16, warmup_epochs=0, use_ema=False,
+                    loss_mode=loss_mode,
+                    use_density_head=True, density_ot_weight=0.1,
+                    density_count_weight=0.5)
+            self.assertIsNotNone(studio)
+            self.assertIn('[exp-089a] density OT loss ON', buf.getvalue())
+            self.assertIn('density=', buf.getvalue())
+            self.assertTrue(studio.use_density_head)
+            self.assertIn('density_head.weight', studio.state_dict())
+            # 1 epoch of OT loss must move the density head off its init.
+            self.assertFalse(torch.allclose(studio.density_head.weight.detach(), w0))
+            self.assertFalse(torch.allclose(studio.density_head.bias.detach(), b0))
+            with torch.no_grad():
+                logits, density = studio(
+                    torch.randn(1, 32, v20.NUM_CHANNELS), return_density=True)
+            self.assertEqual(tuple(logits.shape), (1, 32, 19))
+            self.assertTrue(bool((density >= 0).all()))
+
+    def test_train_density_weight_without_head_is_disabled_not_fatal(self):
+        import io
+        from contextlib import redirect_stdout
+        rec_pos = EmRelabelExp088aTests._positive_record()
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            _, studio, _, _ = v20.train(
+                [rec_pos], epochs=1, batch_size=2, device='cpu',
+                studio_only=True, studio_hidden=16, warmup_epochs=0,
+                use_ema=False, density_ot_weight=0.1)  # head OFF (default)
+        self.assertIn('density OT loss disabled', buf.getvalue())
+        self.assertEqual([k for k in studio.state_dict() if 'density_head' in k], [])
+        with self.assertRaisesRegex(ValueError, 'StudioMultiScaleGru'):
+            v20.train([rec_pos], epochs=1, studio_only=True, studio_arch='v18',
+                      use_density_head=True, density_ot_weight=0.1)
+
+
 if __name__ == '__main__':
     unittest.main()
