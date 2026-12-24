@@ -361,6 +361,7 @@
       "py_interpolate_peak_ms",
       "py_one_euro_filter_series",
       "py_hpss_subband_isolate",
+      "py_hpss_subband_isolate_causal",
       "py_highpass_wind_filter",
       "py_aggregate_chunk_gate_prob",
       "py_top_k_mean_prob",

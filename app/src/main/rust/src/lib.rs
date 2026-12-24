@@ -531,6 +531,46 @@ pub fn hpss_subband_isolate_batch(
     n
 }
 
+/// [P2R-02] Strictly causal batch wrapper over `SubBandHpssState::step` (zero future lookahead),
+/// matching Android Live `StftAudioEngine` bit-for-bit for Python training `ch16`/`ch17` parity.
+#[allow(clippy::too_many_arguments)]
+pub fn hpss_subband_isolate_causal_batch(
+    impact_band: &[f32],
+    whoosh_band: &[f32],
+    hpss_window: usize,
+    coincidence_window: usize,
+    min_impact_perc: f32,
+    min_whoosh_perc: f32,
+    out_impact_perc: &mut [f32],
+    out_whoosh_perc: &mut [f32],
+    out_gated: &mut [f32],
+) -> usize {
+    let n = impact_band
+        .len()
+        .min(whoosh_band.len())
+        .min(out_impact_perc.len())
+        .min(out_whoosh_perc.len())
+        .min(out_gated.len());
+    if n == 0 {
+        return 0;
+    }
+    let mut state = SubBandHpssState::default();
+    for i in 0..n {
+        let out = state.step(
+            impact_band[i],
+            whoosh_band[i],
+            hpss_window,
+            coincidence_window,
+            min_impact_perc,
+            min_whoosh_perc,
+        );
+        out_impact_perc[i] = out.impact_perc;
+        out_whoosh_perc[i] = out.whoosh_perc;
+        out_gated[i] = out.gated_energy;
+    }
+    n
+}
+
 // ============================================================================
 // [CAM-01] Zero-GC NV21 Y-Plane Optical ROI Diff & 50/60 Hz AC Flicker Guard
 // ============================================================================
@@ -9105,6 +9145,34 @@ mod python_bindings {
     }
 
     #[pyfunction]
+    #[pyo3(signature = (impact_band, whoosh_band, hpss_window=11, coincidence_window=9, min_impact_perc=0.015, min_whoosh_perc=0.003))]
+    fn py_hpss_subband_isolate_causal(
+        impact_band: Vec<f32>,
+        whoosh_band: Vec<f32>,
+        hpss_window: usize,
+        coincidence_window: usize,
+        min_impact_perc: f32,
+        min_whoosh_perc: f32,
+    ) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
+        let n = impact_band.len().min(whoosh_band.len());
+        let mut out_imp = vec![0.0f32; n];
+        let mut out_who = vec![0.0f32; n];
+        let mut out_gated = vec![0.0f32; n];
+        hpss_subband_isolate_causal_batch(
+            &impact_band,
+            &whoosh_band,
+            hpss_window,
+            coincidence_window,
+            min_impact_perc,
+            min_whoosh_perc,
+            &mut out_imp,
+            &mut out_who,
+            &mut out_gated,
+        );
+        (out_imp, out_who, out_gated)
+    }
+
+    #[pyfunction]
     #[pyo3(signature = (samples, sample_rate=16000.0, cutoff_hz=80.0))]
     fn py_highpass_wind_filter(samples: Vec<f32>, sample_rate: f32, cutoff_hz: f32) -> Vec<f32> {
         let mut out = samples;
@@ -10265,6 +10333,7 @@ mod python_bindings {
         m.add_function(wrap_pyfunction!(py_interpolate_peak_ms, m)?)?;
         m.add_function(wrap_pyfunction!(py_one_euro_filter_series, m)?)?;
         m.add_function(wrap_pyfunction!(py_hpss_subband_isolate, m)?)?;
+        m.add_function(wrap_pyfunction!(py_hpss_subband_isolate_causal, m)?)?;
         m.add_function(wrap_pyfunction!(py_highpass_wind_filter, m)?)?;
         m.add_function(wrap_pyfunction!(py_aggregate_chunk_gate_prob, m)?)?;
         m.add_function(wrap_pyfunction!(py_top_k_mean_prob, m)?)?;
@@ -11563,6 +11632,42 @@ mod tests {
             present_mask: (1u32 << JVF8_NUM_LANDMARKS) - 1,
             landmarks_xyzc: lms,
         }
+    }
+
+    #[test]
+    fn test_hpss_subband_isolate_causal_zero_future_leakage() {
+        let n = 128usize;
+        let mut imp_a = vec![0.02f32; n];
+        let mut who_a = vec![0.01f32; n];
+        imp_a[20] = 1.40; // pure bass kick
+        who_a[50] = 1.10; // rope whoosh
+        imp_a[55] = 1.30; // shoe landing 25ms later (within 9-frame causal window)
+
+        let mut imp_b = imp_a.clone();
+        let mut who_b = who_a.clone();
+        for i in 61..n {
+            imp_b[i] = 4.50;
+            who_b[i] = 3.80;
+        }
+
+        let (mut oi_a, mut ow_a, mut og_a) = (vec![0.0f32; n], vec![0.0f32; n], vec![0.0f32; n]);
+        let (mut oi_b, mut ow_b, mut og_b) = (vec![0.0f32; n], vec![0.0f32; n], vec![0.0f32; n]);
+        assert_eq!(
+            hpss_subband_isolate_causal_batch(&imp_a, &who_a, 11, 9, 0.02, 0.02, &mut oi_a, &mut ow_a, &mut og_a),
+            n
+        );
+        assert_eq!(
+            hpss_subband_isolate_causal_batch(&imp_b, &who_b, 11, 9, 0.02, 0.02, &mut oi_b, &mut ow_b, &mut og_b),
+            n
+        );
+        // Zero future leakage: all frames <= 60 must be bit-for-bit identical
+        for i in 0..=60 {
+            assert_eq!(oi_a[i].to_bits(), oi_b[i].to_bits(), "imp drift at {i}");
+            assert_eq!(ow_a[i].to_bits(), ow_b[i].to_bits(), "who drift at {i}");
+            assert_eq!(og_a[i].to_bits(), og_b[i].to_bits(), "gated drift at {i}");
+        }
+        assert_eq!(og_a[20], 0.0, "pure bass kick must not trigger gated energy");
+        assert!(og_a[55] > 0.5, "causal coincident whoosh+impact must trigger at landing frame 55");
     }
 
     #[test]
