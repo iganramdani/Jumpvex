@@ -29,11 +29,26 @@ from tslib_modules import (
 )
 
 
+REVIEWED_IJRC_VIDEO_OVERRIDES = frozenset({
+    # Confirmed IJRC speed-sprint stage clip (source-robinklaver-nl) missed during
+    # initial JVF8 packing (is_ijrc=0 in binary because CSV notes lacked "IJRC" tag).
+    'VID_20261130_065845_547.mp4',
+})
+
+
+def is_ijrc_record(rec) -> bool:
+    """Return True if a record is flagged is_ijrc==1 or listed in reviewed IJRC overrides."""
+    if int(rec.get('is_ijrc') or 0) == 1:
+        return True
+    base_name = str(rec.get('name') or '').removesuffix('#mlkit')
+    return base_name in REVIEWED_IJRC_VIDEO_OVERRIDES
+
+
 def filter_ijrc_records(records, exclude_ijrc: bool = False):
-    """Optionally exclude IJRC sprint videos (is_ijrc == 1) for Pure Freestyle training and OOF CV."""
+    """Optionally exclude IJRC sprint videos (is_ijrc == 1 or reviewed overrides) for Pure Freestyle training and OOF CV."""
     if not exclude_ijrc:
         return list(records), 0
-    kept = [rec for rec in records if int(rec.get('is_ijrc') or 0) != 1]
+    kept = [rec for rec in records if not is_ijrc_record(rec)]
     return kept, len(records) - len(kept)
 
 

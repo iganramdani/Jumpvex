@@ -774,6 +774,19 @@ class TrainV20Tests(unittest.TestCase):
         )
         self.assertTrue(all(int(r.get('is_ijrc') or 0) == 0 for r in kept_true))
 
+        # Reviewed IJRC override must also exclude misflagged is_ijrc==0 clip and its #mlkit pair
+        override_records = [
+            {'name': 'freestyle_a.mp4', 'is_ijrc': 0},
+            {'name': 'VID_20261130_065845_547.mp4', 'is_ijrc': 0},
+            {'name': 'VID_20261130_065845_547.mp4#mlkit', 'is_ijrc': 0},
+        ]
+        kept_ovr_false, excl_ovr_false = v20.filter_ijrc_records(override_records, exclude_ijrc=False)
+        self.assertEqual(excl_ovr_false, 0)
+        self.assertEqual(len(kept_ovr_false), 3)
+        kept_ovr_true, excl_ovr_true = v20.filter_ijrc_records(override_records, exclude_ijrc=True)
+        self.assertEqual(excl_ovr_true, 2)
+        self.assertEqual([r['name'] for r in kept_ovr_true], ['freestyle_a.mp4'])
+
         # Wave 8 Pure Freestyle config schema wiring check (experiment-agnostic so future waves tune freely)
         import json
         cfg_a = json.loads(Path('training/configs/active_config.json').read_text(encoding='utf-8'))
