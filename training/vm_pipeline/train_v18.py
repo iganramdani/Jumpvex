@@ -118,16 +118,23 @@ def build_count_calibrated_targets(rec: dict) -> np.ndarray:
         sig = 0.40 * np.abs(feats[:, 4]) + 0.30 * aud_mad * 0.35 + 0.30 * opt_e * 0.35
         min_dist = 3
     else:
-        # Bilateral ankle lift (mean + min) prevents single-leg steps/shuffle or loud beats from stealing GT peaks
         bilat_ank = 0.5 * (l_ank + r_ank)
-        min_ank = np.minimum(l_ank, r_ank)
-        sig = 0.55 * hip + 0.20 * bilat_ank + 0.15 * min_ank + 0.10 * aud_mad * 0.25
-        min_dist = 5
+        if str(rec.get("target_signal_mode", "legacy_bilateral")) == "freestyle_max_ank":
+            max_ank = np.maximum(l_ank, r_ank)
+            sig = 0.45 * hip + 0.35 * max_ank + 0.10 * bilat_ank + 0.10 * aud_mad * 0.25
+            min_dist = 5
+            prom = 0.005
+        else:
+            # Bilateral ankle lift (mean + min) prevents single-leg steps/shuffle or loud beats from stealing GT peaks
+            min_ank = np.minimum(l_ank, r_ank)
+            sig = 0.55 * hip + 0.20 * bilat_ank + 0.15 * min_ank + 0.10 * aud_mad * 0.25
+            min_dist = 5
+            prom = 0.02
 
     # SciPy applies height before distance, so excluded peaks cannot suppress nearby valid centers.
     forbidden = rec.get("forbidden_centers")
     min_height = np.where(forbidden, np.inf, -np.inf) if forbidden is not None else None
-    peaks, _ = find_peaks(sig, height=min_height, distance=min_dist, prominence=0.02)
+    peaks, _ = find_peaks(sig, height=min_height, distance=min_dist, prominence=(0.02 if is_ijrc else prom))
     if len(peaks) > gt:
         # Keep top-gt strongest peaks matching verified ground-truth count
         order = np.argsort(sig[peaks])[::-1][:gt]

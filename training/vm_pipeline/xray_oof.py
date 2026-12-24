@@ -791,6 +791,8 @@ def compute_post_train_xray_v2(
     focus_threshold: float = 0.75,
     n_bootstrap: int = 2000,
     seed: int = 42,
+    min_kinematic_lift: float = 0.0,
+    min_hip_lift: float = 0.0,
 ) -> dict[str, Any]:
     """Mandatory Big-Tech Post-Train X-Ray v2 (multi-threshold sweep, domain slices, margin, paired bootstrap)."""
     idx = list(range(len(prepared)))
@@ -799,7 +801,7 @@ def compute_post_train_xray_v2(
 
     sweep_rows: list[dict[str, Any]] = []
     for thr in thresholds:
-        cand = cal_mod.Candidate(float(thr), 0.012, 0.008, 0.30, 0.0)
+        cand = cal_mod.Candidate(float(thr), float(min_kinematic_lift), float(min_hip_lift), 0.30, 0.0)
         res = cal_mod.score_records(prepared, idx, cand, neg_intervals)
         row: dict[str, Any] = {
             "threshold": round(float(thr), 2),
@@ -816,7 +818,7 @@ def compute_post_train_xray_v2(
             row["delta_fp"] = row["negative_fp"] - row["base_negative_fp"]
         sweep_rows.append(row)
 
-    focus_cand = cal_mod.Candidate(float(focus_threshold), 0.012, 0.008, 0.30, 0.0)
+    focus_cand = cal_mod.Candidate(float(focus_threshold), float(min_kinematic_lift), float(min_hip_lift), 0.30, 0.0)
     vid_rows = _eval_per_video_metrics(prepared, focus_cand, neg_intervals, cal_mod)
 
     pos_rows = [r for r in vid_rows if r["gt"] > 0]
@@ -949,6 +951,8 @@ def compute_post_train_xray_v2(
         "schema_version": "xray_v2.0",
         "videos_scored": len(vid_rows),
         "focus_threshold": round(float(focus_threshold), 2),
+        "decoder_min_kinematic_lift": round(float(min_kinematic_lift), 4),
+        "decoder_min_hip_lift": round(float(min_hip_lift), 4),
         "baseline_label": baseline_label if has_base else None,
         "threshold_sweep": sweep_rows,
         "domain_slices": slices,
@@ -977,7 +981,9 @@ def format_post_train_xray_v2(report: dict[str, Any]) -> str:
     n_vids = report.get("videos_scored", 0)
     f_thr = report.get("focus_threshold", 0.75)
     base_lbl = report.get("baseline_label")
-    lines = [f"=== MANDATORY POST-TRAIN X-RAY v2 ({n_vids} vids | focus@{f_thr:.2f}) ==="]
+    d_kin = report.get("decoder_min_kinematic_lift", 0.0)
+    d_hip = report.get("decoder_min_hip_lift", 0.0)
+    lines = [f"=== MANDATORY POST-TRAIN X-RAY v2 ({n_vids} vids | focus@{f_thr:.2f} | kin={d_kin:.3f} hip={d_hip:.3f}) ==="]
     if base_lbl:
         lines.append(f"thr  | {base_lbl[:8]:8s} Strict/FP | New Strict/Vol/FP     | dStrict   dFP")
         for r in report.get("threshold_sweep", []):
@@ -1062,6 +1068,128 @@ def format_post_train_xray_v2(report: dict[str, Any]) -> str:
                 f"  {p['filename'][:38]:38s}: GT={p['gt']:3d} | {p['base_pred']:3d} -> {p['new_pred']:3d} (dErr={p['delta_abs_err']:+d})"
             )
     return "\n".join(lines)
+
+
+DEFAULT_TEMP_GRID: tuple[float, ...] = (0.25, 0.30, 0.35, 0.40, 0.45, 0.50, 0.55, 0.60, 0.70, 0.80, 1.00)
+
+
+def fit_cv_temperature_scaling(
+    fold_records: dict[int, list[dict[str, Any]]],
+    oof_logits: dict[str, np.ndarray],
+    neg_intervals: dict[str, list[tuple[int, int]]],
+    cal_mod: Any,
+    *,
+    baseline_prepared: list[Any] | None = None,
+    thresholds: tuple[float, ...] = (0.65, 0.75),
+    temp_grid: tuple[float, ...] = DEFAULT_TEMP_GRID,
+    min_kinematic_lift: float = 0.0,
+    min_hip_lift: float = 0.0,
+    fp_cap_per_fold: int = 8,
+    fp_penalty: float = 0.15,
+    n_bootstrap: int = 2000,
+    seed: int = 42,
+) -> dict[str, Any]:
+    """Zero-leakage K-fold CV post-hoc temperature scaling (logits / T) on OOF predictions.
+
+    For each fold k, selects T_k strictly on the remaining K-1 folds and applies T_k only to fold k.
+    Also computes the global temperature across all folds for ONNX export baking (0.0 ms runtime cost).
+    """
+    fold_ids = sorted(int(k) for k in fold_records if fold_records[k])
+    if len(fold_ids) < 2:
+        raise ValueError(f"fit_cv_temperature_scaling requires >= 2 non-empty folds (got {len(fold_ids)})")
+
+    all_recs: list[dict[str, Any]] = []
+    fold_slices: dict[int, list[int]] = {}
+    for fi in fold_ids:
+        start = len(all_recs)
+        all_recs.extend(fold_records[fi])
+        fold_slices[fi] = list(range(start, len(all_recs)))
+
+    all_idx = list(range(len(all_recs)))
+    has_base = baseline_prepared is not None and len(baseline_prepared) == len(all_recs)
+    out: dict[str, Any] = {
+        "schema_version": "cv_temp_scaling_v1.0",
+        "folds": fold_ids,
+        "videos_scored": len(all_recs),
+        "decoder_min_kinematic_lift": round(float(min_kinematic_lift), 4),
+        "decoder_min_hip_lift": round(float(min_hip_lift), 4),
+        "results": {},
+    }
+
+    for thr in thresholds:
+        cand = cal_mod.Candidate(float(thr), float(min_kinematic_lift), float(min_hip_lift), 0.30, 0.0)
+        per_temp_train: dict[int, list[tuple[float, int, float, float]]] = {fi: [] for fi in fold_ids}
+        global_scores: list[tuple[float, int, float, float]] = []
+        grid_rows: list[dict[str, Any]] = []
+        global_fp_cap = int(fp_cap_per_fold) * len(fold_ids)
+        train_fp_cap = int(fp_cap_per_fold) * (len(fold_ids) - 1)
+
+        for temp in temp_grid:
+            t_val = float(temp)
+            if not np.isfinite(t_val) or t_val <= 0.0:
+                raise ValueError(f"Temperature must be positive finite (got {temp})")
+            inv_t = np.float32(1.0 / t_val)
+            scaled_map = {k: (np.asarray(v, dtype=np.float32) * inv_t).astype(np.float32, copy=False) for k, v in oof_logits.items()}
+            prep_t = cal_mod.prepare_records(all_recs, None, oof_logits=scaled_map)
+
+            r_all = cal_mod.score_records(prep_t, all_idx, cand, neg_intervals)
+            obj_all = float(r_all["strict_acc"]) - float(fp_penalty) * max(0, int(r_all["negative_fp"]) - global_fp_cap)
+            global_scores.append((obj_all, -int(r_all["negative_fp"]), t_val, float(r_all["strict_acc"])))
+            grid_rows.append({
+                "T": round(t_val, 3),
+                "all_strict": round(float(r_all["strict_acc"]), 2),
+                "all_vol": round(float(r_all["vol_acc"]), 2),
+                "all_fp": int(r_all["negative_fp"]),
+            })
+
+            for val_fi in fold_ids:
+                tr_idx = [i for fj in fold_ids if fj != val_fi for i in fold_slices[fj]]
+                r_tr = cal_mod.score_records(prep_t, tr_idx, cand, neg_intervals)
+                obj_tr = float(r_tr["strict_acc"]) - float(fp_penalty) * max(0, int(r_tr["negative_fp"]) - train_fp_cap)
+                per_temp_train[val_fi].append((obj_tr, -int(r_tr["negative_fp"]), t_val, float(r_tr["strict_acc"])))
+
+        fold_selected_t: dict[str, float] = {}
+        cv_map: dict[str, np.ndarray] = {}
+        for val_fi in fold_ids:
+            best_t = max(per_temp_train[val_fi], key=lambda x: (x[0], x[1], x[2]))[2]
+            fold_selected_t[f"fold_{val_fi}"] = round(float(best_t), 3)
+            inv_best = np.float32(1.0 / float(best_t))
+            for rec in fold_records[val_fi]:
+                fn = str(rec["name"])
+                if fn in oof_logits:
+                    cv_map[fn] = (np.asarray(oof_logits[fn], dtype=np.float32) * inv_best).astype(np.float32)
+
+        prep_cv = cal_mod.prepare_records(all_recs, None, oof_logits=cv_map)
+        cv_res = cal_mod.score_records(prep_cv, all_idx, cand, neg_intervals)
+        pb_stats: dict[str, Any] | None = None
+        if has_base:
+            c_rows = _eval_per_video_metrics(prep_cv, cand, neg_intervals, cal_mod)
+            b_rows = _eval_per_video_metrics(baseline_prepared, cand, neg_intervals, cal_mod)
+            pb_stats = paired_bootstrap_compare(
+                np.array([r["gt"] for r in c_rows], dtype=np.float64),
+                np.array([r["abs_err"] for r in b_rows], dtype=np.float64),
+                np.array([r["abs_err"] for r in c_rows], dtype=np.float64),
+                np.array([r["neg_fp"] for r in b_rows], dtype=np.float64),
+                np.array([r["neg_fp"] for r in c_rows], dtype=np.float64),
+                n_bootstrap=n_bootstrap,
+                seed=seed,
+            )
+
+        best_global_t = max(global_scores, key=lambda x: (x[0], x[1], x[2]))[2]
+        median_fold_t = float(np.median(list(fold_selected_t.values())))
+        out["results"][f"thr_{thr:.2f}"] = {
+            "threshold": round(float(thr), 2),
+            "fold_selected_temperatures": fold_selected_t,
+            "recommended_global_temperature": round(float(best_global_t), 3),
+            "median_fold_temperature": round(median_fold_t, 3),
+            "cv_strict": round(float(cv_res["strict_acc"]), 2),
+            "cv_vol": round(float(cv_res["vol_acc"]), 2),
+            "cv_fp": int(cv_res["negative_fp"]),
+            "paired_bootstrap_vs_baseline": pb_stats,
+            "grid": grid_rows,
+        }
+
+    return out
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)

@@ -625,6 +625,46 @@ class TestTorchStudioEnsembleExport(unittest.TestCase):
             leftovers = [p.name for p in tmp_dir.iterdir() if ".tmp.onnx" in p.name]
             self.assertEqual(leftovers, [])
 
+    def test_logit_temperature_scaling_baked_into_onnx_with_ort_parity(self) -> None:
+        import onnxruntime as ort
+        import torch
+        from train_v20 import StudioModernTcn
+
+        torch.manual_seed(123)
+        folds = [
+            StudioModernTcn(
+                in_ch=DEFAULT_IN_CHANNELS,
+                out_ch=DEFAULT_OUT_CHANNELS,
+                hidden=16,
+                global_gatekeeper=False,
+            ).eval()
+            for _ in range(2)
+        ]
+        temp = 0.40
+        sample = np.random.default_rng(7).normal(0.0, 0.5, size=(1, 32, DEFAULT_IN_CHANNELS)).astype(np.float32)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            p_raw = Path(tmp) / "raw.onnx"
+            p_scaled = Path(tmp) / "scaled.onnx"
+            res_raw = export_fused_ensemble_onnx(
+                folds, p_raw, mode="logit_avg", verify=True, verify_lengths=(32,), logit_temperature=1.0
+            )
+            res_scaled = export_fused_ensemble_onnx(
+                folds, p_scaled, mode="logit_avg", verify=True, verify_lengths=(32,), logit_temperature=temp
+            )
+            self.assertEqual(res_raw["logit_temperature"], 1.0)
+            self.assertAlmostEqual(res_scaled["logit_temperature"], temp, places=6)
+
+            out_raw = ort.InferenceSession(str(p_raw), providers=["CPUExecutionProvider"]).run(None, {"features": sample})[0]
+            out_scaled = ort.InferenceSession(str(p_scaled), providers=["CPUExecutionProvider"]).run(None, {"features": sample})[0]
+            expected = np.clip(out_raw / np.float32(temp), -16.0, 16.0)
+            self.assertLessEqual(float(np.max(np.abs(out_scaled - expected))), 1e-4)
+
+        with self.assertRaises(ValueError):
+            StudioEnsembleWrapper(folds, logit_temperature=0.0)
+        with self.assertRaises(ValueError):
+            StudioEnsembleWrapper(folds, logit_temperature=-0.5)
+
 
 if __name__ == "__main__":
     unittest.main()

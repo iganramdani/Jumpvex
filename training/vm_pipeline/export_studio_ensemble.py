@@ -512,6 +512,7 @@ if HAS_TORCH:
             weights: Sequence[float] | None = None,
             mode: str = "logit_avg",
             export_clip_gate: bool = False,
+            logit_temperature: float = 1.0,
         ) -> None:
             super().__init__()
             if mode not in VALID_MODES:
@@ -522,8 +523,11 @@ if HAS_TORCH:
                 raise ValueError(
                     "export_clip_gate=True requires all fold models to have global_gatekeeper enabled"
                 )
+            if not math.isfinite(logit_temperature) or logit_temperature <= 0.0:
+                raise ValueError(f"logit_temperature must be a positive finite number, got {logit_temperature}")
             self.mode = mode
             self.export_clip_gate = bool(export_clip_gate)
+            self.logit_temperature = float(logit_temperature)
             self.models = _nn.ModuleList()
             for model in model_list:
                 model.eval()
@@ -560,6 +564,8 @@ if HAS_TORCH:
                     term = safe_logits * self.fold_weights[idx]
                     fused = term if fused is None else (fused + term)
                 assert fused is not None
+                if self.logit_temperature != 1.0:
+                    fused = fused / self.logit_temperature
                 out_logits = fused.clamp(-LOGIT_CLIP_LIMIT, LOGIT_CLIP_LIMIT)
                 if self.export_clip_gate:
                     assert gate_prob_sum is not None
@@ -590,6 +596,8 @@ if HAS_TORCH:
             assert prob_sum is not None
             clamped_p = prob_sum.clamp(min=PROB_EPS, max=1.0 - PROB_EPS)
             out_logits = _torch.log(clamped_p / (1.0 - clamped_p))
+            if self.logit_temperature != 1.0:
+                out_logits = (out_logits / self.logit_temperature).clamp(-LOGIT_CLIP_LIMIT, LOGIT_CLIP_LIMIT)
             if self.export_clip_gate:
                 assert gate_prob_sum is not None
                 return out_logits, gate_prob_sum.clamp(0.0, 1.0)
@@ -809,6 +817,7 @@ def export_fused_ensemble_onnx(
     max_diff: float = DEFAULT_MAX_PARITY_DIFF,
     verify_lengths: Sequence[int] = DEFAULT_VERIFY_LENGTHS,
     export_clip_gate: bool | None = None,
+    logit_temperature: float = 1.0,
 ) -> dict[str, Any]:
     """Export K Studio fold models into a single ONNX opset-17 graph and verify budget.
 
@@ -827,6 +836,7 @@ def export_fused_ensemble_onnx(
         weights=weights,
         mode=mode,
         export_clip_gate=effective_clip_gate,
+        logit_temperature=float(logit_temperature),
     ).cpu().eval()
 
     if in_ch is None:
@@ -867,6 +877,7 @@ def export_fused_ensemble_onnx(
         "out_ch": expected_out_ch,
         "output_names": out_names,
         "has_clip_gate": effective_clip_gate,
+        "logit_temperature": float(logit_temperature),
         "opset_version": int(opset_version),
     }
 
@@ -1110,6 +1121,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Optional JSON config file (e.g. active_config.json) providing StudioMultiScaleGru hyperparameters",
     )
     parser.add_argument(
+        "--temperature",
+        type=float,
+        default=1.0,
+        help="Optional post-hoc logit temperature T > 0 baked into ONNX output as logits / T (default: 1.0)",
+    )
+    parser.add_argument(
         "--gate-bias-scale",
         type=float,
         default=None,
@@ -1136,6 +1153,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         not math.isfinite(args.gate_bias_scale) or args.gate_bias_scale < 0.0
     ):
         parser.error("--gate-bias-scale must be a finite number >= 0.0")
+    if not math.isfinite(args.temperature) or args.temperature <= 0.0:
+        parser.error("--temperature must be a positive finite number")
 
     cli_config: dict[str, Any] | None = None
     if args.config is not None:
@@ -1212,6 +1231,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             verify=not args.no_verify,
             max_mb=args.max_mb,
             max_diff=args.max_diff,
+            logit_temperature=args.temperature,
         )
         report["export"] = export_summary
         ver = export_summary.get("verification") or {}
@@ -1220,7 +1240,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         diff_str = f", max_abs_diff={max_abs_diff:.2e}" if max_abs_diff is not None else ""
         print(
             f"[ensemble] Exported fused ONNX ({export_summary['num_models']} folds, "
-            f"mode={export_summary['mode']}, opset={export_summary['opset_version']}): "
+            f"mode={export_summary['mode']}, T={export_summary['logit_temperature']:.3f}, opset={export_summary['opset_version']}): "
             f"{args.out} ({size_mb:.3f} MB{diff_str})",
             flush=True,
         )
