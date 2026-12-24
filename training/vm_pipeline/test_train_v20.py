@@ -2544,5 +2544,99 @@ class DensityHeadExp089aTests(unittest.TestCase):
                       use_density_head=True, density_ot_weight=0.1)
 
 
+    def test_moderntcn_density_head_both_variants_default_off_and_forward(self):
+        sig = inspect.signature(v20.StudioModernTcn.__init__).parameters
+        self.assertIs(sig['use_density_head'].default, False)
+        x = torch.randn(2, 24, v20.NUM_CHANNELS)
+        for use_top_gru in (False, True):
+            with self.subTest(use_top_gru=use_top_gru):
+                torch.manual_seed(10 + int(use_top_gru))
+                off = v20.StudioModernTcn(hidden=16, use_top_gru=use_top_gru).eval()
+                on = v20.StudioModernTcn(
+                    hidden=16, use_top_gru=use_top_gru, use_density_head=True).eval()
+                off_keys, on_keys = set(off.state_dict()), set(on.state_dict())
+                self.assertFalse(off.use_density_head)
+                self.assertIsNone(off.density_head)
+                self.assertEqual([k for k in off_keys if 'density_head' in k], [])
+                self.assertEqual(on_keys - off_keys,
+                                 {'density_head.weight', 'density_head.bias'})
+                self.assertEqual(off_keys - on_keys, set())
+                self.assertEqual(tuple(on.density_head.weight.shape), (1, 16))
+                v20.StudioModernTcn(
+                    hidden=16, use_top_gru=use_top_gru).load_state_dict(
+                        off.state_dict(), strict=True)
+                with self.assertRaises(RuntimeError):
+                    v20.StudioModernTcn(
+                        hidden=16, use_top_gru=use_top_gru).load_state_dict(
+                            on.state_dict(), strict=True)
+                with torch.no_grad():
+                    logits = on(x)
+                    logits2, density = on(x, return_density=True)
+                    logits3, density3 = on.forward_with_aux(x)
+                    self.assertIsInstance(logits, torch.Tensor)
+                    self.assertEqual(tuple(logits.shape), (2, 24, 19))
+                    self.assertTrue(torch.allclose(logits, logits2))
+                    self.assertTrue(torch.allclose(logits, logits3))
+                    self.assertEqual(tuple(density.shape), (2, 24, 1))
+                    self.assertTrue(bool((density >= 0).all()))
+                    self.assertTrue(torch.allclose(density, density3))
+                    self.assertLess(float(density.mean()), 0.2)
+                    self.assertEqual(len(on.forward_with_shuffle(x)), 2)
+                    self.assertEqual(
+                        len(on.forward_with_shuffle(x, return_density=True)), 3)
+                    self.assertEqual(
+                        len(on.forward_with_shuffle(x, return_embed=True)), 3)
+                    self.assertEqual(len(on.forward_with_shuffle(
+                        x, return_embed=True, return_density=True)), 4)
+                with self.assertRaisesRegex(ValueError, 'use_density_head=False'):
+                    off(x, return_density=True)
+                with self.assertRaisesRegex(ValueError, 'use_density_head=False'):
+                    off.forward_with_aux(x)
+
+    def test_train_smoke_moderntcn_density_updates_head_both_arches(self):
+        import io
+        from contextlib import redirect_stdout
+        rec_pos = EmRelabelExp088aTests._positive_record()
+        rec_neg = EmRelabelExp088aTests._positive_record(name='neg.mp4', gt=0)
+        for studio_arch in ('v22_moderntcn', 'v22_moderntcn_gru'):
+            for loss_mode in ('legacy', 'clean4'):
+                with self.subTest(studio_arch=studio_arch, loss_mode=loss_mode):
+                    # train() seeds torch before constructing StudioModernTcn.
+                    torch.manual_seed(42)
+                    init = v20.StudioModernTcn(
+                        hidden=16,
+                        use_top_gru=(studio_arch == 'v22_moderntcn_gru'),
+                        use_density_head=True,
+                    )
+                    w0 = init.density_head.weight.detach().clone()
+                    b0 = init.density_head.bias.detach().clone()
+                    buf = io.StringIO()
+                    with redirect_stdout(buf):
+                        _, studio, _, _ = v20.train(
+                            [rec_pos, rec_neg], epochs=1, batch_size=2,
+                            device='cpu', val_records=[rec_pos, rec_neg],
+                            studio_only=True, studio_arch=studio_arch,
+                            studio_hidden=16, warmup_epochs=0, use_ema=False,
+                            loss_mode=loss_mode, use_density_head=True,
+                            density_ot_weight=0.1, density_count_weight=0.5)
+                    self.assertIsInstance(studio, v20.StudioModernTcn)
+                    self.assertEqual(
+                        studio.use_top_gru, studio_arch == 'v22_moderntcn_gru')
+                    self.assertIn('[exp-089a] density OT loss ON', buf.getvalue())
+                    self.assertIn('density=', buf.getvalue())
+                    self.assertTrue(studio.use_density_head)
+                    self.assertIn('density_head.weight', studio.state_dict())
+                    self.assertFalse(torch.allclose(
+                        studio.density_head.weight.detach(), w0))
+                    self.assertFalse(torch.allclose(
+                        studio.density_head.bias.detach(), b0))
+                    with torch.no_grad():
+                        logits, density = studio(
+                            torch.randn(1, 32, v20.NUM_CHANNELS),
+                            return_density=True)
+                    self.assertEqual(tuple(logits.shape), (1, 32, 19))
+                    self.assertTrue(bool((density >= 0).all()))
+
+
 if __name__ == '__main__':
     unittest.main()

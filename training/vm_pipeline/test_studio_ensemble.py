@@ -28,6 +28,7 @@ from export_studio_ensemble import (
     combine_fold_logits,
     combine_fold_probs,
     export_fused_ensemble_onnx,
+    infer_moderntcn_arch_from_state_dict,
     infer_studio_arch_from_state_dict,
     load_studio_fold_model,
     main,
@@ -793,6 +794,154 @@ class TestDensityHeadEnsembleExport(unittest.TestCase):
             graph_names.extend(v.name for v in onnx_model.graph.value_info)
             density_names = [n for n in graph_names if "density_head" in n]
             self.assertEqual(density_names, [])
+
+
+    def test_moderntcn_density_checkpoint_export_both_variants_stripped(self) -> None:
+        import torch
+        from train_v20 import StudioModernTcn
+
+        try:
+            import onnx
+        except ImportError:
+            self.skipTest("onnx not installed")
+
+        sample = torch.randn(1, 32, DEFAULT_IN_CHANNELS, dtype=torch.float32)
+        for studio_arch in ("v22_moderntcn", "v22_moderntcn_gru"):
+            with self.subTest(studio_arch=studio_arch):
+                use_top_gru = studio_arch == "v22_moderntcn_gru"
+                folds = []
+                for idx in range(2):
+                    torch.manual_seed(100 + idx + (10 if use_top_gru else 0))
+                    folds.append(StudioModernTcn(
+                        in_ch=DEFAULT_IN_CHANNELS,
+                        out_ch=DEFAULT_OUT_CHANNELS,
+                        hidden=32,
+                        use_top_gru=use_top_gru,
+                        use_density_head=True,
+                    ).eval())
+                legacy = StudioModernTcn(
+                    in_ch=DEFAULT_IN_CHANNELS,
+                    out_ch=DEFAULT_OUT_CHANNELS,
+                    hidden=32,
+                    use_top_gru=use_top_gru,
+                ).eval()
+                self.assertEqual(
+                    [k for k in legacy.state_dict() if "density_head" in k], [])
+                self.assertIs(
+                    infer_moderntcn_arch_from_state_dict(
+                        legacy.state_dict(), {"studio_arch": studio_arch}
+                    )["use_density_head"],
+                    False,
+                )
+                self.assertIs(
+                    infer_moderntcn_arch_from_state_dict(
+                        folds[0].state_dict(), {"studio_arch": studio_arch}
+                    )["use_density_head"],
+                    True,
+                )
+                # A config declaring density for a legacy checkpoint without
+                # density keys still constructs legacy for strict loading.
+                self.assertIs(
+                    infer_moderntcn_arch_from_state_dict(
+                        legacy.state_dict(),
+                        {"studio_arch": studio_arch, "use_density_head": True},
+                    )["use_density_head"],
+                    False,
+                )
+
+                with tempfile.TemporaryDirectory() as tmp:
+                    tmp_dir = Path(tmp)
+                    p0 = tmp_dir / "moderntcn_fold0.pt"
+                    torch.save(
+                        {
+                            "fold_index": 0,
+                            "studio_state_dict": folds[0].state_dict(),
+                            "model_config": {
+                                "in_ch": DEFAULT_IN_CHANNELS,
+                                "out_ch": DEFAULT_OUT_CHANNELS,
+                                "hidden": 32,
+                                "studio_arch": studio_arch,
+                                "use_top_gru": use_top_gru,
+                                "use_density_head": True,
+                                "density_ot_weight": 0.1,
+                                "density_count_weight": 0.5,
+                            },
+                        },
+                        str(p0),
+                    )
+                    p1 = tmp_dir / "moderntcn_fold1.pt"
+                    torch.save(
+                        {
+                            "arm": "exp089a-moderntcn",
+                            "fold_index": 1,
+                            "studio_state_dict": folds[1].state_dict(),
+                            "hp": {
+                                "studio_arch": studio_arch,
+                                "use_density_head": True,
+                                "density_ot_weight": 0.1,
+                                "density_count_weight": 0.5,
+                            },
+                        },
+                        str(p1),
+                    )
+                    p_bare = tmp_dir / "moderntcn_fold1_bare.pt"
+                    torch.save(folds[1].state_dict(), str(p_bare))
+
+                    for path, ref_model in (
+                        (p0, folds[0]), (p1, folds[1]), (p_bare, folds[1])
+                    ):
+                        reloaded = load_studio_fold_model(path, map_location="cpu")
+                        self.assertIsInstance(reloaded, StudioModernTcn)
+                        self.assertEqual(reloaded.use_top_gru, use_top_gru)
+                        self.assertTrue(reloaded.use_density_head)
+                        self.assertIsNotNone(reloaded.density_head)
+                        with torch.no_grad():
+                            np.testing.assert_allclose(
+                                reloaded(sample).numpy(),
+                                ref_model(sample).numpy(),
+                                atol=1e-6,
+                            )
+                            _, density = reloaded(sample, return_density=True)
+                        self.assertEqual(tuple(density.shape), (1, 32, 1))
+                        self.assertTrue(bool((density >= 0).all()))
+
+                    models = [
+                        load_studio_fold_model(p, map_location="cpu")
+                        for p in (p0, p1)
+                    ]
+                    out_onnx = tmp_dir / f"{studio_arch}_density.onnx"
+                    result = export_fused_ensemble_onnx(
+                        models,
+                        out_onnx,
+                        mode="logit_avg",
+                        opset_version=17,
+                        verify=True,
+                        max_mb=3.0,
+                        max_diff=1e-4,
+                        verify_lengths=(1, 32, 192),
+                    )
+                    self.assertTrue(out_onnx.is_file())
+                    self.assertEqual(result["opset_version"], 17)
+                    ver = result["verification"]
+                    self.assertTrue(
+                        ver["passed"], msg=f"Verification failed: {ver}")
+                    self.assertLessEqual(ver["file_size_mb"], 3.0)
+                    self.assertLessEqual(ver["max_abs_diff"], 1e-4)
+
+                    onnx_model = onnx.load(str(out_onnx))
+                    opsets = {o.domain: o.version for o in onnx_model.opset_import}
+                    self.assertEqual(opsets.get("", opsets.get("ai.onnx")), 17)
+                    graph_names = []
+                    for node in onnx_model.graph.node:
+                        graph_names.append(node.name)
+                        graph_names.extend(node.input)
+                        graph_names.extend(node.output)
+                    graph_names.extend(
+                        init.name for init in onnx_model.graph.initializer)
+                    graph_names.extend(
+                        v.name for v in onnx_model.graph.value_info)
+                    self.assertEqual(
+                        [n for n in graph_names if "density_head" in n], [])
 
 
 if __name__ == "__main__":

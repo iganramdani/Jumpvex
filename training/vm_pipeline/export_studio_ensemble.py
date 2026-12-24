@@ -406,6 +406,11 @@ def infer_moderntcn_arch_from_state_dict(
         "global_gatekeeper": base["global_gatekeeper"],
         "gate_bias_scale": base["gate_bias_scale"],
         "studio_tslib_enhance": base["studio_tslib_enhance"],
+        # exp-089a: construct StudioModernTcn with its training-only density
+        # head iff checkpoint keys prove it exists, enabling strict load.
+        # Default forward() does not use it, so ONNX tracing strips all
+        # density_head nodes/initializers for both ModernTCN variants.
+        "use_density_head": base["use_density_head"],
     }
 
 

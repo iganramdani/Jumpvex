@@ -927,6 +927,7 @@ class StudioModernTcn(nn.Module):
         global_gatekeeper: bool = False,
         gate_bias_scale: float = 0.0,
         studio_tslib_enhance: bool = False,
+        use_density_head: bool = False,
     ):
         super().__init__()
         if hidden < 8 or (hidden % 2) != 0:
@@ -1009,6 +1010,16 @@ class StudioModernTcn(nn.Module):
             )
         else:
             self.tslib_enhancer = None
+        # exp-089a auxiliary 1D density head (training-only, default OFF so
+        # legacy StudioModernTcn state-dicts load strict with zero extra
+        # keys). Default forward() never uses it, so ONNX export strips it.
+        self.use_density_head = bool(use_density_head)
+        if self.use_density_head:
+            self.density_head = nn.Linear(hidden, 1)
+            nn.init.normal_(self.density_head.weight, mean=0.0, std=0.01)
+            nn.init.constant_(self.density_head.bias, -3.0)
+        else:
+            self.density_head = None
 
     def encode_sequence(self, features: torch.Tensor) -> torch.Tensor:
         clean = torch.nan_to_num(features, nan=0.0, posinf=8.0, neginf=-8.0)
@@ -1026,7 +1037,17 @@ class StudioModernTcn(nn.Module):
             h = self.tslib_enhancer(normed, h)
         return h
 
-    def forward_with_shuffle(self, features: torch.Tensor, return_embed: bool = False):
+    def _density_from_hidden(self, h_fused: torch.Tensor) -> torch.Tensor:
+        """Non-negative per-frame jump density d_t >= 0, shape [B, T, 1] (exp-089a)."""
+        if self.density_head is None:
+            raise ValueError(
+                'density output requested but use_density_head=False; '
+                'construct StudioModernTcn(use_density_head=True) to enable it'
+            )
+        return F.softplus(self.density_head(h_fused))
+
+    def forward_with_shuffle(self, features: torch.Tensor, return_embed: bool = False,
+                             return_density: bool = False):
         h_fused = self.encode_sequence(features)
         raw_logits = self.head(self.head_drop(h_fused))
         if not torch.jit.is_tracing():
@@ -1060,13 +1081,30 @@ class StudioModernTcn(nn.Module):
                     logits = torch.cat([logits[..., :3] + gate_bias, logits[..., 3:]], dim=-1)
         elif not torch.jit.is_tracing():
             self._last_clip_gate_logit = None
+        if return_density:
+            density = self._density_from_hidden(h_fused)
+            if return_embed:
+                return logits, shuffle_logits, h_fused, density
+            return logits, shuffle_logits, density
         if return_embed:
             return logits, shuffle_logits, h_fused
         return logits, shuffle_logits
 
-    def forward(self, features: torch.Tensor) -> torch.Tensor:
+    def forward(self, features: torch.Tensor, return_density: bool = False):
+        """Default forward is unchanged ([B, T, out_ch] logits only, ONNX contract).
+
+        With return_density=True (training only, requires use_density_head=True)
+        returns (logits, density) where density is [B, T, 1] and >= 0.
+        """
+        if return_density:
+            logits, _, density = self.forward_with_shuffle(features, return_density=True)
+            return logits, density
         logits, _ = self.forward_with_shuffle(features)
         return logits
+
+    def forward_with_aux(self, features: torch.Tensor):
+        """Return (logits, density) for exp-089a training; never used by ONNX export."""
+        return self.forward(features, return_density=True)
 
     @torch.no_grad()
     def forward_diagnostics(self, features: torch.Tensor) -> dict:
@@ -3004,10 +3042,11 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
     if float(density_ot_weight) > 0.0 and not bool(use_density_head):
         print('[exp-089a] WARNING: density_ot_weight > 0 but use_density_head=False; '
               'density OT loss disabled', flush=True)
-    if bool(use_density_head) and (live_only or studio_arch in ('v18', 'v22_moderntcn', 'v22_moderntcn_gru')):
+    if bool(use_density_head) and (live_only or studio_arch == 'v18'):
         raise ValueError(
-            'use_density_head=True requires StudioMultiScaleGru '
-            f"(studio_arch v20/v21_glu), got studio_arch={studio_arch!r} live_only={live_only}"
+            'use_density_head=True requires StudioMultiScaleGru or StudioModernTcn '
+            f"(studio_arch v20/v21_glu/v22_moderntcn/v22_moderntcn_gru), "
+            f"got studio_arch={studio_arch!r} live_only={live_only}"
         )
     if density_active:
         print(f'[exp-089a] density OT loss ON weight={float(density_ot_weight):.4f} '
@@ -3114,6 +3153,7 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
             global_gatekeeper=bool(global_gatekeeper),
             gate_bias_scale=float(gate_bias_scale),
             studio_tslib_enhance=bool(studio_tslib_enhance),
+            use_density_head=bool(use_density_head),
         ).to(device)
     else:
         hid = int(studio_hidden)
