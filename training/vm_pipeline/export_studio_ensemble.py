@@ -405,6 +405,7 @@ def infer_moderntcn_arch_from_state_dict(
         "global_gatekeeper": base["global_gatekeeper"],
         "gate_bias_scale": base["gate_bias_scale"],
         "studio_tslib_enhance": base["studio_tslib_enhance"],
+        "use_missing_ch19_emb": base["use_missing_ch19_emb"],
     }
 
 

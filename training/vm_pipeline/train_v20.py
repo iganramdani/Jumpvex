@@ -901,6 +901,7 @@ class StudioModernTcn(nn.Module):
         global_gatekeeper: bool = False,
         gate_bias_scale: float = 0.0,
         studio_tslib_enhance: bool = False,
+        use_missing_ch19_emb: bool = False,
     ):
         super().__init__()
         if hidden < 8 or (hidden % 2) != 0:
@@ -926,6 +927,13 @@ class StudioModernTcn(nn.Module):
         self.global_gatekeeper = bool(global_gatekeeper)
         self.gate_bias_scale = float(gate_bias_scale)
         self.studio_tslib_enhance = bool(studio_tslib_enhance)
+        self.use_missing_ch19_emb = bool(use_missing_ch19_emb)
+        if self.use_missing_ch19_emb:
+            self.missing_ch19_val = nn.Parameter(torch.zeros(1, 1, 1))
+            self.missing_ch19_stem_bias = nn.Parameter(torch.zeros(1, 1, hidden))
+        else:
+            self.missing_ch19_val = None
+            self.missing_ch19_stem_bias = None
         self._last_raw_logits = None
         self._last_clip_gate_logit = None
 
@@ -986,10 +994,18 @@ class StudioModernTcn(nn.Module):
 
     def encode_sequence(self, features: torch.Tensor) -> torch.Tensor:
         clean = torch.nan_to_num(features, nan=0.0, posinf=8.0, neginf=-8.0)
+        missing_mask = None
+        if self.use_missing_ch19_emb and clean.shape[-1] >= 20:
+            has_ch19 = (clean[:, :, 19:20].abs().amax(dim=1, keepdim=True) > 1e-4).to(clean.dtype)
+            missing_mask = 1.0 - has_ch19
+            ch19 = has_ch19 * clean[:, :, 19:20] + missing_mask * self.missing_ch19_val
+            clean = torch.cat([clean[:, :, :19], ch19, clean[:, :, 20:]], dim=-1)
         normed = ((clean - self.norm_mean) / self.norm_std.clamp(min=1e-4)).clamp(-8.0, 8.0) * self.channel_mask
         coup = StudioMultiScaleGru._kinematic_coupling(normed, extended_lags=False)
         enriched = torch.cat([normed, coup], dim=-1)
         h = F.gelu(self.stem_norm(self.stem(enriched)))
+        if missing_mask is not None:
+            h = h + missing_mask * self.missing_ch19_stem_bias
         for block in self.blocks:
             h = block(h)
         if self.top_gru is not None and self.top_gru_scale is not None:
@@ -2648,8 +2664,8 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
           use_missing_ch19_emb=False, ch19_bout_drop_prob=0.0, ch19_distill_weight=0.0):
     if studio_only and live_only:
         raise ValueError('Cannot set both studio_only and live_only')
-    if bool(use_missing_ch19_emb) and studio_arch not in ('v20', 'v21_glu'):
-        raise ValueError('use_missing_ch19_emb is implemented for StudioMultiScaleGru (v20/v21_glu) only')
+    if bool(use_missing_ch19_emb) and studio_arch not in ('v20', 'v21_glu', 'v22_moderntcn', 'v22_moderntcn_gru'):
+        raise ValueError('use_missing_ch19_emb is implemented for StudioMultiScaleGru/StudioModernTcn only')
     if not (0.0 <= float(ch19_bout_drop_prob) <= 1.0):
         raise ValueError('ch19_bout_drop_prob must be in [0.0, 1.0]')
     if float(ch19_distill_weight) < 0.0:
@@ -2736,6 +2752,7 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
             global_gatekeeper=bool(global_gatekeeper),
             gate_bias_scale=float(gate_bias_scale),
             studio_tslib_enhance=bool(studio_tslib_enhance),
+            use_missing_ch19_emb=bool(use_missing_ch19_emb),
         ).to(device)
     else:
         hid = int(studio_hidden)

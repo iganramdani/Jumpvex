@@ -739,5 +739,62 @@ class TestTorchStudioEnsembleExport(unittest.TestCase):
                     self.assertLessEqual(float(np.max(np.abs(actual - expected))), 1e-4)
 
 
+    def test_moderntcn_missing_ch19_emb_and_onnx_parity(self):
+        import onnxruntime as ort
+        import torch
+        from export_studio_ensemble import infer_moderntcn_arch_from_state_dict
+        from train_v20 import StudioModernTcn
+
+        legacy = StudioModernTcn(hidden=64, use_top_gru=True).eval()
+        enabled = StudioModernTcn(hidden=64, use_top_gru=True, use_missing_ch19_emb=True).eval()
+        self.assertEqual(
+            set(enabled.state_dict()) - set(legacy.state_dict()),
+            {"missing_ch19_val", "missing_ch19_stem_bias"},
+        )
+        StudioModernTcn(hidden=64, use_top_gru=True).load_state_dict(legacy.state_dict(), strict=True)
+        inferred = infer_moderntcn_arch_from_state_dict(enabled.state_dict(), {"studio_arch": "v22_moderntcn_gru"})
+        self.assertTrue(inferred["use_missing_ch19_emb"])
+
+        folds = [
+            StudioModernTcn(hidden=64, use_top_gru=True, use_missing_ch19_emb=True).eval()
+            for _ in range(5)
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            ckpt = Path(tmp) / "fold0_v22.pt"
+            torch.save(
+                {
+                    "studio_state_dict": folds[0].state_dict(),
+                    "model_config": {"studio_arch": "v22_moderntcn_gru", "use_missing_ch19_emb": True},
+                },
+                ckpt,
+            )
+            loaded = load_studio_fold_model(ckpt)
+            self.assertTrue(loaded.use_missing_ch19_emb)
+            out = Path(tmp) / "v22_missing_ch19.onnx"
+            result = export_fused_ensemble_onnx(
+                folds,
+                out,
+                mode="logit_avg",
+                verify=True,
+                verify_lengths=(10, 47, 180),
+                logit_temperature=0.40,
+            )
+            self.assertLess(out.stat().st_size, 3 * 1024 * 1024)
+            self.assertEqual(result["opset_version"], 17)
+            session = ort.InferenceSession(str(out), providers=["CPUExecutionProvider"])
+            wrapper = StudioEnsembleWrapper(folds, mode="logit_avg", logit_temperature=0.40).eval()
+            rng = np.random.default_rng(88)
+            for length in (10, 47, 180):
+                for zero_ch19 in (False, True):
+                    sample = rng.normal(0.0, 0.5, size=(1, length, DEFAULT_IN_CHANNELS)).astype(np.float32)
+                    if zero_ch19:
+                        sample[:, :, 19] = 0.0
+                    else:
+                        sample[:, :, 19] += 1.0
+                    with torch.no_grad():
+                        expected = wrapper(torch.from_numpy(sample)).numpy()
+                    actual = session.run(None, {"features": sample})[0]
+                    self.assertLessEqual(float(np.max(np.abs(actual - expected))), 1e-4)
+
 if __name__ == "__main__":
     unittest.main()
