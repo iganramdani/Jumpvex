@@ -531,7 +531,7 @@ pub fn hpss_subband_isolate_batch(
     n
 }
 
-/// [P2R-02] Strictly causal batch wrapper over `SubBandHpssState::step` (zero future lookahead),
+/// [P2R-02] Strictly causal batch wrapper over `SubBandHpssRing::step` (zero future lookahead),
 /// matching Android Live `StftAudioEngine` bit-for-bit for Python training `ch16`/`ch17` parity.
 #[allow(clippy::too_many_arguments)]
 pub fn hpss_subband_isolate_causal_batch(
@@ -554,7 +554,7 @@ pub fn hpss_subband_isolate_causal_batch(
     if n == 0 {
         return 0;
     }
-    let mut state = SubBandHpssState::default();
+    let mut state = SubBandHpssRing::default();
     for i in 0..n {
         let out = state.step(
             impact_band[i],

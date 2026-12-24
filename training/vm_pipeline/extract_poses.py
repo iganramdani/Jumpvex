@@ -216,7 +216,7 @@ def hpss_subband_isolate_causal(
     min_whoosh_perc: float = SUBBAND_MIN_WHOOSH_PERC,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """[P2R-02] Strictly causal 9-11 frame HPSS sub-band isolation (zero future lookahead),
-    matching Rust `SubBandHpssState::step` and Android Live `StftAudioEngine` bit-for-bit.
+    matching Rust `SubBandHpssRing::step` and Android Live `StftAudioEngine` bit-for-bit.
     """
     imp_list = [float(v) for v in impact_band]
     who_list = [float(v) for v in whoosh_band]
@@ -242,7 +242,7 @@ def hpss_subband_isolate_causal(
             np.asarray(o_gated, dtype=np.float32),
         )
 
-    # Pure-Python fallback mirroring Rust `SubBandHpssState::step` bit-for-bit
+    # Pure-Python fallback mirroring Rust `SubBandHpssRing::step` bit-for-bit
     out_imp = np.zeros(n, dtype=np.float32)
     out_who = np.zeros(n, dtype=np.float32)
     out_gated = np.zeros(n, dtype=np.float32)
@@ -305,7 +305,7 @@ def compute_audio_200hz_features(
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Compute 200 Hz (5 ms hop) 11-frame HPSS sub-band coincident whip flux & local adaptive MAD Z-score.
 
-    [P2R-02] Defaults to `causal=True` (zero future lookahead): uses causal `SubBandHpssState::step`
+    [P2R-02] Defaults to `causal=True` (zero future lookahead): uses causal `SubBandHpssRing::step`
     isolation and a trailing 2.5 s (500-frame) causal MAD window for both `ch16` (`audioHpssWhipFlux`)
     and `ch17` (`audioLocalMadZ`) to match Android Live serving without training-serving skew.
     """
