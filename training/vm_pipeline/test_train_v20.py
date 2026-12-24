@@ -1,3 +1,6 @@
+import inspect
+import itertools
+import json
 import math
 import sys
 import tempfile
@@ -2106,6 +2109,217 @@ class TrainV20Tests(unittest.TestCase):
         # 4. Live branch falls back to max(eff_nlse_w, eff_preveto_nlse_w) when neg_lse_weight=0.0
         train_src = inspect.getsource(v20.train)
         self.assertIn('eff_live_nlse_w = max(eff_nlse_w, eff_preveto_nlse_w)', train_src)
+
+
+class EmRelabelExp088aTests(unittest.TestCase):
+    """exp-088a count-constrained 1-iter EM/DP pseudo-peak relabeling (default OFF)."""
+
+    @staticmethod
+    def _positive_record(name='pos.mp4', gt=2, t_len=80, centers=(20, 50)):
+        feats = np.zeros((t_len, v20.NUM_CHANNELS), dtype=np.float32)
+        for c in centers:
+            for d, v in ((-1, 0.1), (0, 0.2), (1, 0.1)):
+                if 0 <= c + d < t_len:
+                    feats[c + d, 0] = feats[c + d, 2] = feats[c + d, 3] = v
+        return {'name': name, 'feats': feats, 'ts': np.arange(t_len, dtype=np.int64) * 100,
+                'gt_jumps': gt, 'is_ijrc': 0}
+
+    @staticmethod
+    def _oof_logits(t_len, centers):
+        logits = np.full((t_len, 19), -8.0, dtype=np.float32)
+        for c in centers:
+            logits[c, 0] = 8.0
+            logits[c, 3] = 8.0
+        return logits
+
+    def test_dp_exact_k_gap_and_beats_greedy_trap(self):
+        # Greedy takes t=2 (10) and is then blocked from both 9s (gap=3) -> 10.
+        # Exact DP takes t=0 and t=4 -> 18.
+        score = np.array([9, 0, 10, 0, 9, 0, 0], dtype=np.float64)
+        peaks = v20.select_count_constrained_peaks_dp(score, 2, min_gap_frames=3)
+        self.assertEqual(peaks.tolist(), [0, 4])
+        self.assertEqual(float(score[peaks].sum()), 18.0)
+        self.assertTrue(bool((np.diff(peaks) >= 3).all()))
+
+    def test_dp_matches_brute_force_optimum(self):
+        rng = np.random.default_rng(0)
+        for _ in range(200):
+            t_len = int(rng.integers(1, 16))
+            gap = int(rng.integers(1, 5))
+            k_max = (t_len - 1) // gap + 1
+            k = int(rng.integers(0, k_max + 1))
+            score = rng.integers(-3, 4, size=t_len).astype(np.float64)  # many ties
+            peaks = v20.select_count_constrained_peaks_dp(score, k, min_gap_frames=gap)
+            self.assertEqual(len(peaks), k)
+            if k > 1:
+                self.assertTrue(bool((np.diff(peaks) >= gap).all()))
+            best = max(
+                (float(score[list(c)].sum()) for c in itertools.combinations(range(t_len), k)
+                 if all(c[i + 1] - c[i] >= gap for i in range(k - 1))),
+                default=0.0,
+            )
+            self.assertAlmostEqual(float(score[peaks].sum()) if k else 0.0, best, places=9)
+
+    def test_dp_edge_cases(self):
+        self.assertEqual(v20.select_count_constrained_peaks_dp([1.0, 2.0], 0).tolist(), [])
+        with self.assertRaisesRegex(ValueError, 'infeasible'):
+            v20.select_count_constrained_peaks_dp(np.zeros(5), 3, min_gap_frames=3)  # needs T>=7
+        with self.assertRaisesRegex(ValueError, 'min_gap_frames'):
+            v20.select_count_constrained_peaks_dp(np.zeros(5), 1, min_gap_frames=0)
+        # Non-finite scores never crash exact-K selection.
+        messy = np.array([np.nan, np.inf, 0.0, -np.inf, 1.0, 0.0, 0.5])
+        peaks = v20.select_count_constrained_peaks_dp(messy, 2, min_gap_frames=3)
+        self.assertEqual(len(peaks), 2)
+        self.assertEqual(int(peaks[0]), 1)  # +Inf sanitized to very positive
+        # Large case from the brief: T=1500, K=300 stays exact and gap-valid.
+        big = v20.select_count_constrained_peaks_dp(
+            np.random.default_rng(1).random(1500), 300, min_gap_frames=3)
+        self.assertEqual(len(big), 300)
+        self.assertTrue(bool((np.diff(big) >= 3).all()))
+
+    def test_gaussian_pseudo_targets_match_existing_builder(self):
+        rec = self._positive_record()
+        original = v20.build_count_calibrated_targets(rec)
+        self.assertEqual(np.flatnonzero(original[:, 0] == 1.0).tolist(), [20, 50])
+        pseudo = v20.build_em_pseudo_peak_targets(rec['feats'], [20, 50], is_ijrc=False)
+        self.assertTrue(np.array_equal(original, pseudo))
+        # Discrete Gaussian shoulders (0.45, 1.0, 0.45) on ch0..2, active ch3 +-15.
+        self.assertEqual(pseudo[19, 0], np.float32(0.45))
+        self.assertEqual(pseudo[21, 2], np.float32(0.45))
+        self.assertEqual(float(pseudo[5, 3]), 1.0)
+        self.assertEqual(float(pseudo[4, 3]), 0.0)
+
+    def test_negative_record_never_relabeled(self):
+        rec = self._positive_record(name='neg.mp4', gt=0)
+        hot = np.full((80, 19), 8.0, dtype=np.float32)  # mock OOF screams jumps
+        _, y, _, _ = v20.make_windows(
+            [rec], length=80, stride=80,
+            em_oof_logits_map={'neg.mp4': hot}, em_relabel_blend=1.0)
+        self.assertEqual(float(y.abs().max()), 0.0)
+        targets = np.zeros((80, 19), dtype=np.float32)
+        out = v20.apply_em_relabel_to_targets(targets, rec, rec['feats'], hot, blend=1.0)
+        self.assertIs(out, targets)
+
+    def test_missing_mismatched_and_infeasible_fall_back_to_original(self):
+        rec = self._positive_record()
+        base = v20.make_windows([rec], length=80, stride=80)[1].numpy()
+        logits = self._oof_logits(80, (30, 60))
+        for oof_map in ({'other.mp4': logits}, {'pos.mp4': logits[:40]}):
+            y = v20.make_windows([rec], length=80, stride=80,
+                                 em_oof_logits_map=oof_map, em_relabel_blend=1.0)[1].numpy()
+            self.assertTrue(np.array_equal(y, base))
+        # Infeasible exact-K: gt=40, gap=3 needs T>=118 > 80.
+        crowded = self._positive_record(gt=40)
+        crowded_base = v20.make_windows([crowded], length=80, stride=80)[1].numpy()
+        y = v20.make_windows([crowded], length=80, stride=80,
+                             em_oof_logits_map={'pos.mp4': logits},
+                             em_relabel_blend=1.0, em_min_gap_frames=3)[1].numpy()
+        self.assertTrue(np.array_equal(y, crowded_base))
+
+    def test_blend_zero_is_bit_identical_and_defaults_off(self):
+        rec = self._positive_record()
+        base = v20.make_windows([rec], length=80, stride=80)[1].numpy()
+        off = v20.make_windows(
+            [rec], length=80, stride=80,
+            em_oof_logits_map={'pos.mp4': self._oof_logits(80, (30, 60))},
+            em_relabel_blend=0.0)[1].numpy()
+        self.assertTrue(np.array_equal(off, base))
+        params = inspect.signature(v20.train).parameters
+        self.assertIsNone(params['em_relabel_oof_dir'].default)
+        self.assertEqual(float(params['em_relabel_blend'].default), 0.0)
+        self.assertEqual(float(params['em_kinematic_alpha'].default), 0.25)
+        self.assertEqual(int(params['em_min_gap_frames'].default), 3)
+        # Zero validation leakage: EM map is wired into exactly one
+        # make_windows call in train() (the train-records call, never val).
+        self.assertEqual(inspect.getsource(v20.train).count('em_oof_logits_map=em_oof_map'), 1)
+
+    def test_blend_semantics(self):
+        rec = self._positive_record()
+        oof_map = {'pos.mp4': self._oof_logits(80, (30, 60))}
+        kw = dict(length=80, stride=80, em_oof_logits_map=oof_map, em_kinematic_alpha=0.0)
+        base = v20.make_windows([rec], length=80, stride=80)[1].numpy()
+        full = v20.make_windows([rec], em_relabel_blend=1.0, **kw)[1].numpy()
+        half = v20.make_windows([rec], em_relabel_blend=0.5, **kw)[1].numpy()
+        # Full blend: peaks move to the exact-K DP positions.
+        self.assertEqual(np.flatnonzero(full[0, :, 0] == 1.0).tolist(), [30, 60])
+        # Half blend is the exact midpoint over all channels.
+        self.assertTrue(np.array_equal(half, 0.5 * base + 0.5 * full))
+        # 0.7 blend: 70% DP peak, 30% residual heuristic peak.
+        y70 = v20.make_windows([rec], em_relabel_blend=0.7, **kw)[1].numpy()
+        self.assertAlmostEqual(float(y70[0, 30, 0]), 0.7, places=6)
+        self.assertAlmostEqual(float(y70[0, 20, 0]), 0.3, places=6)
+
+    def test_kinematic_alpha_prior(self):
+        rec = self._positive_record()  # kinematic bumps at 20 and 50
+        flat_oof = np.full((80, 19), -8.0, dtype=np.float32)
+        targets = v20.build_count_calibrated_targets(rec)
+        kin_only = v20.apply_em_relabel_to_targets(
+            targets, rec, rec['feats'], flat_oof, blend=1.0, kinematic_alpha=1.0)
+        self.assertEqual(np.flatnonzero(kin_only[:, 0] == 1.0).tolist(), [20, 50])
+        # Pure flat OOF: constant score, ties resolve to earliest gap-spaced peaks.
+        oof_only = v20.apply_em_relabel_to_targets(
+            targets, rec, rec['feats'], flat_oof, blend=1.0, kinematic_alpha=0.0)
+        self.assertEqual(np.flatnonzero(oof_only[:, 0] == 1.0).tolist(), [0, 3])
+
+    def test_oof_dir_loading(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            np.savez_compressed(root / 'oof_fold_0.npz', **{'a.mp4': self._oof_logits(10, (3,))})
+            np.savez_compressed(root / 'oof_fold_1.npz', **{'b.mp4': self._oof_logits(12, (4,))})
+            np.savez_compressed(root / 'oof_studio_scores_v20.npz',
+                                **{'merged.mp4': self._oof_logits(10, (3,))})
+            loaded = v20.load_em_relabel_oof_map(root)
+            self.assertEqual(sorted(loaded), ['a.mp4', 'b.mp4'])  # fold shards preferred
+            self.assertEqual(loaded['a.mp4'].shape, (10, 19))
+            single = v20.load_em_relabel_oof_map(root / 'oof_studio_scores_v20.npz')
+            self.assertEqual(sorted(single), ['merged.mp4'])
+            self.assertEqual(v20.load_em_relabel_oof_map(root / 'does_not_exist'), {})
+            self.assertEqual(v20.load_em_relabel_oof_map(None), {})
+
+    def test_runner_plumbing_defaults_off_and_overrides(self):
+        import jvx_train_runner as runner
+        cfg_path = Path(__file__).resolve().parents[1] / 'configs' / 'active_config.json'
+        raw_cfg = json.loads(cfg_path.read_text(encoding='utf-8'))
+        hp = runner.extract_hp_from_config(raw_cfg)  # active_config has no em_* keys
+        self.assertIsNone(hp['em_relabel_oof_dir'])
+        self.assertEqual(hp['em_relabel_blend'], 0.0)
+        self.assertEqual(hp['em_kinematic_alpha'], 0.25)
+        self.assertEqual(hp['em_min_gap_frames'], 3)
+        raw_cfg['training'].update({
+            'em_relabel_oof_dir': '/tmp/exp086a_oof', 'em_relabel_blend': 0.7,
+            'em_kinematic_alpha': 0.1, 'em_min_gap_frames': 5})
+        hp = runner.extract_hp_from_config(raw_cfg)
+        self.assertEqual(hp['em_relabel_oof_dir'], '/tmp/exp086a_oof')
+        self.assertEqual(hp['em_relabel_blend'], 0.7)
+        self.assertEqual(hp['em_kinematic_alpha'], 0.1)
+        self.assertEqual(hp['em_min_gap_frames'], 5)
+        args = runner.parse_args(['--exp-id', 'x', '--out-dir', '/tmp/x'])
+        self.assertIsNone(args.em_relabel_oof_dir)
+        self.assertIsNone(args.em_relabel_blend)
+        args = runner.parse_args(['--exp-id', 'x', '--out-dir', '/tmp/x',
+                                  '--em-relabel-oof-dir', '/tmp/oof',
+                                  '--em-relabel-blend', '0.7'])
+        self.assertEqual(str(args.em_relabel_oof_dir), '/tmp/oof')
+        self.assertEqual(args.em_relabel_blend, 0.7)
+
+    def test_train_smoke_with_em_relabeling_on(self):
+        import io
+        from contextlib import redirect_stdout
+        rec_pos = self._positive_record()
+        rec_neg = self._positive_record(name='neg.mp4', gt=0)
+        with tempfile.TemporaryDirectory() as d:
+            np.savez_compressed(
+                Path(d) / 'oof_fold_0.npz',
+                **{'pos.mp4': self._oof_logits(80, (30, 60)),
+                   'neg.mp4': np.full((80, 19), 8.0, dtype=np.float32)})
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                _, studio, _, _ = v20.train(
+                    [rec_pos, rec_neg], epochs=1, batch_size=2, device='cpu',
+                    val_records=[rec_pos, rec_neg], studio_only=True, studio_hidden=16,
+                    em_relabel_oof_dir=d, em_relabel_blend=0.7)
+            self.assertIsNotNone(studio)
+            self.assertIn('1/1 positive train records relabeled', buf.getvalue())
 
 
 if __name__ == '__main__':

@@ -382,6 +382,12 @@ def extract_hp_from_config(raw_cfg: dict[str, Any]) -> dict[str, Any]:
         "clean4_count_weight": float(ct.get("clean4_count_weight", 0.35)),
         "clean4_count_delta": float(ct.get("clean4_count_delta", 1.5)),
         "target_signal_mode": str(ct.get("target_signal_mode", "legacy_bilateral")),
+        # exp-088a 1-iter EM/DP pseudo-peak relabeling (default OFF; absent
+        # keys in active_config.json keep legacy targets bit-identical).
+        "em_relabel_oof_dir": (str(ct["em_relabel_oof_dir"]) if ct.get("em_relabel_oof_dir") else None),
+        "em_relabel_blend": float(ct.get("em_relabel_blend", 0.0)),
+        "em_kinematic_alpha": float(ct.get("em_kinematic_alpha", 0.25)),
+        "em_min_gap_frames": int(ct.get("em_min_gap_frames", 3)),
     }
 
 
@@ -407,6 +413,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--device", default="cuda", help="PyTorch device (default: cuda)")
     p.add_argument("--dry-run", action="store_true", help="Validate clean master, 4-Ref audit, zero leaks, and config without training")
     p.add_argument("--skip-xray", action="store_true", help="Skip Post-Train X-Ray v2")
+    p.add_argument("--em-relabel-oof-dir", type=pathlib.Path, default=None,
+                   help="exp-088a: dir of frozen oof_fold_*.npz for 1-iter EM/DP pseudo-peak relabeling (default OFF)")
+    p.add_argument("--em-relabel-blend", type=float, default=None,
+                   help="exp-088a blend in [0,1]: 0=original targets (default), 1=full DP pseudo-peaks")
+    p.add_argument("--em-kinematic-alpha", type=float, default=None,
+                   help="exp-088a kinematic prior weight in DP score (default 0.25)")
+    p.add_argument("--em-min-gap-frames", type=int, default=None,
+                   help="exp-088a minimum DP peak spacing in frames (default 3)")
     return p.parse_args(argv)
 
 
@@ -420,6 +434,28 @@ def main(argv: list[str] | None = None) -> int:
 
     raw_cfg = json.loads(args.config.read_text(encoding="utf-8"))
     hp = extract_hp_from_config(raw_cfg)
+    # exp-088a CLI overrides config; all defaults keep relabeling OFF.
+    if args.em_relabel_oof_dir is not None:
+        hp["em_relabel_oof_dir"] = str(args.em_relabel_oof_dir)
+    if args.em_relabel_blend is not None:
+        hp["em_relabel_blend"] = float(args.em_relabel_blend)
+    if args.em_kinematic_alpha is not None:
+        hp["em_kinematic_alpha"] = float(args.em_kinematic_alpha)
+    if args.em_min_gap_frames is not None:
+        hp["em_min_gap_frames"] = int(args.em_min_gap_frames)
+    if not 0.0 <= hp["em_relabel_blend"] <= 1.0:
+        raise ValueError(f"em_relabel_blend must be in [0.0, 1.0], got {hp['em_relabel_blend']}")
+    if not 0.0 <= hp["em_kinematic_alpha"] <= 1.0:
+        raise ValueError(f"em_kinematic_alpha must be in [0.0, 1.0], got {hp['em_kinematic_alpha']}")
+    if hp["em_min_gap_frames"] < 1:
+        raise ValueError(f"em_min_gap_frames must be >= 1, got {hp['em_min_gap_frames']}")
+    if hp["em_relabel_blend"] > 0.0:
+        print(
+            f"[exp-088a] EM relabel ON blend={hp['em_relabel_blend']:.2f} "
+            f"alpha={hp['em_kinematic_alpha']:.2f} gap={hp['em_min_gap_frames']} "
+            f"oof_dir={hp['em_relabel_oof_dir']}",
+            flush=True,
+        )
     holdout_stems, holdout_ytids = load_holdout_guards(REPO_ROOT)
 
     if args.rebuild_clean_from:

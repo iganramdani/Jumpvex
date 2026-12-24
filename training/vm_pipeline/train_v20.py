@@ -2054,13 +2054,229 @@ def run_masked_motion_ssl_pretrain(model, loader, device, epochs, mask_ratio, lr
     return final_mse
 
 
+# ---------------------------------------------------------------------------
+# exp-088a: count-constrained 1-iteration EM/DP pseudo-peak relabeling.
+# Training-target-only (zero inference cost), default OFF: with
+# em_relabel_blend=0.0 or no frozen OOF dir none of these helpers run and
+# targets stay bit-identical to the heuristic builder. Static precomputation
+# before epoch 1 only; validation records are never relabeled.
+# ---------------------------------------------------------------------------
+
+def select_count_constrained_peaks_dp(score_1d, target_count, min_gap_frames=3):
+    """Exact 1D DP: select exactly K indices maximizing sum(score[t_i]).
+
+    Constraint: 0 <= t_1 < t_2 < ... < t_K < T with t_{i+1} - t_i >=
+    min_gap_frames. O(K*T) via a running prefix maximum of the previous DP
+    row, so T=1500, K=300 is milliseconds on CPU. Ties resolve to the
+    earliest indices (deterministic). Non-finite scores are sanitized
+    (NaN/-Inf -> very negative, +Inf -> very positive) so exact-K selection
+    never crashes on frozen OOF artifacts. K=0 returns an empty array;
+    infeasible requests (T < (K-1)*min_gap_frames + 1) raise ValueError.
+    """
+    score = np.asarray(score_1d, dtype=np.float64)
+    if score.ndim != 1:
+        raise ValueError('score_1d must be one-dimensional')
+    k_target = int(target_count)
+    gap = int(min_gap_frames)
+    if gap < 1:
+        raise ValueError('min_gap_frames must be >= 1')
+    if k_target < 0:
+        raise ValueError('target_count must be >= 0')
+    t_len = len(score)
+    if k_target == 0:
+        return np.empty(0, dtype=np.int64)
+    if t_len < (k_target - 1) * gap + 1:
+        raise ValueError(
+            f'infeasible exact-{k_target} selection: T={t_len} < '
+            f'(K-1)*min_gap_frames+1={(k_target - 1) * gap + 1}')
+    s = np.nan_to_num(score, nan=-1e18, posinf=1e18, neginf=-1e18)
+    # f_prev[t] = best total selecting k-1 peaks with the (k-1)-th peak at t.
+    f_prev = s.copy()
+    parents = []  # parents[k-2][t] = index of (k-1)-th peak when k-th is at t
+    for k in range(2, k_target + 1):
+        pref_val = np.maximum.accumulate(f_prev)
+        # Earliest argmax prefix: record positions where the prefix max grows.
+        rec = np.empty(t_len, dtype=bool)
+        rec[0] = True
+        rec[1:] = f_prev[1:] > pref_val[:-1]
+        rec_pos = np.flatnonzero(rec)
+        pref_arg = rec_pos[np.searchsorted(rec_pos, np.arange(t_len), side='right') - 1]
+        f_cur = np.full(t_len, -np.inf, dtype=np.float64)
+        parent = np.full(t_len, -1, dtype=np.int64)
+        lo = (k - 1) * gap  # earliest feasible position of the k-th peak
+        # f_cur[t] = s[t] + max_{u <= t-gap} f_prev[u]
+        f_cur[lo:] = s[lo:] + pref_val[lo - gap:t_len - gap]
+        parent[lo:] = pref_arg[lo - gap:t_len - gap]
+        parents.append(parent)
+        f_prev = f_cur
+    last = int(np.argmax(f_prev))  # first maximum -> earliest last peak on ties
+    peaks = [last]
+    for parent in reversed(parents):
+        last = int(parent[last])
+        peaks.append(last)
+    return np.asarray(peaks[::-1], dtype=np.int64)
+
+
+def build_em_pseudo_peak_targets(feats, peak_indices, is_ijrc=False):
+    """[T, NUM_OUTPUTS] soft targets for DP peaks, mirroring the heuristic builder.
+
+    Same convention as build_count_calibrated_targets (train_v18.py): discrete
+    Gaussian shoulders (-1, 0, +1) = (0.45, 1.0, 0.45) max-combined on ch0 plus
+    bilateral ch1/ch2 (single alternating leg channel for IJRC), ch3 active
+    envelope +-15 frames, kinematic primitive channels gated to active frames.
+    """
+    feats = np.asarray(feats, dtype=np.float32)
+    t_len = len(feats)
+    y = np.zeros((t_len, NUM_OUTPUTS), dtype=np.float32)
+    for idx_p, p in enumerate(np.asarray(peak_indices, dtype=np.int64).tolist()):
+        p = int(p)
+        if not 0 <= p < t_len:
+            continue
+        for dt, val in ((-1, 0.45), (0, 1.0), (1, 0.45)):
+            kk = p + dt
+            if 0 <= kk < t_len:
+                y[kk, 0] = max(y[kk, 0], val)
+                if is_ijrc:
+                    is_right = (feats[p, 4] > 0.0) if abs(feats[p, 4]) > 0.08 else ((idx_p % 2) == 0)
+                    ch_lr = 2 if is_right else 1
+                    y[kk, ch_lr] = max(y[kk, ch_lr], val)
+                else:
+                    y[kk, 1] = max(y[kk, 1], val)
+                    y[kk, 2] = max(y[kk, 2], val)
+        a0, a1 = max(0, p - 15), min(t_len, p + 16)
+        y[a0:a1, 3] = 1.0
+    active_mask = y[:, 3] > 0.5
+    if active_mask.any():
+        y[active_mask, 5] = 1.0
+        y[active_mask, 9] = 1.0
+        y[active_mask, 16] = 1.0
+        cross_mask = active_mask & (feats[:, 11] < -0.10)
+        y[cross_mask, 5] = 0.0
+        y[cross_mask, 6] = 1.0
+        hk_mask = active_mask & (np.maximum(feats[:, 5], feats[:, 6]) > 1.05)
+        y[hk_mask, 9] = 0.0
+        y[hk_mask, 11] = 1.0
+    return y
+
+
+def build_em_relabel_score(feats, oof_logits, is_ijrc=False, kinematic_alpha=0.25):
+    """DP score in [0, 1]: (1-alpha)*OOF jump prob + alpha*kinematic prior.
+
+    OOF probability uses the canonical aggregate_jump_scores aggregation.
+    The kinematic prior is the freestyle_max_ank signal of the target builder
+    (0.45*hip + 0.35*max_ank + 0.10*bilat_ank + 0.10*aud_mad*0.25),
+    max-normalized per video to [0, 1] (monotonic, so peak ordering is
+    preserved exactly; percentile clipping would saturate Gaussian shoulders
+    into ties with the true peak). Non-positive signals map to zeros.
+    alpha=0 is pure OOF, alpha=1 pure kinematic.
+    """
+    logits = np.asarray(oof_logits, dtype=np.float64)
+    if logits.ndim != 2 or logits.shape[1] < 4:
+        raise ValueError('oof_logits must be [T, >=4]')
+    logits = np.nan_to_num(logits, nan=-16.0, posinf=16.0, neginf=-16.0)
+    oof_prob = aggregate_jump_scores(logits, bool(is_ijrc))
+    f = np.nan_to_num(np.asarray(feats, dtype=np.float64), nan=0.0, posinf=8.0, neginf=-8.0)
+    hip, l_ank, r_ank = f[:, 0], f[:, 2], f[:, 3]
+    aud_mad = np.clip(f[:, 17], 0.0, 4.0)
+    kin = (0.45 * hip + 0.35 * np.maximum(l_ank, r_ank)
+           + 0.10 * 0.5 * (l_ank + r_ank) + 0.10 * aud_mad * 0.25)
+    kin_max = float(kin.max()) if len(kin) else 0.0
+    kin_norm = np.clip(kin / kin_max, 0.0, 1.0) if kin_max > 0.0 else np.zeros_like(kin)
+    alpha = min(max(float(kinematic_alpha), 0.0), 1.0)
+    return (1.0 - alpha) * np.clip(oof_prob, 0.0, 1.0) + alpha * kin_norm
+
+
+def apply_em_relabel_to_targets(targets, rec, feats, oof_logits, blend=0.0,
+                                kinematic_alpha=0.25, min_gap_frames=3, forbidden=None):
+    """Blend heuristic targets toward exact-K DP pseudo-peaks, or fall back.
+
+    Returns `targets` itself (bit-identical) when disabled (blend<=0), when
+    gt_jumps == 0 (zero-jump absolute protection: negatives are never
+    relabeled), when the OOF entry is missing or shape/length-mismatched, or
+    when exact-K selection is infeasible or forced into a forbidden negative
+    interval. Otherwise returns (1-blend)*original + blend*pseudo over all
+    channels (blend=1.0 is full DP pseudo-peaks).
+    """
+    b = min(max(float(blend), 0.0), 1.0)
+    gt = int(rec.get('gt_jumps', 0) or 0)
+    if b <= 0.0 or gt <= 0 or oof_logits is None:
+        return targets
+    t_len = len(targets)
+    feats_arr = np.asarray(feats)
+    logits = np.asarray(oof_logits)
+    gap = max(1, int(min_gap_frames))
+    if (feats_arr.ndim != 2 or feats_arr.shape != (t_len, NUM_CHANNELS)
+            or logits.ndim != 2 or logits.shape[0] != t_len or logits.shape[1] < 4
+            or t_len < (gt - 1) * gap + 1):
+        return targets
+    is_ijrc = int(rec.get('is_ijrc') or 0) == 1
+    score = build_em_relabel_score(feats_arr, logits, is_ijrc=is_ijrc,
+                                   kinematic_alpha=kinematic_alpha)
+    forb = None
+    if forbidden is not None:
+        forb_arr = np.asarray(forbidden, dtype=bool)
+        if forb_arr.shape == (t_len,) and forb_arr.any():
+            forb = forb_arr
+            score = score.copy()
+            score[forb] = -1e9  # DP avoids negative intervals unless forced
+    try:
+        peaks = select_count_constrained_peaks_dp(score, gt, min_gap_frames=gap)
+    except ValueError:
+        return targets
+    if forb is not None and bool(forb[peaks].any()):
+        return targets
+    pseudo = build_em_pseudo_peak_targets(feats_arr, peaks, is_ijrc=is_ijrc)
+    return ((1.0 - b) * np.asarray(targets, dtype=np.float32) + b * pseudo).astype(np.float32)
+
+
+def load_em_relabel_oof_map(oof_dir):
+    """Load frozen OOF logits {video_name: [T, NUM_OUTPUTS] float32} for exp-088a.
+
+    Accepts a directory of oof_fold_*.npz shards (preferred; keys are base
+    video names, values full-length Studio logits), a directory containing
+    oof_studio_scores_v20.npz, or a single .npz file. Missing/corrupt sources
+    warn and yield {} so training falls back to original targets. The first
+    occurrence of a video wins (fold shards are disjoint by construction).
+    """
+    if not oof_dir:
+        return {}
+    path = Path(oof_dir)
+    if path.is_file() and path.suffix == '.npz':
+        files = [path]
+    elif path.is_dir():
+        files = sorted(path.glob('oof_fold_*.npz'))
+        if not files and (path / 'oof_studio_scores_v20.npz').is_file():
+            files = [path / 'oof_studio_scores_v20.npz']
+    else:
+        files = []
+    if not files:
+        print(f'[exp-088a] WARNING: no OOF npz found at {path}; '
+              'EM relabeling disabled, original targets kept', flush=True)
+        return {}
+    out = {}
+    for fp in files:
+        try:
+            with np.load(fp, allow_pickle=False) as z:
+                for k in z.files:
+                    if k not in out:
+                        out[k] = np.asarray(z[k], dtype=np.float32)
+        except Exception as exc:
+            print(f'[exp-088a] WARNING: skipping unreadable OOF file {fp}: {exc}', flush=True)
+    print(f'[exp-088a] Loaded frozen OOF logits for {len(out)} videos from {path}', flush=True)
+    return out
+
+
 def make_windows(records, length=192, stride=96, neg_intervals=None,
                  return_hard_neg=False, return_neg_frame_mask=False,
                  return_group_ids=False, groups_map=None,
                  teacher_probs_map=None, return_teacher_probs=False,
-                 jgt_distill_map=None, return_jgt_targets=False, target_signal_mode='legacy_bilateral'):
+                 jgt_distill_map=None, return_jgt_targets=False, target_signal_mode='legacy_bilateral',
+                 em_oof_logits_map=None, em_relabel_blend=0.0,
+                 em_kinematic_alpha=0.25, em_min_gap_frames=3):
     xs, ys, ms, nfs, tps, tms, jgts, positive, hard_neg, gids = [], [], [], [], [], [], [], [], [], []
     group_vocab = {}
+    em_enabled = bool(em_oof_logits_map) and float(em_relabel_blend) > 0.0
+    em_eligible = em_relabeled = 0
     for rec in records:
         feats = np.nan_to_num(np.asarray(rec['feats'], dtype=np.float32), nan=0.0, posinf=8.0, neginf=-8.0)
         if feats.ndim != 2 or feats.shape[1] != NUM_CHANNELS or len(feats) == 0:
@@ -2080,6 +2296,20 @@ def make_windows(records, length=192, stride=96, neg_intervals=None,
                     in_span = (ts_ms >= float(start_ms)) & (ts_ms < float(end_ms))
                     forbidden |= in_span
         targets = np.nan_to_num(build_count_calibrated_targets({**rec, 'feats': feats, 'forbidden_centers': forbidden, 'target_signal_mode': target_signal_mode}), nan=0.0)
+        if em_enabled and not is_zero_gt:
+            # exp-088a 1-iter EM relabeling (train records only; zero-jump
+            # records never reach here, missing OOF entries fall back cleanly).
+            em_eligible += 1
+            cand = em_oof_logits_map.get(str(rec.get('name', '')))
+            if cand is None:
+                cand = em_oof_logits_map.get(base_name)
+            relabeled = apply_em_relabel_to_targets(
+                targets, rec, feats, cand, blend=float(em_relabel_blend),
+                kinematic_alpha=float(em_kinematic_alpha),
+                min_gap_frames=int(em_min_gap_frames), forbidden=forbidden)
+            if relabeled is not targets:
+                em_relabeled += 1
+            targets = relabeled
         targets[forbidden, :4] = 0.0
         neg_frames_rec = np.ones(len(feats), dtype=np.float32) if is_zero_gt else forbidden.astype(np.float32)
         t_rec = None
@@ -2133,6 +2363,11 @@ def make_windows(records, length=192, stride=96, neg_intervals=None,
             positive.append(is_pos)
             hard_neg.append(bool((is_zero_gt or has_forb) and not is_pos))
             gids.append(rec_gid)
+    if em_enabled:
+        print(f'[exp-088a] EM relabel blend={float(em_relabel_blend):.2f} '
+              f'alpha={float(em_kinematic_alpha):.2f} gap={int(em_min_gap_frames)}: '
+              f'{em_relabeled}/{em_eligible} positive train records relabeled '
+              f'({em_eligible - em_relabeled} fallback to original targets)', flush=True)
     if not xs:
         out = [torch.empty(0, length, NUM_CHANNELS), torch.empty(0, length, NUM_OUTPUTS),
                torch.empty(0, length, 1), np.empty(0, bool)]
@@ -2599,13 +2834,30 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
           clean4_hn_weight=1.25, clean4_hn_topk_frac=0.10, clean4_hn_margin=None,
           clean4_count_weight=0.35, clean4_count_delta=1.5,
           live_arch='jvx9', live_hidden=48, live_layers=3,
-          telemetry_dir=None, fold_index=None, win_tier_ids=None, win_tier_weights=None, target_signal_mode='legacy_bilateral'):
+          telemetry_dir=None, fold_index=None, win_tier_ids=None, win_tier_weights=None, target_signal_mode='legacy_bilateral',
+          em_relabel_oof_dir=None, em_relabel_blend=0.0, em_kinematic_alpha=0.25, em_min_gap_frames=3):
     if studio_only and live_only:
         raise ValueError('Cannot set both studio_only and live_only')
+    if not 0.0 <= float(em_relabel_blend) <= 1.0:
+        raise ValueError(f'em_relabel_blend must be in [0.0, 1.0], got {em_relabel_blend}')
+    if not 0.0 <= float(em_kinematic_alpha) <= 1.0:
+        raise ValueError(f'em_kinematic_alpha must be in [0.0, 1.0], got {em_kinematic_alpha}')
+    if int(em_min_gap_frames) < 1:
+        raise ValueError(f'em_min_gap_frames must be >= 1, got {em_min_gap_frames}')
     torch.manual_seed(seed)
     np.random.seed(seed)
     use_distill = (float(distill_alpha) > 0.0) and bool(teacher_probs_map)
     use_jgt = (float(jgt_distill_weight) > 0.0) and bool(jgt_distill_map)
+    # exp-088a: strictly 1-iteration static relabeling of train targets from a
+    # frozen prior OOF run, precomputed here before epoch 1. Default OFF
+    # (blend=0.0 / no dir) loads nothing and leaves targets bit-identical.
+    em_oof_map = None
+    if float(em_relabel_blend) > 0.0:
+        if em_relabel_oof_dir:
+            em_oof_map = load_em_relabel_oof_map(em_relabel_oof_dir) or None
+        else:
+            print('[exp-088a] WARNING: em_relabel_blend > 0 but em_relabel_oof_dir '
+                  'is None; original targets kept', flush=True)
     mw_res = make_windows(
         apply_reviewed_zero_jump_overrides(records),
         neg_intervals=neg_intervals, return_hard_neg=True, return_neg_frame_mask=True,
@@ -2615,6 +2867,10 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
         jgt_distill_map=jgt_distill_map if use_jgt else None,
         return_jgt_targets=use_jgt,
         target_signal_mode=target_signal_mode,
+        em_oof_logits_map=em_oof_map,
+        em_relabel_blend=float(em_relabel_blend),
+        em_kinematic_alpha=float(em_kinematic_alpha),
+        em_min_gap_frames=int(em_min_gap_frames),
     )
     x_raw, y, m, positive, hard_neg, neg_frames, win_group_ids = mw_res[:7]
     _mw_idx = 7
@@ -2743,6 +2999,8 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
 
     vx_raw, vy, vm, vhn, vnf = (None, None, None, None, None)
     if val_records:
+        # Zero validation leakage: exp-088a EM relabeling is never applied to
+        # val_records (no em_* arguments here, defaults are OFF).
         vx_raw, vy, vm, _, vhn, vnf = make_windows(
             apply_reviewed_zero_jump_overrides(val_records),
             neg_intervals=neg_intervals, return_hard_neg=True, return_neg_frame_mask=True,
@@ -3822,6 +4080,14 @@ def main():
     p.add_argument('--live-arch', type=str, default=None, choices=['jvx9', 'jvx10_rglru', 'jvx10_mingru'])
     p.add_argument('--live-hidden', type=int, default=None)
     p.add_argument('--live-layers', type=int, default=None)
+    p.add_argument('--em-relabel-oof-dir', type=Path, default=None,
+                   help='exp-088a: dir of frozen oof_fold_*.npz for 1-iter EM/DP pseudo-peak relabeling (default OFF)')
+    p.add_argument('--em-relabel-blend', type=float, default=None,
+                   help='exp-088a blend in [0,1]: 0=original targets (default), 1=full DP pseudo-peaks')
+    p.add_argument('--em-kinematic-alpha', type=float, default=None,
+                   help='exp-088a kinematic prior weight in DP score (default 0.25)')
+    p.add_argument('--em-min-gap-frames', type=int, default=None,
+                   help='exp-088a minimum DP peak spacing in frames (default 3)')
     args = p.parse_args()
     cfg_model, cfg_train = {}, {}
     if args.config is not None:
@@ -3930,8 +4196,19 @@ def main():
     args.live_arch = str(_pick(args.live_arch, cfg_model, 'live_arch', 'jvx9'))
     args.live_hidden = int(_pick(args.live_hidden, cfg_model, 'live_hidden', 48))
     args.live_layers = int(_pick(args.live_layers, cfg_model, 'live_layers', 3))
+    _em_oof_dir = _pick(args.em_relabel_oof_dir, cfg_train, 'em_relabel_oof_dir', None)
+    args.em_relabel_oof_dir = str(_em_oof_dir) if _em_oof_dir else None
+    args.em_relabel_blend = float(_pick(args.em_relabel_blend, cfg_train, 'em_relabel_blend', 0.0))
+    args.em_kinematic_alpha = float(_pick(args.em_kinematic_alpha, cfg_train, 'em_kinematic_alpha', 0.25))
+    args.em_min_gap_frames = int(_pick(args.em_min_gap_frames, cfg_train, 'em_min_gap_frames', 3))
     if args.extra_max_windows < 0:
         p.error('--extra-max-windows must be >= 0')
+    if not 0.0 <= args.em_relabel_blend <= 1.0:
+        p.error('--em-relabel-blend must be in [0.0, 1.0]')
+    if not 0.0 <= args.em_kinematic_alpha <= 1.0:
+        p.error('--em-kinematic-alpha must be in [0.0, 1.0]')
+    if args.em_min_gap_frames < 1:
+        p.error('--em-min-gap-frames must be >= 1')
     if not (0.0 <= args.extra_neg_ratio <= 1.0):
         p.error('--extra-neg-ratio must be in [0.0, 1.0]')
     if args.batch_size < 1 or (args.num_threads is not None and args.num_threads < 1):
@@ -4056,7 +4333,11 @@ def main():
               clean4_count_delta=args.clean4_count_delta,
               live_arch=args.live_arch,
               live_hidden=args.live_hidden,
-              live_layers=args.live_layers)
+              live_layers=args.live_layers,
+              em_relabel_oof_dir=args.em_relabel_oof_dir,
+              em_relabel_blend=args.em_relabel_blend,
+              em_kinematic_alpha=args.em_kinematic_alpha,
+              em_min_gap_frames=args.em_min_gap_frames)
 
     oof_scores = {}
     if args.oof_epochs > 0 and args.mode != 'refit-final':
