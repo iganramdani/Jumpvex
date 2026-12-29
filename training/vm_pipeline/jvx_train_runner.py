@@ -492,9 +492,7 @@ def main(argv: list[str] | None = None) -> int:
     holdout_stems, holdout_ytids = load_holdout_guards(REPO_ROOT)
 
     if args.rebuild_clean_from:
-        import colab_harvest_extra_v2_hn as base_h
-
-        forbidden = base_h.load_forbidden_stems(REPO_ROOT / "training/dataset", existing_extra_manifest=None)
+        forbidden = master_merger.load_forbidden_stems(REPO_ROOT / "training/dataset", existing_extra_manifest=None)
         merged_manifest = master_merger.merge_into_extra_train_master(
             args.rebuild_clean_from,
             args.clean_master_dir,

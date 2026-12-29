@@ -46,6 +46,10 @@ import numpy as np
 REPO_URL = "https://github.com/iganramdani/Jumpvex.git"
 DEFAULT_WEIGHTS_DATASET = "iganramdani/jumpvex-4ref-models-v1"
 DEFAULT_MP4_DATASET = "iganramdani/jumpvex-muse-ig-reels-wave1"
+POSE_MODEL_URL = (
+    "https://storage.googleapis.com/mediapipe-models/pose_landmarker/"
+    "pose_landmarker_heavy/float16/latest/pose_landmarker_heavy.task"
+)
 
 EXPECTED_CORE_WEIGHTS = {
     "jgt_v13_full1656_checkpoints.pt": 18078711,
@@ -74,6 +78,16 @@ LM_SPEC = [
     ("LEFT_FOOT_INDEX", 31),
     ("RIGHT_FOOT_INDEX", 32),
 ]
+
+
+def ensure_pose_model(model_path: Path) -> Path:
+    if model_path.is_file() and model_path.stat().st_size > 1_000_000:
+        return model_path
+    model_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = model_path.with_suffix(".task.tmp")
+    urllib.request.urlretrieve(POSE_MODEL_URL, str(tmp))
+    os.replace(tmp, model_path)
+    return model_path
 
 
 def _kebab_slug(title: str) -> str:
@@ -610,14 +624,13 @@ def _execute_stage1(
 ) -> tuple[list[dict[str, Any]], float, float]:
     """Run Stage 1 (Pose TSV + 1-pass WAV + Ref 1/2/3 real neural inference)."""
     import onnxruntime as ort
-    import colab_harvest_extra_v2_hn as base_h
     import jgt_referee1_pose as r1_mod
 
     t_load0 = time.perf_counter()
     if args.pose_model and Path(args.pose_model).is_file():
         mp_model = Path(args.pose_model)
     else:
-        mp_model = base_h.ensure_pose_model(work_tmp / "pose_landmarker_heavy.task")
+        mp_model = ensure_pose_model(work_tmp / "pose_landmarker_heavy.task")
 
     ref1_ens = r1_mod.load_ref1_ensemble(weights["jgt_v13_full1656_checkpoints.pt"], device=device)
 
@@ -1304,7 +1317,7 @@ def run_package_jvf8(args: argparse.Namespace) -> int:
     vm_dir = repo_root / "training" / "vm_pipeline"
     if str(vm_dir) not in sys.path:
         sys.path.insert(0, str(vm_dir))
-    import colab_harvest_extra_v2_hn as base_h
+    import kaggle_merge_extra_train_master as master_merger
     import extract_poses as ep
     import jgt_referee1_pose as ref1_mod
 
@@ -1331,7 +1344,7 @@ def run_package_jvf8(args: argparse.Namespace) -> int:
     print(f"[PKG] Loaded {len(verdicts_by_stem)} VAR verdict rows from {len(var_files)} shard files", flush=True)
 
     # Load forbidden stems (core170 + holdout26)
-    forbidden_stems = base_h.load_forbidden_stems(repo_root / "training" / "dataset", existing_extra_manifest=None)
+    forbidden_stems = master_merger.load_forbidden_stems(repo_root / "training" / "dataset", existing_extra_manifest=None)
 
     # Load canonical Ref1 neural ensemble (fail-fast, zero physics fallback)
     ref1_ckpt = weights_dir / "jgt_v13_full1656_checkpoints.pt"

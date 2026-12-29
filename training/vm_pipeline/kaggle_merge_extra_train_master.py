@@ -38,7 +38,6 @@ REPO_ROOT = SCRIPT_DIR.parents[1]
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-import colab_harvest_extra_v2_hn as base_h  # noqa: E402
 import extract_poses as ep  # noqa: E402
 
 ROPE_IN_HAND_ZERO_JUMP_GATE = "GOLD_HN_ROPE_IN_HAND_ZERO_JUMP_VERIFIED"
@@ -56,6 +55,34 @@ def _norm_stem(s: str) -> str:
 def _extract_ytid(s: str) -> str:
     m = re.search(r"(?:^|_)([a-z0-9_-]{11})(?:_\d{6})?$", _norm_stem(s))
     return m.group(1) if m else ""
+
+
+def load_forbidden_stems(
+    dataset_dir: Path,
+    existing_extra_manifest: Path | None = None,
+) -> set[str]:
+    """Collect all Core 170, Hold-Out 26, and optional extra-manifest stems to guarantee 0 leaks/dups."""
+    forbidden: set[str] = set()
+    for fname in ("manifest_all.tsv", "manifest_holdout20.tsv", "manifest64.tsv"):
+        p = dataset_dir / fname
+        if not p.is_file():
+            continue
+        for line in p.read_text(encoding="utf-8").splitlines():
+            parts = line.split("\t")
+            for tok in parts[:2]:
+                tok = tok.strip()
+                if tok:
+                    forbidden.add(Path(tok).stem.lower())
+    if existing_extra_manifest and existing_extra_manifest.is_file():
+        try:
+            data = json.loads(existing_extra_manifest.read_text(encoding="utf-8"))
+            for clip in data.get("clips", []):
+                st = str(clip.get("stem", "")).strip()
+                if st:
+                    forbidden.add(st.lower())
+        except Exception:
+            pass
+    return forbidden
 
 
 def _atomic_write_json(dst: Path, obj: dict[str, Any]) -> None:
@@ -461,7 +488,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     t0 = time.time()
-    forbidden = base_h.load_forbidden_stems(REPO_ROOT / "training/dataset", existing_extra_manifest=None)
+    forbidden = load_forbidden_stems(REPO_ROOT / "training/dataset", existing_extra_manifest=None)
     roots: Path | list[Path] = args.input_dirs if args.input_dirs else args.input_root
     manifest = merge_into_extra_train_master(roots, args.out_dir, forbidden_stems=forbidden)
     summary = {k: v for k, v in manifest.items() if k != "clips"}
