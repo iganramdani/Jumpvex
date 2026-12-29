@@ -1435,7 +1435,7 @@ def run_package_jvf8(args: argparse.Namespace) -> int:
 
                         if is_clean_pos:
                             n_30 = max(30, int(round(float(s1.get("dur_s") or (t_len / 30.0)) * 30.0)))
-                            f37 = ref1_mod.extract_clip_features_37ch(tsv_path, wav_path, n_frames=n_30, eff_w=eff_w, eff_h=eff_h)
+                            f37 = ref1_mod.extract_clip_features_37ch(tsv_path, wav_path, float(s1.get("dur_s") or (t_len / 30.0)))
                             r1_out = ref1_mod.predict_ref1_ensemble(ref1_ens, f37)
                             target_curve = _resample_rate_preserving_integral(r1_out["pred_rate_30hz"], t_len)
                             gt_jumps = max(1, int(round(float(r1_out["pred_count"]))))
