@@ -378,6 +378,9 @@ def _stage1_cpu_worker(job: dict[str, Any]) -> dict[str, Any]:
     vm_dir = job["vm_dir"]
     if vm_dir not in sys.path:
         sys.path.insert(0, vm_dir)
+    if int(job.get("s1_workers", 1)) >= 2:
+        import cv2
+        cv2.setNumThreads(1)
 
     import jgt_referee1_pose as r1_mod
     import jgt_referee2_wrist_handle as r2_mod
@@ -644,6 +647,7 @@ def _execute_stage1(
             "mp_model": str(mp_model),
             "max_dur_s": args.max_dur_s,
             "mp_max_side": args.mp_max_side,
+            "s1_workers": s1_workers,
             "vm_dir": str(vm_dir),
         }
         for idx, clip in enumerate(clips, 1)
@@ -850,15 +854,17 @@ def _load_stage1_from_dir(
     return loaded
 
 
-def _execute_stage2(
+def _execute_stage2_single_device(
     stage1_records: list[dict[str, Any]],
     weights: dict[str, Any],
     work_tmp: Path,
     repo_root: Path,
     device: Any,
-    args: argparse.Namespace,
+    raft_batch: int,
+    dino_batch: int,
+    gpu_tag: str = "GPU0",
 ) -> tuple[list[dict[str, Any]], float, float]:
-    """Run Stage 2 GPU Ref 4 (RAFT + DINOv2 + 5-fold head) + 4-Ref Panel VAR v2."""
+    """Run Stage 2 GPU Ref 4 (RAFT + DINOv2 + 5-fold head) + 4-Ref Panel VAR v2 on one device."""
     import torch
     from torchvision.models.optical_flow import Raft_Small_Weights, raft_small
     import extract_jgt_sym108_raft_dino as sym_ex
@@ -874,7 +880,7 @@ def _execute_stage2(
     ref4_ckpts = load_ref4_head_ensemble(weights, work_tmp, device, r4_mod)
     var_cfg = var4_mod.load_4ref_config(repo_root / "training" / "configs" / "jgt_v13_var_4referee_config.json")
     t_load = time.perf_counter() - t_load0
-    print(f"[S2 LOAD] RAFT-Small + DINOv2-Small + 5-fold Ref4 loaded in {t_load:.2f}s", flush=True)
+    print(f"[S2 {gpu_tag} LOAD] RAFT-Small + DINOv2-Small + 5-fold Ref4 loaded in {t_load:.2f}s", flush=True)
 
     def _prefetch_one(rec: dict[str, Any]) -> dict[str, Any]:
         t_pf0 = time.perf_counter()
@@ -916,8 +922,8 @@ def _execute_stage2(
                 device,
                 sym_ex,
                 r4_mod,
-                raft_batch=args.raft_batch,
-                dino_batch=args.dino_batch,
+                raft_batch=raft_batch,
+                dino_batch=dino_batch,
             )
 
             var_dec = var4_mod.evaluate_clip_4ref(
@@ -966,7 +972,7 @@ def _execute_stage2(
             }
             results.append(row)
             print(
-                f"[S2 {idx:03d}/{len(stage1_records)}] {row['bucket']:3s} | {row['stem'][:30]:30s} | "
+                f"[S2 {gpu_tag} {idx:03d}/{len(stage1_records)}] {row['bucket']:3s} | {row['stem'][:30]:30s} | "
                 f"R1={row['ref1_pose_prob']:.3f} R2={row['ref2_handle_prob'] or 0:.3f} "
                 f"R3={row['ref3_whip_prob'] or 0:.3f} R4={row['ref4_dinoraft_prob'] or 0:.3f} "
                 f"-> FINAL={row['final_prob']:.3f} [{row['verdict']}] ({row['reason']})",
@@ -974,9 +980,120 @@ def _execute_stage2(
             )
 
     t_wall = time.perf_counter() - t_wall0
-    print(f"[S2 DONE] Wall={t_wall:.2f}s ({t_wall / max(1, len(stage1_records)):.2f}s/clip effective)", flush=True)
+    print(f"[S2 {gpu_tag} DONE] Wall={t_wall:.2f}s ({t_wall / max(1, len(stage1_records)):.2f}s/clip)", flush=True)
     return results, t_load, t_wall
 
+
+def _stage2_gpu_worker(job: dict[str, Any]) -> tuple[list[dict[str, Any]], float, float]:
+    """Isolated spawn worker pinned to a single physical CUDA GPU (cuda:0, cuda:1, ...)."""
+    import cv2
+    import torch
+
+    cv2.setNumThreads(1)
+    vm_dir = str(job["vm_dir"])
+    if vm_dir not in sys.path:
+        sys.path.insert(0, vm_dir)
+
+    gpu_id = int(job["gpu_id"])
+    torch.cuda.set_device(gpu_id)
+    device = torch.device(f"cuda:{gpu_id}")
+    return _execute_stage2_single_device(
+        stage1_records=job["records"],
+        weights=job["weights"],
+        work_tmp=Path(job["work_tmp"]),
+        repo_root=Path(job["repo_root"]),
+        device=device,
+        raft_batch=int(job["raft_batch"]),
+        dino_batch=int(job["dino_batch"]),
+        gpu_tag=f"GPU{gpu_id}",
+    )
+
+
+def _execute_stage2(
+    stage1_records: list[dict[str, Any]],
+    weights: dict[str, Any],
+    work_tmp: Path,
+    repo_root: Path,
+    device: Any,
+    args: argparse.Namespace,
+) -> tuple[list[dict[str, Any]], float, float, int]:
+    """Auto-parallelize Stage 2 across all visible CUDA GPUs (e.g. Kaggle T4 x2 -> 0% idle GPU)."""
+    import torch
+
+    n_gpus = torch.cuda.device_count() if (device.type == "cuda" and torch.cuda.is_available()) else 0
+    if n_gpus <= 1 or len(stage1_records) < 2:
+        results, t_load, t_wall = _execute_stage2_single_device(
+            stage1_records,
+            weights,
+            work_tmp,
+            repo_root,
+            device,
+            raft_batch=args.raft_batch,
+            dino_batch=args.dino_batch,
+            gpu_tag="GPU0" if n_gpus == 1 else "CPU",
+        )
+        return results, t_load, t_wall, n_gpus
+
+    # Pre-cache RAFT + DINOv2 weights and unpack Ref4 zip ONCE in main process (zero spawn cache race).
+    from torchvision.models.optical_flow import Raft_Small_Weights, raft_small
+
+    t_pre0 = time.perf_counter()
+    _m_raft = raft_small(weights=Raft_Small_Weights.DEFAULT)
+    _m_dino = torch.hub.load("facebookresearch/dinov2", "dinov2_vits14", verbose=False)
+    del _m_raft, _m_dino
+
+    worker_weights = dict(weights)
+    if worker_weights["ref4_source"] == "zip":
+        unpack_dir = work_tmp / "ref4_folds_shared"
+        unpack_dir.mkdir(parents=True, exist_ok=True)
+        with zipfile.ZipFile(worker_weights["ref4_path"], "r") as zf:
+            zf.extractall(unpack_dir)
+        worker_weights["ref4_source"] = "dir"
+        worker_weights["ref4_path"] = unpack_dir
+        worker_weights["ref4_folds"] = sorted(unpack_dir.glob("fold_*_best.pt"))
+    t_pre = time.perf_counter() - t_pre0
+    print(f"[S2 MULTI-GPU] Pre-cached backbones in {t_pre:.2f}s; launching {n_gpus} parallel GPU workers", flush=True)
+
+    vm_dir = repo_root / "training" / "vm_pipeline"
+    jobs: list[dict[str, Any]] = []
+    for gid in range(n_gpus):
+        sub_recs = [r for i, r in enumerate(stage1_records) if (i % n_gpus) == gid]
+        if not sub_recs:
+            continue
+        wtmp = work_tmp / f"s2_gpu_{gid}"
+        wtmp.mkdir(parents=True, exist_ok=True)
+        jobs.append(
+            {
+                "gpu_id": gid,
+                "records": sub_recs,
+                "weights": worker_weights,
+                "work_tmp": str(wtmp),
+                "repo_root": str(repo_root),
+                "vm_dir": str(vm_dir),
+                "raft_batch": args.raft_batch,
+                "dino_batch": args.dino_batch,
+            }
+        )
+
+    t_wall0 = time.perf_counter()
+    all_rows: list[dict[str, Any]] = []
+    load_times: list[float] = []
+    ctx = mp.get_context("spawn")
+    with concurrent.futures.ProcessPoolExecutor(max_workers=len(jobs), mp_context=ctx) as pool:
+        for res_rows, t_ld, _ in pool.map(_stage2_gpu_worker, jobs):
+            all_rows.extend(res_rows)
+            load_times.append(t_ld)
+    t_wall = time.perf_counter() - t_wall0
+
+    order_map = {r["clip"]["rel_path"]: i for i, r in enumerate(stage1_records)}
+    all_rows.sort(key=lambda row: order_map.get(row["rel_path"], 10**9))
+    t_load_total = t_pre + (max(load_times) if load_times else 0.0)
+    print(
+        f"[S2 MULTI-GPU DONE] {n_gpus} GPUs | Wall={t_wall:.2f}s "
+        f"({t_wall / max(1, len(all_rows)):.2f}s/clip effective)",
+        flush=True,
+    )
+    return all_rows, t_load_total, t_wall, n_gpus
 
 def _summarize_verdicts(results: list[dict[str, Any]]) -> dict[str, dict[str, int]]:
     matrix: dict[str, dict[str, int]] = {}
@@ -1015,7 +1132,9 @@ def run_local_stage(args: argparse.Namespace) -> int:
         flush=True,
     )
     if device.type == "cuda":
-        print(f"[GPU] {torch.cuda.get_device_name(0)}", flush=True)
+        gcnt = torch.cuda.device_count()
+        gnames = ", ".join(f"cuda:{i}={torch.cuda.get_device_name(i)}" for i in range(gcnt))
+        print(f"[GPU] count={gcnt} | {gnames}", flush=True)
 
     try:
         if args.stage == "cpu":
@@ -1069,12 +1188,13 @@ def run_local_stage(args: argparse.Namespace) -> int:
                 print("[ERR] Stage 2 GPU loaded 0 clips from stage1_dir.", flush=True)
                 return 1
             print(f"[CLIPS] Stage 2 GPU loaded {len(s1_records)} Stage 1 clips", flush=True)
-            results, t_s2_load, t_s2_wall = _execute_stage2(s1_records, weights, work_tmp, repo_root, device, args)
+            results, t_s2_load, t_s2_wall, gpus_used = _execute_stage2(s1_records, weights, work_tmp, repo_root, device, args)
             jsonl_path = out_dir / f"var_results_shard{args.shard_idx}.jsonl"
             jsonl_path.write_text("\n".join(json.dumps(r) for r in results) + "\n", encoding="utf-8")
             summary = {
                 "stage": "gpu",
                 "device": str(device),
+                "gpus_used": gpus_used,
                 "shard_idx": args.shard_idx,
                 "num_shards": args.num_shards,
                 "n_clips": len(results),
@@ -1106,7 +1226,7 @@ def run_local_stage(args: argparse.Namespace) -> int:
         s1_records, t_s1_load, t_s1_wall = _execute_stage1(clips, weights, work_tmp, vm_dir, device, args)
         if args.save_stage1_zip:
             _save_stage1_zip(s1_records, out_dir / f"stage1_shard{args.shard_idx}.zip")
-        results, t_s2_load, t_s2_wall = _execute_stage2(s1_records, weights, work_tmp, repo_root, device, args)
+        results, t_s2_load, t_s2_wall, gpus_used = _execute_stage2(s1_records, weights, work_tmp, repo_root, device, args)
         jsonl_path = out_dir / f"var_results_shard{args.shard_idx}.jsonl"
         jsonl_path.write_text("\n".join(json.dumps(r) for r in results) + "\n", encoding="utf-8")
 
@@ -1120,6 +1240,7 @@ def run_local_stage(args: argparse.Namespace) -> int:
         summary = {
             "stage": "all",
             "device": str(device),
+            "gpus_used": gpus_used,
             "n_clips": n,
             "mp_max_side": args.mp_max_side,
             "model_load_s": round(t_s1_load + t_s2_load, 2),
