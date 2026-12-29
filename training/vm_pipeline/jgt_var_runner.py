@@ -1425,8 +1425,9 @@ def run_package_jvf8(args: argparse.Namespace) -> int:
                     try:
                         eff_w = int(s1.get("eff_w") or 720)
                         eff_h = int(s1.get("eff_h") or 1280)
+                        wav_for_ep = wav_path if wav_path is not None else (work_tmp / f"{stem}_no_audio.wav")
                         ts, feats = ep.extract_20ch_from_pose_tsv(
-                            tsv_path, wav_path, eff_w=eff_w, eff_h=eff_h, has_world_3d=False
+                            tsv_path, wav_for_ep, eff_w=eff_w, eff_h=eff_h, has_world_3d=False
                         )
                         t_len = int(len(ts))
                         if t_len < 60 or feats.shape[1] != ep.NUM_CHANNELS:
