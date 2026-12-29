@@ -76,12 +76,24 @@ def resolve_model_source(
     local_default: str = DEFAULT_LOCAL_MODEL,
     hf_default: str = DEFAULT_HF_MODEL,
 ) -> Tuple[str, bool]:
-    """Resolve model path/ID and whether it is a local directory."""
+    """Resolve model path/ID and whether it is a local directory (supports nested /kaggle/input/datasets/*/<slug>)."""
     if model_arg and model_arg.strip():
         chosen = model_arg.strip()
-        return chosen, Path(chosen).is_dir()
+        if Path(chosen).is_dir():
+            return chosen, True
+        slug = Path(chosen).name
+        kaggle_nested = sorted(Path("/kaggle/input/datasets").glob(f"*/{slug}")) if Path("/kaggle/input/datasets").is_dir() else []
+        for cand in kaggle_nested:
+            if cand.is_dir():
+                return str(cand), True
+        return chosen, False
     if Path(local_default).is_dir():
         return local_default, True
+    slug = Path(local_default).name
+    kaggle_nested = sorted(Path("/kaggle/input/datasets").glob(f"*/{slug}")) if Path("/kaggle/input/datasets").is_dir() else []
+    for cand in kaggle_nested:
+        if cand.is_dir():
+            return str(cand), True
     return hf_default, False
 
 
@@ -91,6 +103,24 @@ def check_fla_available() -> Dict[str, bool]:
         "fla": importlib.util.find_spec("fla") is not None,
         "causal_conv1d": importlib.util.find_spec("causal_conv1d") is not None,
     }
+
+
+
+
+def stage_kaggle_model_to_ssd(model_dir: str, tag: str) -> Tuple[str, Optional[Path]]:
+    """Copy /kaggle/input/* model dir sequentially to /tmp SSD to avoid GCS FUSE random-seek stalls."""
+    src = Path(model_dir)
+    if not str(src).startswith("/kaggle/input") or not src.is_dir():
+        return model_dir, None
+    dst = Path("/tmp") / f"jumpvex_{tag}_ssd"
+    done_flag = dst / ".copy_done"
+    if not done_flag.exists():
+        shutil.rmtree(dst, ignore_errors=True)
+        t_cp = time.perf_counter()
+        shutil.copytree(src, dst)
+        done_flag.touch()
+        print(f"[{tag.upper()}] Staged local model from FUSE to SSD ({dst}) in {time.perf_counter() - t_cp:.1f}s", flush=True)
+    return str(dst), dst
 
 
 def sha256_file(path: Path, chunk_size: int = 1024 * 1024) -> str:
@@ -418,6 +448,9 @@ def run_ref6_qwen(
     """Run Ref 6 Qwen3.8-27B 4-bit VLM with verified T4 x2 headroom & SHA-256 resume."""
     verdict_out_dir.mkdir(parents=True, exist_ok=True)
     fla_info = check_fla_available()
+    staged_tmp: Optional[Path] = None
+    if not dry_run:
+        model_id, staged_tmp = stage_kaggle_model_to_ssd(model_id, "ref6")
     is_local_dir = Path(model_id).is_dir()
     eff_local_only = local_files_only or is_local_dir
 
@@ -606,6 +639,8 @@ def run_ref6_qwen(
     peak_vram = get_gpu_mem_gb()
     del model, processor
     flush_gpu_and_cache(hf_cache_dir=hf_cache_dir, purge_cache=purge_cache and not is_local_dir)
+    if staged_tmp is not None:
+        shutil.rmtree(staged_tmp, ignore_errors=True)
     timed = [r["sec"] for r in results if not r.get("cached") and not r.get("cascade_skipped")]
     return {
         "model_id": model_id,

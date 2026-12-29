@@ -21,13 +21,16 @@ import gc
 import hashlib
 import json
 import os
+import shutil
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 
+_LOAD_LOCK = threading.Lock()
 DEFAULT_LOCAL_MODEL = "/kaggle/input/jumpvex-ref5-vjepa21-v1"
 DEFAULT_HF_MODEL = "apiantonio/vjepa2.1-vit-gigantic-384"
 
@@ -37,13 +40,43 @@ def resolve_model_source(
     local_default: str = DEFAULT_LOCAL_MODEL,
     hf_default: str = DEFAULT_HF_MODEL,
 ) -> Tuple[str, bool]:
-    """Resolve model path/ID and whether it is a local directory."""
+    """Resolve model path/ID and whether it is a local directory (supports nested /kaggle/input/datasets/*/<slug>)."""
     if model_arg and model_arg.strip():
         chosen = model_arg.strip()
-        return chosen, Path(chosen).is_dir()
+        if Path(chosen).is_dir():
+            return chosen, True
+        slug = Path(chosen).name
+        kaggle_nested = sorted(Path("/kaggle/input/datasets").glob(f"*/{slug}")) if Path("/kaggle/input/datasets").is_dir() else []
+        for cand in kaggle_nested:
+            if cand.is_dir():
+                return str(cand), True
+        return chosen, False
     if Path(local_default).is_dir():
         return local_default, True
+    slug = Path(local_default).name
+    kaggle_nested = sorted(Path("/kaggle/input/datasets").glob(f"*/{slug}")) if Path("/kaggle/input/datasets").is_dir() else []
+    for cand in kaggle_nested:
+        if cand.is_dir():
+            return str(cand), True
     return hf_default, False
+
+
+
+
+def stage_kaggle_model_to_ssd(model_dir: str, tag: str) -> Tuple[str, Optional[Path]]:
+    """Copy /kaggle/input/* model dir sequentially to /tmp SSD to avoid GCS FUSE random-seek stalls."""
+    src = Path(model_dir)
+    if not str(src).startswith("/kaggle/input") or not src.is_dir():
+        return model_dir, None
+    dst = Path("/tmp") / f"jumpvex_{tag}_ssd"
+    done_flag = dst / ".copy_done"
+    if not done_flag.exists():
+        shutil.rmtree(dst, ignore_errors=True)
+        t_cp = time.perf_counter()
+        shutil.copytree(src, dst)
+        done_flag.touch()
+        print(f"[{tag.upper()}] Staged local model from FUSE to SSD ({dst}) in {time.perf_counter() - t_cp:.1f}s", flush=True)
+    return str(dst), dst
 
 
 def sha256_file(path: Path, chunk_size: int = 1024 * 1024) -> str:
@@ -364,19 +397,20 @@ def _ref5_worker(
         from transformers import AutoModel, AutoVideoProcessor  # type: ignore
 
         t0 = time.perf_counter()
-        processor = AutoVideoProcessor.from_pretrained(
-            model_id,
-            cache_dir=str(hf_cache_dir),
-            trust_remote_code=True,
-            local_files_only=local_files_only,
-        )
-        model = AutoModel.from_pretrained(
-            model_id,
-            cache_dir=str(hf_cache_dir),
-            torch_dtype=torch.float16,
-            trust_remote_code=True,
-            local_files_only=local_files_only,
-        ).to(device_str).eval()
+        with _LOAD_LOCK:
+            processor = AutoVideoProcessor.from_pretrained(
+                model_id,
+                cache_dir=str(hf_cache_dir),
+                trust_remote_code=True,
+                local_files_only=local_files_only,
+            )
+            model = AutoModel.from_pretrained(
+                model_id,
+                cache_dir=str(hf_cache_dir),
+                torch_dtype=torch.float16,
+                trust_remote_code=True,
+                local_files_only=local_files_only,
+            ).to(device_str).eval()
         t_load = round(time.perf_counter() - t0, 2)
 
     eff_batch = max(1, int(batch_size))
@@ -471,6 +505,9 @@ def run_ref5_vjepa(
 
     all_results: List[Dict[str, Any]] = []
     max_load = 0.0
+    staged_tmp: Optional[Path] = None
+    if not dry_run:
+        model_id, staged_tmp = stage_kaggle_model_to_ssd(model_id, "ref5")
     is_local_dir = Path(model_id).is_dir()
     eff_local_only = local_files_only or is_local_dir
 
@@ -540,6 +577,8 @@ def run_ref5_vjepa(
 
     peak_vram = get_gpu_mem_gb()
     flush_gpu_and_cache(hf_cache_dir=hf_cache_dir, purge_cache=purge_cache)
+    if staged_tmp is not None:
+        shutil.rmtree(staged_tmp, ignore_errors=True)
     uncached = [r["sec"] for r in all_results if not r["cached"]]
     return {
         "model_id": model_id,

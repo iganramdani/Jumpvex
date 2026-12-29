@@ -1965,9 +1965,10 @@ def run_ref5_stage(args: argparse.Namespace) -> int:
         sys.path.insert(0, vm_dir)
     import jgt_referee5_vjepa  # lazy import so cpu/gpu stages stay lightweight
 
+    mp4_dir = str(resolve_input_dir(args.mp4_root)) if args.mp4_root else str(args.mp4_root)
     argv = [
         "--video-dir",
-        str(args.mp4_root),
+        mp4_dir,
         "--out-dir",
         str(args.out_dir),
         "--shard-idx",
@@ -1992,9 +1993,10 @@ def run_ref6_stage(args: argparse.Namespace) -> int:
         sys.path.insert(0, vm_dir)
     import jgt_referee6_qwen_vl  # lazy import so cpu/gpu stages stay lightweight
 
+    mp4_dir = str(resolve_input_dir(args.mp4_root)) if args.mp4_root else str(args.mp4_root)
     argv = [
         "--video-dir",
-        str(args.mp4_root),
+        mp4_dir,
         "--out-dir",
         str(args.out_dir),
         "--shard-idx",
