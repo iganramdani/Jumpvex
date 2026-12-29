@@ -197,5 +197,34 @@ class TestJgtV13Var4RefereePanel(unittest.TestCase):
         self.assertIn("missing_mandatory_referee:ref2_handle", dec.reason)
 
 
+    def test_supermajority_blocked_when_ref2_eyes_near_zero(self) -> None:
+        # Boxing/footwork hard negative: Ref2 Eyes clearly sees no handle (0.001)
+        dec = evaluate_clip_4ref(
+            pose_prob=0.980,
+            handle_prob=0.001,
+            scale_confidence=1.0,
+            whip_prob=0.947,
+            audio_confidence=1.0,
+            dinoraft_prob=0.947,
+            config=self.cfg,
+        )
+        self.assertEqual(dec.verdict, "QUARANTINE")
+        self.assertEqual(dec.reason, "supermajority_blocked_by_vision_floor")
+
+    def test_supermajority_blocked_when_ref4_dinoraft_near_zero(self) -> None:
+        # Shuffle dance hard negative: Ref4 Full-Frame sees no rope motion (0.034)
+        dec = evaluate_clip_4ref(
+            pose_prob=0.992,
+            handle_prob=0.991,
+            scale_confidence=1.0,
+            whip_prob=0.953,
+            audio_confidence=1.0,
+            dinoraft_prob=0.034,
+            config=self.cfg,
+        )
+        self.assertEqual(dec.verdict, "QUARANTINE")
+        self.assertEqual(dec.reason, "supermajority_blocked_by_vision_floor")
+
+
 if __name__ == "__main__":
     unittest.main()

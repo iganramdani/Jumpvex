@@ -1275,6 +1275,257 @@ def run_local_stage(args: argparse.Namespace) -> int:
         shutil.rmtree(work_tmp, ignore_errors=True)
 
 
+
+def _resample_rate_preserving_integral(rate_30hz: np.ndarray, target_len: int) -> np.ndarray:
+    """Linearly resample a 30Hz rate curve to target_len while preserving sum(rate)."""
+    arr = np.asarray(rate_30hz, dtype=np.float32).reshape(-1)
+    if target_len <= 0:
+        return np.zeros((0,), dtype=np.float32)
+    if arr.size == 0:
+        return np.zeros((target_len,), dtype=np.float32)
+    if arr.size == target_len:
+        return np.maximum(0.0, np.nan_to_num(arr, nan=0.0, posinf=0.0, neginf=0.0)).astype(np.float32)
+    x_old = np.linspace(0.0, 1.0, num=arr.size, dtype=np.float64)
+    x_new = np.linspace(0.0, 1.0, num=target_len, dtype=np.float64)
+    interp = np.interp(x_new, x_old, arr.astype(np.float64)).astype(np.float32)
+    interp = np.maximum(0.0, np.nan_to_num(interp, nan=0.0, posinf=0.0, neginf=0.0))
+    orig_sum = float(np.maximum(0.0, arr).sum())
+    new_sum = float(interp.sum())
+    if orig_sum > 1e-6 and new_sum > 1e-6:
+        interp = (interp * (orig_sum / new_sum)).astype(np.float32)
+    return interp
+
+
+def run_package_jvf8(args: argparse.Namespace) -> int:
+    """Package Stage 1 poses/wavs + Stage 2 4-Ref VAR verdicts into canonical 24-ch JVF8 + targets.npz."""
+    import torch
+
+    repo_root = Path(args.repo_root).resolve()
+    vm_dir = repo_root / "training" / "vm_pipeline"
+    if str(vm_dir) not in sys.path:
+        sys.path.insert(0, str(vm_dir))
+    import colab_harvest_extra_v2_hn as base_h
+    import extract_poses as ep
+    import jgt_referee1_pose as ref1_mod
+
+    stage1_dir = Path(args.stage1_dir).resolve()
+    var_dir = Path(args.var_results_dir).resolve()
+    weights_dir = resolve_input_dir(args.weights_dir, signature_files=("jgt_v13_full1656_checkpoints.pt",))
+    out_dir = Path(args.out_dir).resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    prefix = str(args.pack_prefix).strip() or "wave1_ig_reels"
+
+    # Load all Stage 2 VAR verdicts
+    var_files = sorted(var_dir.rglob("var_results_shard*.jsonl"))
+    if not var_files:
+        raise FileNotFoundError(f"No var_results_shard*.jsonl found under {var_dir}")
+    verdicts_by_stem: dict[str, dict[str, Any]] = {}
+    for vf in var_files:
+        for line in vf.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            row = json.loads(line)
+            stem = str(row.get("stem", "")).strip()
+            if stem:
+                verdicts_by_stem[stem] = row
+    print(f"[PKG] Loaded {len(verdicts_by_stem)} VAR verdict rows from {len(var_files)} shard files", flush=True)
+
+    # Load forbidden stems (core170 + holdout26)
+    forbidden_stems = base_h.load_forbidden_stems(repo_root / "training" / "dataset", existing_extra_manifest=None)
+
+    # Load canonical Ref1 neural ensemble (fail-fast, zero physics fallback)
+    ref1_ckpt = weights_dir / "jgt_v13_full1656_checkpoints.pt"
+    if not ref1_ckpt.is_file():
+        raise FileNotFoundError(f"Missing real Ref1 checkpoint: {ref1_ckpt}")
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    ref1_ens = ref1_mod.load_ref1_ensemble(ref1_ckpt, device=device)
+
+    # Index Stage 1 zips
+    zips = sorted(stage1_dir.rglob("stage1_shard*.zip"))
+    if not zips:
+        raise FileNotFoundError(f"No stage1_shard*.zip found under {stage1_dir}")
+
+    records: list[dict[str, Any]] = []
+    targets_map: dict[str, np.ndarray] = {}
+    clip_meta_rows: list[dict[str, Any]] = []
+    quarantine_rows: list[dict[str, Any]] = []
+    seen_stems: set[str] = set()
+    stats = {"gold_pos": 0, "gold_hn": 0, "quarantined": 0, "cross_label": 0, "leak": 0, "bad": 0}
+    work_tmp = Path(tempfile.mkdtemp(prefix="jgt_pkg_jvf8_"))
+
+    try:
+        for zp in zips:
+            with zipfile.ZipFile(zp, "r") as zf:
+                if "stage1_manifest.jsonl" not in zf.namelist():
+                    continue
+                for line in zf.read("stage1_manifest.jsonl").decode("utf-8").splitlines():
+                    if not line.strip():
+                        continue
+                    s1 = json.loads(line)
+                    stem = str(s1.get("stem", "")).strip()
+                    if not stem or stem in seen_stems:
+                        continue
+                    vrow = verdicts_by_stem.get(stem)
+                    if vrow is None:
+                        continue
+                    seen_stems.add(stem)
+
+                    bucket = str(vrow.get("bucket") or s1.get("bucket") or "").lower()
+                    verdict = str(vrow.get("verdict") or "")
+                    r1_p = vrow.get("ref1_pose_prob")
+                    r2_p = vrow.get("ref2_handle_prob")
+                    r3_p = vrow.get("ref3_whip_prob")
+                    r4_p = vrow.get("ref4_dinoraft_prob")
+                    fin_p = vrow.get("final_prob")
+
+                    if stem.lower() in forbidden_stems:
+                        stats["leak"] += 1
+                        quarantine_rows.append({"name": stem, "bucket": bucket, "verdict": verdict, "reason": "forbidden_core_or_holdout_leak"})
+                        continue
+                    if r1_p is None or r2_p is None or r4_p is None:
+                        stats["quarantined"] += 1
+                        quarantine_rows.append({"name": stem, "bucket": bucket, "verdict": verdict, "reason": "missing_mandatory_referee"})
+                        continue
+
+                    is_clean_pos = (bucket == "pos" and verdict == "GOLD_POSITIVE")
+                    is_clean_hn = (bucket == "neg" and verdict == "GOLD_HARD_NEGATIVE")
+                    if not (is_clean_pos or is_clean_hn):
+                        is_x = (bucket == "neg" and verdict == "GOLD_POSITIVE") or (bucket == "pos" and verdict == "GOLD_HARD_NEGATIVE")
+                        if is_x:
+                            stats["cross_label"] += 1
+                            q_reason = f"cross_label_conflict:{bucket}->{verdict}"
+                        else:
+                            stats["quarantined"] += 1
+                            q_reason = f"var_quarantine:{vrow.get('reason', verdict)}"
+                        quarantine_rows.append({
+                            "name": stem,
+                            "bucket": bucket,
+                            "verdict": verdict,
+                            "reason": q_reason,
+                            "ref1_pose_prob": r1_p,
+                            "ref2_handle_prob": r2_p,
+                            "ref3_whip_prob": r3_p,
+                            "ref4_dinoraft_prob": r4_p,
+                            "final_prob": fin_p,
+                        })
+                        continue
+
+                    tsv_arc = f"poses/{stem}.tsv"
+                    if tsv_arc not in zf.namelist():
+                        stats["bad"] += 1
+                        continue
+                    tsv_path = work_tmp / f"{stem}.tsv"
+                    tsv_path.write_bytes(zf.read(tsv_arc))
+                    wav_arc = f"wavs/{stem}.wav"
+                    wav_path: Path | None = None
+                    if wav_arc in zf.namelist():
+                        wav_path = work_tmp / f"{stem}.wav"
+                        wav_path.write_bytes(zf.read(wav_arc))
+
+                    try:
+                        eff_w = int(s1.get("eff_w") or 720)
+                        eff_h = int(s1.get("eff_h") or 1280)
+                        ts, feats = ep.extract_20ch_from_pose_tsv(
+                            tsv_path, wav_path, eff_w=eff_w, eff_h=eff_h, has_world_3d=False
+                        )
+                        t_len = int(len(ts))
+                        if t_len < 60 or feats.shape[1] != ep.NUM_CHANNELS:
+                            stats["bad"] += 1
+                            continue
+
+                        if is_clean_pos:
+                            n_30 = max(30, int(round(float(s1.get("dur_s") or (t_len / 30.0)) * 30.0)))
+                            f37 = ref1_mod.extract_clip_features_37ch(tsv_path, wav_path, n_frames=n_30, eff_w=eff_w, eff_h=eff_h)
+                            r1_out = ref1_mod.predict_ref1_ensemble(ref1_ens, f37)
+                            target_curve = _resample_rate_preserving_integral(r1_out["pred_rate_30hz"], t_len)
+                            gt_jumps = max(1, int(round(float(r1_out["pred_count"]))))
+                            tier = "GOLD_POSITIVE"
+                            stats["gold_pos"] += 1
+                        else:
+                            target_curve = np.zeros((t_len,), dtype=np.float32)
+                            gt_jumps = 0
+                            tier = "GOLD_HARD_NEGATIVE"
+                            stats["gold_hn"] += 1
+
+                        name = f"muse_ig_wave1__{stem}"
+                        records.append({
+                            "name": name,
+                            "ts": ts.astype(np.int64),
+                            "feats": feats.astype(np.float32),
+                            "gt_jumps": gt_jumps,
+                            "is_ijrc": 0,
+                            "has_3d": 0,
+                        })
+                        targets_map[name] = target_curve.astype(np.float32)
+                        clip_meta_rows.append({
+                            "name": name,
+                            "tier": tier,
+                            "source_tag": f"muse_{s1.get('batch', 'wave1')}",
+                            "gt_jumps": gt_jumps,
+                            "n_frames": t_len,
+                            "var_audit": {
+                                "pose_prob": float(r1_p),
+                                "ref2_handle_prob": float(r2_p),
+                                "ref3_whip_prob": float(r3_p) if r3_p is not None else None,
+                                "ref4_dinoraft_prob": float(r4_p),
+                                "var_prob": float(fin_p) if fin_p is not None else None,
+                                "verdict": verdict,
+                                "gate_reason": str(vrow.get("reason") or ""),
+                                "eff_w": eff_w,
+                                "eff_h": eff_h,
+                            },
+                        })
+                    finally:
+                        tsv_path.unlink(missing_ok=True)
+                        if wav_path is not None:
+                            wav_path.unlink(missing_ok=True)
+
+        bin_path = out_dir / f"{prefix}_jvf8_24ch.jvxbin"
+        npz_path = out_dir / f"{prefix}_targets.npz"
+        mf_path = out_dir / f"{prefix}_manifest.json"
+        q_path = out_dir / f"{prefix}_quarantine.json"
+
+        tmp_bin = out_dir / f".{bin_path.name}.tmp"
+        ep.write_features_v18_jvxbin(tmp_bin, records)
+        tmp_bin.replace(bin_path)
+
+        tmp_npz = out_dir / f".{prefix}_targets.tmp.npz"
+        np.savez_compressed(tmp_npz, **targets_map)
+        tmp_npz.replace(npz_path)
+
+        q_path.write_text(json.dumps({
+            "pack_prefix": prefix,
+            "quarantined_total": len(quarantine_rows),
+            "cross_label_blocked": stats["cross_label"],
+            "clips": quarantine_rows,
+        }, indent=2) + "\n", encoding="utf-8")
+
+        summary = {
+            "pack_prefix": prefix,
+            "silver_tier_enabled": False,
+            "gold_pos": stats["gold_pos"],
+            "gold_hn": stats["gold_hn"],
+            "total_gold": len(records),
+            "quarantined": stats["quarantined"],
+            "cross_label_blocked": stats["cross_label"],
+            "leak_blocked": stats["leak"],
+            "bad_skipped": stats["bad"],
+            "jvxbin_bytes": bin_path.stat().st_size,
+            "targets_npz_bytes": npz_path.stat().st_size,
+            "clips": clip_meta_rows,
+        }
+        mf_path.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+        print(
+            f"[PKG DONE] {bin_path.name} ({bin_path.stat().st_size/1e6:.2f} MB) | "
+            f"gold_pos={stats['gold_pos']} gold_hn={stats['gold_hn']} total={len(records)} | "
+            f"cross_label_blocked={stats['cross_label']} quarantined={stats['quarantined']} leak={stats['leak']}",
+            flush=True,
+        )
+        return 0
+    finally:
+        shutil.rmtree(work_tmp, ignore_errors=True)
+
+
 # ---------------------------------------------------------------------------
 # Kaggle REST API Dispatcher (Pure-Python stdlib, Colab -> Kaggle direct)
 # ---------------------------------------------------------------------------
@@ -1390,7 +1641,7 @@ def _build_kaggle_wrapper_script(stage: str, args: argparse.Namespace, shard_idx
 
 def _kernel_titles_and_slugs(prefix: str, stage: str, num_shards: int) -> list[tuple[int, str, str]]:
     out: list[tuple[int, str, str]] = []
-    tag = "CPU" if stage == "cpu" else "GPU"
+    tag = "CPU" if stage == "cpu" else ("PKG" if stage == "package" else "GPU")
     for s in range(num_shards):
         title = f"{prefix} {tag} S{s}"
         out.append((s, _kebab_slug(title), title))
@@ -1474,6 +1725,48 @@ def run_dispatch_kaggle(args: argparse.Namespace) -> int:
                 print(f"[ERR] GPU T4 S{s_idx} push rejected (HTTP {code}): {resp}", flush=True)
         return 0 if ok == n_gpu else 1
 
+    if action == "push-package":
+        cpu_jobs = _kernel_titles_and_slugs(prefix, "cpu", args.cpu_shards)
+        gpu_jobs = _kernel_titles_and_slugs(prefix, "gpu", args.num_shards)
+        kernel_refs = [f"{username}/{slug}" for _, slug, _ in cpu_jobs] + [
+            f"{username}/{slug}" for _, slug, _ in gpu_jobs
+        ]
+        _, pkg_slug, pkg_title = _kernel_titles_and_slugs(prefix, "package", 1)[0]
+        weights_slug = args.weights_dataset.split("/")[-1]
+        wrapper = (
+            "import subprocess, sys\n"
+            f"subprocess.run(['git', 'clone', '--depth', '1', '--branch', {args.git_branch!r}, {REPO_URL!r}, '/tmp/Jumpvex'], check=True)\n"
+            "subprocess.run([sys.executable, '-u', '/tmp/Jumpvex/training/vm_pipeline/jgt_var_runner.py', "
+            "'--stage', 'package-jvf8', '--repo-root', '/tmp/Jumpvex', "
+            "'--stage1-dir', '/kaggle/input', '--var-results-dir', '/kaggle/input', "
+            f"'--weights-dir', '/kaggle/input/{weights_slug}', '--out-dir', '/kaggle/working', "
+            f"'--pack-prefix', {args.pack_prefix!r}], check=True)\n"
+        )
+        payload = {
+            "slug": f"{username}/{pkg_slug}",
+            "newTitle": pkg_title,
+            "text": wrapper,
+            "language": "python",
+            "kernelType": "script",
+            "isPrivate": True,
+            "enableGpu": False,
+            "enableTpu": False,
+            "enableInternet": True,
+            "datasetDataSources": [args.weights_dataset],
+            "competitionDataSources": [],
+            "kernelDataSources": kernel_refs,
+            "modelDataSources": [],
+        }
+        code, resp = _kaggle_req_json("https://www.kaggle.com/api/v1/kernels/push", hdr, payload, method="POST")
+        ver = int(resp.get("versionNumber") or resp.get("version_number") or 0)
+        err = resp.get("error") or resp.get("errorNullable") or resp.get("invalidDatasetSources")
+        has_err = bool(resp.get("hasError"))
+        if code in (200, 201) and not err and not has_err and ver > 0:
+            print(f"[OK] PKG CPU pushed -> {username}/{pkg_slug} (v{ver}) | mounts={len(kernel_refs)} kernels", flush=True)
+            return 0
+        print(f"[ERR] PKG CPU push rejected (HTTP {code}): {resp}", flush=True)
+        return 1
+
     target_stage = args.kaggle_target
     jobs = _kernel_titles_and_slugs(prefix, target_stage, args.num_shards)
 
@@ -1534,7 +1827,7 @@ def run_dispatch_kaggle(args: argparse.Namespace) -> int:
                 furl = str(fobj.get("url") or "")
                 if not fname or not furl:
                     continue
-                if fname.endswith((".json", ".jsonl", ".zip")):
+                if fname.endswith((".json", ".jsonl", ".zip", ".jvxbin", ".npz")):
                     raw = _kaggle_download_bytes(furl, hdr)
                     dest = out_dir / fname
                     dest.write_bytes(raw)
@@ -1548,7 +1841,9 @@ def run_dispatch_kaggle(args: argparse.Namespace) -> int:
 
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description="Jumpvex Canonical 4-Referee Cloud VAR Runner & Kaggle Dispatcher")
-    p.add_argument("--stage", required=True, choices=["cpu", "gpu", "all", "dispatch-kaggle"])
+    p.add_argument("--stage", required=True, choices=["cpu", "gpu", "all", "dispatch-kaggle", "package-jvf8"])
+    p.add_argument("--var-results-dir", default="")
+    p.add_argument("--pack-prefix", default="wave1_ig_reels")
     p.add_argument("--repo-root", default="/content/Jumpvex")
     p.add_argument("--weights-dir", default="/content/drive/MyDrive/Jumpvex/AI GLOBAL")
     p.add_argument("--mp4-root", default="/content/drive/MyDrive/Jumpvex/mp4")
@@ -1572,9 +1867,9 @@ def parse_args() -> argparse.Namespace:
     p.add_argument(
         "--kaggle-action",
         default="status",
-        choices=["push-cpu", "push-gpu", "status", "poll", "download"],
+        choices=["push-cpu", "push-gpu", "push-package", "status", "poll", "download"],
     )
-    p.add_argument("--kaggle-target", default="cpu", choices=["cpu", "gpu"])
+    p.add_argument("--kaggle-target", default="cpu", choices=["cpu", "gpu", "package"])
     p.add_argument("--kaggle-json", default="")
     p.add_argument("--kaggle-title-prefix", default="Jumpvex VAR Smoke")
     p.add_argument("--mp4-dataset", default=DEFAULT_MP4_DATASET)
@@ -1589,6 +1884,8 @@ def main() -> int:
     args = parse_args()
     if args.stage == "dispatch-kaggle":
         return run_dispatch_kaggle(args)
+    if args.stage == "package-jvf8":
+        return run_package_jvf8(args)
     return run_local_stage(args)
 
 

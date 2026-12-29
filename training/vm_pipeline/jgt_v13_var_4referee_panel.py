@@ -188,13 +188,24 @@ def evaluate_clip_4ref(
             + int(has_ears and c_ears > 0.0 and p_ears >= float(sm_cfg.get("ears_min", 0.75)))
             + int(has_dr and p_dr >= float(sm_cfg.get("dinoraft_min", 0.85)))
         )
-        if bool(sm_cfg.get("enabled", True)) and strong_pos_votes >= int(sm_cfg.get("min_strong_votes", 3)):
+        eyes_veto_floor = float(sm_cfg.get("eyes_veto_floor", 0.15))
+        dr_veto_floor = float(sm_cfg.get("dinoraft_veto_floor", 0.05))
+        vision_blocks_rescue = (has_eyes and p_eyes < eyes_veto_floor) or (has_dr and p_dr < dr_veto_floor)
+        if (
+            bool(sm_cfg.get("enabled", True))
+            and strong_pos_votes >= int(sm_cfg.get("min_strong_votes", 3))
+            and not vision_blocks_rescue
+        ):
             final_prob = max(final_prob, float(sm_cfg.get("rescue_prob_floor", 0.76)))
             verdict = "GOLD_POSITIVE"
             reason = "supermajority_3of4_positive_consensus"
         else:
             verdict = "QUARANTINE"
-            reason = "ambiguous_or_referee_disagreement"
+            reason = (
+                "supermajority_blocked_by_vision_floor"
+                if (bool(sm_cfg.get("enabled", True)) and strong_pos_votes >= int(sm_cfg.get("min_strong_votes", 3)) and vision_blocks_rescue)
+                else "ambiguous_or_referee_disagreement"
+            )
 
     return Var4Decision(
         var_prob=round(float(final_prob), 6),

@@ -24,7 +24,7 @@
       "name": "JGT-v13 Referee 4 Full-Frame DINOv2-Small + RAFT-Small",
       "verified_mean_fold_auroc": 0.974451,
       "verified_pooled_oof_auroc": 0.975908,
-      "base_weight": 0.30
+      "base_weight": 0.3
     }
   },
   "ref2_temporal_consistency": {
@@ -39,18 +39,20 @@
     "eyes_min": 0.85,
     "ears_min": 0.75,
     "dinoraft_min": 0.85,
-    "rescue_prob_floor": 0.76
+    "rescue_prob_floor": 0.76,
+    "eyes_veto_floor": 0.15,
+    "dinoraft_veto_floor": 0.05
   },
   "ropeless_veto_guard": {
     "enabled": true,
-    "eyes_scale_confidence_min": 0.70,
+    "eyes_scale_confidence_min": 0.7,
     "eyes_handle_prob_max": 0.15,
     "dual_vision_eyes_max": 0.25,
     "dual_vision_dinoraft_max": 0.15,
     "dinoraft_override_prob_min": 0.85,
     "ears_override_confidence_min": 0.35,
     "ears_override_whip_prob_min": 0.55,
-    "veto_cap_prob": 0.20
+    "veto_cap_prob": 0.2
   },
   "verdict_thresholds": {
     "gold_positive_min": 0.75,
