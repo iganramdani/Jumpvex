@@ -1,0 +1,174 @@
+{
+  "schema_version": "cv_temp_scaling_v1.0",
+  "folds": [
+    0,
+    1
+  ],
+  "videos_scored": 68,
+  "decoder_min_kinematic_lift": 0.0,
+  "decoder_min_hip_lift": 0.0,
+  "results": {
+    "thr_0.65": {
+      "threshold": 0.65,
+      "fold_selected_temperatures": {
+        "fold_0": 1.0,
+        "fold_1": 0.6
+      },
+      "recommended_global_temperature": 1.0,
+      "median_fold_temperature": 0.8,
+      "cv_strict": 84.14,
+      "cv_vol": 99.92,
+      "cv_fp": 115,
+      "paired_bootstrap_vs_baseline": null,
+      "grid": [
+        {
+          "T": 0.25,
+          "all_strict": 85.68,
+          "all_vol": 94.53,
+          "all_fp": 133
+        },
+        {
+          "T": 0.3,
+          "all_strict": 85.87,
+          "all_vol": 95.11,
+          "all_fp": 131
+        },
+        {
+          "T": 0.35,
+          "all_strict": 85.83,
+          "all_vol": 95.46,
+          "all_fp": 131
+        },
+        {
+          "T": 0.4,
+          "all_strict": 85.95,
+          "all_vol": 96.03,
+          "all_fp": 129
+        },
+        {
+          "T": 0.45,
+          "all_strict": 85.68,
+          "all_vol": 96.46,
+          "all_fp": 128
+        },
+        {
+          "T": 0.5,
+          "all_strict": 85.83,
+          "all_vol": 96.84,
+          "all_fp": 124
+        },
+        {
+          "T": 0.55,
+          "all_strict": 85.71,
+          "all_vol": 97.19,
+          "all_fp": 124
+        },
+        {
+          "T": 0.6,
+          "all_strict": 85.79,
+          "all_vol": 97.57,
+          "all_fp": 121
+        },
+        {
+          "T": 0.7,
+          "all_strict": 85.52,
+          "all_vol": 98.54,
+          "all_fp": 117
+        },
+        {
+          "T": 0.8,
+          "all_strict": 85.21,
+          "all_vol": 99.46,
+          "all_fp": 113
+        },
+        {
+          "T": 1.0,
+          "all_strict": 84.56,
+          "all_vol": 98.11,
+          "all_fp": 103
+        }
+      ]
+    },
+    "thr_0.75": {
+      "threshold": 0.75,
+      "fold_selected_temperatures": {
+        "fold_0": 0.8,
+        "fold_1": 0.35
+      },
+      "recommended_global_temperature": 0.8,
+      "median_fold_temperature": 0.575,
+      "cv_strict": 82.4,
+      "cv_vol": 97.73,
+      "cv_fp": 111,
+      "paired_bootstrap_vs_baseline": null,
+      "grid": [
+        {
+          "T": 0.25,
+          "all_strict": 85.64,
+          "all_vol": 96.42,
+          "all_fp": 129
+        },
+        {
+          "T": 0.3,
+          "all_strict": 85.83,
+          "all_vol": 97.07,
+          "all_fp": 124
+        },
+        {
+          "T": 0.35,
+          "all_strict": 85.79,
+          "all_vol": 97.81,
+          "all_fp": 120
+        },
+        {
+          "T": 0.4,
+          "all_strict": 85.6,
+          "all_vol": 98.54,
+          "all_fp": 116
+        },
+        {
+          "T": 0.45,
+          "all_strict": 85.29,
+          "all_vol": 99.15,
+          "all_fp": 115
+        },
+        {
+          "T": 0.5,
+          "all_strict": 85.06,
+          "all_vol": 99.92,
+          "all_fp": 112
+        },
+        {
+          "T": 0.55,
+          "all_strict": 84.67,
+          "all_vol": 98.84,
+          "all_fp": 109
+        },
+        {
+          "T": 0.6,
+          "all_strict": 84.41,
+          "all_vol": 97.81,
+          "all_fp": 104
+        },
+        {
+          "T": 0.7,
+          "all_strict": 83.56,
+          "all_vol": 95.96,
+          "all_fp": 98
+        },
+        {
+          "T": 0.8,
+          "all_strict": 82.4,
+          "all_vol": 93.65,
+          "all_fp": 89
+        },
+        {
+          "T": 1.0,
+          "all_strict": 79.28,
+          "all_vol": 88.91,
+          "all_fp": 78
+        }
+      ]
+    }
+  }
+}

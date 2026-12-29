@@ -1,0 +1,58 @@
+{
+  "model": "jgt_v13_referee3_audio_whip",
+  "n_videos": 142,
+  "n_pos": 90,
+  "n_neg": 52,
+  "n_silent_skipped": 8,
+  "mean_fold_auroc": 0.799922,
+  "pooled_oof_auroc": 0.802137,
+  "best_fold": 1,
+  "best_fold_temp": 0.9,
+  "folds": [
+    {
+      "fold": 0,
+      "best_val_auroc": 0.731579,
+      "best_epoch": 17,
+      "temperature": 1.6,
+      "n_val": 29
+    },
+    {
+      "fold": 1,
+      "best_val_auroc": 0.909722,
+      "best_epoch": 10,
+      "temperature": 0.9,
+      "n_val": 26
+    },
+    {
+      "fold": 2,
+      "best_val_auroc": 0.818182,
+      "best_epoch": 21,
+      "temperature": 1.4,
+      "n_val": 29
+    },
+    {
+      "fold": 3,
+      "best_val_auroc": 0.805128,
+      "best_epoch": 27,
+      "temperature": 1.55,
+      "n_val": 28
+    },
+    {
+      "fold": 4,
+      "best_val_auroc": 0.735,
+      "best_epoch": 8,
+      "temperature": 1.55,
+      "n_val": 30
+    }
+  ],
+  "onnx_file": "jgt_v13_referee3_audio_whip.onnx",
+  "onnx_size_mb": 0.2423,
+  "onnx_parity": {
+    "onnx_path": "/kaggle/working/jgt_v13_referee3_audio_whip.onnx",
+    "size_mb": 0.242,
+    "max_abs_diff": 6.407499313354492e-07,
+    "opset": 17,
+    "parity_pass": true
+  },
+  "elapsed_sec": 122.1
+}

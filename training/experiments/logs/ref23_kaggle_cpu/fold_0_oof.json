@@ -1,0 +1,392 @@
+{
+  "summary": {
+    "fold": 0,
+    "best_val_auroc": 0.985119,
+    "best_epoch": 10,
+    "temperature": 1.7,
+    "n_val": 38,
+    "elapsed_sec": 558.4
+  },
+  "val_predictions": [
+    {
+      "stem": "SnapVideo.app_AQNgL58zSBQd0XPF467UuL5aK_UvoneLkwYXnS5XJzQ-HTgaArbQIc7zMUPyiYBgB5fJKA2D5jae8qg6JVU1kf8neK0EORlL07MnyRY",
+      "label": 1,
+      "athlete_group": "unmapped-snapvideo.app_aqngl58zsbqd0xpf467uul5ak_uvonelkwyxns5xjzq-htgaarbqic7zmupyiybgb5fjka2d5jae8qg6jvu1kf8nek0eorll07mnyry",
+      "fold": 0,
+      "handle_prob": 0.818313,
+      "topk_prob": 0.943791,
+      "median_handle_px": 68.01,
+      "scale_confidence": 1.0
+    },
+    {
+      "stem": "SnapVideo.app_AQPdCKd9Innjcgs2kKXvy6c6Bn_pQEXeEJySRktRbAgak3FwvzM1aoFmJ6fEYPf6_Ku5wRmMqLyqJ6VWDerEgFVS6gJP6H2IZ98AD3c",
+      "label": 1,
+      "athlete_group": "unmapped-snapvideo.app_aqpdckd9innjcgs2kkxvy6c6bn_pqexeejysrktrbagak3fwvzm1aofmj6feypf6_ku5wrmmqlyqj6vwderegfvs6gjp6h2iz98ad3c",
+      "fold": 0,
+      "handle_prob": 0.862746,
+      "topk_prob": 0.967951,
+      "median_handle_px": 39.74,
+      "scale_confidence": 0.989
+    },
+    {
+      "stem": "VID_20261122_055036_328",
+      "label": 1,
+      "athlete_group": "source-liahsto",
+      "fold": 0,
+      "handle_prob": 0.969706,
+      "topk_prob": 0.99744,
+      "median_handle_px": 93.65,
+      "scale_confidence": 1.0
+    },
+    {
+      "stem": "VID_20261122_111157_360",
+      "label": 1,
+      "athlete_group": "source-alwaysghadi",
+      "fold": 0,
+      "handle_prob": 0.968635,
+      "topk_prob": 0.997915,
+      "median_handle_px": 127.57,
+      "scale_confidence": 1.0
+    },
+    {
+      "stem": "VID_20261122_111219_148",
+      "label": 1,
+      "athlete_group": "source-alwaysghadi",
+      "fold": 0,
+      "handle_prob": 0.99306,
+      "topk_prob": 0.999807,
+      "median_handle_px": 143.87,
+      "scale_confidence": 1.0
+    },
+    {
+      "stem": "VID_20261123_040449_013",
+      "label": 1,
+      "athlete_group": "unmapped-vid_20261123_040449_013",
+      "fold": 0,
+      "handle_prob": 0.790282,
+      "topk_prob": 0.932038,
+      "median_handle_px": 83.24,
+      "scale_confidence": 1.0
+    },
+    {
+      "stem": "VID_20261123_040453_610",
+      "label": 1,
+      "athlete_group": "source-alwaysghadi",
+      "fold": 0,
+      "handle_prob": 0.984877,
+      "topk_prob": 0.999044,
+      "median_handle_px": 101.8,
+      "scale_confidence": 1.0
+    },
+    {
+      "stem": "VID_20261123_040730_979",
+      "label": 1,
+      "athlete_group": "source-alwaysghadi",
+      "fold": 0,
+      "handle_prob": 0.969541,
+      "topk_prob": 0.998348,
+      "median_handle_px": 103.91,
+      "scale_confidence": 1.0
+    },
+    {
+      "stem": "VID_20261123_040824_167",
+      "label": 1,
+      "athlete_group": "source-alwaysghadi",
+      "fold": 0,
+      "handle_prob": 0.995078,
+      "topk_prob": 0.999912,
+      "median_handle_px": 110.28,
+      "scale_confidence": 1.0
+    },
+    {
+      "stem": "VID_20261123_041108_722",
+      "label": 0,
+      "athlete_group": "source-igor-ivanchenko",
+      "fold": 0,
+      "handle_prob": 0.54657,
+      "topk_prob": 0.625958,
+      "median_handle_px": 83.54,
+      "scale_confidence": 1.0
+    },
+    {
+      "stem": "VID_20261123_041309_140",
+      "label": 1,
+      "athlete_group": "source-alwaysghadi",
+      "fold": 0,
+      "handle_prob": 0.989531,
+      "topk_prob": 0.999536,
+      "median_handle_px": 104.37,
+      "scale_confidence": 1.0
+    },
+    {
+      "stem": "VID_20261123_041423_990",
+      "label": 1,
+      "athlete_group": "source-alwaysghadi",
+      "fold": 0,
+      "handle_prob": 0.998254,
+      "topk_prob": 0.99998,
+      "median_handle_px": 149.93,
+      "scale_confidence": 1.0
+    },
+    {
+      "stem": "VID_20261123_041533_326",
+      "label": 1,
+      "athlete_group": "source-alwaysghadi",
+      "fold": 0,
+      "handle_prob": 0.998024,
+      "topk_prob": 0.999974,
+      "median_handle_px": 126.21,
+      "scale_confidence": 1.0
+    },
+    {
+      "stem": "VID_20261123_041631_919",
+      "label": 1,
+      "athlete_group": "source-alwaysghadi",
+      "fold": 0,
+      "handle_prob": 0.974594,
+      "topk_prob": 0.99801,
+      "median_handle_px": 121.72,
+      "scale_confidence": 1.0
+    },
+    {
+      "stem": "VID_20261123_041635_192",
+      "label": 1,
+      "athlete_group": "source-alwaysghadi",
+      "fold": 0,
+      "handle_prob": 0.761486,
+      "topk_prob": 0.875786,
+      "median_handle_px": 120.09,
+      "scale_confidence": 1.0
+    },
+    {
+      "stem": "VID_20261123_041650_213",
+      "label": 1,
+      "athlete_group": "source-alwaysghadi",
+      "fold": 0,
+      "handle_prob": 0.997348,
+      "topk_prob": 0.999964,
+      "median_handle_px": 126.33,
+      "scale_confidence": 1.0
+    },
+    {
+      "stem": "VID_20261123_041653_767",
+      "label": 1,
+      "athlete_group": "source-alwaysghadi",
+      "fold": 0,
+      "handle_prob": 0.943655,
+      "topk_prob": 0.992347,
+      "median_handle_px": 122.08,
+      "scale_confidence": 1.0
+    },
+    {
+      "stem": "VID_20261123_041828_251",
+      "label": 1,
+      "athlete_group": "source-alwaysghadi",
+      "fold": 0,
+      "handle_prob": 0.988517,
+      "topk_prob": 0.999576,
+      "median_handle_px": 144.23,
+      "scale_confidence": 1.0
+    },
+    {
+      "stem": "VID_20261128_080926_708",
+      "label": 1,
+      "athlete_group": "source-oj-dosantos",
+      "fold": 0,
+      "handle_prob": 0.934701,
+      "topk_prob": 0.991176,
+      "median_handle_px": 118.03,
+      "scale_confidence": 1.0
+    },
+    {
+      "stem": "VID_20261128_111127_394",
+      "label": 1,
+      "athlete_group": "source-alwaysghadi",
+      "fold": 0,
+      "handle_prob": 0.989975,
+      "topk_prob": 0.999579,
+      "median_handle_px": 146.33,
+      "scale_confidence": 1.0
+    },
+    {
+      "stem": "VID_20261128_112959_788",
+      "label": 1,
+      "athlete_group": "source-studio-pink-rope",
+      "fold": 0,
+      "handle_prob": 0.905781,
+      "topk_prob": 0.97723,
+      "median_handle_px": 117.05,
+      "scale_confidence": 1.0
+    },
+    {
+      "stem": "VID_20261130_030410_202",
+      "label": 1,
+      "athlete_group": "source-zouxovs",
+      "fold": 0,
+      "handle_prob": 0.982171,
+      "topk_prob": 0.999221,
+      "median_handle_px": 55.08,
+      "scale_confidence": 1.0
+    },
+    {
+      "stem": "VID_20261207_061714_835_ 41jump",
+      "label": 1,
+      "athlete_group": "unmapped-vid_20261207_061714_835_ 41jump",
+      "fold": 0,
+      "handle_prob": 0.931462,
+      "topk_prob": 0.988234,
+      "median_handle_px": 66.34,
+      "scale_confidence": 1.0
+    },
+    {
+      "stem": "VID_20261207_062200_956_77jump",
+      "label": 1,
+      "athlete_group": "source-gdrive-20261207-lowlift-2",
+      "fold": 0,
+      "handle_prob": 0.857755,
+      "topk_prob": 0.956542,
+      "median_handle_px": 67.89,
+      "scale_confidence": 1.0
+    },
+    {
+      "stem": "VID_20261207_063303_988_140jump",
+      "label": 1,
+      "athlete_group": "source-gdrive-20261207-lowlift-7",
+      "fold": 0,
+      "handle_prob": 0.946907,
+      "topk_prob": 0.992821,
+      "median_handle_px": 57.86,
+      "scale_confidence": 1.0
+    },
+    {
+      "stem": "C8t7xYeM7qC_0jump",
+      "label": 0,
+      "athlete_group": "shuffle_neg_1_S5aGSS4C",
+      "fold": 0,
+      "handle_prob": 0.630164,
+      "topk_prob": 0.913138,
+      "median_handle_px": 70.74,
+      "scale_confidence": 1.0
+    },
+    {
+      "stem": "CA4qlPSnJ-e_0jump",
+      "label": 0,
+      "athlete_group": "shuffle_neg_1UHU3ruMh2",
+      "fold": 0,
+      "handle_prob": 0.073364,
+      "topk_prob": 0.026341,
+      "median_handle_px": 66.74,
+      "scale_confidence": 1.0
+    },
+    {
+      "stem": "CacsDHHIh41_0jump",
+      "label": 0,
+      "athlete_group": "shuffle_neg_1wZ14Savf6",
+      "fold": 0,
+      "handle_prob": 0.608036,
+      "topk_prob": 0.778655,
+      "median_handle_px": 104.21,
+      "scale_confidence": 1.0
+    },
+    {
+      "stem": "CMPt6ZIDEsq_0jump",
+      "label": 0,
+      "athlete_group": "shuffle_neg_1CNr82T_FK",
+      "fold": 0,
+      "handle_prob": 0.719594,
+      "topk_prob": 0.815586,
+      "median_handle_px": 90.0,
+      "scale_confidence": 1.0
+    },
+    {
+      "stem": "CYZar6Xq9DO_0jump",
+      "label": 0,
+      "athlete_group": "shuffle_neg_19LOR-fDbS",
+      "fold": 0,
+      "handle_prob": 0.808024,
+      "topk_prob": 0.888958,
+      "median_handle_px": 92.63,
+      "scale_confidence": 1.0
+    },
+    {
+      "stem": "Datd11MTR1y_0jump",
+      "label": 0,
+      "athlete_group": "shuffle_neg_1SQzmRPtzw",
+      "fold": 0,
+      "handle_prob": 0.213155,
+      "topk_prob": 0.126049,
+      "median_handle_px": 168.51,
+      "scale_confidence": 1.0
+    },
+    {
+      "stem": "Dd2HPX1gfmh_0jump",
+      "label": 0,
+      "athlete_group": "shuffle_neg_1hel31os0Q",
+      "fold": 0,
+      "handle_prob": 0.821811,
+      "topk_prob": 0.946646,
+      "median_handle_px": 118.09,
+      "scale_confidence": 1.0
+    },
+    {
+      "stem": "SaveInta.com_AQNu0o67Y14aWMK8Xac4ZeppgCZSPivZKkANU7Keh1se8CKlbvbLs5hp4M4vdEj4IdIH8DmibPmg5erJ6MncSJYwuxamJj12MF_bIooxLw",
+      "label": 0,
+      "athlete_group": "unmapped-saveinta.com_aqnu0o67y14awmk8xac4zeppgczspivzkkanu7keh1se8cklbvbls5hp4m4vdej4idih8dmibpmg5erj6mncsjywuxamjj12mf_biooxlw",
+      "fold": 0,
+      "handle_prob": 0.075487,
+      "topk_prob": 0.029066,
+      "median_handle_px": 95.01,
+      "scale_confidence": 1.0
+    },
+    {
+      "stem": "SaveInta.com_AQPtWX675E7M_gQzo13BIQ5Y-4SCvwDqDa7MIfMSnXlNKJorDd8xZm9ZWVrCAOmVYu3f1qpkcuXps5r24ROQ2S_Z99p9KkmaCVorjOo",
+      "label": 0,
+      "athlete_group": "unmapped-saveinta.com_aqptwx675e7m_gqzo13biq5y-4scvwdqda7mifmsnxlnkjordd8xzm9zwvrcaomvyu3f1qpkcuxps5r24roq2s_z99p9kkmacvorjoo",
+      "fold": 0,
+      "handle_prob": 0.105159,
+      "topk_prob": 0.057616,
+      "median_handle_px": 94.98,
+      "scale_confidence": 1.0
+    },
+    {
+      "stem": "VID_20261128_050035_626",
+      "label": 0,
+      "athlete_group": "source-arinaluisa",
+      "fold": 0,
+      "handle_prob": 0.445095,
+      "topk_prob": 0.494881,
+      "median_handle_px": 88.08,
+      "scale_confidence": 1.0
+    },
+    {
+      "stem": "VID_20261128_081358_723",
+      "label": 0,
+      "athlete_group": "source-fknjakey",
+      "fold": 0,
+      "handle_prob": 0.298933,
+      "topk_prob": 0.311708,
+      "median_handle_px": 100.01,
+      "scale_confidence": 1.0
+    },
+    {
+      "stem": "VID_20261128_082045_942",
+      "label": 0,
+      "athlete_group": "source-big-shaggy-benz",
+      "fold": 0,
+      "handle_prob": 0.721192,
+      "topk_prob": 0.865889,
+      "median_handle_px": 69.52,
+      "scale_confidence": 1.0
+    },
+    {
+      "stem": "VID_20261128_111750_386",
+      "label": 0,
+      "athlete_group": "source-vivienne-hartley",
+      "fold": 0,
+      "handle_prob": 0.375709,
+      "topk_prob": 0.49614,
+      "median_handle_px": 120.15,
+      "scale_confidence": 1.0
+    }
+  ]
+}

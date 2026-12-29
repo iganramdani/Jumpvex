@@ -1,0 +1,49 @@
+{
+  "ref2_v2_n_videos": 185,
+  "ref2_v2_mean_fold_auroc": 0.963456,
+  "ref2_v2_pooled_oof_auroc": 0.956882,
+  "ref2_v2_pooled_topk_auroc": 0.949098,
+  "ref2_v2_folds": [
+    {
+      "fold": 0,
+      "best_val_auroc": 0.985119,
+      "best_epoch": 10,
+      "temperature": 1.7,
+      "n_val": 38,
+      "elapsed_sec": 558.4
+    },
+    {
+      "fold": 1,
+      "best_val_auroc": 0.987578,
+      "best_epoch": 14,
+      "temperature": 0.9,
+      "n_val": 37,
+      "elapsed_sec": 535.8
+    },
+    {
+      "fold": 2,
+      "best_val_auroc": 0.928571,
+      "best_epoch": 15,
+      "temperature": 1.65,
+      "n_val": 37,
+      "elapsed_sec": 573.4
+    },
+    {
+      "fold": 3,
+      "best_val_auroc": 0.993651,
+      "best_epoch": 10,
+      "temperature": 0.9,
+      "n_val": 36,
+      "elapsed_sec": 516.3
+    },
+    {
+      "fold": 4,
+      "best_val_auroc": 0.92236,
+      "best_epoch": 13,
+      "temperature": 1.2,
+      "n_val": 37,
+      "elapsed_sec": 517.7
+    }
+  ],
+  "ref3_audio_verdict": {}
+}

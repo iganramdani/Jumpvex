@@ -1,0 +1,37 @@
+[OK] All 4 canonical real AI referee weights verified in /kaggle/input/datasets/iganramdani/jumpvex-4ref-models-v1 (ref4=dir)
+[ENV] stage=gpu | device=cuda | cpus=4 | shard=0/1 | mp_max_side=640
+[GPU] Tesla T4
+[CLIPS] Stage 2 GPU loaded 6 Stage 1 clips
+Downloading: "https://download.pytorch.org/models/raft_small_C_T_V2-01064c6d.pth" to /root/.cache/torch/hub/checkpoints/raft_small_C_T_V2-01064c6d.pth
+Downloading: "https://github.com/facebookresearch/dinov2/zipball/main" to /root/.cache/torch/hub/main.zip
+Downloading: "https://dl.fbaipublicfiles.com/dinov2/dinov2_vits14/dinov2_vits14_pretrain.pth" to /root/.cache/torch/hub/checkpoints/dinov2_vits14_pretrain.pth
+[S2 LOAD] RAFT-Small + DINOv2-Small + 5-fold Ref4 loaded in 4.39s
+[S2 001/6] neg | dancingprofessor__DJO5dR5N7xk  | R1=1.000 R2=0.090 R3=0.922 R4=0.034 -> FINAL=0.482 [QUARANTINE] (ambiguous_or_referee_disagreement)
+[S2 002/6] neg | em_durgin__DbliLvbT5yo         | R1=0.001 R2=0.659 R3=0.935 R4=0.712 -> FINAL=0.442 [QUARANTINE] (ambiguous_or_referee_disagreement)
+[S2 003/6] neg | imbrserker__DdXPU9KM5t4        | R1=0.934 R2=0.000 R3=0.538 R4=0.784 -> FINAL=0.200 [GOLD_HARD_NEGATIVE] (ropeless_veto_close_eyes_no_handle)
+[S2 004/6] pos | alexabdullahh__DbHkeV-AP2e     | R1=1.000 R2=1.000 R3=0.844 R4=0.975 -> FINAL=0.980 [GOLD_POSITIVE] (high_confidence_4ref_consensus_positive)
+[S2 005/6] pos | aliqannad_boxing__DYmwcPPtA1x  | R1=1.000 R2=0.987 R3=0.950 R4=0.981 -> FINAL=0.987 [GOLD_POSITIVE] (high_confidence_4ref_consensus_positive)
+[S2 006/6] pos | dontbejiji__DeYRIB3B9P3        | R1=1.000 R2=0.141 R3=0.280 R4=0.375 -> FINAL=0.573 [QUARANTINE] (ambiguous_or_referee_disagreement)
+[S2 DONE] Wall=24.00s (4.00s/clip effective)
+
+=== STAGE 2 GPU SUMMARY ===
+{
+  "stage": "gpu",
+  "device": "cuda",
+  "shard_idx": 0,
+  "num_shards": 1,
+  "n_clips": 6,
+  "model_load_s": 4.39,
+  "stage2_wall_s": 24.0,
+  "stage2_sec_per_clip": 4.001,
+  "verdict_matrix": {
+    "neg": {
+      "QUARANTINE": 2,
+      "GOLD_HARD_NEGATIVE": 1
+    },
+    "pos": {
+      "GOLD_POSITIVE": 2,
+      "QUARANTINE": 1
+    }
+  }
+}

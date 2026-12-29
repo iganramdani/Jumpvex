@@ -1,0 +1,382 @@
+{
+  "panel_version": "jgt_v13_var_4referee_panel_v1",
+  "coverage": {
+    "total_videos": 185,
+    "with_ref1_pose": 149,
+    "with_ref2_eyes": 185,
+    "with_ref3_ears_audible": 142,
+    "with_ref4_dinoraft": 185,
+    "overlap_eyes_and_dinoraft": 185
+  },
+  "individual_auroc": {
+    "ref2_eyes": 0.956882,
+    "ref4_dinoraft": 0.975908
+  },
+  "full_pool_comparison": {
+    "var_3ref_baseline": {
+      "n_videos": 185,
+      "auroc": 0.975661,
+      "gold_positive_purity": 0.9902,
+      "gold_hard_negative_purity": 0.9483,
+      "ropeless_veto_hits": 28,
+      "ropeless_veto_precision": 0.9643,
+      "buckets": {
+        "GOLD_POSITIVE": {
+          "total": 102,
+          "correct": 101
+        },
+        "GOLD_HARD_NEGATIVE": {
+          "total": 58,
+          "correct": 55
+        },
+        "QUARANTINE": {
+          "total": 25,
+          "pos": 10,
+          "neg": 15
+        }
+      }
+    },
+    "var_4ref_upgraded": {
+      "n_videos": 185,
+      "auroc": 0.990487,
+      "gold_positive_purity": 1.0,
+      "gold_hard_negative_purity": 0.9608,
+      "ropeless_veto_hits": 31,
+      "ropeless_veto_precision": 1.0,
+      "buckets": {
+        "GOLD_POSITIVE": {
+          "total": 98,
+          "correct": 98
+        },
+        "GOLD_HARD_NEGATIVE": {
+          "total": 51,
+          "correct": 49
+        },
+        "QUARANTINE": {
+          "total": 36,
+          "pos": 14,
+          "neg": 22
+        }
+      }
+    },
+    "delta_auroc": 0.014826
+  },
+  "flip_audit": {
+    "positive_flips_count": 4,
+    "negative_flips_count": 13,
+    "negative_flip_rate": 0.0703,
+    "positive_flips": [
+      {
+        "stem": "VID_20261128_081919_320",
+        "label": 1,
+        "from": "QUARANTINE",
+        "to": "GOLD_POSITIVE",
+        "var3": 0.710249,
+        "var4": 0.808743
+      },
+      {
+        "stem": "VID_20261128_112129_393",
+        "label": 0,
+        "from": "QUARANTINE",
+        "to": "GOLD_HARD_NEGATIVE",
+        "var3": 0.272989,
+        "var4": 0.216153
+      },
+      {
+        "stem": "VID_20261211_105416_745",
+        "label": 0,
+        "from": "QUARANTINE",
+        "to": "GOLD_HARD_NEGATIVE",
+        "var3": 0.283118,
+        "var4": 0.23312
+      },
+      {
+        "stem": "VID_20261211_120310_327",
+        "label": 1,
+        "from": "QUARANTINE",
+        "to": "GOLD_POSITIVE",
+        "var3": 0.705043,
+        "var4": 0.804868
+      }
+    ],
+    "negative_flips": [
+      {
+        "stem": "BpVrVXFnFQK_0jump",
+        "label": 0,
+        "from": "GOLD_HARD_NEGATIVE",
+        "to": "QUARANTINE",
+        "var3": 0.217399,
+        "var4": 0.429833
+      },
+      {
+        "stem": "CSE66t6KmNP_0jump",
+        "label": 0,
+        "from": "GOLD_HARD_NEGATIVE",
+        "to": "QUARANTINE",
+        "var3": 0.199761,
+        "var4": 0.25822
+      },
+      {
+        "stem": "Crl3o5XoBHm_0jump",
+        "label": 0,
+        "from": "GOLD_HARD_NEGATIVE",
+        "to": "QUARANTINE",
+        "var3": 0.232564,
+        "var4": 0.427393
+      },
+      {
+        "stem": "VID_20261122_052624_470",
+        "label": 1,
+        "from": "GOLD_POSITIVE",
+        "to": "QUARANTINE",
+        "var3": 0.993888,
+        "var4": 0.739533
+      },
+      {
+        "stem": "VID_20261123_035306_912",
+        "label": 1,
+        "from": "GOLD_POSITIVE",
+        "to": "QUARANTINE",
+        "var3": 0.959579,
+        "var4": 0.694152
+      },
+      {
+        "stem": "VID_20261123_040935_458",
+        "label": 0,
+        "from": "GOLD_HARD_NEGATIVE",
+        "to": "QUARANTINE",
+        "var3": 0.137353,
+        "var4": 0.348223
+      },
+      {
+        "stem": "VID_20261123_041057_815",
+        "label": 0,
+        "from": "GOLD_HARD_NEGATIVE",
+        "to": "QUARANTINE",
+        "var3": 0.167226,
+        "var4": 0.293281
+      },
+      {
+        "stem": "VID_20261128_042808_887",
+        "label": 1,
+        "from": "GOLD_POSITIVE",
+        "to": "QUARANTINE",
+        "var3": 0.927464,
+        "var4": 0.668665
+      },
+      {
+        "stem": "VID_20261128_085142_000",
+        "label": 1,
+        "from": "GOLD_POSITIVE",
+        "to": "QUARANTINE",
+        "var3": 0.915078,
+        "var4": 0.738995
+      },
+      {
+        "stem": "VID_20261128_110618_416",
+        "label": 0,
+        "from": "GOLD_HARD_NEGATIVE",
+        "to": "QUARANTINE",
+        "var3": 0.187549,
+        "var4": 0.427341
+      },
+      {
+        "stem": "VID_20261128_111908_653",
+        "label": 0,
+        "from": "GOLD_HARD_NEGATIVE",
+        "to": "QUARANTINE",
+        "var3": 0.231591,
+        "var4": 0.381337
+      },
+      {
+        "stem": "VID_20261207_063152_314_139Jump",
+        "label": 1,
+        "from": "GOLD_POSITIVE",
+        "to": "QUARANTINE",
+        "var3": 0.992509,
+        "var4": 0.690831
+      },
+      {
+        "stem": "VID_20261213_071856_406",
+        "label": 0,
+        "from": "GOLD_HARD_NEGATIVE",
+        "to": "QUARANTINE",
+        "var3": 0.020526,
+        "var4": 0.320985
+      }
+    ]
+  },
+  "key_diagnostics": {
+    "VID_20261128_112922_562": {
+      "stem": "VID_20261128_112922_562",
+      "label": 0,
+      "has_ref1": true,
+      "has_ref2": true,
+      "has_ref3": true,
+      "has_ref4": true,
+      "ref1_prob": 0.000143,
+      "ref2_prob": 0.09584,
+      "ref3_prob": 0.248433,
+      "ref4_prob": 0.021128,
+      "var3_prob": 0.058466,
+      "var3_verdict": "GOLD_HARD_NEGATIVE",
+      "var3_veto": true,
+      "var4_prob": 0.05214,
+      "var4_verdict": "GOLD_HARD_NEGATIVE",
+      "var4_veto": true,
+      "var4_reason": "ropeless_veto_dual_vision_no_rope"
+    },
+    "VID_20261123_041057_815": {
+      "stem": "VID_20261123_041057_815",
+      "label": 0,
+      "has_ref1": true,
+      "has_ref2": true,
+      "has_ref3": true,
+      "has_ref4": true,
+      "ref1_prob": 0.000159,
+      "ref2_prob": 0.399468,
+      "ref3_prob": 0.27325,
+      "ref4_prob": 0.545031,
+      "var3_prob": 0.167226,
+      "var3_verdict": "GOLD_HARD_NEGATIVE",
+      "var3_veto": false,
+      "var4_prob": 0.293281,
+      "var4_verdict": "QUARANTINE",
+      "var4_veto": false,
+      "var4_reason": "ambiguous_or_referee_disagreement"
+    },
+    "VID_20261123_041108_722": {
+      "stem": "VID_20261123_041108_722",
+      "label": 0,
+      "has_ref1": true,
+      "has_ref2": true,
+      "has_ref3": true,
+      "has_ref4": true,
+      "ref1_prob": 0.000732,
+      "ref2_prob": 0.54657,
+      "ref3_prob": 0.600177,
+      "ref4_prob": 0.227528,
+      "var3_prob": 0.25172,
+      "var3_verdict": "QUARANTINE",
+      "var3_veto": false,
+      "var4_prob": 0.264103,
+      "var4_verdict": "QUARANTINE",
+      "var4_veto": false,
+      "var4_reason": "ambiguous_or_referee_disagreement"
+    },
+    "CA4qlPSnJ-e_0jump": {
+      "stem": "CA4qlPSnJ-e_0jump",
+      "label": 0,
+      "has_ref1": true,
+      "has_ref2": true,
+      "has_ref3": true,
+      "has_ref4": true,
+      "ref1_prob": 0.000208,
+      "ref2_prob": 0.073364,
+      "ref3_prob": 0.066731,
+      "ref4_prob": 0.004569,
+      "var3_prob": 0.032465,
+      "var3_verdict": "GOLD_HARD_NEGATIVE",
+      "var3_veto": true,
+      "var4_prob": 0.02659,
+      "var4_verdict": "GOLD_HARD_NEGATIVE",
+      "var4_veto": true,
+      "var4_reason": "ropeless_veto_dual_vision_no_rope"
+    },
+    "VID_20261213_071856_406": {
+      "stem": "VID_20261213_071856_406",
+      "label": 0,
+      "has_ref1": true,
+      "has_ref2": true,
+      "has_ref3": false,
+      "has_ref4": true,
+      "ref1_prob": 0.000576,
+      "ref2_prob": 0.051876,
+      "ref3_prob": null,
+      "ref4_prob": 0.936995,
+      "var3_prob": 0.020526,
+      "var3_verdict": "GOLD_HARD_NEGATIVE",
+      "var3_veto": true,
+      "var4_prob": 0.320985,
+      "var4_verdict": "QUARANTINE",
+      "var4_veto": false,
+      "var4_reason": "ambiguous_or_referee_disagreement"
+    },
+    "VID_20261128_045635_193": {
+      "stem": "VID_20261128_045635_193",
+      "label": 1,
+      "has_ref1": true,
+      "has_ref2": true,
+      "has_ref3": true,
+      "has_ref4": true,
+      "ref1_prob": 0.0002,
+      "ref2_prob": 0.819016,
+      "ref3_prob": 0.609465,
+      "ref4_prob": 0.939111,
+      "var3_prob": 0.347712,
+      "var3_verdict": "QUARANTINE",
+      "var3_veto": false,
+      "var4_prob": 0.551695,
+      "var4_verdict": "QUARANTINE",
+      "var4_veto": false,
+      "var4_reason": "ambiguous_or_referee_disagreement"
+    },
+    "batch_process_2": {
+      "stem": "batch_process_2",
+      "label": 0,
+      "has_ref1": true,
+      "has_ref2": true,
+      "has_ref3": false,
+      "has_ref4": true,
+      "ref1_prob": 0.942581,
+      "ref2_prob": 0.091068,
+      "ref3_prob": null,
+      "ref4_prob": 0.03068,
+      "var3_prob": 0.2,
+      "var3_verdict": "GOLD_HARD_NEGATIVE",
+      "var3_veto": true,
+      "var4_prob": 0.2,
+      "var4_verdict": "GOLD_HARD_NEGATIVE",
+      "var4_veto": true,
+      "var4_reason": "ropeless_veto_dual_vision_no_rope"
+    },
+    "VID_20261128_081347_668": {
+      "stem": "VID_20261128_081347_668",
+      "label": 0,
+      "has_ref1": true,
+      "has_ref2": true,
+      "has_ref3": true,
+      "has_ref4": true,
+      "ref1_prob": 0.999985,
+      "ref2_prob": 0.140433,
+      "ref3_prob": 0.821044,
+      "ref4_prob": 0.058676,
+      "var3_prob": 0.681248,
+      "var3_verdict": "QUARANTINE",
+      "var3_veto": false,
+      "var4_prob": 0.471198,
+      "var4_verdict": "QUARANTINE",
+      "var4_veto": false,
+      "var4_reason": "ambiguous_or_referee_disagreement"
+    },
+    "VID_20261128_112031_395": {
+      "stem": "VID_20261128_112031_395",
+      "label": 0,
+      "has_ref1": true,
+      "has_ref2": true,
+      "has_ref3": true,
+      "has_ref4": true,
+      "ref1_prob": 0.618404,
+      "ref2_prob": 0.2722,
+      "ref3_prob": 0.820124,
+      "ref4_prob": 0.275235,
+      "var3_prob": 0.517405,
+      "var3_verdict": "QUARANTINE",
+      "var3_veto": false,
+      "var4_prob": 0.438116,
+      "var4_verdict": "QUARANTINE",
+      "var4_veto": false,
+      "var4_reason": "ambiguous_or_referee_disagreement"
+    }
+  }
+}

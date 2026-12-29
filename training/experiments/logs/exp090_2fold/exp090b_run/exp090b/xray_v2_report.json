@@ -1,0 +1,187 @@
+{
+  "schema_version": "xray_v2.0",
+  "videos_scored": 68,
+  "focus_threshold": 0.75,
+  "decoder_min_kinematic_lift": 0.0,
+  "decoder_min_hip_lift": 0.0,
+  "baseline_label": null,
+  "threshold_sweep": [
+    {
+      "threshold": 0.45,
+      "strict_acc": 86.18,
+      "vol_acc": 92.34,
+      "negative_fp": 82
+    },
+    {
+      "threshold": 0.55,
+      "strict_acc": 87.56,
+      "vol_acc": 97.96,
+      "negative_fp": 67
+    },
+    {
+      "threshold": 0.65,
+      "strict_acc": 87.72,
+      "vol_acc": 96.34,
+      "negative_fp": 50
+    },
+    {
+      "threshold": 0.75,
+      "strict_acc": 82.63,
+      "vol_acc": 87.18,
+      "negative_fp": 32
+    },
+    {
+      "threshold": 0.8,
+      "strict_acc": 78.28,
+      "vol_acc": 80.9,
+      "negative_fp": 22
+    },
+    {
+      "threshold": 0.85,
+      "strict_acc": 72.01,
+      "vol_acc": 73.47,
+      "negative_fp": 16
+    }
+  ],
+  "domain_slices": {
+    "positive_all": {
+      "videos": 48,
+      "total_gt": 2597,
+      "total_pred": 2232,
+      "strict_acc": 83.87,
+      "vol_acc": 85.95,
+      "dead_positives_gt20": 0
+    },
+    "positive_high_vol_ge40": {
+      "videos": 29,
+      "total_gt": 2055,
+      "total_pred": 1773,
+      "strict_acc": 84.72,
+      "vol_acc": 86.28
+    },
+    "positive_short_burst_lt40": {
+      "videos": 19,
+      "total_gt": 542,
+      "total_pred": 459,
+      "strict_acc": 80.63,
+      "vol_acc": 84.69
+    },
+    "zero_jump_neg_all": {
+      "videos": 20,
+      "total_fp": 32,
+      "total_pred_peaks": 32,
+      "zero_fp_videos": 17,
+      "zero_fp_rate_pct": 85.0,
+      "worst_single_fp": 19
+    },
+    "pause_in_pos": {
+      "videos": 4,
+      "total_pause_fp": 0
+    }
+  },
+  "confidence_margin": {
+    "pos_agg_p95_median": 0.9266,
+    "neg_agg_max_median": 0.0243,
+    "pos_neg_margin": 0.9023
+  },
+  "dead_positives": [],
+  "top_pos_errors": [
+    {
+      "filename": "VID_20261128_111127_394.mp4",
+      "gt": 57,
+      "pred": 36,
+      "signed_err": -21
+    },
+    {
+      "filename": "VID_20261123_040328_280.mp4",
+      "gt": 92,
+      "pred": 72,
+      "signed_err": -20
+    },
+    {
+      "filename": "VID_20261123_041533_326.mp4",
+      "gt": 105,
+      "pred": 86,
+      "signed_err": -19
+    },
+    {
+      "filename": "VID_20261123_040730_979.mp4",
+      "gt": 108,
+      "pred": 91,
+      "signed_err": -17
+    },
+    {
+      "filename": "SnapVideo.app_AQMqPW4-gOXOSeO00b9LWCHzLJ04ESEcYD_64WAEU76Gu7o.mp4",
+      "gt": 50,
+      "pred": 33,
+      "signed_err": -17
+    },
+    {
+      "filename": "VID_20261130_030647_646.mp4",
+      "gt": 102,
+      "pred": 85,
+      "signed_err": -17
+    },
+    {
+      "filename": "VID_20261123_041631_919.mp4",
+      "gt": 96,
+      "pred": 81,
+      "signed_err": -15
+    },
+    {
+      "filename": "VID_20261207_063323_389_68Jump.mp4",
+      "gt": 68,
+      "pred": 54,
+      "signed_err": -14
+    }
+  ],
+  "top_neg_offenders": [
+    {
+      "filename": "VID_20261213_071856_406.mp4",
+      "neg_fp": 19,
+      "gt": 0,
+      "agg_max": 0.9711
+    },
+    {
+      "filename": "CLKpw_TnrVw_0jump.mp4",
+      "neg_fp": 8,
+      "gt": 0,
+      "agg_max": 0.936
+    },
+    {
+      "filename": "VID_20261123_041057_815.mp4",
+      "neg_fp": 5,
+      "gt": 0,
+      "agg_max": 0.9888
+    }
+  ],
+  "paired_bootstrap_at_focus": null,
+  "top_offenders_delta_at_focus": [],
+  "score_shift_vs_baseline": null,
+  "channel_logit_diagnostics": {
+    "positive_all": {
+      "videos": 48,
+      "p0_p50_med": 0.0405,
+      "p0_p95_med": 0.9244,
+      "p3_p50_med": 0.9958,
+      "p3_p95_med": 0.9992
+    },
+    "zero_jump_neg_all": {
+      "videos": 20,
+      "p0_p50_med": 0.0022,
+      "p0_p95_med": 0.0065,
+      "p3_p50_med": 0.0081,
+      "p3_p95_med": 0.1015
+    },
+    "dead_positives": {
+      "videos": 0,
+      "p0_p50_med": null,
+      "p0_p95_med": null,
+      "p3_p50_med": null,
+      "p3_p95_med": null
+    }
+  },
+  "neg_category_breakdown": {},
+  "top_pos_regressions_at_focus": [],
+  "top_pos_wins_at_focus": []
+}

@@ -1,0 +1,80 @@
+{
+  "alerts": [],
+  "best_agg80": 0.6882,
+  "best_neg_fp50": 0.0141,
+  "best_neg_max": 0.9922,
+  "best_score": 0.25348,
+  "best_val": 0.22405,
+  "ckpt_max_epoch": 60,
+  "ckpt_min_epoch": 25,
+  "epochs_total": 65,
+  "fold_index": 1,
+  "has_eligible_ckpt": true,
+  "min_val_epoch": 24,
+  "min_val_seen": 0.21926,
+  "pareto_probe": {
+    "evaluated": true,
+    "gate_bias_full_p95": 0.0,
+    "gate_prob_full_session_neg_p50": 0.0578,
+    "gate_prob_full_session_pos_p50": 0.95,
+    "gate_prob_train_serve_shift_abs": 0.0019,
+    "raw_p0_counterfactual": {
+      "0.75": {
+        "dead_pos_gt20": 0,
+        "neg_fp": 25,
+        "strict_acc": 84.96,
+        "vol_acc": 93.51
+      },
+      "0.80": {
+        "dead_pos_gt20": 0,
+        "neg_fp": 18,
+        "strict_acc": 81.76,
+        "vol_acc": 87.02
+      }
+    },
+    "thresholds": {
+      "0.45": {
+        "dead_pos_gt20": 0,
+        "neg_fp": 59,
+        "strict_acc": 82.66,
+        "vol_acc": 84.96
+      },
+      "0.60": {
+        "dead_pos_gt20": 0,
+        "neg_fp": 42,
+        "strict_acc": 85.62,
+        "vol_acc": 94.17
+      },
+      "0.70": {
+        "dead_pos_gt20": 0,
+        "neg_fp": 31,
+        "strict_acc": 86.36,
+        "vol_acc": 99.01
+      },
+      "0.75": {
+        "dead_pos_gt20": 0,
+        "neg_fp": 24,
+        "strict_acc": 84.8,
+        "vol_acc": 93.18
+      },
+      "0.80": {
+        "dead_pos_gt20": 0,
+        "neg_fp": 17,
+        "strict_acc": 81.68,
+        "vol_acc": 86.44
+      }
+    }
+  },
+  "schema_version": "fr_v2.0",
+  "selected_best_epoch": 48,
+  "val_diag": {
+    "val_corr_p0_p3": 0.2943,
+    "val_gate_prob_win192_neg_p50": 0.0514,
+    "val_gate_prob_win192_pos_p50": 0.9481,
+    "val_p0_80": 0.6905,
+    "val_p3_at_peak_p50": 0.9986,
+    "val_p3_at_valley_p50": 0.9942,
+    "val_p3_notch_delta": 0.0044
+  },
+  "val_drift_pct": 2.18
+}

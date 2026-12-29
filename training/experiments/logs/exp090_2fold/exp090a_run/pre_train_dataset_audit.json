@@ -1,0 +1,76 @@
+{
+  "schema_version": "dataset_audit_v1.1",
+  "totals": {
+    "core_total": 169,
+    "core_pos": 98,
+    "core_neg": 71,
+    "extra_total": 1208,
+    "extra_pos": 344,
+    "extra_neg": 864,
+    "extra_with_jgt": 344,
+    "grand_total": 1377,
+    "grand_pos": 442,
+    "grand_neg": 935,
+    "grand_pos_pct": 32.1,
+    "grand_neg_pct": 67.9,
+    "neg_to_pos_ratio": 2.115
+  },
+  "effective_windows": {
+    "core_pos_windows": 1317,
+    "core_neg_windows": 1202,
+    "extra_pos_windows": 2507,
+    "extra_neg_windows": 3154,
+    "extra_pos_weighted_windows": 2507.0,
+    "extra_neg_weighted_windows": 3154.0,
+    "grand_pos_windows": 3824,
+    "grand_neg_windows": 4356,
+    "grand_pos_weighted_windows": 3824.0,
+    "grand_neg_weighted_windows": 4356.0,
+    "effective_pos_pct": 46.7,
+    "effective_neg_pct": 53.3,
+    "effective_neg_to_pos_ratio": 1.139
+  },
+  "guards": {
+    "holdout_leaks": 0,
+    "skipped_dup_total": 0,
+    "skipped_missing_referee_total": 0
+  },
+  "base_extraclean_stats": {},
+  "additive_sources": [
+    {
+      "source_label": "jumpvex-clean-master-merge",
+      "manifest_path": "/kaggle/input/notebooks/iganramdani/jumpvex-clean-master-merge/extra_train_master_manifest.json",
+      "silver_tier_enabled": false,
+      "clips_in_manifest": 1208,
+      "pos": 344,
+      "neg": 864,
+      "orientation": {
+        "portrait": 461,
+        "landscape": 0,
+        "unknown": 747,
+        "landscape_pct": 0.0
+      },
+      "referee_coverage": {
+        "ref1_pose_ok": 1208,
+        "ref2_handle_ok": 1208,
+        "ref2_handle_pct": 100.0,
+        "ref3_audio_ok": 1097,
+        "ref4_dinoraft_ok": 1208,
+        "ref4_dinoraft_pct": 100.0,
+        "ref2_handle_median": 0.2909,
+        "ref4_dinoraft_median": 0.1385,
+        "var_prob_median": 0.2032
+      },
+      "ingestion_stats": {
+        "source_label": "jumpvex-clean-master-merge",
+        "added_clips": 1208,
+        "added_pos": 344,
+        "added_neg": 864,
+        "added_with_jgt": 344,
+        "skipped_dup": 0,
+        "skipped_missing_referee": 0,
+        "sample_weight": 1.0
+      }
+    }
+  ]
+}

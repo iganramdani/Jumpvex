@@ -104,7 +104,7 @@ jobs:
 
       - name: Run Python pipeline unit tests
         run: |
-          python3 -m unittest discover -s training/vm_pipeline -p "test_*.py" -v
+          python3 -m unittest discover -s training/vm_pipeline/tests -p "test_*.py" -v
 
       - name: Verify [AI-04] hold-out integrity & zero leakage
         run: |

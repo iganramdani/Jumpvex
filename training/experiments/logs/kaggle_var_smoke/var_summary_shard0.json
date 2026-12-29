@@ -1,0 +1,20 @@
+{
+  "stage": "gpu",
+  "device": "cuda",
+  "shard_idx": 0,
+  "num_shards": 1,
+  "n_clips": 6,
+  "model_load_s": 4.39,
+  "stage2_wall_s": 24.0,
+  "stage2_sec_per_clip": 4.001,
+  "verdict_matrix": {
+    "neg": {
+      "QUARANTINE": 2,
+      "GOLD_HARD_NEGATIVE": 1
+    },
+    "pos": {
+      "GOLD_POSITIVE": 2,
+      "QUARANTINE": 1
+    }
+  }
+}
