@@ -46,6 +46,8 @@ import numpy as np
 REPO_URL = "https://github.com/iganramdani/Jumpvex.git"
 DEFAULT_WEIGHTS_DATASET = "iganramdani/jumpvex-4ref-models-v1"
 DEFAULT_MP4_DATASET = "iganramdani/jumpvex-muse-ig-reels-wave1"
+DEFAULT_REF5_DATASET = "iganramdani/jumpvex-ref5-vjepa21-v1"
+DEFAULT_REF6_DATASET = "iganramdani/jumpvex-ref6-qwen38-27b-4bit-v1"
 POSE_MODEL_URL = (
     "https://storage.googleapis.com/mediapipe-models/pose_landmarker/"
     "pose_landmarker_heavy/float16/latest/pose_landmarker_heavy.task"
@@ -1597,6 +1599,73 @@ def _kaggle_download_bytes(url: str, hdr: dict[str, str]) -> bytes:
 
 def _build_kaggle_wrapper_script(stage: str, args: argparse.Namespace, shard_idx: int, num_shards: int) -> str:
     mp4_slug = args.mp4_dataset.split("/")[-1]
+    if stage == "ref5":
+        ref5_slug = args.ref5_dataset.split("/")[-1]
+        cmd = [
+            "sys.executable",
+            "'-u'",
+            "'/tmp/Jumpvex/training/vm_pipeline/jgt_var_runner.py'",
+            "'--stage'",
+            "'ref5'",
+            "'--mp4-root'",
+            repr(f"/kaggle/input/{mp4_slug}"),
+            "'--out-dir'",
+            "'/kaggle/working'",
+            "'--shard-idx'",
+            repr(str(shard_idx)),
+            "'--num-shards'",
+            repr(str(num_shards)),
+            "'--ref5-model'",
+            repr(f"/kaggle/input/{ref5_slug}"),
+            "'--ref5-batch-size'",
+            repr(str(args.ref5_batch_size)),
+        ]
+        if args.limit is not None:
+            cmd.extend(["'--limit'", repr(str(args.limit))])
+        cmd_list = ", ".join(cmd)
+        return (
+            "import subprocess, sys\n"
+            f"subprocess.run(['git', 'clone', '--depth', '1', '--branch', {args.git_branch!r}, {REPO_URL!r}, '/tmp/Jumpvex'], check=True)\n"
+            f"subprocess.run([{cmd_list}], check=True)\n"
+        )
+
+    if stage == "ref6":
+        ref6_slug = args.ref6_dataset.split("/")[-1]
+        cmd = [
+            "sys.executable",
+            "'-u'",
+            "'/tmp/Jumpvex/training/vm_pipeline/jgt_var_runner.py'",
+            "'--stage'",
+            "'ref6'",
+            "'--mp4-root'",
+            repr(f"/kaggle/input/{mp4_slug}"),
+            "'--out-dir'",
+            "'/kaggle/working'",
+            "'--shard-idx'",
+            repr(str(shard_idx)),
+            "'--num-shards'",
+            repr(str(num_shards)),
+            "'--ref6-model'",
+            repr(f"/kaggle/input/{ref6_slug}"),
+            "'--ref6-keyframes'",
+            repr(str(args.ref6_keyframes)),
+            "'--ref6-max-edge'",
+            repr(str(args.ref6_max_edge)),
+            "'--ref6-max-memory'",
+            repr(str(args.ref6_max_memory)),
+            "'--cascade-skip-neg-thresh'",
+            repr(str(args.cascade_skip_neg_thresh)),
+        ]
+        if args.limit is not None:
+            cmd.extend(["'--limit'", repr(str(args.limit))])
+        cmd_list = ", ".join(cmd)
+        return (
+            "import subprocess, sys\n"
+            "subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', '-U', 'bitsandbytes', 'accelerate', 'transformers>=4.51.0'], check=True)\n"
+            f"subprocess.run(['git', 'clone', '--depth', '1', '--branch', {args.git_branch!r}, {REPO_URL!r}, '/tmp/Jumpvex'], check=True)\n"
+            f"subprocess.run([{cmd_list}], check=True)\n"
+        )
+
     weights_slug = args.weights_dataset.split("/")[-1]
     cmd = [
         "sys.executable",
@@ -1655,7 +1724,7 @@ def _build_kaggle_wrapper_script(stage: str, args: argparse.Namespace, shard_idx
 
 def _kernel_titles_and_slugs(prefix: str, stage: str, num_shards: int) -> list[tuple[int, str, str]]:
     out: list[tuple[int, str, str]] = []
-    tag = "CPU" if stage == "cpu" else ("PKG" if stage == "package" else "GPU")
+    tag = {"cpu": "CPU", "package": "PKG", "gpu": "GPU", "ref5": "REF5", "ref6": "REF6"}.get(stage, stage.upper())
     for s in range(num_shards):
         title = f"{prefix} {tag} S{s}"
         out.append((s, _kebab_slug(title), title))
@@ -1737,6 +1806,43 @@ def run_dispatch_kaggle(args: argparse.Namespace) -> int:
                 ok += 1
             else:
                 print(f"[ERR] GPU T4 S{s_idx} push rejected (HTTP {code}): {resp}", flush=True)
+        return 0 if ok == n_gpu else 1
+
+    if action in ("push-ref5", "push-ref6"):
+        n_gpu = args.num_shards
+        if n_gpu > 2:
+            print("[ERR] Kaggle allows max 2 concurrent GPU sessions (--num-shards <= 2).", flush=True)
+            return 1
+        ref_stage = "ref5" if action == "push-ref5" else "ref6"
+        ref_dataset = args.ref5_dataset if ref_stage == "ref5" else args.ref6_dataset
+        ref_jobs = _kernel_titles_and_slugs(prefix, ref_stage, n_gpu)
+        ok = 0
+        for s_idx, slug, title in ref_jobs:
+            payload = {
+                "slug": f"{username}/{slug}",
+                "newTitle": title,
+                "text": _build_kaggle_wrapper_script(ref_stage, args, s_idx, n_gpu),
+                "language": "python",
+                "kernelType": "script",
+                "isPrivate": True,
+                "enableGpu": True,
+                "machineShape": "Gpu",
+                "enableTpu": False,
+                "enableInternet": True,
+                "datasetDataSources": [args.mp4_dataset, ref_dataset],
+                "competitionDataSources": [],
+                "kernelDataSources": [],
+                "modelDataSources": [],
+            }
+            code, resp = _kaggle_req_json("https://www.kaggle.com/api/v1/kernels/push", hdr, payload, method="POST")
+            ver = int(resp.get("versionNumber") or resp.get("version_number") or 0)
+            err = resp.get("error") or resp.get("errorNullable") or resp.get("invalidDatasetSources")
+            has_err = bool(resp.get("hasError"))
+            if code in (200, 201) and not err and not has_err and ver > 0:
+                print(f"[OK] {ref_stage.upper()} GPU T4 S{s_idx} pushed -> {username}/{slug} (v{ver})", flush=True)
+                ok += 1
+            else:
+                print(f"[ERR] {ref_stage.upper()} GPU T4 S{s_idx} push rejected (HTTP {code}): {resp}", flush=True)
         return 0 if ok == n_gpu else 1
 
     if action == "push-package":
@@ -1853,9 +1959,75 @@ def run_dispatch_kaggle(args: argparse.Namespace) -> int:
     return 1
 
 
-def parse_args() -> argparse.Namespace:
-    p = argparse.ArgumentParser(description="Jumpvex Canonical 4-Referee Cloud VAR Runner & Kaggle Dispatcher")
-    p.add_argument("--stage", required=True, choices=["cpu", "gpu", "all", "dispatch-kaggle", "package-jvf8"])
+def run_ref5_stage(args: argparse.Namespace) -> int:
+    vm_dir = str(Path(__file__).resolve().parent)
+    if vm_dir not in sys.path:
+        sys.path.insert(0, vm_dir)
+    import jgt_referee5_vjepa  # lazy import so cpu/gpu stages stay lightweight
+
+    argv = [
+        "--video-dir",
+        str(args.mp4_root),
+        "--out-dir",
+        str(args.out_dir),
+        "--shard-idx",
+        str(args.shard_idx),
+        "--num-shards",
+        str(args.num_shards),
+        "--limit",
+        str(args.limit if args.limit is not None else 0),
+        "--batch-size",
+        str(args.ref5_batch_size),
+    ]
+    if args.ref5_model:
+        argv.extend(["--model", str(args.ref5_model)])
+    if args.dry_run:
+        argv.append("--dry-run")
+    return jgt_referee5_vjepa.main(argv)
+
+
+def run_ref6_stage(args: argparse.Namespace) -> int:
+    vm_dir = str(Path(__file__).resolve().parent)
+    if vm_dir not in sys.path:
+        sys.path.insert(0, vm_dir)
+    import jgt_referee6_qwen_vl  # lazy import so cpu/gpu stages stay lightweight
+
+    argv = [
+        "--video-dir",
+        str(args.mp4_root),
+        "--out-dir",
+        str(args.out_dir),
+        "--shard-idx",
+        str(args.shard_idx),
+        "--num-shards",
+        str(args.num_shards),
+        "--limit",
+        str(args.limit if args.limit is not None else 0),
+        "--keyframes",
+        str(args.ref6_keyframes),
+        "--max-edge",
+        str(args.ref6_max_edge),
+        "--max-memory",
+        str(args.ref6_max_memory),
+        "--cascade-skip-neg-thresh",
+        str(args.cascade_skip_neg_thresh),
+    ]
+    if args.ref6_model:
+        argv.extend(["--model", str(args.ref6_model)])
+    if args.stage1_hints:
+        argv.extend(["--stage1-hints", str(args.stage1_hints)])
+    if args.dry_run:
+        argv.append("--dry-run")
+    return jgt_referee6_qwen_vl.main(argv)
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    p = argparse.ArgumentParser(description="Jumpvex Canonical 6-Referee Cloud VAR Runner & Kaggle Dispatcher")
+    p.add_argument(
+        "--stage",
+        required=True,
+        choices=["cpu", "gpu", "all", "dispatch-kaggle", "package-jvf8", "ref5", "ref6"],
+    )
     p.add_argument("--var-results-dir", default="")
     p.add_argument("--pack-prefix", default="wave1_ig_reels")
     p.add_argument("--repo-root", default="/content/Jumpvex")
@@ -1877,29 +2049,46 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--dino-batch", type=int, default=64)
     p.add_argument("--save-stage1-zip", action="store_true")
 
+    # Referee 5 (V-JEPA 2.1) & Referee 6 (Qwen3.8-27B 4-bit) flags
+    p.add_argument("--ref5-model", default="")
+    p.add_argument("--ref5-batch-size", type=int, default=1)
+    p.add_argument("--ref6-model", default="")
+    p.add_argument("--ref6-keyframes", type=int, default=10)
+    p.add_argument("--ref6-max-edge", type=int, default=448)
+    p.add_argument("--ref6-max-memory", default="0:13GiB,1:14.2GiB")
+    p.add_argument("--cascade-skip-neg-thresh", type=float, default=0.0)
+    p.add_argument("--stage1-hints", default="")
+    p.add_argument("--dry-run", action="store_true")
+
     # Kaggle dispatcher flags
     p.add_argument(
         "--kaggle-action",
         default="status",
-        choices=["push-cpu", "push-gpu", "push-package", "status", "poll", "download"],
+        choices=["push-cpu", "push-gpu", "push-package", "push-ref5", "push-ref6", "status", "poll", "download"],
     )
-    p.add_argument("--kaggle-target", default="cpu", choices=["cpu", "gpu", "package"])
+    p.add_argument("--kaggle-target", default="cpu", choices=["cpu", "gpu", "package", "ref5", "ref6"])
     p.add_argument("--kaggle-json", default="")
     p.add_argument("--kaggle-title-prefix", default="Jumpvex VAR Smoke")
     p.add_argument("--mp4-dataset", default=DEFAULT_MP4_DATASET)
     p.add_argument("--weights-dataset", default=DEFAULT_WEIGHTS_DATASET)
+    p.add_argument("--ref5-dataset", default=DEFAULT_REF5_DATASET)
+    p.add_argument("--ref6-dataset", default=DEFAULT_REF6_DATASET)
     p.add_argument("--cpu-shards", type=int, default=1)
     p.add_argument("--git-branch", default="main")
     p.add_argument("--poll-interval", type=int, default=15)
-    return p.parse_args()
+    return p.parse_args(argv)
 
 
-def main() -> int:
-    args = parse_args()
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
     if args.stage == "dispatch-kaggle":
         return run_dispatch_kaggle(args)
     if args.stage == "package-jvf8":
         return run_package_jvf8(args)
+    if args.stage == "ref5":
+        return run_ref5_stage(args)
+    if args.stage == "ref6":
+        return run_ref6_stage(args)
     return run_local_stage(args)
 
 
