@@ -11,7 +11,8 @@
 - **Post-Train X-Ray v2:** `xray_oof.py`
 - **Clean 4-Ref Dataset Merger:** `kaggle_merge_extra_train_master.py` (`--input-root` / `--input-dirs`, `--out-dir`, `--fail-if-empty`; enforces 0% legacy 3618, 0% Silver, mandatory Ref1+Ref2+Ref4)
 - **Pre-Train Dataset Auditor:** `dataset_audit.py`
-- **4-Referee Cloud VAR Panel:** `jgt_v13_var_4referee_panel.py` (imports `jgt_v13_var_3referee_panel.py`, `jgt_referee2_wrist_handle.py`, `jgt_referee3_audio_whip.py`, `jgt_referee4_dinoraft.py`)
+- **4-Referee Cloud VAR Panel:** `jgt_v13_var_4referee_panel.py` (imports `jgt_v13_var_3referee_panel.py`, `jgt_referee1_pose.py`, `jgt_referee2_wrist_handle.py`, `jgt_referee3_audio_whip.py`, `jgt_referee4_dinoraft.py`)
+- **4-Referee Cloud VAR Runner & Kaggle Dispatcher (Colab / Kaggle):** `jgt_var_runner.py` (`--stage cpu | gpu | all | dispatch-kaggle`; enforces 100% real 4 AI Referees with fail-fast weight parity, locked MediaPipe `pose_landmarker_heavy.task` @ `--mp-max-side 640`, and direct Colab-to-Kaggle REST orchestration via `kaggle.json`)
 - **Parameterized 20-Job GHA HN Swarm:** `gha_harvest_hn_wave3_4ref_shard.py` + `.github/workflows/harvest-4ref-hn-wave3-swarm.yml` (`--profile hn3_wave3 | hn4_cardio_dance`)
 - **24-ch JVF8 Feature Extraction & ONNX Export:** `extract_poses.py`, `extract_jgt_sym108_raft_dino.py`, `export_and_verify.py`, `export_studio_ensemble.py`
 
