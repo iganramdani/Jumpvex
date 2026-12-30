@@ -1238,6 +1238,226 @@ fn py_select_peak_indices(
     Ok(out)
 }
 
+#[pyfunction]
+#[allow(clippy::useless_conversion)]
+#[pyo3(signature = (state_bytes, frame_w, frame_h, keypoints_xyc_flat=None))]
+fn py_pose_roi_step(
+    state_bytes: Vec<u8>,
+    frame_w: usize,
+    frame_h: usize,
+    keypoints_xyc_flat: Option<Vec<f32>>,
+) -> PyResult<(Vec<u8>, (f32, f32, f32, f32), bool)> {
+    let mut tracker = if state_bytes.is_empty() {
+        PoseRoiTrackerState::new()
+    } else if state_bytes.len() >= POSE_ROI_STATE_BYTES {
+        PoseRoiTrackerState::from_le_bytes(&state_bytes).ok_or_else(|| {
+            pyo3::exceptions::PyValueError::new_err("invalid pose_roi state buffer")
+        })?
+    } else {
+        return Err(pyo3::exceptions::PyValueError::new_err(
+            "py_pose_roi_step state_bytes must be empty or >= 64 bytes",
+        ));
+    };
+
+    let roi = if let Some(ref kpts) = keypoints_xyc_flat {
+        if kpts.len() != POSE_ROI_KEYPOINTS_FLOATS {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "py_pose_roi_step keypoints_xyc_flat must have length 78 (26 * 3)",
+            ));
+        }
+        tracker.update_from_keypoints(kpts, frame_w, frame_h)
+    } else {
+        tracker.current_roi(frame_w, frame_h, None)
+    };
+
+    let mut out_state = vec![0u8; POSE_ROI_STATE_BYTES];
+    if !tracker.to_le_bytes(&mut out_state) {
+        return Err(pyo3::exceptions::PyValueError::new_err(
+            "failed to serialize pose_roi state",
+        ));
+    }
+    Ok((out_state, (roi.x, roi.y, roi.w, roi.h), tracker.has_track))
+}
+
+#[pyfunction]
+#[allow(clippy::too_many_arguments, clippy::useless_conversion)]
+#[pyo3(signature = (rgb_hwc_bytes, frame_w, frame_h, roi_x, roi_y, roi_w, roi_h, bgr_order=false))]
+fn py_pose_roi_crop_normalize_rgb(
+    rgb_hwc_bytes: Vec<u8>,
+    frame_w: usize,
+    frame_h: usize,
+    roi_x: f32,
+    roi_y: f32,
+    roi_w: f32,
+    roi_h: f32,
+    bgr_order: bool,
+) -> PyResult<Vec<f32>> {
+    let roi = PoseRoiRect {
+        x: roi_x,
+        y: roi_y,
+        w: roi_w,
+        h: roi_h,
+    };
+    let mut out = vec![0.0f32; POSE_ROI_TENSOR_FLOATS];
+    if !crop_normalize_rgb_u8_to_nchw_f32(&rgb_hwc_bytes, frame_w, frame_h, roi, bgr_order, &mut out) {
+        return Err(pyo3::exceptions::PyValueError::new_err(
+            "py_pose_roi_crop_normalize_rgb invalid frame/ROI bounds",
+        ));
+    }
+    Ok(out)
+}
+
+#[pyfunction]
+#[allow(clippy::too_many_arguments, clippy::useless_conversion)]
+#[pyo3(signature = (simcc_x, simcc_y, num_bins_x, num_bins_y, split_ratio, window_radius, temperature, roi_x, roi_y, roi_w, roi_h))]
+fn py_decode_simcc_halpe26_unproject(
+    simcc_x: Vec<f32>,
+    simcc_y: Vec<f32>,
+    num_bins_x: usize,
+    num_bins_y: usize,
+    split_ratio: f32,
+    window_radius: i32,
+    temperature: f32,
+    roi_x: f32,
+    roi_y: f32,
+    roi_w: f32,
+    roi_h: f32,
+) -> PyResult<Vec<f32>> {
+    let roi = PoseRoiRect {
+        x: roi_x,
+        y: roi_y,
+        w: roi_w,
+        h: roi_h,
+    };
+    let mut out = vec![0.0f32; POSE_ROI_KEYPOINTS_FLOATS];
+    if !decode_simcc_halpe26_unproject(
+        &simcc_x,
+        &simcc_y,
+        num_bins_x,
+        num_bins_y,
+        split_ratio,
+        window_radius,
+        temperature,
+        roi,
+        &mut out,
+    ) {
+        return Err(pyo3::exceptions::PyValueError::new_err(
+            "py_decode_simcc_halpe26_unproject invalid SimCC/ROI inputs",
+        ));
+    }
+    Ok(out)
+}
+
+#[pyfunction]
+#[allow(clippy::too_many_arguments, clippy::useless_conversion)]
+#[pyo3(signature = (
+    timestamps_ms,
+    keypoints_xyc_flat,
+    eff_w,
+    eff_h,
+    enable_ch12_wrist_orbit=false,
+    audio_whip_flux=None,
+    audio_local_mad_z=None,
+    optical_knee_ankle_energy=None,
+    present_masks=None
+))]
+fn py_extract_halpe26_sequence(
+    timestamps_ms: Vec<i64>,
+    keypoints_xyc_flat: Vec<f32>,
+    eff_w: i32,
+    eff_h: i32,
+    enable_ch12_wrist_orbit: bool,
+    audio_whip_flux: Option<Vec<f32>>,
+    audio_local_mad_z: Option<Vec<f32>>,
+    optical_knee_ankle_energy: Option<Vec<f32>>,
+    present_masks: Option<Vec<u32>>,
+) -> PyResult<(Vec<f32>, Vec<f32>)> {
+    let t_len = timestamps_ms.len();
+    let Some(req_kpts) = t_len.checked_mul(POSE_ROI_KEYPOINTS_FLOATS) else {
+        return Err(pyo3::exceptions::PyValueError::new_err(
+            "py_extract_halpe26_sequence sequence length overflow",
+        ));
+    };
+    if keypoints_xyc_flat.len() != req_kpts {
+        return Err(pyo3::exceptions::PyValueError::new_err(
+            "py_extract_halpe26_sequence requires keypoints_xyc_flat of length T * 78",
+        ));
+    }
+    if let Some(ref w) = audio_whip_flux {
+        if w.len() != t_len {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "py_extract_halpe26_sequence audio_whip_flux length must match timestamps_ms",
+            ));
+        }
+    }
+    if let Some(ref m) = audio_local_mad_z {
+        if m.len() != t_len {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "py_extract_halpe26_sequence audio_local_mad_z length must match timestamps_ms",
+            ));
+        }
+    }
+    if let Some(ref o) = optical_knee_ankle_energy {
+        if o.len() != t_len {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "py_extract_halpe26_sequence optical_knee_ankle_energy length must match timestamps_ms",
+            ));
+        }
+    }
+    if let Some(ref pm) = present_masks {
+        if pm.len() != t_len {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "py_extract_halpe26_sequence present_masks length must match timestamps_ms",
+            ));
+        }
+    }
+
+    let mut extractor = Halpe26ExtractorState::new();
+    let mut out_feats = vec![0.0f32; t_len * HALPE26_FEAT_NUM_CHANNELS];
+    let mut out_aux = vec![0.0f32; t_len * 7];
+    let all_present = (1u32 << HALPE26_NUM_KEYPOINTS) - 1;
+
+    for (t, &ts_ms) in timestamps_ms.iter().enumerate() {
+        let mut kpts = [[0.0f32; 3]; HALPE26_NUM_KEYPOINTS];
+        let base_k = t * POSE_ROI_KEYPOINTS_FLOATS;
+        for (k, slot) in kpts.iter_mut().enumerate() {
+            let off = base_k + k * 3;
+            slot[0] = keypoints_xyc_flat[off];
+            slot[1] = keypoints_xyc_flat[off + 1];
+            slot[2] = keypoints_xyc_flat[off + 2];
+        }
+        let whip = audio_whip_flux.as_ref().map_or(0.0, |v| v[t]);
+        let mad = audio_local_mad_z.as_ref().map_or(0.0, |v| v[t]);
+        let opt = optical_knee_ankle_energy.as_ref().map_or(0.0, |v| v[t]);
+        let pmask = present_masks.as_ref().map_or(all_present, |v| v[t]);
+
+        let step_in = Halpe26StepInput {
+            timestamp_ns: ts_ms.saturating_mul(1_000_000),
+            image_width: eff_w,
+            image_height: eff_h,
+            enable_ch12_wrist_orbit,
+            audio_hpss_whip_flux: whip,
+            audio_local_mad_z: mad,
+            optical_knee_ankle_energy: opt,
+            present_mask: pmask,
+            keypoints_xyc: kpts,
+        };
+        let res = extractor.step(&step_in);
+        let f_off = t * HALPE26_FEAT_NUM_CHANNELS;
+        out_feats[f_off..f_off + HALPE26_FEAT_NUM_CHANNELS].copy_from_slice(&res.channels);
+
+        let a_off = t * 7;
+        out_aux[a_off] = res.torso_scale_px;
+        out_aux[a_off + 1] = res.leg_scale_px;
+        out_aux[a_off + 2] = res.ankle_jerk_norm_per_sec3;
+        out_aux[a_off + 3] = res.landing_asymmetry_norm;
+        out_aux[a_off + 4] = if res.is_front_facing { 1.0 } else { 0.0 };
+        out_aux[a_off + 5] = if res.is_trip_jerk_flag { 1.0 } else { 0.0 };
+        out_aux[a_off + 6] = if res.is_walking_step_flag { 1.0 } else { 0.0 };
+    }
+    Ok((out_feats, out_aux))
+}
+
 #[pymodule]
 fn jumpvex_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(py_interpolate_peak_ms, m)?)?;
@@ -1273,5 +1493,9 @@ fn jumpvex_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(py_session_consensus_eval_peak, m)?)?;
     m.add_function(wrap_pyfunction!(py_mode_decoder_online_sequence, m)?)?;
     m.add_function(wrap_pyfunction!(py_select_peak_indices, m)?)?;
+    m.add_function(wrap_pyfunction!(py_pose_roi_step, m)?)?;
+    m.add_function(wrap_pyfunction!(py_pose_roi_crop_normalize_rgb, m)?)?;
+    m.add_function(wrap_pyfunction!(py_decode_simcc_halpe26_unproject, m)?)?;
+    m.add_function(wrap_pyfunction!(py_extract_halpe26_sequence, m)?)?;
     Ok(())
 }
