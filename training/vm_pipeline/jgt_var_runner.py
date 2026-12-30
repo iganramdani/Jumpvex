@@ -55,7 +55,7 @@ POSE_MODEL_URL = (
 
 EXPECTED_CORE_WEIGHTS = {
     "jgt_v13_full1656_checkpoints.pt": 18078711,
-    "jgt_referee2_wrist_handle_v3_fp32.onnx": 4013862,
+    "jgt_referee2_wrist_handle_v3_fp32.onnx": 20522788,
     "jgt_referee3_audio_whip_fp32.onnx": 254067,
 }
 EXPECTED_REF4_ZIP = ("jgt_v13_referee4_folds.zip", 2001773)
