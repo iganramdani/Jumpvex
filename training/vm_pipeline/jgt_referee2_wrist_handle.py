@@ -584,11 +584,83 @@ class TinyDepthwiseBackbone(nn.Module):
         return self.net(x)
 
 
+class _TimmFeatureBackbone(nn.Module):
+    """Lightweight timm adapter returning a 4D (B, C, H, W) feature map for MIL pooling."""
+
+    def __init__(self, model_name: str, pretrained: bool = True) -> None:
+        super().__init__()
+        try:
+            import timm
+        except ImportError as exc:
+            raise ImportError(
+                f"timm is required for backbone='timm:{model_name}'. Install timm to use timm:* backbones."
+            ) from exc
+
+        self.model_name = model_name
+        self._use_features_only = False
+        try:
+            self.model = timm.create_model(
+                model_name,
+                pretrained=pretrained,
+                num_classes=0,
+                global_pool="",
+            )
+        except (TypeError, ValueError):
+            self.model = timm.create_model(
+                model_name,
+                pretrained=pretrained,
+                features_only=True,
+            )
+            self._use_features_only = True
+
+        was_training = self.training
+        self.eval()
+        with torch.no_grad():
+            dummy = torch.zeros(1, 3, CROP_SIZE, CROP_SIZE, dtype=torch.float32)
+            out = self._extract_4d(dummy)
+        if was_training:
+            self.train()
+        self.out_channels = int(out.shape[1])
+
+    def _extract_4d(self, x: torch.Tensor) -> torch.Tensor:
+        feat = self.model(x)
+        if isinstance(feat, (list, tuple)):
+            feat = feat[-1]
+        if feat.ndim == 4:
+            return feat
+        if feat.ndim == 3:
+            return feat.transpose(1, 2).unsqueeze(-1)
+        if feat.ndim == 2:
+            return feat.unsqueeze(-1).unsqueeze(-1)
+        raise RuntimeError(
+            f"Unsupported feature tensor shape {tuple(feat.shape)} from timm:{self.model_name}"
+        )
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self._extract_4d(x)
+
+
+def resolve_min_ckpt_epoch(backbone: str, min_ckpt_epoch: Optional[int] = None) -> int:
+    """Resolve minimum checkpoint epoch (default 4 for timm:*, 10 for legacy backbones)."""
+    if min_ckpt_epoch is not None:
+        return max(1, int(min_ckpt_epoch))
+    if str(backbone).startswith("timm:"):
+        return 4
+    return 10
+
+
 def _build_backbone(backbone: str, pretrained: bool) -> tuple[nn.Module, int]:
-    """Instantiate MobileNetV3-Small, MobileNetV2, or pure-PyTorch fallback."""
+    """Instantiate timm:*, MobileNetV3-Small, MobileNetV2, or pure-PyTorch fallback."""
     if backbone == "tiny_dw":
         net = TinyDepthwiseBackbone(out_dim=256)
         return net, net.out_dim
+
+    if backbone.startswith("timm:"):
+        model_name = backbone[len("timm:") :].strip()
+        if not model_name:
+            raise ValueError("timm: backbone requires a model name, e.g. 'timm:emo2_5m.dist_in1k'")
+        net = _TimmFeatureBackbone(model_name=model_name, pretrained=pretrained)
+        return net, net.out_channels
 
     try:
         from torchvision import models as tv_models
@@ -1175,7 +1247,7 @@ def train_ref2_v3_5fold(
     pretrained: bool = True,
     total_epochs: int = 22,
     warmup_epochs: int = 3,
-    min_ckpt_epoch: int = 6,
+    min_ckpt_epoch: Optional[int] = None,
     batch_size: int = 16,
     extra_weight: float = 0.75,
     seed: int = 42,
@@ -1190,6 +1262,7 @@ def train_ref2_v3_5fold(
     from torch.utils.data import DataLoader, Dataset
 
     t0 = time.time()
+    min_ckpt_epoch = resolve_min_ckpt_epoch(backbone, min_ckpt_epoch)
     torch.manual_seed(seed)
     np.random.seed(seed)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -1643,7 +1716,12 @@ def _cli_main() -> int:
     ap.add_argument("--no-pretrained", action="store_true")
     ap.add_argument("--epochs", type=int, default=22)
     ap.add_argument("--warmup-epochs", type=int, default=3)
-    ap.add_argument("--min-ckpt-epoch", type=int, default=6)
+    ap.add_argument(
+        "--min-ckpt-epoch",
+        type=int,
+        default=None,
+        help="Minimum epoch for best-checkpoint selection (default: 4 for timm:*, 10 for legacy backbones)",
+    )
     ap.add_argument("--batch-size", type=int, default=16)
     ap.add_argument("--extra-weight", type=float, default=0.75)
     ap.add_argument("--max-per-class", type=int, default=0)
@@ -1678,7 +1756,7 @@ def _cli_main() -> int:
             pretrained=not args.no_pretrained,
             total_epochs=int(args.epochs),
             warmup_epochs=int(args.warmup_epochs),
-            min_ckpt_epoch=int(args.min_ckpt_epoch),
+            min_ckpt_epoch=resolve_min_ckpt_epoch(args.backbone, args.min_ckpt_epoch),
             batch_size=int(args.batch_size),
             extra_weight=float(args.extra_weight),
             overwrite=bool(args.overwrite),
