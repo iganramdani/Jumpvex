@@ -294,5 +294,55 @@ class TestVerificationGates(unittest.TestCase):
             self.assertIn(".agent/scripts/debug_tmp.py", joined)
             self.assertIn("training/vm_pipeline/helper_copy.py", joined)
 
+    def test_multi_file_rust_scan_reads_sibling_modules(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            rust_dir = Path(tmp) / "src"
+            rust_dir.mkdir(parents=True)
+            lib_rs = rust_dir / "lib.rs"
+            lib_rs.write_text("mod jni_bridge;\nmod py_bridge;\n", encoding="utf-8")
+            (rust_dir / "jni_bridge.rs").write_text(
+                'pub extern "system" fn Java_com_jumpropeai_nativebridge_JumpvexNativeBridge_nativeSplitCheck() {}\n',
+                encoding="utf-8",
+            )
+            (rust_dir / "py_bridge.rs").write_text(
+                "m.add_function(wrap_pyfunction!(py_split_check, m)?)?;\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(verify_schema_parity.parse_rust_jni_exports(lib_rs), ["nativeSplitCheck"])
+            self.assertEqual(verify_schema_parity.parse_rust_pyo3_exports(lib_rs), ["py_split_check"])
+
+    def test_versionless_filename_ratchet_and_ui_layer_guard(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "AGENTS.md").write_text("# Entrypoints\n", encoding="utf-8")
+            # Legacy allowlisted versioned file should pass
+            legacy_py = root / "training/vm_pipeline/train_v20.py"
+            legacy_py.parent.mkdir(parents=True)
+            legacy_py.write_text("# legacy\n", encoding="utf-8")
+            # New versioned files (suffix and mid-name) must fail
+            bad_rs = root / "app/src/main/rust/src/features_v10.rs"
+            bad_rs.parent.mkdir(parents=True)
+            bad_rs.write_text("// bad\n", encoding="utf-8")
+            bad_py = root / "training/vm_pipeline/jvf9_extractor.py"
+            bad_py.write_text("# bad\n", encoding="utf-8")
+            # Allowlisted ui/ file passes; new ui/ file referencing JumpvexNativeBridge must fail
+            ui_root = root / "app/src/main/java/com/jumpropeai/ui"
+            ui_root.mkdir(parents=True)
+            (ui_root / "JumpRopeViewModel.kt").write_text(
+                "import com.jumpropeai.nativebridge.JumpvexNativeBridge\n",
+                encoding="utf-8",
+            )
+            (ui_root / "NewHudScreen.kt").write_text(
+                "import com.jumpropeai.nativebridge.JumpvexNativeBridge\n",
+                encoding="utf-8",
+            )
+            errs = verify_schema_parity.check_repo_sprawl(root)
+            joined = "\n".join(errs)
+            self.assertNotIn("train_v20.py", joined)
+            self.assertIn("features_v10.rs", joined)
+            self.assertIn("jvf9_extractor.py", joined)
+            self.assertNotIn("JumpRopeViewModel.kt", joined)
+            self.assertIn("NewHudScreen.kt", joined)
+
 if __name__ == "__main__":
     unittest.main()
