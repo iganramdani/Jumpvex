@@ -45,7 +45,7 @@ import numpy as np
 
 REPO_URL = "https://github.com/iganramdani/Jumpvex.git"
 DEFAULT_WEIGHTS_DATASET = "iganramdani/jumpvex-4ref-models-v1"
-DEFAULT_MP4_DATASET = "iganramdani/jumpvex-muse-ig-reels-wave1"
+DEFAULT_MP4_DATASET = "iganramdani/jumpvex-muse-ig-reels"
 DEFAULT_REF5_DATASET = "iganramdani/jumpvex-ref5-vjepa21-v1"
 DEFAULT_REF6_DATASET = "iganramdani/jumpvex-ref6-qwen38-27b-4bit-v1"
 POSE_MODEL_URL = (

@@ -101,6 +101,42 @@ class TestRef5Vjepa(unittest.TestCase):
             self.assertEqual(len(s1), 2)
             self.assertEqual(set(s0) & set(s1), set())
 
+    def test_ref5_centered_4_2s_window_clamping(self):
+        # Short 2s clip @ 30 FPS (60 frames) -> clamps cleanly to [0, 59] with 64 frames
+        s_short, e_short, idx_short = ref5.compute_ref5_window_indices(total_frames=60, fps=30.0, num_frames=64)
+        self.assertEqual(s_short, 0)
+        self.assertEqual(e_short, 59)
+        self.assertEqual(len(idx_short), 64)
+        self.assertEqual(min(idx_short), 0)
+        self.assertEqual(max(idx_short), 59)
+
+        # Normal 10s clip @ 30 FPS (300 frames) -> centered 4.2s window (126 frames: [87..212])
+        s_norm, e_norm, idx_norm = ref5.compute_ref5_window_indices(total_frames=300, fps=30.0, num_frames=64)
+        self.assertEqual(len(idx_norm), 64)
+        self.assertEqual(e_norm - s_norm + 1, 126)
+        self.assertAlmostEqual(0.5 * (s_norm + e_norm), 149.5, delta=1.0)
+        self.assertEqual(idx_norm[0], s_norm)
+        self.assertEqual(idx_norm[-1], e_norm)
+
+        # Long 60s clip @ 30 FPS (1800 frames) -> centered 4.2s window around frame 900
+        s_long, e_long, idx_long = ref5.compute_ref5_window_indices(total_frames=1800, fps=30.0, num_frames=64)
+        self.assertEqual(len(idx_long), 64)
+        self.assertEqual(e_long - s_long + 1, 126)
+        self.assertAlmostEqual(0.5 * (s_long + e_long), 899.5, delta=1.0)
+        self.assertGreater(s_long, 800)
+        self.assertLess(e_long, 1000)
+
+        # Verify decode_ref5_clip on a synthetic 6s MP4 produces exact centered 4.2s window
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            mp4 = root / "six_sec.mp4"
+            _make_synthetic_mp4(mp4, n_frames=180, fps=30)
+            res = ref5.decode_ref5_clip(mp4, cache_dir=root / "cache", num_frames=64, size=384)
+            self.assertEqual(res["ref5_shape"], [64, 384, 384, 3])
+            self.assertGreater(res["window_start_frame"], 0)
+            self.assertLess(res["window_end_frame"], 179)
+            self.assertEqual(res["window_end_frame"] - res["window_start_frame"] + 1, 126)
+
 
 class TestRef6QwenVL(unittest.TestCase):
     def test_defaults_and_fla_check(self):
@@ -235,6 +271,8 @@ class TestVarRunnerRef5Ref6Wiring(unittest.TestCase):
             "--kaggle-target", "ref5",
             "--num-shards", "2",
         ])
+        self.assertEqual(runner.DEFAULT_MP4_DATASET, "iganramdani/jumpvex-muse-ig-reels")
+        self.assertEqual(args_r5.mp4_dataset, "iganramdani/jumpvex-muse-ig-reels")
         self.assertEqual(args_r5.ref5_dataset, "iganramdani/jumpvex-ref5-vjepa21-v1")
         self.assertEqual(args_r5.ref5_batch_size, 1)
         w5 = runner._build_kaggle_wrapper_script("ref5", args_r5, 0, 2)

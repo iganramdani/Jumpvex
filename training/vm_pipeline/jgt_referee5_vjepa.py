@@ -121,6 +121,42 @@ def letterbox_resize(bgr: Any, size: int = 384) -> Any:
     return canvas
 
 
+DEFAULT_WINDOW_SEC = 4.2
+
+
+def compute_ref5_window_indices(
+    total_frames: int,
+    fps: float,
+    num_frames: int = 64,
+    window_sec: float = DEFAULT_WINDOW_SEC,
+) -> Tuple[int, int, List[int]]:
+    """Compute centered active temporal window [start_idx, end_idx] and sampled frame indices.
+
+    Samples `num_frames` uniformly across a centered `window_sec` (default 4.2s @ 15 FPS -> ~64 frames)
+    active window. On clips shorter than `window_sec`, clamps cleanly to `[0, total_frames - 1]`.
+    """
+    import numpy as np  # type: ignore
+
+    if total_frames <= 0:
+        return 0, 0, []
+    safe_fps = float(fps) if (fps and fps > 0.0) else 30.0
+    safe_num = max(1, int(num_frames))
+    last_idx = max(0, int(total_frames) - 1)
+    duration_sec = float(total_frames) / safe_fps
+
+    if window_sec > 0.0 and duration_sec > window_sec:
+        win_frames = max(1, int(round(window_sec * safe_fps)))
+        start_idx = max(0, (total_frames - win_frames) // 2)
+        end_idx = min(last_idx, start_idx + win_frames - 1)
+    else:
+        start_idx = 0
+        end_idx = last_idx
+
+    raw_indices = np.linspace(start_idx, end_idx, safe_num, dtype=int).tolist()
+    indices = [max(0, min(last_idx, int(idx))) for idx in raw_indices]
+    return start_idx, end_idx, indices
+
+
 def decode_ref5_clip(
     video_path: Path,
     cache_dir: Path,
@@ -128,8 +164,9 @@ def decode_ref5_clip(
     size: int = 384,
     need_decode: bool = True,
     file_sha: Optional[str] = None,
+    window_sec: float = DEFAULT_WINDOW_SEC,
 ) -> Dict[str, Any]:
-    """Fast decode for Ref 5 using cap.grab() + cap.retrieve() and letterboxing."""
+    """Fast decode for Ref 5 using cap.grab() + cap.retrieve() across a centered 4.2s active window."""
     import cv2  # type: ignore
     import numpy as np  # type: ignore
 
@@ -152,8 +189,13 @@ def decode_ref5_clip(
         raise RuntimeError(f"Failed to open video: {video_path}")
 
     collected: Dict[int, Any] = {}
+    win_start = 0
+    win_end = 0
+    sampled_indices: List[int] = []
     try:
         fps = float(cap.get(cv2.CAP_PROP_FPS) or 30.0)
+        if fps <= 0.0:
+            fps = 30.0
         total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
         if total_frames <= 0:
             raw_frames = []
@@ -165,13 +207,25 @@ def decode_ref5_clip(
             if not raw_frames:
                 raise RuntimeError(f"Zero readable frames in {video_path}")
             total_frames = len(raw_frames)
-            ref5_idx = set(np.linspace(0, max(0, total_frames - 1), num_frames, dtype=int).tolist())
+            win_start, win_end, sampled_indices = compute_ref5_window_indices(
+                total_frames=total_frames,
+                fps=fps,
+                num_frames=num_frames,
+                window_sec=window_sec,
+            )
+            ref5_idx = set(sampled_indices)
             for i, fr in enumerate(raw_frames):
                 if i in ref5_idx:
                     lb = letterbox_resize(fr, size=size)
                     collected[i] = cv2.cvtColor(lb, cv2.COLOR_BGR2RGB)
         else:
-            ref5_idx = set(np.linspace(0, max(0, total_frames - 1), num_frames, dtype=int).tolist())
+            win_start, win_end, sampled_indices = compute_ref5_window_indices(
+                total_frames=total_frames,
+                fps=fps,
+                num_frames=num_frames,
+                window_sec=window_sec,
+            )
+            ref5_idx = set(sampled_indices)
             needed_max = max(ref5_idx, default=0)
             i = 0
             while i <= needed_max:
@@ -186,11 +240,12 @@ def decode_ref5_clip(
     finally:
         cap.release()
 
-    sorted_idx = sorted(collected.keys())
-    if not sorted_idx:
+    if not collected:
         raise RuntimeError(f"No Ref5 frames extracted from {video_path}")
 
-    r5_list = [collected[k] for k in sorted_idx]
+    r5_list = [collected[idx] for idx in sampled_indices if idx in collected]
+    if not r5_list:
+        r5_list = [collected[k] for k in sorted(collected.keys())]
     while len(r5_list) < num_frames:
         r5_list.append(r5_list[-1])
     ref5_array = np.stack(r5_list[:num_frames], axis=0)
@@ -209,6 +264,8 @@ def decode_ref5_clip(
         "fps": round(fps, 3),
         "total_frames": total_frames,
         "duration_sec": round(total_frames / max(fps, 1.0), 3),
+        "window_start_frame": win_start,
+        "window_end_frame": win_end,
         "ref5_npy": str(npy_path),
         "ref5_shape": list(ref5_array.shape),
         "decode_skipped_cached": False,
