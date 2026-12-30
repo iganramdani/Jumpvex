@@ -1,0 +1,30 @@
+# Pure Functional Core Guard (jumpvex_core)
+# Blocks filesystem, network, and OS process I/O from leaking into Rust core.
+
+disallowed-types = [
+    { path = "std::fs::File", reason = "Pure functional core must not perform filesystem I/O" },
+    { path = "std::fs::OpenOptions", reason = "Pure functional core must not perform filesystem I/O" },
+    { path = "std::fs::DirBuilder", reason = "Pure functional core must not perform filesystem I/O" },
+    { path = "std::net::TcpStream", reason = "Pure functional core must not perform network I/O" },
+    { path = "std::net::TcpListener", reason = "Pure functional core must not perform network I/O" },
+    { path = "std::net::UdpSocket", reason = "Pure functional core must not perform network I/O" },
+    { path = "std::process::Command", reason = "Pure functional core must not spawn OS processes" },
+]
+
+disallowed-methods = [
+    { path = "std::fs::read", reason = "Pure functional core must not perform filesystem I/O" },
+    { path = "std::fs::read_to_string", reason = "Pure functional core must not perform filesystem I/O" },
+    { path = "std::fs::write", reason = "Pure functional core must not perform filesystem I/O" },
+    { path = "std::fs::copy", reason = "Pure functional core must not perform filesystem I/O" },
+    { path = "std::fs::rename", reason = "Pure functional core must not perform filesystem I/O" },
+    { path = "std::fs::remove_file", reason = "Pure functional core must not perform filesystem I/O" },
+    { path = "std::fs::remove_dir", reason = "Pure functional core must not perform filesystem I/O" },
+    { path = "std::fs::remove_dir_all", reason = "Pure functional core must not perform filesystem I/O" },
+    { path = "std::fs::create_dir", reason = "Pure functional core must not perform filesystem I/O" },
+    { path = "std::fs::create_dir_all", reason = "Pure functional core must not perform filesystem I/O" },
+    { path = "std::fs::read_dir", reason = "Pure functional core must not perform filesystem I/O" },
+    { path = "std::fs::metadata", reason = "Pure functional core must not perform filesystem I/O" },
+    { path = "std::fs::canonicalize", reason = "Pure functional core must not perform filesystem I/O" },
+    { path = "std::process::exit", reason = "Pure functional core must not terminate the host process" },
+    { path = "std::process::abort", reason = "Pure functional core must not abort the host process" },
+]

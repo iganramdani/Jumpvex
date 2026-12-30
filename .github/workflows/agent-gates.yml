@@ -46,6 +46,10 @@ jobs:
           python3 .agent/scripts/check_zero_gc.py
           python3 .agent/scripts/verify_schema_parity.py --check-map --check-sprawl
 
+      - name: Run Rust Pure Functional Core Clippy Guard
+        run: |
+          cargo clippy --manifest-path app/src/main/rust/Cargo.toml --all-targets -- -D clippy::disallowed_methods -D clippy::disallowed_types
+
       - name: Run Diff-Scoped Dead-Code Gate (Vulture 100%)
         env:
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
