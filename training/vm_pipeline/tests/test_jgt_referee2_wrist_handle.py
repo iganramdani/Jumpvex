@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import pathlib
 import sys
 import tempfile
@@ -18,6 +19,7 @@ if str(VM_PIPELINE_DIR) not in sys.path:
     sys.path.insert(0, str(VM_PIPELINE_DIR))
 
 import jgt_referee2_wrist_handle as ref2  # noqa: E402
+import kaggle_ref2_muse_extract as muse_ext  # noqa: E402
 
 
 class _FakeTimmConvNet(nn.Module):
@@ -144,6 +146,80 @@ class TestReferee2TimmAndOnnx(unittest.TestCase):
 
         self.assertEqual(model.feat_dim, 80)
         self._assert_onnx_dynamic_batch_parity(model)
+
+
+class TestReferee2MuseCpuExtractor(unittest.TestCase):
+    def test_infer_label_and_kernel_code_ast(self) -> None:
+        self.assertEqual(muse_ext.infer_label_from_path(("pos",)), (1, "muse_ig_pos"))
+        self.assertEqual(muse_ext.infer_label_from_path(("ig_batch6", "neg")), (0, "muse_ig_neg"))
+        self.assertIsNone(muse_ext.infer_label_from_path(("misc", "unlabeled")))
+        ast.parse(muse_ext.build_kaggle_kernel_code())
+
+    def test_extract_muse_leak_filter_npz_parity_and_faithful_failure(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            (root / "pos").mkdir()
+            (root / "neg").mkdir()
+            (root / "ig_batch2" / "pos").mkdir(parents=True)
+            (root / "pos" / "clip_pos1.mp4").write_bytes(b"x")
+            (root / "pos" / "core_leak.mp4").write_bytes(b"x")
+            (root / "neg" / "clip_neg1.mp4").write_bytes(b"x")
+            (root / "ig_batch2" / "pos" / "clip_pos2.mp4").write_bytes(b"x")
+
+            core_npz = root / "wrist_crops_cache_v1.npz"
+            np.savez(core_npz, stems=np.asarray(["core_leak.mp4"], dtype=np.str_))
+            holdout_tsv = root / "manifest_holdout20.tsv"
+            holdout_tsv.write_text("filename\tlabel\n", encoding="utf-8")
+            out_npz = root / "wrist_crops_cache_v4_muse.npz"
+
+            class _DummyLM:
+                def close(self) -> None:
+                    pass
+
+            def _fake_extract(mp4_path: pathlib.Path, **_kw: object) -> ref2.VideoCropResult:
+                return ref2.VideoCropResult(
+                    stem=mp4_path.stem,
+                    filename=mp4_path.name,
+                    crops_rgb=np.full((6, ref2.CROP_SIZE, ref2.CROP_SIZE, 3), 88, dtype=np.uint8),
+                    valid_count=6,
+                    wrist_crop_px_median=46.0,
+                    source_mode="mediapipe",
+                )
+
+            with mock.patch.object(ref2, "_create_pose_landmarker", return_value=_DummyLM()), mock.patch.object(
+                ref2, "extract_wrist_crops_for_video", side_effect=_fake_extract
+            ):
+                summary = muse_ext.extract_muse_wrist_crops(
+                    local_dir=root,
+                    out_npz=out_npz,
+                    pose_model_path=root / "dummy.task",
+                    holdout_manifest_path=holdout_tsv,
+                    core_cache_npz=core_npz,
+                    workers=1,
+                )
+                self.assertEqual(summary["total_clips"], 3)
+                self.assertEqual(summary["n_pos"], 2)
+                self.assertEqual(summary["n_neg"], 1)
+                self.assertEqual(summary["skipped_leak"], 1)
+
+                stems, bags, vcnts, labels, tags, wpx = ref2._load_extra_npz(out_npz)
+                self.assertEqual(len(stems), 3)
+                self.assertEqual(bags[0].shape, (ref2.MAX_CROPS_PER_VIDEO, ref2.CROP_SIZE, ref2.CROP_SIZE, 3))
+                self.assertEqual(bags[0].dtype, np.uint8)
+                self.assertEqual(vcnts, [6, 6, 6])
+                self.assertEqual(set(tags), {"muse_ig_pos", "muse_ig_neg"})
+                self.assertTrue(all(abs(x - 46.0) < 1e-4 for x in wpx))
+
+                empty_dir = root / "empty"
+                empty_dir.mkdir()
+                with self.assertRaises(RuntimeError):
+                    muse_ext.extract_muse_wrist_crops(
+                        local_dir=empty_dir,
+                        out_npz=root / "empty.npz",
+                        pose_model_path=root / "dummy.task",
+                        holdout_manifest_path=holdout_tsv,
+                        workers=1,
+                    )
 
 
 if __name__ == "__main__":
