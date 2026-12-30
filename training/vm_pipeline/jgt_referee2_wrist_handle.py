@@ -1254,6 +1254,9 @@ def train_ref2_v3_5fold(
     overwrite: bool = False,
     holdout_videos_dir: Optional[pathlib.Path] = None,
     pose_model_path: Optional[pathlib.Path] = None,
+    amp: bool = True,
+    num_workers: Optional[int] = None,
+    folds: Optional[list[int]] = None,
 ) -> dict[str, Any]:
     """Train 5-fold Ref2 v3 on Core + Extra crops, validate strictly on pure Core OOF."""
     import json
@@ -1266,6 +1269,18 @@ def train_ref2_v3_5fold(
     torch.manual_seed(seed)
     np.random.seed(seed)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    use_cuda = device.type == "cuda"
+    use_amp = bool(amp and use_cuda)
+    if use_cuda:
+        torch.backends.cudnn.benchmark = True
+    dl_workers = int(num_workers) if num_workers is not None else (2 if use_cuda else 0)
+    dl_kwargs: dict[str, Any] = {
+        "num_workers": dl_workers,
+        "pin_memory": use_cuda,
+    }
+    if dl_workers > 0:
+        dl_kwargs["persistent_workers"] = True
+    active_folds = set(int(f) for f in folds) if folds is not None else set(range(5))
     out_dir.mkdir(parents=True, exist_ok=True)
 
     holdout_stems = load_holdout_stems(dataset_dir / "manifest_holdout20.tsv")
@@ -1373,7 +1388,7 @@ def train_ref2_v3_5fold(
             bag[:cnt] = arr[:cnt]
             mask = np.zeros((MAX_CROPS_PER_VIDEO,), dtype=bool)
             mask[:cnt] = True
-            bag_t = torch.from_numpy(bag).permute(0, 3, 1, 2).float().div_(255.0)
+            bag_t = torch.from_numpy(bag)
             return (
                 bag_t,
                 torch.from_numpy(mask),
@@ -1389,13 +1404,25 @@ def train_ref2_v3_5fold(
     best_overall_temp = 1.0
     best_overall_fold = 0
 
+    def _prep_bags(bags_raw: torch.Tensor) -> torch.Tensor:
+        if bags_raw.dtype == torch.uint8:
+            return (
+                bags_raw.to(device, non_blocking=use_cuda)
+                .permute(0, 1, 4, 2, 3)
+                .float()
+                .div_(255.0)
+            )
+        return bags_raw.to(device, non_blocking=use_cuda)
+
     for fold_id, (tr_idx, va_idx) in enumerate(splits):
+        if fold_id not in active_folds:
+            continue
         ckpt_path = out_dir / f"fold_{fold_id}_best.pt"
         va_samples = [
             (core_bags[core_records[int(i)]["stem"]], int(core_records[int(i)]["label"]), 1.0, int(i))
             for i in va_idx
         ]
-        va_loader = DataLoader(_BagDS(va_samples), batch_size=batch_size, shuffle=False, num_workers=0)
+        va_loader = DataLoader(_BagDS(va_samples), batch_size=batch_size, shuffle=False, **dl_kwargs)
 
         if ckpt_path.is_file() and not overwrite:
             ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=False)
@@ -1409,9 +1436,9 @@ def train_ref2_v3_5fold(
             model.load_state_dict(best_state)
             model.eval()
             va_logits, va_topk, va_ys, va_ridxs = [], [], [], []
-            with torch.no_grad():
+            with torch.no_grad(), torch.amp.autocast("cuda", dtype=torch.float16, enabled=use_amp):
                 for bags_t, masks_t, ys_t, _, ridxs_t in va_loader:
-                    out = model(bags_t.to(device), masks_t.to(device))
+                    out = model(_prep_bags(bags_t), masks_t.to(device, non_blocking=use_cuda))
                     va_logits.extend(out["video_logit"].cpu().numpy().tolist())
                     va_topk.extend(_sigmoid_np(out["topk_logit"].cpu().numpy()).tolist())
                     va_ys.extend(ys_t.numpy().tolist())
@@ -1435,7 +1462,8 @@ def train_ref2_v3_5fold(
             tr_pos = sum(1 for s in tr_samples if s[1] == 1)
             tr_neg = len(tr_samples) - tr_pos
             pos_weight = float(tr_neg) / float(max(1, tr_pos))
-            tr_loader = DataLoader(_BagDS(tr_samples), batch_size=batch_size, shuffle=True, num_workers=0)
+            tr_loader = DataLoader(_BagDS(tr_samples), batch_size=batch_size, shuffle=True, **dl_kwargs)
+            scaler = torch.amp.GradScaler("cuda", enabled=use_amp)
 
             model = WristHandleMILNet(
                 backbone=backbone,
@@ -1480,31 +1508,34 @@ def train_ref2_v3_5fold(
                 model.train()
                 tr_losses = []
                 for bags_t, masks_t, ys_t, ws_t, _ in tr_loader:
-                    bags_t = bags_t.to(device)
-                    masks_t = masks_t.to(device)
-                    ys_t = ys_t.to(device)
-                    ws_t = ws_t.to(device)
+                    bags_t = _prep_bags(bags_t)
+                    masks_t = masks_t.to(device, non_blocking=use_cuda)
+                    ys_t = ys_t.to(device, non_blocking=use_cuda)
+                    ws_t = ws_t.to(device, non_blocking=use_cuda)
                     bags_t, masks_t = augment_wrist_crop_bag(bags_t, masks_t, drop_prob=0.15)
                     optimizer.zero_grad(set_to_none=True)
-                    out = model(bags_t, masks_t)
-                    loss = _compute_weighted_mil_loss(
-                        out, ys_t, ws_t, label_smoothing=0.03, pos_weight=pos_weight
-                    )
-                    loss.backward()
+                    with torch.amp.autocast("cuda", dtype=torch.float16, enabled=use_amp):
+                        out = model(bags_t, masks_t)
+                        loss = _compute_weighted_mil_loss(
+                            out, ys_t, ws_t, label_smoothing=0.03, pos_weight=pos_weight
+                        )
+                    scaler.scale(loss).backward()
+                    scaler.unscale_(optimizer)
                     torch.nn.utils.clip_grad_norm_(model.parameters(), 2.0)
-                    optimizer.step()
+                    scaler.step(optimizer)
+                    scaler.update()
                     tr_losses.append(float(loss.item()))
                 if scheduler is not None:
                     scheduler.step()
 
                 model.eval()
                 va_losses, va_logits, va_topk, va_ys_ep, va_ridxs_ep = [], [], [], [], []
-                with torch.no_grad():
+                with torch.no_grad(), torch.amp.autocast("cuda", dtype=torch.float16, enabled=use_amp):
                     for bags_t, masks_t, ys_t, ws_t, ridxs_t in va_loader:
-                        bags_t = bags_t.to(device)
-                        masks_t = masks_t.to(device)
-                        ys_t = ys_t.to(device)
-                        ws_t = ws_t.to(device)
+                        bags_t = _prep_bags(bags_t)
+                        masks_t = masks_t.to(device, non_blocking=use_cuda)
+                        ys_t = ys_t.to(device, non_blocking=use_cuda)
+                        ws_t = ws_t.to(device, non_blocking=use_cuda)
                         out = model(bags_t, masks_t)
                         vloss = _compute_weighted_mil_loss(
                             out, ys_t, ws_t, label_smoothing=0.0, pos_weight=pos_weight
@@ -1587,6 +1618,15 @@ def train_ref2_v3_5fold(
             best_overall_state = best_state
             best_overall_temp = temp
             best_overall_fold = fold_id
+
+    if len(active_folds) < len(splits):
+        partial = {
+            "status": "partial_folds_saved",
+            "folds": fold_summaries,
+            "elapsed_sec": round(time.time() - t0, 1),
+        }
+        print(f"[{time.time() - t0:6.1f}s] [TRAIN-V3 PARTIAL] {json.dumps(partial)}", flush=True)
+        return partial
 
     oof_rows.sort(key=lambda r: r["stem"])
     all_y = [int(r["label"]) for r in oof_rows]
@@ -1727,6 +1767,9 @@ def _cli_main() -> int:
     ap.add_argument("--max-per-class", type=int, default=0)
     ap.add_argument("--overwrite", action="store_true")
     ap.add_argument("--holdout-videos-dir", type=pathlib.Path, default=None)
+    ap.add_argument("--no-amp", action="store_true", help="Disable CUDA FP16 AMP (weights/ONNX remain FP32 either way)")
+    ap.add_argument("--num-workers", type=int, default=None, help="DataLoader workers (default: 2 on CUDA, 0 on CPU)")
+    ap.add_argument("--folds", type=str, default=None, help="Optional comma-separated fold subset, e.g. '0,1,2' for T4 x2 parallel arms")
     args = ap.parse_args()
 
     if not args.harvest_extra_crops and not args.train_v3:
@@ -1762,6 +1805,9 @@ def _cli_main() -> int:
             overwrite=bool(args.overwrite),
             holdout_videos_dir=args.holdout_videos_dir,
             pose_model_path=args.pose_model,
+            amp=not args.no_amp,
+            num_workers=args.num_workers,
+            folds=[int(x.strip()) for x in args.folds.split(",") if x.strip()] if args.folds else None,
         )
     return 0
 
