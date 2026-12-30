@@ -30,6 +30,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 import re
 import sys
 from pathlib import Path
@@ -137,12 +138,23 @@ def parse_kotlin_channel_bounds(path: Path) -> dict[int, tuple[float, float]]:
 
 
 
+def _read_rust_sources(path: Path) -> str:
+    """Read all *.rs files from a Rust src dir or sibling modules of lib.rs (single-file compat preserved)."""
+    if path.is_dir():
+        files = sorted(path.glob("*.rs"))
+    elif path.is_file():
+        files = sorted(path.parent.glob("*.rs")) if path.name == "lib.rs" else [path]
+    else:
+        return ""
+    return "\n".join(p.read_text(encoding="utf-8") for p in files if p.is_file())
+
+
 def parse_rust_channel_bounds(path: Path) -> dict[int, tuple[float, float]]:
-    """Extract numeric clamp_finite/clamp bounds for JVF8 ch[0..23] from Rust lib.rs SSoT."""
-    if not path.is_file():
+    """Extract numeric clamp_finite/clamp bounds for JVF8 ch[0..23] from Rust src/*.rs SSoT."""
+    text = _read_rust_sources(path)
+    if not text:
         return {}
-    lines = path.read_text(encoding="utf-8").splitlines()
-    text = "\n".join(lines)
+    lines = text.splitlines()
     bounds: dict[int, tuple[float, float]] = {}
 
     knee_bounds: tuple[float, float] | None = None
@@ -258,8 +270,8 @@ def parse_jni_external_funs(path: Path) -> list[str]:
 
 
 def parse_rust_jni_exports(path: Path) -> list[str]:
-    """Parse Rust JNI export symbols for JumpvexNativeBridge from lib.rs."""
-    text = path.read_text(encoding="utf-8")
+    """Parse Rust JNI export symbols for JumpvexNativeBridge from Rust src/*.rs."""
+    text = _read_rust_sources(path)
     return re.findall(
         r"pub\s+extern\s+\"system\"\s+fn\s+Java_com_jumpropeai_nativebridge_JumpvexNativeBridge_([A-Za-z0-9_]+)\s*\(",
         text,
@@ -267,8 +279,8 @@ def parse_rust_jni_exports(path: Path) -> list[str]:
 
 
 def parse_rust_pyo3_exports(path: Path) -> list[str]:
-    """Parse Rust PyO3 wrapped function exports registered in jumpvex_core from lib.rs."""
-    text = path.read_text(encoding="utf-8")
+    """Parse Rust PyO3 wrapped function exports registered in jumpvex_core from Rust src/*.rs."""
+    text = _read_rust_sources(path)
     return re.findall(r"wrap_pyfunction!\(\s*([A-Za-z0-9_]+)\s*,\s*m\s*\)", text)
 
 
@@ -342,7 +354,7 @@ def validate_layer1_contract(
         )
 
     live_bounds = parse_kotlin_channel_bounds(kt_file)
-    if len(live_bounds) < len(expected_channels) and rust_lib.is_file():
+    if len(live_bounds) < len(expected_channels) and rust_lib.exists():
         rust_bounds = parse_rust_channel_bounds(rust_lib)
         for k, v in rust_bounds.items():
             live_bounds.setdefault(k, v)
@@ -412,7 +424,7 @@ def validate_layer1_contract(
         errors.append(f"Rust JNI bridge source missing: {jni_path}")
 
     rust_exports: list[str] = []
-    if rust_lib.is_file():
+    if rust_lib.exists():
         rust_exports = parse_rust_jni_exports(rust_lib)
         if set(rust_exports) != set(expected_jni):
             missing = sorted(set(expected_jni) - set(rust_exports))
@@ -425,7 +437,7 @@ def validate_layer1_contract(
 
     expected_pyo3 = list(jni_cfg.get("pyo3_exports", []))
     pyo3_exports: list[str] = []
-    if rust_lib.is_file() and expected_pyo3:
+    if rust_lib.exists() and expected_pyo3:
         pyo3_exports = parse_rust_pyo3_exports(rust_lib)
         if set(pyo3_exports) != set(expected_pyo3):
             missing = sorted(set(expected_pyo3) - set(pyo3_exports))
@@ -689,7 +701,7 @@ def render_contract_map_markdown(
 
     lines.extend([
         "",
-        "### Rust JNI Bridge (`nativebridge/JumpvexNativeBridge.kt` <-> `app/src/main/rust/src/lib.rs`)",
+        "### Rust JNI Bridge (`nativebridge/JumpvexNativeBridge.kt` <-> `app/src/main/rust/src/*.rs`)",
         "",
     ])
     for fn in contract.get("rust_jni_bridge", {}).get("external_functions", []):
@@ -699,7 +711,7 @@ def render_contract_map_markdown(
     if pyo3_list:
         lines.extend([
             "",
-            "### Rust PyO3 Exports (`app/src/main/rust/src/lib.rs` -> `jumpvex_core`)",
+            "### Rust PyO3 Exports (`app/src/main/rust/src/*.rs` -> `jumpvex_core`)",
             "",
         ])
         for fn in pyo3_list:
@@ -776,10 +788,35 @@ SCRATCH_FILE_RE = re.compile(
     r"(^|_)(copy|bak|backup|tmp|temp|scratch|old|draft)\d*\.(py|sh|kt|rs|yml|yaml)$",
     re.IGNORECASE,
 )
+VERSIONED_FILENAME_RE = re.compile(r"(?:^|_)(?:v\d+|jvf\d+)(?:_|\.)", re.IGNORECASE)
+VERSIONED_SOURCE_EXTS = {".rs", ".kt", ".py"}
+VERSIONED_SCAN_SKIP_DIRS = {".git", ".gradle", ".idea", ".venv", "__pycache__", "build", "target"}
+# Frozen legacy allowlist seeded strictly from clean origin/main (08870f3) git ls-files.
+# Never add new entries; remove entries as legacy files are retired.
+LEGACY_VERSIONED_FILE_ALLOWLIST = {
+    ".agent/scripts/generate_jvf8_golden_vectors.py",
+    "training/vm_pipeline/jgt_v13_var_3referee_panel.py",
+    "training/vm_pipeline/jgt_v13_var_4referee_panel.py",
+    "training/vm_pipeline/tests/test_jgt_v13_var_4referee_panel.py",
+    "training/vm_pipeline/tests/test_jgt_v13_var_panel.py",
+    "training/vm_pipeline/tests/test_parallel_v20.py",
+    "training/vm_pipeline/tests/test_train_v20.py",
+    "training/vm_pipeline/tests/test_v19_pipeline.py",
+    "training/vm_pipeline/tests/test_v20_audit_parity.py",
+    "training/vm_pipeline/tests/test_v22_moderntcn.py",
+    "training/vm_pipeline/tests/test_xray_oof_v2.py",
+    "training/vm_pipeline/train_v18.py",
+    "training/vm_pipeline/train_v20.py",
+}
+# Temporary ratchet allowlist for pre-existing ui/ -> JumpvexNativeBridge imports. Clear in Shot 3.
+TEMP_UI_NATIVE_BRIDGE_ALLOWLIST = {
+    "app/src/main/java/com/jumpropeai/ui/JumpRopeViewModel.kt",
+    "app/src/main/java/com/jumpropeai/ui/shared/PoseRenderSmoother.kt",
+}
 
 
 def check_repo_sprawl(repo_root: Path = Path(".")) -> list[str]:
-    """Deterministic Layer-2 Anti-Sprawl Gate (blocks root folder/file sprawl, scratch copies, & duplicate runners)."""
+    """Deterministic Layer-2 Anti-Sprawl Gate (root sprawl, scratch copies, versionless ratchet, & ui/ layer guard)."""
     sprawl_errors: list[str] = []
     if not (repo_root / "AGENTS.md").is_file():
         sprawl_errors.append("Anti-sprawl gate: root AGENTS.md entrypoint map is missing")
@@ -834,6 +871,39 @@ def check_repo_sprawl(repo_root: Path = Path(".")) -> list[str]:
                     f"Anti-sprawl gate: duplicate extra-train merger 'training/vm_pipeline/{py.name}' "
                     f"(extend kaggle_merge_extra_train_master.py instead)"
                 )
+
+    # Fitness Function 1: Versionless Filename Ratchet (*.rs, *.kt, *.py)
+    for top_dir in (".agent", "app", "training"):
+        base_dir = repo_root / top_dir
+        if not base_dir.is_dir():
+            continue
+        for cur_root, dirnames, filenames in os.walk(base_dir):
+            dirnames[:] = sorted(d for d in dirnames if d not in VERSIONED_SCAN_SKIP_DIRS)
+            cur_path = Path(cur_root)
+            for fname in sorted(filenames):
+                if Path(fname).suffix.lower() not in VERSIONED_SOURCE_EXTS:
+                    continue
+                rel_str = "/".join((cur_path / fname).relative_to(repo_root).parts)
+                if VERSIONED_FILENAME_RE.search(fname) and rel_str not in LEGACY_VERSIONED_FILE_ALLOWLIST:
+                    sprawl_errors.append(
+                        f"Versionless filename ratchet: '{rel_str}' contains a version token "
+                        f"(use timeless domain-based filenames instead)"
+                    )
+
+    # Fitness Function 3: Kotlin ui/ layer isolation guard (no direct JumpvexNativeBridge imports)
+    ui_dir = repo_root / "app/src/main/java/com/jumpropeai/ui"
+    if ui_dir.is_dir():
+        for kt_file in sorted(ui_dir.rglob("*.kt")):
+            rel_str = "/".join(kt_file.relative_to(repo_root).parts)
+            if rel_str in TEMP_UI_NATIVE_BRIDGE_ALLOWLIST:
+                continue
+            clean = strip_kt_comments(kt_file.read_text(encoding="utf-8"))
+            if re.search(r"\bJumpvexNativeBridge\b", clean):
+                sprawl_errors.append(
+                    f"Kotlin ui/ layer guard: '{rel_str}' directly references JumpvexNativeBridge "
+                    f"(route native calls through engine/data layer)"
+                )
+
     return sprawl_errors
 
 
