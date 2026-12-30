@@ -4,6 +4,7 @@ pub mod audio;
 pub mod dsp;
 pub mod features;
 pub mod mini_var;
+pub mod pose_roi;
 pub mod vision;
 
 #[cfg(feature = "android")]
@@ -16,4 +17,5 @@ pub use audio::*;
 pub use dsp::*;
 pub use features::*;
 pub use mini_var::*;
+pub use pose_roi::*;
 pub use vision::*;
