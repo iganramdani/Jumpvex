@@ -710,7 +710,7 @@ class VideoJumpAnalyzer(private val context: Context) {
             val sidecarFile = SidecarTelemetryCache.sidecarFileForVideo(sidecarDir, fileName)
             val poseCacheFile = SidecarPoseCache.poseFileForVideo(sidecarDir, fileName)
             val miniVarCacheFile = MiniVarCacheStore.cacheFileForVideo(sidecarDir, fileName)
-            val miniVarCollector = MiniVarEvidenceCollector()
+            val miniVarCollector = MiniVarEvidenceCollector(videoDurationMs = durationMs)
             var miniVarSummary = MiniVarSummary()
             val videoFingerprint = SidecarTelemetryCache.computeFingerprint(context, uri, durationMs)
             val cachedSidecar = if (!effectiveShuffle && useHeavyVar && !proPrecisionEnabled && !flipTtaEnabled) {
@@ -1792,11 +1792,11 @@ class VideoJumpAnalyzer(private val context: Context) {
                                                             height = dsH,
                                                             audioFlux200Hz = audioFlux200Hz
                                                         )
-                                                        // High-res (>=360px short edge) Ref2 Eyes extraction on <=16 active frames only
+                                                        // High-res (>=360px short edge) Ref2 Eyes extraction only for unfilled time buckets
                                                         if (decision != GateDecision.SKIP_IDLE &&
                                                             !isWarmupFrame &&
                                                             !effectiveShuffle &&
-                                                            miniVarCollector.needsMoreCrops()
+                                                            miniVarCollector.wantsCropAt(currentMs)
                                                         ) {
                                                             runCatching {
                                                                 val ref2Step = computeRef2EyeDownsampleStep(imgW, imgH)
@@ -1896,7 +1896,7 @@ class VideoJumpAnalyzer(private val context: Context) {
                                                             safeToRecyclePoseBmp = false
                                                             val poseFrame = workerProvider.detect(frameInput)
                                                             if (!isWarmupFrame && !effectiveShuffle && decision == GateDecision.ACTIVE) {
-                                                                val eyeBmp = if (ref2W > 0 && ref2H > 0) {
+                                                                val eyeBmp = if (ref2W > 0 && ref2H > 0 && miniVarCollector.wantsCropAt(currentMs)) {
                                                                     val rPixels = ref2W * ref2H
                                                                     val rArgb = ref2ArgbScratch?.takeIf { it.size >= rPixels }
                                                                         ?: IntArray(rPixels).also { ref2ArgbScratch = it }
@@ -1911,7 +1911,12 @@ class VideoJumpAnalyzer(private val context: Context) {
                                                                 } else {
                                                                     bmp
                                                                 }
-                                                                miniVarCollector.observePoseFrame(eyeBmp, poseFrame, rotationDegrees)
+                                                                miniVarCollector.observePoseFrame(
+                                                                    eyeBmp,
+                                                                    poseFrame,
+                                                                    rotationDegrees,
+                                                                    frameTimestampMs = currentMs
+                                                                )
                                                             }
                                                             safeToRecyclePoseBmp = true
                                                             if (!isWarmupFrame) {
@@ -2240,7 +2245,7 @@ class VideoJumpAnalyzer(private val context: Context) {
                                                     slot.gateDecision = decision
                                                     if (decision != GateDecision.SKIP_IDLE &&
                                                         !effectiveShuffle &&
-                                                        miniVarCollector.needsMoreCrops()
+                                                        miniVarCollector.wantsCropAt(currentMs)
                                                     ) {
                                                         runCatching {
                                                             val ref2Step = computeRef2EyeDownsampleStep(imgW, imgH)
@@ -2464,7 +2469,7 @@ class VideoJumpAnalyzer(private val context: Context) {
                                                         activePoseProvider.detect(frameInput)
                                                     }
                                                     if (!effectiveShuffle) {
-                                                        val eyeBmp = if (slot.ref2W > 0 && slot.ref2H > 0) {
+                                                        val eyeBmp = if (slot.ref2W > 0 && slot.ref2H > 0 && miniVarCollector.wantsCropAt(slot.currentMs)) {
                                                             val rPixels = slot.ref2W * slot.ref2H
                                                             val rArgb = sharedRef2ArgbScratch?.takeIf { it.size >= rPixels }
                                                                 ?: IntArray(rPixels).also { sharedRef2ArgbScratch = it }
@@ -2479,7 +2484,12 @@ class VideoJumpAnalyzer(private val context: Context) {
                                                         } else {
                                                             slot.poseBitmap
                                                         }
-                                                        miniVarCollector.observePoseFrame(eyeBmp, poseFrame, rotationDegrees)
+                                                        miniVarCollector.observePoseFrame(
+                                                            eyeBmp,
+                                                            poseFrame,
+                                                            rotationDegrees,
+                                                            frameTimestampMs = slot.currentMs
+                                                        )
                                                     }
                                                     poseInferredFrames++
                                                     sumPoseMs += poseFrame.inferenceMs
@@ -3312,7 +3322,7 @@ class VideoJumpAnalyzer(private val context: Context) {
                                 val hProb = MiniVarOnnxRunner.inferHandleProb(
                                     context,
                                     miniVarCollector.snapshotCrops(),
-                                    intraOpThreads = ortIntraThreads
+                                    intraOpThreads = ortIntraThreads.coerceAtLeast(4)
                                 )
                                 val wProb = MiniVarOnnxRunner.inferAudioWhipProb(
                                     context,

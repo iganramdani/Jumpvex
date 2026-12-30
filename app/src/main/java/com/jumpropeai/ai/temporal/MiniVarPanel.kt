@@ -59,19 +59,24 @@ data class MiniVarSummary(
  * Bridge 2: In-pass, zero-extra-decode evidence collector for Video Studio Mini-VAR.
  *
  * - Samples up to [MAX_WRIST_CROPS] tiny 96x96 RGB crops around MediaPipe wrists (landmarks 15/16)
- *   directly from the already-decoded `poseBmp` without allocating intermediate Bitmaps
- *   (`16 * 3 * 96 * 96` bytes = ~442 KB total RAM ceiling).
+ *   directly from the already-decoded frame bitmap without allocating intermediate Bitmaps
+ *   (`100 * 3 * 96 * 96` bytes = ~2.76 MB total RAM ceiling).
+ * - Uses uniform anti-gap time buckets across [videoDurationMs] when available, falling back to
+ *   frame-stride sampling when duration or timestamp is unknown.
  * - Computes `eyeScaleConfidence` for Wide-Shot Protection.
  * - Extracts optional 2-ch 64-mel STFT spectrograms for Referee 3 (`jgt_v13_referee3.onnx`)
  *   plus `audioConfidence` for BGM/Mute Protection.
  */
 class MiniVarEvidenceCollector(
     private val maxCrops: Int = MAX_WRIST_CROPS,
-    private val sampleStrideFrames: Int = DEFAULT_SAMPLE_STRIDE_FRAMES
+    private val sampleStrideFrames: Int = DEFAULT_SAMPLE_STRIDE_FRAMES,
+    private val videoDurationMs: Long = 0L
 ) {
     private val lock = Any()
+    private val safeMaxCrops: Int = maxCrops.coerceAtLeast(1)
     private val safeSampleStride: Int = sampleStrideFrames.coerceAtLeast(1)
-    private val cropsRgbU8 = ArrayList<ByteArray>(maxCrops)
+    private val cropsRgbU8 = ArrayList<ByteArray>(safeMaxCrops)
+    private val filledBuckets = BooleanArray(safeMaxCrops)
     private var observedActiveFrames = 0
     private var sumScaleConf = 0f
     private var scaleConfCount = 0
@@ -79,10 +84,69 @@ class MiniVarEvidenceCollector(
     private val audioSpecs = ArrayList<FloatArray>(MAX_AUDIO_WINDOWS)
     private var cachedAudioConfidence = 0f
 
+    internal fun bucketIndexFor(frameTimestampMs: Long): Int {
+        if (videoDurationMs <= 0L || frameTimestampMs < 0L) return -1
+        return ((frameTimestampMs * safeMaxCrops.toLong()) / videoDurationMs)
+            .toInt()
+            .coerceIn(0, safeMaxCrops - 1)
+    }
+
+    fun wantsCropAt(frameTimestampMs: Long): Boolean = synchronized(lock) {
+        if (cropsRgbU8.size >= safeMaxCrops) return false
+        val bucketIdx = bucketIndexFor(frameTimestampMs)
+        if (bucketIdx >= 0) {
+            !filledBuckets[bucketIdx]
+        } else {
+            true
+        }
+    }
+
+    /**
+     * Evaluates whether a frame with a valid wrist should capture a crop and records scale confidence.
+     * Returns bucket index (`>= 0`) for time-bucket mode, [CAPTURE_STRIDE] for legacy stride mode,
+     * or [CAPTURE_SKIP] if no crop should be captured on this frame.
+     */
+    internal fun evaluateCaptureAndRecordScale(
+        frameTimestampMs: Long,
+        wristConfidence: Float,
+        scaleConf: Float
+    ): Int {
+        if (!wristConfidence.isFinite() || wristConfidence < MIN_WRIST_CONFIDENCE) return CAPTURE_SKIP
+        if (!scaleConf.isFinite()) return CAPTURE_SKIP
+        val bucketIdx = bucketIndexFor(frameTimestampMs)
+        return synchronized(lock) {
+            observedActiveFrames++
+            sumScaleConf += scaleConf
+            scaleConfCount++
+            if (cropsRgbU8.size >= safeMaxCrops) {
+                CAPTURE_SKIP
+            } else if (bucketIdx >= 0) {
+                if (!filledBuckets[bucketIdx]) bucketIdx else CAPTURE_SKIP
+            } else {
+                val strideHit = observedActiveFrames == 1 || (observedActiveFrames % safeSampleStride) == 0
+                if (strideHit) CAPTURE_STRIDE else CAPTURE_SKIP
+            }
+        }
+    }
+
+    internal fun commitCapturedCrop(captureToken: Int, patch: ByteArray): Boolean {
+        if (captureToken == CAPTURE_SKIP) return false
+        return synchronized(lock) {
+            if (cropsRgbU8.size >= safeMaxCrops) return false
+            if (captureToken >= 0) {
+                if (captureToken >= filledBuckets.size || filledBuckets[captureToken]) return false
+                filledBuckets[captureToken] = true
+            }
+            cropsRgbU8.add(patch)
+            true
+        }
+    }
+
     fun observePoseFrame(
         unrotatedBmp: Bitmap?,
         poseFrame: PoseFrame,
-        rotationDegrees: Int
+        rotationDegrees: Int,
+        frameTimestampMs: Long = -1L
     ) {
         if (unrotatedBmp == null || unrotatedBmp.isRecycled) return
         val wBmp = unrotatedBmp.width
@@ -104,7 +168,7 @@ class MiniVarEvidenceCollector(
             validRWr != null -> validRWr
             else -> null
         } ?: return
-        if (!(bestWrist.confidence >= 0.35f)) return
+        if (!(bestWrist.confidence >= MIN_WRIST_CONFIDENCE)) return
 
         val effW = max(1, poseFrame.imageWidth).toFloat()
         val effH = max(1, poseFrame.imageHeight).toFloat()
@@ -124,15 +188,12 @@ class MiniVarEvidenceCollector(
         )
         if (!torsoPx.isFinite() || !scaleConf.isFinite()) return
 
-        val shouldCapture: Boolean
-        synchronized(lock) {
-            observedActiveFrames++
-            sumScaleConf += scaleConf
-            scaleConfCount++
-            shouldCapture = cropsRgbU8.size < maxCrops &&
-                (observedActiveFrames == 1 || (observedActiveFrames % safeSampleStride) == 0)
-        }
-        if (!shouldCapture) return
+        val captureToken = evaluateCaptureAndRecordScale(
+            frameTimestampMs = frameTimestampMs,
+            wristConfidence = bestWrist.confidence,
+            scaleConf = scaleConf
+        )
+        if (captureToken == CAPTURE_SKIP) return
 
         val normX = (bestWrist.x / effW).coerceIn(0f, 1f)
         val normY = (bestWrist.y / effH).coerceIn(0f, 1f)
@@ -147,11 +208,7 @@ class MiniVarEvidenceCollector(
             rotationDegrees = rotationDegrees
         ) ?: return
 
-        synchronized(lock) {
-            if (cropsRgbU8.size < maxCrops) {
-                cropsRgbU8.add(patch)
-            }
-        }
+        commitCapturedCrop(captureToken, patch)
     }
 
     fun observeAudioSamples16k(pcm16k: FloatArray?, hadAudioTrack: Boolean) {
@@ -193,14 +250,17 @@ class MiniVarEvidenceCollector(
 
     fun cropCount(): Int = synchronized(lock) { cropsRgbU8.size }
 
-    fun needsMoreCrops(): Boolean = synchronized(lock) { cropsRgbU8.size < maxCrops }
+    fun needsMoreCrops(): Boolean = synchronized(lock) { cropsRgbU8.size < safeMaxCrops }
 
     fun audioWindowCount(): Int = synchronized(lock) { audioSpecs.size }
 
     companion object {
         const val CROP_SIZE = 96
-        const val MAX_WRIST_CROPS = 16
+        const val MAX_WRIST_CROPS = 100
         const val DEFAULT_SAMPLE_STRIDE_FRAMES = 6
+        const val MIN_WRIST_CONFIDENCE = 0.35f
+        internal const val CAPTURE_SKIP = -1
+        internal const val CAPTURE_STRIDE = -2
 
         const val AUDIO_SR = 16000
         const val AUDIO_WINDOW_SAMPLES = 32000 // 2.0s matching jgt_referee3_audio_whip.py
@@ -392,6 +452,7 @@ class MiniVarEvidenceCollector(
 object MiniVarOnnxRunner {
     const val REFEREE2_ONNX_NAME = "jgt_v13_referee2_v2.onnx"
     const val REFEREE3_ONNX_NAME = "jgt_v13_referee3.onnx"
+    const val MAX_INFER_BATCH = 20
 
     fun hasAnyModelAsset(context: Context): Boolean {
         val names = arrayOf(REFEREE2_ONNX_NAME, REFEREE3_ONNX_NAME)
@@ -417,6 +478,26 @@ object MiniVarOnnxRunner {
         }.getOrNull()
     }
 
+    internal fun inferChunkedProbs(
+        totalCrops: Int,
+        maxBatch: Int = MAX_INFER_BATCH,
+        runChunk: (startIdx: Int, count: Int, dst: FloatArray) -> Int
+    ): FloatArray? {
+        if (totalCrops <= 0) return null
+        val safeBatch = maxBatch.coerceAtLeast(1)
+        val allProbs = FloatArray(totalCrops)
+        var written = 0
+        var start = 0
+        while (start < totalCrops) {
+            val count = min(safeBatch, totalCrops - start)
+            val n = runChunk(start, count, allProbs)
+            if (n <= 0) return null
+            written += n
+            start += count
+        }
+        return if (written == totalCrops) allProbs else allProbs.copyOf(written)
+    }
+
     fun inferHandleProb(
         context: Context,
         cropsRgbU8: List<ByteArray>,
@@ -427,67 +508,76 @@ object MiniVarOnnxRunner {
         return runCatching {
             val env = OrtEnvironment.getEnvironment()
             val opts = OrtSession.SessionOptions().apply {
-                setIntraOpNumThreads(intraOpThreads.coerceIn(1, 2))
+                setIntraOpNumThreads(intraOpThreads.coerceIn(1, 4))
                 setInterOpNumThreads(1)
                 setMemoryPatternOptimization(true)
                 setCPUArenaAllocator(false)
             }
             opts.use { sessionOpts ->
                 env.createSession(modelBytes, sessionOpts).use { session ->
-                    val b = cropsRgbU8.size
+                    val totalCrops = cropsRgbU8.size
                     val perCrop = 3 * MiniVarEvidenceCollector.CROP_SIZE * MiniVarEvidenceCollector.CROP_SIZE
-                    val flat = FloatArray(b * perCrop)
-                    for (i in 0 until b) {
-                        val src = cropsRgbU8[i]
-                        val off = i * perCrop
-                        val len = min(src.size, perCrop)
-                        for (k in 0 until len) {
-                            flat[off + k] = (src[k].toInt() and 0xFF) * (1f / 255f)
-                        }
-                    }
-                    val shape = longArrayOf(
-                        b.toLong(),
-                        3L,
-                        MiniVarEvidenceCollector.CROP_SIZE.toLong(),
-                        MiniVarEvidenceCollector.CROP_SIZE.toLong()
-                    )
-                    OnnxTensor.createTensor(env, FloatBuffer.wrap(flat), shape).use { tensor ->
-                        session.run(mapOf("wrist_crop_rgb01" to tensor)).use { res ->
-                            val outTensor = res[0] as? OnnxTensor ?: return@use null
-                            val outBuf = outTensor.floatBuffer ?: return@use null
-                            val probs = FloatArray(outBuf.remaining())
-                            outBuf.get(probs)
-                            val topK = topKMeanProb(probs)
-                            if (DevBlackBox.isEnabled && probs.isNotEmpty()) {
-                                val trimmed = trimmedMeanProb(probs)
-                                var pMin = 1f
-                                var pMax = 0f
-                                val sb = StringBuilder(probs.size * 6)
-                                for (idx in probs.indices) {
-                                    val v = if (probs[idx].isFinite()) probs[idx].coerceIn(0f, 1f) else -1f
-                                    if (v >= 0f) {
-                                        if (v < pMin) pMin = v
-                                        if (v > pMax) pMax = v
-                                    }
-                                    if (idx > 0) sb.append(',')
-                                    sb.append(String.format(java.util.Locale.US, "%.3f", v))
-                                }
-                                DevBlackBox.log(
-                                    pipe = "AI",
-                                    event = "minivar_eyes_crops",
-                                    details = mapOf(
-                                        "count" to probs.size,
-                                        "min" to pMin,
-                                        "max" to pMax,
-                                        "topKMean" to (topK ?: -1f),
-                                        "trimmedMean" to (trimmed ?: -1f),
-                                        "probs" to sb.toString()
-                                    )
-                                )
+                    val chunkCap = min(totalCrops, MAX_INFER_BATCH)
+                    val flat = FloatArray(chunkCap * perCrop)
+                    val probs = inferChunkedProbs(totalCrops, MAX_INFER_BATCH) { startIdx, count, dst ->
+                        for (i in 0 until count) {
+                            val src = cropsRgbU8[startIdx + i]
+                            val off = i * perCrop
+                            val len = min(src.size, perCrop)
+                            for (k in 0 until len) {
+                                flat[off + k] = (src[k].toInt() and 0xFF) * (1f / 255f)
                             }
-                            topK
+                            if (len < perCrop) {
+                                java.util.Arrays.fill(flat, off + len, off + perCrop, 0f)
+                            }
                         }
+                        val shape = longArrayOf(
+                            count.toLong(),
+                            3L,
+                            MiniVarEvidenceCollector.CROP_SIZE.toLong(),
+                            MiniVarEvidenceCollector.CROP_SIZE.toLong()
+                        )
+                        OnnxTensor.createTensor(env, FloatBuffer.wrap(flat, 0, count * perCrop), shape).use { tensor ->
+                            session.run(mapOf("wrist_crop_rgb01" to tensor)).use { res ->
+                                val outTensor = res[0] as? OnnxTensor ?: return@inferChunkedProbs 0
+                                val outBuf = outTensor.floatBuffer ?: return@inferChunkedProbs 0
+                                val outCount = min(outBuf.remaining(), count)
+                                if (outCount <= 0) return@inferChunkedProbs 0
+                                outBuf.get(dst, startIdx, outCount)
+                                outCount
+                            }
+                        }
+                    } ?: return@use null
+
+                    val topK = topKMeanProb(probs)
+                    if (DevBlackBox.isEnabled && probs.isNotEmpty()) {
+                        val trimmed = trimmedMeanProb(probs)
+                        var pMin = 1f
+                        var pMax = 0f
+                        val sb = StringBuilder(probs.size * 6)
+                        for (idx in probs.indices) {
+                            val v = if (probs[idx].isFinite()) probs[idx].coerceIn(0f, 1f) else -1f
+                            if (v >= 0f) {
+                                if (v < pMin) pMin = v
+                                if (v > pMax) pMax = v
+                            }
+                            if (idx > 0) sb.append(',')
+                            sb.append(String.format(java.util.Locale.US, "%.3f", v))
+                        }
+                        DevBlackBox.log(
+                            pipe = "AI",
+                            event = "minivar_eyes_crops",
+                            details = mapOf(
+                                "count" to probs.size,
+                                "min" to pMin,
+                                "max" to pMax,
+                                "topKMean" to (topK ?: -1f),
+                                "trimmedMean" to (trimmed ?: -1f),
+                                "probs" to sb.toString()
+                            )
+                        )
                     }
+                    topK
                 }
             }
         }.getOrNull()
