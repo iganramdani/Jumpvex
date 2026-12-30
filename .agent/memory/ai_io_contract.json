@@ -355,7 +355,11 @@
       "nativeSessionConsensusSplitDirect",
       "nativeSessionConsensusEvalPeakDirect",
       "nativeModeDecoderOnlineStepDirect",
-      "nativeSelectPeakIndicesDirect"
+      "nativeSelectPeakIndicesDirect",
+      "nativePoseRoiUpdateDirect",
+      "nativePoseRoiCropNormalizeArgbDirect",
+      "nativeDecodeSimCcHalpe26UnprojectDirect",
+      "nativeExtractHalpe26StepDirect"
     ],
     "pyo3_exports": [
       "py_interpolate_peak_ms",
@@ -390,7 +394,11 @@
       "py_session_consensus_split",
       "py_session_consensus_eval_peak",
       "py_mode_decoder_online_sequence",
-      "py_select_peak_indices"
+      "py_select_peak_indices",
+      "py_pose_roi_step",
+      "py_pose_roi_crop_normalize_rgb",
+      "py_decode_simcc_halpe26_unproject",
+      "py_extract_halpe26_sequence"
     ]
   },
   "wiring_policy": {

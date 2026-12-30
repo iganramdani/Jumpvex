@@ -2845,3 +2845,309 @@ pub extern "system" fn Java_com_jumpropeai_nativebridge_JumpvexNativeBridge_nati
     }));
     res.unwrap_or(-4)
 }
+
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub extern "system" fn Java_com_jumpropeai_nativebridge_JumpvexNativeBridge_nativePoseRoiUpdateDirect(
+    env: JNIEnv,
+    _class: JClass,
+    state_buf: JByteBuffer,
+    keypoints_buf: JByteBuffer,
+    has_keypoints: jboolean,
+    frame_w: jint,
+    frame_h: jint,
+    out_roi_buf: JByteBuffer,
+) -> jint {
+    let res = catch_unwind(std::panic::AssertUnwindSafe(|| -> jint {
+        if frame_w <= 0 || frame_h <= 0 {
+            return -3;
+        }
+        let st_ptr = match env.get_direct_buffer_address(&state_buf) {
+            Ok(p) if !p.is_null() => p,
+            _ => return -2,
+        };
+        let out_ptr = match env.get_direct_buffer_address(&out_roi_buf) {
+            Ok(p) if !p.is_null() => p,
+            _ => return -2,
+        };
+        if env.get_direct_buffer_capacity(&state_buf).unwrap_or(0) < POSE_ROI_STATE_BYTES
+            || env.get_direct_buffer_capacity(&out_roi_buf).unwrap_or(0) < 16
+        {
+            return -3;
+        }
+        if ranges_overlap_sizes(st_ptr as usize, POSE_ROI_STATE_BYTES, out_ptr as usize, 16) {
+            return -5;
+        }
+
+        let mut st_copy = [0u8; POSE_ROI_STATE_BYTES];
+        unsafe {
+            std::ptr::copy_nonoverlapping(st_ptr as *const u8, st_copy.as_mut_ptr(), POSE_ROI_STATE_BYTES);
+        }
+        let Some(mut tracker) = PoseRoiTrackerState::from_le_bytes(&st_copy) else {
+            return -3;
+        };
+
+        let fw = frame_w as usize;
+        let fh = frame_h as usize;
+        let roi = if has_keypoints != 0 {
+            let kpt_bytes = POSE_ROI_KEYPOINTS_FLOATS * 4;
+            let kpt_ptr = match env.get_direct_buffer_address(&keypoints_buf) {
+                Ok(p) if !p.is_null() => p as *const u8,
+                _ => return -1,
+            };
+            if env.get_direct_buffer_capacity(&keypoints_buf).unwrap_or(0) < kpt_bytes {
+                return -3;
+            }
+            if ranges_overlap_sizes(st_ptr as usize, POSE_ROI_STATE_BYTES, kpt_ptr as usize, kpt_bytes)
+                || ranges_overlap_sizes(out_ptr as usize, 16, kpt_ptr as usize, kpt_bytes)
+            {
+                return -5;
+            }
+            let mut kpts = [0.0f32; POSE_ROI_KEYPOINTS_FLOATS];
+            unsafe {
+                for (i, slot) in kpts.iter_mut().enumerate() {
+                    *slot = read_le_f32(kpt_ptr, i);
+                }
+            }
+            tracker.update_from_keypoints(&kpts, fw, fh)
+        } else {
+            tracker.current_roi(fw, fh, None)
+        };
+
+        if !tracker.to_le_bytes(&mut st_copy) {
+            return -3;
+        }
+        unsafe {
+            std::ptr::copy_nonoverlapping(st_copy.as_ptr(), st_ptr, POSE_ROI_STATE_BYTES);
+            write_le_f32(out_ptr, 0, roi.x);
+            write_le_f32(out_ptr, 1, roi.y);
+            write_le_f32(out_ptr, 2, roi.w);
+            write_le_f32(out_ptr, 3, roi.h);
+        }
+        if tracker.has_track { 1 } else { 0 }
+    }));
+    res.unwrap_or(-4)
+}
+
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub extern "system" fn Java_com_jumpropeai_nativebridge_JumpvexNativeBridge_nativePoseRoiCropNormalizeArgbDirect(
+    env: JNIEnv,
+    _class: JClass,
+    argb_buf: JByteBuffer,
+    frame_w: jint,
+    frame_h: jint,
+    roi_x: jfloat,
+    roi_y: jfloat,
+    roi_w: jfloat,
+    roi_h: jfloat,
+    bgr_order: jboolean,
+    out_nchw_buf: JByteBuffer,
+) -> jint {
+    let res = catch_unwind(std::panic::AssertUnwindSafe(|| -> jint {
+        if frame_w <= 0 || frame_h <= 0 {
+            return -3;
+        }
+        let fw = frame_w as usize;
+        let fh = frame_h as usize;
+        let Some(argb_pixels) = fw.checked_mul(fh) else { return -3 };
+        let Some(argb_bytes) = argb_pixels.checked_mul(4) else { return -3 };
+        let out_bytes = POSE_ROI_TENSOR_FLOATS * 4;
+
+        let argb_ptr = match env.get_direct_buffer_address(&argb_buf) {
+            Ok(p) if !p.is_null() => p as *const u8,
+            _ => return -1,
+        };
+        let out_ptr = match env.get_direct_buffer_address(&out_nchw_buf) {
+            Ok(p) if !p.is_null() => p,
+            _ => return -2,
+        };
+        if env.get_direct_buffer_capacity(&argb_buf).unwrap_or(0) < argb_bytes
+            || env.get_direct_buffer_capacity(&out_nchw_buf).unwrap_or(0) < out_bytes
+        {
+            return -3;
+        }
+        if ranges_overlap_sizes(argb_ptr as usize, argb_bytes, out_ptr as usize, out_bytes) {
+            return -5;
+        }
+
+        let mut argb_u32 = vec![0u32; argb_pixels];
+        unsafe {
+            for (i, slot) in argb_u32.iter_mut().enumerate() {
+                *slot = read_le_u32(argb_ptr, i);
+            }
+        }
+        let mut out_nchw = vec![0.0f32; POSE_ROI_TENSOR_FLOATS];
+        let roi = PoseRoiRect {
+            x: roi_x,
+            y: roi_y,
+            w: roi_w,
+            h: roi_h,
+        };
+        if !crop_normalize_argb_to_nchw_f32(&argb_u32, fw, fh, roi, bgr_order != 0, &mut out_nchw) {
+            return -3;
+        }
+        unsafe {
+            for (i, &val) in out_nchw.iter().enumerate() {
+                write_le_f32(out_ptr, i, val);
+            }
+        }
+        1
+    }));
+    res.unwrap_or(-4)
+}
+
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub extern "system" fn Java_com_jumpropeai_nativebridge_JumpvexNativeBridge_nativeDecodeSimCcHalpe26UnprojectDirect(
+    env: JNIEnv,
+    _class: JClass,
+    simcc_x_buf: JByteBuffer,
+    simcc_y_buf: JByteBuffer,
+    num_bins_x: jint,
+    num_bins_y: jint,
+    split_ratio: jfloat,
+    window_radius: jint,
+    temperature: jfloat,
+    roi_x: jfloat,
+    roi_y: jfloat,
+    roi_w: jfloat,
+    roi_h: jfloat,
+    out_xyc_buf: JByteBuffer,
+) -> jint {
+    let res = catch_unwind(std::panic::AssertUnwindSafe(|| -> jint {
+        if num_bins_x <= 0 || num_bins_y <= 0 {
+            return -3;
+        }
+        let bx = num_bins_x as usize;
+        let by = num_bins_y as usize;
+        let Some(len_x) = HALPE26_NUM_KEYPOINTS.checked_mul(bx) else { return -3 };
+        let Some(len_y) = HALPE26_NUM_KEYPOINTS.checked_mul(by) else { return -3 };
+        let Some(bytes_x) = len_x.checked_mul(4) else { return -3 };
+        let Some(bytes_y) = len_y.checked_mul(4) else { return -3 };
+        let out_bytes = POSE_ROI_KEYPOINTS_FLOATS * 4;
+
+        let x_ptr = match env.get_direct_buffer_address(&simcc_x_buf) {
+            Ok(p) if !p.is_null() => p as *const u8,
+            _ => return -1,
+        };
+        let y_ptr = match env.get_direct_buffer_address(&simcc_y_buf) {
+            Ok(p) if !p.is_null() => p as *const u8,
+            _ => return -1,
+        };
+        let out_ptr = match env.get_direct_buffer_address(&out_xyc_buf) {
+            Ok(p) if !p.is_null() => p,
+            _ => return -2,
+        };
+        if env.get_direct_buffer_capacity(&simcc_x_buf).unwrap_or(0) < bytes_x
+            || env.get_direct_buffer_capacity(&simcc_y_buf).unwrap_or(0) < bytes_y
+            || env.get_direct_buffer_capacity(&out_xyc_buf).unwrap_or(0) < out_bytes
+        {
+            return -3;
+        }
+        if ranges_overlap_sizes(out_ptr as usize, out_bytes, x_ptr as usize, bytes_x)
+            || ranges_overlap_sizes(out_ptr as usize, out_bytes, y_ptr as usize, bytes_y)
+        {
+            return -5;
+        }
+
+        let mut sx = vec![0.0f32; len_x];
+        let mut sy = vec![0.0f32; len_y];
+        unsafe {
+            for (i, slot) in sx.iter_mut().enumerate() {
+                *slot = read_le_f32(x_ptr, i);
+            }
+            for (i, slot) in sy.iter_mut().enumerate() {
+                *slot = read_le_f32(y_ptr, i);
+            }
+        }
+        let mut out_xyc = [0.0f32; POSE_ROI_KEYPOINTS_FLOATS];
+        let roi = PoseRoiRect {
+            x: roi_x,
+            y: roi_y,
+            w: roi_w,
+            h: roi_h,
+        };
+        if !decode_simcc_halpe26_unproject(
+            &sx,
+            &sy,
+            bx,
+            by,
+            split_ratio,
+            window_radius,
+            temperature,
+            roi,
+            &mut out_xyc,
+        ) {
+            return -3;
+        }
+        unsafe {
+            for (i, &val) in out_xyc.iter().enumerate() {
+                write_le_f32(out_ptr, i, val);
+            }
+        }
+        1
+    }));
+    res.unwrap_or(-4)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_jumpropeai_nativebridge_JumpvexNativeBridge_nativeExtractHalpe26StepDirect(
+    env: JNIEnv,
+    _class: JClass,
+    state_buf: JByteBuffer,
+    in_frame_buf: JByteBuffer,
+    out_frame_buf: JByteBuffer,
+) -> jint {
+    let res = catch_unwind(std::panic::AssertUnwindSafe(|| -> jint {
+        let st_ptr = match env.get_direct_buffer_address(&state_buf) {
+            Ok(p) if !p.is_null() => p,
+            _ => return -2,
+        };
+        let in_ptr = match env.get_direct_buffer_address(&in_frame_buf) {
+            Ok(p) if !p.is_null() => p as *const u8,
+            _ => return -1,
+        };
+        let out_ptr = match env.get_direct_buffer_address(&out_frame_buf) {
+            Ok(p) if !p.is_null() => p,
+            _ => return -2,
+        };
+        if env.get_direct_buffer_capacity(&state_buf).unwrap_or(0) < HALPE26_STATE_BYTES
+            || env.get_direct_buffer_capacity(&in_frame_buf).unwrap_or(0) < HALPE26_IN_BYTES
+            || env.get_direct_buffer_capacity(&out_frame_buf).unwrap_or(0) < HALPE26_OUT_BYTES
+        {
+            return -3;
+        }
+        if ranges_overlap_sizes(st_ptr as usize, HALPE26_STATE_BYTES, in_ptr as usize, HALPE26_IN_BYTES)
+            || ranges_overlap_sizes(st_ptr as usize, HALPE26_STATE_BYTES, out_ptr as usize, HALPE26_OUT_BYTES)
+            || ranges_overlap_sizes(in_ptr as usize, HALPE26_IN_BYTES, out_ptr as usize, HALPE26_OUT_BYTES)
+        {
+            return -5;
+        }
+
+        let mut st_copy = [0u8; HALPE26_STATE_BYTES];
+        let mut in_copy = [0u8; HALPE26_IN_BYTES];
+        let mut out_copy = [0u8; HALPE26_OUT_BYTES];
+        unsafe {
+            std::ptr::copy_nonoverlapping(st_ptr as *const u8, st_copy.as_mut_ptr(), HALPE26_STATE_BYTES);
+            std::ptr::copy_nonoverlapping(in_ptr, in_copy.as_mut_ptr(), HALPE26_IN_BYTES);
+        }
+        let Some(mut extractor) = Halpe26ExtractorState::from_le_bytes(&st_copy) else {
+            return -3;
+        };
+        let Some(inp) = decode_halpe26_input_le(&in_copy) else {
+            return -3;
+        };
+        let out = extractor.step(&inp);
+        if !extractor.to_le_bytes(&mut st_copy) || !encode_halpe26_output_le(&out, &mut out_copy) {
+            return -3;
+        }
+        unsafe {
+            std::ptr::copy_nonoverlapping(st_copy.as_ptr(), st_ptr, HALPE26_STATE_BYTES);
+            std::ptr::copy_nonoverlapping(out_copy.as_ptr(), out_ptr, HALPE26_OUT_BYTES);
+        }
+        1
+    }));
+    res.unwrap_or(-4)
+}
+

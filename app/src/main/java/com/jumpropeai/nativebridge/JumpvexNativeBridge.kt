@@ -5376,4 +5376,50 @@ object JumpvexNativeBridge {
         minRefractoryMs: Long,
         outIdxBuf: ByteBuffer
     ): Int
+
+    @JvmStatic
+    private external fun nativePoseRoiUpdateDirect(
+        stateBuf: ByteBuffer,
+        keypointsBuf: ByteBuffer,
+        hasKeypoints: Boolean,
+        frameW: Int,
+        frameH: Int,
+        outRoiBuf: ByteBuffer
+    ): Int
+
+    @JvmStatic
+    private external fun nativePoseRoiCropNormalizeArgbDirect(
+        argbBuf: ByteBuffer,
+        frameW: Int,
+        frameH: Int,
+        roiX: Float,
+        roiY: Float,
+        roiW: Float,
+        roiH: Float,
+        bgrOrder: Boolean,
+        outNchwBuf: ByteBuffer
+    ): Int
+
+    @JvmStatic
+    private external fun nativeDecodeSimCcHalpe26UnprojectDirect(
+        simccXBuf: ByteBuffer,
+        simccYBuf: ByteBuffer,
+        numBinsX: Int,
+        numBinsY: Int,
+        splitRatio: Float,
+        windowRadius: Int,
+        temperature: Float,
+        roiX: Float,
+        roiY: Float,
+        roiW: Float,
+        roiH: Float,
+        outXycBuf: ByteBuffer
+    ): Int
+
+    @JvmStatic
+    private external fun nativeExtractHalpe26StepDirect(
+        stateBuf: ByteBuffer,
+        inFrameBuf: ByteBuffer,
+        outFrameBuf: ByteBuffer
+    ): Int
 }
