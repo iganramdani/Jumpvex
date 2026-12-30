@@ -300,7 +300,7 @@
     "source_file": "app/src/main/java/com/jumpropeai/ai/temporal/MiniVarPanel.kt",
     "constants": {
       "CROP_SIZE": 96,
-      "MAX_WRIST_CROPS": 16,
+      "MAX_WRIST_CROPS": 100,
       "DEFAULT_SAMPLE_STRIDE_FRAMES": 6,
       "AUDIO_SR": 16000,
       "AUDIO_WINDOW_SAMPLES": 32000,
