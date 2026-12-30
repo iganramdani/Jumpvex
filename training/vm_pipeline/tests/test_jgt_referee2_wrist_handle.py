@@ -187,7 +187,7 @@ class TestReferee2MuseCpuExtractor(unittest.TestCase):
                 )
 
             with mock.patch.object(ref2, "_create_pose_landmarker", return_value=_DummyLM()), mock.patch.object(
-                ref2, "extract_wrist_crops_for_video", side_effect=_fake_extract
+                muse_ext, "extract_wrist_crops_fast", side_effect=_fake_extract
             ):
                 summary = muse_ext.extract_muse_wrist_crops(
                     local_dir=root,
@@ -221,6 +221,107 @@ class TestReferee2MuseCpuExtractor(unittest.TestCase):
                         workers=1,
                     )
 
+
+    def test_fast_sequential_grab_downscaled_detect_hd_crop_and_thread_pinning(self) -> None:
+        import os
+        import types
+
+        # Build a 720x1280 portrait BGR frame with a bright red/orange RGB marker at HD wrist (360, 640).
+        hd_bgr = np.full((1280, 720, 3), 20, dtype=np.uint8)
+        hd_bgr[590:690, 310:410] = (10, 40, 230)  # BGR -> RGB (230, 40, 10)
+
+        class _SpyCap:
+            def __init__(self) -> None:
+                self.pos = -1
+                self.set_calls = 0
+                self.grab_calls = 0
+                self.retrieve_calls = 0
+
+            def isOpened(self) -> bool:
+                return True
+
+            def get(self, prop: int) -> float:
+                if prop == ref2.cv2.CAP_PROP_FRAME_WIDTH:
+                    return 720.0
+                if prop == ref2.cv2.CAP_PROP_FRAME_HEIGHT:
+                    return 1280.0
+                if prop == ref2.cv2.CAP_PROP_FPS:
+                    return 30.0
+                if prop == ref2.cv2.CAP_PROP_FRAME_COUNT:
+                    return 40.0
+                return 0.0
+
+            def set(self, _prop: int, _val: float) -> bool:
+                self.set_calls += 1
+                return True
+
+            def grab(self) -> bool:
+                self.grab_calls += 1
+                self.pos += 1
+                return self.pos < 40
+
+            def retrieve(self) -> tuple[bool, np.ndarray]:
+                self.retrieve_calls += 1
+                return True, hd_bgr.copy()
+
+            def release(self) -> None:
+                pass
+
+        seen_det_shapes: list[tuple[int, int, int]] = []
+
+        class _FakeMPImage:
+            def __init__(self, image_format: object, data: np.ndarray) -> None:
+                self.image_format = image_format
+                self.data = data
+
+        class _FakeMP:
+            ImageFormat = types.SimpleNamespace(SRGB=1)
+            Image = _FakeMPImage
+
+        class _Pt:
+            def __init__(self, x: float, y: float, visibility: float = 0.99) -> None:
+                self.x = x
+                self.y = y
+                self.visibility = visibility
+
+        class _SpyLandmarker:
+            def detect(self, mp_img: _FakeMPImage) -> object:
+                seen_det_shapes.append(tuple(mp_img.data.shape))
+                pts = [_Pt(0.5, 0.5, 0.99) for _ in range(33)]
+                pts[ref2.MP_LEFT_SHOULDER] = _Pt(0.42, 0.30)
+                pts[ref2.MP_RIGHT_SHOULDER] = _Pt(0.58, 0.30)
+                pts[ref2.MP_LEFT_ELBOW] = _Pt(0.45, 0.42)
+                pts[ref2.MP_RIGHT_ELBOW] = _Pt(0.55, 0.42)
+                pts[ref2.MP_LEFT_WRIST] = _Pt(0.50, 0.50)   # HD (360, 640)
+                pts[ref2.MP_RIGHT_WRIST] = _Pt(0.50, 0.50)  # HD (360, 640)
+                pts[ref2.MP_LEFT_HIP] = _Pt(0.44, 0.55)
+                pts[ref2.MP_RIGHT_HIP] = _Pt(0.56, 0.55)
+                return types.SimpleNamespace(pose_landmarks=[pts])
+
+        spy_cap = _SpyCap()
+        with mock.patch.object(ref2.cv2, "VideoCapture", return_value=spy_cap), mock.patch.dict(
+            sys.modules, {"mediapipe": _FakeMP}
+        ):
+            res = muse_ext.extract_wrist_crops_fast(
+                pathlib.Path("fake_hd.mp4"),
+                mp_landmarker=_SpyLandmarker(),
+                max_frames=4,
+                mp_det_max_side=480,
+            )
+
+        self.assertEqual(spy_cap.set_calls, 0, "Expected 0 random-seek cap.set() calls")
+        self.assertEqual(spy_cap.retrieve_calls, 4)
+        self.assertGreater(spy_cap.grab_calls, 4)
+        self.assertEqual(res.source_mode, "mediapipe")
+        self.assertEqual(res.valid_count, 8)
+        self.assertTrue(all(max(s[0], s[1]) == 480 for s in seen_det_shapes), f"Got {seen_det_shapes}")
+        center_rgb = res.crops_rgb[0, ref2.CROP_SIZE // 2, ref2.CROP_SIZE // 2]
+        self.assertGreater(int(center_rgb[0]), 200)
+        self.assertLess(int(center_rgb[2]), 30)
+
+        muse_ext._pin_worker_threads()
+        self.assertEqual(os.environ.get("OMP_NUM_THREADS"), "1")
+        self.assertEqual(os.environ.get("OPENBLAS_NUM_THREADS"), "1")
 
 if __name__ == "__main__":
     unittest.main()

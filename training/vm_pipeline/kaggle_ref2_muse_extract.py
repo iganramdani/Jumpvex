@@ -13,6 +13,7 @@ import base64
 import concurrent.futures
 import json
 import multiprocessing
+import os
 import pathlib
 import sys
 import time
@@ -38,8 +39,138 @@ def _load_r2() -> Any:
     return r2
 
 
+def _pin_worker_threads() -> None:
+    """Prevent CPU thrashing across spawn workers (1 OpenCV/BLAS thread per worker)."""
+    for var in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
+        os.environ[var] = "1"
+    os.environ.setdefault("GLOG_minloglevel", "2")
+    os.environ.setdefault("TF_CPP_MIN_LOG_LEVEL", "2")
+    try:
+        import cv2
+
+        cv2.setNumThreads(1)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _read_frames_sequential(cap: Any, frame_indices: list[int]) -> dict[int, Any]:
+    """Decode target frame indices in one sequential grab()/retrieve() pass (no random seek)."""
+    targets = sorted({int(i) for i in frame_indices if int(i) >= 0})
+    if not targets:
+        return {}
+    frames: dict[int, Any] = {}
+    t_ptr = 0
+    cur = 0
+    n_targets = len(targets)
+    while t_ptr < n_targets:
+        if not cap.grab():
+            break
+        if cur == targets[t_ptr]:
+            ok, bgr = cap.retrieve()
+            if ok and bgr is not None:
+                frames[cur] = bgr
+            t_ptr += 1
+        cur += 1
+    return frames
+
+
+def extract_wrist_crops_fast(
+    mp4_path: pathlib.Path,
+    mp_landmarker: Any,
+    max_frames: int,
+    mp_det_max_side: int = 480,
+) -> Any:
+    """Fast 1-pass sequential grab + downscaled MediaPipe detection with full-HD 96x96 crops."""
+    import cv2
+    import mediapipe as mp
+    import numpy as np
+
+    r2 = _load_r2()
+    stem = mp4_path.stem
+    cap = cv2.VideoCapture(str(mp4_path))
+    if not cap.isOpened():
+        return r2.VideoCropResult(
+            stem=stem,
+            filename=mp4_path.name,
+            crops_rgb=np.zeros((0, r2.CROP_SIZE, r2.CROP_SIZE, 3), dtype=np.uint8),
+            valid_count=0,
+            wrist_crop_px_median=0.0,
+            source_mode="empty",
+        )
+
+    fps = float(cap.get(cv2.CAP_PROP_FPS) or 30.0)
+    if fps <= 1.0 or fps > 240.0:
+        fps = 30.0
+    total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+    if total_frames <= 0:
+        total_frames = int(fps * 15)
+
+    lo_f = int(0.10 * total_frames)
+    hi_f = max(lo_f + 1, int(0.90 * total_frames))
+    sample_idxs = [int(x) for x in np.linspace(lo_f, hi_f - 1, num=max_frames, dtype=np.int64)]
+    frames_by_idx = _read_frames_sequential(cap, sample_idxs)
+    cap.release()
+
+    crops_out: list[Any] = []
+    sizes_out: list[float] = []
+    for f_idx in sorted(set(sample_idxs)):
+        bgr = frames_by_idx.get(f_idx)
+        if bgr is None:
+            continue
+        rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+        h, w = rgb.shape[:2]
+        if mp_det_max_side > 0 and max(h, w) > mp_det_max_side:
+            det_scale = float(mp_det_max_side) / float(max(h, w))
+            det_w = max(1, int(round(w * det_scale)))
+            det_h = max(1, int(round(h * det_scale)))
+            det_rgb = np.ascontiguousarray(cv2.resize(rgb, (det_w, det_h), interpolation=cv2.INTER_AREA))
+        else:
+            det_rgb = rgb
+        mp_img = mp.Image(image_format=mp.ImageFormat.SRGB, data=det_rgb)
+        res = mp_landmarker.detect(mp_img)
+        if not res.pose_landmarks:
+            continue
+        pts = res.pose_landmarks[0]
+        lms = {
+            "LEFT_SHOULDER": (pts[r2.MP_LEFT_SHOULDER].x * w, pts[r2.MP_LEFT_SHOULDER].y * h, float(pts[r2.MP_LEFT_SHOULDER].visibility)),
+            "RIGHT_SHOULDER": (pts[r2.MP_RIGHT_SHOULDER].x * w, pts[r2.MP_RIGHT_SHOULDER].y * h, float(pts[r2.MP_RIGHT_SHOULDER].visibility)),
+            "LEFT_ELBOW": (pts[r2.MP_LEFT_ELBOW].x * w, pts[r2.MP_LEFT_ELBOW].y * h, float(pts[r2.MP_LEFT_ELBOW].visibility)),
+            "RIGHT_ELBOW": (pts[r2.MP_RIGHT_ELBOW].x * w, pts[r2.MP_RIGHT_ELBOW].y * h, float(pts[r2.MP_RIGHT_ELBOW].visibility)),
+            "LEFT_WRIST": (pts[r2.MP_LEFT_WRIST].x * w, pts[r2.MP_LEFT_WRIST].y * h, float(pts[r2.MP_LEFT_WRIST].visibility)),
+            "RIGHT_WRIST": (pts[r2.MP_RIGHT_WRIST].x * w, pts[r2.MP_RIGHT_WRIST].y * h, float(pts[r2.MP_RIGHT_WRIST].visibility)),
+            "LEFT_HIP": (pts[r2.MP_LEFT_HIP].x * w, pts[r2.MP_LEFT_HIP].y * h, float(pts[r2.MP_LEFT_HIP].visibility)),
+            "RIGHT_HIP": (pts[r2.MP_RIGHT_HIP].x * w, pts[r2.MP_RIGHT_HIP].y * h, float(pts[r2.MP_RIGHT_HIP].visibility)),
+        }
+        c_list, s_list = r2._extract_crops_from_landmarks(rgb, lms, scale_x=1.0, scale_y=1.0)
+        crops_out.extend(c_list)
+        sizes_out.extend(s_list)
+
+    if len(crops_out) > r2.MAX_CROPS_PER_VIDEO:
+        crops_out = crops_out[: r2.MAX_CROPS_PER_VIDEO]
+        sizes_out = sizes_out[: r2.MAX_CROPS_PER_VIDEO]
+
+    if crops_out:
+        arr = np.stack(crops_out, axis=0).astype(np.uint8)
+        med_px = float(np.median(sizes_out))
+        source_mode = "mediapipe"
+    else:
+        arr = np.zeros((0, r2.CROP_SIZE, r2.CROP_SIZE, 3), dtype=np.uint8)
+        med_px = 0.0
+        source_mode = "empty"
+
+    return r2.VideoCropResult(
+        stem=stem,
+        filename=mp4_path.name,
+        crops_rgb=arr,
+        valid_count=int(arr.shape[0]),
+        wrist_crop_px_median=med_px,
+        source_mode=source_mode,
+    )
+
+
 def _init_worker(pose_model_path_str: str) -> None:
     global _WORKER_LANDMARKER
+    _pin_worker_threads()
     r2 = _load_r2()
     _WORKER_LANDMARKER = r2._create_pose_landmarker(pathlib.Path(pose_model_path_str))
 
@@ -53,10 +184,8 @@ def _extract_worker(
     mp4_path_s, label, source_tag, max_frames = task
     mp4_path = pathlib.Path(mp4_path_s)
     try:
-        res = r2.extract_wrist_crops_for_video(
+        res = extract_wrist_crops_fast(
             mp4_path,
-            poses_dir=None,
-            manifest_dims=None,
             mp_landmarker=_WORKER_LANDMARKER,
             max_frames=max_frames,
         )
@@ -206,8 +335,8 @@ def extract_muse_wrist_crops(
                 for mp4_s, label, source_tag, max_f in tasks:
                     mp4_p = pathlib.Path(mp4_s)
                     try:
-                        res = r2.extract_wrist_crops_for_video(
-                            mp4_p, poses_dir=None, manifest_dims=None, mp_landmarker=lm, max_frames=max_f
+                        res = extract_wrist_crops_fast(
+                            mp4_p, mp_landmarker=lm, max_frames=max_f
                         )
                         _consume((mp4_p.stem, label, source_tag, res.crops_rgb, int(res.valid_count), float(res.wrist_crop_px_median), ""))
                     except Exception as exc:  # noqa: BLE001
