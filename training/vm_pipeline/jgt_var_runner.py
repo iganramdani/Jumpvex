@@ -24,6 +24,7 @@ import argparse
 import base64
 from collections import deque
 import concurrent.futures
+import contextlib
 import json
 import math
 import multiprocessing as mp
@@ -277,6 +278,51 @@ def discover_clips(
     return records
 
 
+@contextlib.contextmanager
+def _suppress_native_stderr():
+    """Redirect native C++ stderr (fd 2) to os.devnull and always restore fd 2 on exit."""
+    saved_fd: int | None = None
+    devnull_fd: int | None = None
+    try:
+        try:
+            sys.stderr.flush()
+        except Exception:
+            pass
+        try:
+            saved_fd = os.dup(2)
+            devnull_fd = os.open(os.devnull, os.O_WRONLY)
+            os.dup2(devnull_fd, 2)
+        except OSError:
+            if devnull_fd is not None:
+                try:
+                    os.close(devnull_fd)
+                except OSError:
+                    pass
+                devnull_fd = None
+            if saved_fd is not None:
+                try:
+                    os.close(saved_fd)
+                except OSError:
+                    pass
+                saved_fd = None
+        yield
+    finally:
+        if saved_fd is not None:
+            try:
+                os.dup2(saved_fd, 2)
+            except OSError:
+                pass
+            try:
+                os.close(saved_fd)
+            except OSError:
+                pass
+        if devnull_fd is not None:
+            try:
+                os.close(devnull_fd)
+            except OSError:
+                pass
+
+
 def extract_pose_tsv_fast(
     video_path: Path,
     tsv_path: Path,
@@ -292,10 +338,16 @@ def extract_pose_tsv_fast(
     When wrist_collector is provided, captures Referee 2 L+R wrist crops directly from native
     un-downscaled frames in the same single pass (zero extra MP4 decode or H.264 seek drift).
     """
+    os.environ.setdefault("TF_CPP_MIN_LOG_LEVEL", "3")
+    os.environ.setdefault("GLOG_minloglevel", "3")
+    os.environ.setdefault("ABSL_MIN_LOG_LEVEL", "3")
+
     import cv2
-    import mediapipe as mp_lib
-    from mediapipe.tasks import python as mp_python
-    from mediapipe.tasks.python import vision as mp_vision
+
+    with _suppress_native_stderr():
+        import mediapipe as mp_lib
+        from mediapipe.tasks import python as mp_python
+        from mediapipe.tasks.python import vision as mp_vision
 
     eff_max_dur_s = min(HARD_MAX_DUR_S, float(max_duration_s)) if max_duration_s > 0.0 else HARD_MAX_DUR_S
 
@@ -339,7 +391,9 @@ def extract_pose_tsv_fast(
     frame_idx = 0
     last_ts_ms = -1
 
-    with mp_vision.PoseLandmarker.create_from_options(opts) as landmarker:
+    with _suppress_native_stderr():
+        landmarker = mp_vision.PoseLandmarker.create_from_options(opts)
+    try:
         while frame_idx < max_frames:
             if not cap.grab():
                 break
@@ -382,6 +436,9 @@ def extract_pose_tsv_fast(
                 if wrist_collector is not None:
                     wrist_collector.update(frame, lms_px, ts_s=ts_s, is_bgr=True)
             frame_idx += 1
+    finally:
+        with _suppress_native_stderr():
+            landmarker.close()
 
     cap.release()
     tsv_path.parent.mkdir(parents=True, exist_ok=True)
@@ -423,6 +480,9 @@ def extract_mono_wav_16k(mp4_path: Path, wav_path: Path, max_duration_s: float =
 
 def _stage1_cpu_worker(job: dict[str, Any]) -> dict[str, Any]:
     """Isolated spawn worker: runs Pose TSV + single-pass Ref2 crops + 1-pass WAV + Ref1 37ch + Ref3 specs."""
+    os.environ.setdefault("TF_CPP_MIN_LOG_LEVEL", "3")
+    os.environ.setdefault("GLOG_minloglevel", "3")
+    os.environ.setdefault("ABSL_MIN_LOG_LEVEL", "3")
     clip = job.get("clip", {})
     clip_tmp = Path(job["clip_tmp"])
     try:

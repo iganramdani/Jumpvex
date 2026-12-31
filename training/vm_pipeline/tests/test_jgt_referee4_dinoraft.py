@@ -399,6 +399,33 @@ class TestJgtReferee4DinoRaft(unittest.TestCase):
             self.assertFalse((work_tmp / "clip_0002").exists())
             self.assertFalse((work_tmp / "clip_0003").exists())
 
+    def test_suppress_native_stderr_restores_fd2_on_normal_and_exception_exit(self) -> None:
+        import os
+        import jgt_var_runner as runner
+
+        r_fd, w_fd = os.pipe()
+        orig_fd2 = os.dup(2)
+        try:
+            os.dup2(w_fd, 2)
+            os.write(2, b"BEFORE|")
+            with runner._suppress_native_stderr():
+                os.write(2, b"SUPPRESSED_NORMAL|")
+            os.write(2, b"AFTER_NORMAL|")
+
+            with self.assertRaises(RuntimeError):
+                with runner._suppress_native_stderr():
+                    os.write(2, b"SUPPRESSED_ERR|")
+                    raise RuntimeError("boom")
+            os.write(2, b"AFTER_ERR|")
+        finally:
+            os.dup2(orig_fd2, 2)
+            os.close(orig_fd2)
+            os.close(w_fd)
+            captured = os.read(r_fd, 4096)
+            os.close(r_fd)
+
+        self.assertEqual(captured, b"BEFORE|AFTER_NORMAL|AFTER_ERR|")
+
 
 if __name__ == "__main__":
     unittest.main()
