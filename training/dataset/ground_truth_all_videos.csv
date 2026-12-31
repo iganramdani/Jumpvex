@@ -42,14 +42,14 @@ no,drive_id,filename,duration_s,ground_truth_jumps,method,notes
 42,18QsI4SW6-4eTYrz1uco1_5yhTyAF7XKg,VID_20261123_040328_280.mp4,35.6,92,Human Visual + Raw Curve,"Courtyard shuffle-dance skipping @dnevniknastii (0.3-31.5s, RN9=92); IG outro 31.6-35.6s excluded"
 43,18vb9JJ1IK5nzWE7w0fogeTasXfabYwNT,VID_20261123_040339_484.mp4,43.7,95,Human Visual + Raw Curve,Level 3 rooftop high-knee skipping @gautam_sharmaz (0.2-38.0s); IG outro 38.3-43.7s excluded
 45,1DUMVsJ6W_L_b6EvUazphjcmfLN4alU0R,VID_20261123_040453_610.mp4,34.3,76,Human Visual + Raw Curve,Level 6 heavy-rope gym skipping @alwaysghadi (0.4-30.1s); IG outro 30.3-34.3s excluded
-46,1x47FU5tecnIPg6XR2ecPBVC2hEYZmVdo,VID_20261123_040631_603.mp4,63.9,139,Human Visual + Raw Curve,Green beaded-rope continuous skipping @svenkristoper (0.3-59.6s); IG outro 59.9-63.9s excluded
+46,1x47FU5tecnIPg6XR2ecPBVC2hEYZmVdo,VID_20261123_040631_603.mp4,63.9,139,Human Visual + Raw Curve,Yellow rope continuous skipping @svenkristoper (0.3-59.6s; human visual verified); IG outro 59.9-63.9s excluded
 48,1LQa4zMl69m2P9YPb8luC6eepst0KeIgO,VID_20261123_040730_979.mp4,56.3,108,Human Visual + Raw Curve,3-set gym combo skipping @alwaysghadi (0.2-52.0s); IG outro 52.3-56.3s excluded
 49,1Mdzx_kVwFa-Ax2tc5yBu7kxILjsLpBzY,VID_20261123_040824_167.mp4,26.7,43,Human Visual + Raw Curve,Yellow heavy-rope gym skipping @alwaysghadi (0.3-22.3s); IG outro 22.7-26.7s excluded
 50,1nvbrTevHcg8p6-z70PugtYxSWbzAmhN5,VID_20261123_040935_458.mp4,18.4,0,Human Visual + Raw Curve,Ropeless Boxing / Footwork Drill — Uzbekistan pendulum hops (0.3-13.8s); IG outro excluded
 52,1VLPyayoJF8CPH4_0mbm-Bz2f0ey2ZLyT,VID_20261123_041057_815.mp4,17.3,0,Human Visual + Raw Curve,Ropeless Boxing / Footwork Drill — Uzbekistan ladder footwork (0.1-13.2s); IG outro excluded
 53,1xj-we1WoYtNcIhvooG3G0s-PJ_jy65dn,VID_20261123_041108_722.mp4,45.6,0,Human Visual + Raw Curve,Ropeless Boxing / Footwork Drill — outdoor boxing pendulum hops (0.2-41.4s); IG outro excluded
 54,1LtTb-qclDf9PhQwIV9TC4akjIdTgZKeo,VID_20261123_041309_140.mp4,14.0,26,Human Visual + Raw Curve,Yellow-rope trick tutorial @alwaysghadi (0.2-9.8s); IG outro 10.0-14.0s excluded
-56,1nsv1CAVdGsQHxLoX1WqMYZ-M8oCzV-6T,VID_20261123_041423_990.mp4,47.8,90,Human Visual + Raw Curve,Side Splits boxing footwork skipping @alwaysghadi (0.2-43.2s); IG outro 43.8-47.8s excluded
+56,1nsv1CAVdGsQHxLoX1WqMYZ-M8oCzV-6T,VID_20261123_041423_990.mp4,47.8,82,Human Visual Verified,"Side Splits varied footwork skipping @alwaysghadi (0.2-43.2s; Human Visual Verified recount ~82, Ref 1 = 80.0); IG outro 43.8-47.8s excluded"
 57,1UIR-_W0CJYOCWTkvHtx6sUklb5wVvoyb,VID_20261123_041533_326.mp4,46.5,105,Human Visual + Raw Curve,Level 8 boxing footwork skipping @alwaysghadi (0.4-42.3s); IG outro 42.5-46.5s excluded
 58,13X9j_VlMUVZ_PTOaIxrg_oRhBvQmn3os,VID_20261123_041631_919.mp4,40.4,96,Human Visual + Raw Curve,Studio boxing footwork skipping @alwaysghadi (0.2-36.0s); IG outro 36.4-40.4s excluded
 59,14z3KXtYIcWUbctyGgeml456kjvEfn_Nm,VID_20261123_041635_192.mp4,38.5,83,Human Visual + Raw Curve,Level 4 Toe-to-Toe skipping @alwaysghadi (0.4-33.8s); IG outro 34.2-38.5s excluded

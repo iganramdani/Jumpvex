@@ -787,6 +787,38 @@ class TrainV20Tests(unittest.TestCase):
         self.assertEqual(excl_ovr_true, 2)
         self.assertEqual([r['name'] for r in kept_ovr_true], ['freestyle_a.mp4'])
 
+        # Core 185 Pure Freestyle 15-clip audit: all 9 poison/edited/OOD stems (with/without .mp4 and #mlkit) must be excluded
+        audited_excluded_stems = [
+            'VID_20261128_045635_193',
+            'VID_20261211_115858_235',
+            'VID_20261123_040328_280',
+            'VID_20261130_030647_646',
+            'VID_20261123_040730_979',
+            'VID_20261122_055205_353',
+            'VID_20261123_034736_786',
+            'VID_20261130_030849_399',
+            'VID_20261123_041635_192',
+        ]
+        audited_kept_names = [
+            'VID_20261207_062200_956_77jump.mp4',
+            'VID_20261122_054403_520.mp4',
+            'VID_20261207_063303_988_140jump.mp4',
+            'VID_20261130_072347_585.mp4',
+            'VID_20261123_041423_990.mp4',
+            'VID_20261123_040631_603.mp4',
+        ]
+        audit_records = [{'name': n, 'is_ijrc': 0} for n in audited_kept_names]
+        for stem in audited_excluded_stems:
+            audit_records.extend([
+                {'name': f'{stem}.mp4', 'is_ijrc': 0},
+                {'name': f'{stem}.mp4#mlkit', 'is_ijrc': 0},
+                {'name': stem, 'is_ijrc': 0},
+                {'name': f'{stem}#mlkit', 'is_ijrc': 0},
+            ])
+        kept_audit, excl_audit = v20.filter_ijrc_records(audit_records, exclude_ijrc=True)
+        self.assertEqual(excl_audit, len(audited_excluded_stems) * 4)
+        self.assertEqual([r['name'] for r in kept_audit], audited_kept_names)
+
         # Wave 8 Pure Freestyle config schema wiring check (experiment-agnostic so future waves tune freely)
         import json
         cfg_a = json.loads(Path('training/configs/active_config.json').read_text(encoding='utf-8'))

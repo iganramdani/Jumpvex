@@ -33,15 +33,28 @@ REVIEWED_IJRC_VIDEO_OVERRIDES = frozenset({
     # Confirmed IJRC speed-sprint stage clip (source-robinklaver-nl) missed during
     # initial JVF8 packing (is_ijrc=0 in binary because CSV notes lacked "IJRC" tag).
     'VID_20261130_065845_547.mp4',
+    # Human visual audit (Core 185 Pure Freestyle 15-clip audit): poison / edited / OOD clips.
+    'VID_20261128_045635_193.mp4',  # Double Dutch (1 jumper, 2 ropes turned by 2 people; out-of-domain)
+    'VID_20261211_115858_235.mp4',  # Head-lock stabilizer editing artifact (head-to-hip locked flat)
+    'VID_20261123_040328_280.mp4',  # Jump-cut montage edit (skipping -> cut -> skipping)
+    'VID_20261130_030647_646.mp4',  # 0-6s warmup hops holding rope + mid-video cut edit
+    'VID_20261123_040730_979.mp4',  # Mid-video cut edit
+    'VID_20261122_055205_353.mp4',  # 1-23s shuffle tutorial holding rope in right hand; real jumping starts at 24s
+    'VID_20261123_034736_786.mp4',  # 3 mid-video cut edits
+    'VID_20261130_030849_399.mp4',  # Cut edit + PiP 2-person overlay + demo holding rope in right hand
+    'VID_20261123_041635_192.mp4',  # Heavy mid-video cut edits
 })
 
 
 def is_ijrc_record(rec) -> bool:
-    """Return True if a record is flagged is_ijrc==1 or listed in reviewed IJRC overrides."""
+    """Return True if a record is flagged is_ijrc==1 or listed in reviewed exclusion overrides."""
     if int(rec.get('is_ijrc') or 0) == 1:
         return True
     base_name = str(rec.get('name') or '').removesuffix('#mlkit')
-    return base_name in REVIEWED_IJRC_VIDEO_OVERRIDES
+    return (
+        base_name in REVIEWED_IJRC_VIDEO_OVERRIDES
+        or f'{base_name}.mp4' in REVIEWED_IJRC_VIDEO_OVERRIDES
+    )
 
 
 def filter_ijrc_records(records, exclude_ijrc: bool = False):

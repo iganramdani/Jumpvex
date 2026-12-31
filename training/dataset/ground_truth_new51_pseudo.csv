@@ -45,7 +45,7 @@ index,drive_id,file_name,duration_sec,ground_truth_jumps,method,notes
 109,VID_20261130_030647_646,VID_20261130_030647_646.mp4,43.42,102,Heavy v18 Teacher,"Heavy v18 Dual-Tier teacher (live=102, rescued=0)"
 110,VID_20261130_030849_399,VID_20261130_030849_399.mp4,30.11,58,Heavy v18 Teacher,"Heavy v18 Dual-Tier teacher (live=58, rescued=0)"
 111,VID_20261130_065845_547,VID_20261130_065845_547.mp4,37.96,62,JGT-v12.1A Clean Audit,VAR-verified (prev 118): 140 fast alternating steps 1.5-32.0s before IG outro at 34.2s
-112,VID_20261130_072347_585,VID_20261130_072347_585.mp4,17.19,15,JGT-v12.1A Clean Audit,"Heavy v18 Dual-Tier teacher (live=28, rescued=0)"
+112,VID_20261130_072347_585,VID_20261130_072347_585.mp4,17.19,21,Human Visual Verified,"Low hops + triple under (Human Visual Verified recount ~21, Ref 1 = 22.7; prev 15)"
 113,VID_20261130_110149_139,VID_20261130_110149_139.mp4,15.84,23,Heavy v18 Teacher,"Heavy v18 Dual-Tier teacher (live=23, rescued=0)"
 114,VID_20261130_212622_609,VID_20261130_212622_609.mp4,14.29,39,VAR Physics + MP4 Visual Verified,MP4+VAR-verified (prev 31): official IJRU scoreboard rises 175->19x right-foot = 39 alternating steps before IG outro at 10.0s
 115,VID_20261201_100602_853,VID_20261201_100602_853.mp4,24.97,95,Human Manual,"Human Manual Count (IJRC speed-sprint baju kuning, 363 SPM)"
