@@ -231,5 +231,91 @@ class TestJgtV13Var4RefereePanel(unittest.TestCase):
         self.assertEqual(dec.reason, "supermajority_blocked_by_vision_floor")
 
 
+class TestJgtReferee3AudioWhip(unittest.TestCase):
+    @staticmethod
+    def _write_mono_wav(path: pathlib.Path, samples_f32: "np.ndarray", sr: int = 16000) -> None:
+        import wave
+        import numpy as np
+
+        pcm = np.clip(samples_f32 * 32767.0, -32768.0, 32767.0).astype(np.int16)
+        with wave.open(str(path), "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(sr)
+            wf.writeframes(pcm.tobytes())
+
+    def test_silent_window_gate_and_dense_stride_cap_240(self) -> None:
+        import tempfile
+        import numpy as np
+        import jgt_referee3_audio_whip as ref3
+
+        sr = ref3.AUDIO_SR
+        with tempfile.TemporaryDirectory() as td:
+            tmp = pathlib.Path(td)
+            # 12s clip: [0..4s] silent, [4..8s] loud percussive tone, [8..12s] silent
+            wav = np.zeros(12 * sr, dtype=np.float32)
+            t = np.arange(4 * sr, dtype=np.float32) / float(sr)
+            wav[4 * sr : 8 * sr] = 0.25 * np.sin(2.0 * np.pi * 1200.0 * t)
+            self._write_mono_wav(tmp / "clip_sil.wav", wav, sr=sr)
+
+            res = ref3.extract_audio_windows_for_video(tmp / "clip_sil.mp4", wavs_dir=tmp)
+            # Total 0.5s-stride 2.0s windows in 12s is 21; silent intro [0..2s] and outro [10..12s] must be skipped.
+            self.assertGreater(res.valid_count, 0)
+            self.assertLess(res.valid_count, 21)
+            self.assertEqual(res.specs.shape, (res.valid_count, 2, ref3.N_MELS, ref3.SPEC_TIME_BINS))
+            self.assertTrue(np.all(np.isfinite(res.specs)))
+
+            # 140s loud clip must cap cleanly at MAX_WINDOWS_PER_VIDEO = 240
+            long_wav = 0.15 * np.sin(2.0 * np.pi * 800.0 * (np.arange(140 * sr, dtype=np.float32) / float(sr)))
+            self._write_mono_wav(tmp / "clip_long.wav", long_wav, sr=sr)
+            res_long = ref3.extract_audio_windows_for_video(tmp / "clip_long.mp4", wavs_dir=tmp)
+            self.assertEqual(res_long.valid_count, ref3.MAX_WINDOWS_PER_VIDEO)
+
+    def test_pose_audio_alignment_and_fallback_and_p75_percussive(self) -> None:
+        import tempfile
+        import numpy as np
+        import jgt_referee3_audio_whip as ref3
+
+        sr = ref3.AUDIO_SR
+        with tempfile.TemporaryDirectory() as td:
+            tmp = pathlib.Path(td)
+            # 10s clip: first 6s steady low-transient hum, last 4s sharp rhythmic impulses
+            wav = np.zeros(10 * sr, dtype=np.float32)
+            t_all = np.arange(10 * sr, dtype=np.float32) / float(sr)
+            wav[: 6 * sr] = 0.10 * np.sin(2.0 * np.pi * 400.0 * t_all[: 6 * sr])
+            # Sharp impulses every 0.3s in [6s..10s]
+            wav[6 * sr :] = 0.02 * np.sin(2.0 * np.pi * 400.0 * t_all[6 * sr :])
+            for k in range(int(6.1 * sr), int(9.9 * sr), int(0.3 * sr)):
+                wav[k : k + 64] = 0.70
+            self._write_mono_wav(tmp / "clip_align.wav", wav, sr=sr)
+
+            res_all = ref3.extract_audio_windows_for_video(tmp / "clip_align.mp4", wavs_dir=tmp)
+            # 10s -> (10 - 2) / 0.5 + 1 = 17 audible windows
+            self.assertEqual(res_all.valid_count, 17)
+
+            # Pose timestamps only in [5.5s..9.5s] -> filters to aligned windows (>= 4)
+            pose_ts = [5.5 + 0.1 * i for i in range(41)]
+            res_aligned = ref3.extract_audio_windows_for_video(
+                tmp / "clip_align.mp4", wavs_dir=tmp, active_pose_ts_s=pose_ts
+            )
+            self.assertGreaterEqual(res_aligned.valid_count, 4)
+            self.assertLess(res_aligned.valid_count, res_all.valid_count)
+
+            # Sparse pose timestamp far away -> < 4 aligned windows -> fallback to all 17 audible windows
+            res_fallback = ref3.extract_audio_windows_for_video(
+                tmp / "clip_align.mp4", wavs_dir=tmp, active_pose_ts_s=[50.0]
+            )
+            self.assertEqual(res_fallback.valid_count, res_all.valid_count)
+
+            # Verify p75 percussive_ratio exceeds median on mixed steady + impulsive clip
+            percs = []
+            wav_hpf = ref3.sosfilt(ref3._HPF_SOS, wav).astype(np.float32)
+            for s in range(0, len(wav_hpf) - ref3.WINDOW_SAMPLES + 1, ref3.WINDOW_STRIDE_SAMPLES):
+                _, pr = ref3._compute_dual_spec(wav_hpf[s : s + ref3.WINDOW_SAMPLES])
+                percs.append(pr)
+            self.assertAlmostEqual(res_all.percussive_ratio, round(float(np.percentile(percs, 75)), 4), places=4)
+            self.assertGreater(res_all.percussive_ratio, float(np.median(percs)))
+
+
 if __name__ == "__main__":
     unittest.main()

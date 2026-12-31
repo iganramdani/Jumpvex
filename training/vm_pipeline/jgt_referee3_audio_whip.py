@@ -17,7 +17,7 @@ import pathlib
 import subprocess
 import wave
 from dataclasses import dataclass
-from typing import Any, Optional
+from typing import Any, Optional, Sequence
 
 import numpy as np
 import torch
@@ -33,7 +33,12 @@ except ImportError:
 AUDIO_SR = 16000
 WINDOW_SEC = 2.0
 WINDOW_SAMPLES = int(AUDIO_SR * WINDOW_SEC)
-MAX_WINDOWS_PER_VIDEO = 8
+WINDOW_STRIDE_SEC = 0.5
+WINDOW_STRIDE_SAMPLES = int(AUDIO_SR * WINDOW_STRIDE_SEC)
+MAX_WINDOWS_PER_VIDEO = 240
+HARD_MAX_AUDIO_DUR_S = 300.0
+POSE_AUDIO_ALIGN_TOL_S = 1.0
+MIN_ALIGNED_AUDIO_WINDOWS = 4
 N_FFT = 512
 HOP_LENGTH = 256
 N_MELS = 64
@@ -129,6 +134,8 @@ def _load_mono_16k(
                 "-nostdin",
                 "-v",
                 "error",
+                "-t",
+                f"{HARD_MAX_AUDIO_DUR_S:.2f}",
                 "-i",
                 str(mp4_path),
                 "-vn",
@@ -237,8 +244,16 @@ def extract_audio_windows_for_video(
     mp4_path: pathlib.Path,
     wavs_dir: Optional[pathlib.Path] = None,
     max_windows: int = MAX_WINDOWS_PER_VIDEO,
+    stride_sec: float = WINDOW_STRIDE_SEC,
+    active_pose_ts_s: Optional[Sequence[float]] = None,
 ) -> VideoAudioResult:
-    """Extract up to max_windows [2, 64, 64] dual-channel audio spectrograms."""
+    """Extract up to max_windows [2, 64, 64] dual-channel audio spectrograms.
+
+    Applies a per-window silent gate (<= MUTE_RMS_DB_FLOOR) before spectrogram
+    z-scoring, full-audio overlapping sliding windows (2.0s window, 0.5s stride),
+    optional cross-referee pose-audio alignment (with fallback if < 4 aligned),
+    and 75th-percentile percussive_ratio for robust BGM/silence confidence.
+    """
     stem = mp4_path.stem
     raw, mode = _load_mono_16k(mp4_path, wavs_dir=wavs_dir)
     if len(raw) < AUDIO_SR // 2:
@@ -273,30 +288,76 @@ def extract_audio_windows_for_video(
         wav = np.pad(wav, (0, WINDOW_SAMPLES - len(wav)), mode="constant")
 
     n_total = len(wav)
-    lo = int(0.10 * max(0, n_total - WINDOW_SAMPLES))
-    hi = max(lo, int(0.90 * max(0, n_total - WINDOW_SAMPLES)))
-    n_avail = max(1, min(max_windows, int(math.ceil((hi - lo + WINDOW_SAMPLES) / float(WINDOW_SAMPLES)))))
-    starts = np.linspace(lo, hi, num=n_avail, dtype=np.int64)
+    stride_samples = max(1, int(round(float(stride_sec) * AUDIO_SR)))
+    max_start = max(0, n_total - WINDOW_SAMPLES)
+    starts = np.arange(0, max_start + 1, stride_samples, dtype=np.int64)
+    if starts.size == 0:
+        starts = np.array([0], dtype=np.int64)
+    if max_windows > 0 and starts.size > max_windows:
+        sel = np.linspace(0, starts.size - 1, num=int(max_windows), dtype=np.int64)
+        starts = starts[sel]
+
+    # Per-window silent gate BEFORE spectrogram/z-score so silent intros/outros/pauses
+    # are never z-score amplified into fake noise patterns.
+    audible_windows: list[tuple[float, np.ndarray]] = []
+    for s in starts:
+        s_int = int(s)
+        seg = wav[s_int : s_int + WINDOW_SAMPLES]
+        if len(seg) < WINDOW_SAMPLES:
+            seg = np.pad(seg, (0, WINDOW_SAMPLES - len(seg)), mode="constant")
+        win_rms = float(np.sqrt(np.mean(seg * seg) + 1e-12))
+        win_rms_db = float(20.0 * math.log10(max(win_rms, 1e-6)))
+        if win_rms_db <= MUTE_RMS_DB_FLOOR:
+            continue
+        center_s = (float(s_int) + 0.5 * float(WINDOW_SAMPLES)) / float(AUDIO_SR)
+        audible_windows.append((center_s, seg))
+
+    if not audible_windows:
+        return VideoAudioResult(
+            stem=stem,
+            filename=mp4_path.name,
+            specs=np.zeros((0, 2, N_MELS, SPEC_TIME_BINS), dtype=np.float32),
+            valid_count=0,
+            rms_db=round(rms_db, 2),
+            percussive_ratio=0.0,
+            audio_confidence=0.0,
+            source_mode="silent",
+        )
+
+    selected_windows = audible_windows
+    if active_pose_ts_s is not None:
+        pose_ts = np.asarray([float(t) for t in active_pose_ts_s if math.isfinite(float(t))], dtype=np.float64)
+        if pose_ts.size > 0:
+            pose_ts.sort()
+            aligned: list[tuple[float, np.ndarray]] = []
+            for center_s, seg in audible_windows:
+                idx = int(np.searchsorted(pose_ts, center_s))
+                min_dist = float("inf")
+                if idx < pose_ts.size:
+                    min_dist = min(min_dist, abs(float(pose_ts[idx]) - center_s))
+                if idx > 0:
+                    min_dist = min(min_dist, abs(float(pose_ts[idx - 1]) - center_s))
+                if min_dist <= POSE_AUDIO_ALIGN_TOL_S:
+                    aligned.append((center_s, seg))
+            if len(aligned) >= MIN_ALIGNED_AUDIO_WINDOWS:
+                selected_windows = aligned
 
     specs: list[np.ndarray] = []
     percs: list[float] = []
-    for s in starts:
-        seg = wav[int(s) : int(s) + WINDOW_SAMPLES]
-        if len(seg) < WINDOW_SAMPLES:
-            seg = np.pad(seg, (0, WINDOW_SAMPLES - len(seg)), mode="constant")
+    for _, seg in selected_windows:
         sp, pr = _compute_dual_spec(seg)
         specs.append(sp)
         percs.append(pr)
 
-    med_perc = float(np.median(percs)) if percs else 0.0
-    conf = compute_audio_confidence(rms_db, med_perc)
+    perc_p75 = float(np.percentile(percs, 75)) if percs else 0.0
+    conf = compute_audio_confidence(rms_db, perc_p75)
     return VideoAudioResult(
         stem=stem,
         filename=mp4_path.name,
         specs=np.stack(specs, axis=0).astype(np.float32),
         valid_count=len(specs),
         rms_db=round(rms_db, 2),
-        percussive_ratio=round(med_perc, 4),
+        percussive_ratio=round(perc_p75, 4),
         audio_confidence=conf,
         source_mode=mode,
     )
