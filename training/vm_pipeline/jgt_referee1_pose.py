@@ -127,18 +127,9 @@ def parse_tsv_to_30hz(
         keep[1:] = ts_arr[1:] > ts_arr[:-1] + 1e-6
         ts_arr, xs_arr, ys_arr, vs_arr = ts_arr[keep], xs_arr[keep], ys_arr[keep], vs_arr[keep]
 
-    # Auto-normalize raw pixel-space TSVs into [0, 1] while keeping normalized TSVs untouched.
-    max_x = float(np.max(np.abs(xs_arr))) if xs_arr.size > 0 else 0.0
-    max_y = float(np.max(np.abs(ys_arr))) if ys_arr.size > 0 else 0.0
-    if max(max_x, max_y) > 1.5:
-        if frame_size is not None and frame_size[0] > 0 and frame_size[1] > 0:
-            norm_w = float(frame_size[0])
-            norm_h = float(frame_size[1])
-        else:
-            norm_w = max_x if max_x > 1.5 else 1.0
-            norm_h = max_y if max_y > 1.5 else 1.0
-        xs_arr = xs_arr / norm_w
-        ys_arr = ys_arr / norm_h
+    # Preserve raw TSV coordinates verbatim (no frame_size division) for exact train-serve parity
+    # with jgt_v13_full1656_checkpoints.pt trained via Jumpvex_JGT_v13_1CLICK_T4.ipynb.
+    _ = frame_size
 
     t_grid = np.arange(n_frames, dtype=np.float64) / TARGET_FPS
     x_out = np.zeros((n_frames, 17), np.float32)

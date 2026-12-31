@@ -471,7 +471,6 @@ def _stage1_cpu_worker(job: dict[str, Any]) -> dict[str, Any]:
             tsv_path,
             wav_path if has_wav else None,
             dur_s,
-            frame_size=(eff_w, eff_h),
         )
         feats_37_path = clip_tmp / f"{stem}_37ch.npy"
         np.save(feats_37_path, feats_37.astype(np.float32))
@@ -1770,7 +1769,6 @@ def run_package_jvf8(args: argparse.Namespace) -> int:
                                 tsv_path,
                                 wav_path,
                                 float(s1.get("dur_s") or (t_len / 30.0)),
-                                frame_size=(eff_w, eff_h),
                             )
                             r1_out = ref1_mod.predict_ref1_ensemble(ref1_ens, f37)
                             target_curve = _resample_rate_preserving_integral(r1_out["pred_rate_30hz"], t_len)
