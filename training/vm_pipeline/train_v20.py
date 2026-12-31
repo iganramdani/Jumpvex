@@ -3389,7 +3389,7 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
         train_losses, focal_losses, count_losses, margin_losses, shuffle_losses, sc_losses, ec_losses, gate_losses, distill_losses, jgt_losses, nlse_losses, pvn_losses, emam_losses, pb_losses, density_losses = [], [], [], [], [], [], [], [], [], [], [], [], [], [], []
         tier_acc = {tid: {'n': 0, 'w_sum': 0.0, 'f_sum': 0.0} for tid in range(len(FR_TIER_NAMES))}
         obs_w_vals = []
-        if int(extra_max_windows) > 0 and win_tier_ids is not None and len(win_tier_ids) == len(positive):
+        if int(extra_max_windows) != 0 and win_tier_ids is not None and len(win_tier_ids) == len(positive):
             _tids_np = np.asarray(win_tier_ids, dtype=np.int64)
             _core_idx = np.flatnonzero(_tids_np == 0)
             _core_sub = epoch_window_indices(
@@ -3401,10 +3401,26 @@ def train(records, epochs=1, batch_size=32, seed=42, device='cpu', val_records=N
             _ex_neg = np.flatnonzero(_tids_np == 3)
             _ex_pos = np.flatnonzero((_tids_np > 0) & (_tids_np != 3))
             _cap = int(extra_max_windows)
-            _n_neg = min(len(_ex_neg), int(round(_cap * float(extra_neg_ratio))))
-            _n_pos = min(len(_ex_pos), max(0, _cap - _n_neg))
-            if _n_pos < (_cap - _n_neg) and len(_ex_neg) > _n_neg:
-                _n_neg = min(len(_ex_neg), _cap - _n_pos)
+            _r = float(extra_neg_ratio)
+            if _cap < 0:
+                if _r <= 0.0:
+                    _n_neg, _n_pos = 0, len(_ex_pos)
+                elif _r >= 1.0:
+                    _n_neg, _n_pos = len(_ex_neg), 0
+                elif len(_ex_neg) == 0 or len(_ex_pos) == 0:
+                    _n_neg, _n_pos = len(_ex_neg), len(_ex_pos)
+                else:
+                    _target_pos = int(round(len(_ex_neg) * (1.0 - _r) / _r))
+                    if _target_pos <= len(_ex_pos):
+                        _n_neg, _n_pos = len(_ex_neg), _target_pos
+                    else:
+                        _n_pos = len(_ex_pos)
+                        _n_neg = min(len(_ex_neg), int(round(len(_ex_pos) * _r / (1.0 - _r))))
+            else:
+                _n_neg = min(len(_ex_neg), int(round(_cap * _r)))
+                _n_pos = min(len(_ex_pos), max(0, _cap - _n_neg))
+                if _n_pos < (_cap - _n_neg) and len(_ex_neg) > _n_neg:
+                    _n_neg = min(len(_ex_neg), _cap - _n_pos)
             _parts = [_core_draw]
             if _n_neg > 0:
                 _parts.append(_rng_ex.choice(_ex_neg, size=_n_neg, replace=False))
@@ -4483,8 +4499,8 @@ def main():
     args.use_density_head = bool(_pick(args.use_density_head, cfg_model, 'use_density_head', cfg_train.get('use_density_head', False)))
     args.density_ot_weight = float(_pick(args.density_ot_weight, cfg_train, 'density_ot_weight', cfg_model.get('density_ot_weight', 0.0)))
     args.density_count_weight = float(_pick(args.density_count_weight, cfg_train, 'density_count_weight', cfg_model.get('density_count_weight', 0.5)))
-    if args.extra_max_windows < 0:
-        p.error('--extra-max-windows must be >= 0')
+    if args.extra_max_windows < -1:
+        p.error('--extra-max-windows must be >= -1 (-1=auto, 0=off, >0=cap)')
     if not 0.0 <= args.em_relabel_blend <= 1.0:
         p.error('--em-relabel-blend must be in [0.0, 1.0]')
     if not 0.0 <= args.em_kinematic_alpha <= 1.0:

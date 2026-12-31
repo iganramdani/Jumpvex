@@ -456,6 +456,59 @@ class TestLiveCausalJvx10(unittest.TestCase):
             self.assertLessEqual(ex_n, 6)
             self.assertGreater(telem["tier_losses"]["core_170"]["n_win"], 0)
 
+    def test_extra_max_windows_auto_dynamic_scaling(self):
+        rng = np.random.default_rng(123)
+        recs = []
+        tids = []
+        def _mk_rec(name, x, has_jumps, is_hn):
+            t_arr = np.zeros((len(x), tv.NUM_OUTPUTS), dtype=np.float32)
+            if has_jumps:
+                for p in (40, 80, 120, 160):
+                    t_arr[p, 0] = 1.0
+                t_arr[30:175, 3] = 1.0
+            return {"name": name, "feats": x, "targets": t_arr, "gt_jumps": 4 if has_jumps else 0, "fps": 30.0, "is_ijrc": 0, "hard_neg": is_hn, "trick_type": "basic", "n_frames": len(x), "ts": np.arange(len(x), dtype=np.int64) * 33, "audio_energy": np.zeros((len(x),), dtype=np.float32)}
+
+        for i in range(4):
+            x = rng.standard_normal((220, tv.NUM_CHANNELS)).astype(np.float32)
+            r = _mk_rec(f"core_{i}.mp4", x, has_jumps=(i < 2), is_hn=(i >= 2))
+            recs.append(r)
+            tids.extend([0] * len(tv.make_windows([r], neg_intervals=None)[0]))
+        n_ex_neg = 0
+        for i in range(4):
+            x = rng.standard_normal((220, tv.NUM_CHANNELS)).astype(np.float32)
+            r = _mk_rec(f"ex_neg_{i}.mp4", x, has_jumps=False, is_hn=True)
+            recs.append(r)
+            nw = len(tv.make_windows([r], neg_intervals=None)[0])
+            n_ex_neg += nw
+            tids.extend([3] * nw)
+        n_ex_pos = 0
+        for i in range(12):
+            x = rng.standard_normal((220, tv.NUM_CHANNELS)).astype(np.float32)
+            r = _mk_rec(f"ex_pos_{i}.mp4", x, has_jumps=True, is_hn=False)
+            recs.append(r)
+            nw = len(tv.make_windows([r], neg_intervals=None)[0])
+            n_ex_pos += nw
+            tids.extend([1] * nw)
+
+        import json, pathlib, tempfile
+        with tempfile.TemporaryDirectory() as td:
+            tv.train(
+                recs, epochs=1, seed=42, device="cpu", batch_size=8, val_records=recs[:2],
+                studio_only=True, studio_arch="v22_moderntcn", studio_hidden=16,
+                loss_mode="clean4", extra_max_windows=-1, extra_neg_ratio=0.50,
+                win_tier_ids=tids, win_tier_weights=[1.0] * len(tids),
+                extra_loss_weighting=True, telemetry_dir=pathlib.Path(td), fold_index=0,
+            )
+            telem = json.loads((pathlib.Path(td) / "fold_0_telemetry.jsonl").read_text(encoding="utf-8").splitlines()[-1])
+            tl = telem["tier_losses"]
+            got_neg = tl.get("tier_3c_hard_neg", {}).get("n_win", 0)
+            got_pos = tl.get("tier_3a_gold", {}).get("n_win", 0)
+            # With extra_max_windows=-1 and extra_neg_ratio=0.50, 100% of scarce negs are used
+            # and pos windows dynamically scale to match (instead of hardcoding or taking all 12 pos clips).
+            self.assertEqual(got_neg, n_ex_neg)
+            self.assertEqual(got_pos, n_ex_neg)
+            self.assertLess(got_pos, n_ex_pos)
+
 
     def test_clip_topk_hn_margin_floor_and_ch3_isolation(self):
         # All hard-negative logits <= -3.2 must yield exact zero loss and zero gradient

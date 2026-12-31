@@ -2,7 +2,7 @@
   "experiment_id": "exp-086a",
   "parent_run_id": "exp-084b",
   "author": "agent",
-  "hypothesis": "Promote verified 2-fold screening winner exp-084b (target_signal_mode=freestyle_max_ank, extra_max_windows=4200, ckpt_agg80_cap=0.85, ckpt_neg_max_weight=0.25, plain best_single with soup_top_k=1 and swa_start_frac=0.0 after exp-085 retired Soup k=3 and SWA 0.75) plus zero-leakage CV post-hoc temperature scaling baked into ONNX export to full 5-fold Kaggle T4 x2 training to clear v10.0.0 gates (OOF-170 >= 86.0% / <= 35 FP, Hold-Out 26 >= 95.0% / 0 FP).",
+  "hypothesis": "Promote verified 2-fold screening winner exp-084b (target_signal_mode=freestyle_max_ank, extra_max_windows=-1 (auto), ckpt_agg80_cap=0.85, ckpt_neg_max_weight=0.25, plain best_single with soup_top_k=1 and swa_start_frac=0.0 after exp-085 retired Soup k=3 and SWA 0.75) plus zero-leakage CV post-hoc temperature scaling baked into ONNX export to full 5-fold Kaggle T4 x2 training to clear v10.0.0 gates (OOF-170 >= 86.0% / <= 35 FP, Hold-Out 26 >= 95.0% / 0 FP).",
   "code_diff_summary": "Consolidate verified exp-084b winner into main: parameterize target_signal_mode=freestyle_max_ank in train_v18/train_v20/jvx_train_runner, default X-Ray v2 and train_v20 validation grid to Android-parity 0.0/0.0 lifts, add zero-leakage K-fold CV temperature scaling helper in xray_oof, and add --temperature ONNX logit scaling support in export_studio_ensemble.",
   "model": {
     "studio_arch": "v22_moderntcn_gru",
@@ -74,7 +74,7 @@
     "neg_lse_topk_frac": 0.1,
     "shuf_fp_boost": 0.0,
     "pause_boundary_weight": 0.6,
-    "extra_max_windows": 4200,
+    "extra_max_windows": -1,
     "extra_neg_ratio": 0.48,
     "extra_loss_weighting": true,
     "jgt_peak_mass": 3.95,
