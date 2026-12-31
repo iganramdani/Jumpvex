@@ -273,5 +273,28 @@ class TestEvalDualVetoParity(unittest.TestCase):
                 )
 
 
+    def test_android_parity_zero_lift_defaults_and_cli_flags(self) -> None:
+        import inspect
+        import json
+
+        for fn in (dvp.audit_oof_dual_veto, dvp.audit_holdout_dual_veto):
+            sig = inspect.signature(fn)
+            self.assertEqual(sig.parameters["min_kinematic_lift"].default, 0.0)
+            self.assertEqual(sig.parameters["min_hip_lift"].default, 0.0)
+
+        meta_path = PIPE_DIR.parents[1] / "app" / "src" / "main" / "assets" / "models" / "model_meta.json"
+        if meta_path.is_file():
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            self.assertEqual(float(meta.get("min_kinematic_lift", -1.0)), 0.0)
+            self.assertEqual(float(meta.get("min_hip_lift", -1.0)), 0.0)
+
+        with tempfile.TemporaryDirectory() as td:
+            out_json = Path(td) / "empty_report.json"
+            rc = dvp.main(["--min-kinematic-lift", "0.0", "--min-hip-lift", "0.0", "--output", str(out_json)])
+            self.assertEqual(rc, 0)
+            rep = json.loads(out_json.read_text(encoding="utf-8"))
+            self.assertEqual(rep["min_kinematic_lift"], 0.0)
+            self.assertEqual(rep["min_hip_lift"], 0.0)
+
 if __name__ == "__main__":
     unittest.main()

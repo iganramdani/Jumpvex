@@ -400,8 +400,8 @@ def audit_oof_dual_veto(
     ref2_oof_json: Path | None = None,
     ref3_oof_json: Path | None = None,
     thresholds: tuple[float, ...] = (0.45, 0.50, 0.55, 0.60, 0.65, 0.70, 0.75, 0.80, 0.85),
-    min_kinematic_lift: float = 0.012,
-    min_hip_lift: float = 0.012,
+    min_kinematic_lift: float = 0.0,
+    min_hip_lift: float = 0.0,
     min_distal_conf: float = 0.30,
     min_wrist_activity: float = 0.0,
     cfg: DualVetoConfig | None = None,
@@ -557,8 +557,8 @@ def audit_holdout_dual_veto(
     threshold: float = 0.60,
     ref2_json: Path | None = None,
     ref3_json: Path | None = None,
-    min_kinematic_lift: float = 0.012,
-    min_hip_lift: float = 0.012,
+    min_kinematic_lift: float = 0.0,
+    min_hip_lift: float = 0.0,
     min_distal_conf: float = 0.30,
     min_wrist_activity: float = 0.0,
     cfg: DualVetoConfig | None = None,
@@ -764,6 +764,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--ref2-holdout", type=Path, default=None)
     ap.add_argument("--ref3-holdout", type=Path, default=None)
     ap.add_argument("--threshold", type=float, default=None)
+    ap.add_argument("--min-kinematic-lift", type=float, default=0.0, help="Android-parity min ankle lift (0.0 matches model_meta.json)")
+    ap.add_argument("--min-hip-lift", type=float, default=0.0, help="Android-parity min hip lift (0.0 matches model_meta.json)")
     ap.add_argument("--global-gate-threshold", type=float, default=0.50)
     ap.add_argument("--ropeless-veto-threshold", type=float, default=0.18)
     ap.add_argument("--strong-eyes-override-threshold", type=float, default=0.12)
@@ -778,7 +780,14 @@ def main(argv: list[str] | None = None) -> int:
         studio_global_gate_threshold=float(args.global_gate_threshold),
         mini_var_strong_eyes_positive_shield=float(args.strong_eyes_positive_shield),
     )
-    report: dict[str, Any] = {"schema_version": "jumpvex_dual_veto_audit_v1", "global_gate_threshold": cfg.studio_global_gate_threshold}
+    min_kin_lift = float(args.min_kinematic_lift)
+    min_hip_lift = float(args.min_hip_lift)
+    report: dict[str, Any] = {
+        "schema_version": "jumpvex_dual_veto_audit_v1",
+        "global_gate_threshold": cfg.studio_global_gate_threshold,
+        "min_kinematic_lift": min_kin_lift,
+        "min_hip_lift": min_hip_lift,
+    }
 
     if args.extract_oof_gate_dir is not None:
         if not (args.features_bin and args.groups and args.config and args.oof_gate_json):
@@ -795,6 +804,8 @@ def main(argv: list[str] | None = None) -> int:
             oof_gate_json=args.oof_gate_json,
             ref2_oof_json=args.ref2_oof,
             ref3_oof_json=args.ref3_oof,
+            min_kinematic_lift=min_kin_lift,
+            min_hip_lift=min_hip_lift,
             cfg=cfg,
         )
         report["oof"] = oof_res
@@ -810,11 +821,15 @@ def main(argv: list[str] | None = None) -> int:
             threshold=ho_thr,
             ref2_json=args.ref2_holdout,
             ref3_json=args.ref3_holdout,
+            min_kinematic_lift=min_kin_lift,
+            min_hip_lift=min_hip_lift,
             cfg=cfg,
         )
 
     if args.sweep_veto:
         grid = [
+            ("shield_012", 0.12, 0.08, 0.85),
+            ("shield_015", 0.15, 0.10, 0.85),
             ("baseline_018", 0.18, 0.12, 1.01),
             ("shield_018", 0.18, 0.12, 0.85),
             ("cal_035_025", 0.35, 0.25, 0.85),
@@ -840,6 +855,8 @@ def main(argv: list[str] | None = None) -> int:
                     ref2_oof_json=args.ref2_oof,
                     ref3_oof_json=args.ref3_oof,
                     thresholds=(0.55, 0.65),
+                    min_kinematic_lift=min_kin_lift,
+                    min_hip_lift=min_hip_lift,
                     cfg=g_cfg,
                 )
                 row["oof"] = {str(s["threshold"]): {"strict": s["strict_acc"], "fp": s["negative_fp"], "vPos": s["vetoed_pos"], "vNeg": s["vetoed_neg"]} for s in ores["sweep"]["dual_veto"]}
@@ -851,6 +868,8 @@ def main(argv: list[str] | None = None) -> int:
                     threshold=ho_thr,
                     ref2_json=args.ref2_holdout,
                     ref3_json=args.ref3_holdout,
+                    min_kinematic_lift=min_kin_lift,
+                    min_hip_lift=min_hip_lift,
                     cfg=g_cfg,
                 )
                 row["holdout"] = hres["summary"]["dual_veto"]
