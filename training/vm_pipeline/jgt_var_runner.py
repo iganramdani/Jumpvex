@@ -1794,7 +1794,7 @@ def run_package_jvf8(args: argparse.Namespace) -> int:
                         require_mandatory_referees=True,
                     )
                     verdict = str(dec.verdict)
-                    fin_p = float(dec.final_prob)
+                    fin_p = float(dec.var_prob)
                     gate_reason = str(dec.reason)
                     if verdict != raw_verdict:
                         stats["rescored_changed"] += 1
