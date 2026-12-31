@@ -241,6 +241,164 @@ class TestJgtReferee4DinoRaft(unittest.TestCase):
         self.assertNotIn("onnxruntime", w_gpu)
         self.assertNotIn("mediapipe", w_gpu)
 
+    def test_stage1_worker_fault_isolation_and_streaming_zip_cleanup(self) -> None:
+        import json
+        import tempfile
+        import zipfile
+        from unittest import mock
+        import onnxruntime as ort
+        import jgt_referee1_pose as r1_mod
+        import jgt_var_runner as runner
+
+        # 1. Verify _stage1_cpu_worker catches exceptions and returns status=error
+        with tempfile.TemporaryDirectory() as td:
+            tmp = pathlib.Path(td)
+            bad_job = {
+                "idx": 2,
+                "clip": {"bucket": "pos", "batch": "b1", "stem": "corrupt_clip", "rel_path": "pos/corrupt_clip.mp4", "path": str(tmp / "missing.mp4")},
+                "clip_tmp": str(tmp / "clip_0002"),
+                "mp_model": str(tmp / "pose.task"),
+                "max_dur_s": 0.0,
+                "mp_max_side": 1280,
+                "s1_workers": 1,
+                "vm_dir": str(PIPE_DIR),
+            }
+            with mock.patch.object(runner, "extract_pose_tsv_fast", side_effect=RuntimeError("corrupt_mp4_header")):
+                err_rec = runner._stage1_cpu_worker(bad_job)
+            self.assertEqual(err_rec["status"], "error")
+            self.assertEqual(err_rec["idx"], 2)
+            self.assertIn("corrupt_mp4_header", err_rec["error"])
+
+        # 2. Verify _execute_stage1 isolates failing clip, streams poses+wavs+sorted manifest, and cleans temp
+        with tempfile.TemporaryDirectory() as td:
+            tmp = pathlib.Path(td)
+            pose_model = tmp / "pose.task"
+            pose_model.write_bytes(b"fake")
+            out_dir = tmp / "out"
+            zip_path = out_dir / "stage1_shard0.zip"
+            mf_path = out_dir / "stage1_manifest_shard0.jsonl"
+            work_tmp = tmp / "work"
+            work_tmp.mkdir()
+
+            clips = [
+                {"bucket": "pos", "batch": "b1", "stem": "clip_a", "rel_path": "pos/clip_a.mp4", "path": str(tmp / "clip_a.mp4")},
+                {"bucket": "neg", "batch": "b1", "stem": "clip_bad", "rel_path": "neg/clip_bad.mp4", "path": str(tmp / "clip_bad.mp4")},
+                {"bucket": "neg", "batch": "b1", "stem": "clip_c", "rel_path": "neg/clip_c.mp4", "path": str(tmp / "clip_c.mp4")},
+            ]
+
+            def _fake_worker(job: dict) -> dict:
+                stem = job["clip"]["stem"]
+                cdir = pathlib.Path(job["clip_tmp"])
+                cdir.mkdir(parents=True, exist_ok=True)
+                if stem == "clip_bad":
+                    return {
+                        "status": "error",
+                        "idx": job["idx"],
+                        "clip": job["clip"],
+                        "clip_tmp": str(cdir),
+                        "error": "RuntimeError('corrupt')",
+                    }
+                tsv_p = cdir / f"{stem}.tsv"
+                wav_p = cdir / f"{stem}.wav"
+                f37_p = cdir / f"{stem}_37ch.npy"
+                crops_p = cdir / f"{stem}_r2_crops.npy"
+                specs_p = cdir / f"{stem}_r3_specs.npy"
+                tsv_p.write_text("# tsv\n0\tNOSE:10,20,0.9,0\n", encoding="utf-8")
+                wav_p.write_bytes(b"RIFF" + b"\x00" * 120)
+                np.save(f37_p, np.zeros((30, 37), dtype=np.float32))
+                np.save(crops_p, np.zeros((4, 96, 96, 3), dtype=np.uint8))
+                np.save(specs_p, np.zeros((4, 2, 64, 64), dtype=np.float32))
+                return {
+                    "status": "ok",
+                    "idx": job["idx"],
+                    "clip": job["clip"],
+                    "clip_tmp": str(cdir),
+                    "tsv_path": str(tsv_p),
+                    "wav_path": str(wav_p),
+                    "feats_37_path": str(f37_p),
+                    "crops_path": str(crops_p),
+                    "specs_path": str(specs_p),
+                    "eff_w": 720,
+                    "eff_h": 1280,
+                    "valid_frames": 30,
+                    "valid_ratio": 1.0,
+                    "dur_s": 5.0,
+                    "scale_conf": 0.9,
+                    "audio_conf": 0.8,
+                    "t_pose_s": 0.1,
+                    "t_wav_s": 0.05,
+                    "t_r1_feat_s": 0.01,
+                    "t_r2_crop_s": 0.01,
+                    "t_r3_feat_s": 0.01,
+                }
+
+            captured_threads: list[int] = []
+
+            class _FakeInp:
+                name = "input"
+
+            class _FakeOrtSess:
+                def __init__(self, path: str, opts: object, providers: object = None) -> None:
+                    captured_threads.append(int(getattr(opts, "intra_op_num_threads", -1)))
+
+                def get_inputs(self) -> list[_FakeInp]:
+                    return [_FakeInp()]
+
+                def run(self, _out: object, feed: dict[str, np.ndarray]) -> list[np.ndarray]:
+                    x = next(iter(feed.values()))
+                    return [np.full((x.shape[0], 1), 0.75, dtype=np.float32)]
+
+            args = runner.parse_args(["--stage", "cpu", "--s1-workers", "1", "--pose-model", str(pose_model)])
+            weights = {
+                "jgt_v13_full1656_checkpoints.pt": tmp / "r1.pt",
+                "jgt_referee2_wrist_handle_v3_fp32.onnx": tmp / "r2.onnx",
+                "jgt_referee3_audio_whip_fp32.onnx": tmp / "r3.onnx",
+            }
+            failed_out: list[dict] = []
+            with (
+                mock.patch.object(r1_mod, "load_ref1_ensemble", return_value=["fake_ens"]),
+                mock.patch.object(r1_mod, "predict_ref1_ensemble", return_value={"pose_prob": 0.91, "pred_count": 12.0}),
+                mock.patch.object(ort, "InferenceSession", side_effect=_FakeOrtSess),
+                mock.patch.object(runner, "_stage1_cpu_worker", side_effect=_fake_worker),
+            ):
+                recs, _, _ = runner._execute_stage1(
+                    clips,
+                    weights,
+                    work_tmp,
+                    PIPE_DIR,
+                    torch.device("cpu"),
+                    args,
+                    stream_zip_path=zip_path,
+                    manifest_jsonl_path=mf_path,
+                    cleanup_clip_tmp=True,
+                    failed_out=failed_out,
+                )
+
+            self.assertEqual([r["clip"]["stem"] for r in recs], ["clip_a", "clip_c"])
+            self.assertEqual(len(failed_out), 1)
+            self.assertEqual(failed_out[0]["stem"], "clip_bad")
+            # ORT intra_op_num_threads clamped to <= 2
+            self.assertTrue(captured_threads and all(1 <= t <= 2 for t in captured_threads))
+            # Streaming zip contains poses/*.tsv, wavs/*.wav, and sorted stage1_manifest.jsonl
+            with zipfile.ZipFile(zip_path, "r") as zf:
+                names = set(zf.namelist())
+                self.assertIn("poses/clip_a.tsv", names)
+                self.assertIn("wavs/clip_a.wav", names)
+                self.assertIn("poses/clip_c.tsv", names)
+                self.assertIn("wavs/clip_c.wav", names)
+                self.assertNotIn("poses/clip_bad.tsv", names)
+                self.assertIn("stage1_manifest.jsonl", names)
+                mf_rows = [json.loads(line) for line in zf.read("stage1_manifest.jsonl").decode("utf-8").splitlines() if line.strip()]
+                self.assertEqual([row["stem"] for row in mf_rows], ["clip_a", "clip_c"])
+                self.assertTrue(all(row["has_wav"] for row in mf_rows))
+            # Incremental manifest jsonl on disk matches
+            disk_rows = [json.loads(line) for line in mf_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+            self.assertEqual(len(disk_rows), 2)
+            # Temporary clip_tmp dirs and .npy files cleaned up in --stage cpu mode
+            self.assertFalse((work_tmp / "clip_0001").exists())
+            self.assertFalse((work_tmp / "clip_0002").exists())
+            self.assertFalse((work_tmp / "clip_0003").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

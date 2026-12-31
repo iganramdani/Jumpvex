@@ -423,108 +423,119 @@ def extract_mono_wav_16k(mp4_path: Path, wav_path: Path, max_duration_s: float =
 
 def _stage1_cpu_worker(job: dict[str, Any]) -> dict[str, Any]:
     """Isolated spawn worker: runs Pose TSV + single-pass Ref2 crops + 1-pass WAV + Ref1 37ch + Ref3 specs."""
-    vm_dir = job["vm_dir"]
-    if vm_dir not in sys.path:
-        sys.path.insert(0, vm_dir)
-    if int(job.get("s1_workers", 1)) >= 2:
-        import cv2
-        cv2.setNumThreads(1)
-
-    import jgt_referee1_pose as r1_mod
-    import jgt_referee2_wrist_handle as r2_mod
-    import jgt_referee3_audio_whip as r3_mod
-
-    clip = job["clip"]
-    vpath = Path(clip["path"])
-    stem = clip["stem"]
+    clip = job.get("clip", {})
     clip_tmp = Path(job["clip_tmp"])
-    clip_tmp.mkdir(parents=True, exist_ok=True)
-    tsv_path = clip_tmp / f"{stem}.tsv"
-    wav_path = clip_tmp / f"{stem}.wav"
-    mp_model = Path(job["mp_model"])
-    max_dur_s = float(job["max_dur_s"])
-    mp_max_side = int(job["mp_max_side"])
+    try:
+        vm_dir = job["vm_dir"]
+        if vm_dir not in sys.path:
+            sys.path.insert(0, vm_dir)
+        if int(job.get("s1_workers", 1)) >= 2:
+            import cv2
+            cv2.setNumThreads(1)
 
-    wrist_collector = r2_mod.SinglePassWristCropCollector(stem=stem, filename=vpath.name)
-    active_pose_ts_s: list[float] = []
+        import jgt_referee1_pose as r1_mod
+        import jgt_referee2_wrist_handle as r2_mod
+        import jgt_referee3_audio_whip as r3_mod
 
-    t0 = time.perf_counter()
-    eff_w, eff_h, valid_frames, valid_ratio, dur_s = extract_pose_tsv_fast(
-        vpath,
-        tsv_path,
-        mp_model,
-        max_duration_s=max_dur_s,
-        target_fps=30.0,
-        mp_max_side=mp_max_side,
-        wrist_collector=wrist_collector,
-        active_pose_ts_out=active_pose_ts_s,
-    )
-    t_pose = time.perf_counter() - t0
+        vpath = Path(clip["path"])
+        stem = clip["stem"]
+        clip_tmp.mkdir(parents=True, exist_ok=True)
+        tsv_path = clip_tmp / f"{stem}.tsv"
+        wav_path = clip_tmp / f"{stem}.wav"
+        mp_model = Path(job["mp_model"])
+        max_dur_s = float(job["max_dur_s"])
+        mp_max_side = int(job["mp_max_side"])
 
-    t1 = time.perf_counter()
-    has_wav = extract_mono_wav_16k(vpath, wav_path, max_duration_s=max_dur_s)
-    t_wav = time.perf_counter() - t1
+        wrist_collector = r2_mod.SinglePassWristCropCollector(stem=stem, filename=vpath.name)
+        active_pose_ts_s: list[float] = []
 
-    t2 = time.perf_counter()
-    feats_37 = r1_mod.extract_clip_features_37ch(
-        tsv_path,
-        wav_path if has_wav else None,
-        dur_s,
-        frame_size=(eff_w, eff_h),
-    )
-    feats_37_path = clip_tmp / f"{stem}_37ch.npy"
-    np.save(feats_37_path, feats_37.astype(np.float32))
-    t_r1_feat = time.perf_counter() - t2
-
-    t3 = time.perf_counter()
-    crop_res = wrist_collector.finalize()
-    scale_conf = float(r2_mod.compute_scale_confidence(float(crop_res.wrist_crop_px_median)))
-    crops_path = clip_tmp / f"{stem}_r2_crops.npy"
-    valid_crops = int(crop_res.crops_rgb.shape[0]) if crop_res.crops_rgb is not None else 0
-    if valid_crops > 0:
-        np.save(crops_path, crop_res.crops_rgb)
-    else:
-        crops_path = Path("")
-    t_r2_crop = time.perf_counter() - t3
-
-    t4 = time.perf_counter()
-    audio_conf = 0.0
-    valid_aud = 0
-    specs_path = Path("")
-    if has_wav:
-        aud_res = r3_mod.extract_audio_windows_for_video(
+        t0 = time.perf_counter()
+        eff_w, eff_h, valid_frames, valid_ratio, dur_s = extract_pose_tsv_fast(
             vpath,
-            wavs_dir=clip_tmp,
-            active_pose_ts_s=active_pose_ts_s,
+            tsv_path,
+            mp_model,
+            max_duration_s=max_dur_s,
+            target_fps=30.0,
+            mp_max_side=mp_max_side,
+            wrist_collector=wrist_collector,
+            active_pose_ts_out=active_pose_ts_s,
         )
-        audio_conf = float(aud_res.audio_confidence)
-        valid_aud = int(aud_res.valid_count)
-        if valid_aud > 0 and aud_res.specs is not None and aud_res.specs.shape[0] > 0:
-            specs_path = clip_tmp / f"{stem}_r3_specs.npy"
-            np.save(specs_path, np.asarray(aud_res.specs, dtype=np.float32))
-    t_r3_feat = time.perf_counter() - t4
+        t_pose = time.perf_counter() - t0
 
-    return {
-        "idx": job["idx"],
-        "clip": clip,
-        "tsv_path": str(tsv_path),
-        "wav_path": str(wav_path) if has_wav else "",
-        "feats_37_path": str(feats_37_path),
-        "crops_path": str(crops_path) if valid_crops > 0 else "",
-        "specs_path": str(specs_path) if specs_path != Path("") else "",
-        "eff_w": eff_w,
-        "eff_h": eff_h,
-        "valid_frames": valid_frames,
-        "valid_ratio": round(valid_ratio, 4),
-        "dur_s": dur_s,
-        "scale_conf": scale_conf,
-        "audio_conf": audio_conf,
-        "t_pose_s": t_pose,
-        "t_wav_s": t_wav,
-        "t_r1_feat_s": t_r1_feat,
-        "t_r2_crop_s": t_r2_crop,
-        "t_r3_feat_s": t_r3_feat,
-    }
+        t1 = time.perf_counter()
+        has_wav = extract_mono_wav_16k(vpath, wav_path, max_duration_s=max_dur_s)
+        t_wav = time.perf_counter() - t1
+
+        t2 = time.perf_counter()
+        feats_37 = r1_mod.extract_clip_features_37ch(
+            tsv_path,
+            wav_path if has_wav else None,
+            dur_s,
+            frame_size=(eff_w, eff_h),
+        )
+        feats_37_path = clip_tmp / f"{stem}_37ch.npy"
+        np.save(feats_37_path, feats_37.astype(np.float32))
+        t_r1_feat = time.perf_counter() - t2
+
+        t3 = time.perf_counter()
+        crop_res = wrist_collector.finalize()
+        scale_conf = float(r2_mod.compute_scale_confidence(float(crop_res.wrist_crop_px_median)))
+        crops_path = clip_tmp / f"{stem}_r2_crops.npy"
+        valid_crops = int(crop_res.crops_rgb.shape[0]) if crop_res.crops_rgb is not None else 0
+        if valid_crops > 0:
+            np.save(crops_path, crop_res.crops_rgb)
+        else:
+            crops_path = Path("")
+        t_r2_crop = time.perf_counter() - t3
+
+        t4 = time.perf_counter()
+        audio_conf = 0.0
+        valid_aud = 0
+        specs_path = Path("")
+        if has_wav:
+            aud_res = r3_mod.extract_audio_windows_for_video(
+                vpath,
+                wavs_dir=clip_tmp,
+                active_pose_ts_s=active_pose_ts_s,
+            )
+            audio_conf = float(aud_res.audio_confidence)
+            valid_aud = int(aud_res.valid_count)
+            if valid_aud > 0 and aud_res.specs is not None and aud_res.specs.shape[0] > 0:
+                specs_path = clip_tmp / f"{stem}_r3_specs.npy"
+                np.save(specs_path, np.asarray(aud_res.specs, dtype=np.float32))
+        t_r3_feat = time.perf_counter() - t4
+
+        return {
+            "status": "ok",
+            "idx": job["idx"],
+            "clip": clip,
+            "clip_tmp": str(clip_tmp),
+            "tsv_path": str(tsv_path),
+            "wav_path": str(wav_path) if has_wav else "",
+            "feats_37_path": str(feats_37_path),
+            "crops_path": str(crops_path) if valid_crops > 0 else "",
+            "specs_path": str(specs_path) if specs_path != Path("") else "",
+            "eff_w": eff_w,
+            "eff_h": eff_h,
+            "valid_frames": valid_frames,
+            "valid_ratio": round(valid_ratio, 4),
+            "dur_s": dur_s,
+            "scale_conf": scale_conf,
+            "audio_conf": audio_conf,
+            "t_pose_s": t_pose,
+            "t_wav_s": t_wav,
+            "t_r1_feat_s": t_r1_feat,
+            "t_r2_crop_s": t_r2_crop,
+            "t_r3_feat_s": t_r3_feat,
+        }
+    except Exception as exc:
+        return {
+            "status": "error",
+            "idx": job["idx"],
+            "clip": clip,
+            "clip_tmp": str(clip_tmp),
+            "error": repr(exc),
+        }
 
 
 def _pool_mil_logits(probs: np.ndarray, topk_blend: float, topk_frac: float, topk_min: int = 2) -> tuple[float, float]:
@@ -747,6 +758,52 @@ def score_ref4_from_prefetched(
     return prob_mean, {"t_raft_s": t_raft, "t_dino_s": t_dino, "t_head_s": t_head}
 
 
+def _build_stage1_manifest_row(rec: dict[str, Any], has_wav: bool) -> dict[str, Any]:
+    """Build canonical Stage 1 manifest dictionary for a single completed clip."""
+    clip = rec["clip"]
+    return {
+        "bucket": clip["bucket"],
+        "batch": clip["batch"],
+        "stem": clip["stem"],
+        "rel_path": clip["rel_path"],
+        "eff_w": rec["eff_w"],
+        "eff_h": rec["eff_h"],
+        "valid_frames": rec["valid_frames"],
+        "valid_ratio": rec["valid_ratio"],
+        "dur_s": round(float(rec["dur_s"]), 3),
+        "has_wav": bool(has_wav),
+        "pose_prob": round(float(rec["pose_prob"]), 6),
+        "pred_count": round(float(rec["pred_count"]), 3),
+        "handle_prob": round(float(rec["handle_prob"]), 6) if rec["handle_prob"] is not None else None,
+        "handle_topk_prob": (
+            round(float(rec["handle_topk_prob"]), 6) if rec["handle_topk_prob"] is not None else None
+        ),
+        "scale_conf": round(float(rec["scale_conf"]), 5),
+        "whip_prob": round(float(rec["whip_prob"]), 6) if rec["whip_prob"] is not None else None,
+        "audio_conf": round(float(rec["audio_conf"]), 5),
+        "t_pose_s": round(float(rec["t_pose_s"]), 3),
+        "t_wav_s": round(float(rec["t_wav_s"]), 3),
+        "t_r1_feat_s": round(float(rec["t_r1_feat_s"]), 3),
+        "t_r2_crop_s": round(float(rec["t_r2_crop_s"]), 3),
+        "t_r3_feat_s": round(float(rec["t_r3_feat_s"]), 3),
+        "t_r1_inf_s": round(float(rec["t_r1_inf_s"]), 3),
+        "t_r2_inf_s": round(float(rec["t_r2_inf_s"]), 3),
+        "t_r3_inf_s": round(float(rec["t_r3_inf_s"]), 3),
+    }
+
+
+def _cleanup_stage1_clip_temp(rec: dict[str, Any], remove_clip_dir: bool) -> None:
+    """Remove temporary .npy artifacts immediately, and optionally remove the entire clip_tmp dir."""
+    for key in ("feats_37_path", "crops_path", "specs_path"):
+        p_str = str(rec.get(key) or "")
+        if p_str:
+            Path(p_str).unlink(missing_ok=True)
+    if remove_clip_dir:
+        cdir = str(rec.get("clip_tmp") or "")
+        if cdir:
+            shutil.rmtree(cdir, ignore_errors=True)
+
+
 def _execute_stage1(
     clips: list[dict[str, Any]],
     weights: dict[str, Any],
@@ -754,8 +811,13 @@ def _execute_stage1(
     vm_dir: Path,
     device: Any,
     args: argparse.Namespace,
+    stream_zip_path: Path | None = None,
+    manifest_jsonl_path: Path | None = None,
+    cleanup_clip_tmp: bool = False,
+    failed_out: list[dict[str, Any]] | None = None,
 ) -> tuple[list[dict[str, Any]], float, float]:
-    """Run Stage 1 (Pose TSV + 1-pass WAV + Ref 1/2/3 real neural inference)."""
+    """Run Stage 1 (Pose TSV + 1-pass WAV + pipelined Ref 1/2/3 inference + optional streaming zip)."""
+    import contextlib
     import onnxruntime as ort
     import jgt_referee1_pose as r1_mod
 
@@ -768,7 +830,7 @@ def _execute_stage1(
     ref1_ens = r1_mod.load_ref1_ensemble(weights["jgt_v13_full1656_checkpoints.pt"], device=device)
 
     sess_opts = ort.SessionOptions()
-    sess_opts.intra_op_num_threads = max(1, min(4, os.cpu_count() or 2))
+    sess_opts.intra_op_num_threads = max(1, min(2, os.cpu_count() or 2))
     sess2 = ort.InferenceSession(
         str(weights["jgt_referee2_wrist_handle_v3_fp32.onnx"]),
         sess_opts,
@@ -800,83 +862,162 @@ def _execute_stage1(
     ]
 
     t_wall0 = time.perf_counter()
-    s1_raw: list[dict[str, Any]] = []
-    if s1_workers <= 1:
-        for done_n, job in enumerate(jobs, 1):
-            res = _stage1_cpu_worker(job)
-            s1_raw.append(res)
-            print(
-                f"[S1-EXTRACT {done_n:03d}/{len(jobs)}] {res['clip']['bucket']:3s} | "
-                f"{res['clip']['stem'][:30]:30s} | dur={res['dur_s']:.1f}s pose={res['t_pose_s']:.2f}s "
-                f"wav={res['t_wav_s']:.2f}s",
-                flush=True,
+    stage1_records: list[dict[str, Any]] = []
+    failed_clips: list[dict[str, Any]] = []
+    total_clips = len(jobs)
+
+    with contextlib.ExitStack() as stack:
+        zf: zipfile.ZipFile | None = None
+        if stream_zip_path is not None:
+            stream_zip_path.parent.mkdir(parents=True, exist_ok=True)
+            zf = stack.enter_context(
+                zipfile.ZipFile(stream_zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6)
             )
-    else:
-        ctx = mp.get_context("spawn")
-        with concurrent.futures.ProcessPoolExecutor(max_workers=s1_workers, mp_context=ctx) as pool:
-            futs = [pool.submit(_stage1_cpu_worker, job) for job in jobs]
-            for done_n, fut in enumerate(concurrent.futures.as_completed(futs), 1):
-                res = fut.result()
-                s1_raw.append(res)
+        manifest_fh = None
+        if manifest_jsonl_path is not None:
+            manifest_jsonl_path.parent.mkdir(parents=True, exist_ok=True)
+            manifest_fh = stack.enter_context(manifest_jsonl_path.open("w", encoding="utf-8"))
+
+        def _record_failure(done_n: int, idx_val: int, clip_info: dict[str, Any], err_msg: str, ctmp: str) -> None:
+            stem_str = str(clip_info.get("stem", "unknown"))
+            print(f"[S1 ERR {done_n:03d}/{total_clips}] {stem_str} | {err_msg}", flush=True)
+            err_entry = {
+                "idx": idx_val,
+                "stem": stem_str,
+                "rel_path": str(clip_info.get("rel_path", "")),
+                "error": err_msg,
+            }
+            failed_clips.append(err_entry)
+            if failed_out is not None:
+                failed_out.append(err_entry)
+            if cleanup_clip_tmp and ctmp:
+                shutil.rmtree(ctmp, ignore_errors=True)
+
+        def _handle_worker_result(done_n: int, rec: dict[str, Any]) -> None:
+            if rec.get("status") == "error":
+                _record_failure(
+                    done_n,
+                    int(rec.get("idx", done_n)),
+                    rec.get("clip", {}),
+                    str(rec.get("error", "unknown_error")),
+                    str(rec.get("clip_tmp", "")),
+                )
+                return
+
+            try:
+                t_inf1 = time.perf_counter()
+                feats_37 = np.load(rec["feats_37_path"])
+                r1_out = r1_mod.predict_ref1_ensemble(ref1_ens, feats_37)
+                pose_prob = float(r1_out["pose_prob"])
+                pred_count = float(r1_out["pred_count"])
+                t_r1_inf = time.perf_counter() - t_inf1
+
+                t_inf2 = time.perf_counter()
+                handle_prob: float | None = None
+                handle_topk_prob: float | None = None
+                if rec["crops_path"]:
+                    crops_rgb = np.load(rec["crops_path"])
+                    handle_prob, handle_topk_prob = infer_ref2_crops_tta(
+                        sess2, crops_rgb, batch_size=REF2_ONNX_BATCH_SIZE
+                    )
+                t_r2_inf = time.perf_counter() - t_inf2
+
+                t_inf3 = time.perf_counter()
+                whip_prob: float | None = None
+                if rec["specs_path"]:
+                    x3 = np.load(rec["specs_path"])
+                    probs3 = np.asarray(
+                        sess3.run(None, {sess3.get_inputs()[0].name: x3})[0], dtype=np.float32
+                    ).reshape(-1)
+                    if probs3.size > 0 and np.all(np.isfinite(probs3)):
+                        whip_prob, _ = _pool_mil_logits(probs3, topk_blend=0.80, topk_frac=0.40, topk_min=2)
+                t_r3_inf = time.perf_counter() - t_inf3
+
+                rec.update(
+                    {
+                        "pose_prob": pose_prob,
+                        "pred_count": pred_count,
+                        "handle_prob": handle_prob,
+                        "handle_topk_prob": handle_topk_prob,
+                        "whip_prob": whip_prob,
+                        "t_r1_inf_s": t_r1_inf,
+                        "t_r2_inf_s": t_r2_inf,
+                        "t_r3_inf_s": t_r3_inf,
+                    }
+                )
+
+                stem = str(rec["clip"]["stem"])
+                tsv_p = Path(rec["tsv_path"])
+                wav_p = Path(rec["wav_path"]) if rec.get("wav_path") else None
+                has_wav = bool(wav_p and wav_p.is_file())
+                if zf is not None:
+                    if tsv_p.is_file():
+                        zf.write(tsv_p, arcname=f"poses/{stem}.tsv")
+                    if has_wav and wav_p is not None:
+                        zf.write(wav_p, arcname=f"wavs/{stem}.wav")
+
+                manifest_row = _build_stage1_manifest_row(rec, has_wav=has_wav)
+                rec["_manifest_row"] = manifest_row
+                if manifest_fh is not None:
+                    manifest_fh.write(json.dumps(manifest_row) + "\n")
+                    manifest_fh.flush()
+
+                _cleanup_stage1_clip_temp(rec, remove_clip_dir=cleanup_clip_tmp)
+                stage1_records.append(rec)
                 print(
-                    f"[S1-EXTRACT {done_n:03d}/{len(jobs)}] {res['clip']['bucket']:3s} | "
-                    f"{res['clip']['stem'][:30]:30s} | dur={res['dur_s']:.1f}s pose={res['t_pose_s']:.2f}s "
-                    f"wav={res['t_wav_s']:.2f}s",
+                    f"[S1 {done_n:03d}/{total_clips}] {rec['clip']['bucket']:3s} | {stem[:30]:30s} | "
+                    f"R1={pose_prob:.3f} (cnt={pred_count:.1f}) R2={handle_prob if handle_prob is not None else -1:.3f} "
+                    f"R3={whip_prob if whip_prob is not None else -1:.3f} | "
+                    f"dur={rec['dur_s']:.1f}s pose={rec['t_pose_s']:.2f}s wav={rec['t_wav_s']:.2f}s "
+                    f"r2crop={rec['t_r2_crop_s']:.2f}s",
                     flush=True,
                 )
-    s1_raw.sort(key=lambda r: r["idx"])
+            except Exception as exc:
+                _cleanup_stage1_clip_temp(rec, remove_clip_dir=cleanup_clip_tmp)
+                _record_failure(
+                    done_n,
+                    int(rec.get("idx", done_n)),
+                    rec.get("clip", {}),
+                    repr(exc),
+                    str(rec.get("clip_tmp", "")),
+                )
 
-    stage1_records: list[dict[str, Any]] = []
-    for rec in s1_raw:
-        t_inf1 = time.perf_counter()
-        feats_37 = np.load(rec["feats_37_path"])
-        r1_out = r1_mod.predict_ref1_ensemble(ref1_ens, feats_37)
-        pose_prob = float(r1_out["pose_prob"])
-        pred_count = float(r1_out["pred_count"])
-        t_r1_inf = time.perf_counter() - t_inf1
+        if s1_workers <= 1:
+            for done_n, job in enumerate(jobs, 1):
+                res = _stage1_cpu_worker(job)
+                _handle_worker_result(done_n, res)
+        else:
+            ctx = mp.get_context("spawn")
+            with concurrent.futures.ProcessPoolExecutor(max_workers=s1_workers, mp_context=ctx) as pool:
+                fut_to_job = {pool.submit(_stage1_cpu_worker, job): job for job in jobs}
+                for done_n, fut in enumerate(concurrent.futures.as_completed(fut_to_job), 1):
+                    job = fut_to_job[fut]
+                    try:
+                        res = fut.result()
+                    except Exception as exc:
+                        res = {
+                            "status": "error",
+                            "idx": job["idx"],
+                            "clip": job.get("clip", {}),
+                            "clip_tmp": str(job.get("clip_tmp", "")),
+                            "error": repr(exc),
+                        }
+                    _handle_worker_result(done_n, res)
 
-        t_inf2 = time.perf_counter()
-        handle_prob: float | None = None
-        handle_topk_prob: float | None = None
-        if rec["crops_path"]:
-            crops_rgb = np.load(rec["crops_path"])
-            handle_prob, handle_topk_prob = infer_ref2_crops_tta(
-                sess2, crops_rgb, batch_size=REF2_ONNX_BATCH_SIZE
-            )
-        t_r2_inf = time.perf_counter() - t_inf2
-
-        t_inf3 = time.perf_counter()
-        whip_prob: float | None = None
-        if rec["specs_path"]:
-            x3 = np.load(rec["specs_path"])
-            probs3 = np.asarray(sess3.run(None, {sess3.get_inputs()[0].name: x3})[0], dtype=np.float32).reshape(-1)
-            if probs3.size > 0 and np.all(np.isfinite(probs3)):
-                whip_prob, _ = _pool_mil_logits(probs3, topk_blend=0.80, topk_frac=0.40, topk_min=2)
-        t_r3_inf = time.perf_counter() - t_inf3
-
-        rec.update(
-            {
-                "pose_prob": pose_prob,
-                "pred_count": pred_count,
-                "handle_prob": handle_prob,
-                "handle_topk_prob": handle_topk_prob,
-                "whip_prob": whip_prob,
-                "t_r1_inf_s": t_r1_inf,
-                "t_r2_inf_s": t_r2_inf,
-                "t_r3_inf_s": t_r3_inf,
-            }
-        )
-        stage1_records.append(rec)
-        print(
-            f"[S1 {rec['idx']:03d}/{len(clips)}] {rec['clip']['bucket']:3s} | {rec['clip']['stem'][:30]:30s} | "
-            f"R1={pose_prob:.3f} (cnt={pred_count:.1f}) R2={handle_prob if handle_prob is not None else -1:.3f} "
-            f"R3={whip_prob if whip_prob is not None else -1:.3f} | "
-            f"pose={rec['t_pose_s']:.2f}s wav={rec['t_wav_s']:.2f}s r2crop={rec['t_r2_crop_s']:.2f}s",
-            flush=True,
-        )
+        stage1_records.sort(key=lambda r: r["idx"])
+        if zf is not None:
+            manifest_lines = [json.dumps(r.pop("_manifest_row")) for r in stage1_records]
+            zf.writestr("stage1_manifest.jsonl", ("\n".join(manifest_lines) + "\n") if manifest_lines else "")
+        else:
+            for r in stage1_records:
+                r.pop("_manifest_row", None)
 
     t_wall = time.perf_counter() - t_wall0
-    print(f"[S1 DONE] Wall={t_wall:.2f}s ({t_wall / max(1, len(clips)):.2f}s/clip effective)", flush=True)
+    print(
+        f"[S1 DONE] ok={len(stage1_records)} failed={len(failed_clips)} "
+        f"Wall={t_wall:.2f}s ({t_wall / max(1, len(clips)):.2f}s/clip effective)",
+        flush=True,
+    )
     return stage1_records, t_load, t_wall
 
 
@@ -895,39 +1036,7 @@ def _save_stage1_zip(stage1_records: list[dict[str, Any]], zip_path: Path) -> No
             has_wav = bool(wav_p and wav_p.is_file())
             if has_wav and wav_p is not None:
                 zf.write(wav_p, arcname=f"wavs/{stem}.wav")
-            manifest_lines.append(
-                json.dumps(
-                    {
-                        "bucket": clip["bucket"],
-                        "batch": clip["batch"],
-                        "stem": stem,
-                        "rel_path": clip["rel_path"],
-                        "eff_w": rec["eff_w"],
-                        "eff_h": rec["eff_h"],
-                        "valid_frames": rec["valid_frames"],
-                        "valid_ratio": rec["valid_ratio"],
-                        "dur_s": round(float(rec["dur_s"]), 3),
-                        "has_wav": has_wav,
-                        "pose_prob": round(float(rec["pose_prob"]), 6),
-                        "pred_count": round(float(rec["pred_count"]), 3),
-                        "handle_prob": round(float(rec["handle_prob"]), 6) if rec["handle_prob"] is not None else None,
-                        "handle_topk_prob": (
-                            round(float(rec["handle_topk_prob"]), 6) if rec["handle_topk_prob"] is not None else None
-                        ),
-                        "scale_conf": round(float(rec["scale_conf"]), 5),
-                        "whip_prob": round(float(rec["whip_prob"]), 6) if rec["whip_prob"] is not None else None,
-                        "audio_conf": round(float(rec["audio_conf"]), 5),
-                        "t_pose_s": round(float(rec["t_pose_s"]), 3),
-                        "t_wav_s": round(float(rec["t_wav_s"]), 3),
-                        "t_r1_feat_s": round(float(rec["t_r1_feat_s"]), 3),
-                        "t_r2_crop_s": round(float(rec["t_r2_crop_s"]), 3),
-                        "t_r3_feat_s": round(float(rec["t_r3_feat_s"]), 3),
-                        "t_r1_inf_s": round(float(rec["t_r1_inf_s"]), 3),
-                        "t_r2_inf_s": round(float(rec["t_r2_inf_s"]), 3),
-                        "t_r3_inf_s": round(float(rec["t_r3_inf_s"]), 3),
-                    }
-                )
-            )
+            manifest_lines.append(json.dumps(_build_stage1_manifest_row(rec, has_wav=has_wav)))
         zf.writestr("stage1_manifest.jsonl", "\n".join(manifest_lines) + "\n")
 
 
@@ -1342,26 +1451,41 @@ def run_local_stage(args: argparse.Namespace) -> int:
                 print("[ERR] Zero clips selected for Stage 1 CPU.", flush=True)
                 return 1
             print(f"[CLIPS] Stage 1 CPU selected {len(clips)} clips", flush=True)
-            s1_records, t_load, t_wall = _execute_stage1(clips, weights, work_tmp, vm_dir, device, args)
-            if not s1_records:
-                print("[ERR] Stage 1 CPU produced 0 records.", flush=True)
-                return 1
             zip_path = out_dir / f"stage1_shard{args.shard_idx}.zip"
-            _save_stage1_zip(s1_records, zip_path)
+            manifest_jsonl_path = out_dir / f"stage1_manifest_shard{args.shard_idx}.jsonl"
+            failed_clips: list[dict[str, Any]] = []
+            s1_records, t_load, t_wall = _execute_stage1(
+                clips,
+                weights,
+                work_tmp,
+                vm_dir,
+                device,
+                args,
+                stream_zip_path=zip_path,
+                manifest_jsonl_path=manifest_jsonl_path,
+                cleanup_clip_tmp=True,
+                failed_out=failed_clips,
+            )
             summary = {
                 "stage": "cpu",
                 "shard_idx": args.shard_idx,
                 "num_shards": args.num_shards,
                 "n_clips": len(s1_records),
+                "n_failed": len(failed_clips),
+                "failed_clips": failed_clips,
                 "mp_max_side": args.mp_max_side,
                 "model_load_s": round(t_load, 2),
                 "stage1_wall_s": round(t_wall, 2),
                 "stage1_sec_per_clip": round(t_wall / max(1, len(s1_records)), 3),
                 "zip_path": str(zip_path),
-                "zip_bytes": zip_path.stat().st_size,
+                "zip_bytes": zip_path.stat().st_size if zip_path.is_file() else 0,
+                "manifest_jsonl_path": str(manifest_jsonl_path),
             }
             sum_path = out_dir / f"stage1_summary_shard{args.shard_idx}.json"
             sum_path.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+            if not s1_records:
+                print("[ERR] Stage 1 CPU produced 0 successful records.", flush=True)
+                return 1
             print("\n=== STAGE 1 CPU SUMMARY ===", flush=True)
             print(json.dumps(summary, indent=2), flush=True)
             return 0
@@ -1414,9 +1538,24 @@ def run_local_stage(args: argparse.Namespace) -> int:
             print("[ERR] Zero clips selected for end-to-end VAR run.", flush=True)
             return 1
         print(f"[CLIPS] Selected {len(clips)} clips for end-to-end 4-Ref VAR", flush=True)
-        s1_records, t_s1_load, t_s1_wall = _execute_stage1(clips, weights, work_tmp, vm_dir, device, args)
-        if args.save_stage1_zip:
-            _save_stage1_zip(s1_records, out_dir / f"stage1_shard{args.shard_idx}.zip")
+        s1_zip = (out_dir / f"stage1_shard{args.shard_idx}.zip") if args.save_stage1_zip else None
+        s1_mf = (out_dir / f"stage1_manifest_shard{args.shard_idx}.jsonl") if args.save_stage1_zip else None
+        failed_clips_all: list[dict[str, Any]] = []
+        s1_records, t_s1_load, t_s1_wall = _execute_stage1(
+            clips,
+            weights,
+            work_tmp,
+            vm_dir,
+            device,
+            args,
+            stream_zip_path=s1_zip,
+            manifest_jsonl_path=s1_mf,
+            cleanup_clip_tmp=False,
+            failed_out=failed_clips_all,
+        )
+        if not s1_records:
+            print("[ERR] Stage 1 produced 0 successful records for end-to-end VAR run.", flush=True)
+            return 1
         results, t_s2_load, t_s2_wall, gpus_used = _execute_stage2(s1_records, weights, work_tmp, repo_root, device, args)
         jsonl_path = out_dir / f"var_results_shard{args.shard_idx}.jsonl"
         jsonl_path.write_text("\n".join(json.dumps(r) for r in results) + "\n", encoding="utf-8")
