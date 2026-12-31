@@ -192,6 +192,45 @@ class TestReferee2TimmAndOnnx(unittest.TestCase):
         # Verify +15% shift centered the marker at (48, 48) in crop 0
         self.assertGreater(float(np.mean(res.crops_rgb[0, 46:50, 46:50, 2])), 200.0)
 
+    def test_ref2_chunked_hflip_tta_averages_logits_cleanly(self) -> None:
+        import math
+        import jgt_var_runner as runner
+
+        seen_batches: list[int] = []
+        seen_inputs: list[np.ndarray] = []
+
+        class _FakeInp:
+            name = "wrist_crop_rgb01"
+
+        class _FakeSess:
+            def get_inputs(self) -> list[_FakeInp]:
+                return [_FakeInp()]
+
+            def run(self, _out: object, feed: dict[str, np.ndarray]) -> list[np.ndarray]:
+                x = feed["wrist_crop_rgb01"]
+                seen_batches.append(int(x.shape[0]))
+                seen_inputs.append(x.copy())
+                # Return higher prob when left half is brighter than right half (asymmetric across hflip)
+                left_mean = x[:, 0, :, : ref2.CROP_SIZE // 2].mean(axis=(1, 2))
+                right_mean = x[:, 0, :, ref2.CROP_SIZE // 2 :].mean(axis=(1, 2))
+                probs = np.where(left_mean > right_mean, 0.9, 0.1).astype(np.float32)
+                return [probs[:, None]]
+
+        # 50 crops with bright left half -> orig gets 0.9 (logit +2.197), hflip gets 0.1 (logit -2.197) -> avg logit = 0.0 -> prob = 0.5
+        crops = np.zeros((50, ref2.CROP_SIZE, ref2.CROP_SIZE, 3), dtype=np.uint8)
+        crops[:, :, : ref2.CROP_SIZE // 2, 0] = 240
+        crops[:, :, ref2.CROP_SIZE // 2 :, 0] = 20
+
+        vid_p, topk_p = runner.infer_ref2_crops_tta(_FakeSess(), crops, batch_size=32)
+        self.assertEqual(seen_batches, [32, 32, 18, 18])
+        # Verify second call of each pair is exact horizontal flip along width axis (-1)
+        np.testing.assert_array_equal(seen_inputs[1], seen_inputs[0][:, :, :, ::-1])
+        np.testing.assert_array_equal(seen_inputs[3], seen_inputs[2][:, :, :, ::-1])
+        self.assertIsNotNone(vid_p)
+        self.assertIsNotNone(topk_p)
+        self.assertAlmostEqual(float(vid_p), 0.5, places=5)
+        self.assertAlmostEqual(float(topk_p), 0.5, places=5)
+
 
 if __name__ == "__main__":
     unittest.main()

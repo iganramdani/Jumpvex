@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+from collections import deque
 import concurrent.futures
 import json
 import math
@@ -48,6 +49,10 @@ DEFAULT_WEIGHTS_DATASET = "iganramdani/jumpvex-4ref-models-v1"
 DEFAULT_MP4_DATASET = "iganramdani/jumpvex-muse-ig-reels"
 DEFAULT_REF5_DATASET = "iganramdani/jumpvex-ref5-vjepa21-v1"
 DEFAULT_REF6_DATASET = "iganramdani/jumpvex-ref6-qwen38-27b-4bit-v1"
+HARD_MAX_DUR_S = 300.0
+DEFAULT_MP_MAX_SIDE = 1280
+REF2_ONNX_BATCH_SIZE = 32
+STAGE2_PREFETCH_DEPTH = 3
 POSE_MODEL_URL = (
     "https://storage.googleapis.com/mediapipe-models/pose_landmarker/"
     "pose_landmarker_heavy/float16/latest/pose_landmarker_heavy.task"
@@ -276,19 +281,27 @@ def extract_pose_tsv_fast(
     video_path: Path,
     tsv_path: Path,
     model_path: Path,
-    max_duration_s: float = 25.0,
+    max_duration_s: float = 0.0,
     target_fps: float = 30.0,
-    mp_max_side: int = 640,
+    mp_max_side: int = DEFAULT_MP_MAX_SIDE,
+    wrist_collector: Any = None,
+    active_pose_ts_out: list[float] | None = None,
 ) -> tuple[int, int, int, float, float]:
-    """Run MediaPipe Pose Landmarker on downscaled frames while emitting full-res 17-landmark TSV."""
+    """Run MediaPipe Pose Landmarker on aspect-preserving frames while emitting full-res 17-landmark TSV.
+
+    When wrist_collector is provided, captures Referee 2 L+R wrist crops directly from native
+    un-downscaled frames in the same single pass (zero extra MP4 decode or H.264 seek drift).
+    """
     import cv2
     import mediapipe as mp_lib
     from mediapipe.tasks import python as mp_python
     from mediapipe.tasks.python import vision as mp_vision
 
+    eff_max_dur_s = min(HARD_MAX_DUR_S, float(max_duration_s)) if max_duration_s > 0.0 else HARD_MAX_DUR_S
+
     cap = cv2.VideoCapture(str(video_path))
     if not cap.isOpened():
-        return 0, 0, 0, 0.0, max_duration_s
+        return 0, 0, 0, 0.0, 0.0
 
     src_fps = float(cap.get(cv2.CAP_PROP_FPS) or 30.0)
     if not (5.0 <= src_fps <= 120.0):
@@ -296,10 +309,13 @@ def extract_pose_tsv_fast(
     eff_w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 640)
     eff_h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 480)
     total_frames = float(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0.0)
-    dur_s = float(min(max_duration_s, max(1.0, total_frames / src_fps))) if total_frames > 0 else max_duration_s
+
+    if wrist_collector is not None and hasattr(wrist_collector, "set_estimated_duration"):
+        est_dur_s = float(min(eff_max_dur_s, total_frames / src_fps)) if total_frames > 0 else 0.0
+        wrist_collector.set_estimated_duration(est_dur_s)
 
     step = max(1, int(round(src_fps / target_fps)))
-    max_frames = int(round(max_duration_s * src_fps))
+    max_frames = int(round(eff_max_dur_s * src_fps))
 
     scale = 1.0
     if mp_max_side > 0 and max(eff_w, eff_h) > mp_max_side:
@@ -325,12 +341,14 @@ def extract_pose_tsv_fast(
 
     with mp_vision.PoseLandmarker.create_from_options(opts) as landmarker:
         while frame_idx < max_frames:
-            ok, frame = cap.read()
-            if not ok:
+            if not cap.grab():
                 break
             if frame_idx % step != 0:
                 frame_idx += 1
                 continue
+            ok, frame = cap.retrieve()
+            if not ok or frame is None:
+                break
             ts_ms = int(round(frame_idx * 1000.0 / src_fps))
             if ts_ms <= last_ts_ms:
                 ts_ms = last_ts_ms + 1
@@ -347,6 +365,7 @@ def extract_pose_tsv_fast(
             if res.pose_landmarks and len(res.pose_landmarks) > 0:
                 lms = res.pose_landmarks[0]
                 toks = [str(ts_ms)]
+                lms_px: dict[str, tuple[float, float, float]] = {}
                 for name, idx in LM_SPEC:
                     lm = lms[idx]
                     x_px = float(lm.x) * float(eff_w)
@@ -354,26 +373,39 @@ def extract_pose_tsv_fast(
                     z_px = float(lm.z) * float(eff_w)
                     vis = float(getattr(lm, "visibility", 0.0) or 0.0)
                     toks.append(f"{name}:{x_px:.2f},{y_px:.2f},{vis:.3f},{z_px:.2f}")
+                    lms_px[name] = (x_px, y_px, vis)
                 lines.append("\t".join(toks) + "\n")
                 valid_frames += 1
+                ts_s = ts_ms / 1000.0
+                if active_pose_ts_out is not None:
+                    active_pose_ts_out.append(ts_s)
+                if wrist_collector is not None:
+                    wrist_collector.update(frame, lms_px, ts_s=ts_s, is_bgr=True)
             frame_idx += 1
 
     cap.release()
     tsv_path.parent.mkdir(parents=True, exist_ok=True)
     tsv_path.write_text("".join(lines), encoding="utf-8")
     valid_ratio = (valid_frames / total_sampled) if total_sampled > 0 else 0.0
+    if frame_idx > 0:
+        dur_s = float(frame_idx) / src_fps
+    elif total_frames > 0:
+        dur_s = float(min(eff_max_dur_s, total_frames / src_fps))
+    else:
+        dur_s = 0.0
     return eff_w, eff_h, valid_frames, valid_ratio, dur_s
 
 
-def extract_mono_wav_16k(mp4_path: Path, wav_path: Path, max_duration_s: float = 25.0) -> bool:
+def extract_mono_wav_16k(mp4_path: Path, wav_path: Path, max_duration_s: float = 0.0) -> bool:
     """Single-pass FFmpeg audio extraction (16 kHz mono WAV) reused by Ref 1 and Ref 3."""
+    eff_max_dur_s = min(HARD_MAX_DUR_S, float(max_duration_s)) if max_duration_s > 0.0 else HARD_MAX_DUR_S
     cmd = [
         "ffmpeg",
         "-y",
         "-loglevel",
         "error",
         "-t",
-        f"{max_duration_s:.2f}",
+        f"{eff_max_dur_s:.2f}",
         "-i",
         str(mp4_path),
         "-vn",
@@ -390,7 +422,7 @@ def extract_mono_wav_16k(mp4_path: Path, wav_path: Path, max_duration_s: float =
 
 
 def _stage1_cpu_worker(job: dict[str, Any]) -> dict[str, Any]:
-    """Isolated spawn worker: runs Pose TSV + 1-pass WAV + Ref1 37ch + Ref2 crops + Ref3 audio specs."""
+    """Isolated spawn worker: runs Pose TSV + single-pass Ref2 crops + 1-pass WAV + Ref1 37ch + Ref3 specs."""
     vm_dir = job["vm_dir"]
     if vm_dir not in sys.path:
         sys.path.insert(0, vm_dir)
@@ -413,6 +445,9 @@ def _stage1_cpu_worker(job: dict[str, Any]) -> dict[str, Any]:
     max_dur_s = float(job["max_dur_s"])
     mp_max_side = int(job["mp_max_side"])
 
+    wrist_collector = r2_mod.SinglePassWristCropCollector(stem=stem, filename=vpath.name)
+    active_pose_ts_s: list[float] = []
+
     t0 = time.perf_counter()
     eff_w, eff_h, valid_frames, valid_ratio, dur_s = extract_pose_tsv_fast(
         vpath,
@@ -421,6 +456,8 @@ def _stage1_cpu_worker(job: dict[str, Any]) -> dict[str, Any]:
         max_duration_s=max_dur_s,
         target_fps=30.0,
         mp_max_side=mp_max_side,
+        wrist_collector=wrist_collector,
+        active_pose_ts_out=active_pose_ts_s,
     )
     t_pose = time.perf_counter() - t0
 
@@ -429,13 +466,18 @@ def _stage1_cpu_worker(job: dict[str, Any]) -> dict[str, Any]:
     t_wav = time.perf_counter() - t1
 
     t2 = time.perf_counter()
-    feats_37 = r1_mod.extract_clip_features_37ch(tsv_path, wav_path if has_wav else None, dur_s)
+    feats_37 = r1_mod.extract_clip_features_37ch(
+        tsv_path,
+        wav_path if has_wav else None,
+        dur_s,
+        frame_size=(eff_w, eff_h),
+    )
     feats_37_path = clip_tmp / f"{stem}_37ch.npy"
     np.save(feats_37_path, feats_37.astype(np.float32))
     t_r1_feat = time.perf_counter() - t2
 
     t3 = time.perf_counter()
-    crop_res = r2_mod.extract_wrist_crops_for_video(vpath, poses_dir=clip_tmp)
+    crop_res = wrist_collector.finalize()
     scale_conf = float(r2_mod.compute_scale_confidence(float(crop_res.wrist_crop_px_median)))
     crops_path = clip_tmp / f"{stem}_r2_crops.npy"
     valid_crops = int(crop_res.crops_rgb.shape[0]) if crop_res.crops_rgb is not None else 0
@@ -450,7 +492,11 @@ def _stage1_cpu_worker(job: dict[str, Any]) -> dict[str, Any]:
     valid_aud = 0
     specs_path = Path("")
     if has_wav:
-        aud_res = r3_mod.extract_audio_windows_for_video(vpath, wavs_dir=clip_tmp)
+        aud_res = r3_mod.extract_audio_windows_for_video(
+            vpath,
+            wavs_dir=clip_tmp,
+            active_pose_ts_s=active_pose_ts_s,
+        )
         audio_conf = float(aud_res.audio_confidence)
         valid_aud = int(aud_res.valid_count)
         if valid_aud > 0 and aud_res.specs is not None and aud_res.specs.shape[0] > 0:
@@ -494,6 +540,41 @@ def _pool_mil_logits(probs: np.ndarray, topk_blend: float, topk_frac: float, top
     return vid_prob, topk_prob
 
 
+def infer_ref2_crops_tta(
+    sess2: Any,
+    crops_rgb: np.ndarray,
+    batch_size: int = REF2_ONNX_BATCH_SIZE,
+) -> tuple[float | None, float | None]:
+    """Run chunked Ref 2 ONNX inference with 2x horizontal-flip TTA (logit-space average)."""
+    if crops_rgb is None or crops_rgb.size == 0 or crops_rgb.shape[0] == 0:
+        return None, None
+    x2 = np.transpose(crops_rgb, (0, 3, 1, 2)).astype(np.float32) / 255.0
+    inp_name = sess2.get_inputs()[0].name
+    bsz = max(1, int(batch_size))
+    n = int(x2.shape[0])
+    avg_probs: list[np.ndarray] = []
+    for i in range(0, n, bsz):
+        chunk = np.ascontiguousarray(x2[i : i + bsz])
+        chunk_flip = np.ascontiguousarray(chunk[:, :, :, ::-1])
+        p_orig = np.asarray(sess2.run(None, {inp_name: chunk})[0], dtype=np.float64).reshape(-1)
+        p_flip = np.asarray(sess2.run(None, {inp_name: chunk_flip})[0], dtype=np.float64).reshape(-1)
+        if p_orig.size == 0 or p_flip.size != p_orig.size:
+            return None, None
+        if not (np.all(np.isfinite(p_orig)) and np.all(np.isfinite(p_flip))):
+            return None, None
+        p_o = np.clip(p_orig, 1e-6, 1.0 - 1e-6)
+        p_f = np.clip(p_flip, 1e-6, 1.0 - 1e-6)
+        avg_logit = 0.5 * (np.log(p_o / (1.0 - p_o)) + np.log(p_f / (1.0 - p_f)))
+        avg_p = 1.0 / (1.0 + np.exp(-np.clip(avg_logit, -30.0, 30.0)))
+        avg_probs.append(avg_p.astype(np.float32))
+    if not avg_probs:
+        return None, None
+    probs2 = np.concatenate(avg_probs, axis=0)
+    if probs2.size > 0 and np.all(np.isfinite(probs2)):
+        return _pool_mil_logits(probs2, topk_blend=0.85, topk_frac=0.35, topk_min=2)
+    return None, None
+
+
 def load_ref4_head_ensemble(weights: dict[str, Any], work_tmp: Path, device: Any, r4_mod: Any) -> list[dict[str, Any]]:
     """Load all 5 DinoRaftFusionNet fold checkpoints from either zip or unzipped directory."""
     import torch
@@ -532,6 +613,46 @@ def load_ref4_head_ensemble(weights: dict[str, Any], work_tmp: Path, device: Any
     return ckpts
 
 
+def _score_ref4_window_scaled_logits(
+    dino_win: np.ndarray,
+    raft_win: np.ndarray,
+    ref4_ckpts: list[dict[str, Any]],
+    device: Any,
+    r4_mod: Any,
+) -> list[float]:
+    """Score a single <=51.2s (<=768 RAFT / <=256 DINO) window across all Ref 4 fold checkpoints."""
+    import torch
+
+    dino_clean, d_len = r4_mod.sanitize_sequence(dino_win, r4_mod.DINO_DIM, r4_mod.MAX_DINO_FRAMES)
+    raft_clean, r_len = r4_mod.sanitize_sequence(raft_win, r4_mod.RAFT_CHANNELS, r4_mod.MAX_RAFT_FRAMES)
+    r_stats = r4_mod.extract_raft_physics_stats(raft_clean[: max(1, r_len)])
+
+    dino_t = torch.from_numpy(dino_clean[: max(1, d_len)]).unsqueeze(0).to(device)
+    dino_m = torch.ones((1, max(1, d_len)), dtype=torch.bool, device=device)
+    raft_m = torch.ones((1, max(1, r_len)), dtype=torch.bool, device=device)
+
+    scaled_logits: list[float] = []
+    with torch.no_grad():
+        for ck in ref4_ckpts:
+            r_norm = (raft_clean[: max(1, r_len)] - ck["raft_mu"]) / np.maximum(ck["raft_sd"], 1e-4)
+            s_norm = (r_stats - ck["stat_mu"]) / np.maximum(ck["stat_sd"], 1e-4)
+            r_norm = np.clip(np.nan_to_num(r_norm, nan=0.0), -8.0, 8.0).astype(np.float32)
+            s_norm = np.clip(np.nan_to_num(s_norm, nan=0.0), -8.0, 8.0).astype(np.float32)
+            out = ck["model"](
+                dino_t,
+                dino_m,
+                torch.from_numpy(r_norm).unsqueeze(0).to(device),
+                raft_m,
+                torch.from_numpy(s_norm).unsqueeze(0).to(device),
+            )
+            logit = float(out["fused_logit"].item())
+            temp = max(0.05, float(ck["temperature"]))
+            scaled = logit / temp
+            if math.isfinite(scaled):
+                scaled_logits.append(scaled)
+    return scaled_logits
+
+
 def score_ref4_from_prefetched(
     prefetched: dict[str, Any],
     raft_model: Any,
@@ -543,7 +664,11 @@ def score_ref4_from_prefetched(
     raft_batch: int = 32,
     dino_batch: int = 64,
 ) -> tuple[float | None, dict[str, float]]:
-    """Run GPU-accelerated RAFT + DINOv2 + 5-fold head on prefetched frames."""
+    """Run GPU-accelerated RAFT + DINOv2 + 5-fold head on prefetched frames.
+
+    Preserves pure 15 FPS / 5 FPS cadence on long clips (>51.2s) by sliding overlapping
+    51.2s windows (stride 25.6s) and combining window logits via 0.7*max + 0.3*mean.
+    """
     import torch
 
     raft_frames = prefetched["raft_frames"]
@@ -581,38 +706,44 @@ def score_ref4_from_prefetched(
     t_dino = time.perf_counter() - t1
 
     t2 = time.perf_counter()
-    dino_clean, d_len = r4_mod.sanitize_sequence(dino_arr, r4_mod.DINO_DIM, r4_mod.MAX_DINO_FRAMES)
-    raft_clean, r_len = r4_mod.sanitize_sequence(raft_arr, r4_mod.RAFT_CHANNELS, r4_mod.MAX_RAFT_FRAMES)
-    r_stats = r4_mod.extract_raft_physics_stats(raft_clean[: max(1, r_len)])
+    max_raft = int(r4_mod.MAX_RAFT_FRAMES)
+    max_dino = int(r4_mod.MAX_DINO_FRAMES)
+    n_raft = int(raft_arr.shape[0])
+    n_dino = int(dino_arr.shape[0])
 
-    dino_t = torch.from_numpy(dino_clean[: max(1, d_len)]).unsqueeze(0).to(device)
-    dino_m = torch.ones((1, max(1, d_len)), dtype=torch.bool, device=device)
-    raft_m = torch.ones((1, max(1, r_len)), dtype=torch.bool, device=device)
-
-    fold_probs: list[float] = []
-    with torch.no_grad():
-        for ck in ref4_ckpts:
-            r_norm = (raft_clean[: max(1, r_len)] - ck["raft_mu"]) / np.maximum(ck["raft_sd"], 1e-4)
-            s_norm = (r_stats - ck["stat_mu"]) / np.maximum(ck["stat_sd"], 1e-4)
-            r_norm = np.clip(np.nan_to_num(r_norm, nan=0.0), -8.0, 8.0).astype(np.float32)
-            s_norm = np.clip(np.nan_to_num(s_norm, nan=0.0), -8.0, 8.0).astype(np.float32)
-            out = ck["model"](
-                dino_t,
-                dino_m,
-                torch.from_numpy(r_norm).unsqueeze(0).to(device),
-                raft_m,
-                torch.from_numpy(s_norm).unsqueeze(0).to(device),
+    if n_raft <= max_raft and n_dino <= max_dino:
+        scaled_logits = _score_ref4_window_scaled_logits(dino_arr, raft_arr, ref4_ckpts, device, r4_mod)
+        fold_probs = [1.0 / (1.0 + math.exp(-max(-30.0, min(30.0, z)))) for z in scaled_logits]
+        prob_mean: float | None = float(np.mean(fold_probs)) if fold_probs else None
+    else:
+        raft_stride = max(1, max_raft // 2)  # 384 frames = 25.6s @ 15 FPS
+        dino_stride = max(1, max_dino // 2)  # 128 frames = 25.6s @ 5 FPS
+        n_win = max(
+            1,
+            int(math.ceil(max(0, n_raft - max_raft) / float(raft_stride))) + 1 if n_raft > max_raft else 1,
+            int(math.ceil(max(0, n_dino - max_dino) / float(dino_stride))) + 1 if n_dino > max_dino else 1,
+        )
+        win_logits: list[float] = []
+        for wi in range(n_win):
+            r0 = min(wi * raft_stride, max(0, n_raft - max_raft))
+            r1 = min(n_raft, r0 + max_raft)
+            d0 = min(wi * dino_stride, max(0, n_dino - max_dino))
+            d1 = min(n_dino, d0 + max_dino)
+            w_scaled = _score_ref4_window_scaled_logits(
+                dino_arr[d0:d1], raft_arr[r0:r1], ref4_ckpts, device, r4_mod
             )
-            logit = float(out["fused_logit"].item())
-            temp = max(0.05, float(ck["temperature"]))
-            prob = 1.0 / (1.0 + math.exp(-max(-30.0, min(30.0, logit / temp))))
-            if math.isfinite(prob):
-                fold_probs.append(prob)
+            if w_scaled:
+                win_logits.append(float(np.mean(w_scaled)))
+        if win_logits:
+            combined_logit = 0.7 * float(max(win_logits)) + 0.3 * float(np.mean(win_logits))
+            prob_mean = 1.0 / (1.0 + math.exp(-max(-30.0, min(30.0, combined_logit))))
+        else:
+            prob_mean = None
+
     if device.type == "cuda":
         torch.cuda.synchronize()
     t_head = time.perf_counter() - t2
 
-    prob_mean = float(np.mean(fold_probs)) if fold_probs else None
     return prob_mean, {"t_raft_s": t_raft, "t_dino_s": t_dino, "t_head_s": t_head}
 
 
@@ -671,13 +802,28 @@ def _execute_stage1(
     t_wall0 = time.perf_counter()
     s1_raw: list[dict[str, Any]] = []
     if s1_workers <= 1:
-        for job in jobs:
-            s1_raw.append(_stage1_cpu_worker(job))
+        for done_n, job in enumerate(jobs, 1):
+            res = _stage1_cpu_worker(job)
+            s1_raw.append(res)
+            print(
+                f"[S1-EXTRACT {done_n:03d}/{len(jobs)}] {res['clip']['bucket']:3s} | "
+                f"{res['clip']['stem'][:30]:30s} | dur={res['dur_s']:.1f}s pose={res['t_pose_s']:.2f}s "
+                f"wav={res['t_wav_s']:.2f}s",
+                flush=True,
+            )
     else:
         ctx = mp.get_context("spawn")
         with concurrent.futures.ProcessPoolExecutor(max_workers=s1_workers, mp_context=ctx) as pool:
-            for res in pool.map(_stage1_cpu_worker, jobs):
+            futs = [pool.submit(_stage1_cpu_worker, job) for job in jobs]
+            for done_n, fut in enumerate(concurrent.futures.as_completed(futs), 1):
+                res = fut.result()
                 s1_raw.append(res)
+                print(
+                    f"[S1-EXTRACT {done_n:03d}/{len(jobs)}] {res['clip']['bucket']:3s} | "
+                    f"{res['clip']['stem'][:30]:30s} | dur={res['dur_s']:.1f}s pose={res['t_pose_s']:.2f}s "
+                    f"wav={res['t_wav_s']:.2f}s",
+                    flush=True,
+                )
     s1_raw.sort(key=lambda r: r["idx"])
 
     stage1_records: list[dict[str, Any]] = []
@@ -694,10 +840,9 @@ def _execute_stage1(
         handle_topk_prob: float | None = None
         if rec["crops_path"]:
             crops_rgb = np.load(rec["crops_path"])
-            x2 = np.transpose(crops_rgb, (0, 3, 1, 2)).astype(np.float32) / 255.0
-            probs2 = np.asarray(sess2.run(None, {sess2.get_inputs()[0].name: x2})[0], dtype=np.float32).reshape(-1)
-            if probs2.size > 0 and np.all(np.isfinite(probs2)):
-                handle_prob, handle_topk_prob = _pool_mil_logits(probs2, topk_blend=0.85, topk_frac=0.35, topk_min=2)
+            handle_prob, handle_topk_prob = infer_ref2_crops_tta(
+                sess2, crops_rgb, batch_size=REF2_ONNX_BATCH_SIZE
+            )
         t_r2_inf = time.perf_counter() - t_inf2
 
         t_inf3 = time.perf_counter()
@@ -869,6 +1014,37 @@ def _load_stage1_from_dir(
     return loaded
 
 
+def _iter_bounded_prefetch(
+    pool: concurrent.futures.Executor,
+    fn: Any,
+    items: list[Any],
+    max_in_flight: int = STAGE2_PREFETCH_DEPTH,
+):
+    """Yield (item, prefetched_result, wait_s) while keeping at most max_in_flight futures queued."""
+    depth = max(1, int(max_in_flight))
+    pending: deque[tuple[Any, concurrent.futures.Future]] = deque()
+    it = iter(items)
+    for _ in range(depth):
+        try:
+            nxt = next(it)
+        except StopIteration:
+            break
+        pending.append((nxt, pool.submit(fn, nxt)))
+
+    while pending:
+        item, fut = pending.popleft()
+        t_w0 = time.perf_counter()
+        result = fut.result()
+        t_wait = time.perf_counter() - t_w0
+        yield item, result, t_wait
+        try:
+            nxt = next(it)
+        except StopIteration:
+            nxt = None
+        if nxt is not None:
+            pending.append((nxt, pool.submit(fn, nxt)))
+
+
 def _execute_stage2_single_device(
     stage1_records: list[dict[str, Any]],
     weights: dict[str, Any],
@@ -923,12 +1099,11 @@ def _execute_stage2_single_device(
     results: list[dict[str, Any]] = []
     t_wall0 = time.perf_counter()
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
-        futures = [pool.submit(_prefetch_one, rec) for rec in stage1_records]
-        for idx, (rec, fut) in enumerate(zip(stage1_records, futures), 1):
-            t_w0 = time.perf_counter()
-            prefetched = fut.result()
-            t_wait = time.perf_counter() - t_w0
-
+        for idx, (rec, prefetched, t_wait) in enumerate(
+            _iter_bounded_prefetch(pool, _prefetch_one, stage1_records, max_in_flight=STAGE2_PREFETCH_DEPTH),
+            1,
+        ):
+            t_decode_bg = float(prefetched["t_decode_wall_s"])
             ref4_prob, r4_t = score_ref4_from_prefetched(
                 prefetched,
                 raft_model,
@@ -940,6 +1115,7 @@ def _execute_stage2_single_device(
                 raft_batch=raft_batch,
                 dino_batch=dino_batch,
             )
+            del prefetched
 
             var_dec = var4_mod.evaluate_clip_4ref(
                 pose_prob=rec["pose_prob"],
@@ -979,7 +1155,7 @@ def _execute_stage2_single_device(
                     "r2_inf": round(float(rec.get("t_r2_inf_s", 0.0)), 3),
                     "r3_inf": round(float(rec.get("t_r3_inf_s", 0.0)), 3),
                     "ref4_wait_prefetch": round(t_wait, 3),
-                    "ref4_decode_bg": round(prefetched["t_decode_wall_s"], 3),
+                    "ref4_decode_bg": round(t_decode_bg, 3),
                     "ref4_raft_gpu": round(r4_t["t_raft_s"], 3),
                     "ref4_dino_gpu": round(r4_t["t_dino_s"], 3),
                     "ref4_head": round(r4_t["t_head_s"], 3),
@@ -1451,7 +1627,12 @@ def run_package_jvf8(args: argparse.Namespace) -> int:
 
                         if is_clean_pos:
                             n_30 = max(30, int(round(float(s1.get("dur_s") or (t_len / 30.0)) * 30.0)))
-                            f37 = ref1_mod.extract_clip_features_37ch(tsv_path, wav_path, float(s1.get("dur_s") or (t_len / 30.0)))
+                            f37 = ref1_mod.extract_clip_features_37ch(
+                                tsv_path,
+                                wav_path,
+                                float(s1.get("dur_s") or (t_len / 30.0)),
+                                frame_size=(eff_w, eff_h),
+                            )
                             r1_out = ref1_mod.predict_ref1_ensemble(ref1_ens, f37)
                             target_curve = _resample_rate_preserving_integral(r1_out["pred_rate_30hz"], t_len)
                             gt_jumps = max(1, int(round(float(r1_out["pred_count"]))))
@@ -1714,9 +1895,14 @@ def _build_kaggle_wrapper_script(stage: str, args: argparse.Namespace, shard_idx
         )
 
     cmd_list = ", ".join(cmd)
+    install_line = (
+        ""
+        if stage == "gpu"
+        else "subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', 'onnxruntime', 'mediapipe'], check=True)\n"
+    )
     return (
         "import subprocess, sys\n"
-        "subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', 'onnxruntime', 'mediapipe'], check=True)\n"
+        f"{install_line}"
         f"subprocess.run(['git', 'clone', '--depth', '1', '--branch', {args.git_branch!r}, {REPO_URL!r}, '/tmp/Jumpvex'], check=True)\n"
         f"subprocess.run([{cmd_list}], check=True)\n"
     )
@@ -2044,8 +2230,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--limit", type=int, default=None)
     p.add_argument("--shard-idx", type=int, default=0)
     p.add_argument("--num-shards", type=int, default=1)
-    p.add_argument("--max-dur-s", type=float, default=25.0)
-    p.add_argument("--mp-max-side", type=int, default=640)
+    p.add_argument("--max-dur-s", type=float, default=0.0)
+    p.add_argument("--mp-max-side", type=int, default=DEFAULT_MP_MAX_SIDE)
     p.add_argument("--s1-workers", type=int, default=2)
     p.add_argument("--raft-batch", type=int, default=32)
     p.add_argument("--dino-batch", type=int, default=64)

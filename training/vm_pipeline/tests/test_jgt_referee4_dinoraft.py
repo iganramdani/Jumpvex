@@ -133,6 +133,114 @@ class TestJgtReferee4DinoRaft(unittest.TestCase):
             # Verify grab/retrieve skipped unneeded frames (retrieve_calls < total)
             self.assertLess(fake.retrieve_calls, fake.total)
 
+    def test_long_clip_sliding_window_preserves_15fps_and_combines_logits(self) -> None:
+        import math
+        import types
+        import jgt_var_runner as runner
+
+        # 76.8s clip -> 1152 RAFT frames (15 FPS) & 384 DINO frames (5 FPS) -> 2 overlapping 51.2s windows
+        n_raft = 1152
+        n_dino = 384
+        raft_arr = np.zeros((n_raft, ref4.RAFT_CHANNELS), dtype=np.float32)
+        raft_arr[:768, 0] = 1.0
+        raft_arr[768:, 0] = 5.0
+        dino_arr = np.zeros((n_dino, ref4.DINO_DIM), dtype=np.float32)
+        dino_arr[256:, 0] = 3.0
+
+        fake_sym = types.SimpleNamespace(
+            extract_raft_4ch=lambda *a, **kw: raft_arr,
+            extract_dinov2_fp16=lambda *a, **kw: dino_arr.astype(np.float16),
+        )
+
+        seen_window_lens: list[tuple[int, int]] = []
+
+        class _FakeModel:
+            def __call__(self, dino_t, dino_m, raft_t, raft_m, stat_t):
+                seen_window_lens.append((int(dino_t.shape[1]), int(raft_t.shape[1])))
+                # First window has mean dino[:,0]==0 -> logit 0.0; second window has higher dino -> logit 2.0
+                z = 2.0 if float(dino_t.mean().item()) > 0.001 else 0.0
+                return {"fused_logit": torch.tensor([z], dtype=torch.float32)}
+
+        ckpts = [
+            {
+                "model": _FakeModel(),
+                "temperature": 1.0,
+                "raft_mu": np.zeros(ref4.RAFT_CHANNELS, dtype=np.float32),
+                "raft_sd": np.ones(ref4.RAFT_CHANNELS, dtype=np.float32),
+                "stat_mu": np.zeros(ref4.RAFT_STATS_DIM, dtype=np.float32),
+                "stat_sd": np.ones(ref4.RAFT_STATS_DIM, dtype=np.float32),
+            }
+        ]
+        prefetched = {
+            "raft_frames": [np.zeros((4, 4, 3), dtype=np.uint8)],
+            "raft_times": np.zeros((1,), dtype=np.float32),
+            "dino_frames": [np.zeros((4, 4, 3), dtype=np.uint8)],
+            "pose_ts": None,
+            "pose_boxes": None,
+        }
+        prob, _ = runner.score_ref4_from_prefetched(
+            prefetched,
+            raft_model=None,
+            dino_model=None,
+            ref4_ckpts=ckpts,
+            device=torch.device("cpu"),
+            sym_ex=fake_sym,
+            r4_mod=ref4,
+        )
+        # Exactly 2 overlapping 51.2s windows at native 768 RAFT / 256 DINO frames (no subsampling!)
+        self.assertEqual(seen_window_lens, [(256, 768), (256, 768)])
+        expected_logit = 0.7 * 2.0 + 0.3 * 1.0
+        expected_prob = 1.0 / (1.0 + math.exp(-expected_logit))
+        self.assertIsNotNone(prob)
+        self.assertAlmostEqual(float(prob), expected_prob, places=6)
+
+    def test_bounded_prefetch_limits_in_flight_futures_to_at_most_3(self) -> None:
+        import concurrent.futures
+        import threading
+        import time
+        import jgt_var_runner as runner
+
+        lock = threading.Lock()
+        active_submitted = 0
+        max_in_flight = 0
+
+        class _TrackingPool(concurrent.futures.ThreadPoolExecutor):
+            def submit(self, fn, *args, **kwargs):
+                nonlocal active_submitted, max_in_flight
+                with lock:
+                    active_submitted += 1
+                    max_in_flight = max(max_in_flight, active_submitted)
+                return super().submit(fn, *args, **kwargs)
+
+        def _work(x: int) -> int:
+            time.sleep(0.005)
+            return x * 10
+
+        items = list(range(12))
+        seen: list[tuple[int, int]] = []
+        with _TrackingPool(max_workers=2) as pool:
+            for item, res, _ in runner._iter_bounded_prefetch(pool, _work, items, max_in_flight=3):
+                with lock:
+                    active_submitted -= 1
+                seen.append((item, res))
+
+        self.assertEqual(seen, [(i, i * 10) for i in items])
+        self.assertLessEqual(max_in_flight, 3)
+
+    def test_runner_defaults_and_stage2_gpu_wrapper_cleanup(self) -> None:
+        import jgt_var_runner as runner
+
+        args_cpu = runner.parse_args(["--stage", "cpu"])
+        self.assertEqual(args_cpu.max_dur_s, 0.0)
+        self.assertEqual(args_cpu.mp_max_side, 1280)
+
+        w_cpu = runner._build_kaggle_wrapper_script("cpu", args_cpu, shard_idx=0, num_shards=1)
+        w_gpu = runner._build_kaggle_wrapper_script("gpu", args_cpu, shard_idx=0, num_shards=1)
+        self.assertIn("onnxruntime", w_cpu)
+        self.assertIn("mediapipe", w_cpu)
+        self.assertNotIn("onnxruntime", w_gpu)
+        self.assertNotIn("mediapipe", w_gpu)
+
 
 if __name__ == "__main__":
     unittest.main()
