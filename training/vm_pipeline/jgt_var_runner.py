@@ -1768,8 +1768,16 @@ def run_package_jvf8(args: argparse.Namespace) -> int:
                     gate_reason = str(vrow.get("reason") or "")
                     r1_p = vrow.get("ref1_pose_prob")
                     r2_p = vrow.get("ref2_handle_prob")
-                    r2_topk = vrow.get("ref2_handle_topk_prob")
+                    r2_topk = vrow.get("ref2_topk_prob")
+                    if r2_topk is None:
+                        r2_topk = vrow.get("ref2_handle_topk_prob")
+                    r2_sc = vrow.get("ref2_scale_conf")
+                    if r2_sc is None:
+                        r2_sc = vrow.get("scale_confidence")
                     r3_p = vrow.get("ref3_whip_prob")
+                    r3_ac = vrow.get("ref3_audio_conf")
+                    if r3_ac is None:
+                        r3_ac = vrow.get("audio_confidence")
                     r4_p = vrow.get("ref4_dinoraft_prob")
                     fin_p = vrow.get("final_prob")
 
@@ -1786,9 +1794,9 @@ def run_package_jvf8(args: argparse.Namespace) -> int:
                         pose_prob=float(r1_p),
                         handle_prob=float(r2_p),
                         handle_topk_prob=float(r2_topk) if r2_topk is not None else None,
-                        scale_confidence=float(vrow.get("scale_confidence") if vrow.get("scale_confidence") is not None else 1.0),
+                        scale_confidence=float(r2_sc) if r2_sc is not None else 1.0,
                         whip_prob=float(r3_p) if r3_p is not None else None,
-                        audio_confidence=float(vrow.get("audio_confidence") if vrow.get("audio_confidence") is not None else 0.0),
+                        audio_confidence=float(r3_ac) if r3_ac is not None else 0.0,
                         dinoraft_prob=float(r4_p),
                         config=var_cfg,
                         require_mandatory_referees=True,
