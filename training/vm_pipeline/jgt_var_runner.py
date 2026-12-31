@@ -1696,6 +1696,9 @@ def run_package_jvf8(args: argparse.Namespace) -> int:
     import kaggle_merge_extra_train_master as master_merger
     import extract_poses as ep
     import jgt_referee1_pose as ref1_mod
+    import jgt_v13_var_4referee_panel as panel_mod
+
+    var_cfg = panel_mod.load_4ref_config()
 
     stage1_dir = Path(args.stage1_dir).resolve()
     var_dir = Path(args.var_results_dir).resolve()
@@ -1739,7 +1742,7 @@ def run_package_jvf8(args: argparse.Namespace) -> int:
     clip_meta_rows: list[dict[str, Any]] = []
     quarantine_rows: list[dict[str, Any]] = []
     seen_stems: set[str] = set()
-    stats = {"gold_pos": 0, "gold_hn": 0, "quarantined": 0, "cross_label": 0, "leak": 0, "bad": 0}
+    stats = {"gold_pos": 0, "gold_hn": 0, "quarantined": 0, "cross_label": 0, "leak": 0, "bad": 0, "rescored_changed": 0}
     work_tmp = Path(tempfile.mkdtemp(prefix="jgt_pkg_jvf8_"))
 
     try:
@@ -1760,9 +1763,12 @@ def run_package_jvf8(args: argparse.Namespace) -> int:
                     seen_stems.add(stem)
 
                     bucket = str(vrow.get("bucket") or s1.get("bucket") or "").lower()
-                    verdict = str(vrow.get("verdict") or "")
+                    raw_verdict = str(vrow.get("verdict") or "")
+                    verdict = raw_verdict
+                    gate_reason = str(vrow.get("reason") or "")
                     r1_p = vrow.get("ref1_pose_prob")
                     r2_p = vrow.get("ref2_handle_prob")
+                    r2_topk = vrow.get("ref2_handle_topk_prob")
                     r3_p = vrow.get("ref3_whip_prob")
                     r4_p = vrow.get("ref4_dinoraft_prob")
                     fin_p = vrow.get("final_prob")
@@ -1776,6 +1782,23 @@ def run_package_jvf8(args: argparse.Namespace) -> int:
                         quarantine_rows.append({"name": stem, "bucket": bucket, "verdict": verdict, "reason": "missing_mandatory_referee"})
                         continue
 
+                    dec = panel_mod.evaluate_clip_4ref(
+                        pose_prob=float(r1_p),
+                        handle_prob=float(r2_p),
+                        handle_topk_prob=float(r2_topk) if r2_topk is not None else None,
+                        scale_confidence=float(vrow.get("scale_confidence") if vrow.get("scale_confidence") is not None else 1.0),
+                        whip_prob=float(r3_p) if r3_p is not None else None,
+                        audio_confidence=float(vrow.get("audio_confidence") if vrow.get("audio_confidence") is not None else 0.0),
+                        dinoraft_prob=float(r4_p),
+                        config=var_cfg,
+                        require_mandatory_referees=True,
+                    )
+                    verdict = str(dec.verdict)
+                    fin_p = float(dec.final_prob)
+                    gate_reason = str(dec.reason)
+                    if verdict != raw_verdict:
+                        stats["rescored_changed"] += 1
+
                     is_clean_pos = (bucket == "pos" and verdict == "GOLD_POSITIVE")
                     is_clean_hn = (bucket == "neg" and verdict == "GOLD_HARD_NEGATIVE")
                     if not (is_clean_pos or is_clean_hn):
@@ -1785,7 +1808,7 @@ def run_package_jvf8(args: argparse.Namespace) -> int:
                             q_reason = f"cross_label_conflict:{bucket}->{verdict}"
                         else:
                             stats["quarantined"] += 1
-                            q_reason = f"var_quarantine:{vrow.get('reason', verdict)}"
+                            q_reason = f"var_quarantine:{gate_reason or verdict}"
                         quarantine_rows.append({
                             "name": stem,
                             "bucket": bucket,
@@ -1864,7 +1887,7 @@ def run_package_jvf8(args: argparse.Namespace) -> int:
                                 "ref4_dinoraft_prob": float(r4_p),
                                 "var_prob": float(fin_p) if fin_p is not None else None,
                                 "verdict": verdict,
-                                "gate_reason": str(vrow.get("reason") or ""),
+                                "gate_reason": gate_reason,
                                 "eff_w": eff_w,
                                 "eff_h": eff_h,
                             },
@@ -1874,7 +1897,7 @@ def run_package_jvf8(args: argparse.Namespace) -> int:
                         if wav_path is not None:
                             wav_path.unlink(missing_ok=True)
 
-        bin_path = out_dir / f"{prefix}_jvf8_24ch.jvxbin"
+        bin_path = out_dir / (f"{prefix}.jvxbin" if prefix == "extra_train_master" else f"{prefix}_jvf8_24ch.jvxbin")
         npz_path = out_dir / f"{prefix}_targets.npz"
         mf_path = out_dir / f"{prefix}_manifest.json"
         q_path = out_dir / f"{prefix}_quarantine.json"
@@ -1904,6 +1927,7 @@ def run_package_jvf8(args: argparse.Namespace) -> int:
             "cross_label_blocked": stats["cross_label"],
             "leak_blocked": stats["leak"],
             "bad_skipped": stats["bad"],
+            "rescored_changed": stats["rescored_changed"],
             "jvxbin_bytes": bin_path.stat().st_size,
             "targets_npz_bytes": npz_path.stat().st_size,
             "clips": clip_meta_rows,
