@@ -416,6 +416,140 @@ def _extract_crops_from_landmarks(
     return crops, sizes
 
 
+def compute_adaptive_bucket_count(
+    dur_s: float,
+    min_buckets: int = 32,
+    max_buckets: int = 120,
+) -> int:
+    """Compute adaptive time-bucket count at 2 buckets/sec clamped to [32, 120]."""
+    if not math.isfinite(dur_s) or dur_s <= 0.0:
+        return int(min_buckets)
+    return int(max(min_buckets, min(max_buckets, int(round(dur_s * 2.0)))))
+
+
+def _crop_laplacian_sharpness(patch_rgb: np.ndarray) -> float:
+    """Compute Laplacian variance sharpness on a 96x96 RGB wrist crop."""
+    gray = cv2.cvtColor(patch_rgb, cv2.COLOR_RGB2GRAY)
+    var = float(cv2.Laplacian(gray, cv2.CV_64F).var())
+    return var if math.isfinite(var) and var > 0.0 else 0.0
+
+
+class SinglePassWristCropCollector:
+    """Single-pass in-memory wrist crop collector with best-of-bucket anti-blur selection.
+
+    Captures native-resolution (e.g. 1080p) L+R wrist crops during the Referee 1 pose pass
+    using _extract_crops_from_landmarks verbatim (0.55 * torso_px, +15% forearm shift).
+    """
+
+    def __init__(
+        self,
+        stem: str,
+        filename: str,
+        est_dur_s: float = 0.0,
+        min_buckets: int = 32,
+        max_buckets: int = 120,
+    ) -> None:
+        self.stem = stem
+        self.filename = filename
+        self.min_buckets = int(min_buckets)
+        self.max_buckets = int(max_buckets)
+        self._has_dur = bool(math.isfinite(est_dur_s) and est_dur_s > 0.0)
+        if self._has_dur:
+            self.num_buckets = compute_adaptive_bucket_count(
+                est_dur_s, min_buckets=self.min_buckets, max_buckets=self.max_buckets
+            )
+            self.bucket_dur_s = float(est_dur_s) / float(self.num_buckets)
+        else:
+            # Stride fallback when duration metadata is unavailable: 2 buckets/sec (0.5s).
+            self.num_buckets = self.max_buckets
+            self.bucket_dur_s = 0.5
+        self._buckets: dict[int, tuple[float, list[np.ndarray], list[float]]] = {}
+
+    def set_estimated_duration(self, est_dur_s: float) -> None:
+        """Configure uniform bucket grid once video metadata is opened (before first update)."""
+        if self._buckets:
+            return
+        self._has_dur = bool(math.isfinite(est_dur_s) and est_dur_s > 0.0)
+        if self._has_dur:
+            self.num_buckets = compute_adaptive_bucket_count(
+                est_dur_s, min_buckets=self.min_buckets, max_buckets=self.max_buckets
+            )
+            self.bucket_dur_s = float(est_dur_s) / float(self.num_buckets)
+        else:
+            self.num_buckets = self.max_buckets
+            self.bucket_dur_s = 0.5
+
+    def update(
+        self,
+        frame: np.ndarray,
+        lms: dict[str, tuple[float, float, float]],
+        ts_s: float,
+        is_bgr: bool = False,
+    ) -> None:
+        """Evaluate a candidate frame and retain the sharpest wrist crop set per time bucket."""
+        if frame is None or frame.size == 0 or not lms:
+            return
+        t_clamped = max(0.0, float(ts_s)) if math.isfinite(ts_s) else 0.0
+        if self._has_dur:
+            bucket_idx = min(self.num_buckets - 1, int(t_clamped / max(1e-6, self.bucket_dur_s)))
+        else:
+            bucket_idx = int(t_clamped / self.bucket_dur_s)
+
+        raw_crops, sizes = _extract_crops_from_landmarks(frame, lms, scale_x=1.0, scale_y=1.0)
+        if not raw_crops:
+            return
+
+        rgb_crops = [cv2.cvtColor(c, cv2.COLOR_BGR2RGB) for c in raw_crops] if is_bgr else raw_crops
+        vis_list = [
+            float(lms[f"{side}_WRIST"][2])
+            for side in ("LEFT", "RIGHT")
+            if f"{side}_WRIST" in lms and lms[f"{side}_WRIST"][2] >= MIN_WRIST_VISIBILITY
+        ]
+        if len(vis_list) != len(rgb_crops):
+            fallback_vis = float(np.mean(vis_list)) if vis_list else 0.5
+            vis_list = [fallback_vis] * len(rgb_crops)
+
+        frame_score = 0.0
+        for patch_rgb, w_vis in zip(rgb_crops, vis_list):
+            frame_score += max(0.0, float(w_vis)) * _crop_laplacian_sharpness(patch_rgb)
+
+        prev = self._buckets.get(bucket_idx)
+        if prev is None or frame_score > prev[0]:
+            self._buckets[bucket_idx] = (frame_score, rgb_crops, sizes)
+
+    def finalize(self) -> VideoCropResult:
+        """Assemble chronological best-of-bucket 96x96 RGB wrist crops."""
+        if not self._buckets:
+            return VideoCropResult(
+                stem=self.stem,
+                filename=self.filename,
+                crops_rgb=np.zeros((0, CROP_SIZE, CROP_SIZE, 3), dtype=np.uint8),
+                valid_count=0,
+                wrist_crop_px_median=0.0,
+                source_mode="empty",
+            )
+        keys = sorted(self._buckets.keys())
+        if len(keys) > self.max_buckets:
+            sel = np.linspace(0, len(keys) - 1, num=self.max_buckets, dtype=np.int64)
+            keys = [keys[int(i)] for i in sel]
+
+        crops_out: list[np.ndarray] = []
+        sizes_out: list[float] = []
+        for k in keys:
+            _, c_list, s_list = self._buckets[k]
+            crops_out.extend(c_list)
+            sizes_out.extend(s_list)
+
+        return VideoCropResult(
+            stem=self.stem,
+            filename=self.filename,
+            crops_rgb=np.stack(crops_out, axis=0).astype(np.uint8),
+            valid_count=len(crops_out),
+            wrist_crop_px_median=float(np.median(sizes_out)) if sizes_out else 0.0,
+            source_mode="single_pass",
+        )
+
+
 def extract_wrist_crops_for_video(
     mp4_path: pathlib.Path,
     poses_dir: Optional[pathlib.Path] = None,

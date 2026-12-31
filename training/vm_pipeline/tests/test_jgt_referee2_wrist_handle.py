@@ -145,6 +145,53 @@ class TestReferee2TimmAndOnnx(unittest.TestCase):
         self.assertEqual(model.feat_dim, 80)
         self._assert_onnx_dynamic_batch_parity(model)
 
+    def test_adaptive_bucket_count_clamping(self) -> None:
+        self.assertEqual(ref2.compute_adaptive_bucket_count(0.0), 32)
+        self.assertEqual(ref2.compute_adaptive_bucket_count(5.0), 32)
+        self.assertEqual(ref2.compute_adaptive_bucket_count(30.0), 60)
+        self.assertEqual(ref2.compute_adaptive_bucket_count(60.0), 120)
+        self.assertEqual(ref2.compute_adaptive_bucket_count(180.0), 120)
+
+    def test_single_pass_collector_selects_sharper_frame_and_preserves_geometry(self) -> None:
+        h, w = 1080, 1080
+        lms = {
+            "LEFT_SHOULDER": (440.0, 300.0, 0.95),
+            "RIGHT_SHOULDER": (640.0, 300.0, 0.95),
+            "LEFT_HIP": (440.0, 600.0, 0.95),
+            "RIGHT_HIP": (640.0, 600.0, 0.95),
+            "LEFT_ELBOW": (380.0, 440.0, 0.95),
+            "RIGHT_ELBOW": (700.0, 440.0, 0.95),
+            "LEFT_WRIST": (300.0, 500.0, 0.95),
+            "RIGHT_WRIST": (780.0, 500.0, 0.95),
+        }
+        # Torso height = 300 px -> raw_handle_px = 0.55 * 300 = 165.0 px
+        # Shifted left wrist center = (300 + 0.15*(300-380), 500 + 0.15*(500-440)) = (288, 509)
+        blurry = np.full((h, w, 3), 120, dtype=np.uint8)
+        sharp = np.full((h, w, 3), 40, dtype=np.uint8)
+        # Draw high-contrast checkerboard around the shifted left and right wrist handle centers
+        yy, xx = np.mgrid[0:h, 0:w]
+        checker = (((xx // 4) + (yy // 4)) % 2 == 0).astype(np.uint8) * 220
+        sharp[420:600, 200:380, 0] = checker[420:600, 200:380]
+        sharp[420:600, 700:880, 1] = checker[420:600, 700:880]
+        # Place bright marker at exact +15% shifted left wrist center (288, 509)
+        sharp[504:514, 283:293, 2] = 250
+
+        collector = ref2.SinglePassWristCropCollector("clip1", "clip1.mp4", est_dur_s=20.0)
+        self.assertEqual(collector.num_buckets, 40)
+        # Feed blurry frame first, then sharp frame into bucket 0
+        collector.update(blurry, lms, ts_s=0.05, is_bgr=False)
+        collector.update(sharp, lms, ts_s=0.10, is_bgr=False)
+        res = collector.finalize()
+        self.assertEqual(res.source_mode, "single_pass")
+        self.assertEqual(res.valid_count, 2)
+        self.assertEqual(res.crops_rgb.shape, (2, ref2.CROP_SIZE, ref2.CROP_SIZE, 3))
+        self.assertAlmostEqual(res.wrist_crop_px_median, 165.0, places=3)
+        # Verify sharp frame won over blurry frame (high variance in selected crops)
+        self.assertGreater(float(np.std(res.crops_rgb[0])), 20.0)
+        self.assertGreater(float(np.std(res.crops_rgb[1])), 20.0)
+        # Verify +15% shift centered the marker at (48, 48) in crop 0
+        self.assertGreater(float(np.mean(res.crops_rgb[0, 46:50, 46:50, 2])), 200.0)
+
 
 if __name__ == "__main__":
     unittest.main()
