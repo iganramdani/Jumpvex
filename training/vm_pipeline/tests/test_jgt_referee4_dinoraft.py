@@ -74,6 +74,65 @@ class TestJgtReferee4DinoRaft(unittest.TestCase):
         self.assertGreaterEqual(t, 0.5)
         self.assertLessEqual(t, 3.0)
 
+    def test_decode_sampled_frames_timestamp_accumulator_fps_rates(self) -> None:
+        from unittest import mock
+        import cv2
+        import extract_jgt_sym108_raft_dino as sym_ex
+
+        class _FakeCap:
+            def __init__(self, fps: float, dur_s: float = 10.0) -> None:
+                self.fps = fps
+                self.total = int(round(fps * dur_s))
+                self.idx = -1
+                self.grab_calls = 0
+                self.retrieve_calls = 0
+                self._frame = np.zeros((64, 64, 3), dtype=np.uint8)
+                self._frame[:, :, 0] = 10   # B
+                self._frame[:, :, 1] = 20   # G
+                self._frame[:, :, 2] = 200  # R
+
+            def isOpened(self) -> bool:
+                return True
+
+            def get(self, prop: int) -> float:
+                if prop == cv2.CAP_PROP_FPS:
+                    return self.fps
+                return 0.0
+
+            def grab(self) -> bool:
+                self.idx += 1
+                self.grab_calls += 1
+                return self.idx < self.total
+
+            def retrieve(self) -> tuple[bool, np.ndarray]:
+                self.retrieve_calls += 1
+                return True, self._frame
+
+            def release(self) -> None:
+                pass
+
+        for src_fps in (24.0, 25.0, 30.0, 50.0, 60.0):
+            fake = _FakeCap(fps=src_fps, dur_s=10.0)
+            with mock.patch.object(cv2, "VideoCapture", return_value=fake):
+                r_frames, r_times, d_frames = sym_ex.decode_sampled_frames(
+                    pathlib.Path("dummy.mp4"),
+                    raft_fps=15.0,
+                    raft_size=256,
+                    dino_fps=5.0,
+                    dino_size=224,
+                )
+            # 10s @ 15 FPS -> ~150 RAFT frames, 5 FPS -> ~50 DINO frames (exact 150/50 on 30/50/60/25/24)
+            self.assertAlmostEqual(len(r_frames) / 10.0, 15.0, delta=0.5, msg=f"src_fps={src_fps}")
+            self.assertAlmostEqual(len(d_frames) / 10.0, 5.0, delta=0.3, msg=f"src_fps={src_fps}")
+            self.assertEqual(len(r_frames), len(r_times))
+            self.assertEqual(r_frames[0].shape, (256, 256, 3))
+            self.assertEqual(d_frames[0].shape, (224, 224, 3))
+            # Verify BGR->RGB conversion preserved R=200 at channel 0
+            self.assertEqual(int(r_frames[0][0, 0, 0]), 200)
+            self.assertEqual(int(r_frames[0][0, 0, 2]), 10)
+            # Verify grab/retrieve skipped unneeded frames (retrieve_calls < total)
+            self.assertLess(fake.retrieve_calls, fake.total)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -321,8 +321,11 @@ def decode_sampled_frames(
     if not math.isfinite(fps_v) or fps_v < 5.0 or fps_v > 240.0:
         fps_v = 30.0
 
-    raft_stride = max(1, int(round(fps_v / raft_fps)))
-    dino_stride = max(1, int(round(fps_v / dino_fps)))
+    raft_step_s = 1.0 / max(1e-3, float(raft_fps))
+    dino_step_s = 1.0 / max(1e-3, float(dino_fps))
+    next_raft_t = 0.0
+    next_dino_t = 0.0
+    eps = 1e-6
 
     raft_frames: list[np.ndarray] = []
     raft_times: list[float] = []
@@ -330,18 +333,26 @@ def decode_sampled_frames(
 
     fi = 0
     while True:
-        ok, bgr = cap.read()
-        if not ok or bgr is None:
+        if not cap.grab():
             break
-        need_r = (fi % raft_stride) == 0
-        need_d = (fi % dino_stride) == 0
+        t_s = fi / fps_v
+        need_r = (t_s + eps) >= next_raft_t
+        need_d = (t_s + eps) >= next_dino_t
         if need_r or need_d:
-            rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+            ok, bgr = cap.retrieve()
+            if not ok or bgr is None:
+                break
             if need_r:
-                raft_frames.append(cv2.resize(rgb, (raft_size, raft_size), interpolation=cv2.INTER_AREA))
-                raft_times.append(fi / fps_v)
+                bgr_r = cv2.resize(bgr, (raft_size, raft_size), interpolation=cv2.INTER_AREA)
+                raft_frames.append(cv2.cvtColor(bgr_r, cv2.COLOR_BGR2RGB))
+                raft_times.append(t_s)
+                while (t_s + eps) >= next_raft_t:
+                    next_raft_t += raft_step_s
             if need_d:
-                dino_frames.append(cv2.resize(rgb, (dino_size, dino_size), interpolation=cv2.INTER_AREA))
+                bgr_d = cv2.resize(bgr, (dino_size, dino_size), interpolation=cv2.INTER_AREA)
+                dino_frames.append(cv2.cvtColor(bgr_d, cv2.COLOR_BGR2RGB))
+                while (t_s + eps) >= next_dino_t:
+                    next_dino_t += dino_step_s
         fi += 1
     cap.release()
     return raft_frames, np.asarray(raft_times, dtype=np.float32), dino_frames
