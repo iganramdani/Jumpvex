@@ -72,6 +72,41 @@ class TestJgtReferee1Pose(unittest.TestCase):
             self.assertEqual(out["pred_rate_30hz"].shape, (61,))
             self.assertTrue(0.0 <= out["pose_prob"] <= 1.0)
 
+    def test_pixel_tsv_auto_normalizes_to_match_unit_tsv(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = pathlib.Path(td)
+            tsv_norm = tmp / "norm.tsv"
+            tsv_px = tmp / "px.tsv"
+            w, h = 720, 1280
+            lines_norm = ["# Jumpvex 17-landmark pose TSV\n"]
+            lines_px = ["# Jumpvex 17-landmark pose TSV\n"]
+            for i in range(60):
+                ts_ms = int(round(i * 1000.0 / 30.0))
+                y_off = 0.04 * np.sin(2.0 * np.pi * i / 12.0)
+                x_off = 0.02 * np.cos(2.0 * np.pi * i / 15.0)
+                toks_n = [f"{ts_ms}"]
+                toks_p = [f"{ts_ms}"]
+                for lm in ref1.JUMPVEX_17_LANDMARKS:
+                    base_x = 0.45 if "LEFT" in lm else (0.55 if "RIGHT" in lm else 0.50)
+                    base_y = 0.25 if "SHOULDER" in lm or lm == "NOSE" else (0.50 if "HIP" in lm else 0.80)
+                    nx = base_x + x_off
+                    ny = base_y + y_off
+                    toks_n.append(f"{lm}:{nx:.6f},{ny:.6f},0.950")
+                    toks_p.append(f"{lm}:{nx * w:.4f},{ny * h:.4f},0.950,0.00")
+                lines_norm.append("\t".join(toks_n) + "\n")
+                lines_px.append("\t".join(toks_p) + "\n")
+            tsv_norm.write_text("".join(lines_norm), encoding="utf-8")
+            tsv_px.write_text("".join(lines_px), encoding="utf-8")
+
+            f_norm = ref1.extract_clip_features_37ch(tsv_norm, wav_path=None, dur_s=2.0)
+            f_px = ref1.extract_clip_features_37ch(tsv_px, wav_path=None, dur_s=2.0, frame_size=(w, h))
+            np.testing.assert_allclose(f_px, f_norm, atol=1e-4, rtol=1e-4)
+            # Also confirm fallback when frame_size=None avoids 1,000x explosion (hip_y/ank_y stay near f_norm).
+            f_px_fallback = ref1.extract_clip_features_37ch(tsv_px, wav_path=None, dur_s=2.0)
+            self.assertTrue(np.all(np.isfinite(f_px_fallback)))
+            np.testing.assert_allclose(f_px_fallback[:, 0], f_norm[:, 0], atol=1e-2)
+            np.testing.assert_allclose(f_px_fallback[:, 2], f_norm[:, 2], atol=1e-2)
+
 
 if __name__ == "__main__":
     unittest.main()

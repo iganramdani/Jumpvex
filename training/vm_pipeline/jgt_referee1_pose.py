@@ -68,7 +68,11 @@ def smooth_deriv(arr: np.ndarray, dt: float, order: int = 1) -> np.ndarray:
     return np.nan_to_num(out, nan=0.0, posinf=0.0, neginf=0.0).astype(np.float32)
 
 
-def parse_tsv_to_30hz(tsv_path: pathlib.Path, n_frames: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+def parse_tsv_to_30hz(
+    tsv_path: pathlib.Path,
+    n_frames: int,
+    frame_size: tuple[int, int] | None = None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     ts_list: list[float] = []
     xs_list: list[np.ndarray] = []
     ys_list: list[np.ndarray] = []
@@ -122,6 +126,19 @@ def parse_tsv_to_30hz(tsv_path: pathlib.Path, n_frames: int) -> tuple[np.ndarray
         keep = np.ones(len(ts_arr), dtype=bool)
         keep[1:] = ts_arr[1:] > ts_arr[:-1] + 1e-6
         ts_arr, xs_arr, ys_arr, vs_arr = ts_arr[keep], xs_arr[keep], ys_arr[keep], vs_arr[keep]
+
+    # Auto-normalize raw pixel-space TSVs into [0, 1] while keeping normalized TSVs untouched.
+    max_x = float(np.max(np.abs(xs_arr))) if xs_arr.size > 0 else 0.0
+    max_y = float(np.max(np.abs(ys_arr))) if ys_arr.size > 0 else 0.0
+    if max(max_x, max_y) > 1.5:
+        if frame_size is not None and frame_size[0] > 0 and frame_size[1] > 0:
+            norm_w = float(frame_size[0])
+            norm_h = float(frame_size[1])
+        else:
+            norm_w = max_x if max_x > 1.5 else 1.0
+            norm_h = max_y if max_y > 1.5 else 1.0
+        xs_arr = xs_arr / norm_w
+        ys_arr = ys_arr / norm_h
 
     t_grid = np.arange(n_frames, dtype=np.float64) / TARGET_FPS
     x_out = np.zeros((n_frames, 17), np.float32)
@@ -252,6 +269,7 @@ def extract_clip_features_37ch(
     wav_path: pathlib.Path | None,
     dur_s: float,
     n_frames_override: int | None = None,
+    frame_size: tuple[int, int] | None = None,
 ) -> np.ndarray:
     """Extract 37-channel 30Hz features matching JGT-v13 Referee 1 training exactly."""
     n_frames = (
@@ -260,7 +278,7 @@ def extract_clip_features_37ch(
         else max(1, int(round(dur_s * TARGET_FPS)) + 1)
     )
     dt = 1.0 / TARGET_FPS
-    x, y, v = parse_tsv_to_30hz(tsv_path, n_frames)
+    x, y, v = parse_tsv_to_30hz(tsv_path, n_frames, frame_size=frame_size)
 
     hip_x = 0.5 * (x[:, LM_IDX["LEFT_HIP"]] + x[:, LM_IDX["RIGHT_HIP"]])
     hip_y_raw = -0.5 * (y[:, LM_IDX["LEFT_HIP"]] + y[:, LM_IDX["RIGHT_HIP"]])
