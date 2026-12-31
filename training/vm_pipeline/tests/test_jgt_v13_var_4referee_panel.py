@@ -23,6 +23,17 @@ from jgt_v13_var_4referee_panel import (
 class TestJgtV13Var4RefereePanel(unittest.TestCase):
     def setUp(self) -> None:
         self.cfg = load_4ref_config()
+        self.legacy_4ref_cfg = json.loads(json.dumps(self.cfg))
+        self.legacy_4ref_cfg["referees"]["ref2_eyes"]["base_weight"] = 0.27
+        self.legacy_4ref_cfg["referees"]["ref2_eyes"]["min_confidence_floor"] = 0.25
+        self.legacy_4ref_cfg["referees"]["ref2_eyes"]["use_topk_prob"] = False
+        self.legacy_4ref_cfg["referees"]["ref3_ears"]["base_weight"] = 0.08
+        self.legacy_4ref_cfg["ref2_temporal_consistency"]["enabled"] = True
+        self.legacy_4ref_cfg["supermajority_positive_rescue"]["enabled"] = True
+        self.legacy_4ref_cfg["ropeless_veto_guard"]["enabled"] = True
+        self.legacy_4ref_cfg["verdict_thresholds"]["gold_positive_min"] = 0.75
+        self.legacy_4ref_cfg["verdict_thresholds"]["gold_positive_pose_min"] = 0.0
+        self.legacy_4ref_cfg["verdict_thresholds"]["gold_hard_negative_max"] = 0.25
 
     def test_4ref_strong_positive_consensus(self) -> None:
         dec = evaluate_clip_4ref(
@@ -32,7 +43,7 @@ class TestJgtV13Var4RefereePanel(unittest.TestCase):
             whip_prob=0.82,
             audio_confidence=0.70,
             dinoraft_prob=0.95,
-            config=self.cfg,
+            config=self.legacy_4ref_cfg,
         )
         self.assertEqual(dec.verdict, "GOLD_POSITIVE")
         self.assertFalse(dec.ropeless_veto)
@@ -47,7 +58,7 @@ class TestJgtV13Var4RefereePanel(unittest.TestCase):
             whip_prob=0.10,
             audio_confidence=0.0,   # mute / BGM
             dinoraft_prob=0.06,     # Referee 4 confirms no rope
-            config=self.cfg,
+            config=self.legacy_4ref_cfg,
         )
         self.assertTrue(dec.ropeless_veto)
         self.assertEqual(dec.verdict, "GOLD_HARD_NEGATIVE")
@@ -62,7 +73,7 @@ class TestJgtV13Var4RefereePanel(unittest.TestCase):
             whip_prob=None,
             audio_confidence=0.0,
             dinoraft_prob=0.94,     # full-frame clearly sees rope arc
-            config=self.cfg,
+            config=self.legacy_4ref_cfg,
         )
         self.assertFalse(dec.ropeless_veto)
         self.assertNotEqual(dec.verdict, "GOLD_HARD_NEGATIVE")
@@ -129,7 +140,7 @@ class TestJgtV13Var4RefereePanel(unittest.TestCase):
             whip_prob=0.12,
             audio_confidence=0.80,
             dinoraft_prob=0.15,
-            config=self.cfg,
+            config=self.legacy_4ref_cfg,
         )
         inconsistent = evaluate_clip_4ref(
             pose_prob=0.10,
@@ -139,7 +150,7 @@ class TestJgtV13Var4RefereePanel(unittest.TestCase):
             whip_prob=0.12,
             audio_confidence=0.80,
             dinoraft_prob=0.15,
-            config=self.cfg,
+            config=self.legacy_4ref_cfg,
         )
         self.assertLess(inconsistent.eff_weights["eyes"], consistent.eff_weights["eyes"])
         self.assertLess(inconsistent.var_prob, consistent.var_prob)
@@ -153,7 +164,7 @@ class TestJgtV13Var4RefereePanel(unittest.TestCase):
             whip_prob=0.92,
             audio_confidence=0.80,
             dinoraft_prob=0.12,  # single referee miss pulls weighted average into quarantine
-            config=self.cfg,
+            config=self.legacy_4ref_cfg,
         )
         self.assertFalse(dec.ropeless_veto)
         self.assertEqual(dec.verdict, "GOLD_POSITIVE")
@@ -168,7 +179,7 @@ class TestJgtV13Var4RefereePanel(unittest.TestCase):
             whip_prob=0.40,
             audio_confidence=0.80,
             dinoraft_prob=0.20,
-            config=self.cfg,
+            config=self.legacy_4ref_cfg,
         )
         self.assertEqual(dec.verdict, "QUARANTINE")
         self.assertEqual(dec.reason, "ambiguous_or_referee_disagreement")
@@ -181,7 +192,7 @@ class TestJgtV13Var4RefereePanel(unittest.TestCase):
             whip_prob=0.20,
             audio_confidence=0.50,
             dinoraft_prob=0.10,
-            config=self.cfg,
+            config=self.legacy_4ref_cfg,
         )
         self.assertTrue(dec.ropeless_veto)
         self.assertEqual(dec.verdict, "GOLD_HARD_NEGATIVE")
@@ -211,7 +222,7 @@ class TestJgtV13Var4RefereePanel(unittest.TestCase):
             whip_prob=0.947,
             audio_confidence=1.0,
             dinoraft_prob=0.947,
-            config=self.cfg,
+            config=self.legacy_4ref_cfg,
         )
         self.assertEqual(dec.verdict, "QUARANTINE")
         self.assertEqual(dec.reason, "supermajority_blocked_by_vision_floor")
@@ -225,10 +236,90 @@ class TestJgtV13Var4RefereePanel(unittest.TestCase):
             whip_prob=0.953,
             audio_confidence=1.0,
             dinoraft_prob=0.034,
-            config=self.cfg,
+            config=self.legacy_4ref_cfg,
         )
         self.assertEqual(dec.verdict, "QUARANTINE")
         self.assertEqual(dec.reason, "supermajority_blocked_by_vision_floor")
+
+
+    def test_3ref_topk_default_config_ignores_ref3_audio_and_uses_topk(self) -> None:
+        # Group B real skipping witness: occluded mean handle_prob (0.171), clear topk (0.271),
+        # noisy/low Ref 3 audio must have zero effect (w3 = 0.0).
+        dec = evaluate_clip_4ref(
+            pose_prob=1.000,
+            handle_prob=0.171,
+            handle_topk_prob=0.271,
+            scale_confidence=0.80,
+            whip_prob=0.0,
+            audio_confidence=1.0,
+            dinoraft_prob=0.969,
+            config=self.cfg,
+            require_mandatory_referees=True,
+        )
+        self.assertEqual(dec.verdict, "GOLD_POSITIVE")
+        self.assertEqual(dec.reason, "high_confidence_3ref_topk_consensus_positive")
+        self.assertEqual(dec.active_referees, 3)
+        self.assertEqual(dec.eff_weights["ears"], 0.0)
+        self.assertAlmostEqual(dec.var_prob, 0.35 * 1.0 + 0.35 * 0.271 + 0.30 * 0.969, places=5)
+
+    def test_3ref_topk_pose_temporal_floor_blocks_capcut_slowmo_poison(self) -> None:
+        # Group A CapCut/slowmo witness: Ref 1 Pose fails (0.278 < 0.50) even though R2/R4 are high.
+        dec = evaluate_clip_4ref(
+            pose_prob=0.278,
+            handle_prob=0.993,
+            handle_topk_prob=0.996,
+            scale_confidence=1.0,
+            whip_prob=0.980,
+            audio_confidence=1.0,
+            dinoraft_prob=0.978,
+            config=self.cfg,
+            require_mandatory_referees=True,
+        )
+        self.assertEqual(dec.verdict, "QUARANTINE")
+        self.assertEqual(dec.reason, "positive_blocked_by_pose_temporal_floor")
+
+    def test_3ref_topk_blocks_boxing_plyo_false_positive(self) -> None:
+        # Boxing/plyo hard negative witness (23thboxing): high R1/R4 but low R2_topk -> QUARANTINE.
+        dec = evaluate_clip_4ref(
+            pose_prob=0.961,
+            handle_prob=0.184,
+            handle_topk_prob=0.248,
+            scale_confidence=0.90,
+            whip_prob=0.911,
+            audio_confidence=1.0,
+            dinoraft_prob=0.947,
+            config=self.cfg,
+            require_mandatory_referees=True,
+        )
+        self.assertEqual(dec.verdict, "QUARANTINE")
+        self.assertLess(dec.var_prob, 0.72)
+
+    def test_3ref_topk_hard_negative_cutoff_024(self) -> None:
+        hn = evaluate_clip_4ref(
+            pose_prob=0.0,
+            handle_prob=0.10,
+            handle_topk_prob=0.20,
+            scale_confidence=0.9,
+            whip_prob=0.99,
+            audio_confidence=1.0,
+            dinoraft_prob=0.50,
+            config=self.cfg,
+        )
+        self.assertEqual(hn.verdict, "GOLD_HARD_NEGATIVE")
+        self.assertEqual(hn.reason, "high_confidence_3ref_topk_consensus_negative")
+        self.assertLessEqual(hn.var_prob, 0.24)
+
+        borderline = evaluate_clip_4ref(
+            pose_prob=0.0,
+            handle_prob=0.10,
+            handle_topk_prob=0.30,
+            scale_confidence=0.9,
+            whip_prob=0.0,
+            audio_confidence=1.0,
+            dinoraft_prob=0.50,
+            config=self.cfg,
+        )
+        self.assertEqual(borderline.verdict, "QUARANTINE")
 
 
 class TestJgtReferee3AudioWhip(unittest.TestCase):

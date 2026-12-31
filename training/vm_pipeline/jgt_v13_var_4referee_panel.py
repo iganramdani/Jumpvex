@@ -68,7 +68,13 @@ def evaluate_clip_4ref(
     has_dr = dinoraft_prob is not None and math.isfinite(float(dinoraft_prob))
 
     p_pose = _clip01(pose_prob) if has_pose else 0.5
-    p_eyes = _clip01(handle_prob) if has_eyes else 0.5
+    use_topk_eyes = bool(refs["ref2_eyes"].get("use_topk_prob", False))
+    has_eyes_topk = handle_topk_prob is not None and math.isfinite(float(handle_topk_prob))
+    p_eyes = (
+        _clip01(handle_topk_prob)
+        if (use_topk_eyes and has_eyes_topk)
+        else (_clip01(handle_prob) if has_eyes else 0.5)
+    )
     c_eyes = _clip01(scale_confidence, default=0.5)
     tc_cfg = cfg.get("ref2_temporal_consistency", {})
     if (
@@ -96,7 +102,7 @@ def evaluate_clip_4ref(
     w_dr = float(refs["ref4_dinoraft"]["base_weight"]) if has_dr else 0.0
 
     total_w = w_pose + w_eyes + w_ears + w_dr
-    active_refs = int(has_pose) + int(has_eyes) + int(has_ears and c_ears > 0.0) + int(has_dr)
+    active_refs = int(w_pose > 0.0) + int(w_eyes > 0.0) + int(w_ears > 0.0) + int(w_dr > 0.0)
     if total_w <= 1e-9:
         return Var4Decision(
             var_prob=0.5,
@@ -169,17 +175,30 @@ def evaluate_clip_4ref(
 
     final_prob = min(raw_prob, float(veto_cfg["veto_cap_prob"])) if ropeless_veto else raw_prob
     gold_pos_min = float(thr_cfg["gold_positive_min"])
+    gold_pos_pose_min = float(thr_cfg.get("gold_positive_pose_min", 0.0))
     gold_neg_max = float(thr_cfg["gold_hard_negative_max"])
 
     if ropeless_veto:
         verdict = "GOLD_HARD_NEGATIVE"
         reason = veto_reason
     elif final_prob >= gold_pos_min:
-        verdict = "GOLD_POSITIVE"
-        reason = "high_confidence_4ref_consensus_positive"
+        if has_pose and p_pose < gold_pos_pose_min:
+            verdict = "QUARANTINE"
+            reason = "positive_blocked_by_pose_temporal_floor"
+        else:
+            verdict = "GOLD_POSITIVE"
+            reason = (
+                "high_confidence_3ref_topk_consensus_positive"
+                if (use_topk_eyes and w_ears <= 0.0)
+                else "high_confidence_4ref_consensus_positive"
+            )
     elif final_prob <= gold_neg_max:
         verdict = "GOLD_HARD_NEGATIVE"
-        reason = "high_confidence_4ref_consensus_negative"
+        reason = (
+            "high_confidence_3ref_topk_consensus_negative"
+            if (use_topk_eyes and w_ears <= 0.0)
+            else "high_confidence_4ref_consensus_negative"
+        )
     else:
         sm_cfg = cfg.get("supermajority_positive_rescue", {})
         strong_pos_votes = (

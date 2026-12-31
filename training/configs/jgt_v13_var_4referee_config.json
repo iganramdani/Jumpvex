@@ -1,6 +1,6 @@
 {
-  "version": "jgt_v13_var_4referee_panel_v2",
-  "description": "Single Source of Truth configuration for Jumpvex JGT-v13 Full 4-Referee Cloud VAR Panel v2 (Pose + Wrist-Crop Handle Eyes with Temporal-Consistency Weighting + Audio Whip Ears + Full-Frame DINOv2+RAFT Wide Vision + 3-of-4 Supermajority Positive Rescue).",
+  "version": "jgt_v13_var_3ref_topk_v3",
+  "description": "Single Source of Truth configuration for Jumpvex JGT-v13 Cloud VAR 3-Ref TopK Panel v3 (Ref 1 Pose 35% + Ref 2 Wrist-Crop Handle Top-K 35% + Ref 4 Full-Frame DINOv2+RAFT 30%; Ref 3 Audio retired w3=0.0; Pose temporal floor >= 0.50 blocking CapCut/slowmo edits; Pos >= 0.72, HN <= 0.24).",
   "referees": {
     "ref1_pose": {
       "name": "JGT-v13 Pose & Symmetry (37-ch)",
@@ -9,15 +9,16 @@
       "base_weight": 0.35
     },
     "ref2_eyes": {
-      "name": "JGT-v13 Referee 2 v2 Wrist-Crop Handle (MobileNetV3-Small)",
-      "verified_pooled_oof_auroc": 0.956882,
-      "base_weight": 0.27,
-      "min_confidence_floor": 0.25
+      "name": "JGT-v13 Referee 2 v4 Wrist-Crop Handle (EMOv2-5M, Top-K)",
+      "verified_pooled_oof_auroc": 0.99493,
+      "base_weight": 0.35,
+      "min_confidence_floor": 1.0,
+      "use_topk_prob": true
     },
     "ref3_ears": {
-      "name": "JGT-v13 Referee 3 Audio Whip & Slap (Log-Mel CNN)",
+      "name": "JGT-v13 Referee 3 Audio Whip & Slap (Log-Mel CNN, Retired from Consensus)",
       "verified_pooled_oof_auroc": 0.8045,
-      "base_weight": 0.08,
+      "base_weight": 0.0,
       "min_confidence_floor": 0.0
     },
     "ref4_dinoraft": {
@@ -28,12 +29,12 @@
     }
   },
   "ref2_temporal_consistency": {
-    "enabled": true,
+    "enabled": false,
     "min_scale_floor": 0.35,
     "gap_penalty_slope": 2.0
   },
   "supermajority_positive_rescue": {
-    "enabled": true,
+    "enabled": false,
     "min_strong_votes": 3,
     "pose_min": 0.85,
     "eyes_min": 0.85,
@@ -44,7 +45,7 @@
     "dinoraft_veto_floor": 0.05
   },
   "ropeless_veto_guard": {
-    "enabled": true,
+    "enabled": false,
     "eyes_scale_confidence_min": 0.7,
     "eyes_handle_prob_max": 0.15,
     "dual_vision_eyes_max": 0.25,
@@ -55,7 +56,8 @@
     "veto_cap_prob": 0.2
   },
   "verdict_thresholds": {
-    "gold_positive_min": 0.75,
-    "gold_hard_negative_max": 0.25
+    "gold_positive_min": 0.72,
+    "gold_positive_pose_min": 0.5,
+    "gold_hard_negative_max": 0.24
   }
 }
