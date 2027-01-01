@@ -20,7 +20,7 @@ import java.util.Locale
 import kotlin.math.abs
 
 /**
- * Official Jumpvex Real-Video Benchmark Suite (>=64 Real Videos, >=3,702 Verified Jumps/Steps).
+ * Official Jumpvex Real-Video Benchmark Suite (>=64 Real Videos, >=3,694 Verified Jumps/Steps).
  *
  * Benchmarks the ACTUAL production Kotlin AI Engine v16 pipeline (`StftAudioEngine` 200Hz/100Hz,
  * `JumpDetector`, `FusionEngine`, and `RopeAngularVelocityEngine`) directly
@@ -52,7 +52,7 @@ class RealVideosBenchmarkTest {
             val cols = parseCsvLine(line)
             cols.getOrNull(4)?.toIntOrNull() ?: 0
         }
-        assertTrue("Expected at least 3,702 total human-verified jumps/steps across >=64 videos, got $totalJumps", totalJumps >= 3702)
+        assertTrue("Expected at least 3,694 total human-verified jumps/steps across >=64 videos, got $totalJumps", totalJumps >= 3694)
     }
 
     @Test

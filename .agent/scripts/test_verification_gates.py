@@ -325,9 +325,14 @@ class TestVerificationGates(unittest.TestCase):
             bad_rs.write_text("// bad\n", encoding="utf-8")
             bad_py = root / "training/vm_pipeline/jvf9_extractor.py"
             bad_py.write_text("# bad\n", encoding="utf-8")
-            # Allowlisted ui/ file passes; new ui/ file referencing JumpvexNativeBridge must fail
+            # Strict zero-exception ui/ guard: no ui/ file may reference JumpvexNativeBridge
+            self.assertEqual(verify_schema_parity.TEMP_UI_NATIVE_BRIDGE_ALLOWLIST, set())
             ui_root = root / "app/src/main/java/com/jumpropeai/ui"
             ui_root.mkdir(parents=True)
+            (ui_root / "CleanScreen.kt").write_text(
+                "import com.jumpropeai.ai.signal.KinematicSignalExtractor\n",
+                encoding="utf-8",
+            )
             (ui_root / "JumpRopeViewModel.kt").write_text(
                 "import com.jumpropeai.nativebridge.JumpvexNativeBridge\n",
                 encoding="utf-8",
@@ -341,7 +346,8 @@ class TestVerificationGates(unittest.TestCase):
             self.assertNotIn("train_v20.py", joined)
             self.assertIn("features_v10.rs", joined)
             self.assertIn("jvf9_extractor.py", joined)
-            self.assertNotIn("JumpRopeViewModel.kt", joined)
+            self.assertNotIn("CleanScreen.kt", joined)
+            self.assertIn("JumpRopeViewModel.kt", joined)
             self.assertIn("NewHudScreen.kt", joined)
 
 if __name__ == "__main__":
