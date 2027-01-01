@@ -172,9 +172,7 @@ dependencies {
     implementation("androidx.camera:camera-lifecycle:$cameraxVersion")
     implementation("androidx.camera:camera-view:$cameraxVersion")
 
-    // AI Engine v18.1: Hybrid Pose Backbone (ML Kit Fast NV21 for Live/Studio Fast + MediaPipe Full 9 MB for Heavy VAR)
-    implementation("com.google.mlkit:pose-detection:18.0.0-beta5")
-    implementation("com.google.mediapipe:tasks-vision:0.10.14")
+    // Unified Halpe26 RTMPose-t & Studio Temporal ONNX Runtime backbone
     val onnxRuntimeVersion = "1.19.2"
     implementation("com.microsoft.onnxruntime:onnxruntime-android:$onnxRuntimeVersion")
     testImplementation("com.microsoft.onnxruntime:onnxruntime:$onnxRuntimeVersion")

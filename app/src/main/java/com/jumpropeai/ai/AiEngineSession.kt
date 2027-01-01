@@ -101,7 +101,7 @@ class AiEngineSession(
 
     /**
      * Video Studio batch entry point (`ExecutionTier.STUDIO_MAX_ACCURACY`).
-     * Caller MUST close `StudioPoseProvider` BEFORE invoking this with `StudioOnnxTemporalCore`.
+     * Caller MUST close `RtmPoseOnnxProvider` BEFORE invoking this with `StudioOnnxTemporalCore`.
      */
     fun analyzeStudioSequence(
         poses: List<PoseFrame>,

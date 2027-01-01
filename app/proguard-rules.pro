@@ -1,21 +1,5 @@
-# Keep ML Kit Pose Fast JNI bindings (AI Engine v18.1 Live + Studio Fast)
--keep class com.google.mlkit.** { *; }
--keep class com.google.android.gms.internal.mlkit_vision_pose_common.** { *; }
--keep class com.google.android.gms.internal.mlkit_vision_pose_default.** { *; }
--keep class com.google.android.libraries.vision.** { *; }
--dontwarn com.google.mlkit.**
-
-# Keep MediaPipe Tasks Vision, Flogger (required by Graph.<clinit> stack walker), Protobuf & ONNX Runtime JNI bindings
+# Keep ONNX Runtime JNI bindings & stack-trace attributes
 -keepattributes SourceFile,LineNumberTable
--keep class com.google.common.flogger.** { *; }
--dontwarn com.google.common.flogger.**
--keep class com.google.protobuf.** { *; }
--dontwarn com.google.protobuf.**
--keep class com.google.mediapipe.** { *; }
--dontwarn com.google.mediapipe.**
--dontwarn javax.lang.model.**
--dontwarn com.google.auto.value.**
--dontwarn autovalue.shaded.**
 -keep class ai.onnxruntime.** { *; }
 -dontwarn ai.onnxruntime.**
 

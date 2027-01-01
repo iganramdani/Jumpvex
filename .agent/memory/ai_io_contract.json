@@ -546,7 +546,6 @@
     "jgt_v13_referee3.onnx",
     "live_causal_tcn_v7.jvxmodel",
     "live_causal_v18.jvxmodel",
-    "pose_landmarker_full.task",
     "studio_temporal_v18.onnx",
     "var_bitemporal_v7.jvxmodel"
   ]

@@ -14,7 +14,7 @@ import kotlin.math.min
  * AI Engine v20/v21 — Ephemeral Video Studio Bidirectional `ONNX Runtime` Temporal Core.
  *
  * Lifecycle & Memory Invariants:
- * - Instantiated strictly AFTER `StudioPoseProvider.close()` so MediaPipe and ONNX Runtime native
+ * - Instantiated strictly AFTER `RtmPoseOnnxProvider.close()` so pose and temporal ONNX Runtime native
  *   buffers never coexist in RAM on 3–4 GB Helio G85 devices.
  * - Executes `studio_temporal_v20.onnx` (24-ch JVF8) or legacy `studio_temporal_v18.onnx` (20-ch)
  *   in fixed 30-second chunked overlap-add windows (`2s` overlap), keeping peak activation RAM `O(1)`
