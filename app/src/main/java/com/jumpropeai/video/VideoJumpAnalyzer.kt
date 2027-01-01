@@ -2375,11 +2375,25 @@ class VideoJumpAnalyzer(private val context: Context) {
                                     chunkResults = collected
                                 } catch (t: Throwable) {
                                     cancelledAtomic.set(true)
-                                    for (f in futures) runCatching { f.cancel(true) }
+                                    val recycledBitmaps = HashSet<Bitmap>()
                                     for (res in collected) {
                                         res.previewBitmap?.let { bmp ->
-                                            runCatching { if (!bmp.isRecycled) bmp.recycle() }
+                                            if (recycledBitmaps.add(bmp)) {
+                                                runCatching { if (!bmp.isRecycled) bmp.recycle() }
+                                            }
                                         }
+                                    }
+                                    for (f in futures) {
+                                        if (f.isDone && !f.isCancelled) {
+                                            runCatching { f.get().previewBitmap }
+                                                .getOrNull()
+                                                ?.let { bmp ->
+                                                    if (recycledBitmaps.add(bmp)) {
+                                                        runCatching { if (!bmp.isRecycled) bmp.recycle() }
+                                                    }
+                                                }
+                                        }
+                                        runCatching { f.cancel(true) }
                                     }
                                     throw t
                                 }
@@ -4475,7 +4489,6 @@ class VideoJumpAnalyzer(private val context: Context) {
 
             val stftEngine = StftAudioEngine()
             var firstAudioPtsMs: Long? = null
-            var lastAudioPtsMs = 0L
             var streamSession: StftAudioEngine.StreamingOfflineSession? = null
             val accumulatedFlux = ArrayList<FluxSample>()
             var monoChunk = FloatArray(8192)
@@ -4516,7 +4529,8 @@ class VideoJumpAnalyzer(private val context: Context) {
                             }
                             sampleRate = newSr
                             maxFramesCap = sampleRate.toLong() * 7200L
-                            firstAudioPtsMs = if (totalMonoFrames > 0L) lastAudioPtsMs else null
+                            // Reset to null so the first post-format-change buffer supplies its real PTS.
+                            firstAudioPtsMs = null
                             streamSession = null
                         }
                     }
@@ -4531,7 +4545,6 @@ class VideoJumpAnalyzer(private val context: Context) {
                     val outBuf = activeCodec.getOutputBuffer(outIdx)
                     if (outBuf != null && bufferInfo.size > 0) {
                         val ptsMs = (bufferInfo.presentationTimeUs / 1000L).coerceAtLeast(0L)
-                        lastAudioPtsMs = ptsMs
                         if (firstAudioPtsMs == null) {
                             firstAudioPtsMs = ptsMs
                         }
@@ -4784,14 +4797,15 @@ class VideoJumpAnalyzer(private val context: Context) {
         ) {
             val safeCropLeft = (cropLeft.coerceIn(0, (srcWidth - 2).coerceAtLeast(0)) and 1.inv())
             val safeCropTop = (cropTop.coerceIn(0, (srcHeight - 2).coerceAtLeast(0)) and 1.inv())
-            val availW = (srcWidth - safeCropLeft).coerceAtLeast(0)
-            val availH = (srcHeight - safeCropTop).coerceAtLeast(0)
-            val width = (outW.coerceIn(0, availW) and 1.inv())
-            val height = (outH.coerceIn(0, availH) and 1.inv())
+            val width = (outW.coerceIn(0, srcWidth) and 1.inv())
+            val height = (outH.coerceIn(0, srcHeight) and 1.inv())
             if (width < 2 || height < 2) return
             val needed = width * height * 3 / 2
             if (out.size < needed) return
 
+            val availW = (srcWidth - safeCropLeft).coerceAtLeast(0)
+            val availH = (srcHeight - safeCropTop).coerceAtLeast(0)
+            val copyW = minOf(width, availW)
             val yLimit = yBuf.limit()
             var pos = 0
             if (safeCropLeft == 0 && safeCropTop == 0 &&
@@ -4802,14 +4816,22 @@ class VideoJumpAnalyzer(private val context: Context) {
                 pos = width * height
             } else {
                 for (row in 0 until height) {
+                    if (row >= availH) {
+                        java.util.Arrays.fill(out, pos, pos + width, 0.toByte())
+                        pos += width
+                        continue
+                    }
                     val rowStart = (safeCropTop + row) * yRowStride + safeCropLeft * yPixelStride
-                    if (yPixelStride == 1 && rowStart >= 0 && rowStart + width <= yLimit) {
+                    if (yPixelStride == 1 && rowStart >= 0 && rowStart + copyW <= yLimit) {
                         yBuf.position(rowStart)
-                        yBuf.get(out, pos, width)
+                        yBuf.get(out, pos, copyW)
+                        if (copyW < width) {
+                            java.util.Arrays.fill(out, pos + copyW, pos + width, 0.toByte())
+                        }
                         pos += width
                     } else {
                         for (col in 0 until width) {
-                            val idx = rowStart + col * yPixelStride
+                            val idx = if (col < availW) rowStart + col * yPixelStride else -1
                             out[pos++] = if (idx in 0 until yLimit) yBuf.get(idx) else 0
                         }
                     }
@@ -4822,15 +4844,22 @@ class VideoJumpAnalyzer(private val context: Context) {
             val chromaW = width / 2
             val chromaCropLeft = safeCropLeft / 2
             val chromaCropTop = safeCropTop / 2
+            val availChromaW = availW / 2
+            val availChromaH = availH / 2
             val vLimit = vBuf.limit()
             val uLimit = uBuf.limit()
             for (row in 0 until chromaH) {
+                if (row >= availChromaH) {
+                    java.util.Arrays.fill(out, pos, pos + chromaW * 2, 128.toByte())
+                    pos += chromaW * 2
+                    continue
+                }
                 val srcChromaRow = chromaCropTop + row
                 val vRowStart = srcChromaRow * vRowStride + chromaCropLeft * vPixelStride
                 val uRowStart = srcChromaRow * uRowStride + chromaCropLeft * uPixelStride
                 for (col in 0 until chromaW) {
-                    val vIdx = vRowStart + col * vPixelStride
-                    val uIdx = uRowStart + col * uPixelStride
+                    val vIdx = if (col < availChromaW) vRowStart + col * vPixelStride else -1
+                    val uIdx = if (col < availChromaW) uRowStart + col * uPixelStride else -1
                     out[pos++] = if (vIdx in 0 until vLimit) vBuf.get(vIdx) else 128.toByte()
                     out[pos++] = if (uIdx in 0 until uLimit) uBuf.get(uIdx) else 128.toByte()
                 }

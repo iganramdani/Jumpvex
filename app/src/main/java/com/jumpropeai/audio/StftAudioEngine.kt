@@ -310,6 +310,7 @@ class StftAudioEngine(
             activeRecorder = recorder
             recordThread = Thread({
                 runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO) }
+                var errorCodeToReport = 0
                 try {
                     synchronized(captureWorkerLock) {
                         if (!captureGeneration.isCurrent(generation)) {
@@ -416,12 +417,13 @@ class StftAudioEngine(
                             runCatching { recorder.release() }
                         }
                         if (terminalErrorCode != 0 && captureGeneration.isCurrent(generation)) {
-                            runCatching { liveOnCaptureError?.invoke(terminalErrorCode) }
+                            errorCodeToReport = terminalErrorCode
                         }
                     }
                 } finally {
-                    synchronized(this@StftAudioEngine) {
-                        if (captureGeneration.isCurrent(generation)) {
+                    val shouldReport = synchronized(this@StftAudioEngine) {
+                        val isCurrent = captureGeneration.isCurrent(generation)
+                        if (isCurrent) {
                             captureGeneration.stop()
                             isRecording.set(false)
                             activeRecorder = null
@@ -432,6 +434,10 @@ class StftAudioEngine(
                         if (drainingThread === Thread.currentThread()) {
                             drainingThread = null
                         }
+                        isCurrent && errorCodeToReport != 0
+                    }
+                    if (shouldReport) {
+                        runCatching { liveOnCaptureError?.invoke(errorCodeToReport) }
                     }
                 }
             }, "JumpRopeAudioSTFT").apply {

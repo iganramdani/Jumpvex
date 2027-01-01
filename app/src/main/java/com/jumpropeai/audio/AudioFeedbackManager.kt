@@ -418,20 +418,27 @@ class AudioFeedbackManager(context: Context) {
 
     private fun dispatchSpeakUnlocked(engine: TextToSpeech, text: String, utteranceId: String): Boolean {
         if (!isTtsReady || released.get()) {
-            synchronized(coachLock) { clearSpeechStateLocked(utteranceId) }
-            return false
+            val shouldAbandon = synchronized(coachLock) {
+                clearSpeechStateLocked(utteranceId)
+                shouldAbandonFocusAfterFailedDispatch(released.get(), isSpeaking)
+            }
+            return !shouldAbandon
         }
         requestTransientDuckFocus()
-        val stillCurrent = synchronized(coachLock) {
-            !released.get() && isTtsReady && activeUtteranceId == utteranceId
+        val (stillCurrent, shouldAbandonIfStale) = synchronized(coachLock) {
+            val current = !released.get() && isTtsReady && activeUtteranceId == utteranceId
+            current to shouldAbandonFocusAfterFailedDispatch(released.get(), isSpeaking)
         }
-        if (!stillCurrent) return false
+        if (!stillCurrent) return !shouldAbandonIfStale
         val result = runCatching {
             engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
         }.getOrDefault(TextToSpeech.ERROR)
         if (result != TextToSpeech.SUCCESS) {
-            synchronized(coachLock) { clearSpeechStateLocked(utteranceId) }
-            return false
+            val shouldAbandon = synchronized(coachLock) {
+                clearSpeechStateLocked(utteranceId)
+                shouldAbandonFocusAfterFailedDispatch(released.get(), isSpeaking)
+            }
+            return !shouldAbandon
         }
         return true
     }
@@ -504,5 +511,10 @@ class AudioFeedbackManager(context: Context) {
         private const val TRIP_COOLDOWN_MS = 3_500L
         private const val PENDING_CUE_TTL_MS = 2_500L
         private const val SPEECH_WATCHDOG_MS = 12_000L
+
+        internal fun shouldAbandonFocusAfterFailedDispatch(
+            isReleased: Boolean,
+            isSpeakingNow: Boolean
+        ): Boolean = isReleased || !isSpeakingNow
     }
 }

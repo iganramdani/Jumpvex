@@ -412,4 +412,82 @@ class Wave3AuditRegressionTest {
         assertEquals(230.toByte(), out[uvOffset + 6])
         assertEquals(77.toByte(), out[uvOffset + 7])
     }
+
+    @Test
+    fun wave3Audit_nonZeroCropLeftTopPreservesExactOutWxOutHStrideAndUvOffset() {
+        val srcW = 6
+        val srcH = 6
+        val outW = 6
+        val outH = 6
+        val yBytes = ByteArray(srcW * srcH) { idx -> (idx + 10).toByte() }
+        val chromaW = srcW / 2
+        val chromaH = srcH / 2
+        val vBytes = ByteArray(chromaW * chromaH) { idx -> (150 + idx).toByte() }
+        val uBytes = ByteArray(chromaW * chromaH) { idx -> (50 + idx).toByte() }
+        val out = ByteArray(outW * outH * 3 / 2) { 0x7F.toByte() }
+
+        VideoJumpAnalyzer.copyYuv420PlanesToNv21(
+            srcWidth = srcW,
+            srcHeight = srcH,
+            outW = outW,
+            outH = outH,
+            yBuf = ByteBuffer.wrap(yBytes),
+            yRowStride = srcW,
+            yPixelStride = 1,
+            uBuf = ByteBuffer.wrap(uBytes),
+            uRowStride = chromaW,
+            uPixelStride = 1,
+            vBuf = ByteBuffer.wrap(vBytes),
+            vRowStride = chromaW,
+            vPixelStride = 1,
+            out = out,
+            cropLeft = 2,
+            cropTop = 2
+        )
+
+        // Row 0 of output must come from src row 2, cols 2..5 followed by 0 padding at cols 4..5
+        assertEquals(yBytes[2 * srcW + 2], out[0])
+        assertEquals(yBytes[2 * srcW + 5], out[3])
+        assertEquals(0.toByte(), out[4])
+        assertEquals(0.toByte(), out[5])
+        // Padded bottom rows (rows 4..5) must be zeroed, not overwritten by UV plane
+        assertEquals(0.toByte(), out[4 * outW + 0])
+        assertEquals(0.toByte(), out[5 * outW + 5])
+
+        // UV plane MUST start at exact outW * outH = 36 (previously started at 4*4 = 16!)
+        val uvBase = outW * outH
+        // Output chroma (0,0) maps to src chroma (1,1) -> index 1 * 3 + 1 = 4
+        assertEquals(vBytes[4], out[uvBase + 0])
+        assertEquals(uBytes[4], out[uvBase + 1])
+        // Output chroma (0,1) maps to src chroma (1,2) -> index 5
+        assertEquals(vBytes[5], out[uvBase + 2])
+        assertEquals(uBytes[5], out[uvBase + 3])
+        // Output chroma (0,2) is out of availChromaW -> padded to neutral 128
+        assertEquals(128.toByte(), out[uvBase + 4])
+        assertEquals(128.toByte(), out[uvBase + 5])
+        // Output chroma row 2 is out of availChromaH -> padded to neutral 128
+        assertEquals(128.toByte(), out[uvBase + 2 * (outW / 2) * 2])
+    }
+
+    @Test
+    fun wave3Audit_audioFeedbackDoesNotAbandonFocusWhenPreemptedByActiveUtterance() {
+        assertFalse(
+            com.jumpropeai.audio.AudioFeedbackManager.shouldAbandonFocusAfterFailedDispatch(
+                isReleased = false,
+                isSpeakingNow = true
+            )
+        )
+        assertTrue(
+            com.jumpropeai.audio.AudioFeedbackManager.shouldAbandonFocusAfterFailedDispatch(
+                isReleased = false,
+                isSpeakingNow = false
+            )
+        )
+        assertTrue(
+            com.jumpropeai.audio.AudioFeedbackManager.shouldAbandonFocusAfterFailedDispatch(
+                isReleased = true,
+                isSpeakingNow = true
+            )
+        )
+    }
 }
