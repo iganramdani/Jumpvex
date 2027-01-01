@@ -785,6 +785,52 @@ class RtmPoseOnnxProvider(
         return direct
     }
 
+    private fun fillUprightArgbDirectFromNv21(
+        nv21: ByteArray,
+        rawW: Int,
+        rawH: Int,
+        effW: Int,
+        effH: Int,
+        normRot: Int
+    ): ByteBuffer? {
+        if (rawW <= 0 || rawH <= 0 || effW <= 0 || effH <= 0) return null
+        val yPlaneSize = rawW * rawH
+        if (yPlaneSize != effW * effH || nv21.size < yPlaneSize + (yPlaneSize ushr 1)) return null
+        val direct = acquireUprightArgbDirect(effW * effH)
+        val nvLen = nv21.size
+        for (row in 0 until effH) {
+            val rowBase = row * effW
+            for (col in 0 until effW) {
+                val srcRow: Int
+                val srcCol: Int
+                when (normRot) {
+                    90 -> {
+                        srcRow = effW - 1 - col
+                        srcCol = row
+                    }
+                    180 -> {
+                        srcRow = effH - 1 - row
+                        srcCol = effW - 1 - col
+                    }
+                    270 -> {
+                        srcRow = col
+                        srcCol = effH - 1 - row
+                    }
+                    else -> {
+                        srcRow = row
+                        srcCol = col
+                    }
+                }
+                val yVal = nv21[srcRow * rawW + srcCol].toInt() and 0xFF
+                val uvOff = yPlaneSize + (srcRow ushr 1) * rawW + (srcCol and 1.inv())
+                val vVal = if (uvOff in 0 until nvLen) (nv21[uvOff].toInt() and 0xFF) else 128
+                val uVal = if (uvOff + 1 in 0 until nvLen) (nv21[uvOff + 1].toInt() and 0xFF) else 128
+                direct.putInt((rowBase + col) * 4, yuvToArgb(yVal, uVal, vVal))
+            }
+        }
+        return direct
+    }
+
     private fun detectHalpe26Locked(
         ortEnv: OrtEnvironment,
         ortSession: OrtSession,

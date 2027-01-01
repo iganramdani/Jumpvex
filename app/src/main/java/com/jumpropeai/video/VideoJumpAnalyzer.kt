@@ -2858,7 +2858,12 @@ class VideoJumpAnalyzer(private val context: Context) {
                 var outputDone = false
                 var lastProcessedMs = -1000L
 
-                val idleGate = IdleFrameGate()
+                val idleGate = IdleFrameGate(
+                    hadAudio = hadAudio,
+                    enabled = true,
+                    postRollCooldownMs = STUDIO_IDLE_POST_ROLL_COOLDOWN_MS,
+                    visualWakeThresholdOverride = if (hadAudio) STUDIO_IDLE_VISUAL_WAKE_AUDIO else STUDIO_IDLE_VISUAL_WAKE_MUTED
+                )
                 val nv21Buffers = arrayOfNulls<ByteArray>(2)
                 var nv21Slot = 0
                 var yRowScratch: ByteArray? = null
