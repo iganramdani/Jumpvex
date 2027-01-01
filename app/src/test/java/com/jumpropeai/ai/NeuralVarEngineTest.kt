@@ -270,9 +270,9 @@ class NeuralVarEngineTest {
         val cases = listOf(
             Triple(480, 640, 1),    // 480p -> 1x (no downsample)
             Triple(720, 1280, 2),   // 720p -> 2x (360x640)
-            Triple(1080, 1920, 2),  // 1080p -> 2x (540x960)
-            Triple(1920, 1080, 2),  // 1080p landscape -> 2x (960x540)
-            Triple(2160, 3840, 4)   // 4K UHD -> 4x (540x960)
+            Triple(1080, 1920, 3),  // 1080p -> 3x (360x640)
+            Triple(1920, 1080, 3),  // 1080p landscape -> 3x (640x360)
+            Triple(2160, 3840, 6)   // 4K UHD -> 6x (360x640)
         )
         for ((w, h, expectedStep) in cases) {
             val (step, outW, outH) = com.jumpropeai.video.computeDownsampledEvenDims(w, h)
@@ -284,5 +284,3 @@ class NeuralVarEngineTest {
         }
     }
 }
-
-
