@@ -77,16 +77,16 @@ class MiniVarCollectorAndChunkTest {
         val durationMs = 10_000L // 100 ms per bucket
         val collector = MiniVarEvidenceCollector(videoDurationMs = durationMs)
 
-        // Bucket 0 covers [0..99] ms: first two frames have low wrist confidence (< 0.35f)
+        // Bucket 0 covers [0..99] ms: first two frames have low wrist confidence (< 0.25f)
         val low1 = collector.evaluateCaptureAndRecordScale(frameTimestampMs = 0L, wristConfidence = 0.10f, scaleConf = 0.9f)
-        val low2 = collector.evaluateCaptureAndRecordScale(frameTimestampMs = 33L, wristConfidence = 0.34f, scaleConf = 0.9f)
+        val low2 = collector.evaluateCaptureAndRecordScale(frameTimestampMs = 33L, wristConfidence = 0.24f, scaleConf = 0.9f)
         assertEquals(MiniVarEvidenceCollector.CAPTURE_SKIP, low1)
         assertEquals(MiniVarEvidenceCollector.CAPTURE_SKIP, low2)
         assertTrue("Bucket 0 must still want a crop after low-confidence frames", collector.wantsCropAt(66L))
         assertEquals(0, collector.cropCount())
 
-        // Third frame in bucket 0 has valid wrist confidence -> fills bucket 0
-        val valid = collector.evaluateCaptureAndRecordScale(frameTimestampMs = 66L, wristConfidence = 0.35f, scaleConf = 0.9f)
+        // Third frame in bucket 0 has valid wrist confidence (>= 0.25f) -> fills bucket 0
+        val valid = collector.evaluateCaptureAndRecordScale(frameTimestampMs = 66L, wristConfidence = 0.25f, scaleConf = 0.9f)
         assertEquals(0, valid)
         assertTrue(collector.commitCapturedCrop(valid, dummyPatch(1)))
         assertEquals(1, collector.cropCount())
@@ -95,6 +95,43 @@ class MiniVarCollectorAndChunkTest {
         // Duplicate commit attempt on same bucket must be rejected
         assertFalse(collector.commitCapturedCrop(0, dummyPatch(2)))
         assertEquals(1, collector.cropCount())
+    }
+
+    @Test
+    fun skippedLowResFramesDoNotDiluteMeanEyeScaleConfidence() {
+        val durationMs = 60_000L
+        val collector = MiniVarEvidenceCollector(maxCrops = 50, videoDurationMs = durationMs)
+
+        // Capture 50 high-res crops with scaleConf = 0.85f across all 50 buckets
+        for (b in 0 until 50) {
+            val tsMs = b * (durationMs / 50L) + 10L
+            val token = collector.evaluateCaptureAndRecordScale(
+                frameTimestampMs = tsMs,
+                wristConfidence = 0.90f,
+                scaleConf = 0.85f
+            )
+            assertEquals(b, token)
+            assertTrue(collector.commitCapturedCrop(token, dummyPatch(b), 0.85f))
+        }
+
+        // Feed 1,000 skipped low-res frames (scaleConf = 0.05f) after buckets are filled
+        for (i in 0 until 1_000) {
+            val tsMs = (i * 59L) % durationMs
+            val token = collector.evaluateCaptureAndRecordScale(
+                frameTimestampMs = tsMs,
+                wristConfidence = 0.90f,
+                scaleConf = 0.05f
+            )
+            assertEquals(MiniVarEvidenceCollector.CAPTURE_SKIP, token)
+        }
+
+        assertEquals(50, collector.cropCount())
+        assertEquals(
+            "Skipped frames must NEVER dilute meanEyeScaleConfidence",
+            0.85f,
+            collector.meanEyeScaleConfidence(),
+            1e-4f
+        )
     }
 
     @Test

@@ -984,9 +984,15 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
 
         // [SIG-09] Feed standing head-to-ankle observations into Live PhysicalScaleCalibrator
         if (!result.isAirborne && frame.imageHeight > 0) {
-            val nose = frame.landmarks[BodyLandmark.NOSE]
-            val lAnk = frame.landmarks[BodyLandmark.LEFT_ANKLE]
-            val rAnk = frame.landmarks[BodyLandmark.RIGHT_ANKLE]
+            val nose = frame.landmarks[BodyLandmark.NOSE]?.takeIf {
+                it.confidence.isFinite() && it.confidence >= 0.35f && it.y.isFinite()
+            }
+            val lAnk = frame.landmarks[BodyLandmark.LEFT_ANKLE]?.takeIf {
+                it.confidence.isFinite() && it.confidence >= 0.35f && it.y.isFinite()
+            }
+            val rAnk = frame.landmarks[BodyLandmark.RIGHT_ANKLE]?.takeIf {
+                it.confidence.isFinite() && it.confidence >= 0.35f && it.y.isFinite()
+            }
             if (nose != null && (lAnk != null || rAnk != null)) {
                 val ankY = when {
                     lAnk != null && rAnk != null -> 0.5f * (lAnk.y + rAnk.y)

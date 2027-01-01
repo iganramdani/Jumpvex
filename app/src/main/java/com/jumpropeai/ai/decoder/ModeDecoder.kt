@@ -50,10 +50,11 @@ data class RopeToLandingSummary(
 object RopeToLandingEstimator {
 
     private fun ankleYAt(pose: PoseFrame): Float {
-        val lAnk = pose.landmarks[BodyLandmark.LEFT_ANKLE] ?: pose.landmarks[BodyLandmark.LEFT_HEEL]
-        val rAnk = pose.landmarks[BodyLandmark.RIGHT_ANKLE] ?: pose.landmarks[BodyLandmark.RIGHT_HEEL]
-        val ly = lAnk?.y?.takeIf { it.isFinite() }
-        val ry = rAnk?.y?.takeIf { it.isFinite() }
+        fun validFootY(lm: BodyLandmark): Float? = pose.landmarks[lm]
+            ?.takeIf { it.confidence.isFinite() && it.confidence >= 0.35f && it.y.isFinite() }
+            ?.y
+        val ly = validFootY(BodyLandmark.LEFT_ANKLE) ?: validFootY(BodyLandmark.LEFT_HEEL)
+        val ry = validFootY(BodyLandmark.RIGHT_ANKLE) ?: validFootY(BodyLandmark.RIGHT_HEEL)
         return when {
             ly != null && ry != null -> 0.5f * (ly + ry)
             ly != null -> ly

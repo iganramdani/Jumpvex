@@ -100,7 +100,11 @@ object ProBiomechanicalPoseLock {
             val rSh = frame.landmarks[BodyLandmark.RIGHT_SHOULDER]
             if (lHip == null || rHip == null || lSh == null || rSh == null ||
                 !lHip.x.isFinite() || !rHip.x.isFinite() || !lHip.y.isFinite() || !rHip.y.isFinite() ||
-                !lSh.y.isFinite() || !rSh.y.isFinite()
+                !lSh.y.isFinite() || !rSh.y.isFinite() ||
+                !lHip.confidence.isFinite() || lHip.confidence < 0.30f ||
+                !rHip.confidence.isFinite() || rHip.confidence < 0.30f ||
+                !lSh.confidence.isFinite() || lSh.confidence < 0.30f ||
+                !rSh.confidence.isFinite() || rSh.confidence < 0.30f
             ) {
                 return frame
             }

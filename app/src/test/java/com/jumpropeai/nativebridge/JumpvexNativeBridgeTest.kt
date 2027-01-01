@@ -417,4 +417,71 @@ class JumpvexNativeBridgeTest {
         assertEquals(140.0f, h26Out.getFloat(JumpvexNativeBridge.HALPE26_OUT_TORSO_SCALE_OFFSET), 1e-2f)
         assertEquals(0.92f, h26Out.getFloat(JumpvexNativeBridge.HALPE26_OUT_MEAN_DISTAL_CONF_OFFSET), 1e-3f)
     }
+
+    @Test
+    fun decodeSimCcHalpe26UnprojectDirectOccludedKeypointMatchesRustSigmoid() {
+        val binsX = 64
+        val binsY = 64
+        val simX = ByteBuffer.allocateDirect(JumpvexNativeBridge.HALPE26_NUM_KEYPOINTS * binsX * 4)
+            .order(ByteOrder.LITTLE_ENDIAN)
+        val simY = ByteBuffer.allocateDirect(JumpvexNativeBridge.HALPE26_NUM_KEYPOINTS * binsY * 4)
+            .order(ByteOrder.LITTLE_ENDIAN)
+        for (k in 0 until JumpvexNativeBridge.HALPE26_NUM_KEYPOINTS) {
+            for (b in 0 until binsX) {
+                // Occluded keypoint: max = -4.0f, min = -8.0f -> span = 4.0f, sigmoid(-4.0) ~= 0.017986f
+                simX.putFloat((k * binsX + b) * 4, if (b == 16) -4.0f else -8.0f)
+                simY.putFloat((k * binsY + b) * 4, if (b == 16) -4.0f else -8.0f)
+            }
+        }
+        val xycOut = ByteBuffer.allocateDirect(JumpvexNativeBridge.POSE_ROI_KEYPOINTS_BYTES)
+            .order(ByteOrder.LITTLE_ENDIAN)
+        assertTrue(
+            JumpvexNativeBridge.decodeSimCcHalpe26UnprojectDirect(
+                simccXDirect = simX,
+                simccYDirect = simY,
+                numBinsX = binsX,
+                numBinsY = binsY,
+                splitRatio = 2.0f,
+                windowRadius = 4,
+                temperature = 1.0f,
+                roiX = 0f,
+                roiY = 0f,
+                roiW = 192f,
+                roiH = 256f,
+                outXycDirect = xycOut
+            )
+        )
+        val occludedConf = xycOut.getFloat(8)
+        assertEquals(
+            "Occluded SimCC keypoint (max=-4, min=-8) must match Rust sigmoid(-4) ~= 0.018f",
+            0.017986f,
+            occludedConf,
+            0.002f
+        )
+        assertTrue("Occluded confidence must be < 0.05f, got $occludedConf", occludedConf < 0.05f)
+    }
+
+    @Test
+    fun evaluateMiniVarGateShield101SentinelDisablesShieldAtFullConfidence() {
+        val res = JumpvexNativeBridge.evaluateMiniVarGate(
+            poseProb = 0.85f,
+            handleProb = 1.0f,
+            eyeScaleConfidence = 1.0f,
+            whipProb = null,
+            audioConfidence = 0f,
+            globalGateProb = 0.40f,
+            miniVarEnabled = true,
+            ropelessVetoThreshold = 0.15f,
+            minEyeScaleConfidence = 0.35f,
+            maxEarsForVeto = 0.35f,
+            strongEyesOverrideThreshold = 0.10f,
+            strongEyesOverrideMinScale = 0.40f,
+            studioGlobalGateThreshold = 0.50f,
+            strongEyesPositiveShield = 1.01f,
+            strongEyesPositiveShieldMinScale = 0.50f,
+            strongEyesPositiveShieldMinGate = 0.30f
+        )
+        assertFalse("1.01f sentinel must disable strongEyesPositiveShield", res.strongEyesPositiveShield)
+        assertTrue("Global gate veto must remain active when shield is disabled via 1.01f", res.ropelessVeto)
+    }
 }

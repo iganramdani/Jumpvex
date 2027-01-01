@@ -342,16 +342,21 @@ class TrickClassifier {
         val ch7 = if (ch[7].isFinite()) ch[7] else 0f
         val highKnee = max(ch5, ch6) > 1.05f || abs(ch7) > 0.28f
 
-        val lWrist = frame.landmarks[BodyLandmark.LEFT_WRIST]
-        val rWrist = frame.landmarks[BodyLandmark.RIGHT_WRIST]
-        val lElbow = frame.landmarks[BodyLandmark.LEFT_ELBOW]
-        val rElbow = frame.landmarks[BodyLandmark.RIGHT_ELBOW]
-        val lShoulder = frame.landmarks[BodyLandmark.LEFT_SHOULDER]
-        val rShoulder = frame.landmarks[BodyLandmark.RIGHT_SHOULDER]
-        val lKnee = frame.landmarks[BodyLandmark.LEFT_KNEE]
-        val rKnee = frame.landmarks[BodyLandmark.RIGHT_KNEE]
-        val lHip = frame.landmarks[BodyLandmark.LEFT_HIP]
-        val rHip = frame.landmarks[BodyLandmark.RIGHT_HIP]
+        fun validLm(lm: BodyLandmark) = frame.landmarks[lm]?.takeIf {
+            it.confidence.isFinite() && it.confidence >= 0.35f
+        }
+        val rawLWrist = frame.landmarks[BodyLandmark.LEFT_WRIST]
+        val rawRWrist = frame.landmarks[BodyLandmark.RIGHT_WRIST]
+        val lWrist = validLm(BodyLandmark.LEFT_WRIST)
+        val rWrist = validLm(BodyLandmark.RIGHT_WRIST)
+        val lElbow = validLm(BodyLandmark.LEFT_ELBOW)
+        val rElbow = validLm(BodyLandmark.RIGHT_ELBOW)
+        val lShoulder = validLm(BodyLandmark.LEFT_SHOULDER)
+        val rShoulder = validLm(BodyLandmark.RIGHT_SHOULDER)
+        val lKnee = validLm(BodyLandmark.LEFT_KNEE)
+        val rKnee = validLm(BodyLandmark.RIGHT_KNEE)
+        val lHip = validLm(BodyLandmark.LEFT_HIP)
+        val rHip = validLm(BodyLandmark.RIGHT_HIP)
 
         val hipMidX = if (lHip != null && rHip != null && lHip.x.isFinite() && rHip.x.isFinite()) {
             0.5f * (lHip.x + rHip.x)
@@ -385,8 +390,14 @@ class TrickClassifier {
         val eb3d = eb3dCandidate && eb3dStreakFrames >= UNIFIED_EB_2D_DEBOUNCE_FRAMES
 
         // 2) 2D-Live EB path when hasWorld3D == false:
-        //    Delegated to Rust `evaluate_eb_2d_geometry` SSoT via JumpvexNativeBridge
-        val eb2dCandidate = if (!feature.hasWorld3D && yawOk && lWrist != null && rWrist != null) {
+        //    Delegated to Rust `evaluate_eb_2d_geometry` SSoT via JumpvexNativeBridge.
+        //    Requires at least one confident wrist (>= 0.35f) so hallucinated low-confidence poses cannot trigger EB.
+        val eb2dCandidate = if (!feature.hasWorld3D &&
+            yawOk &&
+            (lWrist != null || rWrist != null) &&
+            rawLWrist != null &&
+            rawRWrist != null
+        ) {
             JumpvexNativeBridge.evaluateEb2dGeometry(
                 yawOrFrontOk = true,
                 allowOcclusionFallback = true,
@@ -394,16 +405,16 @@ class TrickClassifier {
                 lShY = lShoulder?.y ?: Float.NaN,
                 lElbX = lElbow?.x ?: Float.NaN,
                 lElbY = lElbow?.y ?: Float.NaN,
-                lWrX = lWrist.x,
-                lWrY = lWrist.y,
-                lWrConf = lWrist.confidence,
+                lWrX = rawLWrist.x,
+                lWrY = rawLWrist.y,
+                lWrConf = rawLWrist.confidence,
                 rShX = rShoulder?.x ?: Float.NaN,
                 rShY = rShoulder?.y ?: Float.NaN,
                 rElbX = rElbow?.x ?: Float.NaN,
                 rElbY = rElbow?.y ?: Float.NaN,
-                rWrX = rWrist.x,
-                rWrY = rWrist.y,
-                rWrConf = rWrist.confidence,
+                rWrX = rawRWrist.x,
+                rWrY = rawRWrist.y,
+                rWrConf = rawRWrist.confidence,
                 hipMidX = hipMidX,
                 hipMidY = hipMidY,
                 torsoScale = torsoScale,

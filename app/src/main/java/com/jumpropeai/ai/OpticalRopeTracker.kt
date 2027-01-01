@@ -174,16 +174,16 @@ class OpticalRopeTracker {
         val rSh = poseFrame.landmarks[BodyLandmark.RIGHT_SHOULDER]
         val lHip = poseFrame.landmarks[BodyLandmark.LEFT_HIP]
         val rHip = poseFrame.landmarks[BodyLandmark.RIGHT_HIP]
-        val lShOk = lSh != null && lSh.y.isFinite()
-        val rShOk = rSh != null && rSh.y.isFinite()
+        val lShOk = lSh != null && lSh.confidence.isFinite() && lSh.confidence >= 0.35f && lSh.y.isFinite()
+        val rShOk = rSh != null && rSh.confidence.isFinite() && rSh.confidence >= 0.35f && rSh.y.isFinite()
         val shY = when {
             lShOk && rShOk -> 0.5f * (lSh!!.y + rSh!!.y)
             lShOk -> lSh!!.y
             rShOk -> rSh!!.y
             else -> effH * 0.3f
         }
-        val lHipOk = lHip != null && lHip.y.isFinite()
-        val rHipOk = rHip != null && rHip.y.isFinite()
+        val lHipOk = lHip != null && lHip.confidence.isFinite() && lHip.confidence >= 0.35f && lHip.y.isFinite()
+        val rHipOk = rHip != null && rHip.confidence.isFinite() && rHip.confidence >= 0.35f && rHip.y.isFinite()
         val hipY = when {
             lHipOk && rHipOk -> 0.5f * (lHip!!.y + rHip!!.y)
             lHipOk -> lHip!!.y
@@ -269,7 +269,9 @@ class OpticalRopeTracker {
         )
 
         // Overhead crown arc zone above nose/head (safe edge-clamped!)
-        val nose = poseFrame.landmarks[BodyLandmark.NOSE]
+        val nose = poseFrame.landmarks[BodyLandmark.NOSE]?.takeIf {
+            it.confidence.isFinite() && it.confidence >= 0.35f
+        }
         val headX = if (nose != null && nose.x.isFinite()) nose.x else footCenterX
         val headY = if (nose != null && nose.y.isFinite()) nose.y else (shY - torsoScale * 0.35f)
         val arcX0 = (headX - torsoScale * 0.70f).coerceIn(0f, maxX0.toFloat()).roundToInt()
@@ -605,16 +607,16 @@ class OpticalRopeTracker {
         val rSh = poseFrame.landmarks[BodyLandmark.RIGHT_SHOULDER]
         val lHip = poseFrame.landmarks[BodyLandmark.LEFT_HIP]
         val rHip = poseFrame.landmarks[BodyLandmark.RIGHT_HIP]
-        val lShOk = lSh != null && lSh.y.isFinite()
-        val rShOk = rSh != null && rSh.y.isFinite()
+        val lShOk = lSh != null && lSh.confidence.isFinite() && lSh.confidence >= 0.35f && lSh.y.isFinite()
+        val rShOk = rSh != null && rSh.confidence.isFinite() && rSh.confidence >= 0.35f && rSh.y.isFinite()
         val shY = when {
             lShOk && rShOk -> 0.5f * (lSh!!.y + rSh!!.y)
             lShOk -> lSh!!.y
             rShOk -> rSh!!.y
             else -> effH * 0.3f
         }
-        val lHipOk = lHip != null && lHip.y.isFinite()
-        val rHipOk = rHip != null && rHip.y.isFinite()
+        val lHipOk = lHip != null && lHip.confidence.isFinite() && lHip.confidence >= 0.35f && lHip.y.isFinite()
+        val rHipOk = rHip != null && rHip.confidence.isFinite() && rHip.confidence >= 0.35f && rHip.y.isFinite()
         val hipY = when {
             lHipOk && rHipOk -> 0.5f * (lHip!!.y + rHip!!.y)
             lHipOk -> lHip!!.y
@@ -684,7 +686,9 @@ class OpticalRopeTracker {
             subX0, subY0, subX1, subY1, ROI_W, ROI_H, subFootBuf, isMirrored
         )
 
-        val nose = poseFrame.landmarks[BodyLandmark.NOSE]
+        val nose = poseFrame.landmarks[BodyLandmark.NOSE]?.takeIf {
+            it.confidence.isFinite() && it.confidence >= 0.35f
+        }
         val headX = if (nose != null && nose.x.isFinite()) nose.x else footCenterX
         val headY = if (nose != null && nose.y.isFinite()) nose.y else (shY - torsoScale * 0.35f)
         val arcX0 = (headX - torsoScale * 0.70f).coerceIn(0f, maxX0.toFloat()).roundToInt()

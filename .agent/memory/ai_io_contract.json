@@ -315,7 +315,7 @@
       "BASE_W_EYES": 0.35,
       "BASE_W_EARS": 0.2,
       "MIN_EYES_FLOOR": 0.2,
-      "CACHE_VERSION": 2
+      "CACHE_VERSION": 3
     }
   },
   "rust_jni_bridge": {

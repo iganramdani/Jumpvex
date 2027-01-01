@@ -483,4 +483,88 @@ class MiniVarPanelTest {
         assertEquals(0.85f, meta.miniVarStrongEyesPositiveShield, 1e-4f)
         assertEquals("2586920bb8dbc29e", meta.channelSchemaSha256)
     }
+
+    @Test
+    fun forearmShiftMovesCropCenterPastWristAndClampsBounds() {
+        val elbow = com.jumpropeai.ai.LandmarkPoint(x = 200f, y = 300f, confidence = 0.80f)
+        val wrist = com.jumpropeai.ai.LandmarkPoint(x = 300f, y = 400f, confidence = 0.85f)
+        val (nx, ny) = MiniVarEvidenceCollector.computeShiftedWristNorm(wrist, elbow, effW = 1000f, effH = 1000f)
+        // +15% along (wrist - elbow) = (+15, +15) -> (315, 415) / 1000
+        assertEquals(0.315f, nx, 1e-4f)
+        assertEquals(0.415f, ny, 1e-4f)
+
+        // Low-confidence elbow (< 0.15f) must NOT shift crop center
+        val weakElbow = com.jumpropeai.ai.LandmarkPoint(x = 0f, y = 0f, confidence = 0.05f)
+        val (nxNoShift, nyNoShift) = MiniVarEvidenceCollector.computeShiftedWristNorm(wrist, weakElbow, effW = 1000f, effH = 1000f)
+        assertEquals(0.300f, nxNoShift, 1e-4f)
+        assertEquals(0.400f, nyNoShift, 1e-4f)
+    }
+
+    @Test
+    fun miniVarCacheStoreRejectsV2AndMismatchedRef2OrCEyesVersions() {
+        val dir = tempFolder.newFolder("sidecars_v3")
+        val file = MiniVarCacheStore.cacheFileForVideo(dir, "wave1_cache_test.mp4")
+        val meta = ModelCalibrationMeta()
+        val fp = VideoContentFingerprint(fileSizeBytes = 123_456L, durationMs = 15_000L, sampleHash64 = 987_654L)
+        val summary = MiniVarDecisionGate.evaluate(
+            poseProb = 0.90f,
+            handleProb = 0.92f,
+            eyeScaleConfidence = 0.85f,
+            whipProb = 0.70f,
+            audioConfidence = 0.65f,
+            meta = meta,
+            cropsSampled = 20,
+            audioWindowsSampled = 4
+        )
+        assertTrue(MiniVarCacheStore.write(file, summary, fp))
+        assertTrue(MiniVarCacheStore.isValidForFingerprint(file, fp))
+        assertNotNull(MiniVarCacheStore.read(file, poseProb = 0.90f, meta = meta, expectedFingerprint = fp))
+
+        val validText = file.readText(Charsets.UTF_8)
+
+        // 1. Legacy v2 cache must be rejected
+        file.writeText(validText.replace("version=3", "version=2"), Charsets.UTF_8)
+        assertFalse(MiniVarCacheStore.isValidForFingerprint(file, fp))
+        assertNull(MiniVarCacheStore.read(file, poseProb = 0.90f, meta = meta, expectedFingerprint = fp))
+
+        // 2. Mismatched ref2Version must be rejected
+        file.writeText(validText.replace(MiniVarCacheStore.ACTIVE_REF2_VERSION, "v2_legacy"), Charsets.UTF_8)
+        assertFalse(MiniVarCacheStore.isValidForFingerprint(file, fp))
+        assertNull(MiniVarCacheStore.read(file, poseProb = 0.90f, meta = meta, expectedFingerprint = fp))
+
+        // 3. Mismatched cEyesFormulaVersion must be rejected
+        file.writeText(validText.replace(MiniVarCacheStore.ACTIVE_CEYES_FORMULA_VERSION, "ceyes_v1_broken"), Charsets.UTF_8)
+        assertFalse(MiniVarCacheStore.isValidForFingerprint(file, fp))
+        assertNull(MiniVarCacheStore.read(file, poseProb = 0.90f, meta = meta, expectedFingerprint = fp))
+    }
+
+    @Test
+    fun estimateTorsoPxIgnoresLowConfidenceLandmarks() {
+        // Low-confidence hallucinated shoulder/hip (confidence = 0.05f) spanning 500px must be ignored
+        val lowLSh = com.jumpropeai.ai.LandmarkPoint(x = 100f, y = 10f, confidence = 0.05f)
+        val lowRSh = com.jumpropeai.ai.LandmarkPoint(x = 200f, y = 10f, confidence = 0.05f)
+        val lowLHip = com.jumpropeai.ai.LandmarkPoint(x = 100f, y = 510f, confidence = 0.05f)
+        val lowRHip = com.jumpropeai.ai.LandmarkPoint(x = 200f, y = 510f, confidence = 0.05f)
+
+        val torsoFromLow = MiniVarEvidenceCollector.estimateTorsoPx(
+            lowLSh, lowRSh, lowLHip, lowRHip, effW = 720f, effH = 1280f
+        )
+        val torsoFromNull = MiniVarEvidenceCollector.estimateTorsoPx(
+            null, null, null, null, effW = 720f, effH = 1280f
+        )
+        assertEquals(
+            "Low-confidence (0.05f) torso landmarks must be ignored identically to null",
+            torsoFromNull,
+            torsoFromLow,
+            1e-4f
+        )
+    }
+
+    @Test
+    fun smallBitmap40x40CropSideDoesNotThrowIllegalArgumentException() {
+        val side40 = MiniVarEvidenceCollector.computeCropSidePx(torsoPxInBmp = 50f, wBmp = 40, hBmp = 40)
+        assertEquals(36f, side40, 1e-4f)
+        val side540 = MiniVarEvidenceCollector.computeCropSidePx(torsoPxInBmp = 140f, wBmp = 540, hBmp = 960)
+        assertEquals(77f, side540, 1e-4f)
+    }
 }

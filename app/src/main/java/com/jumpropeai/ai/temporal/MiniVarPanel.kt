@@ -237,8 +237,7 @@ class MiniVarEvidenceCollector(
         val torsoPx = estimateTorsoPx(lSh, rSh, lHip, rHip, effW, effH)
         val scaleToBmp = min(rawUprightW / effW, rawUprightH / effH).coerceAtLeast(0.25f)
         val torsoPxInBmp = torsoPx * scaleToBmp
-        val maxSide = (min(wBmp, hBmp) * 0.45f).coerceAtLeast(36f)
-        val sidePx = (torsoPxInBmp * 0.55f).coerceIn(36f, maxSide)
+        val sidePx = computeCropSidePx(torsoPxInBmp, wBmp, hBmp)
         val scaleConf = computeResolutionAwareEyeScaleConfidence(
             torsoPx = torsoPxInBmp,
             frameHeightPx = rawUprightH,
@@ -337,6 +336,11 @@ class MiniVarEvidenceCollector(
         internal const val CAPTURE_SKIP = -1
         internal const val CAPTURE_STRIDE = -2
 
+        internal fun computeCropSidePx(torsoPxInBmp: Float, wBmp: Int, hBmp: Int): Float {
+            val maxSide = (min(wBmp, hBmp) * 0.45f).coerceAtLeast(36f)
+            return (torsoPxInBmp * 0.55f).coerceIn(36f, maxSide)
+        }
+
         internal fun computeShiftedWristNorm(
             wrist: com.jumpropeai.ai.LandmarkPoint,
             elbow: com.jumpropeai.ai.LandmarkPoint?,
@@ -426,10 +430,10 @@ class MiniVarEvidenceCollector(
             effW: Float,
             effH: Float
         ): Float {
-            val vLSh = lSh?.takeIf { it.x.isFinite() && it.y.isFinite() }
-            val vRSh = rSh?.takeIf { it.x.isFinite() && it.y.isFinite() }
-            val vLHip = lHip?.takeIf { it.x.isFinite() && it.y.isFinite() }
-            val vRHip = rHip?.takeIf { it.x.isFinite() && it.y.isFinite() }
+            val vLSh = lSh?.takeIf { it.x.isFinite() && it.y.isFinite() && it.confidence.isFinite() && it.confidence >= 0.30f }
+            val vRSh = rSh?.takeIf { it.x.isFinite() && it.y.isFinite() && it.confidence.isFinite() && it.confidence >= 0.30f }
+            val vLHip = lHip?.takeIf { it.x.isFinite() && it.y.isFinite() && it.confidence.isFinite() && it.confidence >= 0.30f }
+            val vRHip = rHip?.takeIf { it.x.isFinite() && it.y.isFinite() && it.confidence.isFinite() && it.confidence >= 0.30f }
             val shY = when {
                 vLSh != null && vRSh != null -> 0.5f * (vLSh.y + vRSh.y)
                 vLSh != null -> vLSh.y

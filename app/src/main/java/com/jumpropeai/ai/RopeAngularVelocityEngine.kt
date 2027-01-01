@@ -344,9 +344,13 @@ object RopeAngularVelocityEngine {
         val rWrist = lm[BodyLandmark.RIGHT_WRIST]
 
         val hasLeft = lElbow != null && lWrist != null &&
+            lElbow.confidence.isFinite() && lElbow.confidence >= 0.35f &&
+            lWrist.confidence.isFinite() && lWrist.confidence >= 0.35f &&
             lElbow.x.isFinite() && lElbow.y.isFinite() &&
             lWrist.x.isFinite() && lWrist.y.isFinite()
         val hasRight = rElbow != null && rWrist != null &&
+            rElbow.confidence.isFinite() && rElbow.confidence >= 0.35f &&
+            rWrist.confidence.isFinite() && rWrist.confidence >= 0.35f &&
             rElbow.x.isFinite() && rElbow.y.isFinite() &&
             rWrist.x.isFinite() && rWrist.y.isFinite()
 
@@ -374,18 +378,29 @@ object RopeAngularVelocityEngine {
 
     private fun computeLegPhaseAt(fr: PoseFrame): Float {
         val lm = fr.landmarks
-        val lHip = lm[BodyLandmark.LEFT_HIP] ?: return 0f
-        val rHip = lm[BodyLandmark.RIGHT_HIP] ?: return 0f
-        if (!lHip.y.isFinite() || !rHip.y.isFinite()) return 0f
-        val lKnee = lm[BodyLandmark.LEFT_KNEE]
-        val rKnee = lm[BodyLandmark.RIGHT_KNEE]
-        val lAnk = lm[BodyLandmark.LEFT_ANKLE]
-        val rAnk = lm[BodyLandmark.RIGHT_ANKLE]
+        val lHip = lm[BodyLandmark.LEFT_HIP]?.takeIf {
+            it.confidence.isFinite() && it.confidence >= 0.35f && it.y.isFinite()
+        } ?: return 0f
+        val rHip = lm[BodyLandmark.RIGHT_HIP]?.takeIf {
+            it.confidence.isFinite() && it.confidence >= 0.35f && it.y.isFinite()
+        } ?: return 0f
+        val lKnee = lm[BodyLandmark.LEFT_KNEE]?.takeIf {
+            it.confidence.isFinite() && it.confidence >= 0.35f && it.y.isFinite()
+        }
+        val rKnee = lm[BodyLandmark.RIGHT_KNEE]?.takeIf {
+            it.confidence.isFinite() && it.confidence >= 0.35f && it.y.isFinite()
+        }
+        val lAnk = lm[BodyLandmark.LEFT_ANKLE]?.takeIf {
+            it.confidence.isFinite() && it.confidence >= 0.35f && it.y.isFinite()
+        }
+        val rAnk = lm[BodyLandmark.RIGHT_ANKLE]?.takeIf {
+            it.confidence.isFinite() && it.confidence >= 0.35f && it.y.isFinite()
+        }
         val scale = max(fr.imageHeight * 0.22f, 1f)
-        val kd = if (lKnee != null && rKnee != null && lKnee.y.isFinite() && rKnee.y.isFinite()) {
+        val kd = if (lKnee != null && rKnee != null) {
             (lKnee.y - rKnee.y) / scale
         } else 0f
-        val ad = if (lAnk != null && rAnk != null && lAnk.y.isFinite() && rAnk.y.isFinite()) {
+        val ad = if (lAnk != null && rAnk != null) {
             (lAnk.y - rAnk.y) / scale
         } else 0f
         val hd = ((lHip.y - rHip.y) / scale) * 0.2f

@@ -304,4 +304,35 @@ class OpticalRopeRustDiffTest {
         assertEquals("Plantarflexed toes above maxFootY + 0.02*torsoScale must not leak into ROI", 0f, sig.horizontalMotionEnergy, 1e-4f)
         assertFalse(sig.ropePassConfirmed)
     }
+
+    @Test
+    fun ignoresLowConfidenceLandmarksInOpticalRoiPlacement() {
+        val tracker = OpticalRopeTracker()
+        val imgW = 320
+        val imgH = 240
+        val effW = 240
+        val effH = 320
+        val nv21 = ByteArray(imgW * imgH * 3 / 2) { 120 }
+        val lowConfPose = PoseFrame(
+            landmarks = mapOf(
+                BodyLandmark.NOSE to LandmarkPoint(120f, 50f, 0.05f),
+                BodyLandmark.LEFT_SHOULDER to LandmarkPoint(95f, 85f, 0.05f),
+                BodyLandmark.RIGHT_SHOULDER to LandmarkPoint(145f, 85f, 0.05f),
+                BodyLandmark.LEFT_HIP to LandmarkPoint(100f, 155f, 0.05f),
+                BodyLandmark.RIGHT_HIP to LandmarkPoint(140f, 155f, 0.05f),
+                BodyLandmark.LEFT_HEEL to LandmarkPoint(105f, 220f, 0.05f),
+                BodyLandmark.RIGHT_HEEL to LandmarkPoint(135f, 220f, 0.05f),
+                BodyLandmark.LEFT_ANKLE to LandmarkPoint(105f, 215f, 0.05f),
+                BodyLandmark.RIGHT_ANKLE to LandmarkPoint(135f, 215f, 0.05f)
+            ),
+            timestampMs = 100L,
+            imageWidth = effW,
+            imageHeight = effH,
+            isMirrored = false
+        )
+        val sig = tracker.processNv21Frame(nv21, imgW, imgH, 90, effW, effH, lowConfPose, isAirborne = true, heelVerticalLiftNorm = 0.06f)
+        assertEquals(0, sig.verifiedPassCount)
+        assertEquals(0f, sig.horizontalMotionEnergy, 1e-6f)
+        assertFalse(sig.ropePassConfirmed)
+    }
 }
