@@ -160,9 +160,11 @@ fun ShareCardDialog(
 
     var isExportingVideo by remember { mutableStateOf(false) }
     var exportHandle by remember { mutableStateOf<VideoWatermarkExporter.ExportHandle?>(null) }
+    var exportRunToken by remember { mutableIntStateOf(0) }
     val dialogScope = rememberCoroutineScope()
     DisposableEffect(Unit) {
         onDispose {
+            exportRunToken++
             exportHandle?.cancel()
             ownedPickedPhoto = null
         }
@@ -171,7 +173,6 @@ fun ShareCardDialog(
     var exportProgress by remember { mutableIntStateOf(0) }
     var exportedVideoFile by remember { mutableStateOf<File?>(null) }
     var exportError by remember { mutableStateOf<String?>(null) }
-    var exportRunToken by remember { mutableIntStateOf(0) }
     var photoDecodeJob by remember { mutableStateOf<Job?>(null) }
     var isSavingOrSharing by remember { mutableStateOf(false) }
 

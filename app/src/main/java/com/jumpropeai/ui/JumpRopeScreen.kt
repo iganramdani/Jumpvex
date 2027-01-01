@@ -391,6 +391,7 @@ fun JumpRopeScreen(viewModel: JumpRopeViewModel) {
                             uiState = uiState,
                             latestPoseFlow = viewModel.latestPose,
                             isCameraAllowedOnTab = hasCameraPermission && !uiState.isAnalyzingVideo,
+                            showBottomNav = showBottomNav,
                         onPoseFrame = viewModel::onPoseFrame,
                         onOpticalRopeEnergy = viewModel::updateLiveOpticalRopeEnergy,
                         onToggleSession = viewModel::toggleSession,
@@ -690,6 +691,7 @@ private fun DynamicRingLiveHud(
     uiState: JumpRopeUiState,
     latestPoseFlow: StateFlow<PoseFrame?>,
     isCameraAllowedOnTab: Boolean,
+    showBottomNav: Boolean = true,
     onPoseFrame: (PoseFrame) -> Unit,
     onOpticalRopeEnergy: (Float, Float) -> Unit = { _, _ -> },
     onToggleSession: () -> Unit,
@@ -1309,7 +1311,7 @@ private fun DynamicRingLiveHud(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .navigationBarsPadding()
+                        .then(if (!showBottomNav) Modifier.navigationBarsPadding() else Modifier)
                         .padding(bottom = 6.dp),
                     horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically
@@ -1414,7 +1416,7 @@ private fun DynamicRingLiveHud(
                     color = TextPrimary.copy(alpha = 0.82f),
                     fontSize = 12.sp,
                     modifier = Modifier
-                        .navigationBarsPadding()
+                        .then(if (!showBottomNav) Modifier.navigationBarsPadding() else Modifier)
                         .padding(bottom = 8.dp)
                 )
             }
@@ -1459,17 +1461,23 @@ private fun DynamicProgressRingCounter(
     val glowStrokePx = remember(density) { with(density) { 18.dp.toPx() } }
     val ringStroke = remember(strokePx) { Stroke(width = strokePx, cap = StrokeCap.Round) }
     val haloStroke = remember(glowStrokePx) { Stroke(width = glowStrokePx * 0.72f, cap = StrokeCap.Round) }
-    val ambientBrush = remember(isAirborne, density) {
+    val groundedAmbientBrush = remember(density) {
         val boxPx = with(density) { 236.dp.toPx() }
         Brush.radialGradient(
-            colors = listOf(
-                IceMint.copy(alpha = if (isAirborne) 0.22f else 0.12f),
-                Color.Transparent
-            ),
+            colors = listOf(IceMint.copy(alpha = 0.12f), Color.Transparent),
             center = Offset(boxPx * 0.5f, boxPx * 0.5f),
             radius = boxPx * 0.56f
         )
     }
+    val airborneAmbientBrush = remember(density) {
+        val boxPx = with(density) { 236.dp.toPx() }
+        Brush.radialGradient(
+            colors = listOf(IceMint.copy(alpha = 0.22f), Color.Transparent),
+            center = Offset(boxPx * 0.5f, boxPx * 0.5f),
+            radius = boxPx * 0.56f
+        )
+    }
+    val ambientBrush = if (isAirborne) airborneAmbientBrush else groundedAmbientBrush
 
     Box(
         modifier = Modifier.size(236.dp),

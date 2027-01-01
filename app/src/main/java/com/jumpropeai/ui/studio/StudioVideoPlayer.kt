@@ -51,6 +51,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
@@ -178,7 +179,7 @@ fun StudioVideoPlayer(
     val ropePhaseSolver = remember(sourceUri) { RopePhaseKalmanSolver() }
     val poseDestRect = remember { RectF() }
     val poseBracketIndices = remember { IntArray(2) }
-    val videoClipTransform = remember { FloatArray(4) }
+    val videoClipTransform = remember { FloatArray(SkeletonCoordinateMapper.TRANSFORM_ARRAY_SIZE) }
 
     LaunchedEffect(scrubTimeMs, isPlaying, isDraggingTimeline) {
         if (!isPlaying && !isDraggingTimeline) {
@@ -566,136 +567,13 @@ fun StudioVideoPlayer(
                         )
                     }
 
+                    val displayTimeProvider = remember(sourceUri) { { displayTimeMs } }
                     if (showPoseLayer) {
                         val useCornerPip = (poseRenderMode == StudioPoseRenderMode.VIDEO_AND_POSE && isPipCornerMode)
                         val avatarOpacity = if (poseRenderMode == StudioPoseRenderMode.SKELETON_ONLY || useCornerPip) {
                             1.0f
                         } else {
                             SkeletonCoordinateMapper.HOLOGRAM_AVATAR_OPACITY
-                        }
-                        val poseCanvasContent: @Composable (Modifier) -> Unit = { canvasMod ->
-                            Canvas(modifier = canvasMod) {
-                                val tMs = displayTimeMs
-                                val nearMarker = findNearestMarker(timelineMarkers, tMs, maxDeltaMs = 140L)
-                                val nearEvent = findNearestEvent(result?.telemetryEvents, tMs, maxDeltaMs = 120L)
-                                val nearRopePass = hasPassNearMs(result?.visualPassTimestampsMs, tMs, windowMs = 85L)
-                                val isTripAlert = nearMarker?.type == TimelineMarkerType.TRIP
-                                val isAirborneNow = nearEvent != null || nearRopePass
-                                val poseFadeAlpha = resolveBracketingPoseFrames(
-                                    poseFrames = poseFrames,
-                                    timestampMs = tMs,
-                                    outIndices = poseBracketIndices
-                                )
-                                if (poseFadeAlpha <= 0.01f || poseBracketIndices[0] < 0 || poseBracketIndices[1] < 0) {
-                                    skeletonRenderer.reset()
-                                    return@Canvas
-                                }
-                                val frameA = poseFrames[poseBracketIndices[0]]
-                                val frameB = poseFrames[poseBracketIndices[1]]
-                                poseDestRect.set(0f, 0f, size.width, size.height)
-
-                                val cadenceRpm = resolveCadenceRpm(
-                                    events = result?.telemetryEvents,
-                                    timestampMs = tMs,
-                                    fallbackAvgRpm = result?.averageRpm ?: 0
-                                )
-                                // Only draw synthetic 3D rope arc in Skeleton-only mode (real video already shows the real rope)
-                                // and strictly while an active jump or rope-pass is within +-950ms (no ghost rope when idle).
-                                val activeEvents = result?.telemetryEvents
-                                val activePasses = result?.visualPassTimestampsMs
-                                val drawRope = !showVideoLayer && (
-                                    isAirborneNow ||
-                                        findNearestEvent(activeEvents, tMs, 950L) != null ||
-                                        hasPassNearMs(activePasses, tMs, 950L)
-                                    )
-                                val thetaRad = if (drawRope) {
-                                    if (isPlaying && ropePhaseSolver.omegaRadPerSec > 0.1f) {
-                                        ropePhaseSolver.thetaRad
-                                    } else {
-                                        computeDeterministicRopeThetaRad(
-                                            timestampMs = tMs,
-                                            cadenceRpm = if (cadenceRpm > 0f) cadenceRpm else 120f,
-                                            passes = activePasses,
-                                            events = activeEvents
-                                        )
-                                    }
-                                } else {
-                                    0f
-                                }
-
-                                val hasVideoBounds = SkeletonCoordinateMapper.computeTransform(
-                                    imageWidth = frameA.imageWidth,
-                                    imageHeight = frameA.imageHeight,
-                                    destLeft = 0f,
-                                    destTop = 0f,
-                                    destWidth = size.width,
-                                    destHeight = size.height,
-                                    fitCenter = true,
-                                    outTransform = videoClipTransform
-                                )
-
-                                drawIntoCanvas { composeCanvas ->
-                                    val nativeCanvas = composeCanvas.nativeCanvas
-                                    val savedLayer = if (hasVideoBounds) {
-                                        val s = nativeCanvas.save()
-                                        val ox = videoClipTransform[SkeletonCoordinateMapper.IDX_OFFSET_X]
-                                        val oy = videoClipTransform[SkeletonCoordinateMapper.IDX_OFFSET_Y]
-                                        val sw = videoClipTransform[SkeletonCoordinateMapper.IDX_SCALED_WIDTH]
-                                        val sh = videoClipTransform[SkeletonCoordinateMapper.IDX_SCALED_HEIGHT]
-                                        nativeCanvas.clipRect(ox, oy, ox + sw, oy + sh)
-                                        s
-                                    } else {
-                                        -1
-                                    }
-                                    try {
-                                        if (drawRope) {
-                                            skeletonRenderer.drawRopePhaseArc(
-                                                canvas = nativeCanvas,
-                                                width = size.width,
-                                                height = size.height,
-                                                frame = frameA,
-                                                thetaRad = thetaRad,
-                                                projection = RopeArcProjection.FRONT,
-                                                mirrorX = false,
-                                                fitCenter = true,
-                                                depthPass = -1
-                                            )
-                                        }
-                                        skeletonRenderer.drawInterpolated(
-                                            canvas = nativeCanvas,
-                                            frameA = frameA,
-                                            frameB = frameB,
-                                            timestampMs = tMs,
-                                            destRect = poseDestRect,
-                                            style = selectedSkeletonStyle,
-                                            isAirborne = isAirborneNow,
-                                            fitCenter = true,
-                                            isLiveFrontCamera = false,
-                                            isAsymmetryOrTripAlert = isTripAlert,
-                                            hologramOpacity = avatarOpacity,
-                                            signatureGender = selectedSignatureGender,
-                                            fadeAlpha = poseFadeAlpha
-                                        )
-                                        if (drawRope) {
-                                            skeletonRenderer.drawRopePhaseArc(
-                                                canvas = nativeCanvas,
-                                                width = size.width,
-                                                height = size.height,
-                                                frame = frameA,
-                                                thetaRad = thetaRad,
-                                                projection = RopeArcProjection.FRONT,
-                                                mirrorX = false,
-                                                fitCenter = true,
-                                                depthPass = 1
-                                            )
-                                        }
-                                    } finally {
-                                        if (savedLayer >= 0) {
-                                            nativeCanvas.restoreToCount(savedLayer)
-                                        }
-                                    }
-                                }
-                            }
                         }
 
                         if (useCornerPip) {
@@ -710,7 +588,23 @@ fun StudioVideoPlayer(
                                     .aspectRatio(1f / 1.40f)
                             ) {
                                 Box(modifier = Modifier.fillMaxSize()) {
-                                    poseCanvasContent(Modifier.fillMaxSize())
+                                    StudioPoseOverlayCanvas(
+                                        displayTimeMsProvider = displayTimeProvider,
+                                        poseFrames = poseFrames,
+                                        timelineMarkers = timelineMarkers,
+                                        result = result,
+                                        skeletonRenderer = skeletonRenderer,
+                                        ropePhaseSolver = ropePhaseSolver,
+                                        poseDestRect = poseDestRect,
+                                        poseBracketIndices = poseBracketIndices,
+                                        videoClipTransform = videoClipTransform,
+                                        showVideoLayer = showVideoLayer,
+                                        isPlaying = isPlaying,
+                                        selectedSkeletonStyle = selectedSkeletonStyle,
+                                        selectedSignatureGender = selectedSignatureGender,
+                                        avatarOpacity = avatarOpacity,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
                                     Text(
                                         text = selectedSkeletonStyle.label.uppercase(Locale.US),
                                         color = IceMint.copy(alpha = 0.85f),
@@ -725,14 +619,32 @@ fun StudioVideoPlayer(
                                 }
                             }
                         } else {
-                            poseCanvasContent(Modifier.fillMaxSize())
+                            StudioPoseOverlayCanvas(
+                                displayTimeMsProvider = displayTimeProvider,
+                                poseFrames = poseFrames,
+                                timelineMarkers = timelineMarkers,
+                                result = result,
+                                skeletonRenderer = skeletonRenderer,
+                                ropePhaseSolver = ropePhaseSolver,
+                                poseDestRect = poseDestRect,
+                                poseBracketIndices = poseBracketIndices,
+                                videoClipTransform = videoClipTransform,
+                                showVideoLayer = showVideoLayer,
+                                isPlaying = isPlaying,
+                                selectedSkeletonStyle = selectedSkeletonStyle,
+                                selectedSignatureGender = selectedSignatureGender,
+                                avatarOpacity = avatarOpacity,
+                                modifier = Modifier.fillMaxSize()
+                            )
                         }
                     }
                 }
 
-                // Top-left tabular fixed-width timestamp pill + separate jump/trick badge (isolated 60 Hz child scope)
+                // Top-left tabular fixed-width timestamp pill + separate jump/trick badge (quantized 20 Hz while playing)
+                val timestampTimeProvider = remember(sourceUri) { { displayTimeMs } }
                 StudioTimestampAndBadgeOverlay(
-                    displayTimeMsProvider = { displayTimeMs },
+                    displayTimeMsProvider = timestampTimeProvider,
+                    isPlaying = isPlaying,
                     durationMs = durationMs,
                     result = result,
                     timelineMarkers = timelineMarkers,
@@ -1593,14 +1505,165 @@ private fun computeDeterministicRopeThetaRad(
 }
 
 @Composable
+private fun StudioPoseOverlayCanvas(
+    displayTimeMsProvider: () -> Long,
+    poseFrames: List<PoseFrame>,
+    timelineMarkers: List<StudioTimelineMarker>,
+    result: VideoAnalysisResult?,
+    skeletonRenderer: SkeletonStyleRenderer,
+    ropePhaseSolver: RopePhaseKalmanSolver,
+    poseDestRect: RectF,
+    poseBracketIndices: IntArray,
+    videoClipTransform: FloatArray,
+    showVideoLayer: Boolean,
+    isPlaying: Boolean,
+    selectedSkeletonStyle: SkeletonStyle,
+    selectedSignatureGender: SignatureGender,
+    avatarOpacity: Float,
+    modifier: Modifier = Modifier
+) {
+    Canvas(modifier = modifier) {
+        val tMs = displayTimeMsProvider()
+        val nearMarker = findNearestMarker(timelineMarkers, tMs, maxDeltaMs = 140L)
+        val nearEvent = findNearestEvent(result?.telemetryEvents, tMs, maxDeltaMs = 120L)
+        val nearRopePass = hasPassNearMs(result?.visualPassTimestampsMs, tMs, windowMs = 85L)
+        val isTripAlert = nearMarker?.type == TimelineMarkerType.TRIP
+        val isAirborneNow = nearEvent != null || nearRopePass
+        val poseFadeAlpha = resolveBracketingPoseFrames(
+            poseFrames = poseFrames,
+            timestampMs = tMs,
+            outIndices = poseBracketIndices
+        )
+        if (poseFadeAlpha <= 0.01f || poseBracketIndices[0] < 0 || poseBracketIndices[1] < 0) {
+            skeletonRenderer.reset()
+            return@Canvas
+        }
+        val frameA = poseFrames[poseBracketIndices[0]]
+        val frameB = poseFrames[poseBracketIndices[1]]
+        poseDestRect.set(0f, 0f, size.width, size.height)
+
+        val cadenceRpm = resolveCadenceRpm(
+            events = result?.telemetryEvents,
+            timestampMs = tMs,
+            fallbackAvgRpm = result?.averageRpm ?: 0
+        )
+        // Only draw synthetic 3D rope arc in Skeleton-only mode (real video already shows the real rope)
+        // and strictly while an active jump or rope-pass is within +-950ms (no ghost rope when idle).
+        val activeEvents = result?.telemetryEvents
+        val activePasses = result?.visualPassTimestampsMs
+        val drawRope = !showVideoLayer && (
+            isAirborneNow ||
+                findNearestEvent(activeEvents, tMs, 950L) != null ||
+                hasPassNearMs(activePasses, tMs, 950L)
+            )
+        val thetaRad = if (drawRope) {
+            if (isPlaying && ropePhaseSolver.omegaRadPerSec > 0.1f) {
+                ropePhaseSolver.thetaRad
+            } else {
+                computeDeterministicRopeThetaRad(
+                    timestampMs = tMs,
+                    cadenceRpm = if (cadenceRpm > 0f) cadenceRpm else 120f,
+                    passes = activePasses,
+                    events = activeEvents
+                )
+            }
+        } else {
+            0f
+        }
+
+        val hasVideoBounds = SkeletonCoordinateMapper.computeTransform(
+            imageWidth = frameA.imageWidth,
+            imageHeight = frameA.imageHeight,
+            destLeft = 0f,
+            destTop = 0f,
+            destWidth = size.width,
+            destHeight = size.height,
+            fitCenter = true,
+            outTransform = videoClipTransform
+        )
+
+        drawIntoCanvas { composeCanvas ->
+            val nativeCanvas = composeCanvas.nativeCanvas
+            val savedLayer = if (hasVideoBounds) {
+                val s = nativeCanvas.save()
+                val ox = videoClipTransform[SkeletonCoordinateMapper.IDX_OFFSET_X]
+                val oy = videoClipTransform[SkeletonCoordinateMapper.IDX_OFFSET_Y]
+                val sw = videoClipTransform[SkeletonCoordinateMapper.IDX_SCALED_WIDTH]
+                val sh = videoClipTransform[SkeletonCoordinateMapper.IDX_SCALED_HEIGHT]
+                nativeCanvas.clipRect(ox, oy, ox + sw, oy + sh)
+                s
+            } else {
+                -1
+            }
+            try {
+                if (drawRope) {
+                    skeletonRenderer.drawRopePhaseArc(
+                        canvas = nativeCanvas,
+                        width = size.width,
+                        height = size.height,
+                        frame = frameA,
+                        thetaRad = thetaRad,
+                        projection = RopeArcProjection.FRONT,
+                        mirrorX = false,
+                        fitCenter = true,
+                        depthPass = -1
+                    )
+                }
+                skeletonRenderer.drawInterpolated(
+                    canvas = nativeCanvas,
+                    frameA = frameA,
+                    frameB = frameB,
+                    timestampMs = tMs,
+                    destRect = poseDestRect,
+                    style = selectedSkeletonStyle,
+                    isAirborne = isAirborneNow,
+                    fitCenter = true,
+                    isLiveFrontCamera = false,
+                    isAsymmetryOrTripAlert = isTripAlert,
+                    hologramOpacity = avatarOpacity,
+                    signatureGender = selectedSignatureGender,
+                    fadeAlpha = poseFadeAlpha
+                )
+                if (drawRope) {
+                    skeletonRenderer.drawRopePhaseArc(
+                        canvas = nativeCanvas,
+                        width = size.width,
+                        height = size.height,
+                        frame = frameA,
+                        thetaRad = thetaRad,
+                        projection = RopeArcProjection.FRONT,
+                        mirrorX = false,
+                        fitCenter = true,
+                        depthPass = 1
+                    )
+                }
+            } finally {
+                if (savedLayer >= 0) {
+                    nativeCanvas.restoreToCount(savedLayer)
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun StudioTimestampAndBadgeOverlay(
     displayTimeMsProvider: () -> Long,
+    isPlaying: Boolean,
     durationMs: Long,
     result: VideoAnalysisResult?,
     timelineMarkers: List<StudioTimelineMarker>,
     modifier: Modifier = Modifier
 ) {
-    val currentTimeMs = displayTimeMsProvider()
+    val currentTimeProvider by rememberUpdatedState(displayTimeMsProvider)
+    val currentIsPlaying by rememberUpdatedState(isPlaying)
+    val quantizedTimeMs by remember {
+        derivedStateOf {
+            val rawMs = currentTimeProvider()
+            if (currentIsPlaying) (rawMs / 50L) * 50L else rawMs
+        }
+    }
+    val currentTimeMs = quantizedTimeMs
     val nearEvent = findNearestEvent(result?.telemetryEvents, currentTimeMs, maxDeltaMs = 120L)
     val nearMarker = findNearestMarker(timelineMarkers, currentTimeMs, maxDeltaMs = 140L)
     val pillColor = when (nearMarker?.type) {

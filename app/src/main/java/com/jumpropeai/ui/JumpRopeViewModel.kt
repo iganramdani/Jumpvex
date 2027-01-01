@@ -766,15 +766,17 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun toggleGestureControl() {
+        var nextEnabled = false
         _uiState.update { state ->
             val next = !state.isGestureControlEnabled
-            prefs.edit().putBoolean(KEY_GESTURE_ENABLED, next).apply()
-            if (!next) touchlessController.reset()
+            nextEnabled = next
             state.copy(
                 isGestureControlEnabled = next,
                 gestureHoldProgress = 0f
             )
         }
+        prefs.edit().putBoolean(KEY_GESTURE_ENABLED, nextEnabled).apply()
+        if (!nextEnabled) touchlessController.reset()
     }
 
     fun toggleDoubleClapControl() {
@@ -1464,8 +1466,22 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    private fun cancelVideoAnalysisForLiveStartIfNeeded() {
+        val currentState = _uiState.value
+        if (!shouldCancelStudioForLiveStart(currentState.isAnalyzingVideo, currentState.sensorMode)) {
+            return
+        }
+        DevBlackBox.logQuick("STUDIO", "analysis_cancel_for_live", "wasAnalyzing", true, urgentFlush = true)
+        videoRunToken.incrementAndGet()
+        videoJob?.cancel()
+        videoJob = null
+        videoAnalyzer.releaseStudioSession()
+        _uiState.update { state -> applyStudioCancelForLiveStart(state) }
+    }
+
     fun startSession() {
         if (_uiState.value.isSessionRunning) return
+        cancelVideoAnalysisForLiveStartIfNeeded()
         val countdownSec = _uiState.value.startCountdownDurationSec
         if (countdownSec <= 0) {
             startSessionImmediately()
@@ -1492,6 +1508,7 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
     }
 
     private fun startSessionImmediately() {
+        cancelVideoAnalysisForLiveStartIfNeeded()
         sessionEpoch.incrementAndGet()
         val nowMs = SystemClock.elapsedRealtime()
         val isFreshStart = metricsTracker.getElapsedMs(nowMs) == 0L
@@ -2236,11 +2253,13 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun toggleSkeletonOverlay() {
+        var nextShow = false
         _uiState.update { state ->
             val next = !state.showSkeletonOverlay
-            if (!next) _latestPose.value = null
+            nextShow = next
             state.copy(showSkeletonOverlay = next)
         }
+        if (!nextShow) _latestPose.value = null
     }
 
     fun toggleAudio() {
@@ -2248,12 +2267,14 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun toggleEcoMode() {
-        DevBlackBox.logUiTap("toggle_eco_mode", (!_uiState.value.isEcoMode).toString())
+        var nextEcoValue = false
         _uiState.update { state ->
             val nextEco = !state.isEcoMode
-            if (nextEco) _latestPose.value = null
+            nextEcoValue = nextEco
             state.copy(isEcoMode = nextEco)
         }
+        DevBlackBox.logUiTap("toggle_eco_mode", nextEcoValue.toString())
+        if (nextEcoValue) _latestPose.value = null
     }
 
     fun toggleDiagnostics() {
@@ -2300,14 +2321,16 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun toggleAutoHideControls() {
+        var nextAutoHideValue = false
         _uiState.update { state ->
             val nextAutoHide = !state.autoHideControlsWhileActive
-            prefs.edit().putBoolean(KEY_AUTO_HIDE_CONTROLS, nextAutoHide).apply()
+            nextAutoHideValue = nextAutoHide
             state.copy(
                 autoHideControlsWhileActive = nextAutoHide,
                 isControlsVisible = if (state.isSessionRunning) !nextAutoHide else true
             )
         }
+        prefs.edit().putBoolean(KEY_AUTO_HIDE_CONTROLS, nextAutoHideValue).apply()
     }
 
     fun toggleControlsVisibility() {
@@ -2540,3 +2563,23 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
         }
     }
 }
+
+internal fun shouldCancelStudioForLiveStart(
+    isAnalyzingVideo: Boolean,
+    sensorMode: SensorMode
+): Boolean = isAnalyzingVideo &&
+    (sensorMode == SensorMode.FUSION || sensorMode == SensorMode.CAMERA_ONLY)
+
+internal fun applyStudioCancelForLiveStart(state: JumpRopeUiState): JumpRopeUiState =
+    if (shouldCancelStudioForLiveStart(state.isAnalyzingVideo, state.sensorMode)) {
+        state.copy(
+            isAnalyzingVideo = false,
+            videoProgress = null,
+            videoQueueIndex = 0,
+            videoQueueTotal = 0,
+            videoError = "Studio analysis stopped to free camera for live workout."
+        )
+    } else {
+        state
+    }
+

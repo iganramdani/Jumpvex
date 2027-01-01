@@ -91,6 +91,7 @@ import com.jumpropeai.workout.SkillNode
 import java.util.Calendar
 import java.util.Locale
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.max
 import kotlin.math.min
 
@@ -201,12 +202,22 @@ fun OpticalHeartRateDialog(
                     .build()
 
                 ownedAnalysis = analysis
+                val rgOut = FloatArray(2)
+                val packedRg = AtomicLong(0L)
+                val dispatchSample = Runnable {
+                    if (!bindingGuard.isCurrent(token)) return@Runnable
+                    val bits = packedRg.get()
+                    val r = Float.fromBits((bits ushr 32).toInt())
+                    val g = Float.fromBits((bits and 0xFFFF_FFFFL).toInt())
+                    currentCallback(r, g)
+                }
                 analysis.setAnalyzer(executor) { imageProxy ->
                     try {
-                        val (meanR, meanG) = extractYuvCenterRedGreen(imageProxy)
-                        mainExecutor.execute {
-                            if (bindingGuard.isCurrent(token)) currentCallback(meanR, meanG)
-                        }
+                        extractYuvCenterRedGreen(imageProxy, rgOut)
+                        val rBits = rgOut[0].toRawBits().toLong() and 0xFFFF_FFFFL
+                        val gBits = rgOut[1].toRawBits().toLong() and 0xFFFF_FFFFL
+                        packedRg.set((rBits shl 32) or gBits)
+                        mainExecutor.execute(dispatchSample)
                     } finally {
                         imageProxy.close()
                     }
@@ -460,9 +471,11 @@ fun OpticalHeartRateDialog(
 /**
  * Zero-GC YUV_420_888 center-crop Red & Green mean extractor (`0..255`).
  */
-private fun extractYuvCenterRedGreen(image: ImageProxy): Pair<Float, Float> {
+private fun extractYuvCenterRedGreen(image: ImageProxy, outRg: FloatArray) {
+    outRg[0] = 0f
+    outRg[1] = 0f
     val planes = image.planes
-    if (planes.size < 3) return 0f to 0f
+    if (planes.size < 3) return
     val yBuf = planes[0].buffer
     val uBuf = planes[1].buffer
     val vBuf = planes[2].buffer
@@ -505,7 +518,10 @@ private fun extractYuvCenterRedGreen(image: ImageProxy): Pair<Float, Float> {
         }
         py += 2
     }
-    return if (count > 0) (sumR / count) to (sumG / count) else 0f to 0f
+    if (count > 0) {
+        outRg[0] = sumR / count
+        outRg[1] = sumG / count
+    }
 }
 
 /**
