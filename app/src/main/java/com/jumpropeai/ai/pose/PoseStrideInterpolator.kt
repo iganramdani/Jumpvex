@@ -37,6 +37,47 @@ class PoseStrideInterpolator(
         private val ALL_LANDMARKS: Array<BodyLandmark> = BodyLandmark.entries.toTypedArray()
 
         /**
+         * Engine-layer Zero-GC One-Euro render-space pose smoother step (isolates `ui/` from `JumpvexNativeBridge`).
+         */
+        fun oneEuroPoseStepInPlace(
+            rawX: FloatArray,
+            rawY: FloatArray,
+            rawZ: FloatArray,
+            rawValid: BooleanArray,
+            prevValid: BooleanArray,
+            count: Int,
+            dtSec: Float,
+            minCutoff: Float,
+            beta: Float,
+            dCutoff: Float,
+            hardReset: Boolean,
+            normX: FloatArray,
+            normY: FloatArray,
+            normZ: FloatArray,
+            dxEma: FloatArray,
+            dyEma: FloatArray,
+            outValid: BooleanArray
+        ): Boolean = JumpvexNativeBridge.oneEuroPoseStepInPlace(
+            rawX = rawX,
+            rawY = rawY,
+            rawZ = rawZ,
+            rawValid = rawValid,
+            prevValid = prevValid,
+            count = count,
+            dtSec = dtSec,
+            minCutoff = minCutoff,
+            beta = beta,
+            dCutoff = dCutoff,
+            hardReset = hardReset,
+            normX = normX,
+            normY = normY,
+            normZ = normZ,
+            dxEma = dxEma,
+            dyEma = dyEma,
+            outValid = outValid
+        )
+
+        /**
          * 2-point linear interpolation (preserved for backward compatibility and boundary fallback).
          */
         fun interpolate(prev: PoseFrame, next: PoseFrame, targetTsMs: Long): PoseFrame {

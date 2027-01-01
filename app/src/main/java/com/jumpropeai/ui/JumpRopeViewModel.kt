@@ -54,7 +54,6 @@ import com.jumpropeai.debug.ActiveLearningFixExporter
 import com.jumpropeai.debug.CorrectionLabel
 import com.jumpropeai.debug.PerfStats
 import com.jumpropeai.debug.DevBlackBox
-import com.jumpropeai.nativebridge.JumpvexNativeBridge
 import com.jumpropeai.debug.SessionDiagnosticLogger
 import com.jumpropeai.metrics.MetricsTracker
 import com.jumpropeai.metrics.RopeType
@@ -263,7 +262,7 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
             pipe = "JNI",
             event = "runtime_engines_init",
             details = mapOf(
-                "rustJniAvailable" to JumpvexNativeBridge.isAvailable(),
+                "rustJniAvailable" to KinematicSignalExtractor.isNativeCoreAvailable(),
                 "liveModelId" to core.loadStatus.modelId,
                 "liveLoaded" to core.loadStatus.loaded,
                 "liveLoadMs" to core.loadStatus.loadMs,

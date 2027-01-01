@@ -44,6 +44,32 @@ object SkeletonCoordinateMapper {
         }
     }
 
+    /** Halpe26 extended left-side detail landmark ordinals (eye, ear, heel, big toe, small toe). */
+    val HALPE26_LEFT_DETAIL_INDICES: IntArray = intArrayOf(
+        BodyLandmark.LEFT_EYE.ordinal,
+        BodyLandmark.LEFT_EAR.ordinal,
+        BodyLandmark.LEFT_HEEL.ordinal,
+        BodyLandmark.LEFT_BIG_TOE.ordinal,
+        BodyLandmark.LEFT_SMALL_TOE.ordinal
+    )
+
+    /** Halpe26 extended right-side detail landmark ordinals (eye, ear, heel, big toe, small toe). */
+    val HALPE26_RIGHT_DETAIL_INDICES: IntArray = intArrayOf(
+        BodyLandmark.RIGHT_EYE.ordinal,
+        BodyLandmark.RIGHT_EAR.ordinal,
+        BodyLandmark.RIGHT_HEEL.ordinal,
+        BodyLandmark.RIGHT_BIG_TOE.ordinal,
+        BodyLandmark.RIGHT_SMALL_TOE.ordinal
+    )
+
+    /** Halpe26 midline landmark ordinals (head, nose, neck, hip center). */
+    val HALPE26_CENTER_INDICES: IntArray = intArrayOf(
+        BodyLandmark.HEAD.ordinal,
+        BodyLandmark.NOSE.ordinal,
+        BodyLandmark.NECK.ordinal,
+        BodyLandmark.HIP_CENTER.ordinal
+    )
+
     /** Color-coding constants for [UI-07]: Left (#2EE59D), Right (#38BDF8), Asymmetry/Trip Alert (#FF3B5C). */
     const val LEFT_LIMB_COLOR: Int = 0xFF2EE59D.toInt()
     const val RIGHT_LIMB_COLOR: Int = 0xFF38BDF8.toInt()
@@ -187,7 +213,7 @@ object SkeletonCoordinateMapper {
  *
  * Evaluates Left/Right pairs in parent-to-child anatomical chain order:
  * - Arm chain: Shoulder -> Elbow -> Wrist
- * - Leg/Foot chain: Hip -> Knee -> Ankle -> Heel -> Foot Index
+ * - Leg/Foot chain: Hip -> Knee -> Ankle -> Heel / Foot Index / BigToe / SmallToe
  *
  * Combines frame-to-frame kinematic displacement with parent-bone length energy so crossed
  * forearms during criss-cross or crossed "X" feet are resolved cleanly as whole chains rather
@@ -201,7 +227,7 @@ class KinematicContinuityGuard(
     companion object {
         private val LANDMARK_COUNT = BodyLandmark.entries.size
 
-        // Parent-to-child anatomical chain order (index 0..7)
+        // Parent-to-child anatomical chain order (index 0..9)
         private val LEFT_PAIR_INDICES = intArrayOf(
             BodyLandmark.LEFT_SHOULDER.ordinal,
             BodyLandmark.LEFT_ELBOW.ordinal,
@@ -210,7 +236,9 @@ class KinematicContinuityGuard(
             BodyLandmark.LEFT_KNEE.ordinal,
             BodyLandmark.LEFT_ANKLE.ordinal,
             BodyLandmark.LEFT_HEEL.ordinal,
-            BodyLandmark.LEFT_FOOT_INDEX.ordinal
+            BodyLandmark.LEFT_FOOT_INDEX.ordinal,
+            BodyLandmark.LEFT_BIG_TOE.ordinal,
+            BodyLandmark.LEFT_SMALL_TOE.ordinal
         )
 
         private val RIGHT_PAIR_INDICES = intArrayOf(
@@ -221,7 +249,9 @@ class KinematicContinuityGuard(
             BodyLandmark.RIGHT_KNEE.ordinal,
             BodyLandmark.RIGHT_ANKLE.ordinal,
             BodyLandmark.RIGHT_HEEL.ordinal,
-            BodyLandmark.RIGHT_FOOT_INDEX.ordinal
+            BodyLandmark.RIGHT_FOOT_INDEX.ordinal,
+            BodyLandmark.RIGHT_BIG_TOE.ordinal,
+            BodyLandmark.RIGHT_SMALL_TOE.ordinal
         )
 
         // Parent pair index in LEFT/RIGHT_PAIR_INDICES (-1 for chain roots: Shoulder, Hip)
@@ -233,7 +263,9 @@ class KinematicContinuityGuard(
             3,  // 4: Knee -> Hip
             4,  // 5: Ankle -> Knee
             5,  // 6: Heel -> Ankle
-            5   // 7: Foot Index -> Ankle
+            5,  // 7: Foot Index -> Ankle
+            5,  // 8: BigToe -> Ankle
+            5   // 9: SmallToe -> Ankle
         )
     }
 

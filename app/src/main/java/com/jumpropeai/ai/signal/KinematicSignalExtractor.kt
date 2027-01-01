@@ -134,6 +134,11 @@ class KinematicSignalExtractor(
         const val WALKING_PLANTED_ANKLE_MAX = 0.025f
 
         /**
+         * Engine-layer native core availability query (keeps `ui/` isolated from `JumpvexNativeBridge`).
+         */
+        fun isNativeCoreAvailable(): Boolean = JumpvexNativeBridge.isAvailable()
+
+        /**
          * Resamples an offline feature sequence onto the fixed 33.333 ms (30 FPS) temporal grid
          * when median inter-frame dt deviates > 20% from 33.333 ms (e.g., 60 FPS, 24 FPS, or VFR).
          */
@@ -346,15 +351,13 @@ class KinematicSignalExtractor(
         inBuf.putFloat(JumpvexNativeBridge.HALPE26_IN_OPTICAL_ENERGY_OFFSET, opticalKneeAnkleEnergy)
         inBuf.putInt(36, 0)
 
-        for (k in 0 until JumpvexNativeBridge.HALPE26_NUM_KEYPOINTS) {
-            val base = JumpvexNativeBridge.HALPE26_IN_KEYPOINTS_OFFSET + k * 12
-            inBuf.putFloat(base, 0f)
-            inBuf.putFloat(base + 4, 0f)
-            inBuf.putFloat(base + 8, 0f)
-        }
         val lm = frame.landmarks
         var presentMask = 0
         presentMask = presentMask or putHalpe26Point(inBuf, JumpvexNativeBridge.HALPE26_NOSE, lm[BodyLandmark.NOSE])
+        presentMask = presentMask or putHalpe26Point(inBuf, JumpvexNativeBridge.HALPE26_LEFT_EYE, lm[BodyLandmark.LEFT_EYE])
+        presentMask = presentMask or putHalpe26Point(inBuf, JumpvexNativeBridge.HALPE26_RIGHT_EYE, lm[BodyLandmark.RIGHT_EYE])
+        presentMask = presentMask or putHalpe26Point(inBuf, JumpvexNativeBridge.HALPE26_LEFT_EAR, lm[BodyLandmark.LEFT_EAR])
+        presentMask = presentMask or putHalpe26Point(inBuf, JumpvexNativeBridge.HALPE26_RIGHT_EAR, lm[BodyLandmark.RIGHT_EAR])
         presentMask = presentMask or putHalpe26Point(inBuf, JumpvexNativeBridge.HALPE26_LEFT_SHOULDER, lm[BodyLandmark.LEFT_SHOULDER])
         presentMask = presentMask or putHalpe26Point(inBuf, JumpvexNativeBridge.HALPE26_RIGHT_SHOULDER, lm[BodyLandmark.RIGHT_SHOULDER])
         presentMask = presentMask or putHalpe26Point(inBuf, JumpvexNativeBridge.HALPE26_LEFT_ELBOW, lm[BodyLandmark.LEFT_ELBOW])
@@ -367,8 +370,21 @@ class KinematicSignalExtractor(
         presentMask = presentMask or putHalpe26Point(inBuf, JumpvexNativeBridge.HALPE26_RIGHT_KNEE, lm[BodyLandmark.RIGHT_KNEE])
         presentMask = presentMask or putHalpe26Point(inBuf, JumpvexNativeBridge.HALPE26_LEFT_ANKLE, lm[BodyLandmark.LEFT_ANKLE])
         presentMask = presentMask or putHalpe26Point(inBuf, JumpvexNativeBridge.HALPE26_RIGHT_ANKLE, lm[BodyLandmark.RIGHT_ANKLE])
-        presentMask = presentMask or putHalpe26Point(inBuf, JumpvexNativeBridge.HALPE26_LEFT_BIG_TOE, lm[BodyLandmark.LEFT_FOOT_INDEX])
-        presentMask = presentMask or putHalpe26Point(inBuf, JumpvexNativeBridge.HALPE26_RIGHT_BIG_TOE, lm[BodyLandmark.RIGHT_FOOT_INDEX])
+        presentMask = presentMask or putHalpe26Point(inBuf, JumpvexNativeBridge.HALPE26_HEAD, lm[BodyLandmark.HEAD])
+        presentMask = presentMask or putHalpe26Point(inBuf, JumpvexNativeBridge.HALPE26_NECK, lm[BodyLandmark.NECK])
+        presentMask = presentMask or putHalpe26Point(inBuf, JumpvexNativeBridge.HALPE26_HIP_CENTER, lm[BodyLandmark.HIP_CENTER])
+        presentMask = presentMask or putHalpe26Point(
+            inBuf,
+            JumpvexNativeBridge.HALPE26_LEFT_BIG_TOE,
+            lm[BodyLandmark.LEFT_BIG_TOE] ?: lm[BodyLandmark.LEFT_FOOT_INDEX]
+        )
+        presentMask = presentMask or putHalpe26Point(
+            inBuf,
+            JumpvexNativeBridge.HALPE26_RIGHT_BIG_TOE,
+            lm[BodyLandmark.RIGHT_BIG_TOE] ?: lm[BodyLandmark.RIGHT_FOOT_INDEX]
+        )
+        presentMask = presentMask or putHalpe26Point(inBuf, JumpvexNativeBridge.HALPE26_LEFT_SMALL_TOE, lm[BodyLandmark.LEFT_SMALL_TOE])
+        presentMask = presentMask or putHalpe26Point(inBuf, JumpvexNativeBridge.HALPE26_RIGHT_SMALL_TOE, lm[BodyLandmark.RIGHT_SMALL_TOE])
         presentMask = presentMask or putHalpe26Point(inBuf, JumpvexNativeBridge.HALPE26_LEFT_HEEL, lm[BodyLandmark.LEFT_HEEL])
         presentMask = presentMask or putHalpe26Point(inBuf, JumpvexNativeBridge.HALPE26_RIGHT_HEEL, lm[BodyLandmark.RIGHT_HEEL])
         inBuf.putInt(JumpvexNativeBridge.HALPE26_IN_PRESENT_MASK_OFFSET, presentMask)

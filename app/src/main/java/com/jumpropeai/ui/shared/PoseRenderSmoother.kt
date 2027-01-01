@@ -2,7 +2,7 @@ package com.jumpropeai.ui.shared
 
 import com.jumpropeai.ai.BodyLandmark
 import com.jumpropeai.ai.PoseFrame
-import com.jumpropeai.nativebridge.JumpvexNativeBridge
+import com.jumpropeai.ai.pose.PoseStrideInterpolator
 import kotlin.math.pow
 
 /**
@@ -307,7 +307,7 @@ class PoseRenderSmoother(
         val dtSec = if (deltaMs > 0L) (deltaMs.toFloat() / 1000f).coerceIn(0.008f, 0.25f) else (1f / 30f)
 
         if (useOneEuro) {
-            JumpvexNativeBridge.oneEuroPoseStepInPlace(
+            PoseStrideInterpolator.oneEuroPoseStepInPlace(
                 rawX = rawNormX,
                 rawY = rawNormY,
                 rawZ = rawNormZ,

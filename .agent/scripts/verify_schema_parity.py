@@ -808,11 +808,8 @@ LEGACY_VERSIONED_FILE_ALLOWLIST = {
     "training/vm_pipeline/train_v18.py",
     "training/vm_pipeline/train_v20.py",
 }
-# Temporary ratchet allowlist for pre-existing ui/ -> JumpvexNativeBridge imports. Clear in Shot 3.
-TEMP_UI_NATIVE_BRIDGE_ALLOWLIST = {
-    "app/src/main/java/com/jumpropeai/ui/JumpRopeViewModel.kt",
-    "app/src/main/java/com/jumpropeai/ui/shared/PoseRenderSmoother.kt",
-}
+# Strictly empty after Shot 3B cutover: zero direct ui/ -> JumpvexNativeBridge references permitted.
+TEMP_UI_NATIVE_BRIDGE_ALLOWLIST: set[str] = set()
 
 
 def check_repo_sprawl(repo_root: Path = Path(".")) -> list[str]:

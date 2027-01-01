@@ -15,9 +15,10 @@ import com.jumpropeai.ui.shared.SkeletonStyle
 import com.jumpropeai.ui.shared.SkeletonStyleRenderer
 
 /**
- * Draws the AI-detected body pose skeleton on top of the CameraX PreviewView or Video Studio preview.
- * Delegates to the shared zero-allocation native-Canvas [SkeletonStyleRenderer] ([UI-14]) for 1:1 parity
- * between live preview, Video Studio inspection, and MP4 export.
+ * Draws the unified 26-keypoint Halpe26 body pose skeleton (including Head, Neck, HipCenter,
+ * and BigToe/SmallToe/Heel foot geometry) on top of CameraX PreviewView or Video Studio preview.
+ * Delegates to the shared Zero-GC native-Canvas [SkeletonStyleRenderer] ([UI-14]) with zero
+ * per-frame allocations inside Compose `Canvas` for 1:1 parity across Live, Studio, and MP4 export.
  */
 @Composable
 fun PoseOverlay(

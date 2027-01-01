@@ -1129,6 +1129,21 @@ class SkeletonStyleRenderer(
             BodyLandmark.RIGHT_ANKLE.ordinal, BodyLandmark.RIGHT_FOOT_INDEX.ordinal,
             baseH * 0.65f
         )
+        clampBonePair(
+            BodyLandmark.LEFT_ANKLE.ordinal, BodyLandmark.LEFT_BIG_TOE.ordinal,
+            BodyLandmark.RIGHT_ANKLE.ordinal, BodyLandmark.RIGHT_BIG_TOE.ordinal,
+            baseH * 0.65f
+        )
+        clampBonePair(
+            BodyLandmark.LEFT_ANKLE.ordinal, BodyLandmark.LEFT_SMALL_TOE.ordinal,
+            BodyLandmark.RIGHT_ANKLE.ordinal, BodyLandmark.RIGHT_SMALL_TOE.ordinal,
+            baseH * 0.65f
+        )
+        clampBonePair(
+            BodyLandmark.LEFT_ANKLE.ordinal, BodyLandmark.LEFT_HEEL.ordinal,
+            BodyLandmark.RIGHT_ANKLE.ordinal, BodyLandmark.RIGHT_HEEL.ordinal,
+            baseH * 0.45f
+        )
     }
 
     private fun clampBonePair(
@@ -1189,9 +1204,10 @@ class SkeletonStyleRenderer(
     }
 
     /**
-     * [UI-07 / UI-14] Zero-GC Pro 14-Point Biomechanical Wireframe ("Standard").
-     * Excludes face/nose and finger landmarks; Left Ice Mint (#2EE59D) vs Right Sky Cyan (#38BDF8),
-     * hollow joint rings, foot triangles, and red alert glow (#FF3B5C) on asymmetry or trip.
+     * [UI-07 / UI-14] Zero-GC Full 26-Keypoint Halpe26 Biomechanical Wireframe ("Standard").
+     * Left Ice Mint (#2EE59D) vs Right Sky Cyan (#38BDF8), midline spine/head (Head, Neck,
+     * HipCenter, Nose/Eyes/Ears), full Halpe26 foot triangles (BigToe/SmallToe/Heel),
+     * hollow joint rings, and red alert glow (#FF3B5C) on asymmetry or trip.
      */
     private fun drawCoreChain2DSkeleton(
         canvas: Canvas,
@@ -1221,8 +1237,17 @@ class SkeletonStyleRenderer(
         drawDualToneAirborneTrails(canvas, scaledWidth, scaledHeight, offsetX, offsetY, leftColor, rightColor, u)
 
         val boneWidth = (3.4f * u).coerceIn(2.0f, 9.0f)
+        val detailBoneWidth = boneWidth * 0.78f
         val alertGlowWidth = boneWidth * 2.1f
 
+        val nose = BodyLandmark.NOSE.ordinal
+        val lEye = BodyLandmark.LEFT_EYE.ordinal
+        val rEye = BodyLandmark.RIGHT_EYE.ordinal
+        val lEar = BodyLandmark.LEFT_EAR.ordinal
+        val rEar = BodyLandmark.RIGHT_EAR.ordinal
+        val head = BodyLandmark.HEAD.ordinal
+        val neck = BodyLandmark.NECK.ordinal
+        val hipCenter = BodyLandmark.HIP_CENTER.ordinal
         val ls = BodyLandmark.LEFT_SHOULDER.ordinal
         val rs = BodyLandmark.RIGHT_SHOULDER.ordinal
         val le = BodyLandmark.LEFT_ELBOW.ordinal
@@ -1239,6 +1264,23 @@ class SkeletonStyleRenderer(
         val rhl = BodyLandmark.RIGHT_HEEL.ordinal
         val lf = BodyLandmark.LEFT_FOOT_INDEX.ordinal
         val rf = BodyLandmark.RIGHT_FOOT_INDEX.ordinal
+        val lbt = BodyLandmark.LEFT_BIG_TOE.ordinal
+        val rbt = BodyLandmark.RIGHT_BIG_TOE.ordinal
+        val lst = BodyLandmark.LEFT_SMALL_TOE.ordinal
+        val rst = BodyLandmark.RIGHT_SMALL_TOE.ordinal
+
+        // Halpe26 head, face & spine centerline
+        drawCoreBone(canvas, head, neck, torsoColor, detailBoneWidth, isAsymmetryOrTripAlert, alertGlowWidth)
+        drawCoreBone(canvas, head, nose, torsoColor, detailBoneWidth, isAsymmetryOrTripAlert, alertGlowWidth)
+        drawCoreBone(canvas, nose, lEye, leftColor, detailBoneWidth * 0.85f, isAsymmetryOrTripAlert, alertGlowWidth)
+        drawCoreBone(canvas, nose, rEye, rightColor, detailBoneWidth * 0.85f, isAsymmetryOrTripAlert, alertGlowWidth)
+        drawCoreBone(canvas, lEye, lEar, leftColor, detailBoneWidth * 0.85f, isAsymmetryOrTripAlert, alertGlowWidth)
+        drawCoreBone(canvas, rEye, rEar, rightColor, detailBoneWidth * 0.85f, isAsymmetryOrTripAlert, alertGlowWidth)
+        drawCoreBone(canvas, neck, ls, leftColor, detailBoneWidth, isAsymmetryOrTripAlert, alertGlowWidth)
+        drawCoreBone(canvas, neck, rs, rightColor, detailBoneWidth, isAsymmetryOrTripAlert, alertGlowWidth)
+        drawCoreBone(canvas, neck, hipCenter, torsoColor, detailBoneWidth, isAsymmetryOrTripAlert, alertGlowWidth)
+        drawCoreBone(canvas, hipCenter, lh, leftColor, detailBoneWidth, isAsymmetryOrTripAlert, alertGlowWidth)
+        drawCoreBone(canvas, hipCenter, rh, rightColor, detailBoneWidth, isAsymmetryOrTripAlert, alertGlowWidth)
 
         // Core torso frame
         drawCoreBone(canvas, ls, rs, torsoColor, boneWidth, isAsymmetryOrTripAlert, alertGlowWidth)
@@ -1246,36 +1288,81 @@ class SkeletonStyleRenderer(
         drawCoreBone(canvas, ls, lh, leftColor, boneWidth, isAsymmetryOrTripAlert, alertGlowWidth)
         drawCoreBone(canvas, rs, rh, rightColor, boneWidth, isAsymmetryOrTripAlert, alertGlowWidth)
 
-        // Left kinetic chain + foot triangle
+        // Left kinetic chain + full Halpe26 foot geometry (BigToe / SmallToe / Heel)
         drawCoreBone(canvas, ls, le, leftColor, boneWidth, isAsymmetryOrTripAlert, alertGlowWidth)
         drawCoreBone(canvas, le, lw, leftColor, boneWidth, isAsymmetryOrTripAlert, alertGlowWidth)
         drawCoreBone(canvas, lh, lk, leftColor, boneWidth, isAsymmetryOrTripAlert, alertGlowWidth)
         drawCoreBone(canvas, lk, la, leftColor, boneWidth, isAsymmetryOrTripAlert, alertGlowWidth)
-        drawCoreBone(canvas, la, lf, leftColor, boneWidth, isAsymmetryOrTripAlert, alertGlowWidth)
         drawCoreBone(canvas, la, lhl, leftColor, boneWidth * 0.85f, isAsymmetryOrTripAlert, alertGlowWidth)
-        drawCoreBone(canvas, lhl, lf, leftColor, boneWidth * 0.85f, isAsymmetryOrTripAlert, alertGlowWidth)
+        if (valid[lbt] || valid[lst]) {
+            drawCoreBone(canvas, la, lbt, leftColor, boneWidth * 0.90f, isAsymmetryOrTripAlert, alertGlowWidth)
+            drawCoreBone(canvas, la, lst, leftColor, detailBoneWidth, isAsymmetryOrTripAlert, alertGlowWidth)
+            drawCoreBone(canvas, lhl, lbt, leftColor, detailBoneWidth, isAsymmetryOrTripAlert, alertGlowWidth)
+            drawCoreBone(canvas, lhl, lst, leftColor, detailBoneWidth, isAsymmetryOrTripAlert, alertGlowWidth)
+            drawCoreBone(canvas, lbt, lst, leftColor, detailBoneWidth, isAsymmetryOrTripAlert, alertGlowWidth)
+        } else {
+            drawCoreBone(canvas, la, lf, leftColor, boneWidth, isAsymmetryOrTripAlert, alertGlowWidth)
+            drawCoreBone(canvas, lhl, lf, leftColor, boneWidth * 0.85f, isAsymmetryOrTripAlert, alertGlowWidth)
+        }
 
-        // Right kinetic chain + foot triangle
+        // Right kinetic chain + full Halpe26 foot geometry (BigToe / SmallToe / Heel)
         drawCoreBone(canvas, rs, re, rightColor, boneWidth, isAsymmetryOrTripAlert, alertGlowWidth)
         drawCoreBone(canvas, re, rw, rightColor, boneWidth, isAsymmetryOrTripAlert, alertGlowWidth)
         drawCoreBone(canvas, rh, rk, rightColor, boneWidth, isAsymmetryOrTripAlert, alertGlowWidth)
         drawCoreBone(canvas, rk, ra, rightColor, boneWidth, isAsymmetryOrTripAlert, alertGlowWidth)
-        drawCoreBone(canvas, ra, rf, rightColor, boneWidth, isAsymmetryOrTripAlert, alertGlowWidth)
         drawCoreBone(canvas, ra, rhl, rightColor, boneWidth * 0.85f, isAsymmetryOrTripAlert, alertGlowWidth)
-        drawCoreBone(canvas, rhl, rf, rightColor, boneWidth * 0.85f, isAsymmetryOrTripAlert, alertGlowWidth)
+        if (valid[rbt] || valid[rst]) {
+            drawCoreBone(canvas, ra, rbt, rightColor, boneWidth * 0.90f, isAsymmetryOrTripAlert, alertGlowWidth)
+            drawCoreBone(canvas, ra, rst, rightColor, detailBoneWidth, isAsymmetryOrTripAlert, alertGlowWidth)
+            drawCoreBone(canvas, rhl, rbt, rightColor, detailBoneWidth, isAsymmetryOrTripAlert, alertGlowWidth)
+            drawCoreBone(canvas, rhl, rst, rightColor, detailBoneWidth, isAsymmetryOrTripAlert, alertGlowWidth)
+            drawCoreBone(canvas, rbt, rst, rightColor, detailBoneWidth, isAsymmetryOrTripAlert, alertGlowWidth)
+        } else {
+            drawCoreBone(canvas, ra, rf, rightColor, boneWidth, isAsymmetryOrTripAlert, alertGlowWidth)
+            drawCoreBone(canvas, rhl, rf, rightColor, boneWidth * 0.85f, isAsymmetryOrTripAlert, alertGlowWidth)
+        }
 
-        // Hollow joint rings (strictly the 14 core landmarks, no face/nose/fingers)
+        // Hollow joint rings (core limbs + full 26-kpt Halpe26 detail joints, Zero-GC)
         val jointRadius = (4.2f * u).coerceIn(2.6f, 10.5f)
+        val detailRadius = (jointRadius * 0.72f).coerceAtLeast(2.0f)
         accentStrokePaint.strokeWidth = (1.9f * u).coerceAtLeast(1.2f)
         for (i in 0 until SkeletonCoordinateMapper.CORE_CHAIN_INDICES.size) {
             val idx = SkeletonCoordinateMapper.CORE_CHAIN_INDICES[i]
             if (!valid[idx]) continue
+            // Avoid double-drawing synthetic FOOT_INDEX dot when explicit Halpe26 toes are present
+            if (idx == lf && (valid[lbt] || valid[lst])) continue
+            if (idx == rf && (valid[rbt] || valid[rst])) continue
             val isLeftJoint = (i % 2 == 0)
             val nodeColor = if (isLeftJoint) leftColor else rightColor
             fillPaint.color = HOLLOW_RING_CORE
             accentStrokePaint.color = nodeColor
             canvas.drawCircle(px[idx], py[idx], jointRadius, fillPaint)
             canvas.drawCircle(px[idx], py[idx], jointRadius, accentStrokePaint)
+        }
+        accentStrokePaint.strokeWidth = (1.5f * u).coerceAtLeast(1.0f)
+        for (i in 0 until SkeletonCoordinateMapper.HALPE26_LEFT_DETAIL_INDICES.size) {
+            val idx = SkeletonCoordinateMapper.HALPE26_LEFT_DETAIL_INDICES[i]
+            if (!valid[idx]) continue
+            fillPaint.color = HOLLOW_RING_CORE
+            accentStrokePaint.color = leftColor
+            canvas.drawCircle(px[idx], py[idx], detailRadius, fillPaint)
+            canvas.drawCircle(px[idx], py[idx], detailRadius, accentStrokePaint)
+        }
+        for (i in 0 until SkeletonCoordinateMapper.HALPE26_RIGHT_DETAIL_INDICES.size) {
+            val idx = SkeletonCoordinateMapper.HALPE26_RIGHT_DETAIL_INDICES[i]
+            if (!valid[idx]) continue
+            fillPaint.color = HOLLOW_RING_CORE
+            accentStrokePaint.color = rightColor
+            canvas.drawCircle(px[idx], py[idx], detailRadius, fillPaint)
+            canvas.drawCircle(px[idx], py[idx], detailRadius, accentStrokePaint)
+        }
+        for (i in 0 until SkeletonCoordinateMapper.HALPE26_CENTER_INDICES.size) {
+            val idx = SkeletonCoordinateMapper.HALPE26_CENTER_INDICES[i]
+            if (!valid[idx]) continue
+            fillPaint.color = HOLLOW_RING_CORE
+            accentStrokePaint.color = torsoColor
+            canvas.drawCircle(px[idx], py[idx], detailRadius, fillPaint)
+            canvas.drawCircle(px[idx], py[idx], detailRadius, accentStrokePaint)
         }
     }
 

@@ -107,10 +107,14 @@ class RtmPoseOnnxProvider(
         )
 
         /**
-         * Direct Halpe26 keypoint index -> Jumpvex BodyLandmark mapping (excluding composite toes).
+         * Complete 26-keypoint Halpe26 index -> Jumpvex BodyLandmark mapping.
          */
         val HALPE26_TO_BODY_LANDMARK: Array<Pair<Int, BodyLandmark>> = arrayOf(
             JumpvexNativeBridge.HALPE26_NOSE to BodyLandmark.NOSE,
+            JumpvexNativeBridge.HALPE26_LEFT_EYE to BodyLandmark.LEFT_EYE,
+            JumpvexNativeBridge.HALPE26_RIGHT_EYE to BodyLandmark.RIGHT_EYE,
+            JumpvexNativeBridge.HALPE26_LEFT_EAR to BodyLandmark.LEFT_EAR,
+            JumpvexNativeBridge.HALPE26_RIGHT_EAR to BodyLandmark.RIGHT_EAR,
             JumpvexNativeBridge.HALPE26_LEFT_SHOULDER to BodyLandmark.LEFT_SHOULDER,
             JumpvexNativeBridge.HALPE26_RIGHT_SHOULDER to BodyLandmark.RIGHT_SHOULDER,
             JumpvexNativeBridge.HALPE26_LEFT_ELBOW to BodyLandmark.LEFT_ELBOW,
@@ -123,6 +127,13 @@ class RtmPoseOnnxProvider(
             JumpvexNativeBridge.HALPE26_RIGHT_KNEE to BodyLandmark.RIGHT_KNEE,
             JumpvexNativeBridge.HALPE26_LEFT_ANKLE to BodyLandmark.LEFT_ANKLE,
             JumpvexNativeBridge.HALPE26_RIGHT_ANKLE to BodyLandmark.RIGHT_ANKLE,
+            JumpvexNativeBridge.HALPE26_HEAD to BodyLandmark.HEAD,
+            JumpvexNativeBridge.HALPE26_NECK to BodyLandmark.NECK,
+            JumpvexNativeBridge.HALPE26_HIP_CENTER to BodyLandmark.HIP_CENTER,
+            JumpvexNativeBridge.HALPE26_LEFT_BIG_TOE to BodyLandmark.LEFT_BIG_TOE,
+            JumpvexNativeBridge.HALPE26_RIGHT_BIG_TOE to BodyLandmark.RIGHT_BIG_TOE,
+            JumpvexNativeBridge.HALPE26_LEFT_SMALL_TOE to BodyLandmark.LEFT_SMALL_TOE,
+            JumpvexNativeBridge.HALPE26_RIGHT_SMALL_TOE to BodyLandmark.RIGHT_SMALL_TOE,
             JumpvexNativeBridge.HALPE26_LEFT_HEEL to BodyLandmark.LEFT_HEEL,
             JumpvexNativeBridge.HALPE26_RIGHT_HEEL to BodyLandmark.RIGHT_HEEL
         )
