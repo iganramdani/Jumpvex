@@ -472,6 +472,7 @@ class RtmPoseOnnxProvider(
     private var halpe26SimccXDirect: ByteBuffer? = null
     private var halpe26SimccYDirect: ByteBuffer? = null
     private var uprightArgbDirect: ByteBuffer? = null
+    private var nv21DirectScratch: ByteBuffer? = null
     private var rawArgbScratch: IntArray = IntArray(0)
     private val lastHalpe26KeypointsXyc: FloatArray = FloatArray(JumpvexNativeBridge.POSE_ROI_KEYPOINTS_FLOATS)
     private var lastHalpe26PresentMask: Int = 0
@@ -546,10 +547,10 @@ class RtmPoseOnnxProvider(
         try {
             val ortEnv = OrtEnvironment.getEnvironment()
             ortSession = OrtSession.SessionOptions().use { opts ->
-                opts.setIntraOpNumThreads(intraOpThreads.coerceIn(1, 2))
+                opts.setIntraOpNumThreads(intraOpThreads.coerceIn(1, 4))
                 opts.setInterOpNumThreads(1)
                 opts.setMemoryPatternOptimization(true)
-                opts.setCPUArenaAllocator(false)
+                opts.setCPUArenaAllocator(true)
                 ortEnv.createSession(modelBytes, opts)
             }
             val firstInput = ortSession.inputInfo.entries.firstOrNull()
@@ -660,6 +661,15 @@ class RtmPoseOnnxProvider(
         if (direct == null || direct.capacity() < neededBytes) {
             direct = ByteBuffer.allocateDirect(neededBytes).order(ByteOrder.LITTLE_ENDIAN)
             uprightArgbDirect = direct
+        }
+        return direct
+    }
+
+    private fun acquireNv21Direct(neededBytes: Int): ByteBuffer {
+        var direct = nv21DirectScratch
+        if (direct == null || direct.capacity() < neededBytes) {
+            direct = ByteBuffer.allocateDirect(neededBytes).order(ByteOrder.LITTLE_ENDIAN)
+            nv21DirectScratch = direct
         }
         return direct
     }
@@ -775,52 +785,6 @@ class RtmPoseOnnxProvider(
         return direct
     }
 
-    private fun fillUprightArgbDirectFromNv21(
-        nv21: ByteArray,
-        rawW: Int,
-        rawH: Int,
-        effW: Int,
-        effH: Int,
-        normRot: Int
-    ): ByteBuffer? {
-        if (rawW <= 0 || rawH <= 0 || effW <= 0 || effH <= 0) return null
-        val yPlaneSize = rawW * rawH
-        if (yPlaneSize != effW * effH || nv21.size < yPlaneSize + (yPlaneSize ushr 1)) return null
-        val direct = acquireUprightArgbDirect(effW * effH)
-        val nvLen = nv21.size
-        for (row in 0 until effH) {
-            val rowBase = row * effW
-            for (col in 0 until effW) {
-                val srcRow: Int
-                val srcCol: Int
-                when (normRot) {
-                    90 -> {
-                        srcRow = effW - 1 - col
-                        srcCol = row
-                    }
-                    180 -> {
-                        srcRow = effH - 1 - row
-                        srcCol = effW - 1 - col
-                    }
-                    270 -> {
-                        srcRow = col
-                        srcCol = effH - 1 - row
-                    }
-                    else -> {
-                        srcRow = row
-                        srcCol = col
-                    }
-                }
-                val yVal = nv21[srcRow * rawW + srcCol].toInt() and 0xFF
-                val uvOff = yPlaneSize + (srcRow ushr 1) * rawW + (srcCol and 1.inv())
-                val vVal = if (uvOff in 0 until nvLen) (nv21[uvOff].toInt() and 0xFF) else 128
-                val uVal = if (uvOff + 1 in 0 until nvLen) (nv21[uvOff + 1].toInt() and 0xFF) else 128
-                direct.putInt((rowBase + col) * 4, yuvToArgb(yVal, uVal, vVal))
-            }
-        }
-        return direct
-    }
-
     private fun detectHalpe26Locked(
         ortEnv: OrtEnvironment,
         ortSession: OrtSession,
@@ -834,13 +798,15 @@ class RtmPoseOnnxProvider(
         val mediaImg = frame.mediaImage
         val nv21 = frame.nv21
         val rawW = when {
-            bmp != null -> bmp.width
             mediaImg != null -> mediaImg.width
+            nv21 != null && frame.rawWidth > 0 -> frame.rawWidth
+            bmp != null -> bmp.width
             else -> frame.rawWidth
         }
         val rawH = when {
-            bmp != null -> bmp.height
             mediaImg != null -> mediaImg.height
+            nv21 != null && frame.rawHeight > 0 -> frame.rawHeight
+            bmp != null -> bmp.height
             else -> frame.rawHeight
         }
         val effW = if (swapDims) rawH else rawW
@@ -850,21 +816,10 @@ class RtmPoseOnnxProvider(
         val xycOutBuf = halpe26XycDirect
         val nchwBuf = halpe26NchwDirect
         if (stateBuf == null || roiOutBuf == null || xycOutBuf == null || nchwBuf == null ||
-            effW <= 0 || effH <= 0
+            rawW <= 0 || rawH <= 0 || effW <= 0 || effH <= 0
         ) {
             lastHalpe26PresentMask = 0
             return PoseFrame(emptyMap(), tsMs, frame.width, frame.height, frame.isMirrored, capabilities)
-        }
-
-        val argbDirect = when {
-            bmp != null -> fillUprightArgbDirect(bmp, effW, effH, normRot)
-            mediaImg != null -> fillUprightArgbDirectFromMediaImage(mediaImg, rawW, rawH, effW, effH, normRot)
-            nv21 != null -> fillUprightArgbDirectFromNv21(nv21, rawW, rawH, effW, effH, normRot)
-            else -> null
-        }
-        if (argbDirect == null) {
-            lastHalpe26PresentMask = 0
-            return PoseFrame(emptyMap(), tsMs, effW, effH, frame.isMirrored, capabilities)
         }
 
         val roiRc = JumpvexNativeBridge.poseRoiUpdateDirect(
@@ -884,17 +839,90 @@ class RtmPoseOnnxProvider(
         val roiW = roiOutBuf.getFloat(8)
         val roiH = roiOutBuf.getFloat(12)
 
-        val cropOk = JumpvexNativeBridge.poseRoiCropNormalizeArgbDirect(
-            argbDirect = argbDirect,
-            frameW = effW,
-            frameH = effH,
-            roiX = roiX,
-            roiY = roiY,
-            roiW = roiW,
-            roiH = roiH,
-            bgrOrder = HALPE26_BGR_ORDER,
-            outNchwDirect = nchwBuf
-        )
+        val cropOk: Boolean = when {
+            mediaImg != null && mediaImg.planes.size >= 3 -> {
+                val planes = mediaImg.planes
+                val yPlane = planes[0]
+                val uPlane = planes[1]
+                val vPlane = planes[2]
+                val yBuf = yPlane.buffer
+                val uBuf = uPlane.buffer
+                val vBuf = vPlane.buffer
+                if (yBuf.isDirect && uBuf.isDirect && vBuf.isDirect) {
+                    JumpvexNativeBridge.poseRoiCropNormalizeYuvDirect(
+                        yDirect = yBuf,
+                        uDirect = uBuf,
+                        vDirect = vBuf,
+                        yRowStride = yPlane.rowStride,
+                        yPixelStride = yPlane.pixelStride,
+                        uRowStride = uPlane.rowStride,
+                        uPixelStride = uPlane.pixelStride,
+                        vRowStride = vPlane.rowStride,
+                        vPixelStride = vPlane.pixelStride,
+                        rawW = rawW,
+                        rawH = rawH,
+                        rotationDegrees = normRot,
+                        roiX = roiX,
+                        roiY = roiY,
+                        roiW = roiW,
+                        roiH = roiH,
+                        bgrOrder = HALPE26_BGR_ORDER,
+                        outNchwDirect = nchwBuf
+                    )
+                } else {
+                    val argbDirect = fillUprightArgbDirectFromMediaImage(mediaImg, rawW, rawH, effW, effH, normRot)
+                    argbDirect != null && JumpvexNativeBridge.poseRoiCropNormalizeArgbDirect(
+                        argbDirect = argbDirect,
+                        frameW = effW,
+                        frameH = effH,
+                        roiX = roiX,
+                        roiY = roiY,
+                        roiW = roiW,
+                        roiH = roiH,
+                        bgrOrder = HALPE26_BGR_ORDER,
+                        outNchwDirect = nchwBuf
+                    )
+                }
+            }
+            nv21 != null && rawW > 0 && rawH > 0 -> {
+                val ySize = rawW * rawH
+                val reqBytes = ySize + (ySize ushr 1)
+                if (nv21.size >= reqBytes) {
+                    val nv21Direct = acquireNv21Direct(reqBytes)
+                    nv21Direct.clear()
+                    nv21Direct.put(nv21, 0, reqBytes)
+                    JumpvexNativeBridge.poseRoiCropNormalizeNv21Direct(
+                        nv21Direct = nv21Direct,
+                        rawW = rawW,
+                        rawH = rawH,
+                        rotationDegrees = normRot,
+                        roiX = roiX,
+                        roiY = roiY,
+                        roiW = roiW,
+                        roiH = roiH,
+                        bgrOrder = HALPE26_BGR_ORDER,
+                        outNchwDirect = nchwBuf
+                    )
+                } else {
+                    false
+                }
+            }
+            bmp != null -> {
+                val argbDirect = fillUprightArgbDirect(bmp, effW, effH, normRot)
+                argbDirect != null && JumpvexNativeBridge.poseRoiCropNormalizeArgbDirect(
+                    argbDirect = argbDirect,
+                    frameW = effW,
+                    frameH = effH,
+                    roiX = roiX,
+                    roiY = roiY,
+                    roiW = roiW,
+                    roiH = roiH,
+                    bgrOrder = HALPE26_BGR_ORDER,
+                    outNchwDirect = nchwBuf
+                )
+            }
+            else -> false
+        }
         if (!cropOk) {
             lastHalpe26PresentMask = 0
             return PoseFrame(emptyMap(), tsMs, effW, effH, frame.isMirrored, capabilities)
@@ -1242,6 +1270,7 @@ class RtmPoseOnnxProvider(
                 halpe26SimccXDirect = null
                 halpe26SimccYDirect = null
                 uprightArgbDirect = null
+                nv21DirectScratch = null
                 lastHalpe26PresentMask = 0
             }
         }

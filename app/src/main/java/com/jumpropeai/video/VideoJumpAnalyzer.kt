@@ -196,18 +196,25 @@ data class VideoAnalysisResult(
 )
 
 /**
- * Computes a zero-accuracy-loss integer NV21 downsample factor before ML Kit Pose:
- * ML Kit internally resizes inputs to 256x256, so keeping maxDim in [360..720] cuts pixel
- * bandwidth & heap churn by 4x (1080p) to 16x (4K) with 0.00% pose landmark accuracy loss.
+ * Computes a zero-accuracy-loss integer NV21 downsample factor targeting `shortSide >= 360` /
+ * `maxSide <= 640` (`step = 3` -> `360x640` on 1080p, `step = 2` -> `360x640` on 720p,
+ * `step = 1` on `<= 480p`). Matches Live Camera resolution so Halpe26 RTMPose-t `192x256`
+ * person ROI avoids upscaling and `OpticalRopeTracker` receives crisp sub-foot luma.
  */
 internal fun computeNv21DownsampleStep(width: Int, height: Int): Int {
     val shortSide = minOf(width, height)
-    return when {
-        shortSide >= 1440 -> 4
-        shortSide >= 720 -> 2
-        else -> 1
-    }
+    if (shortSide <= 480) return 1
+    val maxSide = maxOf(width, height)
+    return maxOf(1, (maxSide + 639) / 640)
 }
+
+/**
+ * Downsample step for Heavy VAR ("Pro Precision") targeting `360x640` (`step = 3` on 1080p,
+ * `step = 2` on 720p, `step = 1` on `<= 480p`) to feed Halpe26 RTMPose-t `192x256` ROI and
+ * `OpticalRopeTracker` sub-foot luma at full Live-Camera fidelity.
+ */
+internal fun computeHeavyDownsampleStep(imgW: Int, imgH: Int): Int =
+    computeNv21DownsampleStep(imgW, imgH)
 
 internal fun computeDownsampledEvenDims(width: Int, height: Int): Triple<Int, Int, Int> {
     val step = computeNv21DownsampleStep(width, height)
@@ -229,6 +236,15 @@ internal fun computeTopologyAwareOrtThreads(
     availableProcessors <= 8 && totalRamMb < 8_000L -> 2
     availableProcessors >= 8 && totalRamMb >= 8_000L -> 4
     else -> 2
+}
+
+/**
+ * Caps parallel Studio Turbo workers to 1 when the device reaches
+ * `PowerManager.THERMAL_STATUS_SEVERE` (4) or higher to prevent sustained thermal throttling.
+ */
+internal fun computeThermalCappedWorkers(plannedWorkers: Int, thermalStatus: Int): Int {
+    val safePlanned = plannedWorkers.coerceAtLeast(1)
+    return if (thermalStatus >= android.os.PowerManager.THERMAL_STATUS_SEVERE) 1 else safePlanned
 }
 
 private class TopologyAwareOnnxRunner(
@@ -975,7 +991,7 @@ class VideoJumpAnalyzer(private val context: Context) {
             val minFrameStepMs = StudioTurboPolicy.computeTargetMinFrameStepMs(studioMode)
             val effectiveInputFps = minOf(sourceFps, 1000f / minFrameStepMs.toFloat())
             val isRotated90or270 = rotationDegrees == 90 || rotationDegrees == 270
-            val rawPlannedTurboWorkers = if (useHeavyVar) {
+            val rawPlannedTurboWorkers = run {
                 val adaptive = StudioTurboPolicy.computeAdaptiveCpuWorkers(
                     availableProcessors = Runtime.getRuntime().availableProcessors(),
                     totalRamMb = totalRamMb,
@@ -984,10 +1000,8 @@ class VideoJumpAnalyzer(private val context: Context) {
                 )
                 // Cap isolated RTMPose ONNX workers to <= 2 within Helio G85 4 GB RAM budget
                 adaptive.coerceAtMost(2)
-            } else {
-                1
             }
-            val plannedTurboWorkers = if (rawPlannedTurboWorkers >= 2) {
+            val memGuardedWorkers = if (rawPlannedTurboWorkers >= 2) {
                 val am = context.getSystemService(android.content.Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
                 val liveMem = android.app.ActivityManager.MemoryInfo()
                 if (am != null) am.getMemoryInfo(liveMem)
@@ -997,6 +1011,15 @@ class VideoJumpAnalyzer(private val context: Context) {
             } else {
                 rawPlannedTurboWorkers
             }
+            val currentThermalStatus = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                runCatching {
+                    val pm = context.getSystemService(android.content.Context.POWER_SERVICE) as? android.os.PowerManager
+                    pm?.currentThermalStatus ?: 0
+                }.getOrDefault(0)
+            } else {
+                0
+            }
+            val plannedTurboWorkers = computeThermalCappedWorkers(memGuardedWorkers, currentThermalStatus)
             var activeTurboWorkers = 1
 
             fun currentAnalyzingStage(): String {
@@ -1333,6 +1356,7 @@ class VideoJumpAnalyzer(private val context: Context) {
                 mime = mime,
                 durationMs = durationMs,
                 rotationDegrees = rotationDegrees,
+                useHeavyVar = useHeavyVar,
                 effectiveShuffle = effectiveShuffle,
                 proPrecisionEnabled = proPrecisionEnabled,
                 flipTtaEnabled = flipTtaEnabled,
@@ -1393,18 +1417,18 @@ class VideoJumpAnalyzer(private val context: Context) {
                 previewArgbBuffer = previewArgbBuffer
             )
 
-            if (useHeavyVar) {
-                ensureAudioReady()
-                val ranParallelTurbo = if (plannedTurboWorkers >= 2) {
-                    runHeavyVarTurbo(decodeCtx)
-                } else {
-                    false
-                }
-                if (!ranParallelTurbo) {
-                    runHeavyVarSingleWorker(decodeCtx)
-                }
+            ensureAudioReady()
+            val ranParallelTurbo = if (plannedTurboWorkers >= 2) {
+                runHeavyVarTurbo(decodeCtx)
             } else {
-                runFastHybridPass(decodeCtx)
+                false
+            }
+            if (!ranParallelTurbo) {
+                if (useHeavyVar) {
+                    runHeavyVarSingleWorker(decodeCtx)
+                } else {
+                    runFastHybridPass(decodeCtx)
+                }
             }
 
             totalDecodedFrames = decodeCtx.totalDecodedFrames
@@ -1520,6 +1544,7 @@ class VideoJumpAnalyzer(private val context: Context) {
         val mime: String,
         val durationMs: Long,
         val rotationDegrees: Int,
+        val useHeavyVar: Boolean,
         val effectiveShuffle: Boolean,
         val proPrecisionEnabled: Boolean,
         val flipTtaEnabled: Boolean,
@@ -1924,8 +1949,9 @@ class VideoJumpAnalyzer(private val context: Context) {
                                                             height = dsH,
                                                             audioFlux200Hz = audioFlux200Hz
                                                         )
-                                                        // High-res (>=360px short edge) Ref2 Eyes extraction only for unfilled time buckets
-                                                        if (decision != GateDecision.SKIP_IDLE &&
+                                                        // High-res (>=360px short edge) Ref2 Eyes extraction only for unfilled time buckets in Heavy VAR
+                                                        if (useHeavyVar &&
+                                                            decision != GateDecision.SKIP_IDLE &&
                                                             !isWarmupFrame &&
                                                             !effectiveShuffle &&
                                                             miniVarCollector.wantsCropAt(currentMs)
@@ -1968,6 +1994,7 @@ class VideoJumpAnalyzer(private val context: Context) {
 
                                                     val effW = if (isRotated90or270) dsH else dsW
                                                     val effH = if (isRotated90or270) dsW else dsH
+
                                                     when (decision) {
                                                         GateDecision.SKIP_IDLE -> {
                                                             wasIdle = true
@@ -1996,23 +2023,39 @@ class VideoJumpAnalyzer(private val context: Context) {
                                                             }
                                                         }
                                                         GateDecision.HEARTBEAT, GateDecision.ACTIVE -> {
-                                                            val neededPixels = dsW * dsH
-                                                            val argbArr = argbScratch?.takeIf { it.size >= neededPixels }
-                                                                ?: IntArray(neededPixels).also { argbScratch = it }
-                                                            val bmp = nv21ToUnrotatedArgbBitmap(
-                                                                nv21 = nv21Buf,
-                                                                width = dsW,
-                                                                height = dsH,
-                                                                argbBuf = argbArr,
-                                                                reuseBitmap = poseBmp
-                                                            )
-                                                            poseBmp = bmp
-                                                            if (workerIdx == 0 && localPreviewBmp == null && bmp != null) {
-                                                                localPreviewBmp = copyRotatedPreviewBitmap(
-                                                                    srcBmp = bmp,
-                                                                    rotationDegrees = rotationDegrees,
-                                                                    reusePreviewBmp = null
+                                                            val wantsRef2Crop = useHeavyVar &&
+                                                                !isWarmupFrame &&
+                                                                !effectiveShuffle &&
+                                                                decision == GateDecision.ACTIVE &&
+                                                                miniVarCollector.wantsCropAt(currentMs)
+                                                            val directNv21Pose = isHalpe26Pipeline &&
+                                                                workerProvider is RtmPoseOnnxProvider &&
+                                                                workerProvider.isHalpe26Mode
+                                                            val needLowResBmp = !directNv21Pose ||
+                                                                (workerIdx == 0 && localPreviewBmp == null) ||
+                                                                (wantsRef2Crop && (ref2W <= 0 || ref2H <= 0))
+                                                            val bmp: Bitmap? = if (needLowResBmp) {
+                                                                val neededPixels = dsW * dsH
+                                                                val argbArr = argbScratch?.takeIf { it.size >= neededPixels }
+                                                                    ?: IntArray(neededPixels).also { argbScratch = it }
+                                                                val converted = nv21ToUnrotatedArgbBitmap(
+                                                                    nv21 = nv21Buf,
+                                                                    width = dsW,
+                                                                    height = dsH,
+                                                                    argbBuf = argbArr,
+                                                                    reuseBitmap = poseBmp
                                                                 )
+                                                                poseBmp = converted
+                                                                if (workerIdx == 0 && localPreviewBmp == null && converted != null) {
+                                                                    localPreviewBmp = copyRotatedPreviewBitmap(
+                                                                        srcBmp = converted,
+                                                                        rotationDegrees = rotationDegrees,
+                                                                        reusePreviewBmp = null
+                                                                    )
+                                                                }
+                                                                converted
+                                                            } else {
+                                                                null
                                                             }
                                                             val frameInput = FrameInput(
                                                                 timestampNs = currentMs * 1_000_000L,
@@ -2020,7 +2063,7 @@ class VideoJumpAnalyzer(private val context: Context) {
                                                                 height = effH,
                                                                 rotationDegrees = rotationDegrees,
                                                                 isMirrored = false,
-                                                                bitmap = bmp,
+                                                                bitmap = if (directNv21Pose) null else bmp,
                                                                 nv21 = nv21Buf,
                                                                 rawWidth = dsW,
                                                                 rawHeight = dsH
@@ -2042,11 +2085,7 @@ class VideoJumpAnalyzer(private val context: Context) {
                                                                     recH26Mask = mask
                                                                 }
                                                             }
-                                                            if (!isWarmupFrame &&
-                                                                !effectiveShuffle &&
-                                                                decision == GateDecision.ACTIVE &&
-                                                                miniVarCollector.wantsCropAt(currentMs)
-                                                            ) {
+                                                            if (wantsRef2Crop) {
                                                                 val eyeBmp = if (ref2W > 0 && ref2H > 0) {
                                                                     val rPixels = ref2W * ref2H
                                                                     val rArgb = ref2ArgbScratch?.takeIf { it.size >= rPixels }
@@ -2443,7 +2482,16 @@ class VideoJumpAnalyzer(private val context: Context) {
                                                 slot.currentMs = currentMs
                                                 slot.prevProcMs = prevProcMs
 
-                                                if (decision != GateDecision.SKIP_IDLE) {
+                                                val directNv21Pose = isHalpe26Pipeline &&
+                                                    activePoseProvider is RtmPoseOnnxProvider &&
+                                                    activePoseProvider.isHalpe26Mode
+                                                val needsLowResBmp = !directNv21Pose ||
+                                                    lastDisplayedBitmap == null ||
+                                                    (decision == GateDecision.ACTIVE &&
+                                                        !effectiveShuffle &&
+                                                        miniVarCollector.wantsCropAt(currentMs) &&
+                                                        (slot.ref2W <= 0 || slot.ref2H <= 0))
+                                                if (decision != GateDecision.SKIP_IDLE && needsLowResBmp) {
                                                     val neededPixels = dsW * dsH
                                                     val argbArr = slot.argbScratch?.takeIf { it.size >= neededPixels }
                                                         ?: IntArray(neededPixels).also { slot.argbScratch = it }
@@ -2753,6 +2801,7 @@ class VideoJumpAnalyzer(private val context: Context) {
                 var outputDone = false
                 var lastProcessedMs = -1000L
 
+                val idleGate = IdleFrameGate()
                 val nv21Buffers = arrayOfNulls<ByteArray>(2)
                 var nv21Slot = 0
                 var yRowScratch: ByteArray? = null
@@ -2772,7 +2821,8 @@ class VideoJumpAnalyzer(private val context: Context) {
                     val currentMs: Long,
                     val prevProcMs: Long,
                     val previewBmp: Bitmap?,
-                    val wantUiEmit: Boolean
+                    val wantUiEmit: Boolean,
+                    val isHeartbeat: Boolean
                 )
                 var pendingFrame: PendingFastFrame? = null
 
@@ -2798,6 +2848,7 @@ class VideoJumpAnalyzer(private val context: Context) {
                         prevProcMs = pending.prevProcMs,
                         previewBmp = pending.previewBmp,
                         wantUiEmit = pending.wantUiEmit,
+                        isHeartbeat = pending.isHeartbeat,
                         halpe26KeypointsXyc = if (activeH26Mask != 0) fastHalpe26KptScratch else null,
                         halpe26PresentMask = activeH26Mask
                     )
@@ -2885,60 +2936,95 @@ class VideoJumpAnalyzer(private val context: Context) {
 
                                 val effW = if (isRotated90or270) dsH else dsW
                                 val effH = if (isRotated90or270) dsW else dsH
-                                val frameInput = FrameInput(
-                                    timestampNs = currentMs * 1_000_000L,
-                                    width = effW,
-                                    height = effH,
-                                    rotationDegrees = rotationDegrees,
-                                    isMirrored = false,
-                                    bitmap = null,
-                                    nv21 = nv21,
-                                    rawWidth = dsW,
-                                    rawHeight = dsH
+                                val decision = idleGate.evaluate(
+                                    timestampMs = currentMs,
+                                    yPlane = nv21,
+                                    width = dsW,
+                                    height = dsH,
+                                    audioFlux200Hz = audioFlux200Hz
                                 )
-                                val poseDeferred = async(Dispatchers.Default) {
-                                    NativeRuntimeGuard.withNativeLock("STUDIO_POSE") {
-                                        activePoseProvider.detect(frameInput)
-                                    }
-                                }
-
-                                val nowWallMs = System.nanoTime() / 1_000_000L
-                                // Capture only 1 initial thumbnail for finalPreviewBitmap; skip continuous NV21->ARGB preview copies during analysis
-                                val wantPreviewBmp = lastDisplayedBitmap == null
-                                val wantUiEmit = wantPreviewBmp || (nowWallMs - lastUiEmitWallMs >= 120L)
-                                if (wantUiEmit) lastUiEmitWallMs = nowWallMs
-                                val previewBmp = if (wantPreviewBmp) {
-                                    lastPreviewBitmapWallMs = nowWallMs
-                                    val slotBmp = previewBitmaps[previewBmpSlot]
-                                    val (bmp, reusedArr) = nv21ToFastPreviewBitmap(
-                                        nv21 = nv21,
-                                        width = dsW,
-                                        height = dsH,
-                                        rotationDegrees = rotationDegrees,
-                                        reuseArgb = previewArgbBuffer,
-                                        reuseBitmap = slotBmp
+                                if (decision == GateDecision.SKIP_IDLE) {
+                                    val nowWallMs = System.nanoTime() / 1_000_000L
+                                    val wantUiEmit = (nowWallMs - lastUiEmitWallMs >= 120L)
+                                    if (wantUiEmit) lastUiEmitWallMs = nowWallMs
+                                    val idleFrame = PoseFrame(
+                                        landmarks = emptyMap(),
+                                        timestampMs = currentMs,
+                                        imageWidth = effW,
+                                        imageHeight = effH,
+                                        isMirrored = false,
+                                        capabilities = activePoseProvider.capabilities,
+                                        isIdleSkipped = true,
+                                        inferenceMs = 0f
                                     )
-                                    previewArgbBuffer = reusedArr
-                                    if (bmp != null) {
-                                        previewBitmaps[previewBmpSlot] = bmp
-                                        previewBmpSlot = 1 - previewBmpSlot
-                                    }
-                                    bmp
+                                    processCompletedFrame(
+                                        poseFrame = idleFrame,
+                                        nv21 = nv21,
+                                        dsW = dsW,
+                                        dsH = dsH,
+                                        currentMs = currentMs,
+                                        prevProcMs = prevProcMs,
+                                        previewBmp = null,
+                                        wantUiEmit = wantUiEmit
+                                    )
+                                    nv21Slot = 1 - nv21Slot
                                 } else {
-                                    null
-                                }
+                                    val frameInput = FrameInput(
+                                        timestampNs = currentMs * 1_000_000L,
+                                        width = effW,
+                                        height = effH,
+                                        rotationDegrees = rotationDegrees,
+                                        isMirrored = false,
+                                        bitmap = null,
+                                        nv21 = nv21,
+                                        rawWidth = dsW,
+                                        rawHeight = dsH
+                                    )
+                                    val poseDeferred = async(Dispatchers.Default) {
+                                        NativeRuntimeGuard.withNativeLock("STUDIO_POSE") {
+                                            activePoseProvider.detect(frameInput)
+                                        }
+                                    }
 
-                                pendingFrame = PendingFastFrame(
-                                    poseDeferred = poseDeferred,
-                                    nv21 = nv21,
-                                    dsW = dsW,
-                                    dsH = dsH,
-                                    currentMs = currentMs,
-                                    prevProcMs = prevProcMs,
-                                    previewBmp = previewBmp,
-                                    wantUiEmit = wantUiEmit
-                                )
-                                nv21Slot = 1 - nv21Slot
+                                    val nowWallMs = System.nanoTime() / 1_000_000L
+                                    // Capture only 1 initial thumbnail for finalPreviewBitmap; skip continuous NV21->ARGB preview copies during analysis
+                                    val wantPreviewBmp = lastDisplayedBitmap == null
+                                    val wantUiEmit = wantPreviewBmp || (nowWallMs - lastUiEmitWallMs >= 120L)
+                                    if (wantUiEmit) lastUiEmitWallMs = nowWallMs
+                                    val previewBmp = if (wantPreviewBmp) {
+                                        lastPreviewBitmapWallMs = nowWallMs
+                                        val slotBmp = previewBitmaps[previewBmpSlot]
+                                        val (bmp, reusedArr) = nv21ToFastPreviewBitmap(
+                                            nv21 = nv21,
+                                            width = dsW,
+                                            height = dsH,
+                                            rotationDegrees = rotationDegrees,
+                                            reuseArgb = previewArgbBuffer,
+                                            reuseBitmap = slotBmp
+                                        )
+                                        previewArgbBuffer = reusedArr
+                                        if (bmp != null) {
+                                            previewBitmaps[previewBmpSlot] = bmp
+                                            previewBmpSlot = 1 - previewBmpSlot
+                                        }
+                                        bmp
+                                    } else {
+                                        null
+                                    }
+
+                                    pendingFrame = PendingFastFrame(
+                                        poseDeferred = poseDeferred,
+                                        nv21 = nv21,
+                                        dsW = dsW,
+                                        dsH = dsH,
+                                        currentMs = currentMs,
+                                        prevProcMs = prevProcMs,
+                                        previewBmp = previewBmp,
+                                        wantUiEmit = wantUiEmit,
+                                        isHeartbeat = decision == GateDecision.HEARTBEAT
+                                    )
+                                    nv21Slot = 1 - nv21Slot
+                                }
                             } else {
                                 codec.releaseOutputBuffer(outIdx, false)
                             }
@@ -2954,6 +3040,7 @@ class VideoJumpAnalyzer(private val context: Context) {
                     drainFastPending(it)
                     pendingFrame = null
                 }
+                pass0SkippedFrames = idleGate.totalSkipped
                 ensureAudioReady()
         }
     }
@@ -3508,7 +3595,7 @@ class VideoJumpAnalyzer(private val context: Context) {
                                 val hProb = MiniVarOnnxRunner.inferHandleProb(
                                     context,
                                     miniVarCollector.snapshotCrops(),
-                                    intraOpThreads = ortIntraThreads.coerceAtLeast(4)
+                                    intraOpThreads = ortIntraThreads
                                 )
                                 val wProb = MiniVarOnnxRunner.inferAudioWhipProb(
                                     context,
@@ -4003,16 +4090,6 @@ class VideoJumpAnalyzer(private val context: Context) {
             target
         }.getOrNull()
         return bmp to argb
-    }
-
-    /**
-     * Downsample step keeping max side <= 320px for Heavy VAR MediaPipe Full
-     * (BlazePose Full internally resizes to 256x256, so `<= 320px` preserves full landmark fidelity
-     * while cutting YUV->ARGB conversion and GPU upload cost by ~2.5x).
-     */
-    private fun computeHeavyDownsampleStep(imgW: Int, imgH: Int): Int {
-        val maxSide = maxOf(imgW, imgH)
-        return maxOf(1, (maxSide + 319) / 320)
     }
 
     /**
