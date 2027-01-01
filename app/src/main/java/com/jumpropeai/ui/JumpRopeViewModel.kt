@@ -569,9 +569,12 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
                 isEcoMode = if (next == SensorMode.AUDIO_ONLY || next == SensorMode.POCKET_IMU) false else it.isEcoMode
             )
         }
-        if (next == SensorMode.POCKET_IMU && _uiState.value.isSessionRunning) {
-            DevBlackBox.logQuick("SENSOR", "pocket_imu_start", "trigger", "setSensorMode")
-            pocketImuHost.start()
+        if (_uiState.value.isSessionRunning) {
+            WorkoutForegroundService.start(getApplication(), next)
+            if (next == SensorMode.POCKET_IMU) {
+                DevBlackBox.logQuick("SENSOR", "pocket_imu_start", "trigger", "setSensorMode")
+                pocketImuHost.start()
+            }
         }
         syncAudioCapture()
     }
@@ -1520,7 +1523,7 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
             )
         }
         registerGravityCalibrator()
-        WorkoutForegroundService.start(getApplication())
+        WorkoutForegroundService.start(getApplication(), _uiState.value.sensorMode)
         syncAudioCapture()
         if (_uiState.value.sensorMode == SensorMode.POCKET_IMU) {
             DevBlackBox.logQuick("SENSOR", "pocket_imu_start", "trigger", "startSession")
