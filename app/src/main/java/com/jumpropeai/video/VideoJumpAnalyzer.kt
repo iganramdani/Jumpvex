@@ -25,13 +25,10 @@ import com.jumpropeai.ai.pose.GateDecision
 import com.jumpropeai.ai.pose.IdleFrameGate
 import com.jumpropeai.ai.pose.NativeRuntimeGuard
 import com.jumpropeai.ai.pose.PoseCapabilities
-import com.jumpropeai.ai.pose.PoseProfile
 import com.jumpropeai.ai.pose.PoseProvider
-import com.jumpropeai.ai.pose.PoseProviderFactory
 import com.jumpropeai.ai.pose.PoseStrideInterpolator
 import com.jumpropeai.ai.pose.ProBiomechanicalPoseLock
 import com.jumpropeai.ai.pose.RtmPoseOnnxProvider
-import com.jumpropeai.ai.pose.StudioPoseProvider
 import com.jumpropeai.ai.AcousticFingerprint
 import com.jumpropeai.ai.FusionEngine
 import com.jumpropeai.ai.JumpDetector
@@ -685,14 +682,13 @@ class VideoJumpAnalyzer(private val context: Context) {
         val wallStartNs = System.nanoTime()
         val extractor = MediaExtractor()
         var codec: MediaCodec? = null
-        val poseProfile = if (useHeavyVar) PoseProfile.STUDIO_HEAVY_VAR else PoseProfile.STUDIO_FAST
         var poseProvider: PoseProvider? = null
         var usedSidecarFastPath = false
         var resolvedCaps = PoseCapabilities(
             hasFootTriangle = true,
-            hasWorld3D = useHeavyVar,
+            hasWorld3D = false,
             maxFpsTarget = 60,
-            backendName = if (useHeavyVar) "MEDIAPIPE_FULL_CPU_FALLBACK" else "MLKIT_FAST"
+            backendName = "RTMPOSE_T_HALPE26_ONNX_SIMCC"
         )
         val totalRamMb = runCatching {
             val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
@@ -787,7 +783,7 @@ class VideoJumpAnalyzer(private val context: Context) {
             val miniVarCollector = MiniVarEvidenceCollector(videoDurationMs = durationMs)
             var miniVarSummary = MiniVarSummary()
             val videoFingerprint = SidecarTelemetryCache.computeFingerprint(context, uri, durationMs)
-            val hasHalpe26Model = useHeavyVar && RtmPoseOnnxProvider.hasHalpe26Asset(context)
+            val hasHalpe26Model = RtmPoseOnnxProvider.hasHalpe26Asset(context)
             var isHalpe26Pipeline = false
             val cachedSidecar = if (!effectiveShuffle && useHeavyVar && !proPrecisionEnabled && !flipTtaEnabled && !hasHalpe26Model) {
                 SidecarTelemetryCache.readSidecarMapped(sidecarFile, expectedFingerprint = videoFingerprint)
@@ -935,32 +931,13 @@ class VideoJumpAnalyzer(private val context: Context) {
             } else {
             // Enforce strict Helio G85 RAM mutual exclusion: close cached OrtSession before pose provider init.
             releaseStudioSession()
-            val halpe26Candidate: RtmPoseOnnxProvider? = if (hasHalpe26Model) {
-                val cand = RtmPoseOnnxProvider(
-                    context = context,
-                    flipTtaEnabled = flipTtaEnabled,
-                    intraOpThreads = ortIntraThreads.coerceIn(1, 2)
-                )
-                if (cand.isAvailable() && cand.isHalpe26Mode) {
-                    cand
-                } else {
-                    runCatching { cand.close() }
-                    null
-                }
-            } else {
-                null
-            }
-            isHalpe26Pipeline = halpe26Candidate != null
-            val activePoseProvider: PoseProvider = (halpe26Candidate
-                ?: if (useHeavyVar && (proPrecisionEnabled || flipTtaEnabled)) {
-                    StudioPoseProvider(
-                        context = context,
-                        proPrecisionEnabled = proPrecisionEnabled,
-                        flipTtaEnabled = flipTtaEnabled
-                    )
-                } else {
-                    PoseProviderFactory.create(context, poseProfile)
-                }).also {
+            val rtmPoseProvider = RtmPoseOnnxProvider(
+                context = context,
+                flipTtaEnabled = flipTtaEnabled,
+                intraOpThreads = ortIntraThreads.coerceIn(1, 2)
+            )
+            isHalpe26Pipeline = rtmPoseProvider.isAvailable() && rtmPoseProvider.isHalpe26Mode
+            val activePoseProvider: PoseProvider = rtmPoseProvider.also {
                 poseProvider = it
             }
             val halpe26StateBuf = if (isHalpe26Pipeline) JumpvexNativeBridge.allocateHalpe26StateDirect() else null
@@ -993,16 +970,15 @@ class VideoJumpAnalyzer(private val context: Context) {
             val minFrameStepMs = StudioTurboPolicy.computeTargetMinFrameStepMs(studioMode)
             val effectiveInputFps = minOf(sourceFps, 1000f / minFrameStepMs.toFloat())
             val isRotated90or270 = rotationDegrees == 90 || rotationDegrees == 270
-            val studioProvider = activePoseProvider as? StudioPoseProvider
             val rawPlannedTurboWorkers = if (useHeavyVar) {
                 val adaptive = StudioTurboPolicy.computeAdaptiveCpuWorkers(
                     availableProcessors = Runtime.getRuntime().availableProcessors(),
                     totalRamMb = totalRamMb,
                     durationMs = durationMs,
-                    isCpuFallback = studioProvider?.isGpuFallback == true || isHalpe26Pipeline
+                    isCpuFallback = true
                 )
-                // Cap isolated Halpe26 ONNX workers to <= 2 within Helio G85 4 GB RAM budget
-                if (isHalpe26Pipeline) adaptive.coerceAtMost(2) else adaptive
+                // Cap isolated RTMPose ONNX workers to <= 2 within Helio G85 4 GB RAM budget
+                adaptive.coerceAtMost(2)
             } else {
                 1
             }
@@ -1028,7 +1004,7 @@ class VideoJumpAnalyzer(private val context: Context) {
                     }
                 }
                 return StudioTurboPolicy.formatAnalyzingStage(
-                    isCpuFallback = studioProvider?.isGpuFallback == true || isHalpe26Pipeline,
+                    isCpuFallback = true,
                     workerCount = activeTurboWorkers,
                     avgPoseMs = avgMs
                 )
@@ -1735,24 +1711,17 @@ class VideoJumpAnalyzer(private val context: Context) {
                             dec.configure(fmt, null, null, 0)
                             dec.start()
                             extraProviders.add(
-                                if (isHalpe26Pipeline) {
+                                run {
                                     val workerRtm = RtmPoseOnnxProvider(
                                         context = context,
                                         flipTtaEnabled = flipTtaEnabled,
                                         intraOpThreads = ortIntraThreads.coerceIn(1, 2)
                                     )
-                                    if (!workerRtm.isAvailable() || !workerRtm.isHalpe26Mode) {
+                                    if (!workerRtm.isAvailable()) {
                                         runCatching { workerRtm.close() }
-                                        throw IllegalStateException("Halpe26 worker $w init failed")
+                                        throw IllegalStateException("RTMPose worker $w init failed")
                                     }
                                     workerRtm
-                                } else {
-                                    StudioPoseProvider(
-                                        context = context,
-                                        forceCpuOnly = true,
-                                        proPrecisionEnabled = proPrecisionEnabled,
-                                        flipTtaEnabled = flipTtaEnabled
-                                    )
                                 }
                             )
                         }
@@ -2486,7 +2455,7 @@ class VideoJumpAnalyzer(private val context: Context) {
                             }
                         }
 
-                        // Stage 2 Consumer: StudioPoseProvider (GPU/CPU) + PoseStrideInterpolator + Downstream AI
+                        // Stage 2 Consumer: RtmPoseOnnxProvider (Halpe26) + PoseStrideInterpolator + Downstream AI
                         launch(Dispatchers.Default) {
                             var lastInferredPose: PoseFrame? = null
                             var pendingSkippedSlot: HeavyFrameSlot? = null
@@ -2758,7 +2727,7 @@ class VideoJumpAnalyzer(private val context: Context) {
     private suspend fun runFastHybridPass(ctx: StudioDecodeContext) = coroutineScope {
         with(ctx) {
                 // =========================================================================
-                // FAST HYBRID v18.1: Zero-Copy NV21 -> MlKitFastPoseProvider (No ARGB_8888!)
+                // FAST HYBRID: Direct NV21 -> RtmPoseOnnxProvider (Halpe26)
                 // =========================================================================
                 val bufferInfo = MediaCodec.BufferInfo()
                 var inputDone = false
@@ -2770,6 +2739,11 @@ class VideoJumpAnalyzer(private val context: Context) {
                 var yRowScratch: ByteArray? = null
                 var uRowScratch: ByteArray? = null
                 var vRowScratch: ByteArray? = null
+                val fastHalpe26KptScratch = if (isHalpe26Pipeline) {
+                    FloatArray(JumpvexNativeBridge.POSE_ROI_KEYPOINTS_FLOATS)
+                } else {
+                    null
+                }
 
                 data class PendingFastFrame(
                     val poseDeferred: kotlinx.coroutines.Deferred<PoseFrame>,
@@ -2786,6 +2760,14 @@ class VideoJumpAnalyzer(private val context: Context) {
                 suspend fun drainFastPending(pending: PendingFastFrame) {
                     ensureAudioReady()
                     val poseFrame = pending.poseDeferred.await()
+                    val activeH26Mask = if (fastHalpe26KptScratch != null &&
+                        activePoseProvider is RtmPoseOnnxProvider &&
+                        activePoseProvider.isHalpe26Mode
+                    ) {
+                        activePoseProvider.copyLastHalpe26Keypoints(fastHalpe26KptScratch)
+                    } else {
+                        0
+                    }
                     poseInferredFrames++
                     sumPoseMs += poseFrame.inferenceMs
                     processCompletedFrame(
@@ -2796,7 +2778,9 @@ class VideoJumpAnalyzer(private val context: Context) {
                         currentMs = pending.currentMs,
                         prevProcMs = pending.prevProcMs,
                         previewBmp = pending.previewBmp,
-                        wantUiEmit = pending.wantUiEmit
+                        wantUiEmit = pending.wantUiEmit,
+                        halpe26KeypointsXyc = if (activeH26Mask != 0) fastHalpe26KptScratch else null,
+                        halpe26PresentMask = activeH26Mask
                     )
                 }
 
@@ -4024,8 +4008,7 @@ class VideoJumpAnalyzer(private val context: Context) {
 
     /**
      * Sequential cache-friendly NV21 -> unrotated `ARGB_8888` conversion (zero scatter rotation!).
-     * Rotation is offloaded to MediaPipe via `ImageProcessingOptions.setRotationDegrees` and
-     * projected back to upright `(effW, effH)` inside `MediaPipeLandmarkMapper`.
+     * Upright rotation is applied inside `RtmPoseOnnxProvider` during direct ARGB preparation.
      */
     private fun nv21ToUnrotatedArgbBitmap(
         nv21: ByteArray,

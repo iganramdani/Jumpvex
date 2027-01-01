@@ -221,7 +221,7 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
     private val prefs = application.getSharedPreferences("jumpvex_prefs", Context.MODE_PRIVATE)
     private val jumpDetector = JumpDetector()
     private val fusionEngine = FusionEngine()
-    private val liveSignalExtractorV18 = KinematicSignalExtractor()
+    private val liveSignalExtractorV18 = KinematicSignalExtractor(useHalpe26 = true)
     private val liveCalibMeta: ModelCalibrationMeta = runCatching {
         application.applicationContext.assets.open("models/model_meta.json").use {
             ModelCalibrationMeta.fromStream(it)

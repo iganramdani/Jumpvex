@@ -101,7 +101,9 @@ data class FeatureFrame(
  * AI Engine v20/v21 / [AI-20] - Unified Zero-GC Kinematic Signal Extractor routed through
  * `JumpvexNativeBridge.extractJvf8StepDirect` (Rust JNI SSoT with exact Zero-GC JVM fallback).
  */
-class KinematicSignalExtractor {
+class KinematicSignalExtractor(
+    private val useHalpe26: Boolean = false
+) {
 
     companion object {
         private val ALL_LANDMARKS: Array<BodyLandmark> = BodyLandmark.entries.toTypedArray()
@@ -209,6 +211,14 @@ class KinematicSignalExtractor {
     private val jvf8OutBuf: ByteBuffer =
         ByteBuffer.allocateDirect(JumpvexNativeBridge.JVF8_OUT_BYTES).order(ByteOrder.LITTLE_ENDIAN)
 
+    // Pre-allocated DirectByteBuffers for Zero-GC Rust Halpe26 24-ch JVF8 SSoT (ch12 = 0.0f)
+    private val halpe26StateBuf: ByteBuffer? =
+        if (useHalpe26) JumpvexNativeBridge.allocateHalpe26StateDirect() else null
+    private val halpe26InBuf: ByteBuffer? =
+        if (useHalpe26) JumpvexNativeBridge.allocateHalpe26InputDirect() else null
+    private val halpe26OutBuf: ByteBuffer? =
+        if (useHalpe26) JumpvexNativeBridge.allocateHalpe26OutputDirect() else null
+
     var lastTorsoScalePx: Float = 120f
         private set
     var lastLegScalePx: Float = 140f
@@ -258,6 +268,12 @@ class KinematicSignalExtractor {
         for (off in 0 until JumpvexNativeBridge.JVF8_STATE_BYTES step 8) {
             jvf8StateBuf.putLong(off, 0L)
         }
+        val h26State = halpe26StateBuf
+        if (h26State != null) {
+            for (off in 0 until JumpvexNativeBridge.HALPE26_STATE_BYTES step 8) {
+                h26State.putLong(off, 0L)
+            }
+        }
         lastTorsoScalePx = 120f
         lastLegScalePx = 140f
         lastHasWorld3D = false
@@ -281,6 +297,164 @@ class KinematicSignalExtractor {
 
     private fun makeOwnedChannels(): FloatArray = FloatArray(FeatureFrame.NUM_CHANNELS)
 
+    private fun putHalpe26Point(
+        inBuf: ByteBuffer,
+        hIdx: Int,
+        p: com.jumpropeai.ai.LandmarkPoint?
+    ): Int {
+        val base = JumpvexNativeBridge.HALPE26_IN_KEYPOINTS_OFFSET + hIdx * 12
+        return if (p != null && p.x.isFinite() && p.y.isFinite() && p.confidence.isFinite() && p.confidence > 0f) {
+            inBuf.putFloat(base, p.x)
+            inBuf.putFloat(base + 4, p.y)
+            inBuf.putFloat(base + 8, p.confidence)
+            1 shl hIdx
+        } else {
+            inBuf.putFloat(base, 0f)
+            inBuf.putFloat(base + 4, 0f)
+            inBuf.putFloat(base + 8, 0f)
+            0
+        }
+    }
+
+    private fun extractHalpe26Locked(
+        frame: PoseFrame,
+        audioHpssWhipFlux: Float,
+        audioLocalMadZ: Float,
+        opticalKneeAnkleEnergy: Float,
+        timestampNs: Long,
+        ch: FloatArray,
+        outputFrame: FeatureFrame?
+    ): FeatureFrame {
+        val stateBuf = halpe26StateBuf
+        val inBuf = halpe26InBuf
+        val outBuf = halpe26OutBuf
+        if (stateBuf == null || inBuf == null || outBuf == null) {
+            return if (outputFrame != null) {
+                outputFrame.timestampMs = frame.timestampMs
+                outputFrame
+            } else {
+                FeatureFrame(frame.timestampMs, ch, lastTorsoScalePx, lastLegScalePx, 0f, false, lastIsFrontFacing)
+            }
+        }
+        inBuf.putLong(JumpvexNativeBridge.HALPE26_IN_TIMESTAMP_NS_OFFSET, timestampNs)
+        inBuf.putInt(JumpvexNativeBridge.HALPE26_IN_IMAGE_WIDTH_OFFSET, frame.imageWidth)
+        inBuf.putInt(JumpvexNativeBridge.HALPE26_IN_IMAGE_HEIGHT_OFFSET, frame.imageHeight)
+        // Locked empirical contract: enableCh12WristOrbit = false (ch[12] = 0.0f)
+        inBuf.putInt(JumpvexNativeBridge.HALPE26_IN_FLAGS_OFFSET, 0)
+        inBuf.putFloat(JumpvexNativeBridge.HALPE26_IN_AUDIO_WHIP_OFFSET, audioHpssWhipFlux)
+        inBuf.putFloat(JumpvexNativeBridge.HALPE26_IN_AUDIO_MAD_Z_OFFSET, audioLocalMadZ)
+        inBuf.putFloat(JumpvexNativeBridge.HALPE26_IN_OPTICAL_ENERGY_OFFSET, opticalKneeAnkleEnergy)
+        inBuf.putInt(36, 0)
+
+        for (k in 0 until JumpvexNativeBridge.HALPE26_NUM_KEYPOINTS) {
+            val base = JumpvexNativeBridge.HALPE26_IN_KEYPOINTS_OFFSET + k * 12
+            inBuf.putFloat(base, 0f)
+            inBuf.putFloat(base + 4, 0f)
+            inBuf.putFloat(base + 8, 0f)
+        }
+        val lm = frame.landmarks
+        var presentMask = 0
+        presentMask = presentMask or putHalpe26Point(inBuf, JumpvexNativeBridge.HALPE26_NOSE, lm[BodyLandmark.NOSE])
+        presentMask = presentMask or putHalpe26Point(inBuf, JumpvexNativeBridge.HALPE26_LEFT_SHOULDER, lm[BodyLandmark.LEFT_SHOULDER])
+        presentMask = presentMask or putHalpe26Point(inBuf, JumpvexNativeBridge.HALPE26_RIGHT_SHOULDER, lm[BodyLandmark.RIGHT_SHOULDER])
+        presentMask = presentMask or putHalpe26Point(inBuf, JumpvexNativeBridge.HALPE26_LEFT_ELBOW, lm[BodyLandmark.LEFT_ELBOW])
+        presentMask = presentMask or putHalpe26Point(inBuf, JumpvexNativeBridge.HALPE26_RIGHT_ELBOW, lm[BodyLandmark.RIGHT_ELBOW])
+        presentMask = presentMask or putHalpe26Point(inBuf, JumpvexNativeBridge.HALPE26_LEFT_WRIST, lm[BodyLandmark.LEFT_WRIST])
+        presentMask = presentMask or putHalpe26Point(inBuf, JumpvexNativeBridge.HALPE26_RIGHT_WRIST, lm[BodyLandmark.RIGHT_WRIST])
+        presentMask = presentMask or putHalpe26Point(inBuf, JumpvexNativeBridge.HALPE26_LEFT_HIP, lm[BodyLandmark.LEFT_HIP])
+        presentMask = presentMask or putHalpe26Point(inBuf, JumpvexNativeBridge.HALPE26_RIGHT_HIP, lm[BodyLandmark.RIGHT_HIP])
+        presentMask = presentMask or putHalpe26Point(inBuf, JumpvexNativeBridge.HALPE26_LEFT_KNEE, lm[BodyLandmark.LEFT_KNEE])
+        presentMask = presentMask or putHalpe26Point(inBuf, JumpvexNativeBridge.HALPE26_RIGHT_KNEE, lm[BodyLandmark.RIGHT_KNEE])
+        presentMask = presentMask or putHalpe26Point(inBuf, JumpvexNativeBridge.HALPE26_LEFT_ANKLE, lm[BodyLandmark.LEFT_ANKLE])
+        presentMask = presentMask or putHalpe26Point(inBuf, JumpvexNativeBridge.HALPE26_RIGHT_ANKLE, lm[BodyLandmark.RIGHT_ANKLE])
+        presentMask = presentMask or putHalpe26Point(inBuf, JumpvexNativeBridge.HALPE26_LEFT_BIG_TOE, lm[BodyLandmark.LEFT_FOOT_INDEX])
+        presentMask = presentMask or putHalpe26Point(inBuf, JumpvexNativeBridge.HALPE26_RIGHT_BIG_TOE, lm[BodyLandmark.RIGHT_FOOT_INDEX])
+        presentMask = presentMask or putHalpe26Point(inBuf, JumpvexNativeBridge.HALPE26_LEFT_HEEL, lm[BodyLandmark.LEFT_HEEL])
+        presentMask = presentMask or putHalpe26Point(inBuf, JumpvexNativeBridge.HALPE26_RIGHT_HEEL, lm[BodyLandmark.RIGHT_HEEL])
+        inBuf.putInt(JumpvexNativeBridge.HALPE26_IN_PRESENT_MASK_OFFSET, presentMask)
+
+        if (!JumpvexNativeBridge.extractHalpe26StepDirect(stateBuf, inBuf, outBuf)) {
+            if (outputFrame != null) {
+                outputFrame.timestampMs = frame.timestampMs
+                outputFrame.torsoScalePx = lastTorsoScalePx
+                outputFrame.legScalePx = lastLegScalePx
+                outputFrame.meanDistalConf = 0f
+                outputFrame.hasWorld3D = false
+                outputFrame.isFrontFacing = lastIsFrontFacing
+                outputFrame.ankleJerkNormPerSec3 = 0f
+                outputFrame.landingAsymmetryNorm = 0f
+                outputFrame.isTripJerkFlag = false
+                outputFrame.isWalkingStepFlag = false
+                outputFrame.wristZOffsetNorm = 0f
+                return outputFrame
+            }
+            return FeatureFrame(
+                timestampMs = frame.timestampMs,
+                channels = ch,
+                torsoScalePx = lastTorsoScalePx,
+                legScalePx = lastLegScalePx,
+                meanDistalConf = 0f,
+                hasWorld3D = false,
+                isFrontFacing = lastIsFrontFacing
+            )
+        }
+
+        for (i in 0 until FeatureFrame.NUM_CHANNELS) {
+            ch[i] = outBuf.getFloat(JumpvexNativeBridge.HALPE26_OUT_CHANNELS_OFFSET + i * 4)
+        }
+        val outScale = outBuf.getFloat(JumpvexNativeBridge.HALPE26_OUT_TORSO_SCALE_OFFSET)
+        val outLegScale = outBuf.getFloat(JumpvexNativeBridge.HALPE26_OUT_LEG_SCALE_OFFSET)
+        val outMeanDistal = outBuf.getFloat(JumpvexNativeBridge.HALPE26_OUT_MEAN_DISTAL_CONF_OFFSET)
+        lastDtSec = outBuf.getFloat(JumpvexNativeBridge.HALPE26_OUT_LAST_DT_SEC_OFFSET)
+        hipVelocityNormPerSec = outBuf.getFloat(JumpvexNativeBridge.HALPE26_OUT_HIP_VEL_OFFSET)
+        hipAccelNormPerSec2 = outBuf.getFloat(JumpvexNativeBridge.HALPE26_OUT_HIP_ACCEL_OFFSET)
+        ankleVelocityNormPerSec = outBuf.getFloat(JumpvexNativeBridge.HALPE26_OUT_ANKLE_VEL_OFFSET)
+        ankleAccelNormPerSec2 = outBuf.getFloat(JumpvexNativeBridge.HALPE26_OUT_ANKLE_ACCEL_OFFSET)
+        ankleJerkNormPerSec3 = outBuf.getFloat(JumpvexNativeBridge.HALPE26_OUT_ANKLE_JERK_OFFSET)
+        landingAsymmetryNorm = outBuf.getFloat(JumpvexNativeBridge.HALPE26_OUT_LANDING_ASYM_OFFSET)
+        wristZOffsetNorm = 0f
+        val outFlags = outBuf.getInt(JumpvexNativeBridge.HALPE26_OUT_FLAGS_OFFSET)
+        val outFront = (outFlags and JumpvexNativeBridge.HALPE26_OUT_FLAG_IS_FRONT_FACING) != 0
+        val outTrip = (outFlags and JumpvexNativeBridge.HALPE26_OUT_FLAG_IS_TRIP_JERK) != 0
+        val outWalk = (outFlags and JumpvexNativeBridge.HALPE26_OUT_FLAG_IS_WALKING_STEP) != 0
+
+        lastTorsoScalePx = outScale
+        lastLegScalePx = outLegScale
+        lastHasWorld3D = false
+        lastIsFrontFacing = outFront
+        isTripDetectedByJerk = outTrip
+        isWalkingStepSuspected = outWalk
+
+        if (outputFrame != null) {
+            outputFrame.timestampMs = frame.timestampMs
+            outputFrame.torsoScalePx = outScale
+            outputFrame.legScalePx = outLegScale
+            outputFrame.meanDistalConf = outMeanDistal
+            outputFrame.hasWorld3D = false
+            outputFrame.isFrontFacing = outFront
+            outputFrame.ankleJerkNormPerSec3 = ankleJerkNormPerSec3
+            outputFrame.landingAsymmetryNorm = landingAsymmetryNorm
+            outputFrame.isTripJerkFlag = outTrip
+            outputFrame.isWalkingStepFlag = outWalk
+            outputFrame.wristZOffsetNorm = 0f
+            return outputFrame
+        }
+        return FeatureFrame(
+            timestampMs = frame.timestampMs,
+            channels = ch,
+            torsoScalePx = outScale,
+            legScalePx = outLegScale,
+            meanDistalConf = outMeanDistal,
+            hasWorld3D = false,
+            isFrontFacing = outFront,
+            ankleJerkNormPerSec3 = ankleJerkNormPerSec3,
+            landingAsymmetryNorm = landingAsymmetryNorm,
+            isTripJerkFlag = outTrip,
+            isWalkingStepFlag = outWalk,
+            wristZOffsetNorm = 0f
+        )
+    }
+
     @Synchronized
     fun extract(
         frame: PoseFrame,
@@ -297,6 +471,17 @@ class KinematicSignalExtractor {
         val ch = outputFrame?.channels ?: outputChannels ?: makeOwnedChannels()
         require(ch.size == FeatureFrame.NUM_CHANNELS)
         ch.fill(0f)
+        if (useHalpe26) {
+            return extractHalpe26Locked(
+                frame = frame,
+                audioHpssWhipFlux = audioHpssWhipFlux,
+                audioLocalMadZ = audioLocalMadZ,
+                opticalKneeAnkleEnergy = opticalKneeAnkleEnergy,
+                timestampNs = timestampNs,
+                ch = ch,
+                outputFrame = outputFrame
+            )
+        }
         val has3D = frame.capabilities.hasWorld3D
 
         jvf8InBuf.putLong(JumpvexNativeBridge.JVF8_IN_TIMESTAMP_NS_OFFSET, timestampNs)

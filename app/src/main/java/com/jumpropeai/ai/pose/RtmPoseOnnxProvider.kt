@@ -6,6 +6,7 @@ import ai.onnxruntime.OrtSession
 import ai.onnxruntime.TensorInfo
 import android.content.Context
 import android.graphics.Bitmap
+import android.media.Image
 import android.util.Log
 import com.jumpropeai.ai.BodyLandmark
 import com.jumpropeai.ai.LandmarkPoint
@@ -20,15 +21,16 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.max
 
 /**
- * RTMPose ONNX Pose Provider supporting both v10 Halpe26 RTMPose-t (`rtmpose_t_halpe26.onnx`,
- * 26 keypoints with Rust JNI self-bootstrap PoseRoi + SimCC unprojection) and legacy COCO-17
- * RTMPose-m (`rtmpose_m.onnx`, 17 keypoints with optional Flip-TTA).
+ * Unified RTMPose ONNX Pose Provider supporting v10 Halpe26 RTMPose-t (`rtmpose_t_halpe26.onnx`,
+ * 26 keypoints with Rust JNI self-bootstrap PoseRoi + SimCC unprojection, `bgrOrder = false`) and
+ * legacy COCO-17 RTMPose-m (`rtmpose_m.onnx`, 17 keypoints with optional Flip-TTA).
  *
- * - Discovers `"rtmpose_t_halpe26.onnx"` first, then falls back cleanly to `"rtmpose_m.onnx"`
- *   across `filesDir/models/`, `assets/models/`, and `assets/`.
- * - If weights are absent on device, `isAvailable()` returns `false` with zero exceptions so
- *   Video Studio falls back cleanly to MediaPipe Full (`StudioPoseProvider`).
- * - Pre-allocates direct NCHW/ARGB/SimCC buffers for Zero-GC per-frame inference loops.
+ * - Sole on-device pose engine for both Live Camera (`PoseAnalyzer`) and Video Studio (`VideoJumpAnalyzer`).
+ * - Discovers `"rtmpose_t_halpe26.onnx"` first, then `"rtmpose_m.onnx"` across `filesDir/models/`,
+ *   `assets/models/`, and `assets/`.
+ * - Supports Zero-GC `Bitmap`, CameraX `YUV_420_888` `Image`, and `NV21` byte arrays directly into
+ *   pre-allocated direct NCHW/ARGB/SimCC buffers.
+ * - If weights are absent on device, `isAvailable()` returns `false` with zero exceptions.
  */
 class RtmPoseOnnxProvider(
     context: Context?,
@@ -598,7 +600,7 @@ class RtmPoseOnnxProvider(
             available = true
             loadFailureReason = null
         } catch (t: Throwable) {
-            Log.w(TAG, "RTMPose ONNX init failed ($discoveredName); MediaPipe fallback will be used: ${t.javaClass.simpleName}: ${t.message}")
+            Log.w(TAG, "RTMPose ONNX init failed ($discoveredName): ${t.javaClass.simpleName}: ${t.message}")
             available = false
             isHalpe26Mode = false
             loadedModelName = null
@@ -641,6 +643,26 @@ class RtmPoseOnnxProvider(
         return null
     }
 
+    private fun acquireUprightArgbDirect(effPixels: Int): ByteBuffer {
+        val neededBytes = effPixels * 4
+        var direct = uprightArgbDirect
+        if (direct == null || direct.capacity() < neededBytes) {
+            direct = ByteBuffer.allocateDirect(neededBytes).order(ByteOrder.LITTLE_ENDIAN)
+            uprightArgbDirect = direct
+        }
+        return direct
+    }
+
+    private fun yuvToArgb(yVal: Int, uVal: Int, vVal: Int): Int {
+        val c = (yVal - 16).coerceAtLeast(0)
+        val d = uVal - 128
+        val e = vVal - 128
+        val r = ((298 * c + 409 * e + 128) shr 8).coerceIn(0, 255)
+        val g = ((298 * c - 100 * d - 208 * e + 128) shr 8).coerceIn(0, 255)
+        val b = ((298 * c + 516 * d + 128) shr 8).coerceIn(0, 255)
+        return (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+    }
+
     private fun fillUprightArgbDirect(bitmap: Bitmap, effW: Int, effH: Int, normRot: Int): ByteBuffer? {
         val rawW = bitmap.width
         val rawH = bitmap.height
@@ -653,12 +675,7 @@ class RtmPoseOnnxProvider(
         }
         bitmap.getPixels(rawArgbScratch, 0, rawW, 0, 0, rawW, rawH)
 
-        val neededBytes = effPixels * 4
-        var direct = uprightArgbDirect
-        if (direct == null || direct.capacity() < neededBytes) {
-            direct = ByteBuffer.allocateDirect(neededBytes).order(ByteOrder.LITTLE_ENDIAN)
-            uprightArgbDirect = direct
-        }
+        val direct = acquireUprightArgbDirect(effPixels)
 
         if (normRot == 0 && rawW == effW && rawH == effH) {
             direct.clear()
@@ -681,18 +698,142 @@ class RtmPoseOnnxProvider(
         return direct
     }
 
+    private fun fillUprightArgbDirectFromMediaImage(
+        mediaImage: Image,
+        rawW: Int,
+        rawH: Int,
+        effW: Int,
+        effH: Int,
+        normRot: Int
+    ): ByteBuffer? {
+        if (rawW <= 0 || rawH <= 0 || effW <= 0 || effH <= 0) return null
+        if (rawW * rawH != effW * effH) return null
+        val planes = mediaImage.planes
+        if (planes.size < 3) return null
+        val yPlane = planes[0]
+        val uPlane = planes[1]
+        val vPlane = planes[2]
+        val yBuf = yPlane.buffer
+        val uBuf = uPlane.buffer
+        val vBuf = vPlane.buffer
+        val yRowStride = yPlane.rowStride
+        val yPixStride = yPlane.pixelStride
+        val uRowStride = uPlane.rowStride
+        val uPixStride = uPlane.pixelStride
+        val vRowStride = vPlane.rowStride
+        val vPixStride = vPlane.pixelStride
+        val yCap = yBuf.capacity()
+        val uCap = uBuf.capacity()
+        val vCap = vBuf.capacity()
+
+        val direct = acquireUprightArgbDirect(effW * effH)
+        for (row in 0 until effH) {
+            val rowBase = row * effW
+            for (col in 0 until effW) {
+                val srcRow: Int
+                val srcCol: Int
+                when (normRot) {
+                    90 -> {
+                        srcRow = effW - 1 - col
+                        srcCol = row
+                    }
+                    180 -> {
+                        srcRow = effH - 1 - row
+                        srcCol = effW - 1 - col
+                    }
+                    270 -> {
+                        srcRow = col
+                        srcCol = effH - 1 - row
+                    }
+                    else -> {
+                        srcRow = row
+                        srcCol = col
+                    }
+                }
+                val yIdx = srcRow * yRowStride + srcCol * yPixStride
+                val uvRow = srcRow ushr 1
+                val uvCol = srcCol ushr 1
+                val uIdx = uvRow * uRowStride + uvCol * uPixStride
+                val vIdx = uvRow * vRowStride + uvCol * vPixStride
+                val yVal = if (yIdx in 0 until yCap) (yBuf.get(yIdx).toInt() and 0xFF) else 16
+                val uVal = if (uIdx in 0 until uCap) (uBuf.get(uIdx).toInt() and 0xFF) else 128
+                val vVal = if (vIdx in 0 until vCap) (vBuf.get(vIdx).toInt() and 0xFF) else 128
+                direct.putInt((rowBase + col) * 4, yuvToArgb(yVal, uVal, vVal))
+            }
+        }
+        return direct
+    }
+
+    private fun fillUprightArgbDirectFromNv21(
+        nv21: ByteArray,
+        rawW: Int,
+        rawH: Int,
+        effW: Int,
+        effH: Int,
+        normRot: Int
+    ): ByteBuffer? {
+        if (rawW <= 0 || rawH <= 0 || effW <= 0 || effH <= 0) return null
+        val yPlaneSize = rawW * rawH
+        if (yPlaneSize != effW * effH || nv21.size < yPlaneSize + (yPlaneSize ushr 1)) return null
+        val direct = acquireUprightArgbDirect(effW * effH)
+        val nvLen = nv21.size
+        for (row in 0 until effH) {
+            val rowBase = row * effW
+            for (col in 0 until effW) {
+                val srcRow: Int
+                val srcCol: Int
+                when (normRot) {
+                    90 -> {
+                        srcRow = effW - 1 - col
+                        srcCol = row
+                    }
+                    180 -> {
+                        srcRow = effH - 1 - row
+                        srcCol = effW - 1 - col
+                    }
+                    270 -> {
+                        srcRow = col
+                        srcCol = effH - 1 - row
+                    }
+                    else -> {
+                        srcRow = row
+                        srcCol = col
+                    }
+                }
+                val yVal = nv21[srcRow * rawW + srcCol].toInt() and 0xFF
+                val uvOff = yPlaneSize + (srcRow ushr 1) * rawW + (srcCol and 1.inv())
+                val vVal = if (uvOff in 0 until nvLen) (nv21[uvOff].toInt() and 0xFF) else 128
+                val uVal = if (uvOff + 1 in 0 until nvLen) (nv21[uvOff + 1].toInt() and 0xFF) else 128
+                direct.putInt((rowBase + col) * 4, yuvToArgb(yVal, uVal, vVal))
+            }
+        }
+        return direct
+    }
+
     private fun detectHalpe26Locked(
         ortEnv: OrtEnvironment,
         ortSession: OrtSession,
         frame: FrameInput,
-        bmp: Bitmap,
         tsMs: Long,
         t0: Long
     ): PoseFrame {
         val normRot = ((frame.rotationDegrees % 360) + 360) % 360
         val swapDims = normRot == 90 || normRot == 270
-        val effW = if (swapDims) bmp.height else bmp.width
-        val effH = if (swapDims) bmp.width else bmp.height
+        val bmp = frame.bitmap
+        val mediaImg = frame.mediaImage
+        val nv21 = frame.nv21
+        val rawW = when {
+            bmp != null -> bmp.width
+            mediaImg != null -> mediaImg.width
+            else -> frame.rawWidth
+        }
+        val rawH = when {
+            bmp != null -> bmp.height
+            mediaImg != null -> mediaImg.height
+            else -> frame.rawHeight
+        }
+        val effW = if (swapDims) rawH else rawW
+        val effH = if (swapDims) rawW else rawH
         val stateBuf = poseRoiStateDirect
         val roiOutBuf = poseRoiOutDirect
         val xycOutBuf = halpe26XycDirect
@@ -704,7 +845,12 @@ class RtmPoseOnnxProvider(
             return PoseFrame(emptyMap(), tsMs, frame.width, frame.height, frame.isMirrored, capabilities)
         }
 
-        val argbDirect = fillUprightArgbDirect(bmp, effW, effH, normRot)
+        val argbDirect = when {
+            bmp != null -> fillUprightArgbDirect(bmp, effW, effH, normRot)
+            mediaImg != null -> fillUprightArgbDirectFromMediaImage(mediaImg, rawW, rawH, effW, effH, normRot)
+            nv21 != null -> fillUprightArgbDirectFromNv21(nv21, rawW, rawH, effW, effH, normRot)
+            else -> null
+        }
         if (argbDirect == null) {
             lastHalpe26PresentMask = 0
             return PoseFrame(emptyMap(), tsMs, effW, effH, frame.isMirrored, capabilities)
@@ -905,6 +1051,36 @@ class RtmPoseOnnxProvider(
         }
     }
 
+    private fun fillNchwBuffersFromUprightArgb(argbDirect: ByteBuffer, effW: Int, effH: Int) {
+        val w = inputWidth
+        val h = inputHeight
+        val planeSize = w * h
+        val gOff = planeSize
+        val bOff = 2 * planeSize
+        for (row in 0 until h) {
+            val srcRow = ((row * effH) / h).coerceIn(0, effH - 1)
+            val srcRowBase = srcRow * effW
+            val rowBase = row * w
+            for (col in 0 until w) {
+                val srcCol = ((col * effW) / w).coerceIn(0, effW - 1)
+                val argb = argbDirect.getInt((srcRowBase + srcCol) * 4)
+                val p = rowBase + col
+                val r = (((argb ushr 16) and 0xFF).toFloat() - MEAN_R) * INV_STD_R
+                val g = (((argb ushr 8) and 0xFF).toFloat() - MEAN_G) * INV_STD_G
+                val b = ((argb and 0xFF).toFloat() - MEAN_B) * INV_STD_B
+                nchwNormal[p] = r
+                nchwNormal[gOff + p] = g
+                nchwNormal[bOff + p] = b
+                if (flipTtaEnabled) {
+                    val fp = rowBase + (w - 1 - col)
+                    nchwFlipped[fp] = r
+                    nchwFlipped[gOff + fp] = g
+                    nchwFlipped[bOff + fp] = b
+                }
+            }
+        }
+    }
+
     private fun runSimCcInference(
         ortEnv: OrtEnvironment,
         ortSession: OrtSession,
@@ -943,8 +1119,7 @@ class RtmPoseOnnxProvider(
 
     override fun detect(frame: FrameInput): PoseFrame {
         val tsMs = frame.timestampNs / 1_000_000L
-        val bmp = frame.bitmap
-        if (!isAvailable() || bmp == null) {
+        if (!isAvailable() || (frame.bitmap == null && frame.mediaImage == null && frame.nv21 == null)) {
             return PoseFrame(emptyMap(), tsMs, frame.width, frame.height, frame.isMirrored, capabilities)
         }
         val t0 = System.nanoTime()
@@ -956,10 +1131,27 @@ class RtmPoseOnnxProvider(
             }
             try {
                 if (isHalpe26Mode) {
-                    return@synchronized detectHalpe26Locked(ortEnv, ortSession, frame, bmp, tsMs, t0)
+                    return@synchronized detectHalpe26Locked(ortEnv, ortSession, frame, tsMs, t0)
                 }
                 val normRot = ((frame.rotationDegrees % 360) + 360) % 360
-                fillNchwBuffers(bmp, normRot)
+                val bmp = frame.bitmap
+                if (bmp != null) {
+                    fillNchwBuffers(bmp, normRot)
+                } else {
+                    val swapDims = normRot == 90 || normRot == 270
+                    val mediaImg = frame.mediaImage
+                    val nv21 = frame.nv21
+                    val rawW = mediaImg?.width ?: frame.rawWidth
+                    val rawH = mediaImg?.height ?: frame.rawHeight
+                    val effW = if (swapDims) rawH else rawW
+                    val effH = if (swapDims) rawW else rawH
+                    val argbDirect = when {
+                        mediaImg != null -> fillUprightArgbDirectFromMediaImage(mediaImg, rawW, rawH, effW, effH, normRot)
+                        nv21 != null -> fillUprightArgbDirectFromNv21(nv21, rawW, rawH, effW, effH, normRot)
+                        else -> null
+                    } ?: return@synchronized PoseFrame(emptyMap(), tsMs, frame.width, frame.height, frame.isMirrored, capabilities)
+                    fillNchwBuffersFromUprightArgb(argbDirect, effW, effH)
+                }
                 val normPair = runSimCcInference(ortEnv, ortSession, nchwNormal, isFlipped = false)
                     ?: return@synchronized PoseFrame(emptyMap(), tsMs, frame.width, frame.height, frame.isMirrored, capabilities)
                 val numBinsX = normPair.first.size / NUM_COCO_KEYPOINTS

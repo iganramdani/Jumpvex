@@ -10,17 +10,15 @@ import com.jumpropeai.ai.OpticalRopeTracker
 import com.jumpropeai.ai.PoseFrame
 import com.jumpropeai.ai.pose.FrameInput
 import com.jumpropeai.ai.pose.NativeRuntimeGuard
-import com.jumpropeai.ai.pose.PoseProfile
-import com.jumpropeai.ai.pose.PoseProvider
-import com.jumpropeai.ai.pose.PoseProviderFactory
 import com.jumpropeai.ai.pose.ProBiomechanicalPoseLock
+import com.jumpropeai.ai.pose.RtmPoseOnnxProvider
 import com.jumpropeai.debug.DevBlackBox
 import com.jumpropeai.sync.MonotonicClockSync
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * AI Engine v18.1 — Zero-Copy CameraX `ImageAnalysis.Analyzer` backed by `MlKitFastPoseProvider`
- * (`STREAM_MODE`, native `MediaImage` zero-copy — no per-frame `Bitmap` allocation or CPU rotation).
+ * Unified Halpe26 CameraX `ImageAnalysis.Analyzer` backed by `RtmPoseOnnxProvider`
+ * (`rtmpose_t_halpe26.onnx`, Rust `PoseRoi` tracker, `bgrOrder = false`, Zero-GC `MediaImage` path).
  *
  * Processes each CameraX frame. Thermal policy throttles secondary UI publishing downstream.
  */
@@ -32,7 +30,11 @@ class PoseAnalyzer(
     private val isAirborneProvider: () -> Boolean = { false }
 ) : ImageAnalysis.Analyzer {
 
-    private val provider: PoseProvider = PoseProviderFactory.create(context.applicationContext, PoseProfile.LIVE_FAST)
+    private val provider: RtmPoseOnnxProvider = RtmPoseOnnxProvider(
+        context = context.applicationContext,
+        flipTtaEnabled = false,
+        intraOpThreads = 2
+    )
     private val clockSync = MonotonicClockSync()
     private val opticalRopeTracker = OpticalRopeTracker()
     private val subjectGuard = ProBiomechanicalPoseLock.SubjectIdentityGuard()
@@ -57,6 +59,7 @@ class PoseAnalyzer(
 
             val isMirrored = isFrontCameraProvider()
             if (lastMirrored != null && lastMirrored != isMirrored) {
+                provider.resetRoiTracker()
                 opticalRopeTracker.reset()
                 subjectGuard.reset()
             }
@@ -79,7 +82,7 @@ class PoseAnalyzer(
             )
 
             val t0 = System.nanoTime()
-            val frame = NativeRuntimeGuard.withNativeLock("LIVE_MLKIT") {
+            val frame = NativeRuntimeGuard.withNativeLock("LIVE_RTMPOSE") {
                 if (closed.get()) return@withNativeLock null
                 provider.detect(frameInput)
             } ?: return
@@ -102,7 +105,7 @@ class PoseAnalyzer(
                     effH = effH,
                     poseFrame = enrichedFrame,
                     isAirborne = isAirborneProvider(),
-                    // MlKitLandmarkMapper keeps un-mirrored upright sensor coordinates that match yBuffer;
+                    // RtmPoseOnnxProvider keeps un-mirrored upright sensor coordinates that match yBuffer;
                     // PoseFrame.isMirrored is UI render metadata only, so do not flip X during luma sampling.
                     isMirrored = false
                 )
@@ -131,7 +134,7 @@ class PoseAnalyzer(
                 v3 = subjectGuard.relockCount
             )
         }
-        NativeRuntimeGuard.withNativeLock("LIVE_MLKIT_CLOSE") {
+        NativeRuntimeGuard.withNativeLock("LIVE_RTMPOSE_CLOSE") {
             provider.close()
         }
     }
