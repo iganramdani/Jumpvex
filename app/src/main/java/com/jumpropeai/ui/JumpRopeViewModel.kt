@@ -1522,7 +1522,7 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
                 diagnosticLogger.startSession(
                     context = getApplication(),
                     modeLabel = config.shortLabel(),
-                    sensorLabel = "${_uiState.value.sensorMode.label} (MLKIT_FAST_NV21)",
+                    sensorLabel = "${_uiState.value.sensorMode.label} (RTMPOSE_HALPE26)",
                     filePrefix = "Live"
                 )
             }

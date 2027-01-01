@@ -1,6 +1,5 @@
 package com.jumpropeai.video
 
-import com.jumpropeai.ai.pose.SocGpuBlacklist
 import com.jumpropeai.ai.signal.FeatureFrame
 import com.jumpropeai.ai.temporal.StudioOnnxTemporalCore
 import org.junit.Assert.assertEquals
@@ -107,56 +106,6 @@ class SidecarAndGpuBlacklistTest {
         } finally {
             tempDir.deleteRecursively()
         }
-    }
-
-    @Test
-    fun socGpuBlacklistForcesCpuXnnpackOnLegacyMaliAdrenoAndHelioG85() {
-        val helioG85 = SocGpuBlacklist.evaluate(
-            hardware = "mt6768",
-            board = "merlin",
-            socModel = "Helio G85",
-            renderer = "Mali-G52 MC2",
-            sdkInt = 30
-        )
-        assertTrue(helioG85.forceCpuXnnpack)
-        assertNotNull(helioG85.reason)
-
-        val adreno506 = SocGpuBlacklist.evaluate(
-            hardware = "qcom",
-            board = "msm8953",
-            socModel = "SDM450",
-            renderer = "Adreno (TM) 506",
-            sdkInt = 29
-        )
-        assertTrue(adreno506.forceCpuXnnpack)
-
-        val adreno610 = SocGpuBlacklist.evaluate(
-            hardware = "qcom",
-            board = "trinket",
-            socModel = "SM6115",
-            renderer = "Adreno (TM) 610",
-            sdkInt = 31
-        )
-        assertTrue(adreno610.forceCpuXnnpack)
-
-        val modernFlagship = SocGpuBlacklist.evaluate(
-            hardware = "qcom",
-            board = "kalama",
-            socModel = "SM8550",
-            renderer = "Adreno (TM) 740",
-            sdkInt = 34
-        )
-        assertFalse("Modern Adreno 740 on API 34 should allow GPU delegate", modernFlagship.forceCpuXnnpack)
-        assertNull(modernFlagship.reason)
-
-        val modernMali = SocGpuBlacklist.evaluate(
-            hardware = "exynos",
-            board = "s5e9925",
-            socModel = "Tensor G3",
-            renderer = "Mali-G715",
-            sdkInt = 34
-        )
-        assertFalse(modernMali.forceCpuXnnpack)
     }
 
     @Test

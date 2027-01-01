@@ -3935,9 +3935,9 @@ class VideoJumpAnalyzer(private val context: Context) {
             val finalBeatSnap = beatSyncEngine.snapshot()
             val (hlStart, hlEnd, hlSummary) = computePeakHighlightWindow(jumpTimestamps, finalDur)
             val activeEngineName = when {
-                effectiveShuffle -> "Shuffle-VAR-v18.1 (${resolvedCaps.backendName})"
-                useHeavyVar -> "Heavy-VAR-v18.1 (${resolvedCaps.backendName})"
-                else -> "Fast-Hybrid-v18.1 (${resolvedCaps.backendName})"
+                effectiveShuffle -> "Shuffle-VAR-v22 (${resolvedCaps.backendName})"
+                useHeavyVar -> "Heavy-VAR-v22 (${resolvedCaps.backendName})"
+                else -> "Fast-Hybrid-v22 (${resolvedCaps.backendName})"
             }
             val finalTrips = when {
                 miniVarSummary.ropelessVeto -> 0

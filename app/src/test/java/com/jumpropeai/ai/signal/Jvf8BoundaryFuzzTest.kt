@@ -126,28 +126,7 @@ class Jvf8BoundaryFuzzTest {
     }
 
     @Test
-    fun w4a04_dynamicCropperAndFloorLockSurviveNanParameters() {
-        val cropper = ProBiomechanicalPoseLock.DynamicPersonCropper(
-            emaAlpha = Float.NaN,
-            targetAspectRatio = Float.NaN
-        )
-        val pose = PoseFrame(
-            landmarks = mapOf(
-                BodyLandmark.LEFT_SHOULDER to LandmarkPoint(200f, 180f, 0.95f),
-                BodyLandmark.RIGHT_SHOULDER to LandmarkPoint(280f, 180f, 0.95f),
-                BodyLandmark.LEFT_ANKLE to LandmarkPoint(206f, 480f, 0.95f),
-                BodyLandmark.RIGHT_ANKLE to LandmarkPoint(274f, 480f, 0.95f)
-            ),
-            timestampMs = 0L,
-            imageWidth = 480,
-            imageHeight = 640,
-            isMirrored = false
-        )
-        val rect = cropper.update(pose, 480, 640)
-        assertNotNull("Cropper must not crash on NaN targetAspectRatio/emaAlpha", rect)
-        assertTrue("Crop width must be positive", rect!!.width > 0)
-        assertTrue("Crop height must be positive", rect.height > 0)
-
+    fun w4a04_floorLockSurvivesNanParameters() {
         val floorFrames = List(12) { idx ->
             val y = if (idx == 11) 600f else 480f
             PoseFrame(

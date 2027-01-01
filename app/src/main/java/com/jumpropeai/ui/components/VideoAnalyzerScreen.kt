@@ -552,7 +552,7 @@ fun VideoAnalyzerScreen(
                                 )
                                 Spacer(Modifier.height(6.dp))
                                 Text(
-                                    text = "Pick 1 or multiple videos for Hybrid Pose (MediaPipe Full / ML Kit Fast), Sub-Foot Rope Vision, Trick Coaching, and Slow-Mo Telemetry.",
+                                    text = "Pick 1 or multiple videos for Halpe26 Studio Turbo Pose, Sub-Foot Rope Vision, Trick Coaching, and Slow-Mo Telemetry.",
                                     color = TextSecondary,
                                     fontSize = 13.sp,
                                     textAlign = TextAlign.Center,

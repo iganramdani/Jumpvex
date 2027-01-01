@@ -21,20 +21,18 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.max
 
 /**
- * Unified RTMPose ONNX Pose Provider supporting v10 Halpe26 RTMPose-t (`rtmpose_t_halpe26.onnx`,
- * 26 keypoints with Rust JNI self-bootstrap PoseRoi + SimCC unprojection, `bgrOrder = false`) and
- * legacy COCO-17 RTMPose-m (`rtmpose_m.onnx`, 17 keypoints with optional Flip-TTA).
+ * Unified RTMPose ONNX Pose Provider for v10 Halpe26 RTMPose-t (`rtmpose_t_halpe26.onnx`,
+ * 26 keypoints with Rust JNI self-bootstrap PoseRoi + SimCC unprojection, `bgrOrder = false`).
  *
  * - Sole on-device pose engine for both Live Camera (`PoseAnalyzer`) and Video Studio (`VideoJumpAnalyzer`).
- * - Discovers `"rtmpose_t_halpe26.onnx"` first, then `"rtmpose_m.onnx"` across `filesDir/models/`,
- *   `assets/models/`, and `assets/`.
+ * - Discovers `"rtmpose_t_halpe26.onnx"` across `filesDir/models/`, `assets/models/`, and `assets/`.
  * - Supports Zero-GC `Bitmap`, CameraX `YUV_420_888` `Image`, and `NV21` byte arrays directly into
  *   pre-allocated direct NCHW/ARGB/SimCC buffers.
  * - If weights are absent on device, `isAvailable()` returns `false` with zero exceptions.
  */
 class RtmPoseOnnxProvider(
     context: Context?,
-    private val flipTtaEnabled: Boolean = false,
+    @Suppress("UNUSED_PARAMETER") flipTtaEnabled: Boolean = false,
     private val intraOpThreads: Int = 2,
     private val modelFileOverride: File? = null
 ) : PoseProvider {
@@ -48,14 +46,12 @@ class RtmPoseOnnxProvider(
     companion object {
         private const val TAG = "RtmPoseOnnxProvider"
         const val HALPE26_MODEL_FILENAME = "rtmpose_t_halpe26.onnx"
-        const val MODEL_FILENAME = "rtmpose_m.onnx"
-        val MODEL_CANDIDATES: Array<String> = arrayOf(HALPE26_MODEL_FILENAME, MODEL_FILENAME)
+        val MODEL_CANDIDATES: Array<String> = arrayOf(HALPE26_MODEL_FILENAME)
 
-        const val FILES_DIR_REL_PATH = "models/$MODEL_FILENAME"
-        const val ASSETS_REL_PATH_PRIMARY = "models/$MODEL_FILENAME"
-        const val ASSETS_REL_PATH_FALLBACK = MODEL_FILENAME
+        const val FILES_DIR_REL_PATH = "models/$HALPE26_MODEL_FILENAME"
+        const val ASSETS_REL_PATH_PRIMARY = "models/$HALPE26_MODEL_FILENAME"
+        const val ASSETS_REL_PATH_FALLBACK = HALPE26_MODEL_FILENAME
 
-        const val NUM_COCO_KEYPOINTS = 17
         const val NUM_HALPE26_KEYPOINTS = JumpvexNativeBridge.HALPE26_NUM_KEYPOINTS
         const val DEFAULT_INPUT_WIDTH = 192
         const val DEFAULT_INPUT_HEIGHT = 256
@@ -63,48 +59,6 @@ class RtmPoseOnnxProvider(
         const val DEFAULT_SOFT_ARGMAX_RADIUS = 4
         const val DEFAULT_SOFT_ARGMAX_TEMP = 1.0f
         const val HALPE26_BGR_ORDER = false
-
-        // ImageNet RGB normalization constants used by MMPose RTMPose-m (COCO-17 legacy path)
-        private const val MEAN_R = 123.675f
-        private const val MEAN_G = 116.28f
-        private const val MEAN_B = 103.53f
-        private const val INV_STD_R = 1.0f / 58.395f
-        private const val INV_STD_G = 1.0f / 57.12f
-        private const val INV_STD_B = 1.0f / 57.375f
-
-        /**
-         * Canonical COCO-17 left-right symmetric swap pairs for Horizontal Flip-TTA.
-         * Index 0 (nose) is self-symmetric.
-         */
-        val COCO_FLIP_PAIRS: Array<Pair<Int, Int>> = arrayOf(
-            1 to 2,
-            3 to 4,
-            5 to 6,
-            7 to 8,
-            9 to 10,
-            11 to 12,
-            13 to 14,
-            15 to 16
-        )
-
-        /**
-         * COCO-17 keypoint index -> Jumpvex BodyLandmark mapping.
-         */
-        val COCO_TO_BODY_LANDMARK: Array<Pair<Int, BodyLandmark>> = arrayOf(
-            0 to BodyLandmark.NOSE,
-            5 to BodyLandmark.LEFT_SHOULDER,
-            6 to BodyLandmark.RIGHT_SHOULDER,
-            7 to BodyLandmark.LEFT_ELBOW,
-            8 to BodyLandmark.RIGHT_ELBOW,
-            9 to BodyLandmark.LEFT_WRIST,
-            10 to BodyLandmark.RIGHT_WRIST,
-            11 to BodyLandmark.LEFT_HIP,
-            12 to BodyLandmark.RIGHT_HIP,
-            13 to BodyLandmark.LEFT_KNEE,
-            14 to BodyLandmark.RIGHT_KNEE,
-            15 to BodyLandmark.LEFT_ANKLE,
-            16 to BodyLandmark.RIGHT_ANKLE
-        )
 
         /**
          * Complete 26-keypoint Halpe26 index -> Jumpvex BodyLandmark mapping.
@@ -138,16 +92,8 @@ class RtmPoseOnnxProvider(
             JumpvexNativeBridge.HALPE26_RIGHT_HEEL to BodyLandmark.RIGHT_HEEL
         )
 
-        private val COCO_SWAP_LUT: IntArray = IntArray(NUM_COCO_KEYPOINTS) { it }.apply {
-            for ((a, b) in COCO_FLIP_PAIRS) {
-                this[a] = b
-                this[b] = a
-            }
-        }
-
         /**
-         * Resolves the highest-priority RTMPose model filename (`rtmpose_t_halpe26.onnx` before
-         * `rtmpose_m.onnx`) given an availability predicate.
+         * Resolves the highest-priority Halpe26 RTMPose model filename given an availability predicate.
          */
         fun resolvePreferredModelName(isPresent: (String) -> Boolean): String? {
             for (candidate in MODEL_CANDIDATES) {
@@ -181,7 +127,7 @@ class RtmPoseOnnxProvider(
         fun decodeSimCc(
             simccX: FloatArray,
             simccY: FloatArray,
-            numKeypoints: Int = NUM_COCO_KEYPOINTS,
+            numKeypoints: Int = NUM_HALPE26_KEYPOINTS,
             numBinsX: Int = (DEFAULT_INPUT_WIDTH * DEFAULT_SIMCC_SPLIT_RATIO).toInt(),
             numBinsY: Int = (DEFAULT_INPUT_HEIGHT * DEFAULT_SIMCC_SPLIT_RATIO).toInt(),
             splitRatio: Float = DEFAULT_SIMCC_SPLIT_RATIO,
@@ -211,132 +157,6 @@ class RtmPoseOnnxProvider(
                     confidence = outXyc[o + 2]
                 )
             }
-        }
-
-        /**
-         * Test-Time Horizontal Flip Averaging (Flip-TTA) over SimCC outputs.
-         *
-         * Decodes both normal and horizontally flipped SimCC logits, un-flips X coordinates,
-         * applies COCO-17 left-right channel swapping `(1,2),(3,4),(5,6),(7,8),(9,10),(11,12),(13,14),(15,16)`,
-         * and performs confidence-weighted fusion.
-         */
-        fun decodeSimCcWithFlipTta(
-            normalSimccX: FloatArray,
-            normalSimccY: FloatArray,
-            flippedSimccX: FloatArray,
-            flippedSimccY: FloatArray,
-            numKeypoints: Int = NUM_COCO_KEYPOINTS,
-            numBinsX: Int = (DEFAULT_INPUT_WIDTH * DEFAULT_SIMCC_SPLIT_RATIO).toInt(),
-            numBinsY: Int = (DEFAULT_INPUT_HEIGHT * DEFAULT_SIMCC_SPLIT_RATIO).toInt(),
-            splitRatio: Float = DEFAULT_SIMCC_SPLIT_RATIO,
-            windowRadius: Int = DEFAULT_SOFT_ARGMAX_RADIUS,
-            temperature: Float = DEFAULT_SOFT_ARGMAX_TEMP
-        ): Array<SimCcKeypoint> {
-            val normKps = decodeSimCc(
-                simccX = normalSimccX,
-                simccY = normalSimccY,
-                numKeypoints = numKeypoints,
-                numBinsX = numBinsX,
-                numBinsY = numBinsY,
-                splitRatio = splitRatio,
-                windowRadius = windowRadius,
-                temperature = temperature
-            )
-            val flipKps = decodeSimCc(
-                simccX = flippedSimccX,
-                simccY = flippedSimccY,
-                numKeypoints = numKeypoints,
-                numBinsX = numBinsX,
-                numBinsY = numBinsY,
-                splitRatio = splitRatio,
-                windowRadius = windowRadius,
-                temperature = temperature
-            )
-            if (normKps.isEmpty()) return normKps
-
-            val safeSplit = if (splitRatio.isFinite() && splitRatio > 0f) splitRatio else DEFAULT_SIMCC_SPLIT_RATIO
-            val maxCoordX = (numBinsX - 1).toFloat() / safeSplit
-
-            return Array(normKps.size) { k ->
-                val norm = normKps[k]
-                val swapIdx = if (k < COCO_SWAP_LUT.size && COCO_SWAP_LUT[k] < flipKps.size) {
-                    COCO_SWAP_LUT[k]
-                } else {
-                    k
-                }
-                val swapped = flipKps[swapIdx]
-                val unflippedX = maxCoordX - swapped.x
-
-                val wNorm = norm.confidence.coerceAtLeast(0f)
-                val wFlip = swapped.confidence.coerceAtLeast(0f)
-                val wSum = wNorm + wFlip
-                if (wSum <= 1e-6f) {
-                    SimCcKeypoint(0f, 0f, 0f)
-                } else {
-                    val fusedX = (wNorm * norm.x + wFlip * unflippedX) / wSum
-                    val fusedY = (wNorm * norm.y + wFlip * swapped.y) / wSum
-                    val fusedConf = (0.5f * (wNorm + wFlip)).coerceIn(0f, 1f)
-                    SimCcKeypoint(
-                        x = if (fusedX.isFinite()) fusedX else norm.x,
-                        y = if (fusedY.isFinite()) fusedY else norm.y,
-                        confidence = fusedConf
-                    )
-                }
-            }
-        }
-
-        /**
-         * Maps decoded 17 COCO keypoints from model input space (`inputWidth` x `inputHeight`)
-         * into a Jumpvex `PoseFrame` in `(imageWidth` x `imageHeight)` pixel & normalized space.
-         */
-        fun mapCocoKeypointsToPoseFrame(
-            keypoints: Array<SimCcKeypoint>,
-            timestampMs: Long,
-            imageWidth: Int,
-            imageHeight: Int,
-            isMirrored: Boolean,
-            capabilities: PoseCapabilities,
-            inputWidth: Int = DEFAULT_INPUT_WIDTH,
-            inputHeight: Int = DEFAULT_INPUT_HEIGHT,
-            inferenceMs: Float = 0f
-        ): PoseFrame {
-            val map = EnumMap<BodyLandmark, LandmarkPoint>(BodyLandmark::class.java)
-            if (keypoints.size < NUM_COCO_KEYPOINTS || imageWidth <= 0 || imageHeight <= 0) {
-                return PoseFrame(map, timestampMs, imageWidth, imageHeight, isMirrored, capabilities, false, inferenceMs)
-            }
-            val scaleX = imageWidth.toFloat() / max(inputWidth, 1).toFloat()
-            val scaleY = imageHeight.toFloat() / max(inputHeight, 1).toFloat()
-            val wF = imageWidth.toFloat()
-            val hF = imageHeight.toFloat()
-
-            for ((cocoIdx, bodyLm) in COCO_TO_BODY_LANDMARK) {
-                val kp = keypoints[cocoIdx]
-                if (!kp.x.isFinite() || !kp.y.isFinite() || !kp.confidence.isFinite()) continue
-                val px = (kp.x * scaleX).coerceIn(-0.2f * wF, 1.2f * wF)
-                val py = (kp.y * scaleY).coerceIn(-0.2f * hF, 1.2f * hF)
-                val nx = (px / wF).coerceIn(-0.2f, 1.2f)
-                val ny = (py / hF).coerceIn(-0.2f, 1.2f)
-                map[bodyLm] = LandmarkPoint(
-                    x = px,
-                    y = py,
-                    confidence = kp.confidence.coerceIn(0f, 1f),
-                    z = 0f,
-                    normalizedX = nx,
-                    normalizedY = ny,
-                    torsoNormalizedZ = 0f
-                )
-            }
-
-            return PoseFrame(
-                landmarks = map,
-                timestampMs = timestampMs,
-                imageWidth = imageWidth,
-                imageHeight = imageHeight,
-                isMirrored = isMirrored,
-                capabilities = capabilities,
-                isIdleSkipped = false,
-                inferenceMs = inferenceMs
-            )
         }
 
         /**
@@ -452,17 +272,9 @@ class RtmPoseOnnxProvider(
     var isHalpe26Mode: Boolean = false
         private set
 
-    // Pre-allocated Zero-GC inference scratch buffers (COCO-17 legacy path)
-    private var pixelScratch: IntArray = IntArray(0)
-    private var nchwNormal: FloatArray = FloatArray(0)
-    private var nchwFlipped: FloatArray = FloatArray(0)
     private var inputShape: LongArray = longArrayOf(
         1L, 3L, DEFAULT_INPUT_HEIGHT.toLong(), DEFAULT_INPUT_WIDTH.toLong()
     )
-    private var normalOutXScratch: FloatArray = FloatArray(0)
-    private var normalOutYScratch: FloatArray = FloatArray(0)
-    private var flippedOutXScratch: FloatArray = FloatArray(0)
-    private var flippedOutYScratch: FloatArray = FloatArray(0)
 
     // Pre-allocated Zero-GC direct buffers for Halpe26 Rust PoseRoi + SimCC pipeline
     private var poseRoiStateDirect: ByteBuffer? = null
@@ -482,23 +294,13 @@ class RtmPoseOnnxProvider(
     private var lastHalpe26PresentMask: Int = 0
 
     override val capabilities: PoseCapabilities
-        get() = if (isHalpe26Mode) {
-            PoseCapabilities(
-                hasFootTriangle = true,
-                hasWorld3D = false,
-                maxFpsTarget = 60,
-                backendName = if (flipTtaEnabled) "RTMPOSE_T_HALPE26_ONNX_SIMCC_TTA" else "RTMPOSE_T_HALPE26_ONNX_SIMCC",
-                fallbackReason = if (available) null else loadFailureReason
-            )
-        } else {
-            PoseCapabilities(
-                hasFootTriangle = false,
-                hasWorld3D = false,
-                maxFpsTarget = 60,
-                backendName = if (flipTtaEnabled) "RTMPOSE_M_ONNX_SIMCC_TTA" else "RTMPOSE_M_ONNX_SIMCC",
-                fallbackReason = if (available) null else loadFailureReason
-            )
-        }
+        get() = PoseCapabilities(
+            hasFootTriangle = true,
+            hasWorld3D = false,
+            maxFpsTarget = 60,
+            backendName = "RTMPOSE_T_HALPE26_ONNX_SIMCC",
+            fallbackReason = if (available) null else loadFailureReason
+        )
 
     init {
         tryInitialize(context)
@@ -575,7 +377,7 @@ class RtmPoseOnnxProvider(
                 val outShape = (outEntry.info as? TensorInfo)?.shape
                 if (outShape != null && outShape.size >= 3) {
                     val kDim = outShape[1].toInt()
-                    if (kDim == NUM_HALPE26_KEYPOINTS || kDim == NUM_COCO_KEYPOINTS) {
+                    if (kDim == NUM_HALPE26_KEYPOINTS) {
                         detectedKeypoints = kDim
                         break
                     }
@@ -585,31 +387,31 @@ class RtmPoseOnnxProvider(
                 discoveredName.equals(HALPE26_MODEL_FILENAME, ignoreCase = true) ||
                 discoveredName.contains("halpe26", ignoreCase = true)
 
-            isHalpe26Mode = halpe26Detected
+            if (!halpe26Detected) {
+                runCatching { ortSession.close() }
+                available = false
+                isHalpe26Mode = false
+                loadedModelName = null
+                loadFailureReason = "rtmpose_non_halpe26_model_unsupported"
+                return
+            }
+
+            isHalpe26Mode = true
             loadedModelName = discoveredName
             inputShape = longArrayOf(1L, 3L, inputHeight.toLong(), inputWidth.toLong())
 
-            if (halpe26Detected) {
-                poseRoiStateDirect = JumpvexNativeBridge.allocatePoseRoiStateDirect()
-                poseRoiOutDirect = JumpvexNativeBridge.allocatePoseRoiOutDirect()
-                halpe26XycDirect = ByteBuffer.allocateDirect(JumpvexNativeBridge.POSE_ROI_KEYPOINTS_BYTES)
-                    .order(ByteOrder.LITTLE_ENDIAN)
-                halpe26NchwDirect = ByteBuffer.allocateDirect(JumpvexNativeBridge.POSE_ROI_TENSOR_BYTES)
-                    .order(ByteOrder.LITTLE_ENDIAN)
-                val defaultBinsX = (inputWidth * DEFAULT_SIMCC_SPLIT_RATIO).toInt().coerceAtLeast(1)
-                val defaultBinsY = (inputHeight * DEFAULT_SIMCC_SPLIT_RATIO).toInt().coerceAtLeast(1)
-                halpe26SimccXDirect = ByteBuffer.allocateDirect(NUM_HALPE26_KEYPOINTS * defaultBinsX * 4)
-                    .order(ByteOrder.LITTLE_ENDIAN)
-                halpe26SimccYDirect = ByteBuffer.allocateDirect(NUM_HALPE26_KEYPOINTS * defaultBinsY * 4)
-                    .order(ByteOrder.LITTLE_ENDIAN)
-            } else {
-                val planeSize = inputWidth * inputHeight
-                pixelScratch = IntArray(planeSize)
-                nchwNormal = FloatArray(3 * planeSize)
-                if (flipTtaEnabled) {
-                    nchwFlipped = FloatArray(3 * planeSize)
-                }
-            }
+            poseRoiStateDirect = JumpvexNativeBridge.allocatePoseRoiStateDirect()
+            poseRoiOutDirect = JumpvexNativeBridge.allocatePoseRoiOutDirect()
+            halpe26XycDirect = ByteBuffer.allocateDirect(JumpvexNativeBridge.POSE_ROI_KEYPOINTS_BYTES)
+                .order(ByteOrder.LITTLE_ENDIAN)
+            halpe26NchwDirect = ByteBuffer.allocateDirect(JumpvexNativeBridge.POSE_ROI_TENSOR_BYTES)
+                .order(ByteOrder.LITTLE_ENDIAN)
+            val defaultBinsX = (inputWidth * DEFAULT_SIMCC_SPLIT_RATIO).toInt().coerceAtLeast(1)
+            val defaultBinsY = (inputHeight * DEFAULT_SIMCC_SPLIT_RATIO).toInt().coerceAtLeast(1)
+            halpe26SimccXDirect = ByteBuffer.allocateDirect(NUM_HALPE26_KEYPOINTS * defaultBinsX * 4)
+                .order(ByteOrder.LITTLE_ENDIAN)
+            halpe26SimccYDirect = ByteBuffer.allocateDirect(NUM_HALPE26_KEYPOINTS * defaultBinsY * 4)
+                .order(ByteOrder.LITTLE_ENDIAN)
 
             env = ortEnv
             session = ortSession
@@ -783,52 +585,6 @@ class RtmPoseOnnxProvider(
                 val yVal = if (yIdx in 0 until yCap) (yBuf.get(yIdx).toInt() and 0xFF) else 16
                 val uVal = if (uIdx in 0 until uCap) (uBuf.get(uIdx).toInt() and 0xFF) else 128
                 val vVal = if (vIdx in 0 until vCap) (vBuf.get(vIdx).toInt() and 0xFF) else 128
-                direct.putInt((rowBase + col) * 4, yuvToArgb(yVal, uVal, vVal))
-            }
-        }
-        return direct
-    }
-
-    private fun fillUprightArgbDirectFromNv21(
-        nv21: ByteArray,
-        rawW: Int,
-        rawH: Int,
-        effW: Int,
-        effH: Int,
-        normRot: Int
-    ): ByteBuffer? {
-        if (rawW <= 0 || rawH <= 0 || effW <= 0 || effH <= 0) return null
-        val yPlaneSize = rawW * rawH
-        if (yPlaneSize != effW * effH || nv21.size < yPlaneSize + (yPlaneSize ushr 1)) return null
-        val direct = acquireUprightArgbDirect(effW * effH)
-        val nvLen = nv21.size
-        for (row in 0 until effH) {
-            val rowBase = row * effW
-            for (col in 0 until effW) {
-                val srcRow: Int
-                val srcCol: Int
-                when (normRot) {
-                    90 -> {
-                        srcRow = effW - 1 - col
-                        srcCol = row
-                    }
-                    180 -> {
-                        srcRow = effH - 1 - row
-                        srcCol = effW - 1 - col
-                    }
-                    270 -> {
-                        srcRow = col
-                        srcCol = effH - 1 - row
-                    }
-                    else -> {
-                        srcRow = row
-                        srcCol = col
-                    }
-                }
-                val yVal = nv21[srcRow * rawW + srcCol].toInt() and 0xFF
-                val uvOff = yPlaneSize + (srcRow ushr 1) * rawW + (srcCol and 1.inv())
-                val vVal = if (uvOff in 0 until nvLen) (nv21[uvOff].toInt() and 0xFF) else 128
-                val uVal = if (uvOff + 1 in 0 until nvLen) (nv21[uvOff + 1].toInt() and 0xFF) else 128
                 direct.putInt((rowBase + col) * 4, yuvToArgb(yVal, uVal, vVal))
             }
         }
@@ -1107,121 +863,6 @@ class RtmPoseOnnxProvider(
         )
     }
 
-    private fun fillNchwBuffers(bitmap: Bitmap, normRot: Int) {
-        val w = inputWidth
-        val h = inputHeight
-        val planeSize = w * h
-        val swapDims = normRot == 90 || normRot == 270
-        val scaledW = if (swapDims) h else w
-        val scaledH = if (swapDims) w else h
-        val scaled = if (bitmap.width == scaledW && bitmap.height == scaledH) {
-            bitmap
-        } else {
-            Bitmap.createScaledBitmap(bitmap, scaledW, scaledH, true)
-        }
-        try {
-            scaled.getPixels(pixelScratch, 0, scaledW, 0, 0, scaledW, scaledH)
-        } finally {
-            if (scaled !== bitmap) {
-                scaled.recycle()
-            }
-        }
-
-        val gOff = planeSize
-        val bOff = 2 * planeSize
-        for (row in 0 until h) {
-            val rowBase = row * w
-            for (col in 0 until w) {
-                val srcIdx = when (normRot) {
-                    90 -> (w - 1 - col) * scaledW + row
-                    180 -> (h - 1 - row) * scaledW + (w - 1 - col)
-                    270 -> col * scaledW + (h - 1 - row)
-                    else -> rowBase + col
-                }
-                val p = rowBase + col
-                val argb = pixelScratch[srcIdx]
-                val r = (((argb ushr 16) and 0xFF).toFloat() - MEAN_R) * INV_STD_R
-                val g = (((argb ushr 8) and 0xFF).toFloat() - MEAN_G) * INV_STD_G
-                val b = ((argb and 0xFF).toFloat() - MEAN_B) * INV_STD_B
-                nchwNormal[p] = r
-                nchwNormal[gOff + p] = g
-                nchwNormal[bOff + p] = b
-                if (flipTtaEnabled) {
-                    val fp = rowBase + (w - 1 - col)
-                    nchwFlipped[fp] = r
-                    nchwFlipped[gOff + fp] = g
-                    nchwFlipped[bOff + fp] = b
-                }
-            }
-        }
-    }
-
-    private fun fillNchwBuffersFromUprightArgb(argbDirect: ByteBuffer, effW: Int, effH: Int) {
-        val w = inputWidth
-        val h = inputHeight
-        val planeSize = w * h
-        val gOff = planeSize
-        val bOff = 2 * planeSize
-        for (row in 0 until h) {
-            val srcRow = ((row * effH) / h).coerceIn(0, effH - 1)
-            val srcRowBase = srcRow * effW
-            val rowBase = row * w
-            for (col in 0 until w) {
-                val srcCol = ((col * effW) / w).coerceIn(0, effW - 1)
-                val argb = argbDirect.getInt((srcRowBase + srcCol) * 4)
-                val p = rowBase + col
-                val r = (((argb ushr 16) and 0xFF).toFloat() - MEAN_R) * INV_STD_R
-                val g = (((argb ushr 8) and 0xFF).toFloat() - MEAN_G) * INV_STD_G
-                val b = ((argb and 0xFF).toFloat() - MEAN_B) * INV_STD_B
-                nchwNormal[p] = r
-                nchwNormal[gOff + p] = g
-                nchwNormal[bOff + p] = b
-                if (flipTtaEnabled) {
-                    val fp = rowBase + (w - 1 - col)
-                    nchwFlipped[fp] = r
-                    nchwFlipped[gOff + fp] = g
-                    nchwFlipped[bOff + fp] = b
-                }
-            }
-        }
-    }
-
-    private fun runSimCcInference(
-        ortEnv: OrtEnvironment,
-        ortSession: OrtSession,
-        nchwData: FloatArray,
-        isFlipped: Boolean
-    ): Pair<FloatArray, FloatArray>? {
-        return OnnxTensor.createTensor(ortEnv, FloatBuffer.wrap(nchwData), inputShape).use { inputTensor ->
-            ortSession.run(mapOf(inputName to inputTensor)).use { results ->
-                if (results.size() < 2) return null
-                val outXTensor = results[0] as? OnnxTensor ?: return null
-                val outYTensor = results[1] as? OnnxTensor ?: return null
-                val xBuf = outXTensor.floatBuffer
-                val yBuf = outYTensor.floatBuffer
-                val xLen = xBuf.remaining()
-                val yLen = yBuf.remaining()
-                if (xLen <= 0 || yLen <= 0) return null
-                val xArr: FloatArray
-                val yArr: FloatArray
-                if (isFlipped) {
-                    if (flippedOutXScratch.size != xLen) flippedOutXScratch = FloatArray(xLen)
-                    if (flippedOutYScratch.size != yLen) flippedOutYScratch = FloatArray(yLen)
-                    xArr = flippedOutXScratch
-                    yArr = flippedOutYScratch
-                } else {
-                    if (normalOutXScratch.size != xLen) normalOutXScratch = FloatArray(xLen)
-                    if (normalOutYScratch.size != yLen) normalOutYScratch = FloatArray(yLen)
-                    xArr = normalOutXScratch
-                    yArr = normalOutYScratch
-                }
-                xBuf.get(xArr, 0, xLen)
-                yBuf.get(yArr, 0, yLen)
-                xArr to yArr
-            }
-        }
-    }
-
     override fun detect(frame: FrameInput): PoseFrame {
         val tsMs = frame.timestampNs / 1_000_000L
         if (!isAvailable() || (frame.bitmap == null && frame.mediaImage == null && frame.nv21 == null)) {
@@ -1231,90 +872,11 @@ class RtmPoseOnnxProvider(
         return synchronized(sessionLock) {
             val ortEnv = env
             val ortSession = session
-            if (closed.get() || ortEnv == null || ortSession == null) {
+            if (closed.get() || ortEnv == null || ortSession == null || !isHalpe26Mode) {
                 return@synchronized PoseFrame(emptyMap(), tsMs, frame.width, frame.height, frame.isMirrored, capabilities)
             }
             try {
-                if (isHalpe26Mode) {
-                    return@synchronized detectHalpe26Locked(ortEnv, ortSession, frame, tsMs, t0)
-                }
-                val normRot = ((frame.rotationDegrees % 360) + 360) % 360
-                val bmp = frame.bitmap
-                if (bmp != null) {
-                    fillNchwBuffers(bmp, normRot)
-                } else {
-                    val swapDims = normRot == 90 || normRot == 270
-                    val mediaImg = frame.mediaImage
-                    val nv21 = frame.nv21
-                    val rawW = mediaImg?.width ?: frame.rawWidth
-                    val rawH = mediaImg?.height ?: frame.rawHeight
-                    val effW = if (swapDims) rawH else rawW
-                    val effH = if (swapDims) rawW else rawH
-                    val argbDirect = when {
-                        mediaImg != null -> fillUprightArgbDirectFromMediaImage(mediaImg, rawW, rawH, effW, effH, normRot)
-                        nv21 != null -> fillUprightArgbDirectFromNv21(nv21, rawW, rawH, effW, effH, normRot)
-                        else -> null
-                    } ?: return@synchronized PoseFrame(emptyMap(), tsMs, frame.width, frame.height, frame.isMirrored, capabilities)
-                    fillNchwBuffersFromUprightArgb(argbDirect, effW, effH)
-                }
-                val normPair = runSimCcInference(ortEnv, ortSession, nchwNormal, isFlipped = false)
-                    ?: return@synchronized PoseFrame(emptyMap(), tsMs, frame.width, frame.height, frame.isMirrored, capabilities)
-                val numBinsX = normPair.first.size / NUM_COCO_KEYPOINTS
-                val numBinsY = normPair.second.size / NUM_COCO_KEYPOINTS
-                if (numBinsX <= 0 || numBinsY <= 0) {
-                    return@synchronized PoseFrame(emptyMap(), tsMs, frame.width, frame.height, frame.isMirrored, capabilities)
-                }
-                val splitRatio = numBinsX.toFloat() / max(inputWidth, 1).toFloat()
-
-                val keypoints = if (flipTtaEnabled) {
-                    val flipPair = runSimCcInference(ortEnv, ortSession, nchwFlipped, isFlipped = true)
-                    if (flipPair != null &&
-                        flipPair.first.size == normPair.first.size &&
-                        flipPair.second.size == normPair.second.size
-                    ) {
-                        decodeSimCcWithFlipTta(
-                            normalSimccX = normPair.first,
-                            normalSimccY = normPair.second,
-                            flippedSimccX = flipPair.first,
-                            flippedSimccY = flipPair.second,
-                            numKeypoints = NUM_COCO_KEYPOINTS,
-                            numBinsX = numBinsX,
-                            numBinsY = numBinsY,
-                            splitRatio = splitRatio
-                        )
-                    } else {
-                        decodeSimCc(
-                            simccX = normPair.first,
-                            simccY = normPair.second,
-                            numKeypoints = NUM_COCO_KEYPOINTS,
-                            numBinsX = numBinsX,
-                            numBinsY = numBinsY,
-                            splitRatio = splitRatio
-                        )
-                    }
-                } else {
-                    decodeSimCc(
-                        simccX = normPair.first,
-                        simccY = normPair.second,
-                        numKeypoints = NUM_COCO_KEYPOINTS,
-                        numBinsX = numBinsX,
-                        numBinsY = numBinsY,
-                        splitRatio = splitRatio
-                    )
-                }
-
-                val dtMs = (System.nanoTime() - t0) / 1_000_000f
-                mapCocoKeypointsToPoseFrame(
-                    keypoints = keypoints,
-                    timestampMs = tsMs,
-                    imageWidth = frame.width,
-                    imageHeight = frame.height,
-                    isMirrored = frame.isMirrored,
-                    capabilities = capabilities,
-                    inputWidth = inputWidth,
-                    inputHeight = inputHeight,
-                    inferenceMs = dtMs
-                )
+                detectHalpe26Locked(ortEnv, ortSession, frame, tsMs, t0)
             } catch (t: Throwable) {
                 Log.w(TAG, "RTMPose ONNX inference failed: ${t.javaClass.simpleName}: ${t.message}")
                 PoseFrame(emptyMap(), tsMs, frame.width, frame.height, frame.isMirrored, capabilities)

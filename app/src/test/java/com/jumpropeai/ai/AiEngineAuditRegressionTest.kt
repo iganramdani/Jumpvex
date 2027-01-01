@@ -1,13 +1,8 @@
 package com.jumpropeai.ai
 
 import com.jumpropeai.ai.decoder.SessionConsensusGate
-import com.jumpropeai.ai.decoder.SessionMode
-import com.jumpropeai.ai.pose.ExecutionTier
 import com.jumpropeai.ai.signal.FeatureFrame
 import com.jumpropeai.ai.signal.KinematicSignalExtractor
-import com.jumpropeai.ai.temporal.ModelLoadStatus
-import com.jumpropeai.ai.temporal.TemporalCore
-import com.jumpropeai.ai.temporal.TemporalOutput
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -64,54 +59,5 @@ class AiEngineAuditRegressionTest {
         assertEquals("VFR drops < 1000 ms must stay in a single continuous session", 1, count)
         assertEquals(0, gate.sessionStart(0))
         assertEquals(frames.size, gate.sessionEnd(0))
-    }
-
-    @Test
-    fun aiEngineSession_detectsAudioAndOpticalBurstsInStudioMode() {
-        val burstCore = object : TemporalCore {
-            override val loadStatus = ModelLoadStatus("test", true, "", 0)
-            override fun reset() {}
-            override fun step(feature: FeatureFrame): TemporalOutput? = null
-            override fun analyzeSequence(features: List<FeatureFrame>): List<TemporalOutput> {
-                return features.mapIndexed { i, f ->
-                    val logits = FloatArray(19) { -10f }
-                    if (i == 10) {
-                        logits[0] = 6.0f // strong jump peak
-                        logits[3] = 4.0f // active skip
-                    }
-                    TemporalOutput.fromRawOutputs(f.timestampMs, logits)
-                }
-            }
-            override fun close() {}
-        }
-
-        val frames = List(24) { i ->
-            val ts = i * 33L
-            val ch = FloatArray(20)
-            ch[15] = 0.95f
-            if (i in 8..12) {
-                val lift = 0.12f * (1f - kotlin.math.abs(i - 10) / 3f)
-                ch[0] = lift
-                ch[2] = lift
-                ch[3] = lift
-            }
-            // Two distinct audio (ch 16) and optical (ch 19) rope-pass bursts in flight
-            if (i == 9 || i == 11) {
-                ch[16] = 1.2f
-                ch[17] = 2.0f
-                ch[19] = 1.1f
-            }
-            FeatureFrame(ts, ch, 100f, 100f, 0.95f, false, false)
-        }
-        val poses = frames.map { poseAt(it.timestampMs, 0.85f) }
-        val session = AiEngineSession(
-            ExecutionTier.STUDIO_MAX_ACCURACY,
-            SessionMode.AUTO,
-            burstCore,
-            studioSessionConsensusEnabled = false
-        )
-        val events = session.analyzeStudioSequence(poses, frames)
-        assertTrue("Studio mode must emit at least one jump event", events.isNotEmpty())
-        assertTrue("Studio mode must attach trick classification with audio/optical bursts", events.first().trick != null)
     }
 }

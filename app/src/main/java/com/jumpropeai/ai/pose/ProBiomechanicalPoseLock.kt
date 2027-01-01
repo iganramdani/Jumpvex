@@ -10,31 +10,24 @@ import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
-import kotlin.math.roundToInt
 
 /**
- * [UI-15] Paket 1 — Pro Biomechanical Pose Lock for Video Studio.
+ * [UI-15] Paket 1 - Pro Biomechanical Pose Lock for Video Studio.
  *
- * Pure-code (0 MB APK) post-processing and adaptive cropping stack:
- * 1. DynamicPersonCropper: tight high-confidence ROI + 25% safe margin, aspect-preserving clamp,
- *    EMA-smoothed with automatic reset on scene breaks or large center jumps.
+ * Pure-code (0 MB APK) post-processing stack:
+ * 1. SubjectIdentityGuard: anti-teleport athlete identity guard.
  * 2. rtsZeroPhaseKalmanSmooth: confidence-weighted 2-pass Rauch-Tung-Striebel (RTS) forward-backward
  *    zero-phase Kalman smoother (constant-velocity state [pos, vel], R ~ 1/conf^2).
  * 3. calibrateAndEnforceGlobalBoneLengths: locks median athlete femur/tibia/upper-arm/forearm lengths
  *    across high-confidence frames (conf >= 0.7) and projects only low-confidence or >30% outlier distal joints.
  * 4. enforceGroundPlaneFloorLock: estimates absolute floor Y from the 95th percentile of grounded
  *    foot/heel/ankle Y positions and clamps foot joints against hard-landing floor sinking.
- * 5. applySparseLkOcclusionFallback: tracks occluded joints (conf < 0.3, up to 5 frames) via
- *    Rust/JVM Sparse Lucas-Kanade optical flow.
  */
 object ProBiomechanicalPoseLock {
 
-    const val DEFAULT_MARGIN_RATIO: Float = 0.25f
     const val DEFAULT_BONE_CALIB_CONF: Float = 0.70f
     const val DEFAULT_BONE_OUTLIER_RATIO: Float = 0.30f
     const val DEFAULT_FLOOR_PERCENTILE: Float = 0.95f
-    const val DEFAULT_LK_OCCLUSION_CONF: Float = 0.30f
-    const val DEFAULT_LK_MAX_CONSECUTIVE_FRAMES: Int = 5
 
     /**
      * Zero-GC stateful athlete identity & anti-teleport guard shared by Live Camera and Video Studio.
@@ -159,16 +152,6 @@ object ProBiomechanicalPoseLock {
         }
     }
 
-    data class CropRect(
-        val left: Int,
-        val top: Int,
-        val width: Int,
-        val height: Int
-    ) {
-        val right: Int get() = left + width
-        val bottom: Int get() = top + height
-    }
-
     private data class BoneSegment(
         val proximal: BodyLandmark,
         val distal: BodyLandmark
@@ -196,161 +179,6 @@ object ProBiomechanicalPoseLock {
     )
 
     private val ALL_LANDMARKS: Array<BodyLandmark> = BodyLandmark.values()
-
-    /**
-     * Stateful EMA-smoothed athlete bounding-box cropper for Video Studio pose extraction.
-     */
-    class DynamicPersonCropper(
-        private val marginRatio: Float = DEFAULT_MARGIN_RATIO,
-        private val emaAlpha: Float = 0.35f,
-        private val minConfidence: Float = 0.45f,
-        private val sceneBreakJumpRatio: Float = 0.35f,
-        private val minCropFraction: Float = 0.25f,
-        private val targetAspectRatio: Float? = null
-    ) {
-        private var hasState: Boolean = false
-        private var emaCx: Float = 0f
-        private var emaCy: Float = 0f
-        private var emaW: Float = 0f
-        private var emaH: Float = 0f
-        private var lastCrop: CropRect? = null
-
-        fun currentCrop(): CropRect? = lastCrop
-
-        fun reset() {
-            hasState = false
-            emaCx = 0f
-            emaCy = 0f
-            emaW = 0f
-            emaH = 0f
-            lastCrop = null
-        }
-
-        fun update(poseFrame: PoseFrame, frameWidth: Int, frameHeight: Int): CropRect? {
-            if (frameWidth < 4 || frameHeight < 4) return null
-            val wF = frameWidth.toFloat()
-            val hF = frameHeight.toFloat()
-
-            var minX = Float.POSITIVE_INFINITY
-            var minY = Float.POSITIVE_INFINITY
-            var maxX = Float.NEGATIVE_INFINITY
-            var maxY = Float.NEGATIVE_INFINITY
-            var validCount = 0
-
-            for (i in ALL_LANDMARKS.indices) {
-                val pt = poseFrame.landmarks[ALL_LANDMARKS[i]] ?: continue
-                if (!pt.confidence.isFinite() || pt.confidence < minConfidence) continue
-                if (!pt.x.isFinite() || !pt.y.isFinite()) continue
-                val cx = pt.x.coerceIn(0f, wF)
-                val cy = pt.y.coerceIn(0f, hF)
-                if (cx < minX) minX = cx
-                if (cy < minY) minY = cy
-                if (cx > maxX) maxX = cx
-                if (cy > maxY) maxY = cy
-                validCount++
-            }
-
-            if (validCount < 4) {
-                return lastCrop
-            }
-
-            val rawBoxW = (maxX - minX).coerceAtLeast(wF * minCropFraction * 0.5f)
-            val rawBoxH = (maxY - minY).coerceAtLeast(hF * minCropFraction * 0.5f)
-            val safeMargin = if (marginRatio.isFinite() && marginRatio >= 0f) marginRatio else DEFAULT_MARGIN_RATIO
-            val padX = rawBoxW * safeMargin
-            val padY = rawBoxH * safeMargin
-
-            var desiredW = (rawBoxW + 2f * padX).coerceAtLeast(wF * minCropFraction)
-            var desiredH = (rawBoxH + 2f * padY).coerceAtLeast(hF * minCropFraction)
-            val desiredCx = 0.5f * (minX + maxX)
-            val desiredCy = 0.5f * (minY + maxY)
-
-            // Aspect-preserving expansion to target aspect ratio (defaults to frame aspect ratio)
-            val rawAspect = targetAspectRatio?.takeIf { it.isFinite() } ?: (wF / hF)
-            val aspect = rawAspect.coerceIn(0.25f, 4.0f)
-            if (desiredW / desiredH < aspect) {
-                desiredW = desiredH * aspect
-            } else {
-                desiredH = desiredW / aspect
-            }
-            if (desiredW > wF) {
-                desiredW = wF
-                desiredH = (desiredW / aspect).coerceAtMost(hF)
-            }
-            if (desiredH > hF) {
-                desiredH = hF
-                desiredW = (desiredH * aspect).coerceAtMost(wF)
-            }
-
-            val alpha = if (emaAlpha.isFinite()) emaAlpha.coerceIn(0.05f, 1.0f) else 0.35f
-            val diag = max(wF, hF)
-            val sceneBreak = if (!hasState) {
-                true
-            } else {
-                val shift = hypot((desiredCx - emaCx).toDouble(), (desiredCy - emaCy).toDouble()).toFloat()
-                val scaleRatioW = if (emaW > 1f) max(desiredW / emaW, emaW / desiredW) else 2.0f
-                val scaleRatioH = if (emaH > 1f) max(desiredH / emaH, emaH / desiredH) else 2.0f
-                shift > diag * sceneBreakJumpRatio || scaleRatioW > 2.0f || scaleRatioH > 2.0f
-            }
-
-            if (sceneBreak) {
-                emaCx = desiredCx
-                emaCy = desiredCy
-                emaW = desiredW
-                emaH = desiredH
-                hasState = true
-            } else {
-                emaCx = alpha * desiredCx + (1f - alpha) * emaCx
-                emaCy = alpha * desiredCy + (1f - alpha) * emaCy
-                emaW = alpha * desiredW + (1f - alpha) * emaW
-                emaH = alpha * desiredH + (1f - alpha) * emaH
-            }
-
-            val clampedW = (emaW.roundToInt() and 1.inv()).coerceIn(2, frameWidth)
-            val clampedH = (emaH.roundToInt() and 1.inv()).coerceIn(2, frameHeight)
-            val left = (emaCx - clampedW * 0.5f).roundToInt().coerceIn(0, frameWidth - clampedW)
-            val top = (emaCy - clampedH * 0.5f).roundToInt().coerceIn(0, frameHeight - clampedH)
-
-            val rect = CropRect(left = left, top = top, width = clampedW, height = clampedH)
-            lastCrop = rect
-            return rect
-        }
-
-        companion object {
-            /**
-             * Maps a PoseFrame detected inside [crop] back into full-image pixel and normalized space.
-             */
-            fun remapPoseFrameToFullImage(
-                croppedFrame: PoseFrame,
-                crop: CropRect,
-                fullWidth: Int,
-                fullHeight: Int
-            ): PoseFrame {
-                if (croppedFrame.landmarks.isEmpty() || fullWidth <= 0 || fullHeight <= 0) {
-                    return croppedFrame.copy(imageWidth = fullWidth, imageHeight = fullHeight)
-                }
-                val fw = fullWidth.toFloat()
-                val fh = fullHeight.toFloat()
-                val remapped = EnumMap<BodyLandmark, LandmarkPoint>(BodyLandmark::class.java)
-                for ((lm, pt) in croppedFrame.landmarks) {
-                    if (!pt.x.isFinite() || !pt.y.isFinite()) continue
-                    val fullX = crop.left.toFloat() + pt.x
-                    val fullY = crop.top.toFloat() + pt.y
-                    remapped[lm] = pt.copy(
-                        x = fullX,
-                        y = fullY,
-                        normalizedX = (fullX / fw).coerceIn(-0.2f, 1.2f),
-                        normalizedY = (fullY / fh).coerceIn(-0.2f, 1.2f)
-                    )
-                }
-                return croppedFrame.copy(
-                    landmarks = remapped,
-                    imageWidth = fullWidth,
-                    imageHeight = fullHeight
-                )
-            }
-        }
-    }
 
     /**
      * Confidence-weighted Rauch-Tung-Striebel (RTS) 2-pass forward-backward zero-phase Kalman smoother.
@@ -669,103 +497,6 @@ object ProBiomechanicalPoseLock {
             result.add(frame.copy(landmarks = updated))
         }
         return result
-    }
-
-    /**
-     * Tracks occluded joints (conf < [occlusionConfThreshold], up to [maxConsecutiveFrames] frames)
-     * from [prevFrame] into [currFrame] via Sparse Lucas-Kanade optical flow (`JumpvexNativeBridge.sparseLkTrack`).
-     */
-    fun applySparseLkOcclusionFallback(
-        prevY: ByteArray,
-        currY: ByteArray,
-        width: Int,
-        height: Int,
-        prevFrame: PoseFrame,
-        currFrame: PoseFrame,
-        consecutiveOcclusionCounts: IntArray = IntArray(ALL_LANDMARKS.size),
-        occlusionConfThreshold: Float = DEFAULT_LK_OCCLUSION_CONF,
-        maxConsecutiveFrames: Int = DEFAULT_LK_MAX_CONSECUTIVE_FRAMES,
-        winRadius: Int = JumpvexNativeBridge.SPARSE_LK_DEFAULT_WIN_RADIUS,
-        maxIters: Int = JumpvexNativeBridge.SPARSE_LK_DEFAULT_MAX_ITERS
-    ): PoseFrame {
-        if (width < 3 || height < 3 || prevY.size < width * height || currY.size < width * height) {
-            return currFrame
-        }
-        val numAll = ALL_LANDMARKS.size
-        val occludedIndices = IntArray(numAll)
-        val ptsXY = FloatArray(numAll * 2)
-        var occludedCount = 0
-
-        for (i in 0 until numAll) {
-            val lm = ALL_LANDMARKS[i]
-            val currPt = currFrame.landmarks[lm]
-            val isObserved = currPt != null && currPt.x.isFinite() && currPt.y.isFinite() &&
-                currPt.confidence.isFinite() && currPt.confidence >= occlusionConfThreshold
-            if (isObserved) {
-                if (i < consecutiveOcclusionCounts.size) consecutiveOcclusionCounts[i] = 0
-                continue
-            }
-            val streak = if (i < consecutiveOcclusionCounts.size) consecutiveOcclusionCounts[i] else 0
-            if (streak >= maxConsecutiveFrames) continue
-
-            val prevPt = prevFrame.landmarks[lm] ?: continue
-            if (!prevPt.x.isFinite() || !prevPt.y.isFinite() ||
-                !prevPt.confidence.isFinite() || prevPt.confidence < occlusionConfThreshold
-            ) {
-                continue
-            }
-            occludedIndices[occludedCount] = i
-            ptsXY[2 * occludedCount] = prevPt.x
-            ptsXY[2 * occludedCount + 1] = prevPt.y
-            occludedCount++
-        }
-
-        if (occludedCount == 0) return currFrame
-
-        val outXY = FloatArray(occludedCount * 2)
-        val outStatus = FloatArray(occludedCount)
-        val tracked = JumpvexNativeBridge.sparseLkTrack(
-            prevY = prevY,
-            currY = currY,
-            width = width,
-            height = height,
-            ptsXY = ptsXY,
-            outXY = outXY,
-            outStatus = outStatus,
-            winRadius = winRadius,
-            maxIters = maxIters
-        )
-        if (tracked <= 0) return currFrame
-
-        val wF = max(currFrame.imageWidth, 1).toFloat()
-        val hF = max(currFrame.imageHeight, 1).toFloat()
-        val updated = EnumMap<BodyLandmark, LandmarkPoint>(BodyLandmark::class.java)
-        updated.putAll(currFrame.landmarks)
-        var applied = false
-
-        for (k in 0 until occludedCount) {
-            if (!outStatus[k].isFinite() || outStatus[k] < 0.5f) continue
-            val lmOrd = occludedIndices[k]
-            val lm = ALL_LANDMARKS[lmOrd]
-            val prevPt = prevFrame.landmarks[lm] ?: continue
-            val nx = outXY[2 * k]
-            val ny = outXY[2 * k + 1]
-            if (!nx.isFinite() || !ny.isFinite()) continue
-            val decayedConf = (prevPt.confidence * 0.85f).coerceIn(0.32f, 0.75f)
-            updated[lm] = prevPt.copy(
-                x = nx,
-                y = ny,
-                confidence = decayedConf,
-                normalizedX = (nx / wF).coerceIn(-0.2f, 1.2f),
-                normalizedY = (ny / hF).coerceIn(-0.2f, 1.2f)
-            )
-            if (lmOrd < consecutiveOcclusionCounts.size) {
-                consecutiveOcclusionCounts[lmOrd] = consecutiveOcclusionCounts[lmOrd] + 1
-            }
-            applied = true
-        }
-
-        return if (applied) currFrame.copy(landmarks = updated) else currFrame
     }
 
     /**

@@ -48,85 +48,6 @@ class ProBiomechanicalPoseLockTest {
     }
 
     @Test
-    fun dynamicPersonCropperComputesMarginClampsAndResetsOnSceneBreak() {
-        val cropper = ProBiomechanicalPoseLock.DynamicPersonCropper(
-            marginRatio = 0.25f,
-            emaAlpha = 0.30f,
-            sceneBreakJumpRatio = 0.35f
-        )
-
-        val frame1 = makePoseFrame(
-            tsMs = 0L,
-            points = mapOf(
-                BodyLandmark.NOSE to makePoint(280f, 120f, 0.95f),
-                BodyLandmark.LEFT_SHOULDER to makePoint(250f, 160f, 0.92f),
-                BodyLandmark.RIGHT_SHOULDER to makePoint(310f, 160f, 0.92f),
-                BodyLandmark.LEFT_ANKLE to makePoint(260f, 360f, 0.90f),
-                BodyLandmark.RIGHT_ANKLE to makePoint(300f, 360f, 0.90f)
-            )
-        )
-        val crop1 = cropper.update(frame1, 640, 480)
-        assertNotNull(crop1)
-        crop1!!
-        assertTrue(crop1.left >= 0 && crop1.top >= 0)
-        assertTrue(crop1.right <= 640 && crop1.bottom <= 480)
-        // Must contain all high-confidence landmarks with margin
-        assertTrue(crop1.left < 250 && crop1.right > 310)
-        assertTrue(crop1.top < 120 && crop1.bottom > 360)
-
-        // Small shift -> EMA smooths gradually
-        val frame2 = makePoseFrame(
-            tsMs = 33L,
-            points = mapOf(
-                BodyLandmark.NOSE to makePoint(300f, 120f, 0.95f),
-                BodyLandmark.LEFT_SHOULDER to makePoint(270f, 160f, 0.92f),
-                BodyLandmark.RIGHT_SHOULDER to makePoint(330f, 160f, 0.92f),
-                BodyLandmark.LEFT_ANKLE to makePoint(280f, 360f, 0.90f),
-                BodyLandmark.RIGHT_ANKLE to makePoint(320f, 360f, 0.90f)
-            )
-        )
-        val crop2 = cropper.update(frame2, 640, 480)!!
-        assertTrue("EMA should move smoothly toward new center", crop2.left > crop1.left && crop2.left < crop1.left + 20)
-
-        // Large jump (>35% of frame width) -> scene break resets EMA immediately
-        val frame3 = makePoseFrame(
-            tsMs = 66L,
-            points = mapOf(
-                BodyLandmark.NOSE to makePoint(520f, 120f, 0.95f),
-                BodyLandmark.LEFT_SHOULDER to makePoint(490f, 160f, 0.92f),
-                BodyLandmark.RIGHT_SHOULDER to makePoint(550f, 160f, 0.92f),
-                BodyLandmark.LEFT_ANKLE to makePoint(500f, 360f, 0.90f),
-                BodyLandmark.RIGHT_ANKLE to makePoint(540f, 360f, 0.90f)
-            )
-        )
-        val crop3 = cropper.update(frame3, 640, 480)!!
-        assertTrue("Scene break must snap crop to cover x=550", crop3.right >= 550)
-        assertTrue("Crop must remain clamped within frame bounds", crop3.right <= 640 && crop3.left >= 0)
-    }
-
-    @Test
-    fun dynamicPersonCropperRemapsCroppedLandmarksToFullImage() {
-        val crop = ProBiomechanicalPoseLock.CropRect(left = 100, top = 60, width = 320, height = 240)
-        val croppedPose = makePoseFrame(
-            tsMs = 100L,
-            points = mapOf(BodyLandmark.LEFT_ANKLE to makePoint(50f, 180f, 0.9f, 320, 240)),
-            w = 320,
-            h = 240
-        )
-        val remapped = ProBiomechanicalPoseLock.DynamicPersonCropper.remapPoseFrameToFullImage(
-            croppedFrame = croppedPose,
-            crop = crop,
-            fullWidth = 640,
-            fullHeight = 480
-        )
-        val ankle = remapped.landmarks[BodyLandmark.LEFT_ANKLE]!!
-        assertEquals(150f, ankle.x, 1e-4f)
-        assertEquals(240f, ankle.y, 1e-4f)
-        assertEquals(150f / 640f, ankle.normalizedX, 1e-4f)
-        assertEquals(240f / 480f, ankle.normalizedY, 1e-4f)
-    }
-
-    @Test
     fun rtsZeroPhaseKalmanPreservesHighConfidencePhaseAndInterpolatesOcclusion() {
         val n = 45
         val frames = ArrayList<PoseFrame>(n)
@@ -287,43 +208,6 @@ class ProBiomechanicalPoseLockTest {
         assertEquals(23.0f, outXY[1], 0.25f)
         assertEquals(0.0f, outStatus[1], 1e-5f)
         assertEquals(0.0f, outStatus[2], 1e-5f)
-    }
-
-    @Test
-    fun sparseLkOcclusionFallbackRecoversOccludedJointUpToMaxStreak() {
-        val w = 48
-        val h = 48
-        val prevY = ByteArray(w * h)
-        val currY = ByteArray(w * h)
-        for (r in 0 until h) {
-            for (c in 0 until w) {
-                val p0 = (128.0 + 55.0 * sin(c * 0.35) * cos(r * 0.35) + 40.0 * cos((c + r) * 0.28))
-                    .coerceIn(0.0, 255.0).roundToInt().toByte()
-                val p1 = (128.0 + 55.0 * sin((c - 2.0) * 0.35) * cos((r + 1.0) * 0.35) + 40.0 * cos((c - 2.0 + r + 1.0) * 0.28))
-                    .coerceIn(0.0, 255.0).roundToInt().toByte()
-                prevY[r * w + c] = p0
-                currY[r * w + c] = p1
-            }
-        }
-
-        val prevFrame = makePoseFrame(0L, mapOf(BodyLandmark.LEFT_WRIST to makePoint(24f, 24f, 0.90f, w, h)), w, h)
-        val occludedCurr = makePoseFrame(33L, mapOf(BodyLandmark.LEFT_WRIST to makePoint(10f, 10f, 0.10f, w, h)), w, h)
-        val streaks = IntArray(BodyLandmark.values().size)
-
-        val recovered = ProBiomechanicalPoseLock.applySparseLkOcclusionFallback(
-            prevY = prevY,
-            currY = currY,
-            width = w,
-            height = h,
-            prevFrame = prevFrame,
-            currFrame = occludedCurr,
-            consecutiveOcclusionCounts = streaks
-        )
-        val wrist = recovered.landmarks[BodyLandmark.LEFT_WRIST]!!
-        assertEquals(26.0f, wrist.x, 0.25f)
-        assertEquals(23.0f, wrist.y, 0.25f)
-        assertTrue(wrist.confidence >= 0.32f)
-        assertEquals(1, streaks[BodyLandmark.LEFT_WRIST.ordinal])
     }
 
     @Test

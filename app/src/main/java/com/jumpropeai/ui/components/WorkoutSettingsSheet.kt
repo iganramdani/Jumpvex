@@ -805,7 +805,7 @@ fun CategorizedWorkoutSettingsSheet(
                     ErgonomicSwitchCard(
                         icon = Icons.Rounded.AccessibilityNew,
                         title = "Pose Skeleton Overlay",
-                        subtitle = "Display AI 17-landmark skeleton lines on camera",
+                        subtitle = "Display AI 26-landmark Halpe26 skeleton lines on camera",
                         checked = uiState.showSkeletonOverlay,
                         onCheckedChange = {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)

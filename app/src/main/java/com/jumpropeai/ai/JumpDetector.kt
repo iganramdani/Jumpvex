@@ -228,8 +228,6 @@ class JumpDetector(
         }
         val meanConf = if (confCnt > 0) confSum / confCnt else 0f
 
-        val leftKnee = frame.landmarks[BodyLandmark.LEFT_KNEE]?.takeIf { it.confidence >= minLandmarkConfidence }
-        val rightKnee = frame.landmarks[BodyLandmark.RIGHT_KNEE]?.takeIf { it.confidence >= minLandmarkConfidence }
         val hipMidX = when {
             leftHip != null && rightHip != null -> (leftHip.x + rightHip.x) * 0.5f
             leftHip != null -> leftHip.x
@@ -240,11 +238,6 @@ class JumpDetector(
 
         val ankleDeltaNorm = if (leftAnkle != null && rightAnkle != null) {
             (leftAnkle.y - rightAnkle.y) / currentScale
-        } else {
-            0f
-        }
-        val kneeDeltaNorm = if (leftKnee != null && rightKnee != null) {
-            (leftKnee.y - rightKnee.y) / currentScale
         } else {
             0f
         }
