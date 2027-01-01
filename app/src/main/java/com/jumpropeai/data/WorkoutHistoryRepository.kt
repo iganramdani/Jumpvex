@@ -18,16 +18,36 @@ import java.util.TimeZone
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicReference
 
+internal interface WorkoutSessionStore {
+    fun isLegacyJsonMigrated(): Boolean
+    fun migrateIfEmpty(legacySessions: List<WorkoutSession>)
+    fun loadAllSessions(limit: Int = 5_000): List<WorkoutSession>
+    fun upsertSession(session: WorkoutSession)
+    fun deleteSession(sessionId: String)
+    fun clearAll()
+}
+
 /**
  * Crash-safe, thread-safe local persistence for rich workout sessions (up to 5,000 sessions / ~13+ years).
  *
  * Uses atomic write-temp-then-rename (`workout_history.json.tmp` -> `workout_history.json`) plus automatic
  * `.bak` recovery so unexpected battery loss or process termination NEVER corrupts athlete history.
  */
-class WorkoutHistoryRepository(
+class WorkoutHistoryRepository internal constructor(
     private val storageFile: File,
-    private val sqliteStore: WorkoutSqliteStore? = null
+    private val sessionStore: WorkoutSessionStore?,
+    private val asyncJsonSync: Boolean = true,
+    private val legacyJsonReaderOverride: ((File) -> List<WorkoutSession>?)? = null
 ) {
+    constructor(
+        storageFile: File,
+        sqliteStore: WorkoutSqliteStore? = null
+    ) : this(
+        storageFile = storageFile,
+        sessionStore = sqliteStore,
+        asyncJsonSync = true,
+        legacyJsonReaderOverride = null
+    )
 
     private val lock = Any()
     private val jsonWriteLock = Any()
@@ -39,19 +59,30 @@ class WorkoutHistoryRepository(
     private val backupFile: File
         get() = File(storageFile.parentFile, "${storageFile.name}.bak")
 
+    private fun readLegacyFile(file: File): List<WorkoutSession>? =
+        legacyJsonReaderOverride?.invoke(file) ?: readFromFileOrNull(file)
+
     fun loadSessions(): List<WorkoutSession> = synchronized(lock) {
         memoryCache?.let { return it }
-        val jsonLoaded = readFromFileOrNull(storageFile)
-            ?: readFromFileOrNull(backupFile)
-            ?: emptyList()
-        val store = sqliteStore
+        val store = sessionStore
         val loaded = if (store != null) {
             runCatching {
-                store.migrateIfEmpty(jsonLoaded)
+                if (!store.isLegacyJsonMigrated()) {
+                    val jsonLoaded = readLegacyFile(storageFile)
+                        ?: readLegacyFile(backupFile)
+                        ?: emptyList()
+                    store.migrateIfEmpty(jsonLoaded)
+                }
                 store.loadAllSessions(MAX_SESSIONS)
-            }.getOrDefault(jsonLoaded)
+            }.getOrElse {
+                readLegacyFile(storageFile)
+                    ?: readLegacyFile(backupFile)
+                    ?: emptyList()
+            }
         } else {
-            jsonLoaded
+            readLegacyFile(storageFile)
+                ?: readLegacyFile(backupFile)
+                ?: emptyList()
         }
         memoryCache = loaded
         loaded
@@ -66,10 +97,11 @@ class WorkoutHistoryRepository(
                 .sortedByDescending { it.timestampMillis }
                 .take(MAX_SESSIONS)
             memoryCache = next
-            runCatching { sqliteStore?.upsertSession(session) }
+            runCatching { sessionStore?.upsertSession(session) }
+            pendingJsonSnapshot.set(next)
             next
         }
-        scheduleJsonSync(updated)
+        dispatchJsonSync()
         return updated
     }
 
@@ -77,24 +109,26 @@ class WorkoutHistoryRepository(
         val updated = synchronized(lock) {
             val next = loadSessions().filterNot { it.id == sessionId }
             memoryCache = next
-            runCatching { sqliteStore?.deleteSession(sessionId) }
+            runCatching { sessionStore?.deleteSession(sessionId) }
+            pendingJsonSnapshot.set(next)
             next
         }
-        scheduleJsonSync(updated)
+        dispatchJsonSync()
         return updated
     }
 
     fun clearAll(): List<WorkoutSession> {
         synchronized(lock) {
             memoryCache = emptyList()
-            runCatching { sqliteStore?.clearAll() }
+            runCatching { sessionStore?.clearAll() }
+            pendingJsonSnapshot.set(emptyList())
         }
-        scheduleJsonSync(emptyList())
+        dispatchJsonSync()
         return emptyList()
     }
 
-    private fun scheduleJsonSync(snapshot: List<WorkoutSession>) {
-        pendingJsonSnapshot.set(snapshot)
+    private fun dispatchJsonSync() {
+        if (!asyncJsonSync) return
         runCatching {
             jsonSyncExecutor.execute {
                 val latest = pendingJsonSnapshot.getAndSet(null) ?: return@execute

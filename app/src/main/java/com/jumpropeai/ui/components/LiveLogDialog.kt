@@ -35,6 +35,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -56,7 +57,10 @@ import com.jumpropeai.ui.theme.MidnightSurface
 import com.jumpropeai.ui.theme.TextPrimary
 import com.jumpropeai.ui.theme.TextSecondary
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Jumpvex v8.2 — Virtualized Full Live Diagnostic Log Dialog.
@@ -74,11 +78,13 @@ fun LiveLogDialog(
 ) {
     val clipboard = LocalClipboardManager.current
     val listState = rememberLazyListState()
+    val coroutineScope = rememberCoroutineScope()
     var lines by remember { mutableStateOf<List<String>>(emptyList()) }
     var autoScroll by remember { mutableStateOf(true) }
     var refreshNonce by remember { mutableIntStateOf(0) }
     var copiedBanner by remember { mutableStateOf(false) }
     var blackBoxStatus by remember { mutableStateOf<String?>(null) }
+    var isBlackBoxBusy by remember { mutableStateOf(false) }
     val dialogContext = LocalContext.current
 
     LaunchedEffect(refreshNonce, isSessionRunning) {
@@ -270,9 +276,18 @@ fun LiveLogDialog(
                             Text("Copy 100", fontSize = 11.sp)
                         }
                         OutlinedButton(
+                            enabled = !isBlackBoxBusy,
                             onClick = {
-                                val saved = DevBlackBox.saveToDocuments(dialogContext)
-                                blackBoxStatus = if (saved != null) "Saved: $saved" else "Save failed"
+                                isBlackBoxBusy = true
+                                blackBoxStatus = "Saving Black-Box log..."
+                                val appCtx = dialogContext.applicationContext
+                                coroutineScope.launch(Dispatchers.IO) {
+                                    val saved = runCatching { DevBlackBox.saveToDocuments(appCtx) }.getOrNull()
+                                    withContext(Dispatchers.Main) {
+                                        isBlackBoxBusy = false
+                                        blackBoxStatus = if (saved != null) "Saved: $saved" else "Save failed"
+                                    }
+                                }
                             },
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier.weight(1f)
@@ -280,16 +295,26 @@ fun LiveLogDialog(
                             Text("Save JSONL", fontSize = 11.sp)
                         }
                         Button(
+                            enabled = !isBlackBoxBusy,
                             onClick = {
-                                val intent = DevBlackBox.createShareIntent(dialogContext)
-                                if (intent != null) {
-                                    runCatching {
-                                        dialogContext.startActivity(
-                                            android.content.Intent.createChooser(intent, "Share Dev Black-Box")
-                                        )
+                                isBlackBoxBusy = true
+                                blackBoxStatus = "Preparing share file..."
+                                val appCtx = dialogContext.applicationContext
+                                coroutineScope.launch(Dispatchers.IO) {
+                                    val intent = runCatching { DevBlackBox.createShareIntent(appCtx) }.getOrNull()
+                                    withContext(Dispatchers.Main) {
+                                        isBlackBoxBusy = false
+                                        if (intent != null) {
+                                            blackBoxStatus = null
+                                            runCatching {
+                                                dialogContext.startActivity(
+                                                    android.content.Intent.createChooser(intent, "Share Dev Black-Box")
+                                                )
+                                            }
+                                        } else {
+                                            blackBoxStatus = "No Black-Box file ready"
+                                        }
                                     }
-                                } else {
-                                    blackBoxStatus = "No Black-Box file ready"
                                 }
                             },
                             shape = RoundedCornerShape(12.dp),

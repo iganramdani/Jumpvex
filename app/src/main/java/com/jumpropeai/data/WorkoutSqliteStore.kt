@@ -18,11 +18,13 @@ class WorkoutSqliteStore(context: Context) : SQLiteOpenHelper(
     DB_NAME,
     null,
     DB_VERSION
-) {
+), WorkoutSessionStore {
     companion object {
         private const val DB_NAME = "jumpvex_telemetry.db"
-        private const val DB_VERSION = 2
+        private const val DB_VERSION = 3
         private const val TABLE_SESSIONS = "workout_sessions"
+        private const val TABLE_META = "history_meta"
+        private const val META_KEY_LEGACY_JSON_MIGRATED = "legacy_json_migrated"
     }
 
     override fun onConfigure(db: SQLiteDatabase) {
@@ -62,6 +64,7 @@ class WorkoutSqliteStore(context: Context) : SQLiteOpenHelper(
             """.trimIndent()
         )
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_sessions_ts ON $TABLE_SESSIONS(timestamp_ms DESC)")
+        ensureMetaTable(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -86,9 +89,47 @@ class WorkoutSqliteStore(context: Context) : SQLiteOpenHelper(
                 db.endTransaction()
             }
         }
+        if (oldVersion < 3) {
+            ensureMetaTable(db)
+        }
     }
 
-    fun upsertSession(session: WorkoutSession) {
+    private fun ensureMetaTable(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS $TABLE_META (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            )
+            """.trimIndent()
+        )
+    }
+
+    private fun isLegacyJsonMigratedLocked(db: SQLiteDatabase): Boolean {
+        ensureMetaTable(db)
+        return db.rawQuery(
+            "SELECT value FROM $TABLE_META WHERE key = ? LIMIT 1",
+            arrayOf(META_KEY_LEGACY_JSON_MIGRATED)
+        ).use { c ->
+            c.moveToFirst() && c.getString(0) == "1"
+        }
+    }
+
+    private fun markLegacyJsonMigratedLocked(db: SQLiteDatabase) {
+        ensureMetaTable(db)
+        val cv = ContentValues().apply {
+            put("key", META_KEY_LEGACY_JSON_MIGRATED)
+            put("value", "1")
+        }
+        db.insertWithOnConflict(TABLE_META, null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    override fun isLegacyJsonMigrated(): Boolean {
+        val db = writableDatabase
+        return isLegacyJsonMigratedLocked(db)
+    }
+
+    override fun upsertSession(session: WorkoutSession) {
         val db = writableDatabase
         val movesJson = JSONObject().apply {
             for ((k, v) in session.moveBreakdown) {
@@ -124,15 +165,15 @@ class WorkoutSqliteStore(context: Context) : SQLiteOpenHelper(
         db.insertWithOnConflict(TABLE_SESSIONS, null, cv, SQLiteDatabase.CONFLICT_REPLACE)
     }
 
-    fun deleteSession(sessionId: String) {
+    override fun deleteSession(sessionId: String) {
         writableDatabase.delete(TABLE_SESSIONS, "id = ?", arrayOf(sessionId))
     }
 
-    fun clearAll() {
+    override fun clearAll() {
         writableDatabase.delete(TABLE_SESSIONS, null, null)
     }
 
-    fun loadAllSessions(limit: Int = 5_000): List<WorkoutSession> {
+    override fun loadAllSessions(limit: Int): List<WorkoutSession> {
         val safeLimit = limit.coerceIn(1, 5_000)
         val out = ArrayList<WorkoutSession>()
         val db = readableDatabase
@@ -200,17 +241,21 @@ class WorkoutSqliteStore(context: Context) : SQLiteOpenHelper(
 
     /**
      * One-time transparent migration from legacy JSON history into WAL SQLite.
+     * Records a permanent marker in `history_meta` so clearing/deleting the last session
+     * can never resurrect stale rows from `workout_history.json` on next cold start.
      */
-    fun migrateIfEmpty(legacySessions: List<WorkoutSession>) {
-        if (legacySessions.isEmpty()) return
+    override fun migrateIfEmpty(legacySessions: List<WorkoutSession>) {
         val db = writableDatabase
         db.beginTransaction()
         try {
-            val count = db.rawQuery("SELECT COUNT(*) FROM $TABLE_SESSIONS", null).use { c ->
-                if (c.moveToFirst()) c.getInt(0) else 0
-            }
-            if (count == 0) {
-                for (s in legacySessions) upsertSession(s)
+            if (!isLegacyJsonMigratedLocked(db)) {
+                val count = db.rawQuery("SELECT COUNT(*) FROM $TABLE_SESSIONS", null).use { c ->
+                    if (c.moveToFirst()) c.getInt(0) else 0
+                }
+                if (count == 0 && legacySessions.isNotEmpty()) {
+                    for (s in legacySessions) upsertSession(s)
+                }
+                markLegacyJsonMigratedLocked(db)
                 db.setTransactionSuccessful()
             }
         } finally {

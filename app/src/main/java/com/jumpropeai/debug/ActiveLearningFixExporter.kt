@@ -1,5 +1,6 @@
 package com.jumpropeai.debug
 
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import androidx.core.content.FileProvider
@@ -192,8 +193,13 @@ object ActiveLearningFixExporter {
             if (!outputDir.exists()) outputDir.mkdirs()
             val safeCenter = centerTimestampMs.coerceAtLeast(0L)
             val file = File(outputDir, "Jumpvex_Fix_${label.fileTag}_${safeCenter}.jvxfix")
-            file.writeBytes(encoded)
-            file
+            try {
+                file.writeBytes(encoded)
+                file
+            } catch (t: Throwable) {
+                runCatching { file.delete() }
+                throw t
+            }
         }.getOrNull()
     }
 
@@ -228,6 +234,7 @@ object ActiveLearningFixExporter {
                     Intent.EXTRA_TEXT,
                     "Anonymous ${FeatureFrame.NUM_CHANNELS}-channel +-1.5s keypoint tensor (${outFile.length()} bytes, zero video/face). Label: ${label.displayName}."
                 )
+                clipData = ClipData.newRawUri(null, uri)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }

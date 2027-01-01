@@ -87,6 +87,7 @@ import com.jumpropeai.workout.WorkoutProgress
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
@@ -103,6 +104,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
@@ -425,6 +427,10 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
         onJump = { ev -> onPocketImuJumpFromSensor(ev.timestampMs, ev.isDoubleUnder) }
     )
     private val sqliteStore = WorkoutSqliteStore(application.applicationContext)
+    private val historyDbExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "JumpvexHistoryDb").apply { isDaemon = true }
+    }
+    private val historyDbDispatcher = historyDbExecutor.asCoroutineDispatcher()
     private val historyRepository = WorkoutHistoryRepository(
         storageFile = File(application.filesDir, "workout_history.json"),
         sqliteStore = sqliteStore
@@ -490,17 +496,14 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
         pacemakerSynthesizer.setBluetoothOffsetMs(initialPacemakerBtOffsetMs)
         viewModelScope.launch(Dispatchers.IO) {
             SessionDiagnosticLogger.pruneStaleSharedCache(application.applicationContext)
-            val loaded = historyRepository.loadSessions()
-            val stats = WorkoutHistoryRepository.computeStats(loaded)
-            val skills = SkillAcademyEngine.evaluateSkillTree(loaded)
-            val plan = SkillAcademyEngine.buildAdaptivePlan(loaded)
-            _uiState.update {
-                it.copy(
-                    historySessions = loaded,
-                    cumulativeStats = stats,
-                    skillNodes = skills,
-                    adaptivePlan = plan
-                )
+            historyMutex.withLock {
+                if (isCleared.get()) return@withLock
+                val loaded = withContext(historyDbDispatcher) {
+                    historyRepository.loadSessions()
+                }
+                if (!isCleared.get()) {
+                    applyHistoryUpdate(loaded)
+                }
             }
         }
         thermalGovernor.start { tier ->
@@ -806,9 +809,11 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
     fun exportHistoryBackup(context: Context): Boolean {
         if (!isExportingBackup.compareAndSet(false, true)) return false
         val appCtx = context.applicationContext
-        viewModelScope.launch(Dispatchers.IO) {
+        viewModelScope.launch(historyDbDispatcher) {
             try {
-                historyRepository.exportBackupCsvAndShare(appCtx)
+                if (!isCleared.get()) {
+                    historyRepository.exportBackupCsvAndShare(appCtx)
+                }
             } finally {
                 isExportingBackup.set(false)
             }
@@ -1541,9 +1546,32 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
         val state = _uiState.value
         val totalJumps = metricsTracker.jumpCount
         val durationMs = metricsTracker.getElapsedMs(nowMs)
-        val sessionId = activeSessionId ?: UUID.randomUUID().toString().also {
-            activeSessionId = it
-            activeSessionStartEpochMs = System.currentTimeMillis()
+        var sessionId: String
+        var sessionStartEpochMs: Long
+        var liveMovesSnap: Map<KineticMove, Int>
+        var liveComboSnap: Int
+        synchronized(liveStateLock) {
+            val existingId = activeSessionId
+            if (existingId != null) {
+                sessionId = existingId
+            } else {
+                val createdId = UUID.randomUUID().toString()
+                activeSessionId = createdId
+                activeSessionStartEpochMs = System.currentTimeMillis()
+                sessionId = createdId
+            }
+            sessionStartEpochMs = if (activeSessionStartEpochMs > 0L) {
+                activeSessionStartEpochMs
+            } else {
+                System.currentTimeMillis()
+            }
+            if (liveV18MoveCounts.isNotEmpty()) {
+                liveMovesSnap = HashMap(liveV18MoveCounts)
+                liveComboSnap = liveV18ComboCount
+            } else {
+                liveMovesSnap = emptyMap()
+                liveComboSnap = 0
+            }
         }
         val avgRpm = if (durationMs >= 1000L) {
             (totalJumps * 60_000.0 / durationMs).roundToInt()
@@ -1551,9 +1579,6 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
             0
         }
         val moveStrMap = LinkedHashMap<String, Int>()
-        val (liveMovesSnap, liveComboSnap) = synchronized(liveStateLock) {
-            if (liveV18MoveCounts.isNotEmpty()) HashMap(liveV18MoveCounts) to liveV18ComboCount else emptyMap<KineticMove, Int>() to 0
-        }
         val sourceMoves = if (liveMovesSnap.isNotEmpty()) liveMovesSnap else kineticTrickCoach.snapshotMoveCounts()
         for ((m, c) in sourceMoves) {
             if (c > 0) moveStrMap[m.label] = c
@@ -1567,7 +1592,7 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
         }
         return WorkoutSession(
             id = sessionId,
-            timestampMillis = if (activeSessionStartEpochMs > 0L) activeSessionStartEpochMs else System.currentTimeMillis(),
+            timestampMillis = sessionStartEpochMs,
             modeLabel = "${state.workoutConfig.shortLabel()} • ${state.sensorMode.label}",
             modeType = state.workoutConfig.mode,
             jumpCount = totalJumps,
@@ -1594,17 +1619,23 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun autoSaveIfNeeded(nowMs: Long = SystemClock.elapsedRealtime()) {
-        val totalJumps = metricsTracker.jumpCount
-        if (totalJumps == 0 || totalJumps == lastAutoSavedJumpCount) return
-        val session = buildRichActiveSessionSnapshot(nowMs)
-        lastAutoSavedJumpCount = totalJumps
+        val session = synchronized(liveStateLock) {
+            val totalJumps = metricsTracker.jumpCount
+            if (totalJumps == 0 || totalJumps == lastAutoSavedJumpCount) return
+            lastAutoSavedJumpCount = totalJumps
+            buildRichActiveSessionSnapshot(nowMs)
+        }
 
         // Serialized non-blocking background disk persistence (zero Main-Thread jank or out-of-order UI overwrites!)
         viewModelScope.launch(Dispatchers.IO) {
             historyMutex.withLock {
                 if (isCleared.get()) return@withLock
-                val updated = historyRepository.upsertSession(session)
-                applyHistoryUpdate(updated)
+                val updated = withContext(historyDbDispatcher) {
+                    historyRepository.upsertSession(session)
+                }
+                if (!isCleared.get()) {
+                    applyHistoryUpdate(updated)
+                }
             }
         }
     }
@@ -1722,6 +1753,9 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
             recentVisualPassHead = 0
             recentVisualPassCount = 0
             prevVisualSubFootHigh = false
+            activeSessionId = null
+            activeSessionStartEpochMs = 0L
+            lastAutoSavedJumpCount = 0
         }
         latestOpticalKneeAnkleEnergy = 0f
         latestOpticalSubFootRopeEnergy = 0f
@@ -1735,9 +1769,6 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
         beatSyncEngine.reset()
         stftAudioEngine.reset()
         metricsTracker.reset()
-        activeSessionId = null
-        activeSessionStartEpochMs = 0L
-        lastAutoSavedJumpCount = 0
         lastHiitPhase = null
         lastCountdownSecond = -1
         lastFusionTripCount = 0
@@ -1771,12 +1802,27 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
             )
         }
 
+        // Queue final workout persistence directly onto the FIFO single-thread historyDbExecutor
+        // so it completes cleanly BEFORE onCleared()'s deferred sqliteStore.close(), even on quick exit.
+        runCatching {
+            historyDbExecutor.execute {
+                val updatedHistory = historyRepository.upsertSession(session)
+                if (!isCleared.get()) {
+                    applyHistoryUpdate(updatedHistory)
+                }
+            }
+        }
         viewModelScope.launch(Dispatchers.IO) {
             val savedLog = autoSaveDiagnosticLogSuspend()
-            historyMutex.withLock {
-                if (isCleared.get()) return@withLock
-                val updatedHistory = historyRepository.upsertSession(session)
-                applyHistoryUpdate(updatedHistory, savedLog)
+            if (savedLog != null && !isCleared.get()) {
+                _uiState.update { state ->
+                    state.copy(
+                        perfStats = state.perfStats.copy(
+                            loggedRows = diagnosticLogger.loggedRowCount(),
+                            lastSavedLogPath = savedLog
+                        )
+                    )
+                }
             }
         }
     }
@@ -1809,6 +1855,9 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
             recentVisualPassHead = 0
             recentVisualPassCount = 0
             prevVisualSubFootHigh = false
+            activeSessionId = null
+            activeSessionStartEpochMs = 0L
+            lastAutoSavedJumpCount = 0
         }
         latestOpticalKneeAnkleEnergy = 0f
         latestOpticalSubFootRopeEnergy = 0f
@@ -1822,9 +1871,6 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
         beatSyncEngine.reset()
         stftAudioEngine.reset()
         metricsTracker.reset()
-        activeSessionId = null
-        activeSessionStartEpochMs = 0L
-        lastAutoSavedJumpCount = 0
         lastHiitPhase = null
         lastCountdownSecond = -1
         lastFusionTripCount = 0
@@ -2093,8 +2139,12 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
                         withContext(Dispatchers.IO) {
                             historyMutex.withLock {
                                 if (!isCleared.get()) {
-                                    val list = historyRepository.upsertSession(autoSession)
-                                    applyHistoryUpdate(list)
+                                    val list = withContext(historyDbDispatcher) {
+                                        historyRepository.upsertSession(autoSession)
+                                    }
+                                    if (!isCleared.get()) {
+                                        applyHistoryUpdate(list)
+                                    }
                                 }
                             }
                         }
@@ -2329,8 +2379,12 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch(Dispatchers.IO) {
             historyMutex.withLock {
                 if (isCleared.get()) return@withLock
-                val updated = historyRepository.deleteSession(sessionId)
-                applyHistoryUpdate(updated)
+                val updated = withContext(historyDbDispatcher) {
+                    historyRepository.deleteSession(sessionId)
+                }
+                if (!isCleared.get()) {
+                    applyHistoryUpdate(updated)
+                }
             }
         }
     }
@@ -2478,6 +2532,11 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
         liveTemporalCore.close()
         thermalGovernor.stop()
         videoAnalyzer.shutdown()
-        runCatching { sqliteStore.close() }
+        runCatching {
+            historyDbExecutor.execute {
+                runCatching { sqliteStore.close() }
+            }
+            historyDbExecutor.shutdown()
+        }
     }
 }

@@ -148,4 +148,134 @@ class ActiveLearningFixExporterTest {
         val truncated = valid.copyOf(valid.size / 2)
         assertNull(ActiveLearningFixExporter.decodeJvxFixBytes(truncated))
     }
+
+    @Test
+    fun p1_18_sessionDiagnosticLoggerEnforcesChunkBufferCapCsvCapLruCapAndUnwritableSafety() {
+        // 1. Unbound chunkBuffer cap (activeCacheFile == null) must never exceed configured cap
+        val unboundCap = 512
+        val unboundLogger = SessionDiagnosticLogger(maxCsvBytes = 4096L, maxUnboundBufferChars = unboundCap)
+        for (i in 0 until 100) {
+            unboundLogger.recordFrame(
+                tsMs = i * 33L,
+                fps = 30,
+                aiUs = 1200,
+                heapMb = 64,
+                jumps = i,
+                isAirborne = i % 2 == 0,
+                moveName = "REGULAR",
+                formScore = 90,
+                bpm = 140,
+                syncPct = 85,
+                shRatio = 1.0f,
+                ankSep = 0.2f,
+                ankDy = 0.1f,
+                knAsym = 0.05f,
+                vLxTimesVRx = 0.1f,
+                hipVx = 0.01f,
+                hipStd = 0.005f,
+                lPitch = 0.2f,
+                rPitch = 0.2f,
+                vYawL = 0.1f,
+                vYawR = 0.1f
+            )
+        }
+        assertTrue(
+            "Unbound chunkBuffer must stay <= $unboundCap chars, got ${unboundLogger.bufferedCharCountForTest()}",
+            unboundLogger.bufferedCharCountForTest() <= unboundCap
+        )
+        assertTrue(unboundLogger.bufferedCharCountForTest() > 0)
+
+        // 2. CSV size cap enforced cleanly on disk
+        val tempDir = Files.createTempDirectory("jvx_p1_18_diag").toFile()
+        try {
+            val csvCap = 512L
+            val boundedLogger = SessionDiagnosticLogger(maxCsvBytes = csvCap, maxUnboundBufferChars = 4096)
+            val file = boundedLogger.startSessionInDir(tempDir, "# hdr\n", filePrefix = "CapTest")
+            for (i in 0 until 120) {
+                boundedLogger.recordFrame(
+                    tsMs = i * 33L,
+                    fps = 30,
+                    aiUs = 1000,
+                    heapMb = 64,
+                    jumps = i,
+                    isAirborne = false,
+                    moveName = "REGULAR",
+                    formScore = 88,
+                    bpm = 135,
+                    syncPct = 80,
+                    shRatio = 1.0f,
+                    ankSep = 0.2f,
+                    ankDy = 0.1f,
+                    knAsym = 0.05f,
+                    vLxTimesVRx = 0.1f,
+                    hipVx = 0.01f,
+                    hipStd = 0.005f,
+                    lPitch = 0.2f,
+                    rPitch = 0.2f,
+                    vYawL = 0.1f,
+                    vYawR = 0.1f
+                )
+            }
+            boundedLogger.flushPendingForTest()
+            assertTrue("CSV file must be written", file.exists())
+            assertTrue("CSV file size ${file.length()} must stay <= $csvCap bytes", file.length() <= csvCap)
+
+            // 3. Unwritable path (file blocking parent directory) must NOT throw
+            val blockingFile = java.io.File(tempDir, "not_a_dir").apply { writeText("blocker") }
+            val unwritableDir = java.io.File(blockingFile, "nested")
+            val unwritableLogger = SessionDiagnosticLogger()
+            unwritableLogger.startSessionInDir(unwritableDir, "# hdr\n", filePrefix = "Unwritable")
+            unwritableLogger.recordFrame(
+                tsMs = 33L,
+                fps = 30,
+                aiUs = 1000,
+                heapMb = 64,
+                jumps = 1,
+                isAirborne = true,
+                moveName = "REGULAR",
+                formScore = 90,
+                bpm = 120,
+                syncPct = 75,
+                shRatio = 1.0f,
+                ankSep = 0.2f,
+                ankDy = 0.1f,
+                knAsym = 0.05f,
+                vLxTimesVRx = 0.1f,
+                hipVx = 0.01f,
+                hipStd = 0.005f,
+                lPitch = 0.2f,
+                rPitch = 0.2f,
+                vYawL = 0.1f,
+                vYawR = 0.1f
+            )
+            unwritableLogger.flushPendingForTest()
+
+            // 4. Shared cache LRU byte cap evicts oldest files first
+            val cacheDir = java.io.File(tempDir, "shared_cards").apply { mkdirs() }
+            val nowMs = 10_000_000L
+            val fOld = java.io.File(cacheDir, "old.mp4").apply {
+                writeBytes(ByteArray(100))
+                setLastModified(nowMs - 3_000L)
+            }
+            val fMid = java.io.File(cacheDir, "mid.mp4").apply {
+                writeBytes(ByteArray(100))
+                setLastModified(nowMs - 2_000L)
+            }
+            val fNew = java.io.File(cacheDir, "new.mp4").apply {
+                writeBytes(ByteArray(100))
+                setLastModified(nowMs - 1_000L)
+            }
+            SessionDiagnosticLogger.pruneSharedCacheDir(
+                shareDir = cacheDir,
+                nowMs = nowMs,
+                maxAgeMs = 60_000L,
+                maxTotalBytes = 150L
+            )
+            assertFalse("Oldest file should be evicted by LRU byte cap", fOld.exists())
+            assertFalse("Second oldest file should be evicted to fit <= 150 bytes", fMid.exists())
+            assertTrue("Newest file must be preserved", fNew.exists())
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
 }

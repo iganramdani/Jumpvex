@@ -23,6 +23,7 @@ class TrackingLostFeedbackController(
      * Evaluates whether a short voice alert should be spoken on this frame.
      * Returns a constant International English cue string or `null`. Zero allocations.
      */
+    @Synchronized
     fun evaluateVoiceCue(
         nowMs: Long,
         framingStatus: FramingStatus,
@@ -51,6 +52,7 @@ class TrackingLostFeedbackController(
         return cueFor(framingStatus)
     }
 
+    @Synchronized
     fun reset() {
         lostSinceMs = Long.MIN_VALUE
         lastAlertMs = Long.MIN_VALUE

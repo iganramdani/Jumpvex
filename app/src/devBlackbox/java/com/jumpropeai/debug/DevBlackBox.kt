@@ -1,6 +1,7 @@
 package com.jumpropeai.debug
 
 import android.app.ActivityManager
+import android.content.ClipData
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
@@ -48,15 +49,15 @@ internal class BlackBoxQueueWriter(
     @Volatile
     private var activeFile: File? = null
     private var activeStream: BufferedOutputStream? = null
+    @Volatile
     private var activeBytes: Long = 0L
+    private var nextOpenRetryAtMs: Long = 0L
     private var workerThread: Thread? = null
 
     fun start(sessionStamp: String? = null) {
         if (!running.compareAndSet(false, true)) return
-        logDir.mkdirs()
-        pruneOldSessions()
-        openNewFile(sessionStamp ?: formatStamp())
-        val t = Thread({ drainLoop() }, "JumpvexBlackBoxIO").apply {
+        val initialStamp = sessionStamp ?: formatStamp()
+        val t = Thread({ drainLoop(initialStamp) }, "JumpvexBlackBoxIO").apply {
             isDaemon = true
             priority = Thread.NORM_PRIORITY - 1
         }
@@ -123,7 +124,14 @@ internal class BlackBoxQueueWriter(
         else recentLines.toList().takeLast(count)
     }
 
-    private fun drainLoop() {
+    private fun drainLoop(initialStamp: String) {
+        synchronized(fileLock) {
+            runCatching {
+                logDir.mkdirs()
+                pruneOldSessions()
+                openNewFileLocked(initialStamp)
+            }
+        }
         var lastFlushMs = System.currentTimeMillis()
         while (running.get() || queue.isNotEmpty()) {
             val rec = try {
@@ -171,6 +179,7 @@ internal class BlackBoxQueueWriter(
         if (activeStream == null) {
             openNewFileLocked(formatStamp())
         }
+        if (activeStream == null) return
         val bytes = (line + "\n").toByteArray(Charsets.UTF_8)
         if (activeBytes + bytes.size > maxFileBytes && activeBytes > 0L) {
             runCatching { activeStream?.flush(); activeStream?.close() }
@@ -178,28 +187,39 @@ internal class BlackBoxQueueWriter(
             pruneOldSessions()
             openNewFileLocked(formatStamp())
         }
-        activeStream?.write(bytes)
-        activeBytes += bytes.size
-    }
-
-    private fun openNewFile(stamp: String) {
-        synchronized(fileLock) {
-            openNewFileLocked(stamp)
+        val targetStream = activeStream ?: return
+        try {
+            targetStream.write(bytes)
+            activeBytes += bytes.size
+        } catch (t: Throwable) {
+            runCatching { targetStream.close() }
+            activeStream = null
+            nextOpenRetryAtMs = System.currentTimeMillis() + OPEN_FAILURE_BACKOFF_MS
+            throw t
         }
     }
 
     private fun openNewFileLocked(stamp: String) {
-        logDir.mkdirs()
-        var candidate = File(logDir, "blackbox_${stamp}.jsonl")
-        var idx = 1
-        while (candidate.exists()) {
-            candidate = File(logDir, "blackbox_${stamp}_${idx}.jsonl")
-            idx++
+        val nowMs = System.currentTimeMillis()
+        if (nowMs < nextOpenRetryAtMs) return
+        val opened = runCatching {
+            logDir.mkdirs()
+            var candidate = File(logDir, "blackbox_${stamp}.jsonl")
+            var idx = 1
+            while (candidate.exists()) {
+                candidate = File(logDir, "blackbox_${stamp}_${idx}.jsonl")
+                idx++
+            }
+            val stream = BufferedOutputStream(FileOutputStream(candidate, true), 16_384)
+            activeStream = stream
+            activeFile = candidate
+            activeBytes = candidate.length()
+            nextOpenRetryAtMs = 0L
+            pruneOldSessions()
         }
-        activeFile = candidate
-        activeStream = BufferedOutputStream(FileOutputStream(candidate, true), 16_384)
-        activeBytes = candidate.length()
-        pruneOldSessions()
+        if (opened.isFailure) {
+            nextOpenRetryAtMs = nowMs + OPEN_FAILURE_BACKOFF_MS
+        }
     }
 
     internal fun pruneOldSessions() {
@@ -222,6 +242,7 @@ internal class BlackBoxQueueWriter(
         const val DEFAULT_QUEUE_CAPACITY = 4096
         const val DEFAULT_FLUSH_INTERVAL_MS = 1000L
         const val RING_CAPACITY = 500
+        private const val OPEN_FAILURE_BACKOFF_MS = 5_000L
 
         private fun formatStamp(): String =
             SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date())
@@ -248,6 +269,8 @@ object DevBlackBox {
     private var writer: BlackBoxQueueWriter? = null
     private var lastHeartbeatWallMs = AtomicLong(0L)
     private val lastPublicSyncWallMs = AtomicLong(0L)
+    private val publicSyncScheduled = AtomicBoolean(false)
+    private val publicSyncPending = AtomicBoolean(false)
     private val publicSyncLock = Any()
     private var activePublicUri: Uri? = null
     private var activePublicSourceName: String? = null
@@ -320,8 +343,8 @@ object DevBlackBox {
                         "trace" to throwable.stackTraceToString().take(4096)
                     )
                 )
+                // Flush directly to private blackbox file only; avoid blocking MediaStore IPC on crashing thread.
                 writer?.writeDirectAndFlush(line)
-                appContext?.let { saveToDocuments(it) }
             }
             prevHandler?.uncaughtException(thread, throwable)
         }
@@ -523,11 +546,26 @@ object DevBlackBox {
         val nowMs = System.currentTimeMillis()
         val prevMs = lastPublicSyncWallMs.get()
         if (!force && nowMs - prevMs < PUBLIC_SYNC_MIN_INTERVAL_MS) return
-        if (!lastPublicSyncWallMs.compareAndSet(prevMs, nowMs) && !force) return
-        runCatching {
+        if (!force && !lastPublicSyncWallMs.compareAndSet(prevMs, nowMs)) return
+        if (force) lastPublicSyncWallMs.set(nowMs)
+        publicSyncPending.set(true)
+        if (!publicSyncScheduled.compareAndSet(false, true)) return
+        val submitted = runCatching {
             publicSyncExecutor.execute {
-                runCatching { saveToDocuments(ctx) }
+                try {
+                    while (publicSyncPending.getAndSet(false)) {
+                        runCatching { saveToDocuments(ctx) }
+                    }
+                } finally {
+                    publicSyncScheduled.set(false)
+                    if (publicSyncPending.get()) {
+                        schedulePublicDocumentsSync(force = true)
+                    }
+                }
             }
+        }
+        if (submitted.isFailure) {
+            publicSyncScheduled.set(false)
         }
     }
 
@@ -591,8 +629,13 @@ object DevBlackBox {
                 }
                 val fallbackDir = File(context.getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS), "DebugLogs").apply { mkdirs() }
                 val dstFile = File(fallbackDir, exportName)
-                src.copyTo(dstFile, overwrite = true)
-                dstFile.absolutePath
+                try {
+                    src.copyTo(dstFile, overwrite = true)
+                    dstFile.absolutePath
+                } catch (t: Throwable) {
+                    runCatching { dstFile.delete() }
+                    throw t
+                }
             }.getOrNull()
         }
     }
@@ -606,12 +649,18 @@ object DevBlackBox {
         return runCatching {
             val shareDir = File(context.cacheDir, "shared_cards").apply { mkdirs() }
             val dst = File(shareDir, shareName)
-            src.copyTo(dst, overwrite = true)
+            try {
+                src.copyTo(dst, overwrite = true)
+            } catch (t: Throwable) {
+                runCatching { dst.delete() }
+                throw t
+            }
             val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", dst)
             Intent(Intent.ACTION_SEND).apply {
                 type = "text/plain"
                 putExtra(Intent.EXTRA_STREAM, uri)
                 putExtra(Intent.EXTRA_SUBJECT, "Jumpvex Dev Black-Box (${src.name})")
+                clipData = ClipData.newRawUri(null, uri)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
         }.getOrNull()

@@ -1,5 +1,6 @@
 package com.jumpropeai.debug
 
+import android.content.ClipData
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
@@ -17,6 +18,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 import kotlin.math.roundToLong
 
@@ -29,18 +31,24 @@ data class PerfStats(
 )
 
 /**
- * Zero-GC Unlimited Diagnostic Telemetry Logger for Jumpvex (v14).
+ * Zero-GC Bounded Diagnostic Telemetry Logger for Jumpvex (v14).
  *
  * - Pure integer fixed-point formatting (`appendFixed`) eliminates 11x `String.format` allocations per frame.
  * - Background IO chunk flushing eliminates Main-Thread disk write jank during live workouts.
- * - Automatic stale temp-file pruning prevents `cacheDir/shared_cards` bloat.
+ * - Enforces 10 MB CSV cap, 64 KB unbound buffer cap, and 150 MB LRU + 24h cache pruning.
  */
-class SessionDiagnosticLogger {
+class SessionDiagnosticLogger(
+    private val maxCsvBytes: Long = MAX_CSV_BYTES,
+    private val maxUnboundBufferChars: Int = MAX_UNBOUND_BUFFER_CHARS
+) {
 
     companion object {
         private const val FLUSH_EVERY_ROWS = 60
         private const val RELATIVE_LOG_DIR = "Documents/Jumpvex/DebugLogs"
         private const val STALE_CACHE_MAX_AGE_MS = 24L * 60L * 60L * 1000L
+        internal const val MAX_CSV_BYTES = 10L * 1024L * 1024L
+        internal const val MAX_SHARED_CACHE_BYTES = 150L * 1024L * 1024L
+        internal const val MAX_UNBOUND_BUFFER_CHARS = 64 * 1024
         private const val HEADER =
             "ts_ms,fps,ai_us,heap_mb,jumps,airborne,move,form_score,bpm,sync_pct," +
                 "sh_ratio,ank_sep,ank_dy,kn_asym,vlx_vrx,hip_vx,hip_std,l_pitch,r_pitch,v_yaw_l,v_yaw_r," +
@@ -64,22 +72,49 @@ class SessionDiagnosticLogger {
             }
         }
 
-        fun pruneStaleSharedCache(context: Context) {
+        internal fun pruneSharedCacheDir(
+            shareDir: File,
+            nowMs: Long = System.currentTimeMillis(),
+            maxAgeMs: Long = STALE_CACHE_MAX_AGE_MS,
+            maxTotalBytes: Long = MAX_SHARED_CACHE_BYTES
+        ) {
             runCatching {
-                val shareDir = File(context.cacheDir, "shared_cards")
                 if (!shareDir.exists()) return
-                val cutoff = System.currentTimeMillis() - STALE_CACHE_MAX_AGE_MS
+                val cutoff = nowMs - maxAgeMs
+                val remaining = ArrayList<File>()
+                var totalBytes = 0L
                 shareDir.listFiles()?.forEach { f ->
-                    if (f.isFile && f.lastModified() < cutoff) {
-                        runCatching { f.delete() }
+                    if (f.isFile) {
+                        if (f.lastModified() < cutoff) {
+                            runCatching { f.delete() }
+                        } else {
+                            remaining.add(f)
+                            totalBytes += f.length().coerceAtLeast(0L)
+                        }
+                    }
+                }
+                if (totalBytes > maxTotalBytes && remaining.isNotEmpty()) {
+                    remaining.sortBy { it.lastModified() }
+                    for (f in remaining) {
+                        if (totalBytes <= maxTotalBytes) break
+                        val len = f.length().coerceAtLeast(0L)
+                        if (runCatching { f.delete() }.getOrDefault(false)) {
+                            totalBytes = (totalBytes - len).coerceAtLeast(0L)
+                        }
                     }
                 }
             }
         }
 
+        fun pruneStaleSharedCache(context: Context) {
+            pruneSharedCacheDir(File(context.cacheDir, "shared_cards"))
+        }
+
         /**
          * Persists a full crash/error diagnostic log (device info, ABI, app version, stage, filename,
          * and full stack trace) to `Documents/Jumpvex/DebugLogs/Jumpvex_Error_<timestamp>.log` and Logcat.
+         * Strictly gated to `BuildConfig.DEBUG || DevBlackBox.isEnabled` to prevent unconsented
+         * filename/stack-trace leakage in production release builds.
          */
         fun saveErrorLog(
             context: Context,
@@ -87,6 +122,9 @@ class SessionDiagnosticLogger {
             fileName: String,
             throwable: Throwable
         ): String? {
+            if (!BuildConfig.DEBUG && !DevBlackBox.isEnabled) {
+                return null
+            }
             android.util.Log.e("JumpvexDiagnostics", "[$stage] Failed on $fileName", throwable)
             val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
             val logName = "Jumpvex_Error_${stage}_${stamp}.log"
@@ -105,22 +143,41 @@ class SessionDiagnosticLogger {
             }
             return runCatching {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    val resolver = context.contentResolver
                     val values = ContentValues().apply {
                         put(MediaStore.MediaColumns.DISPLAY_NAME, logName)
                         put(MediaStore.MediaColumns.MIME_TYPE, "text/plain")
                         put(MediaStore.MediaColumns.RELATIVE_PATH, RELATIVE_LOG_DIR)
+                        put(MediaStore.MediaColumns.IS_PENDING, 1)
                     }
-                    val uri = context.contentResolver.insert(MediaStore.Files.getContentUri("external"), values)
-                    val outStream = if (uri != null) context.contentResolver.openOutputStream(uri) else null
-                    if (outStream != null) {
-                        outStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
-                        return@runCatching "$RELATIVE_LOG_DIR/$logName"
+                    val uri = resolver.insert(MediaStore.Files.getContentUri("external"), values)
+                    if (uri != null) {
+                        val outStream = resolver.openOutputStream(uri)
+                        if (outStream != null) {
+                            try {
+                                outStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
+                                values.clear()
+                                values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+                                resolver.update(uri, values, null, null)
+                                return@runCatching "$RELATIVE_LOG_DIR/$logName"
+                            } catch (t: Throwable) {
+                                runCatching { resolver.delete(uri, null, null) }
+                                throw t
+                            }
+                        } else {
+                            runCatching { resolver.delete(uri, null, null) }
+                        }
                     }
                 }
                 val dir = File(context.getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS), "DebugLogs").apply { mkdirs() }
                 val outFile = File(dir, logName)
-                outFile.writeText(payload, Charsets.UTF_8)
-                outFile.absolutePath
+                try {
+                    outFile.writeText(payload, Charsets.UTF_8)
+                    outFile.absolutePath
+                } catch (t: Throwable) {
+                    runCatching { outFile.delete() }
+                    throw t
+                }
             }.getOrNull()
         }
 
@@ -138,19 +195,24 @@ class SessionDiagnosticLogger {
                     val outDir = File(context.cacheDir, "shared_cards").apply { mkdirs() }
                     val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
                     val zipFile = File(outDir, "Jumpvex_BatchLogs_${valid.size}videos_${stamp}.zip")
-                    java.util.zip.ZipOutputStream(FileOutputStream(zipFile)).use { zos ->
-                        val buf = ByteArray(8192)
-                        val usedNames = HashSet<String>(valid.size)
-                        for (f in valid) {
-                            zos.putNextEntry(java.util.zip.ZipEntry(uniqueZipEntryName(f.name, usedNames)))
-                            FileInputStream(f).use { fis ->
-                                var n: Int
-                                while (fis.read(buf).also { n = it } > 0) {
-                                    zos.write(buf, 0, n)
+                    try {
+                        java.util.zip.ZipOutputStream(FileOutputStream(zipFile)).use { zos ->
+                            val buf = ByteArray(8192)
+                            val usedNames = HashSet<String>(valid.size)
+                            for (f in valid) {
+                                zos.putNextEntry(java.util.zip.ZipEntry(uniqueZipEntryName(f.name, usedNames)))
+                                FileInputStream(f).use { fis ->
+                                    var n: Int
+                                    while (fis.read(buf).also { n = it } > 0) {
+                                        zos.write(buf, 0, n)
+                                    }
                                 }
+                                zos.closeEntry()
                             }
-                            zos.closeEntry()
                         }
+                    } catch (t: Throwable) {
+                        runCatching { zipFile.delete() }
+                        throw t
                     }
                     shareSingleFile(
                         context,
@@ -173,6 +235,7 @@ class SessionDiagnosticLogger {
                 type = mimeType
                 putExtra(Intent.EXTRA_STREAM, uri)
                 putExtra(Intent.EXTRA_SUBJECT, subject)
+                clipData = ClipData.newRawUri(null, uri)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
@@ -191,7 +254,45 @@ class SessionDiagnosticLogger {
     @Volatile
     private var rowCount = 0
     private var bufferedRows = 0
-    private var alreadyAutoSaved = false
+    private var estimatedWrittenBytes = 0L
+    private val alreadyAutoSaved = AtomicBoolean(false)
+
+    internal fun startSessionInDir(
+        outDir: File,
+        headerBlock: String,
+        filePrefix: String = "Live",
+        onAfterHeaderWritten: (() -> Unit)? = null
+    ): File {
+        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+        val safePrefix = filePrefix
+            .replace(Regex("[^A-Za-z0-9_-]"), "_")
+            .take(36)
+            .ifBlank { "Session" }
+        val fileName = "Jumpvex_${safePrefix}_${stamp}.csv"
+        val file = File(outDir, fileName)
+        val headerBytes = headerBlock.toByteArray(Charsets.UTF_8).size.toLong()
+
+        synchronized(bufferLock) {
+            chunkBuffer.setLength(0)
+            rowCount = 0
+            bufferedRows = 0
+            estimatedWrittenBytes = headerBytes
+            alreadyAutoSaved.set(false)
+            activeFileName = fileName
+            activeCacheFile = file
+        }
+
+        sharedIoExecutor.execute {
+            synchronized(fileLock) {
+                runCatching {
+                    outDir.mkdirs()
+                    file.writeText(headerBlock)
+                }
+            }
+            onAfterHeaderWritten?.invoke()
+        }
+        return file
+    }
 
     fun startSession(
         context: Context,
@@ -199,25 +300,7 @@ class SessionDiagnosticLogger {
         sensorLabel: String,
         filePrefix: String = "Live"
     ) {
-        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-        val safePrefix = filePrefix
-            .replace(Regex("[^A-Za-z0-9_-]"), "_")
-            .take(36)
-            .ifBlank { "Session" }
-        val fileName = "Jumpvex_${safePrefix}_${stamp}.csv"
-
-        val outDir = File(context.cacheDir, "shared_cards").apply { mkdirs() }
-        val file = File(outDir, fileName)
-
-        synchronized(bufferLock) {
-            chunkBuffer.setLength(0)
-            rowCount = 0
-            bufferedRows = 0
-            alreadyAutoSaved = false
-            activeFileName = fileName
-            activeCacheFile = file
-        }
-
+        val outDir = File(context.cacheDir, "shared_cards")
         val ts = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
         val headerBlock = buildString {
             append("# Jumpvex Diagnostic Log (v18.1 Hybrid Pose)\n")
@@ -228,12 +311,12 @@ class SessionDiagnosticLogger {
             append(HEADER).append('\n')
         }
         val appCtx = context.applicationContext
-        sharedIoExecutor.execute {
-            synchronized(fileLock) {
-                runCatching { file.writeText(headerBlock) }
-            }
-            pruneStaleSharedCache(appCtx)
-        }
+        startSessionInDir(
+            outDir = outDir,
+            headerBlock = headerBlock,
+            filePrefix = filePrefix,
+            onAfterHeaderWritten = { pruneStaleSharedCache(appCtx) }
+        )
     }
 
     fun recordFrame(
@@ -266,6 +349,16 @@ class SessionDiagnosticLogger {
         var fileToFlush: File? = null
         var payloadToFlush: String? = null
         synchronized(bufferLock) {
+            val file = activeCacheFile
+            if (file == null) {
+                if (chunkBuffer.length >= maxUnboundBufferChars) {
+                    return
+                }
+            } else if (estimatedWrittenBytes + chunkBuffer.length.toLong() >= maxCsvBytes) {
+                return
+            }
+
+            val startLen = chunkBuffer.length
             chunkBuffer.append(tsMs).append(',')
                 .append(fps).append(',')
                 .append(aiUs).append(',')
@@ -292,33 +385,40 @@ class SessionDiagnosticLogger {
             appendFixed2(chunkBuffer, cleanWhipEnergy).append(',')
             appendFixed2(chunkBuffer, poseMs).append('\n')
 
+            if (file == null && chunkBuffer.length > maxUnboundBufferChars) {
+                chunkBuffer.setLength(startLen)
+                return
+            }
+            if (file != null && estimatedWrittenBytes + chunkBuffer.length.toLong() > maxCsvBytes) {
+                chunkBuffer.setLength(startLen)
+                return
+            }
+
             rowCount++
             bufferedRows++
-            alreadyAutoSaved = false
+            alreadyAutoSaved.set(false)
 
-            if (bufferedRows >= FLUSH_EVERY_ROWS) {
-                val file = activeCacheFile
-                if (file != null && chunkBuffer.isNotEmpty()) {
-                    fileToFlush = file
-                    payloadToFlush = chunkBuffer.toString()
-                    chunkBuffer.setLength(0)
-                    bufferedRows = 0
-                }
+            if (bufferedRows >= FLUSH_EVERY_ROWS && file != null && chunkBuffer.isNotEmpty()) {
+                fileToFlush = file
+                payloadToFlush = chunkBuffer.toString()
+                estimatedWrittenBytes += payloadToFlush!!.toByteArray(Charsets.UTF_8).size.toLong()
+                chunkBuffer.setLength(0)
+                bufferedRows = 0
             }
         }
         val flushFile = fileToFlush
         val flushPayload = payloadToFlush
         if (flushFile != null && flushPayload != null) {
             sharedIoExecutor.execute {
-                synchronized(fileLock) {
-                    runCatching {
-                        FileOutputStream(flushFile, true).use { fos ->
-                            fos.write(flushPayload.toByteArray(Charsets.UTF_8))
-                        }
-                    }
-                }
+                appendBoundedPayloadLocked(flushFile, flushPayload)
             }
         }
+    }
+
+    internal fun bufferedCharCountForTest(): Int = synchronized(bufferLock) { chunkBuffer.length }
+
+    internal fun flushPendingForTest() {
+        flushChunkSync()
     }
 
     fun loggedRowCount(): Int = rowCount
@@ -350,6 +450,10 @@ class SessionDiagnosticLogger {
         realtimeFactor: Float = 0f
     ) {
         synchronized(bufferLock) {
+            val file = activeCacheFile
+            if (file == null && chunkBuffer.length >= maxUnboundBufferChars) return
+            if (file != null && estimatedWrittenBytes + chunkBuffer.length.toLong() >= maxCsvBytes) return
+            val startLen = chunkBuffer.length
             chunkBuffer.append("# Final Summary: Engine=").append(activeEngine)
                 .append(" | FinalJumps=").append(finalJumps)
                 .append(" | AvgRPM=").append(avgRpm)
@@ -379,8 +483,33 @@ class SessionDiagnosticLogger {
                 appendFixed2(chunkBuffer, realtimeFactor)
             }
             chunkBuffer.append('\n')
+            if (file == null && chunkBuffer.length > maxUnboundBufferChars) {
+                chunkBuffer.setLength(startLen)
+                return
+            }
+            if (file != null && estimatedWrittenBytes + chunkBuffer.length.toLong() > maxCsvBytes) {
+                chunkBuffer.setLength(startLen)
+                return
+            }
             bufferedRows++
-            alreadyAutoSaved = false
+            alreadyAutoSaved.set(false)
+        }
+    }
+
+    private fun appendBoundedPayloadLocked(targetFile: File, payload: String) {
+        synchronized(fileLock) {
+            runCatching {
+                val existingLen = if (targetFile.exists()) targetFile.length() else 0L
+                val remaining = maxCsvBytes - existingLen
+                if (remaining <= 0L) return@runCatching
+                val rawBytes = payload.toByteArray(Charsets.UTF_8)
+                val toWrite = minOf(rawBytes.size.toLong(), remaining).toInt()
+                if (toWrite <= 0) return@runCatching
+                targetFile.parentFile?.mkdirs()
+                FileOutputStream(targetFile, true).use { fos ->
+                    fos.write(rawBytes, 0, toWrite)
+                }
+            }
         }
     }
 
@@ -400,43 +529,37 @@ class SessionDiagnosticLogger {
             file = activeCacheFile
             if (file != null && chunkBuffer.isNotEmpty()) {
                 pending = chunkBuffer.toString()
+                estimatedWrittenBytes += pending!!.toByteArray(Charsets.UTF_8).size.toLong()
                 chunkBuffer.setLength(0)
                 bufferedRows = 0
             }
         }
         val targetFile = file ?: return
         val payload = pending ?: return
-        synchronized(fileLock) {
-            runCatching {
-                FileOutputStream(targetFile, true).use { fos ->
-                    fos.write(payload.toByteArray(Charsets.UTF_8))
-                }
-            }
-        }
+        appendBoundedPayloadLocked(targetFile, payload)
     }
 
     fun autoSaveToDebugFolder(context: Context): String? {
         if (rowCount == 0) return null
         flushChunkSync()
-        val file: File
-        val fileName: String
-        synchronized(bufferLock) {
-            file = activeCacheFile ?: return null
-            fileName = activeFileName
-            if (alreadyAutoSaved) return "$RELATIVE_LOG_DIR/$fileName"
-        }
-        val savedPath = synchronized(fileLock) {
-            if (!file.exists()) return null
-            saveFileToDebugFolder(context, file, fileName)
-        }
-        if (savedPath != null) {
-            synchronized(bufferLock) {
-                if (activeCacheFile == file && activeFileName == fileName) {
-                    alreadyAutoSaved = true
+        return synchronized(fileLock) {
+            val snapshot = synchronized(bufferLock) {
+                val active = activeCacheFile ?: return@synchronized null
+                active to activeFileName
+            } ?: return@synchronized null
+            val (file, fileName) = snapshot
+            if (alreadyAutoSaved.get()) return@synchronized "$RELATIVE_LOG_DIR/$fileName"
+            if (!file.exists()) return@synchronized null
+            val savedPath = saveFileToDebugFolder(context, file, fileName)
+            if (savedPath != null) {
+                synchronized(bufferLock) {
+                    if (activeCacheFile == file && activeFileName == fileName) {
+                        alreadyAutoSaved.set(true)
+                    }
                 }
             }
+            savedPath
         }
-        return savedPath
     }
 
     fun activeLogFile(): File? = synchronized(bufferLock) { activeCacheFile }?.takeIf { it.exists() }
@@ -520,8 +643,13 @@ class SessionDiagnosticLogger {
                     "Jumpvex/DebugLogs"
                 ).apply { mkdirs() }
                 val dest = File(dir, fileName)
-                sourceFile.copyTo(dest, overwrite = true)
-                dest.absolutePath
+                try {
+                    sourceFile.copyTo(dest, overwrite = true)
+                    dest.absolutePath
+                } catch (t: Throwable) {
+                    runCatching { dest.delete() }
+                    throw t
+                }
             }
         }.getOrNull()
     }

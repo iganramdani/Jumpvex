@@ -69,4 +69,73 @@ class WorkoutHistoryRepositoryTest {
         assertTrue("Quotes in tricks must be escaped, got: $row", row.contains("\"Double 'Under':12\""))
         assertFalse("Raw unescaped newline must not split CSV row", row.contains('\r'))
     }
+
+    @Test
+    fun p1_11_oneTimeMigrationMarkerPreventsZombieResurrectionWhenStoreEmptied() {
+        val tempDir = java.nio.file.Files.createTempDirectory("jvx_p1_11_hist").toFile()
+        try {
+            val legacyJsonFile = java.io.File(tempDir, "workout_history.json")
+            legacyJsonFile.writeText("[{\"id\":\"legacy-1\"}]")
+            val legacySession = sampleSession(id = "legacy-1", timestampMillis = 1_700_000_000_000L)
+
+            var migrated = false
+            var migrateCallCount = 0
+            val rows = LinkedHashMap<String, WorkoutSession>()
+            val fakeStore = object : WorkoutSessionStore {
+                override fun isLegacyJsonMigrated(): Boolean = migrated
+                override fun migrateIfEmpty(legacySessions: List<WorkoutSession>) {
+                    migrateCallCount++
+                    if (!migrated) {
+                        if (rows.isEmpty()) {
+                            for (s in legacySessions) rows[s.id] = s
+                        }
+                        migrated = true
+                    }
+                }
+                override fun loadAllSessions(limit: Int): List<WorkoutSession> =
+                    rows.values.sortedByDescending { it.timestampMillis }.take(limit)
+                override fun upsertSession(session: WorkoutSession) {
+                    rows[session.id] = session
+                }
+                override fun deleteSession(sessionId: String) {
+                    rows.remove(sessionId)
+                }
+                override fun clearAll() {
+                    rows.clear()
+                }
+            }
+
+            var jsonReadCount = 0
+            val reader: (java.io.File) -> List<WorkoutSession>? = { f ->
+                if (f == legacyJsonFile && f.exists()) {
+                    jsonReadCount++
+                    listOf(legacySession)
+                } else {
+                    null
+                }
+            }
+
+            // First cold start: migrates legacy JSON once into store
+            val repo1 = WorkoutHistoryRepository(legacyJsonFile, fakeStore, asyncJsonSync = false, legacyJsonReaderOverride = reader)
+            val initial = repo1.loadSessions()
+            assertEquals(1, initial.size)
+            assertEquals("legacy-1", initial[0].id)
+            assertEquals(1, migrateCallCount)
+            assertEquals(1, jsonReadCount)
+
+            // User deletes the last session, while stale workout_history.json remains on disk
+            val afterDelete = repo1.deleteSession("legacy-1")
+            assertTrue(afterDelete.isEmpty())
+            assertTrue(legacyJsonFile.exists())
+
+            // Second cold start: migration marker prevents zombie resurrection and skips legacy JSON read
+            val repo2 = WorkoutHistoryRepository(legacyJsonFile, fakeStore, asyncJsonSync = false, legacyJsonReaderOverride = reader)
+            val reloaded = repo2.loadSessions()
+            assertTrue("Deleted session must NOT resurrect from stale legacy JSON", reloaded.isEmpty())
+            assertEquals(1, migrateCallCount)
+            assertEquals(1, jsonReadCount)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
 }
