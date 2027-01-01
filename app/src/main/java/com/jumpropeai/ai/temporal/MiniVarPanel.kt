@@ -450,12 +450,21 @@ class MiniVarEvidenceCollector(
  * to preserve the Helio G85 4 GB RAM ceiling.
  */
 object MiniVarOnnxRunner {
+    const val REFEREE2_V4_ONNX_NAME = "jgt_v13_referee2_v4.onnx"
     const val REFEREE2_ONNX_NAME = "jgt_v13_referee2_v2.onnx"
+    val REFEREE2_ONNX_CANDIDATES: Array<String> = arrayOf(REFEREE2_V4_ONNX_NAME, REFEREE2_ONNX_NAME)
     const val REFEREE3_ONNX_NAME = "jgt_v13_referee3.onnx"
     const val MAX_INFER_BATCH = 20
 
+    internal fun resolveReferee2ModelName(isPresent: (String) -> Boolean): String? {
+        for (candidate in REFEREE2_ONNX_CANDIDATES) {
+            if (isPresent(candidate)) return candidate
+        }
+        return null
+    }
+
     fun hasAnyModelAsset(context: Context): Boolean {
-        val names = arrayOf(REFEREE2_ONNX_NAME, REFEREE3_ONNX_NAME)
+        val names = arrayOf(REFEREE2_V4_ONNX_NAME, REFEREE2_ONNX_NAME, REFEREE3_ONNX_NAME)
         val localDir = File(context.filesDir, "models")
         for (name in names) {
             val localFile = File(localDir, name)
@@ -476,6 +485,16 @@ object MiniVarOnnxRunner {
         return runCatching {
             context.assets.open("models/$fileName").use { it.readBytes() }
         }.getOrNull()
+    }
+
+    private fun readReferee2ModelBytes(context: Context): Pair<String, ByteArray>? {
+        for (candidate in REFEREE2_ONNX_CANDIDATES) {
+            val bytes = readOptionalModelBytes(context, candidate)
+            if (bytes != null && bytes.isNotEmpty()) {
+                return candidate to bytes
+            }
+        }
+        return null
     }
 
     internal fun inferChunkedProbs(
@@ -504,7 +523,9 @@ object MiniVarOnnxRunner {
         intraOpThreads: Int = 2
     ): Float? {
         if (cropsRgbU8.isEmpty()) return null
-        val modelBytes = readOptionalModelBytes(context, REFEREE2_ONNX_NAME) ?: return null
+        val loadedRef2 = readReferee2ModelBytes(context) ?: return null
+        val ref2ModelName = loadedRef2.first
+        val modelBytes = loadedRef2.second
         return runCatching {
             val env = OrtEnvironment.getEnvironment()
             val opts = OrtSession.SessionOptions().apply {
@@ -515,6 +536,7 @@ object MiniVarOnnxRunner {
             }
             opts.use { sessionOpts ->
                 env.createSession(modelBytes, sessionOpts).use { session ->
+                    val inputTensorName = session.inputNames.firstOrNull() ?: "wrist_crop_rgb01"
                     val totalCrops = cropsRgbU8.size
                     val perCrop = 3 * MiniVarEvidenceCollector.CROP_SIZE * MiniVarEvidenceCollector.CROP_SIZE
                     val chunkCap = min(totalCrops, MAX_INFER_BATCH)
@@ -538,7 +560,7 @@ object MiniVarOnnxRunner {
                             MiniVarEvidenceCollector.CROP_SIZE.toLong()
                         )
                         OnnxTensor.createTensor(env, FloatBuffer.wrap(flat, 0, count * perCrop), shape).use { tensor ->
-                            session.run(mapOf("wrist_crop_rgb01" to tensor)).use { res ->
+                            session.run(mapOf(inputTensorName to tensor)).use { res ->
                                 val outTensor = res[0] as? OnnxTensor ?: return@inferChunkedProbs 0
                                 val outBuf = outTensor.floatBuffer ?: return@inferChunkedProbs 0
                                 val outCount = min(outBuf.remaining(), count)
@@ -568,6 +590,7 @@ object MiniVarOnnxRunner {
                             pipe = "AI",
                             event = "minivar_eyes_crops",
                             details = mapOf(
+                                "model" to ref2ModelName,
                                 "count" to probs.size,
                                 "min" to pMin,
                                 "max" to pMax,
