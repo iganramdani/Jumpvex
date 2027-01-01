@@ -20,7 +20,9 @@ import java.util.concurrent.atomic.AtomicBoolean
  * Unified Halpe26 CameraX `ImageAnalysis.Analyzer` backed by `RtmPoseOnnxProvider`
  * (`rtmpose_t_halpe26.onnx`, Rust `PoseRoi` tracker, `bgrOrder = false`, Zero-GC `MediaImage` path).
  *
- * Processes each CameraX frame. Thermal policy throttles secondary UI publishing downstream.
+ * Lazily initializes `RtmPoseOnnxProvider` off the Main thread on the first active `analyze()`
+ * frame under `NativeRuntimeGuard.tryWithNativeLock`, and releases it immediately via
+ * `releaseProvider()` when the camera becomes inactive to preserve 4 GB RAM headroom.
  */
 class PoseAnalyzer(
     context: Context,
@@ -30,11 +32,13 @@ class PoseAnalyzer(
     private val isAirborneProvider: () -> Boolean = { false }
 ) : ImageAnalysis.Analyzer {
 
-    private val provider: RtmPoseOnnxProvider = RtmPoseOnnxProvider(
-        context = context.applicationContext,
-        flipTtaEnabled = false,
-        intraOpThreads = 2
-    )
+    private val appContext: Context = context.applicationContext
+    private val providerLock = Any()
+
+    @Volatile
+    private var provider: RtmPoseOnnxProvider? = null
+    private var needsTrackerReset = false
+
     private val clockSync = MonotonicClockSync()
     private val opticalRopeTracker = OpticalRopeTracker()
     private val subjectGuard = ProBiomechanicalPoseLock.SubjectIdentityGuard()
@@ -58,12 +62,6 @@ class PoseAnalyzer(
             val effH = if (normRot == 90 || normRot == 270) rawW else rawH
 
             val isMirrored = isFrontCameraProvider()
-            if (lastMirrored != null && lastMirrored != isMirrored) {
-                provider.resetRoiTracker()
-                opticalRopeTracker.reset()
-                subjectGuard.reset()
-            }
-            lastMirrored = isMirrored
             val timestampNs = clockSync.resolveCameraTimestampNs(
                 imageTimestampNs = imageProxy.imageInfo.timestamp,
                 elapsedRealtimeNs = SystemClock.elapsedRealtimeNanos()
@@ -81,13 +79,36 @@ class PoseAnalyzer(
                 mediaImage = mediaImage
             )
 
-            val t0 = System.nanoTime()
-            val frame = NativeRuntimeGuard.withNativeLock("LIVE_RTMPOSE") {
-                if (closed.get()) return@withNativeLock null
-                provider.detect(frameInput)
+            var dtMs = 0f
+            var shouldResetLocalTrackers = false
+            val frame = NativeRuntimeGuard.tryWithNativeLock("LIVE_RTMPOSE") {
+                synchronized(providerLock) {
+                    if (closed.get()) {
+                        null
+                    } else {
+                        val activeProvider = provider ?: RtmPoseOnnxProvider(
+                            context = appContext,
+                            flipTtaEnabled = false,
+                            intraOpThreads = 2
+                        ).also { provider = it }
+                        if (needsTrackerReset || (lastMirrored != null && lastMirrored != isMirrored)) {
+                            activeProvider.resetRoiTracker()
+                            shouldResetLocalTrackers = true
+                            needsTrackerReset = false
+                        }
+                        lastMirrored = isMirrored
+                        val t0 = System.nanoTime()
+                        val detected = activeProvider.detect(frameInput)
+                        dtMs = (System.nanoTime() - t0) / 1_000_000f
+                        detected
+                    }
+                }
             } ?: return
             if (closed.get()) return
-            val dtMs = (System.nanoTime() - t0) / 1_000_000f
+            if (shouldResetLocalTrackers) {
+                opticalRopeTracker.reset()
+                subjectGuard.reset()
+            }
             lastPoseInferenceMs = dtMs
             val rawEnriched = if (frame.inferenceMs <= 0f) frame.copy(inferenceMs = dtMs) else frame
             val enrichedFrame = subjectGuard.filter(rawEnriched)
@@ -119,6 +140,23 @@ class PoseAnalyzer(
         }
     }
 
+    /**
+     * Releases the live `RtmPoseOnnxProvider` (`~45 MB` native RAM) whenever camera analysis is
+     * paused or unbound (`AUDIO_ONLY`, `POCKET_IMU`, Video Studio, Heart Rate dialog, dispose).
+     * Safe to invoke from `analysisExecutor` or any thread without blocking on Studio's native lock.
+     */
+    fun releaseProvider() {
+        synchronized(providerLock) {
+            val activeProvider = provider
+            provider = null
+            lastMirrored = null
+            needsTrackerReset = true
+            if (activeProvider != null) {
+                runCatching { activeProvider.close() }
+            }
+        }
+    }
+
     fun close() {
         if (!closed.compareAndSet(false, true)) return
         val guardFrames = subjectGuard.framesProcessed
@@ -134,8 +172,6 @@ class PoseAnalyzer(
                 v3 = subjectGuard.relockCount
             )
         }
-        NativeRuntimeGuard.withNativeLock("LIVE_RTMPOSE_CLOSE") {
-            provider.close()
-        }
+        releaseProvider()
     }
 }

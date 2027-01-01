@@ -72,6 +72,13 @@ object NativeRuntimeGuard {
         activeOwner = owner
     }
 
+    fun tryAcquire(owner: String): Boolean {
+        if (!lock.tryLock()) return false
+        ownerStack.addLast(owner)
+        activeOwner = owner
+        return true
+    }
+
     fun release(owner: String) {
         if (lock.isHeldByCurrentThread) {
             if (lock.holdCount <= 1) {
@@ -92,6 +99,15 @@ object NativeRuntimeGuard {
 
     inline fun <T> withNativeLock(owner: String, block: () -> T): T {
         acquire(owner)
+        return try {
+            block()
+        } finally {
+            release(owner)
+        }
+    }
+
+    inline fun <T> tryWithNativeLock(owner: String, block: () -> T): T? {
+        if (!tryAcquire(owner)) return null
         return try {
             block()
         } finally {

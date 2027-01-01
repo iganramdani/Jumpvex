@@ -40,7 +40,7 @@ private const val TAG = "CameraPreview"
  * CameraX host supporting 3 power modes:
  * - Normal (`isCameraActive = true, isPreviewEnabled = true`): Preview + ImageAnalysis (480x640).
  * - Headless Eco (`isCameraActive = true, isPreviewEnabled = false`): ImageAnalysis only (0 GPU preview).
- * - Audio-Only (`isCameraActive = false`): CameraX completely unbound (0 camera/ML Kit power!).
+ * - Audio-Only (`isCameraActive = false`): CameraX completely unbound (0 camera/ONNX power!).
  */
 @Composable
 fun CameraPreview(
@@ -100,12 +100,18 @@ fun CameraPreview(
             cameraHolder.preview = null
             cameraHolder.analysis = null
             cameraHolder.provider = null
-            runCatching { analysisExecutor.execute { poseAnalyzer.close() } }
+            runCatching {
+                analysisExecutor.execute {
+                    poseAnalyzer.releaseProvider()
+                    poseAnalyzer.close()
+                }
+            }
             analysisExecutor.shutdown()
         }
     }
 
-    // Release camera synchronously during composition commit when deactivated (e.g. OpticalHeartRateDialog opening)
+    // Release camera and native RTMPose session synchronously when deactivated
+    // (AUDIO_ONLY / POCKET_IMU / Video Studio / OpticalHeartRateDialog).
     DisposableEffect(isCameraActive) {
         if (!isCameraActive) {
             cameraHolder.guard.next()
@@ -116,6 +122,7 @@ fun CameraPreview(
             }
             cameraHolder.preview = null
             cameraHolder.analysis = null
+            runCatching { analysisExecutor.execute { poseAnalyzer.releaseProvider() } }
         }
         onDispose { }
     }
@@ -135,7 +142,8 @@ fun CameraPreview(
                     cameraHolder.preview = null
                     cameraHolder.analysis = null
                     if (!isCameraActive) {
-                        // Disposed (switched to Studio/History) or Audio-Only Ultra-Eco: Camera off!
+                        // Disposed (switched to Studio/History) or Audio-Only/Pocket-IMU: Camera & ONNX off!
+                        runCatching { analysisExecutor.execute { poseAnalyzer.releaseProvider() } }
                         return@addListener
                     }
                     cameraHolder.provider = cameraProvider
