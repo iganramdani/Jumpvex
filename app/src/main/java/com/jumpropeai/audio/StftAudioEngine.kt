@@ -35,15 +35,15 @@ enum class AcousticBand(val label: String, val lowHz: Int, val highHz: Int) {
 }
 
 data class FluxSample(
-    val timestampMs: Long,
-    val mid: Float,
-    val high1: Float,
-    val high2: Float,
-    val wideHigh: Float,
-    val bass: Float = 0f,
-    val tonalBuzzer: Float = 0f,
-    val whooshHigh: Float = 0f,
-    val coincidentJumpEnergy: Float = 0f
+    var timestampMs: Long,
+    var mid: Float,
+    var high1: Float,
+    var high2: Float,
+    var wideHigh: Float,
+    var bass: Float = 0f,
+    var tonalBuzzer: Float = 0f,
+    var whooshHigh: Float = 0f,
+    var coincidentJumpEnergy: Float = 0f
 ) {
     fun valueFor(band: AcousticBand): Float = when (band) {
         AcousticBand.BASS -> bass
@@ -108,7 +108,10 @@ class StftAudioEngine(
     private var noiseFloorDevEma = 0f
 
     private val lock = Any()
-    private val ringBuffer = ArrayDeque<FluxSample>(maxHistoryFrames + 16)
+    private val liveRingCapacity = maxHistoryFrames.coerceAtLeast(1)
+    private val liveRing = Array(liveRingCapacity) { FluxSample(0L, 0f, 0f, 0f, 0f) }
+    private var liveRingHead = 0
+    private var liveRingCount = 0
     private val echoMuteUntilMs = AtomicLong(0L)
 
     private val isRecording = AtomicBoolean(false)
@@ -119,6 +122,23 @@ class StftAudioEngine(
     private var liveOnAudioOnlyJump: ((Long) -> Unit)? = null
     @Volatile
     private var liveOnDoubleClap: (() -> Unit)? = null
+    @Volatile
+    private var liveOnCaptureError: ((Int) -> Unit)? = null
+
+    private fun liveRingAtLocked(logicalIdx: Int): FluxSample {
+        return liveRing[(liveRingHead + logicalIdx) % liveRingCapacity]
+    }
+
+    private fun acquireNextLiveSlotLocked(): FluxSample {
+        val idx = if (liveRingCount < liveRingCapacity) {
+            (liveRingHead + liveRingCount++) % liveRingCapacity
+        } else {
+            val oldest = liveRingHead
+            liveRingHead = (liveRingHead + 1) % liveRingCapacity
+            oldest
+        }
+        return liveRing[idx]
+    }
     private val captureGeneration = CaptureGeneration()
     private val captureWorkerLock = Any()
 
@@ -135,7 +155,8 @@ class StftAudioEngine(
 
     fun reset() {
         synchronized(lock) {
-            ringBuffer.clear()
+            liveRingHead = 0
+            liveRingCount = 0
             prevLogMag.fill(0f)
             curLogMag.fill(0f)
             offlineRing.fill(0f)
@@ -218,10 +239,12 @@ class StftAudioEngine(
     @SuppressLint("MissingPermission")
     fun startLiveCapture(
         onAudioOnlyJump: ((Long) -> Unit)? = null,
-        onDoubleClap: (() -> Unit)? = null
+        onDoubleClap: (() -> Unit)? = null,
+        onCaptureError: ((Int) -> Unit)? = null
     ) {
         liveOnAudioOnlyJump = onAudioOnlyJump
         liveOnDoubleClap = onDoubleClap
+        liveOnCaptureError = onCaptureError
         val prevThread: Thread?
         synchronized(this) {
             // [SIG-09] No-teardown callback swap if AudioRecord is already capturing
@@ -300,12 +323,26 @@ class StftAudioEngine(
                         var totalFramesRead = 0L
                         var filled = 0
                         var wasMuted = false
+                        var consecutiveZeroReads = 0
+                        var terminalErrorCode = 0
                         try {
                             recorder.startRecording()
                             while (captureGeneration.isCurrent(generation)) {
                                 val read = recorder.read(readBuf, 0, hopSize)
-                                if (!captureGeneration.isCurrent(generation) || CaptureGeneration.isTerminalRead(read)) break
-                                if (read == 0) continue
+                                if (!captureGeneration.isCurrent(generation)) break
+                                if (CaptureGeneration.isTerminalRead(read)) {
+                                    terminalErrorCode = read
+                                    break
+                                }
+                                if (read == 0) {
+                                    consecutiveZeroReads++
+                                    if (consecutiveZeroReads >= 100) {
+                                        terminalErrorCode = AudioRecord.ERROR_INVALID_OPERATION
+                                        break
+                                    }
+                                    continue
+                                }
+                                consecutiveZeroReads = 0
                                 totalFramesRead += read.toLong()
                                 val fallbackElapsedNs = SystemClock.elapsedRealtimeNanos()
                                 val hwValid = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N &&
@@ -353,11 +390,8 @@ class StftAudioEngine(
                                     }
                                     filled = min(fftSize, filled + read)
                                     if (filled >= fftSize) {
-                                        val sample = processFftFrame(frameRing, nowMs, skipNoiseFloorUpdate = muted)
-                                        ringBuffer.addLast(sample)
-                                        while (ringBuffer.size > maxHistoryFrames) {
-                                            ringBuffer.removeFirst()
-                                        }
+                                        val sample = acquireNextLiveSlotLocked()
+                                        processFftFrameInto(frameRing, nowMs, skipNoiseFloorUpdate = muted, out = sample)
                                         if (!muted && cbAudioJump != null) {
                                             jumpTimeMs = evaluateAudioOnlyStepMsLocked(sample)
                                         }
@@ -374,10 +408,15 @@ class StftAudioEngine(
                                 }
                             }
                         } catch (_: Exception) {
-                            // Gracefully stop capture on audio error
+                            if (terminalErrorCode == 0 && captureGeneration.isCurrent(generation)) {
+                                terminalErrorCode = AudioRecord.ERROR
+                            }
                         } finally {
                             runCatching { recorder.stop() }
                             runCatching { recorder.release() }
+                        }
+                        if (terminalErrorCode != 0 && captureGeneration.isCurrent(generation)) {
+                            runCatching { liveOnCaptureError?.invoke(terminalErrorCode) }
                         }
                     }
                 } finally {
@@ -614,7 +653,9 @@ class StftAudioEngine(
         }
     }
 
-    fun snapshotHistory(): List<FluxSample> = synchronized(lock) { ringBuffer.toList() }
+    fun snapshotHistory(): List<FluxSample> = synchronized(lock) {
+        List(liveRingCount) { i -> liveRingAtLocked(i).copy() }
+    }
 
     /**
      * [AI-10] Zero-GC windowed audio feature reader matching `extract_poses.py` (`ch16` & `ch17`).
@@ -628,7 +669,7 @@ class StftAudioEngine(
     ): Boolean {
         if (outWhipAndMadZ.size < 2) return false
         synchronized(lock) {
-            val totalSize = ringBuffer.size
+            val totalSize = liveRingCount
             if (totalSize == 0) {
                 outWhipAndMadZ[0] = 0f
                 outWhipAndMadZ[1] = 0f
@@ -640,7 +681,7 @@ class StftAudioEngine(
             var found = false
             var idx = totalSize - 1
             while (idx >= 0) {
-                val s = ringBuffer[idx]
+                val s = liveRingAtLocked(idx)
                 if (s.timestampMs < loTs) break
                 if (s.timestampMs <= hiTs) {
                     val v = s.coincidentJumpEnergy
@@ -650,7 +691,7 @@ class StftAudioEngine(
                 idx--
             }
             if (!found) {
-                val lastSample = ringBuffer[totalSize - 1]
+                val lastSample = liveRingAtLocked(totalSize - 1)
                 val last = lastSample.coincidentJumpEnergy
                 maxWhip = if (abs(centerTsMs - lastSample.timestampMs) <= 250L && last.isFinite() && last > 0f) {
                     last
@@ -664,7 +705,7 @@ class StftAudioEngine(
             var madZ = 0f
             if (count >= 10) {
                 for (i in 0 until count) {
-                    audioFluxScratch[i] = ringBuffer[startIdx + i].coincidentJumpEnergy
+                    audioFluxScratch[i] = liveRingAtLocked(startIdx + i).coincidentJumpEnergy
                 }
                 Arrays.sort(audioFluxScratch, 0, count)
                 val midIdx = count / 2
@@ -675,7 +716,7 @@ class StftAudioEngine(
                 }
                 val med = rawMed + 1e-5f
                 for (i in 0 until count) {
-                    audioFluxScratch[i] = abs(ringBuffer[startIdx + i].coincidentJumpEnergy - med)
+                    audioFluxScratch[i] = abs(liveRingAtLocked(startIdx + i).coincidentJumpEnergy - med)
                 }
                 Arrays.sort(audioFluxScratch, 0, count)
                 val rawMad = if (count % 2 == 0) {
@@ -707,6 +748,16 @@ class StftAudioEngine(
      * and Dual-Path airborne/coincident jump energy (Zero-GC).
      */
     internal fun processFftFrame(samples: FloatArray, timestampMs: Long, skipNoiseFloorUpdate: Boolean = false): FluxSample {
+        val out = FluxSample(0L, 0f, 0f, 0f, 0f)
+        return processFftFrameInto(samples, timestampMs, skipNoiseFloorUpdate, out)
+    }
+
+    private fun processFftFrameInto(
+        samples: FloatArray,
+        timestampMs: Long,
+        skipNoiseFloorUpdate: Boolean = false,
+        out: FluxSample
+    ): FluxSample {
         for (i in 0 until fftSize) {
             fftRe[i] = finiteOrZero(samples[i]) * hannWindow[i]
             fftIm[i] = 0f
@@ -836,25 +887,30 @@ class StftAudioEngine(
         val broadFloor = if (cntBroadLinear > 0) sumBroadLinear / cntBroadLinear else 0f
         val buzzerScore = if (peakToneLinear > 0.0012f) peakToneLinear / (broadFloor + 1e-4f) else 0f
 
-        return FluxSample(
-            timestampMs = timestampMs,
-            mid = if (cntMid > 0) sumMid / cntMid else 0f,
-            high1 = if (cntHi1 > 0) sumHi1 / cntHi1 else 0f,
-            high2 = if (cntHi2 > 0) sumHi2 / cntHi2 else 0f,
-            wideHigh = if (cntWide > 0) sumWide / cntWide else 0f,
-            bass = bassVal,
-            tonalBuzzer = buzzerScore,
-            whooshHigh = whooshVal,
-            coincidentJumpEnergy = coincidentEnergy
-        )
+        out.timestampMs = timestampMs
+        out.mid = if (cntMid > 0) sumMid / cntMid else 0f
+        out.high1 = if (cntHi1 > 0) sumHi1 / cntHi1 else 0f
+        out.high2 = if (cntHi2 > 0) sumHi2 / cntHi2 else 0f
+        out.wideHigh = if (cntWide > 0) sumWide / cntWide else 0f
+        out.bass = bassVal
+        out.tonalBuzzer = buzzerScore
+        out.whooshHigh = whooshVal
+        out.coincidentJumpEnergy = coincidentEnergy
+        return out
     }
 
     internal fun pushAndEvaluateAudioOnlyForTest(sample: FluxSample): Long? = synchronized(lock) {
-        ringBuffer.addLast(sample)
-        while (ringBuffer.size > maxHistoryFrames) {
-            ringBuffer.removeFirst()
-        }
-        evaluateAudioOnlyStepLocked(sample)
+        val slot = acquireNextLiveSlotLocked()
+        slot.timestampMs = sample.timestampMs
+        slot.mid = sample.mid
+        slot.high1 = sample.high1
+        slot.high2 = sample.high2
+        slot.wideHigh = sample.wideHigh
+        slot.bass = sample.bass
+        slot.tonalBuzzer = sample.tonalBuzzer
+        slot.whooshHigh = sample.whooshHigh
+        slot.coincidentJumpEnergy = sample.coincidentJumpEnergy
+        evaluateAudioOnlyStepLocked(slot)
     }
 
     /**
@@ -874,13 +930,13 @@ class StftAudioEngine(
         audioOnlyPrev2Flux = audioOnlyPrevFlux
         audioOnlyPrevFlux = curCoincident
 
-        val totalSize = ringBuffer.size
+        val totalSize = liveRingCount
         if (totalSize < 25) return Long.MIN_VALUE
 
         val count = min(150, totalSize)
         val startIdx = totalSize - count
         for (i in 0 until count) {
-            audioFluxScratch[i] = ringBuffer[startIdx + i].coincidentJumpEnergy
+            audioFluxScratch[i] = liveRingAtLocked(startIdx + i).coincidentJumpEnergy
         }
         Arrays.sort(audioFluxScratch, 0, count)
         val midIdx = count / 2
@@ -892,7 +948,7 @@ class StftAudioEngine(
         val med = rawMed + 1e-5f
 
         for (i in 0 until count) {
-            audioFluxScratch[i] = abs(ringBuffer[startIdx + i].coincidentJumpEnergy - med)
+            audioFluxScratch[i] = abs(liveRingAtLocked(startIdx + i).coincidentJumpEnergy - med)
         }
         Arrays.sort(audioFluxScratch, 0, count)
         val rawMad = if (count % 2 == 0) {
