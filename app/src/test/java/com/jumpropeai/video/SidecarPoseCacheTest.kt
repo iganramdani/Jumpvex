@@ -45,8 +45,14 @@ class SidecarPoseCacheTest {
                 )
             )
 
-            assertTrue(SidecarPoseCache.write(file, poses, fp))
-            val loaded = SidecarPoseCache.read(file, expectedFingerprint = fp)
+            val pipelineFp = 0x1234_5678_9ABC_DEF0L
+            assertTrue(SidecarPoseCache.write(file, poses, fp, pipelineFingerprint = pipelineFp))
+            val validBytes = file.readBytes()
+            val loaded = SidecarPoseCache.read(
+                file = file,
+                expectedFingerprint = fp,
+                expectedPipelineFingerprint = pipelineFp
+            )
             assertNotNull(loaded)
             assertEquals(2, loaded!!.size)
             assertEquals(33L, loaded[0].timestampMs)
@@ -61,14 +67,37 @@ class SidecarPoseCacheTest {
             assertEquals(-0.15f, lAnkle.torsoNormalizedZ, 1e-4f)
             assertNull(loaded[1].landmarks[BodyLandmark.RIGHT_WRIST])
 
-            // Fingerprint mismatch must reject stale cache
+            // Pipeline fingerprint mismatch must reject & evict stale cache
+            assertNull(
+                SidecarPoseCache.read(
+                    file = file,
+                    expectedFingerprint = fp,
+                    expectedPipelineFingerprint = pipelineFp xor 1L
+                )
+            )
+            assertFalse("Stale .jvxpose must be evicted on pipeline fingerprint mismatch", file.exists())
+
+            // Re-write and verify content fingerprint mismatch evicts stale cache
+            file.writeBytes(validBytes)
             val wrongFp = fp.copy(sampleHash64 = fp.sampleHash64 + 1L)
             assertNull(SidecarPoseCache.read(file, expectedFingerprint = wrongFp))
+            assertFalse("Stale .jvxpose must be evicted on content fingerprint mismatch", file.exists())
 
-            // Truncated file must return null safely
+            // Legacy v1 header must return null and evict file
+            val legacyBytes = validBytes.copyOf()
+            legacyBytes[4] = 1
+            legacyBytes[5] = 0
+            legacyBytes[6] = 0
+            legacyBytes[7] = 0
+            val legacy = File(dir, "legacy_v1.jvxpose").apply { writeBytes(legacyBytes) }
+            assertNull(SidecarPoseCache.read(legacy, expectedFingerprint = fp, expectedPipelineFingerprint = pipelineFp))
+            assertFalse("Legacy v1 .jvxpose must be evicted", legacy.exists())
+
+            // Truncated file must return null safely and be evicted
             val trunc = File(dir, "trunc.jvxpose")
-            trunc.writeBytes(file.readBytes().copyOf(80))
+            trunc.writeBytes(validBytes.copyOf(80))
             assertNull(SidecarPoseCache.read(trunc, expectedFingerprint = fp))
+            assertFalse("Corrupt truncated .jvxpose must be evicted", trunc.exists())
         } finally {
             dir.deleteRecursively()
         }

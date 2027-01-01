@@ -188,4 +188,99 @@ class SidecarAndGpuBlacklistTest {
         core.close()
         assertTrue(core.isClosed)
     }
+
+    @Test
+    fun sidecarV4PipelineFingerprintHitsOnMatchAndEvictsStaleAndLegacyHeaders() {
+        val tempDir = Files.createTempDirectory("jvx_sidecar_v4_fp").toFile()
+        try {
+            val sidecarFile = SidecarTelemetryCache.sidecarFileForVideo(tempDir, "halpe26_clip.mp4")
+            val pairedVar = File(tempDir, "halpe26_clip.jvxvar")
+            val contentFp = VideoContentFingerprint(fileSizeBytes = 99_999L, durationMs = 25_000L, sampleHash64 = 123456789L)
+            val pipelineFpA = SidecarTelemetryCache.computePipelineFingerprint(
+                poseBackendName = "RTMPOSE_T_HALPE26_ONNX_SIMCC",
+                modelAssetName = "rtmpose_t_halpe26.onnx",
+                modelAssetSizeBytes = 13_400_000L,
+                isHalpe26Pipeline = true,
+                enableCh12WristOrbit = false,
+                ref2Version = "v4_emov2_5m_fp32_shield015",
+                cEyesFormulaVersion = "ceyes_v2_python_parity",
+                analysisModeTag = "HEAVY_VAR"
+            )
+            val pipelineFpB = SidecarTelemetryCache.computePipelineFingerprint(
+                poseBackendName = "RTMPOSE_T_HALPE26_ONNX_SIMCC",
+                modelAssetName = "rtmpose_t_halpe26.onnx",
+                modelAssetSizeBytes = 13_400_000L,
+                isHalpe26Pipeline = true,
+                enableCh12WristOrbit = false,
+                ref2Version = "v4_emov2_5m_fp32_shield015",
+                cEyesFormulaVersion = "ceyes_v2_python_parity",
+                analysisModeTag = "FAST_HYBRID"
+            )
+            assertTrue("Different analysis modes must produce distinct 64-bit fingerprints", pipelineFpA != pipelineFpB)
+
+            val frames = listOf(
+                FeatureFrame(
+                    timestampMs = 33L,
+                    channels = FloatArray(FeatureFrame.NUM_CHANNELS) { it * 0.05f },
+                    torsoScalePx = 120f,
+                    legScalePx = 140f,
+                    meanDistalConf = 0.9f,
+                    hasWorld3D = false,
+                    isFrontFacing = false
+                ),
+                FeatureFrame(
+                    timestampMs = 66L,
+                    channels = FloatArray(FeatureFrame.NUM_CHANNELS) { it * 0.06f },
+                    torsoScalePx = 121f,
+                    legScalePx = 141f,
+                    meanDistalConf = 0.91f,
+                    hasWorld3D = false,
+                    isFrontFacing = false
+                )
+            )
+
+            assertTrue(SidecarTelemetryCache.writeSidecar(sidecarFile, frames, contentFp, pipelineFpA))
+            pairedVar.writeText("version=3\n")
+            val validBytes = sidecarFile.readBytes()
+
+            // Matching content + pipeline fingerprint -> cache HIT
+            val hit = SidecarTelemetryCache.readSidecarMapped(
+                sidecarFile = sidecarFile,
+                expectedFingerprint = contentFp,
+                expectedPipelineFingerprint = pipelineFpA
+            )
+            assertNotNull("Matching v4 pipeline fingerprint must hit", hit)
+            assertEquals(4, hit!!.schemaVersion)
+            assertTrue(sidecarFile.exists())
+            assertTrue(pairedVar.exists())
+
+            // Mismatched pipeline fingerprint -> cache MISS + evicts stale .jvxsidecar & orphan .jvxvar
+            val miss = SidecarTelemetryCache.readSidecarMapped(
+                sidecarFile = sidecarFile,
+                expectedFingerprint = contentFp,
+                expectedPipelineFingerprint = pipelineFpB
+            )
+            assertNull("Mismatched pipeline fingerprint must miss", miss)
+            assertFalse("Stale .jvxsidecar must be evicted on mismatch", sidecarFile.exists())
+            assertFalse("Orphan paired .jvxvar must be evicted on mismatch", pairedVar.exists())
+
+            // Legacy v3 header -> cache MISS + evicts stale file
+            val legacyBytes = validBytes.copyOf()
+            legacyBytes[4] = 3
+            legacyBytes[5] = 0
+            legacyBytes[6] = 0
+            legacyBytes[7] = 0
+            val legacyFile = File(tempDir, "legacy_v3.jvxsidecar").apply { writeBytes(legacyBytes) }
+            assertNull(
+                SidecarTelemetryCache.readSidecarMapped(
+                    sidecarFile = legacyFile,
+                    expectedFingerprint = contentFp,
+                    expectedPipelineFingerprint = pipelineFpA
+                )
+            )
+            assertFalse("Legacy v3 sidecar must be evicted on read", legacyFile.exists())
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
 }

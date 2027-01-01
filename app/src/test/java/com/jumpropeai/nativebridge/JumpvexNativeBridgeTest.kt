@@ -484,4 +484,144 @@ class JumpvexNativeBridgeTest {
         assertFalse("1.01f sentinel must disable strongEyesPositiveShield", res.strongEyesPositiveShield)
         assertTrue("Global gate veto must remain active when shield is disabled via 1.01f", res.ropelessVeto)
     }
+
+    @Test
+    fun poseRoiCropNormalizeNv21AndYuvDirectMatchArgbReferenceAcrossAllRotations() {
+        val rawW = 48
+        val rawH = 36
+        val ySize = rawW * rawH
+        val nv21Buf = ByteBuffer.allocateDirect(ySize + ySize / 2).order(ByteOrder.LITTLE_ENDIAN)
+        val yRowStride = rawW + 4
+        val uvW = rawW / 2
+        val uvH = rawH / 2
+        val uRowStride = uvW + 2
+        val vRowStride = uvW + 2
+        val yBuf = ByteBuffer.allocateDirect(rawH * yRowStride).order(ByteOrder.LITTLE_ENDIAN)
+        val uBuf = ByteBuffer.allocateDirect(uvH * uRowStride).order(ByteOrder.LITTLE_ENDIAN)
+        val vBuf = ByteBuffer.allocateDirect(uvH * vRowStride).order(ByteOrder.LITTLE_ENDIAN)
+
+        for (r in 0 until rawH) {
+            for (c in 0 until rawW) {
+                val yv = (24 + (r * 5 + c * 3) % 190).toByte()
+                nv21Buf.put(r * rawW + c, yv)
+                yBuf.put(r * yRowStride + c, yv)
+            }
+        }
+        for (r in 0 until uvH) {
+            for (c in 0 until uvW) {
+                val uv = (70 + (r * 7 + c * 5) % 110).toByte()
+                val vv = (65 + (r * 9 + c * 3) % 110).toByte()
+                val nvOff = ySize + r * rawW + c * 2
+                nv21Buf.put(nvOff, vv)
+                nv21Buf.put(nvOff + 1, uv)
+                uBuf.put(r * uRowStride + c, uv)
+                vBuf.put(r * vRowStride + c, vv)
+            }
+        }
+
+        val outArgb = ByteBuffer.allocateDirect(JumpvexNativeBridge.POSE_ROI_TENSOR_BYTES)
+            .order(ByteOrder.LITTLE_ENDIAN)
+        val outNv21 = ByteBuffer.allocateDirect(JumpvexNativeBridge.POSE_ROI_TENSOR_BYTES)
+            .order(ByteOrder.LITTLE_ENDIAN)
+        val outYuv = ByteBuffer.allocateDirect(JumpvexNativeBridge.POSE_ROI_TENSOR_BYTES)
+            .order(ByteOrder.LITTLE_ENDIAN)
+
+        for (rot in intArrayOf(0, 90, 180, 270)) {
+            val swap = rot == 90 || rot == 270
+            val effW = if (swap) rawH else rawW
+            val effH = if (swap) rawW else rawH
+            val argbBuf = ByteBuffer.allocateDirect(effW * effH * 4).order(ByteOrder.LITTLE_ENDIAN)
+            for (row in 0 until effH) {
+                for (col in 0 until effW) {
+                    val srcRow = when (rot) {
+                        90 -> effW - 1 - col
+                        180 -> effH - 1 - row
+                        270 -> col
+                        else -> row
+                    }
+                    val srcCol = when (rot) {
+                        90 -> row
+                        180 -> effW - 1 - col
+                        270 -> effH - 1 - row
+                        else -> col
+                    }
+                    val yVal = nv21Buf.get(srcRow * rawW + srcCol).toInt() and 0xFF
+                    val uvOff = ySize + (srcRow ushr 1) * rawW + (srcCol and 1.inv())
+                    val vVal = nv21Buf.get(uvOff).toInt() and 0xFF
+                    val uVal = nv21Buf.get(uvOff + 1).toInt() and 0xFF
+                    val c = (yVal - 16).coerceAtLeast(0)
+                    val d = uVal - 128
+                    val e = vVal - 128
+                    val r = ((298 * c + 409 * e + 128) shr 8).coerceIn(0, 255)
+                    val g = ((298 * c - 100 * d - 208 * e + 128) shr 8).coerceIn(0, 255)
+                    val b = ((298 * c + 516 * d + 128) shr 8).coerceIn(0, 255)
+                    argbBuf.putInt((row * effW + col) * 4, (0xFF shl 24) or (r shl 16) or (g shl 8) or b)
+                }
+            }
+            val roiX = -3f
+            val roiY = 2f
+            val roiW = effW * 0.9f
+            val roiH = effH * 0.9f
+
+            assertTrue(
+                JumpvexNativeBridge.poseRoiCropNormalizeArgbDirect(
+                    argbDirect = argbBuf,
+                    frameW = effW,
+                    frameH = effH,
+                    roiX = roiX,
+                    roiY = roiY,
+                    roiW = roiW,
+                    roiH = roiH,
+                    bgrOrder = false,
+                    outNchwDirect = outArgb
+                )
+            )
+            assertTrue(
+                JumpvexNativeBridge.poseRoiCropNormalizeNv21Direct(
+                    nv21Direct = nv21Buf,
+                    rawW = rawW,
+                    rawH = rawH,
+                    rotationDegrees = rot,
+                    roiX = roiX,
+                    roiY = roiY,
+                    roiW = roiW,
+                    roiH = roiH,
+                    bgrOrder = false,
+                    outNchwDirect = outNv21
+                )
+            )
+            assertTrue(
+                JumpvexNativeBridge.poseRoiCropNormalizeYuvDirect(
+                    yDirect = yBuf,
+                    uDirect = uBuf,
+                    vDirect = vBuf,
+                    yRowStride = yRowStride,
+                    yPixelStride = 1,
+                    uRowStride = uRowStride,
+                    uPixelStride = 1,
+                    vRowStride = vRowStride,
+                    vPixelStride = 1,
+                    rawW = rawW,
+                    rawH = rawH,
+                    rotationDegrees = rot,
+                    roiX = roiX,
+                    roiY = roiY,
+                    roiW = roiW,
+                    roiH = roiH,
+                    bgrOrder = false,
+                    outNchwDirect = outYuv
+                )
+            )
+
+            for (i in 0 until JumpvexNativeBridge.POSE_ROI_TENSOR_FLOATS step 17) {
+                val ref = outArgb.getFloat(i * 4)
+                val nv = outNv21.getFloat(i * 4)
+                val yv = outYuv.getFloat(i * 4)
+                assertTrue("Non-finite NV21 at rot=$rot i=$i", nv.isFinite())
+                assertTrue("Non-finite YUV at rot=$rot i=$i", yv.isFinite())
+                assertEquals("NV21 parity mismatch at rot=$rot i=$i", ref, nv, 1e-5f)
+                assertEquals("YUV parity mismatch at rot=$rot i=$i", ref, yv, 1e-5f)
+            }
+        }
+    }
 }

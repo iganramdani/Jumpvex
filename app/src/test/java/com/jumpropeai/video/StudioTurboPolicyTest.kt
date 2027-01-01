@@ -108,4 +108,47 @@ class StudioTurboPolicyTest {
         val noMs = StudioTurboPolicy.formatAnalyzingStage(isCpuFallback = true, workerCount = 3, avgPoseMs = 0f)
         assertTrue(noMs.contains("CPU x3"))
     }
+
+    @Test
+    fun thermalCappedWorkersPreservesModerateAndCapsSevereAndCritical() {
+        assertEquals(
+            2,
+            computeThermalCappedWorkers(
+                plannedWorkers = 2,
+                thermalStatus = android.os.PowerManager.THERMAL_STATUS_MODERATE
+            )
+        )
+        assertEquals(
+            1,
+            computeThermalCappedWorkers(
+                plannedWorkers = 2,
+                thermalStatus = android.os.PowerManager.THERMAL_STATUS_SEVERE
+            )
+        )
+        assertEquals(
+            1,
+            computeThermalCappedWorkers(
+                plannedWorkers = 4,
+                thermalStatus = android.os.PowerManager.THERMAL_STATUS_CRITICAL
+            )
+        )
+    }
+
+    @Test
+    fun heavyAndFastDownsampleStepTargets360x640For1080pAnd720p() {
+        // 1080x1920 -> step 3 (360x640)
+        assertEquals(3, computeHeavyDownsampleStep(1080, 1920))
+        assertEquals(3, computeNv21DownsampleStep(1080, 1920))
+        assertEquals(360, 1080 / computeHeavyDownsampleStep(1080, 1920))
+        assertEquals(640, 1920 / computeHeavyDownsampleStep(1080, 1920))
+
+        // 720x1280 -> step 2 (360x640)
+        assertEquals(2, computeHeavyDownsampleStep(720, 1280))
+        assertEquals(2, computeNv21DownsampleStep(720, 1280))
+        assertEquals(360, 720 / computeHeavyDownsampleStep(720, 1280))
+        assertEquals(640, 1280 / computeHeavyDownsampleStep(720, 1280))
+
+        // <= 480p -> step 1 (native)
+        assertEquals(1, computeHeavyDownsampleStep(480, 854))
+    }
 }

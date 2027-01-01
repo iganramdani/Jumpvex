@@ -536,14 +536,56 @@ class VideoJumpAnalyzer(private val context: Context) {
     }
 
     /**
-     * [SIG-07] Persists extracted 20-channel feature telemetry alongside a recorded video file
-     * so Studio can memory-map `.jvxsidecar` features without re-running pose extraction.
+     * [SIG-07] Persists extracted 24-channel feature telemetry alongside a recorded video file
+     * so Studio can load `.jvxsidecar` features without re-running pose extraction.
+     * Skips writing if [fingerprint] is unpopulated so orphan sidecars that can never hit are never created.
      */
-    fun saveLiveSidecar(videoFileName: String, features: List<FeatureFrame>): Boolean {
-        if (features.isEmpty()) return false
+    fun saveLiveSidecar(
+        videoFileName: String,
+        features: List<FeatureFrame>,
+        fingerprint: VideoContentFingerprint = VideoContentFingerprint(),
+        pipelineFingerprint: Long = 0L
+    ): Boolean {
+        if (features.isEmpty() || !fingerprint.isPopulated) return false
         val sidecarDir = File(context.cacheDir, "sidecars")
         val sidecarFile = SidecarTelemetryCache.sidecarFileForVideo(sidecarDir, videoFileName)
-        return SidecarTelemetryCache.writeSidecar(sidecarFile, features)
+        return SidecarTelemetryCache.writeSidecar(
+            targetFile = sidecarFile,
+            features = features,
+            fingerprint = fingerprint,
+            pipelineFingerprint = pipelineFingerprint
+        )
+    }
+
+    private fun computeStudioPipelineFingerprint(
+        hasHalpe26Model: Boolean,
+        useHeavyVar: Boolean
+    ): Long {
+        val modelAssetName = if (hasHalpe26Model) RtmPoseOnnxProvider.HALPE26_MODEL_FILENAME else "legacy_pose"
+        val modelSizeBytes = if (hasHalpe26Model) {
+            runCatching {
+                val appCtx = context.applicationContext ?: context
+                val filesModel = File(appCtx.filesDir, "models/$modelAssetName")
+                if (filesModel.exists() && filesModel.length() > 0L) {
+                    filesModel.length()
+                } else {
+                    appCtx.assets.openFd("models/$modelAssetName").use { it.length.coerceAtLeast(0L) }
+                }
+            }.getOrDefault(0L)
+        } else {
+            0L
+        }
+        return SidecarTelemetryCache.computePipelineFingerprint(
+            poseBackendName = if (hasHalpe26Model) "RTMPOSE_T_HALPE26_ONNX_SIMCC" else "LEGACY_POSE",
+            modelAssetName = modelAssetName,
+            modelAssetSizeBytes = modelSizeBytes,
+            isHalpe26Pipeline = hasHalpe26Model,
+            enableCh12WristOrbit = false,
+            ref2Version = MiniVarCacheStore.ACTIVE_REF2_VERSION,
+            cEyesFormulaVersion = MiniVarCacheStore.ACTIVE_CEYES_FORMULA_VERSION,
+            analysisModeTag = if (useHeavyVar) "HEAVY_VAR" else "FAST_HYBRID",
+            downsamplePolicyTag = "360x640"
+        )
     }
 
     private fun extractHalpe26FeatureFrame(
@@ -800,13 +842,25 @@ class VideoJumpAnalyzer(private val context: Context) {
             val videoFingerprint = SidecarTelemetryCache.computeFingerprint(context, uri, durationMs)
             val hasHalpe26Model = RtmPoseOnnxProvider.hasHalpe26Asset(context)
             var isHalpe26Pipeline = false
-            val cachedSidecar = if (!effectiveShuffle && useHeavyVar && !proPrecisionEnabled && !flipTtaEnabled && !hasHalpe26Model) {
-                SidecarTelemetryCache.readSidecarMapped(sidecarFile, expectedFingerprint = videoFingerprint)
+            val studioPipelineFingerprint = computeStudioPipelineFingerprint(
+                hasHalpe26Model = hasHalpe26Model,
+                useHeavyVar = useHeavyVar
+            )
+            val cachedSidecar = if (!effectiveShuffle && !proPrecisionEnabled && !flipTtaEnabled) {
+                SidecarTelemetryCache.readSidecarMapped(
+                    sidecarFile = sidecarFile,
+                    expectedFingerprint = videoFingerprint,
+                    expectedPipelineFingerprint = studioPipelineFingerprint
+                )
             } else {
                 null
             }
             val cachedPoses = if (cachedSidecar != null && cachedSidecar.features.isNotEmpty()) {
-                SidecarPoseCache.read(poseCacheFile, expectedFingerprint = videoFingerprint)
+                SidecarPoseCache.read(
+                    file = poseCacheFile,
+                    expectedFingerprint = videoFingerprint,
+                    expectedPipelineFingerprint = studioPipelineFingerprint
+                )
             } else {
                 null
             }
@@ -834,6 +888,7 @@ class VideoJumpAnalyzer(private val context: Context) {
                 miniVarCacheReady
             ) {
                 usedSidecarFastPath = true
+                isHalpe26Pipeline = hasHalpe26Model
                 collectedFeatures.addAll(cachedSidecar.features)
                 collectedPoses.addAll(cachedPoses)
                 lastFrameMs = cachedSidecar.features.last().timestampMs
@@ -1501,6 +1556,7 @@ class VideoJumpAnalyzer(private val context: Context) {
                     miniVarCollector = miniVarCollector,
                     miniVarSummary = miniVarSummary,
                     videoFingerprint = videoFingerprint,
+                    pipelineFingerprint = studioPipelineFingerprint,
                     hasMiniVarModels = hasMiniVarModels,
                     sidecarHit = sidecarHit
                 ),
@@ -1706,6 +1762,7 @@ class VideoJumpAnalyzer(private val context: Context) {
         val miniVarCollector: MiniVarEvidenceCollector,
         var miniVarSummary: MiniVarSummary,
         val videoFingerprint: VideoContentFingerprint,
+        val pipelineFingerprint: Long,
         val hasMiniVarModels: Boolean,
         val sidecarHit: Boolean
     )
@@ -3144,18 +3201,20 @@ class VideoJumpAnalyzer(private val context: Context) {
                 }
             }
             if (!usedSidecarFastPath && !telemetryCapReached && !proPrecisionEnabled && !flipTtaEnabled &&
-                !isHalpe26Pipeline && useHeavyVar && !effectiveShuffle && collectedFeatures.isNotEmpty()
+                !effectiveShuffle && collectedFeatures.isNotEmpty()
             ) {
                 SidecarTelemetryCache.writeSidecar(
                     targetFile = sidecarFile,
                     features = collectedFeatures,
-                    fingerprint = videoFingerprint
+                    fingerprint = videoFingerprint,
+                    pipelineFingerprint = pipelineFingerprint
                 )
                 if (collectedPoses.isNotEmpty()) {
                     SidecarPoseCache.write(
                         targetFile = poseCacheFile,
                         poses = collectedPoses,
-                        fingerprint = videoFingerprint
+                        fingerprint = videoFingerprint,
+                        pipelineFingerprint = pipelineFingerprint
                     )
                 }
             }

@@ -18,9 +18,9 @@ import java.util.EnumMap
  * restores full skeleton landmarks, Bot PiP, trick markers, and pose export parity on repeat picks.
  *
  * Binary layout (Little Endian):
- * - Header (56 bytes):
+ * - Header (64 bytes):
  *   - 0..3   : Magic "JVXP"
- *   - 4..7   : version (Int = 1)
+ *   - 4..7   : version (Int = 2)
  *   - 8..11  : frameCount (Int)
  *   - 12..15 : landmarkCount (Int = BodyLandmark.entries.size)
  *   - 16..19 : imageWidth (Int)
@@ -30,6 +30,7 @@ import java.util.EnumMap
  *   - 32..39 : sourceFileSizeBytes (Long)
  *   - 40..47 : sourceDurationMs (Long)
  *   - 48..55 : sourceSampleHash64 (Long)
+ *   - 56..63 : pipelineFingerprint64 (Long)
  * - Records (`frameCount * (8 + landmarkCount * 16)` bytes):
  *   - 0..7   : timestampMs (Long)
  *   - per landmark in BodyLandmark.entries:
@@ -40,8 +41,8 @@ import java.util.EnumMap
  */
 object SidecarPoseCache {
 
-    const val VERSION = 1
-    const val HEADER_BYTES = 56
+    const val VERSION = 2
+    const val HEADER_BYTES = 64
     const val MAX_FRAME_COUNT = 20_000
 
     private const val MAGIC_0 = 'J'.code.toByte()
@@ -63,7 +64,8 @@ object SidecarPoseCache {
     fun write(
         targetFile: File,
         poses: List<PoseFrame>,
-        fingerprint: VideoContentFingerprint = VideoContentFingerprint()
+        fingerprint: VideoContentFingerprint = VideoContentFingerprint(),
+        pipelineFingerprint: Long = 0L
     ): Boolean {
         if (poses.isEmpty() || poses.size > MAX_FRAME_COUNT) return false
         val first = poses.firstOrNull { it.imageWidth > 0 && it.imageHeight > 0 } ?: return false
@@ -92,6 +94,7 @@ object SidecarPoseCache {
             header.putLong(fingerprint.fileSizeBytes)
             header.putLong(fingerprint.durationMs)
             header.putLong(fingerprint.sampleHash64)
+            header.putLong(pipelineFingerprint)
             header.flip()
 
             val chunkBuf = ByteBuffer.allocate(CHUNK_FRAMES * recordBytes).order(ByteOrder.LITTLE_ENDIAN)
@@ -150,13 +153,15 @@ object SidecarPoseCache {
 
     fun read(
         file: File,
-        expectedFingerprint: VideoContentFingerprint? = null
+        expectedFingerprint: VideoContentFingerprint? = null,
+        expectedPipelineFingerprint: Long? = null,
+        deleteOnMismatch: Boolean = true
     ): List<PoseFrame>? {
         if (!file.exists() || !file.isFile) return null
         val entries = BodyLandmark.entries
         val expectedLmCount = entries.size
 
-        return runCatching {
+        val result = runCatching {
             val fileLen = file.length()
             if (fileLen < HEADER_BYTES.toLong()) return@runCatching null
 
@@ -180,6 +185,7 @@ object SidecarPoseCache {
                 val storedSize = header.getLong()
                 val storedDur = header.getLong()
                 val storedHash = header.getLong()
+                val storedPipelineFingerprint = header.getLong()
 
                 if (version != VERSION) return@runCatching null
                 if (frameCount <= 0 || frameCount > MAX_FRAME_COUNT) return@runCatching null
@@ -199,6 +205,9 @@ object SidecarPoseCache {
                     if (!storedFp.isPopulated || storedFp != expectedFingerprint) {
                         return@runCatching null
                     }
+                }
+                if (expectedPipelineFingerprint != null && storedPipelineFingerprint != expectedPipelineFingerprint) {
+                    return@runCatching null
                 }
 
                 val hasWorld3D = (flags and FLAG_HAS_WORLD_3D) != 0
@@ -256,6 +265,10 @@ object SidecarPoseCache {
                 poses
             }
         }.getOrNull()
+        if (result == null && deleteOnMismatch) {
+            runCatching { if (file.exists()) file.delete() }
+        }
+        return result
     }
 
     private fun writeFully(channel: FileChannel, buf: ByteBuffer) {

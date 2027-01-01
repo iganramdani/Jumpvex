@@ -358,6 +358,8 @@
       "nativeSelectPeakIndicesDirect",
       "nativePoseRoiUpdateDirect",
       "nativePoseRoiCropNormalizeArgbDirect",
+      "nativePoseRoiCropNormalizeNv21Direct",
+      "nativePoseRoiCropNormalizeYuvDirect",
       "nativeDecodeSimCcHalpe26UnprojectDirect",
       "nativeExtractHalpe26StepDirect"
     ],

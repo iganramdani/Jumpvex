@@ -38,9 +38,9 @@ data class SidecarReadResult(
  * [SIG-07]/[SIG-11] Flat binary sidecar cache (`.jvxsidecar`) for extracted 24-channel pose/audio telemetry.
  *
  * Binary layout (Little Endian):
- * - Header (56 bytes):
+ * - Header (64 bytes):
  *   - 0..3   : Magic "JVXS"
- *   - 4..7   : schemaVersion (Int = 3)
+ *   - 4..7   : schemaVersion (Int = 4)
  *   - 8..11  : numChannels (Int = FeatureFrame.NUM_CHANNELS = 24)
  *   - 12..15 : frameCount (Int)
  *   - 16..23 : FeatureFrame.CHANNEL_SCHEMA_SHA256_PREFIX (8 bytes)
@@ -49,6 +49,7 @@ data class SidecarReadResult(
  *   - 32..39 : sourceFileSizeBytes (Long)
  *   - 40..47 : sourceDurationMs (Long)
  *   - 48..55 : sourceSampleHash64 (Long; 64-bit FNV-1a over size + duration + first/last 4 KB)
+ *   - 56..63 : pipelineFingerprint64 (Long; 64-bit FNV-1a over pose model, Halpe26/ch12 flags, Ref2/cEyes versions, mode)
  * - Records (`frameCount * RECORD_BYTES` bytes):
  *   - 0..7   : timestampMs (Long)
  *   - 8..11  : dtMs (Float)
@@ -59,8 +60,8 @@ data class SidecarReadResult(
  */
 object SidecarTelemetryCache {
 
-    const val SCHEMA_VERSION = 3
-    const val HEADER_BYTES = 56
+    const val SCHEMA_VERSION = 4
+    const val HEADER_BYTES = 64
     const val MAX_FRAME_COUNT = 120_000
     const val RECORD_HEADER_BYTES = 24
     const val RECORD_BYTES = RECORD_HEADER_BYTES + FeatureFrame.NUM_CHANNELS * 4
@@ -75,6 +76,41 @@ object SidecarTelemetryCache {
     private const val SAMPLE_WINDOW_BYTES = 4096
     private const val FNV64_OFFSET_BASIS = -3750763034362895579L // 0xcbf29ce484222325
     private const val FNV64_PRIME = 1099511628211L             // 0x100000001b3
+
+    /**
+     * Computes a deterministic 64-bit FNV-1a pipeline fingerprint covering pose backend/model,
+     * Halpe26/ch12 feature flags, Mini-VAR Ref 2 / cEyes versions, and analysis mode/downsample.
+     */
+    fun computePipelineFingerprint(
+        poseBackendName: String,
+        modelAssetName: String,
+        modelAssetSizeBytes: Long,
+        isHalpe26Pipeline: Boolean,
+        enableCh12WristOrbit: Boolean,
+        ref2Version: String,
+        cEyesFormulaVersion: String,
+        analysisModeTag: String,
+        downsamplePolicyTag: String = "360x640"
+    ): Long {
+        var h = FNV64_OFFSET_BASIS
+        h = foldStringFnv64(h, poseBackendName)
+        h = foldStringFnv64(h, modelAssetName)
+        h = foldLongFnv64(h, modelAssetSizeBytes.coerceAtLeast(0L))
+        h = foldLongFnv64(h, if (isHalpe26Pipeline) 1L else 0L)
+        h = foldLongFnv64(h, if (enableCh12WristOrbit) 1L else 0L)
+        h = foldStringFnv64(h, ref2Version)
+        h = foldStringFnv64(h, cEyesFormulaVersion)
+        h = foldStringFnv64(h, analysisModeTag)
+        h = foldStringFnv64(h, downsamplePolicyTag)
+        return h
+    }
+
+    private fun foldStringFnv64(seed: Long, text: String): Long {
+        val bytes = text.toByteArray(Charsets.UTF_8)
+        var h = foldLongFnv64(seed, bytes.size.toLong())
+        h = foldBytesFnv64(h, bytes, bytes.size)
+        return h
+    }
 
     fun sidecarFileForVideo(directory: File, videoFileName: String): File {
         val cleanName = File(videoFileName).name
@@ -215,7 +251,8 @@ object SidecarTelemetryCache {
     fun writeSidecar(
         targetFile: File,
         features: List<FeatureFrame>,
-        fingerprint: VideoContentFingerprint = VideoContentFingerprint()
+        fingerprint: VideoContentFingerprint = VideoContentFingerprint(),
+        pipelineFingerprint: Long = 0L
     ): Boolean {
         if (features.isEmpty() || features.size > MAX_FRAME_COUNT) return false
         val numChannels = FeatureFrame.NUM_CHANNELS
@@ -270,6 +307,7 @@ object SidecarTelemetryCache {
             headerBuf.putLong(fingerprint.fileSizeBytes)
             headerBuf.putLong(fingerprint.durationMs)
             headerBuf.putLong(fingerprint.sampleHash64)
+            headerBuf.putLong(pipelineFingerprint)
             headerBuf.flip()
 
             val chunkBuf = ByteBuffer.allocate(CHUNK_BYTES).order(ByteOrder.LITTLE_ENDIAN)
@@ -326,12 +364,24 @@ object SidecarTelemetryCache {
         }.getOrDefault(false)
     }
 
+    private fun evictStaleSidecarAndOrphanVar(sidecarFile: File) {
+        runCatching { if (sidecarFile.exists()) sidecarFile.delete() }
+        val parent = sidecarFile.parentFile ?: return
+        val baseName = sidecarFile.name.substringBeforeLast('.')
+        if (baseName.isNotBlank()) {
+            val pairedVar = File(parent, "$baseName.jvxvar")
+            runCatching { if (pairedVar.exists()) pairedVar.delete() }
+        }
+    }
+
     fun readSidecarMapped(
         sidecarFile: File,
-        expectedFingerprint: VideoContentFingerprint? = null
+        expectedFingerprint: VideoContentFingerprint? = null,
+        expectedPipelineFingerprint: Long? = null,
+        deleteOnMismatch: Boolean = true
     ): SidecarReadResult? {
         if (!sidecarFile.exists() || !sidecarFile.isFile) return null
-        return runCatching {
+        val result = runCatching {
             val fileLength = sidecarFile.length()
             if (fileLength < HEADER_BYTES.toLong() || fileLength > Int.MAX_VALUE.toLong()) {
                 return@runCatching null
@@ -377,6 +427,7 @@ object SidecarTelemetryCache {
                     val storedFileSize = headerBuf.getLong()
                     val storedDurationMs = headerBuf.getLong()
                     val storedSampleHash = headerBuf.getLong()
+                    val storedPipelineFingerprint = headerBuf.getLong()
                     val storedFingerprint = VideoContentFingerprint(
                         fileSizeBytes = storedFileSize,
                         durationMs = storedDurationMs,
@@ -387,6 +438,9 @@ object SidecarTelemetryCache {
                         if (!storedFingerprint.isPopulated || storedFingerprint != expectedFingerprint) {
                             return@runCatching null
                         }
+                    }
+                    if (expectedPipelineFingerprint != null && storedPipelineFingerprint != expectedPipelineFingerprint) {
+                        return@runCatching null
                     }
 
                     val hasWorld3D = (flags and FLAG_HAS_WORLD_3D) != 0
@@ -443,5 +497,9 @@ object SidecarTelemetryCache {
                 }
             }
         }.getOrNull()
+        if (result == null && deleteOnMismatch) {
+            evictStaleSidecarAndOrphanVar(sidecarFile)
+        }
+        return result
     }
 }
