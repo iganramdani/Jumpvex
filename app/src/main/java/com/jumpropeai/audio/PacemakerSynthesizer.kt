@@ -112,6 +112,7 @@ class PacemakerSynthesizer(
         bluetoothOffsetMs = clampBluetoothOffsetMs(offsetMs)
     }
 
+    @Synchronized
     fun configure(newMode: PacemakerMode, newRpm: Int) {
         if (newMode == PacemakerMode.OFF || newRpm <= 0) {
             mode = PacemakerMode.OFF
@@ -133,11 +134,13 @@ class PacemakerSynthesizer(
             var totalFramesWritten = 0L
             if (!isActive || sessionToken.get() != myToken) return@launch
             val track = buildAudioTrack() ?: return@launch
-            if (!isActive || sessionToken.get() != myToken) {
+            if (!isActive || !attachActiveTrack(myToken, track)) {
                 runCatching { track.release() }
                 return@launch
             }
-            activeTrack = track
+            val streamBufferLatencyMs = ((track.bufferSizeInFrames.toLong() * 1000L) / SAMPLE_RATE.toLong())
+                .coerceIn(0L, 215L)
+            val alignedEchoMuteMs = (streamBufferLatencyMs + CLICK_ECHO_MUTE_MS).coerceAtMost(250L)
             try {
                 track.play()
                 while (isActive && sessionToken.get() == myToken && mode != PacemakerMode.OFF && targetRpm > 0) {
@@ -154,8 +157,6 @@ class PacemakerSynthesizer(
                         else -> (beatIndex % 8 == 0)
                     }
                     val pcm = if (isAccent) accentClickPcm else normalClickPcm
-                    // [SIG-12] Narrow 35 ms echo-mute window preserves 2.5-7.5 kHz rope whoosh detection at 200-300 RPM
-                    onTickPlayed(CLICK_ECHO_MUTE_MS)
                     val visualDelayMs = computeVisualBeatDelayMs(bluetoothOffsetMs)
                     val currentBeat = beatIndex
                     if (visualDelayMs > 0L) {
@@ -166,6 +167,8 @@ class PacemakerSynthesizer(
 
                     val clickWritten = track.write(pcm, 0, pcm.size)
                     if (clickWritten <= 0) break
+                    // [P1-15] Align echo-mute window to MODE_STREAM output buffer latency + 35 ms click decay
+                    onTickPlayed(alignedEchoMuteMs)
 
                     var remSilence = (periodSamples - clickWritten).coerceAtLeast(0)
                     var writeFailed = false
@@ -188,12 +191,26 @@ class PacemakerSynthesizer(
                 if (sessionToken.get() == myToken) {
                     cancelVisualBeatTimer()
                 }
-                if (activeTrack === track) activeTrack = null
+                detachActiveTrack(track)
                 runCatching { track.pause() }
                 runCatching { track.flush() }
                 runCatching { track.stop() }
                 runCatching { track.release() }
             }
+        }
+    }
+
+    @Synchronized
+    private fun attachActiveTrack(token: Long, track: AudioTrack): Boolean {
+        if (sessionToken.get() != token) return false
+        activeTrack = track
+        return true
+    }
+
+    @Synchronized
+    private fun detachActiveTrack(track: AudioTrack) {
+        if (activeTrack === track) {
+            activeTrack = null
         }
     }
 

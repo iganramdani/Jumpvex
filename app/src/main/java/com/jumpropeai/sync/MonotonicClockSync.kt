@@ -62,7 +62,12 @@ class MonotonicClockSync {
                     domainOffsetConfidence = 1
                 }
             }
-            imageTimestampNs + cameraDomainOffsetNs
+            val appliedOffsetNs = if (domainOffsetConfidence >= DOMAIN_LOCK_CONFIRM_FRAMES) {
+                cameraDomainOffsetNs
+            } else {
+                0L
+            }
+            imageTimestampNs + appliedOffsetNs
         }
 
         val monotonicNs = if (lastCameraTimestampNs > 0L && candidateNs < lastCameraTimestampNs) {

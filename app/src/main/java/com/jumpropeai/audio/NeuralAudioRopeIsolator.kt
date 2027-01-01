@@ -122,6 +122,7 @@ object NeuralAudioRopeIsolator {
 
         val scratch = subBandScratch.get() ?: SubBandDirectScratch()
         scratch.ensureCapacity(n)
+        try {
         val impBuf = scratch.impBuf
         val whoBuf = scratch.whoBuf
         val outImp = scratch.outImp
@@ -172,6 +173,11 @@ object NeuralAudioRopeIsolator {
             }
         }
         return isolated
+        } finally {
+            if (scratch.capacityFloats > MAX_RETAINED_SCRATCH_FLOATS) {
+                subBandScratch.remove()
+            }
+        }
     }
 
     /**
@@ -243,6 +249,8 @@ object NeuralAudioRopeIsolator {
         val snr = (20.0 * kotlin.math.log10((peak.toDouble() / rms.toDouble()).coerceAtLeast(1.0))).toFloat()
         return if (snr.isFinite()) snr else 0f
     }
+
+    private const val MAX_RETAINED_SCRATCH_FLOATS = 16_384
 
     private fun quickMedian(buf: FloatArray, len: Int): Float {
         if (len <= 0) return 0f
