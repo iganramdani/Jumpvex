@@ -27,7 +27,7 @@ android {
     }
 
     androidResources {
-        noCompress += listOf("task", "tflite", "onnx", "jvxmodel", "jvx8", "jvx9", "jvx10")
+        noCompress += listOf("onnx", "jvxmodel")
     }
 
     packaging {

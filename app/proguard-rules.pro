@@ -3,9 +3,7 @@
 -keep class ai.onnxruntime.** { *; }
 -dontwarn ai.onnxruntime.**
 
-# Keep CameraX & Media3 Transformer reflective hooks
--keep class androidx.camera.** { *; }
--keep class androidx.media3.** { *; }
+# CameraX and Media3 AARs bundle their own official consumer ProGuard rules.
 -dontwarn androidx.media3.**
 
 # Keep Jumpvex data models & enums serialized to SharedPreferences / JSON

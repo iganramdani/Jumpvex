@@ -27,17 +27,18 @@ class ReleasePoseSmokeTest {
         val bmp = Bitmap.createBitmap(256, 256, Bitmap.Config.ARGB_8888)
         val input = FrameInput(1_000_000_000L, 256, 256, 0, false, bmp)
 
-        // 1. Unified RTMPose ONNX + JVX8
+        // 1. Unified RTMPose ONNX + Active Live JVX10 (live_causal_v22.jvxmodel)
         NativeRuntimeGuard.withNativeLock("SMOKE_LIVE_RTMPOSE") {
             RtmPoseOnnxProvider(ctx).use { livePose ->
                 val pf = livePose.detect(input)
                 assertTrue(pf.capabilities.backendName.startsWith("RTMPOSE_"))
             }
         }
-        ctx.assets.open("models/live_causal_v18.jvxmodel").use { stream ->
-            val jvx8 = LiveCausalJvx8Core.fromStream(stream, failLoudOnError = true)
-            assertTrue(jvx8.loadStatus.loaded)
-        }
+        val liveCore = com.jumpropeai.ai.temporal.LiveTemporalLoader.loadBestLiveCore(
+            openAsset = { path -> runCatching { ctx.assets.open(path) }.getOrNull() },
+            failLoudOnError = true
+        )
+        assertTrue(liveCore.loadStatus.loaded)
 
         // 2. Strict Sequential Studio Lifecycle: RTMPose close() BEFORE Studio ONNX open()
         NativeRuntimeGuard.withNativeLock("SMOKE_STUDIO_RTMPOSE") {
@@ -46,9 +47,17 @@ class ReleasePoseSmokeTest {
                 assertTrue(pf.capabilities.backendName.startsWith("RTMPOSE_"))
             }
         }
+        val meta = ctx.assets.open("models/model_meta.json").use {
+            com.jumpropeai.ai.temporal.ModelCalibrationMeta.fromStream(it)
+        }
         NativeRuntimeGuard.withNativeLock("SMOKE_STUDIO_ONNX") {
-            ctx.assets.open("models/studio_temporal_v18.onnx").use { stream ->
-                StudioOnnxTemporalCore.fromStream(stream, failLoudOnError = true).use { onnx ->
+            ctx.assets.open("models/studio_ensemble_v20.onnx").use { stream ->
+                StudioOnnxTemporalCore.fromStreamWithMeta(
+                    stream = stream,
+                    calibrationMeta = meta,
+                    modelId = "studio_ensemble_v20.onnx",
+                    failLoudOnError = true
+                ).use { onnx ->
                     assertTrue(onnx.loadStatus.loaded)
                     val out = onnx.analyzeSequence(
                         List(16) { i -> FeatureFrame(i * 33L, FloatArray(FeatureFrame.NUM_CHANNELS), 120f, 140f, 0.9f, false, true) }

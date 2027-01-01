@@ -88,32 +88,32 @@ class StudioOnnxSchemaHashGuardTest {
     }
 
     @Test
-    fun legacyStudioOnnxV18LoadsWithoutMetaAndRejectsMismatchedHash() {
-        val onnxFile = resolveAsset("models/studio_temporal_v18.onnx")
+    fun activeStudioOnnxV20EnforcesCanonicalSchemaHashAndRejectsMismatch() {
+        val onnxFile = resolveAsset("models/studio_ensemble_v20.onnx")
         val bytes = onnxFile.readBytes()
 
-        // 1. Legacy v18 loads cleanly without model_meta.json even when requireSchemaHashForV20 = true
+        // 1. Active 24-ch Studio ONNX loads cleanly with canonical 24-ch schema hash
         StudioOnnxTemporalCore.fromBytes(
             bytes = bytes,
-            modelId = "studio_temporal_v18.onnx",
+            modelId = "studio_ensemble_v20.onnx",
             failLoudOnError = true,
-            expectedSchemaHex = null,
+            expectedSchemaHex = StudioOnnxTemporalCore.CANONICAL_SCHEMA_HASH_HEX,
             requireSchemaHashForV20 = true
         ).use { core ->
-            assertTrue("Legacy v18 ONNX should load cleanly", core.loadStatus.loaded)
-            assertEquals(FeatureFrame.LEGACY_V18_NUM_CHANNELS, core.inputChannels)
-            assertEquals(StudioOnnxTemporalCore.LEGACY_V18_SCHEMA_HASH_HEX, core.loadStatus.schemaHashHex)
-            assertTrue("Legacy v18 must accept null meta hash", core.matchesSchemaHash(null))
-            assertTrue("Legacy v18 must accept blank meta hash", core.matchesSchemaHash(""))
+            assertTrue("Active v20/v22 Studio ONNX should load cleanly", core.loadStatus.loaded)
+            assertEquals(FeatureFrame.NUM_CHANNELS, core.inputChannels)
+            assertEquals(StudioOnnxTemporalCore.CANONICAL_SCHEMA_HASH_HEX, core.loadStatus.schemaHashHex)
             assertTrue(
-                "Legacy v18 must accept matching 20-ch hash",
-                core.matchesSchemaHash(StudioOnnxTemporalCore.LEGACY_V18_SCHEMA_HASH_HEX)
-            )
-            assertFalse(
-                "Legacy v18 must reject 24-ch canonical hash",
+                "Active 24-ch ONNX must accept matching 24-ch hash",
                 core.matchesSchemaHash(StudioOnnxTemporalCore.CANONICAL_SCHEMA_HASH_HEX)
             )
-            assertFalse("Legacy v18 must reject bogus hash", core.matchesSchemaHash("deadbeefcafebabe"))
+            assertFalse("Active 24-ch ONNX must reject null meta hash", core.matchesSchemaHash(null))
+            assertFalse("Active 24-ch ONNX must reject blank meta hash", core.matchesSchemaHash(""))
+            assertFalse(
+                "Active 24-ch ONNX must reject legacy 20-ch hash",
+                core.matchesSchemaHash(StudioOnnxTemporalCore.LEGACY_V18_SCHEMA_HASH_HEX)
+            )
+            assertFalse("Active 24-ch ONNX must reject bogus hash", core.matchesSchemaHash("deadbeefcafebabe"))
         }
 
         // 2. Supplying a mismatched hash at load time throws IllegalArgumentException in fail-loud mode
@@ -121,9 +121,9 @@ class StudioOnnxSchemaHashGuardTest {
         try {
             StudioOnnxTemporalCore.fromBytes(
                 bytes = bytes,
-                modelId = "studio_temporal_v18.onnx",
+                modelId = "studio_ensemble_v20.onnx",
                 failLoudOnError = true,
-                expectedSchemaHex = StudioOnnxTemporalCore.CANONICAL_SCHEMA_HASH_HEX
+                expectedSchemaHex = StudioOnnxTemporalCore.LEGACY_V18_SCHEMA_HASH_HEX
             ).close()
         } catch (_: IllegalArgumentException) {
             threw = true
@@ -133,7 +133,7 @@ class StudioOnnxSchemaHashGuardTest {
         // 3. In release mode (failLoudOnError = false), mismatch returns cleanly unloaded core
         val rejected = StudioOnnxTemporalCore.fromBytes(
             bytes = bytes,
-            modelId = "studio_temporal_v18.onnx",
+            modelId = "studio_ensemble_v20.onnx",
             failLoudOnError = false,
             expectedSchemaHex = "deadbeefcafebabe"
         )

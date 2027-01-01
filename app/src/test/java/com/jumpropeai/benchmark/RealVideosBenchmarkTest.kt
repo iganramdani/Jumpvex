@@ -315,13 +315,18 @@ class RealVideosBenchmarkTest {
         ).firstOrNull { it.exists() }
         assertTrue("training/dataset/features_v18.jvxbin must exist for CI benchmark", binFile != null)
 
-        val jvx8File = listOf(
-            File("src/main/assets/models/live_causal_v18.jvxmodel"),
-            File("app/src/main/assets/models/live_causal_v18.jvxmodel")
-        ).first { it.exists() }
+        val liveCore = com.jumpropeai.ai.temporal.LiveTemporalLoader.loadBestLiveCore(
+            openAsset = { rel ->
+                listOf(
+                    File("src/main/assets/$rel"),
+                    File("app/src/main/assets/$rel")
+                ).firstOrNull { it.exists() }?.inputStream()
+            },
+            failLoudOnError = true
+        )
         val onnxFile = listOf(
-            File("src/main/assets/models/studio_temporal_v18.onnx"),
-            File("app/src/main/assets/models/studio_temporal_v18.onnx")
+            File("src/main/assets/models/studio_ensemble_v20.onnx"),
+            File("app/src/main/assets/models/studio_ensemble_v20.onnx")
         ).first { it.exists() }
 
         val bytes = binFile!!.readBytes()
@@ -340,7 +345,6 @@ class RealVideosBenchmarkTest {
         assertTrue("Channel count/schema mismatch: nCh=$nCh", isCurrentFixture || isLegacyV18Fixture)
         assertTrue("Expected at least 64 videos in features_v18.jvxbin, got $nRec", nRec >= 64)
 
-        val liveCore = com.jumpropeai.ai.temporal.LiveCausalJvx8Core.fromBytes(jvx8File.readBytes(), failLoudOnError = true)
         val liveStd = com.jumpropeai.ai.decoder.StandardSkipDecoder()
         val studioStd = com.jumpropeai.ai.decoder.StandardSkipDecoder()
 
@@ -350,7 +354,12 @@ class RealVideosBenchmarkTest {
         var totalFrames = 0L
         var liveNs = 0L
 
-        com.jumpropeai.ai.temporal.StudioOnnxTemporalCore.fromBytes(onnxFile.readBytes(), failLoudOnError = true).use { studioCore ->
+        com.jumpropeai.ai.temporal.StudioOnnxTemporalCore.fromBytes(
+            bytes = onnxFile.readBytes(),
+            modelId = "studio_ensemble_v20.onnx",
+            failLoudOnError = true,
+            expectedSchemaHex = com.jumpropeai.ai.temporal.StudioOnnxTemporalCore.CANONICAL_SCHEMA_HASH_HEX
+        ).use { studioCore ->
             for (v in 0 until nRec) {
                 val nameLen = bb.short.toInt() and 0xFFFF
                 val nameBytes = ByteArray(nameLen).also { bb.get(it) }
@@ -374,7 +383,7 @@ class RealVideosBenchmarkTest {
                 liveStd.reset()
                 var liveCount = 0
                 for (f in frames) {
-                    val out = liveCore.step(f)
+                    val out = liveCore.step(f) ?: continue
                     val ev = liveStd.processFrame(f, out)
                     if (ev != null && !ev.isTrip) liveCount++
                 }

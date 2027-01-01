@@ -110,7 +110,7 @@ class SidecarAndGpuBlacklistTest {
 
     @Test
     fun reusableStudioOnnxCoreProducesIdenticalResultsAndTracksCloseState() {
-        val onnxFile = resolveAsset("models/studio_temporal_v18.onnx")
+        val onnxFile = resolveAsset("models/studio_ensemble_v20.onnx")
         val frames = List(60) { i ->
             FeatureFrame(
                 timestampMs = i * 33L,
@@ -122,7 +122,12 @@ class SidecarAndGpuBlacklistTest {
                 isFrontFacing = true
             )
         }
-        val core = StudioOnnxTemporalCore.fromBytes(onnxFile.readBytes(), failLoudOnError = true)
+        val core = StudioOnnxTemporalCore.fromBytes(
+            bytes = onnxFile.readBytes(),
+            modelId = "studio_ensemble_v20.onnx",
+            failLoudOnError = true,
+            expectedSchemaHex = StudioOnnxTemporalCore.CANONICAL_SCHEMA_HASH_HEX
+        )
         assertFalse(core.isClosed)
 
         val run1 = core.analyzeSequence(frames)

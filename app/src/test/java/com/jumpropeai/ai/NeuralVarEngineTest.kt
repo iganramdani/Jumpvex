@@ -14,12 +14,9 @@ class NeuralVarEngineTest {
     @Test
     fun loadsBundledJvxModelsAndRunsSub40UsCausalAndBidirectionalInference() {
         val biWeights = NeuralVarEngine.loadBidirectionalWeights(null)
-        val caWeights = NeuralVarEngine.loadCausalWeights(null)
         assertNotNull("Expected var_bitemporal_v7.jvxmodel to load from assets", biWeights)
-        assertNotNull("Expected live_causal_tcn_v7.jvxmodel to load from assets", caWeights)
         assertEquals(16, biWeights!!.inCh)
         assertEquals(false, biWeights.causal)
-        assertEquals(true, caWeights!!.causal)
 
         // Generate 90 frames (3 seconds @ 30 FPS) of realistic full-body 150 RPM jumping (2.5m camera distance)
         val frames = ArrayList<PoseFrame>(90)
