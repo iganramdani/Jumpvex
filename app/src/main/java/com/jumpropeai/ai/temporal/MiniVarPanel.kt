@@ -101,8 +101,12 @@ class MiniVarEvidenceCollector(
         }
     }
 
+    private var lastPendingScaleConf = 0f
+
     /**
-     * Evaluates whether a frame with a valid wrist should capture a crop and records scale confidence.
+     * Evaluates whether a frame with a valid wrist should capture a crop without polluting
+     * `sumScaleConf`/`scaleConfCount` on skipped frames. Scale confidence is recorded strictly
+     * when a crop is actually committed via [commitCapturedCrop] or [commitSecondaryWristCrop].
      * Returns bucket index (`>= 0`) for time-bucket mode, [CAPTURE_STRIDE] for legacy stride mode,
      * or [CAPTURE_SKIP] if no crop should be captured on this frame.
      */
@@ -116,9 +120,7 @@ class MiniVarEvidenceCollector(
         val bucketIdx = bucketIndexFor(frameTimestampMs)
         return synchronized(lock) {
             observedActiveFrames++
-            sumScaleConf += scaleConf
-            scaleConfCount++
-            if (cropsRgbU8.size >= safeMaxCrops) {
+            val token = if (cropsRgbU8.size >= safeMaxCrops) {
                 CAPTURE_SKIP
             } else if (bucketIdx >= 0) {
                 if (!filledBuckets[bucketIdx]) bucketIdx else CAPTURE_SKIP
@@ -126,10 +128,18 @@ class MiniVarEvidenceCollector(
                 val strideHit = observedActiveFrames == 1 || (observedActiveFrames % safeSampleStride) == 0
                 if (strideHit) CAPTURE_STRIDE else CAPTURE_SKIP
             }
+            if (token != CAPTURE_SKIP) {
+                lastPendingScaleConf = scaleConf
+            }
+            token
         }
     }
 
-    internal fun commitCapturedCrop(captureToken: Int, patch: ByteArray): Boolean {
+    internal fun commitCapturedCrop(
+        captureToken: Int,
+        patch: ByteArray,
+        scaleConf: Float = Float.NaN
+    ): Boolean {
         if (captureToken == CAPTURE_SKIP) return false
         return synchronized(lock) {
             if (cropsRgbU8.size >= safeMaxCrops) return false
@@ -138,6 +148,23 @@ class MiniVarEvidenceCollector(
                 filledBuckets[captureToken] = true
             }
             cropsRgbU8.add(patch)
+            val effectiveScale = if (scaleConf.isFinite()) scaleConf else lastPendingScaleConf
+            if (effectiveScale.isFinite()) {
+                sumScaleConf += effectiveScale
+                scaleConfCount++
+            }
+            true
+        }
+    }
+
+    internal fun commitSecondaryWristCrop(patch: ByteArray, scaleConf: Float): Boolean {
+        return synchronized(lock) {
+            if (cropsRgbU8.size >= safeMaxCrops) return false
+            cropsRgbU8.add(patch)
+            if (scaleConf.isFinite()) {
+                sumScaleConf += scaleConf
+                scaleConfCount++
+            }
             true
         }
     }
@@ -151,24 +178,55 @@ class MiniVarEvidenceCollector(
         if (unrotatedBmp == null || unrotatedBmp.isRecycled) return
         val wBmp = unrotatedBmp.width
         val hBmp = unrotatedBmp.height
-        if (wBmp < 32 || hBmp < 32) return
+        if (wBmp < 64 || hBmp < 64) return
 
         val lSh = poseFrame.landmarks[BodyLandmark.LEFT_SHOULDER]
         val rSh = poseFrame.landmarks[BodyLandmark.RIGHT_SHOULDER]
         val lHip = poseFrame.landmarks[BodyLandmark.LEFT_HIP]
         val rHip = poseFrame.landmarks[BodyLandmark.RIGHT_HIP]
+        val lEl = poseFrame.landmarks[BodyLandmark.LEFT_ELBOW]
+        val rEl = poseFrame.landmarks[BodyLandmark.RIGHT_ELBOW]
         val lWr = poseFrame.landmarks[BodyLandmark.LEFT_WRIST]
         val rWr = poseFrame.landmarks[BodyLandmark.RIGHT_WRIST]
 
-        val validLWr = lWr?.takeIf { it.x.isFinite() && it.y.isFinite() && it.confidence.isFinite() }
-        val validRWr = rWr?.takeIf { it.x.isFinite() && it.y.isFinite() && it.confidence.isFinite() }
-        val bestWrist = when {
-            validLWr != null && validRWr != null -> if (validLWr.confidence >= validRWr.confidence) validLWr else validRWr
-            validLWr != null -> validLWr
-            validRWr != null -> validRWr
-            else -> null
-        } ?: return
-        if (!(bestWrist.confidence >= MIN_WRIST_CONFIDENCE)) return
+        val validLWr = lWr?.takeIf {
+            it.x.isFinite() && it.y.isFinite() && it.confidence.isFinite() && it.confidence >= MIN_WRIST_CONFIDENCE
+        }
+        val validRWr = rWr?.takeIf {
+            it.x.isFinite() && it.y.isFinite() && it.confidence.isFinite() && it.confidence >= MIN_WRIST_CONFIDENCE
+        }
+        val primaryWrist: com.jumpropeai.ai.LandmarkPoint
+        val primaryElbow: com.jumpropeai.ai.LandmarkPoint?
+        val secondaryWrist: com.jumpropeai.ai.LandmarkPoint?
+        val secondaryElbow: com.jumpropeai.ai.LandmarkPoint?
+        when {
+            validLWr != null && validRWr != null -> {
+                if (validLWr.confidence >= validRWr.confidence) {
+                    primaryWrist = validLWr
+                    primaryElbow = lEl
+                    secondaryWrist = validRWr
+                    secondaryElbow = rEl
+                } else {
+                    primaryWrist = validRWr
+                    primaryElbow = rEl
+                    secondaryWrist = validLWr
+                    secondaryElbow = lEl
+                }
+            }
+            validLWr != null -> {
+                primaryWrist = validLWr
+                primaryElbow = lEl
+                secondaryWrist = null
+                secondaryElbow = null
+            }
+            validRWr != null -> {
+                primaryWrist = validRWr
+                primaryElbow = rEl
+                secondaryWrist = null
+                secondaryElbow = null
+            }
+            else -> return
+        }
 
         val effW = max(1, poseFrame.imageWidth).toFloat()
         val effH = max(1, poseFrame.imageHeight).toFloat()
@@ -179,7 +237,8 @@ class MiniVarEvidenceCollector(
         val torsoPx = estimateTorsoPx(lSh, rSh, lHip, rHip, effW, effH)
         val scaleToBmp = min(rawUprightW / effW, rawUprightH / effH).coerceAtLeast(0.25f)
         val torsoPxInBmp = torsoPx * scaleToBmp
-        val sidePx = (torsoPxInBmp * 0.42f).coerceIn(24f, min(wBmp, hBmp) * 0.45f)
+        val maxSide = (min(wBmp, hBmp) * 0.45f).coerceAtLeast(36f)
+        val sidePx = (torsoPxInBmp * 0.55f).coerceIn(36f, maxSide)
         val scaleConf = computeResolutionAwareEyeScaleConfidence(
             torsoPx = torsoPxInBmp,
             frameHeightPx = rawUprightH,
@@ -190,13 +249,12 @@ class MiniVarEvidenceCollector(
 
         val captureToken = evaluateCaptureAndRecordScale(
             frameTimestampMs = frameTimestampMs,
-            wristConfidence = bestWrist.confidence,
+            wristConfidence = primaryWrist.confidence,
             scaleConf = scaleConf
         )
         if (captureToken == CAPTURE_SKIP) return
 
-        val normX = (bestWrist.x / effW).coerceIn(0f, 1f)
-        val normY = (bestWrist.y / effH).coerceIn(0f, 1f)
+        val (normX, normY) = computeShiftedWristNorm(primaryWrist, primaryElbow, effW, effH)
         val (rawX, rawY) = mapUprightNormToRawBitmap(normX, normY, wBmp, hBmp, rotationDegrees)
 
         val patch = cropSquareRgbU8(
@@ -208,7 +266,22 @@ class MiniVarEvidenceCollector(
             rotationDegrees = rotationDegrees
         ) ?: return
 
-        commitCapturedCrop(captureToken, patch)
+        val primaryCommitted = commitCapturedCrop(captureToken, patch, scaleConf)
+        if (primaryCommitted && secondaryWrist != null && needsMoreCrops()) {
+            val (secNormX, secNormY) = computeShiftedWristNorm(secondaryWrist, secondaryElbow, effW, effH)
+            val (secRawX, secRawY) = mapUprightNormToRawBitmap(secNormX, secNormY, wBmp, hBmp, rotationDegrees)
+            val secPatch = cropSquareRgbU8(
+                bmp = unrotatedBmp,
+                cx = secRawX,
+                cy = secRawY,
+                sidePx = sidePx,
+                outSize = CROP_SIZE,
+                rotationDegrees = rotationDegrees
+            )
+            if (secPatch != null) {
+                commitSecondaryWristCrop(secPatch, scaleConf)
+            }
+        }
     }
 
     fun observeAudioSamples16k(pcm16k: FloatArray?, hadAudioTrack: Boolean) {
@@ -258,9 +331,32 @@ class MiniVarEvidenceCollector(
         const val CROP_SIZE = 96
         const val MAX_WRIST_CROPS = 100
         const val DEFAULT_SAMPLE_STRIDE_FRAMES = 6
-        const val MIN_WRIST_CONFIDENCE = 0.35f
+        const val MIN_WRIST_CONFIDENCE = 0.25f
+        const val MIN_ELBOW_CONFIDENCE_FOR_SHIFT = 0.15f
+        const val FOREARM_SHIFT_RATIO = 0.15f
         internal const val CAPTURE_SKIP = -1
         internal const val CAPTURE_STRIDE = -2
+
+        internal fun computeShiftedWristNorm(
+            wrist: com.jumpropeai.ai.LandmarkPoint,
+            elbow: com.jumpropeai.ai.LandmarkPoint?,
+            effW: Float,
+            effH: Float
+        ): Pair<Float, Float> {
+            var cx = wrist.x
+            var cy = wrist.y
+            val validElbow = elbow?.takeIf {
+                it.x.isFinite() && it.y.isFinite() && it.confidence.isFinite() &&
+                    it.confidence >= MIN_ELBOW_CONFIDENCE_FOR_SHIFT
+            }
+            if (validElbow != null) {
+                cx += FOREARM_SHIFT_RATIO * (wrist.x - validElbow.x)
+                cy += FOREARM_SHIFT_RATIO * (wrist.y - validElbow.y)
+            }
+            val safeW = max(1f, effW)
+            val safeH = max(1f, effH)
+            return Pair((cx / safeW).coerceIn(0f, 1f), (cy / safeH).coerceIn(0f, 1f))
+        }
 
         const val AUDIO_SR = 16000
         const val AUDIO_WINDOW_SAMPLES = 32000 // 2.0s matching jgt_referee3_audio_whip.py
@@ -865,7 +961,9 @@ object MiniVarDecisionGate {
  * Sidecar Fast-Path preserves Mini-VAR verdicts without decoding video bitmaps again.
  */
 object MiniVarCacheStore {
-    private const val CACHE_VERSION = 2
+    private const val CACHE_VERSION = 3
+    internal const val ACTIVE_REF2_VERSION = "v4_emov2_5m_fp32_shield015"
+    internal const val ACTIVE_CEYES_FORMULA_VERSION = "ceyes_v2_python_parity"
 
     fun cacheFileForVideo(directory: File, videoFileName: String): File {
         val cleanName = File(videoFileName).name
@@ -891,6 +989,8 @@ object MiniVarCacheStore {
             }
             if (map["version"]?.toIntOrNull() != CACHE_VERSION) return@runCatching false
             if (map["schema"] != currentSchemaHex()) return@runCatching false
+            if (map["ref2Version"] != ACTIVE_REF2_VERSION) return@runCatching false
+            if (map["cEyesFormulaVersion"] != ACTIVE_CEYES_FORMULA_VERSION) return@runCatching false
             val storedFp = VideoContentFingerprint(
                 fileSizeBytes = map["fpSize"]?.toLongOrNull() ?: 0L,
                 durationMs = map["fpDur"]?.toLongOrNull() ?: 0L,
@@ -917,6 +1017,8 @@ object MiniVarCacheStore {
             val content = buildString {
                 append("version=").append(CACHE_VERSION).append('\n')
                 append("schema=").append(currentSchemaHex()).append('\n')
+                append("ref2Version=").append(ACTIVE_REF2_VERSION).append('\n')
+                append("cEyesFormulaVersion=").append(ACTIVE_CEYES_FORMULA_VERSION).append('\n')
                 append("fpSize=").append(fingerprint.fileSizeBytes).append('\n')
                 append("fpDur=").append(fingerprint.durationMs).append('\n')
                 append("fpHash=").append(fingerprint.sampleHash64).append('\n')
@@ -970,6 +1072,8 @@ object MiniVarCacheStore {
             }
             if (map["version"]?.toIntOrNull() != CACHE_VERSION) return@runCatching null
             if (map["schema"] != currentSchemaHex()) return@runCatching null
+            if (map["ref2Version"] != ACTIVE_REF2_VERSION) return@runCatching null
+            if (map["cEyesFormulaVersion"] != ACTIVE_CEYES_FORMULA_VERSION) return@runCatching null
             val storedFp = VideoContentFingerprint(
                 fileSizeBytes = map["fpSize"]?.toLongOrNull() ?: 0L,
                 durationMs = map["fpDur"]?.toLongOrNull() ?: 0L,

@@ -705,7 +705,6 @@ class VideoJumpAnalyzer(private val context: Context) {
         val fusionEngine = FusionEngine()
         val kineticTrickCoach = KineticTrickCoach()
         val opticalRopeTracker = OpticalRopeTracker()
-        val signalExtractorV18 = KinematicSignalExtractor()
         val liveJvx8Core: TemporalCore = LiveTemporalLoader.loadBestLiveCore(
             openAsset = { path -> runCatching { context.assets.open(path) }.getOrNull() },
             failLoudOnError = false
@@ -937,12 +936,18 @@ class VideoJumpAnalyzer(private val context: Context) {
                 intraOpThreads = ortIntraThreads.coerceIn(1, 2)
             )
             isHalpe26Pipeline = rtmPoseProvider.isAvailable() && rtmPoseProvider.isHalpe26Mode
+            val signalExtractorV18 = KinematicSignalExtractor(useHalpe26 = isHalpe26Pipeline)
             val activePoseProvider: PoseProvider = rtmPoseProvider.also {
                 poseProvider = it
             }
             val halpe26StateBuf = if (isHalpe26Pipeline) JumpvexNativeBridge.allocateHalpe26StateDirect() else null
             val halpe26InBuf = if (isHalpe26Pipeline) JumpvexNativeBridge.allocateHalpe26InputDirect() else null
             val halpe26OutBuf = if (isHalpe26Pipeline) JumpvexNativeBridge.allocateHalpe26OutputDirect() else null
+            val halpe26DropoutScratch = if (isHalpe26Pipeline) {
+                FloatArray(JumpvexNativeBridge.POSE_ROI_KEYPOINTS_FLOATS)
+            } else {
+                null
+            }
             resolvedCaps = activePoseProvider.capabilities
             videoLogger = if (enableDebugLog) {
                 SessionDiagnosticLogger().also {
@@ -1115,17 +1120,27 @@ class VideoJumpAnalyzer(private val context: Context) {
                     0f
                 }
                 val featV18 = if (isHalpe26Pipeline &&
-                    halpe26KeypointsXyc != null &&
                     halpe26StateBuf != null &&
                     halpe26InBuf != null &&
-                    halpe26OutBuf != null
+                    halpe26OutBuf != null &&
+                    halpe26DropoutScratch != null
                 ) {
+                    val activeKpts = if (halpe26KeypointsXyc != null && halpe26PresentMask != 0) {
+                        halpe26KeypointsXyc
+                    } else {
+                        halpe26DropoutScratch
+                    }
+                    val activeMask = if (halpe26KeypointsXyc != null && halpe26PresentMask != 0) {
+                        halpe26PresentMask
+                    } else {
+                        0
+                    }
                     extractHalpe26FeatureFrame(
                         timestampMs = currentMs,
                         imageWidth = effW,
                         imageHeight = effH,
-                        keypointsXyc = halpe26KeypointsXyc,
-                        presentMask = halpe26PresentMask,
+                        keypointsXyc = activeKpts,
+                        presentMask = activeMask,
                         audioHpssWhipFlux = audioWhipNow,
                         audioLocalMadZ = (audioWhipNow * 2.5f).coerceIn(0f, 6f),
                         opticalKneeAnkleEnergy = 0f,
@@ -2027,8 +2042,12 @@ class VideoJumpAnalyzer(private val context: Context) {
                                                                     recH26Mask = mask
                                                                 }
                                                             }
-                                                            if (!isWarmupFrame && !effectiveShuffle && decision == GateDecision.ACTIVE) {
-                                                                val eyeBmp = if (ref2W > 0 && ref2H > 0 && miniVarCollector.wantsCropAt(currentMs)) {
+                                                            if (!isWarmupFrame &&
+                                                                !effectiveShuffle &&
+                                                                decision == GateDecision.ACTIVE &&
+                                                                miniVarCollector.wantsCropAt(currentMs)
+                                                            ) {
+                                                                val eyeBmp = if (ref2W > 0 && ref2H > 0) {
                                                                     val rPixels = ref2W * ref2H
                                                                     val rArgb = ref2ArgbScratch?.takeIf { it.size >= rPixels }
                                                                         ?: IntArray(rPixels).also { ref2ArgbScratch = it }
@@ -2617,8 +2636,8 @@ class VideoJumpAnalyzer(private val context: Context) {
                                                     } else {
                                                         0
                                                     }
-                                                    if (!effectiveShuffle) {
-                                                        val eyeBmp = if (slot.ref2W > 0 && slot.ref2H > 0 && miniVarCollector.wantsCropAt(slot.currentMs)) {
+                                                    if (!effectiveShuffle && miniVarCollector.wantsCropAt(slot.currentMs)) {
+                                                        val eyeBmp = if (slot.ref2W > 0 && slot.ref2H > 0) {
                                                             val rPixels = slot.ref2W * slot.ref2H
                                                             val rArgb = sharedRef2ArgbScratch?.takeIf { it.size >= rPixels }
                                                                 ?: IntArray(rPixels).also { sharedRef2ArgbScratch = it }
@@ -3997,13 +4016,13 @@ class VideoJumpAnalyzer(private val context: Context) {
     }
 
     /**
-     * Downsample step keeping short edge >= 360px for Referee 2 Eyes wrist crops
-     * (at most 16 active frames per video), preventing blurry 180x320 upscaling and preserving
-     * full `cEyes` authority on standard 720p/1080p clips.
+     * Downsample step keeping short edge >= 540px for Referee 2 Eyes wrist crops
+     * (at most 100 active crop frames per video), jumping wrist crop resolution 1.5x-2x on
+     * 720p/1080p clips and preserving full `cEyes` authority (`[0.65, 1.00]`).
      */
     private fun computeRef2EyeDownsampleStep(imgW: Int, imgH: Int): Int {
         val minSide = minOf(imgW, imgH)
-        return maxOf(1, minSide / 360)
+        return maxOf(1, minSide / 540)
     }
 
     /**
