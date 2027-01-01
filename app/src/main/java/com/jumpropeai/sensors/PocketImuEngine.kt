@@ -294,6 +294,13 @@ class PocketImuEngine {
         lastVerticalVelocityMs = verticalVelocityMs
         lastVerticalJerkMs3 = verticalJerkMs3
 
+        if (lastJumpMs > 0L && timestampMs < lastJumpMs) {
+            lastJumpMs = -10_000L
+            inFreeFall = false
+            freeFallStartMs = -1L
+            pendingGctMs = 0L
+        }
+
         if (!inFreeFall) {
             if (smoothedVert <= FREEFALL_ENTER_MS2 && (timestampMs - lastJumpMs) >= REFRACTORY_MS) {
                 inFreeFall = true
@@ -418,7 +425,7 @@ class PocketImuEngine {
                     sensorManager.registerListener(this, it, safeRateUs, handler)
                 }
                 sensorManager.registerListener(this, mainSensor, safeRateUs, handler)
-            } catch (_: SecurityException) {
+            } catch (_: Throwable) {
                 false
             }
             if (!mainRegistered) {
@@ -428,22 +435,33 @@ class PocketImuEngine {
                 runCatching { sensorManager?.unregisterListener(this) }
                 sensorHandler = null
                 thread.quitSafely()
+                if (Thread.currentThread() !== thread) {
+                    runCatching { thread.join(200L) }
+                }
                 sensorThread = null
                 return false
             }
             return true
         }
 
-        @Synchronized
         fun stop() {
-            if (!isRunning) return
-            isRunning = false
-            hasActiveGravitySensor = false
-            hasActiveRotationSensor = false
-            runCatching { sensorManager?.unregisterListener(this) }
-            sensorHandler = null
-            sensorThread?.quitSafely()
-            sensorThread = null
+            val threadToJoin: HandlerThread?
+            synchronized(this) {
+                if (!isRunning && sensorThread == null) return
+                isRunning = false
+                hasActiveGravitySensor = false
+                hasActiveRotationSensor = false
+                runCatching { sensorManager?.unregisterListener(this) }
+                sensorHandler = null
+                threadToJoin = sensorThread
+                sensorThread = null
+            }
+            if (threadToJoin != null) {
+                runCatching { threadToJoin.quitSafely() }
+                if (Thread.currentThread() !== threadToJoin) {
+                    runCatching { threadToJoin.join(200L) }
+                }
+            }
         }
 
         override fun onSensorChanged(event: SensorEvent) {

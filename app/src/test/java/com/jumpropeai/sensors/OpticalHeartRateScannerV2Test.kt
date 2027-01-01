@@ -168,4 +168,70 @@ class OpticalHeartRateScannerV2Test {
         assertTrue(scanner.isHrr60Complete)
         assertEquals(0, scanner.hrr60DropBpm)
     }
+
+    @Test
+    fun p1_16_highBpm160WithDicroticNotchAt150msStillLocksWithoutStarvingLastPeak() {
+        val scanner = OpticalHeartRateScanner()
+        // 160 BPM -> period = 375 ms; secondary dicrotic notch at +150 ms (< MIN_IBI_MS)
+        // Before P1-16 fix, the dicrotic notch overwrote lastPeakMs at +150 ms, leaving the next
+        // systolic peak only 225 ms later (< MIN_IBI_MS), permanently starving BPM updates.
+        val periodMs = 375.0
+        var snap = HeartRateScanSnapshot()
+        for (frame in 0 until 360) {
+            val tMs = frame * 25L // 40 Hz sampling resolves both 375 ms systolic and +150 ms notch clearly
+            val phaseMs = tMs % periodMs
+            val sysDist = phaseMs - 60.0
+            val notchDist = phaseMs - 210.0 // +150 ms after systolic peak
+            val systolic = 14.0 * kotlin.math.exp(-(sysDist * sysDist) / (2.0 * 24.0 * 24.0))
+            val dicrotic = 5.5 * kotlin.math.exp(-(notchDist * notchDist) / (2.0 * 20.0 * 20.0))
+            val pulse = (systolic + dicrotic).toFloat()
+            snap = scanner.processOpticalSample(
+                meanRed = 195f + pulse,
+                meanGreen = 60f,
+                timestampMs = tMs
+            )
+        }
+        assertTrue("160 BPM with dicrotic notch must detect finger", snap.isFingerDetected)
+        assertTrue(
+            "160 BPM with +150 ms dicrotic notch must lock ~160 BPM (145..175), got ${snap.currentBpm}",
+            snap.currentBpm in 145..175
+        )
+    }
+
+    @Test
+    fun p1_17_pocketImuBackwardTimestampRecoversCleanlyWithoutLockout() {
+        val engine = PocketImuEngine()
+        engine.updateGravity(0f, 9.81f, 0f)
+
+        fun simulateJump(startMs: Long): PocketJumpEvent? {
+            var t = startMs
+            // Calm baseline (50 ms)
+            repeat(5) {
+                engine.processLinearAcceleration(0f, 0f, 0f, t)
+                t += 10L
+            }
+            // Free-fall phase (200 ms)
+            repeat(20) {
+                engine.processLinearAcceleration(0f, -8.5f, 0f, t)
+                t += 10L
+            }
+            // Landing impulse phase (60 ms)
+            var event: PocketJumpEvent? = null
+            repeat(6) {
+                val res = engine.processLinearAcceleration(0f, 18.0f, 0f, t)
+                if (res != null) event = res
+                t += 10L
+            }
+            return event
+        }
+
+        val jump1 = simulateJump(5_000L)
+        assertTrue("Initial jump at t=5000ms must be detected", jump1 != null)
+        assertEquals(1, engine.totalJumps)
+
+        // Simulate backward clock jump (t = 1000 ms < lastJumpMs ~ 5260 ms)
+        val jump2 = simulateJump(1_000L)
+        assertTrue("Post-backward-timestamp jump at t=1000ms must recover cleanly", jump2 != null)
+        assertEquals(2, engine.totalJumps)
+    }
 }

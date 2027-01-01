@@ -353,33 +353,42 @@ class OpticalHeartRateScanner {
             val subFramePeakMs = basePeakMs + deltaFrames * dtSpanMs
 
             val filterSettled = waveCount >= 30
-            if (filterSettled && sqiAcceptable && lastPeakMs.isFinite()) {
-                val ibi = subFramePeakMs - lastPeakMs
-                if (ibi.isFinite() && ibi in MIN_IBI_MS..MAX_IBI_MS) {
-                    val medianIbi = computeMedianIbi()
-                    // Reject motion-artifact outliers (>35% sudden jump from rolling median)
-                    val isPlausible = medianIbi <= 0.0 || abs(ibi - medianIbi) <= medianIbi * 0.35
-                    if (isPlausible) {
-                        ibiRing[ibiHead] = ibi
-                        ibiHead = (ibiHead + 1) % IBI_BUF_SIZE
-                        if (ibiCount < IBI_BUF_SIZE) ibiCount++
-                        lastIbiMs = ibi
+            var shouldUpdateLastPeak = false
+            if (filterSettled && sqiAcceptable && subFramePeakMs.isFinite()) {
+                if (!lastPeakMs.isFinite()) {
+                    shouldUpdateLastPeak = true
+                } else {
+                    val ibi = subFramePeakMs - lastPeakMs
+                    if (ibi.isFinite() && ibi > MAX_IBI_MS) {
+                        // Re-anchor after a long pause / missed beats
+                        shouldUpdateLastPeak = true
+                    } else if (ibi.isFinite() && ibi in MIN_IBI_MS..MAX_IBI_MS) {
+                        val medianIbi = computeMedianIbi()
+                        // Reject motion-artifact outliers (>35% sudden jump from rolling median)
+                        val isPlausible = medianIbi <= 0.0 || abs(ibi - medianIbi) <= medianIbi * 0.35
+                        if (isPlausible) {
+                            ibiRing[ibiHead] = ibi
+                            ibiHead = (ibiHead + 1) % IBI_BUF_SIZE
+                            if (ibiCount < IBI_BUF_SIZE) ibiCount++
+                            lastIbiMs = ibi
+                            shouldUpdateLastPeak = true
 
-                        val cleanMedian = computeMedianIbi()
-                        if (cleanMedian > 0.0) {
-                            latestBpm = (60_000.0 / cleanMedian).roundToInt().coerceIn(45, 220)
-                            if (latestBpm > peakBpm) peakBpm = latestBpm
-                            if (initialStableBpm == 0 && ibiCount >= 4) {
-                                initialStableBpm = latestBpm
-                            }
-                            if (isHrr60Active && hasSqiWindow) {
-                                updateHrr60(latestBpm, timestampMs, autocorrelationSqi)
+                            val cleanMedian = computeMedianIbi()
+                            if (cleanMedian > 0.0) {
+                                latestBpm = (60_000.0 / cleanMedian).roundToInt().coerceIn(45, 220)
+                                if (latestBpm > peakBpm) peakBpm = latestBpm
+                                if (initialStableBpm == 0 && ibiCount >= 4) {
+                                    initialStableBpm = latestBpm
+                                }
+                                if (isHrr60Active && hasSqiWindow) {
+                                    updateHrr60(latestBpm, timestampMs, autocorrelationSqi)
+                                }
                             }
                         }
                     }
                 }
             }
-            if (filterSettled && sqiAcceptable && subFramePeakMs.isFinite()) {
+            if (shouldUpdateLastPeak) {
                 lastPeakMs = subFramePeakMs
             }
         }
