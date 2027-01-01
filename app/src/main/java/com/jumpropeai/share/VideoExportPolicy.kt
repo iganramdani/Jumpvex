@@ -187,10 +187,12 @@ object VideoExportPolicy {
             return makeEven(preset.shortEdgePx) to makeEven(preset.maxLongEdgePx)
         }
         val srcShort = minOf(sourceW, sourceH)
-        if (srcShort <= preset.shortEdgePx) {
-            return makeEven(sourceW) to makeEven(sourceH)
-        }
-        val scale = preset.shortEdgePx.toFloat() / srcShort.toFloat()
+        val srcLong = maxOf(sourceW, sourceH)
+        val scale = minOf(
+            1f,
+            preset.shortEdgePx.toFloat() / srcShort.toFloat(),
+            preset.maxLongEdgePx.toFloat() / srcLong.toFloat()
+        )
         val outW = makeEven((sourceW * scale).roundToInt())
         val outH = makeEven((sourceH * scale).roundToInt())
         return outW to outH

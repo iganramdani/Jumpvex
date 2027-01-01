@@ -55,6 +55,7 @@ import com.jumpropeai.video.VideoTelemetryEvent
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -171,6 +172,18 @@ object VideoWatermarkExporter {
         return false
     }
 
+    private val cleanupExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "JumpvexExportCleanup").apply { isDaemon = true }
+    }
+
+    private fun deleteFileAsync(file: File) {
+        runCatching {
+            cleanupExecutor.execute {
+                runCatching { if (file.exists()) file.delete() }
+            }
+        }
+    }
+
     @OptIn(UnstableApi::class)
     fun exportDynamicTelemetryVideo(
         context: Context,
@@ -187,12 +200,15 @@ object VideoWatermarkExporter {
         onSuccess: (File, Boolean) -> Unit,
         onError: (String) -> Unit
     ): ExportHandle {
+        val appContext = context.applicationContext
         val handle = ExportHandle()
         handle.scope.launch {
         try {
-        withContext(Dispatchers.IO) { SessionDiagnosticLogger.pruneStaleSharedCache(context) }
+        val outDir = withContext(Dispatchers.IO) {
+            SessionDiagnosticLogger.pruneStaleSharedCache(appContext)
+            File(appContext.cacheDir, "shared_cards").apply { mkdirs() }
+        }
         val mainHandler = Handler(Looper.getMainLooper())
-        val outDir = File(context.cacheDir, "shared_cards").apply { mkdirs() }
         val modeSlug = when (exportConfig.visualMode) {
             ExportVisualMode.VIDEO_CLEAN -> "LiveHUD"
             ExportVisualMode.VIDEO_FULL_POSE -> "PoseHUD"
@@ -214,7 +230,7 @@ object VideoWatermarkExporter {
         val trimSlug = if (trimWindow != null) "_Trim" else ""
         val outFile = File(outDir, "Jumpvex_${modeSlug}_${resTag}${trimSlug}_${System.currentTimeMillis()}.mp4")
 
-        val fallbackSize = withContext(Dispatchers.IO) { readVideoDisplaySize(context, sourceVideoUri) }
+        val fallbackSize = withContext(Dispatchers.IO) { readVideoDisplaySize(appContext, sourceVideoUri) }
         val (targetW, targetH) = VideoExportPolicy.computeTargetExportDimensions(
             sourceW = fallbackSize.first,
             sourceH = fallbackSize.second,
@@ -234,7 +250,7 @@ object VideoWatermarkExporter {
             telemetryEvents
         }
         val dynamicOverlay = DynamicTelemetryBitmapOverlay(
-            appContext = context.applicationContext,
+            appContext = appContext,
             session = session,
             events = telemetryEvents,
             hudEvents = hudEvents,
@@ -274,7 +290,7 @@ object VideoWatermarkExporter {
         }
 
         val removeAudio = exportConfig.muteAudio ||
-            withContext(Dispatchers.IO) { !hasMuxableAacAudioTrack(context, sourceVideoUri) }
+            withContext(Dispatchers.IO) { !hasMuxableAacAudioTrack(appContext, sourceVideoUri) }
         val editedMediaItem = EditedMediaItem.Builder(mediaItemBuilder.build())
             .setRemoveAudio(removeAudio)
             .setEffects(effects)
@@ -282,7 +298,7 @@ object VideoWatermarkExporter {
 
         if (handle.cancelled) return@launch
         runTransformerExport(
-            context = context,
+            context = appContext,
             editedMediaItem = editedMediaItem,
             outFile = outFile,
             mainHandler = mainHandler,
@@ -336,16 +352,19 @@ object VideoWatermarkExporter {
         onSuccess: (File, Boolean) -> Unit,
         onError: (String) -> Unit
     ): ExportHandle {
+        val appContext = context.applicationContext
         val handle = ExportHandle()
         handle.scope.launch {
         try {
-        withContext(Dispatchers.IO) { SessionDiagnosticLogger.pruneStaleSharedCache(context) }
+        val outDir = withContext(Dispatchers.IO) {
+            SessionDiagnosticLogger.pruneStaleSharedCache(appContext)
+            File(appContext.cacheDir, "shared_cards").apply { mkdirs() }
+        }
         val mainHandler = Handler(Looper.getMainLooper())
-        val outDir = File(context.cacheDir, "shared_cards").apply { mkdirs() }
         val prefix = if (clipStartMs != null && clipEndMs != null) "Jumpvex_Highlight_" else "Jumpvex_"
         val outFile = File(outDir, "${prefix}${System.currentTimeMillis()}.mp4")
 
-        val fallbackSize = withContext(Dispatchers.IO) { readVideoDisplaySize(context, sourceVideoUri) }
+        val fallbackSize = withContext(Dispatchers.IO) { readVideoDisplaySize(appContext, sourceVideoUri) }
         val bitmapOverlay = VideoFittedBitmapOverlay(
             sourceWatermark = watermarkBitmap,
             fallbackVideoWidth = fallbackSize.first,
@@ -364,7 +383,7 @@ object VideoWatermarkExporter {
             )
         }
 
-        val removeAudio = withContext(Dispatchers.IO) { !hasMuxableAacAudioTrack(context, sourceVideoUri) }
+        val removeAudio = withContext(Dispatchers.IO) { !hasMuxableAacAudioTrack(appContext, sourceVideoUri) }
         val editedMediaItem = EditedMediaItem.Builder(mediaItemBuilder.build())
             .setRemoveAudio(removeAudio)
             .setEffects(effects)
@@ -372,7 +391,7 @@ object VideoWatermarkExporter {
 
         if (handle.cancelled) return@launch
         runTransformerExport(
-            context = context,
+            context = appContext,
             editedMediaItem = editedMediaItem,
             outFile = outFile,
             mainHandler = mainHandler,
@@ -403,27 +422,31 @@ object VideoWatermarkExporter {
         onError: (String) -> Unit,
         handle: ExportHandle
     ) {
+        val appContext = context.applicationContext
         val exportStartWallMs = System.currentTimeMillis()
         DevBlackBox.logQuick("EXPORT", "watermark_start", "file", outFile.name)
         val progressHolder = ProgressHolder()
         var isFinished = false
         var pollRunnableRef: Runnable? = null
 
-        val transformer = Transformer.Builder(context)
+        val transformer = Transformer.Builder(appContext)
             .addListener(object : Transformer.Listener {
                 override fun onCompleted(composition: Composition, exportResult: ExportResult) {
                     isFinished = true
                     handle.cancelAction.set(null)
                     pollRunnableRef?.let { mainHandler.removeCallbacks(it) }
                     if (handle.cancelled) {
-                        runCatching { outFile.delete() }
+                        deleteFileAsync(outFile)
                         handle.scope.cancel()
                         return
                     }
                     handle.scope.launch(Dispatchers.IO) {
                         try {
                             if (handle.cancelled) return@launch
-                            val savedToGallery = runCatching { saveVideoToGallery(context, outFile) }.getOrDefault(false)
+                            val savedToGallery = runCatching {
+                                saveVideoToGallery(appContext, outFile) { handle.cancelled }
+                            }.getOrDefault(false)
+                            if (handle.cancelled) return@launch
                             DevBlackBox.logQuick(
                                 "EXPORT", "watermark_done",
                                 "wallMs", System.currentTimeMillis() - exportStartWallMs,
@@ -454,7 +477,7 @@ object VideoWatermarkExporter {
                     isFinished = true
                     handle.cancelAction.set(null)
                     pollRunnableRef?.let { mainHandler.removeCallbacks(it) }
-                    runCatching { if (outFile.exists()) outFile.delete() }
+                    deleteFileAsync(outFile)
                     if (!handle.cancelled) {
                         onError(exportException.localizedMessage ?: "Failed to export video")
                     }
@@ -482,7 +505,7 @@ object VideoWatermarkExporter {
                 if (!isFinished) {
                     isFinished = true
                     transformer.cancel()
-                    runCatching { outFile.delete() }
+                    deleteFileAsync(outFile)
                 }
             }
         }
@@ -716,7 +739,12 @@ object VideoWatermarkExporter {
             } catch (_: OutOfMemoryError) {
                 val halfW = (canvasW / 2).coerceAtLeast(1)
                 val halfH = (canvasH / 2).coerceAtLeast(1)
-                Bitmap.createBitmap(halfW, halfH, Bitmap.Config.ARGB_8888)
+                try {
+                    Bitmap.createBitmap(halfW, halfH, Bitmap.Config.ARGB_8888)
+                } catch (_: OutOfMemoryError) {
+                    // Secondary OOM fallback: tiny 1x1 transparent canvas prevents Media3 GL thread crash
+                    Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
+                }
             }
             val scaleX = effW.toFloat() / fresh.width.toFloat().coerceAtLeast(1f)
             val scaleY = effH.toFloat() / fresh.height.toFloat().coerceAtLeast(1f)
@@ -891,7 +919,12 @@ object VideoWatermarkExporter {
         }
     }
 
-    private fun saveVideoToGallery(context: Context, videoFile: File): Boolean {
+    private fun saveVideoToGallery(
+        context: Context,
+        videoFile: File,
+        isCancelled: () -> Boolean = { false }
+    ): Boolean {
+        if (isCancelled()) return false
         val displayName = "Jumpvex_${System.currentTimeMillis()}.mp4"
         return try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -904,10 +937,27 @@ object VideoWatermarkExporter {
                 val resolver = context.contentResolver
                 val uri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values) ?: return false
                 try {
+                    if (isCancelled()) {
+                        throw CancellationException("Video export cancelled before gallery write")
+                    }
                     val stream = resolver.openOutputStream(uri)
                         ?: throw java.io.IOException("Unable to open MediaStore output")
                     stream.use { out ->
-                        FileInputStream(videoFile).use { input -> input.copyTo(out) }
+                        FileInputStream(videoFile).use { input ->
+                            val buf = ByteArray(64 * 1024)
+                            while (true) {
+                                if (isCancelled()) {
+                                    throw CancellationException("Video export cancelled during gallery copy")
+                                }
+                                val read = input.read(buf)
+                                if (read <= 0) break
+                                out.write(buf, 0, read)
+                            }
+                            out.flush()
+                        }
+                    }
+                    if (isCancelled()) {
+                        throw CancellationException("Video export cancelled before gallery publish")
                     }
                     values.clear()
                     values.put(MediaStore.Video.Media.IS_PENDING, 0)
@@ -927,16 +977,35 @@ object VideoWatermarkExporter {
                 )
                 dir.mkdirs()
                 val dest = File(dir, displayName)
-                FileInputStream(videoFile).use { input ->
-                    FileOutputStream(dest).use { out -> input.copyTo(out) }
+                try {
+                    FileInputStream(videoFile).use { input ->
+                        FileOutputStream(dest).use { out ->
+                            val buf = ByteArray(64 * 1024)
+                            while (true) {
+                                if (isCancelled()) {
+                                    throw CancellationException("Video export cancelled during gallery copy")
+                                }
+                                val read = input.read(buf)
+                                if (read <= 0) break
+                                out.write(buf, 0, read)
+                            }
+                            out.flush()
+                        }
+                    }
+                    if (isCancelled()) {
+                        throw CancellationException("Video export cancelled before media scan")
+                    }
+                    MediaScannerConnection.scanFile(
+                        context.applicationContext,
+                        arrayOf(dest.absolutePath),
+                        arrayOf("video/mp4"),
+                        null
+                    )
+                    true
+                } catch (_: Throwable) {
+                    runCatching { dest.delete() }
+                    false
                 }
-                MediaScannerConnection.scanFile(
-                    context.applicationContext,
-                    arrayOf(dest.absolutePath),
-                    arrayOf("video/mp4"),
-                    null
-                )
-                true
             }
         } catch (_: Throwable) {
             false

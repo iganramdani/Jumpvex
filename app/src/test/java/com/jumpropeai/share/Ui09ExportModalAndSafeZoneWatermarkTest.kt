@@ -78,6 +78,20 @@ class Ui09ExportModalAndSafeZoneWatermarkTest {
         assertTrue(fallback.first > 0 && fallback.second > 0)
         assertEquals(0, fallback.first % 2)
         assertEquals(0, fallback.second % 2)
+
+        // [P1-13] Tall 19.5:9 (1080x2340) Redmi Note 9 clip MUST stay within maxLongEdgePx (<= 1920 for MTK H.264)
+        val tall1080 = VideoExportPolicy.computeTargetExportDimensions(1080, 2340, ExportResolutionPreset.HQ_1080P)
+        assertTrue("Tall 1080p long edge must be <= 1920, got $tall1080", maxOf(tall1080.first, tall1080.second) <= 1920)
+        assertEquals(0, tall1080.first % 2)
+        assertEquals(0, tall1080.second % 2)
+        val srcAspect = 1080f / 2340f
+        val outAspect = tall1080.first.toFloat() / tall1080.second.toFloat()
+        assertEquals("Aspect ratio must be preserved on 1080x2340", srcAspect, outAspect, 0.01f)
+
+        val tall720 = VideoExportPolicy.computeTargetExportDimensions(1080, 2340, ExportResolutionPreset.FAST_SHARE_720P)
+        assertTrue("Tall 720p long edge must be <= 1280, got $tall720", maxOf(tall720.first, tall720.second) <= 1280)
+        assertEquals(0, tall720.first % 2)
+        assertEquals(0, tall720.second % 2)
     }
 
     @Test

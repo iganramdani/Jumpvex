@@ -207,6 +207,7 @@ fun ShareCardDialog(
     val renderedBitmap by produceState<Bitmap?>(
         initialValue = null,
         activeTab,
+        isExportingVideo,
         session,
         selectedTheme,
         selectedTemplate,
@@ -214,7 +215,7 @@ fun ShareCardDialog(
         styleLabel,
         watermarkScale
     ) {
-        if (activeTab != ExportModalTab.PHOTO) {
+        if (activeTab != ExportModalTab.PHOTO || isExportingVideo) {
             value = null
             return@produceState
         }
@@ -246,6 +247,7 @@ fun ShareCardDialog(
     val videoPreviewBitmap by produceState<Bitmap?>(
         initialValue = null,
         activeTab,
+        isExportingVideo,
         session,
         customPhoto,
         poseFrames,
@@ -255,7 +257,7 @@ fun ShareCardDialog(
         watermarkScale,
         styleLabel
     ) {
-        if (activeTab != ExportModalTab.VIDEO) {
+        if (activeTab != ExportModalTab.VIDEO || isExportingVideo) {
             value = null
             return@produceState
         }
@@ -1007,8 +1009,9 @@ fun ShareCardDialog(
                                 exportedVideoFile = null
                                 exportError = null
                                 val activeToken = ++exportRunToken
+                                val appContext = context.applicationContext
                                 exportHandle = VideoWatermarkExporter.exportDynamicTelemetryVideo(
-                                    context = context,
+                                    context = appContext,
                                     sourceVideoUri = targetUri,
                                     session = session,
                                     telemetryEvents = telemetryEvents,
@@ -1026,7 +1029,7 @@ fun ShareCardDialog(
                                             isExportingVideo = false
                                             exportedVideoFile = outFile
                                             Toast.makeText(
-                                                context,
+                                                appContext,
                                                 if (savedToGallery) "Exported video saved to Movies/Jumpvex!" else "Exported video ready!",
                                                 Toast.LENGTH_LONG
                                             ).show()
