@@ -2210,6 +2210,17 @@ private fun AppUpdateDialog(
                         modifier = Modifier.padding(14.dp)
                     )
                 }
+                val shortSha256 = com.jumpropeai.update.AppUpdateChecker.formatTruncatedSha256(release.sha256Digest)
+                if (shortSha256 != null) {
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        text = "SHA-256: $shortSha256",
+                        color = TextSecondary,
+                        fontSize = 11.sp,
+                        fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                        textAlign = TextAlign.Center
+                    )
+                }
                 Spacer(Modifier.height(20.dp))
                 Button(
                     onClick = onDownloadApk,
@@ -2269,8 +2280,11 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
 }
 
 private fun Context.openExternalUrl(url: String) {
+    val safeUrl = com.jumpropeai.update.AppUpdateChecker.validateReleasePageUrl(url)
+        ?: com.jumpropeai.update.AppUpdateChecker.validateApkDownloadUrl(url)
+        ?: return
     runCatching {
-        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(safeUrl)).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         startActivity(intent)
