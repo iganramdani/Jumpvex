@@ -206,4 +206,80 @@ class RtmPoseOnnxProviderTest {
         assertEquals("RTMPOSE_M_ONNX_SIMCC_TTA", provider.capabilities.backendName)
         provider.close()
     }
+
+    @Test
+    fun halpe26AssetDiscoveryPrefersHalpe26BeforeLegacyCocoModel() {
+        assertEquals("rtmpose_t_halpe26.onnx", RtmPoseOnnxProvider.HALPE26_MODEL_FILENAME)
+        assertEquals(26, RtmPoseOnnxProvider.NUM_HALPE26_KEYPOINTS)
+        assertFalse(RtmPoseOnnxProvider.HALPE26_BGR_ORDER)
+
+        val bothPresent = RtmPoseOnnxProvider.resolvePreferredModelName { name ->
+            name == "rtmpose_t_halpe26.onnx" || name == "rtmpose_m.onnx"
+        }
+        assertEquals("rtmpose_t_halpe26.onnx", bothPresent)
+
+        val fallbackOnly = RtmPoseOnnxProvider.resolvePreferredModelName { name ->
+            name == "rtmpose_m.onnx"
+        }
+        assertEquals("rtmpose_m.onnx", fallbackOnly)
+
+        val nonePresent = RtmPoseOnnxProvider.resolvePreferredModelName { false }
+        assertEquals(null, nonePresent)
+    }
+
+    @Test
+    fun halpe26SimCcDecodeAndPoseFrameMappingPreserve26KeypointsAndFootTriangle() {
+        val kCount = RtmPoseOnnxProvider.NUM_HALPE26_KEYPOINTS
+        val splitRatio = RtmPoseOnnxProvider.DEFAULT_SIMCC_SPLIT_RATIO
+        val binsX = 384
+        val binsY = 512
+
+        val targetX = FloatArray(kCount) { idx -> 24.25f + idx * 5.1f }
+        val targetY = FloatArray(kCount) { idx -> 30.75f + idx * 7.2f }
+        val simccX = buildGaussianSimCc1D(kCount, binsX, FloatArray(kCount) { targetX[it] * splitRatio })
+        val simccY = buildGaussianSimCc1D(kCount, binsY, FloatArray(kCount) { targetY[it] * splitRatio })
+
+        val decoded = RtmPoseOnnxProvider.decodeSimCc(
+            simccX = simccX,
+            simccY = simccY,
+            numKeypoints = kCount,
+            numBinsX = binsX,
+            numBinsY = binsY,
+            splitRatio = splitRatio,
+            windowRadius = RtmPoseOnnxProvider.DEFAULT_SOFT_ARGMAX_RADIUS,
+            temperature = RtmPoseOnnxProvider.DEFAULT_SOFT_ARGMAX_TEMP
+        )
+        assertEquals(26, decoded.size)
+        for (k in 0 until kCount) {
+            assertEquals("Halpe26 X mismatch for kp $k", targetX[k], decoded[k].x, 0.15f)
+            assertEquals("Halpe26 Y mismatch for kp $k", targetY[k], decoded[k].y, 0.15f)
+            assertTrue("Expected sharp confidence for kp $k", decoded[k].confidence > 0.95f)
+        }
+
+        val xyc78 = FloatArray(kCount * 3)
+        for (k in 0 until kCount) {
+            xyc78[k * 3] = 100f + k * 2f
+            xyc78[k * 3 + 1] = 200f + k * 3f
+            xyc78[k * 3 + 2] = 0.90f
+        }
+        // Left big toe (20) at (140, 260) and left small toe (22) at (144, 266) -> avg (142, 263)
+        val caps = PoseCapabilities(true, false, 60, "RTMPOSE_T_HALPE26_ONNX_SIMCC")
+        val frame = RtmPoseOnnxProvider.mapHalpe26KeypointsToPoseFrame(
+            keypointsXyc78 = xyc78,
+            timestampMs = 750L,
+            imageWidth = 360,
+            imageHeight = 640,
+            isMirrored = false,
+            capabilities = caps,
+            inferenceMs = 6.4f
+        )
+        assertEquals(750L, frame.timestampMs)
+        assertTrue(frame.capabilities.hasFootTriangle)
+        assertNotNull(frame.landmarks[BodyLandmark.LEFT_HEEL])
+        assertNotNull(frame.landmarks[BodyLandmark.RIGHT_HEEL])
+        val leftFoot = frame.landmarks[BodyLandmark.LEFT_FOOT_INDEX]
+        assertNotNull(leftFoot)
+        assertEquals(142f, leftFoot!!.x, 1e-3f)
+        assertEquals(263f, leftFoot.y, 1e-3f)
+    }
 }

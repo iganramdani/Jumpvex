@@ -451,4 +451,36 @@ class MiniVarPanelTest {
         assertNull(MiniVarOnnxRunner.topKMeanProb(floatArrayOf(Float.NaN, Float.POSITIVE_INFINITY)))
         assertEquals(0.75f, MiniVarOnnxRunner.topKMeanProb(floatArrayOf(0.75f, Float.NaN))!!, 1e-5f)
     }
+
+    @Test
+    fun referee2AssetDiscoveryPrefersV4WithV2Fallback() {
+        assertEquals("jgt_v13_referee2_v4.onnx", MiniVarOnnxRunner.REFEREE2_V4_ONNX_NAME)
+        assertEquals("jgt_v13_referee2_v2.onnx", MiniVarOnnxRunner.REFEREE2_ONNX_NAME)
+
+        val both = MiniVarOnnxRunner.resolveReferee2ModelName { name ->
+            name == "jgt_v13_referee2_v4.onnx" || name == "jgt_v13_referee2_v2.onnx"
+        }
+        assertEquals("jgt_v13_referee2_v4.onnx", both)
+
+        val v2Only = MiniVarOnnxRunner.resolveReferee2ModelName { name ->
+            name == "jgt_v13_referee2_v2.onnx"
+        }
+        assertEquals("jgt_v13_referee2_v2.onnx", v2Only)
+
+        assertNull(MiniVarOnnxRunner.resolveReferee2ModelName { false })
+    }
+
+    @Test
+    fun bundledModelMetaJsonParsesRc2Shield015ThresholdsAndSchemaHash() {
+        val metaFile = java.io.File("src/main/assets/models/model_meta.json").takeIf { it.isFile }
+            ?: java.io.File("app/src/main/assets/models/model_meta.json")
+        assertTrue("Expected bundled model_meta.json at ${metaFile.path}", metaFile.isFile)
+        val raw = metaFile.readText(Charsets.UTF_8)
+        val meta = ModelCalibrationMeta.fromJson(raw)
+        assertEquals(0.75f, meta.threshold, 1e-4f)
+        assertEquals(0.15f, meta.miniVarRopelessVetoThreshold, 1e-4f)
+        assertEquals(0.10f, meta.miniVarStrongEyesOverrideThreshold, 1e-4f)
+        assertEquals(0.85f, meta.miniVarStrongEyesPositiveShield, 1e-4f)
+        assertEquals("2586920bb8dbc29e", meta.channelSchemaSha256)
+    }
 }

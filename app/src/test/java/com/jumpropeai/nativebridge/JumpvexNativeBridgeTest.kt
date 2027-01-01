@@ -263,4 +263,158 @@ class JumpvexNativeBridgeTest {
         assertEquals(0.14f, normZ[1], 1e-5f)
         assertTrue(outValid[0] && outValid[1])
     }
+
+    @Test
+    fun halpe26Wrappers_rejectNullHeapShortAndOverlappingBuffersSafely() {
+        val stateBuf = JumpvexNativeBridge.allocatePoseRoiStateDirect()
+        val roiOut = JumpvexNativeBridge.allocatePoseRoiOutDirect()
+        val heapBuf = ByteBuffer.allocate(64).order(ByteOrder.LITTLE_ENDIAN)
+        val shortBuf = ByteBuffer.allocateDirect(8).order(ByteOrder.LITTLE_ENDIAN)
+
+        assertTrue(JumpvexNativeBridge.poseRoiUpdateDirect(null, null, false, 360, 640, roiOut) < 0)
+        assertTrue(JumpvexNativeBridge.poseRoiUpdateDirect(heapBuf, null, false, 360, 640, roiOut) < 0)
+        assertTrue(JumpvexNativeBridge.poseRoiUpdateDirect(stateBuf, null, false, 0, 640, roiOut) < 0)
+        assertTrue(JumpvexNativeBridge.poseRoiUpdateDirect(stateBuf, null, true, 360, 640, roiOut) < 0)
+        assertTrue(JumpvexNativeBridge.poseRoiUpdateDirect(stateBuf, null, false, 360, 640, stateBuf) == -5)
+
+        val argb = ByteBuffer.allocateDirect(16 * 16 * 4).order(ByteOrder.LITTLE_ENDIAN)
+        val nchw = ByteBuffer.allocateDirect(JumpvexNativeBridge.POSE_ROI_TENSOR_BYTES).order(ByteOrder.LITTLE_ENDIAN)
+        assertFalse(JumpvexNativeBridge.poseRoiCropNormalizeArgbDirect(null, 16, 16, 0f, 0f, 16f, 16f, false, nchw))
+        assertFalse(JumpvexNativeBridge.poseRoiCropNormalizeArgbDirect(shortBuf, 16, 16, 0f, 0f, 16f, 16f, false, nchw))
+        assertFalse(JumpvexNativeBridge.poseRoiCropNormalizeArgbDirect(argb, 16, 16, 0f, 0f, -1f, 16f, false, nchw))
+
+        val xycOut = ByteBuffer.allocateDirect(JumpvexNativeBridge.POSE_ROI_KEYPOINTS_BYTES).order(ByteOrder.LITTLE_ENDIAN)
+        assertFalse(
+            JumpvexNativeBridge.decodeSimCcHalpe26UnprojectDirect(
+                null, null, 384, 512, 2.0f, 4, 1.0f, 0f, 0f, 192f, 256f, xycOut
+            )
+        )
+        assertFalse(
+            JumpvexNativeBridge.decodeSimCcHalpe26UnprojectDirect(
+                shortBuf, shortBuf, 384, 512, 2.0f, 4, 1.0f, 0f, 0f, 192f, 256f, xycOut
+            )
+        )
+
+        val h26State = JumpvexNativeBridge.allocateHalpe26StateDirect()
+        val h26In = JumpvexNativeBridge.allocateHalpe26InputDirect()
+        val h26Out = JumpvexNativeBridge.allocateHalpe26OutputDirect()
+        assertFalse(JumpvexNativeBridge.extractHalpe26StepDirect(null, h26In, h26Out))
+        assertFalse(JumpvexNativeBridge.extractHalpe26StepDirect(shortBuf, h26In, h26Out))
+        assertFalse(JumpvexNativeBridge.extractHalpe26StepDirect(h26State, h26In, h26State))
+    }
+
+    @Test
+    fun halpe26HostJvmFallback_endToEndRoiCropSimCcAnd24ChStepStayFinite() {
+        val frameW = 360
+        val frameH = 640
+        val roiState = JumpvexNativeBridge.allocatePoseRoiStateDirect()
+        val roiOut = JumpvexNativeBridge.allocatePoseRoiOutDirect()
+
+        // 1. Frame 1 full-frame 3:4 letterbox ROI
+        val rc0 = JumpvexNativeBridge.poseRoiUpdateDirect(roiState, null, false, frameW, frameH, roiOut)
+        assertEquals(0, rc0)
+        val roiX = roiOut.getFloat(0)
+        val roiY = roiOut.getFloat(4)
+        val roiW = roiOut.getFloat(8)
+        val roiH = roiOut.getFloat(12)
+        assertTrue(roiW > 0f && roiH > 0f)
+        assertEquals(0.75f, roiW / roiH, 1e-3f)
+
+        // 2. ARGB crop + RGB ImageNet normalization (bgrOrder = false)
+        val argbBuf = ByteBuffer.allocateDirect(frameW * frameH * 4).order(ByteOrder.LITTLE_ENDIAN)
+        val solidColor = (0xFF shl 24) or (200 shl 16) or (120 shl 8) or 50
+        for (i in 0 until frameW * frameH) {
+            argbBuf.putInt(i * 4, solidColor)
+        }
+        val nchwBuf = ByteBuffer.allocateDirect(JumpvexNativeBridge.POSE_ROI_TENSOR_BYTES).order(ByteOrder.LITTLE_ENDIAN)
+        assertTrue(
+            JumpvexNativeBridge.poseRoiCropNormalizeArgbDirect(
+                argbBuf, frameW, frameH, roiX, roiY, roiW, roiH, bgrOrder = false, outNchwDirect = nchwBuf
+            )
+        )
+        val centerIdx = 128 * JumpvexNativeBridge.POSE_ROI_INPUT_W + 96
+        val rNorm = nchwBuf.getFloat(centerIdx * 4)
+        val gNorm = nchwBuf.getFloat((JumpvexNativeBridge.POSE_ROI_PLANE_FLOATS + centerIdx) * 4)
+        val bNorm = nchwBuf.getFloat((2 * JumpvexNativeBridge.POSE_ROI_PLANE_FLOATS + centerIdx) * 4)
+        assertEquals((200f - 123.675f) / 58.395f, rNorm, 1e-3f)
+        assertEquals((120f - 116.28f) / 57.12f, gNorm, 1e-3f)
+        assertEquals((50f - 103.53f) / 57.375f, bNorm, 1e-3f)
+
+        // 3. SimCC Halpe26 decode + unproject into upright pixel coordinates
+        val binsX = 64
+        val binsY = 64
+        val simX = ByteBuffer.allocateDirect(JumpvexNativeBridge.HALPE26_NUM_KEYPOINTS * binsX * 4)
+            .order(ByteOrder.LITTLE_ENDIAN)
+        val simY = ByteBuffer.allocateDirect(JumpvexNativeBridge.HALPE26_NUM_KEYPOINTS * binsY * 4)
+            .order(ByteOrder.LITTLE_ENDIAN)
+        for (k in 0 until JumpvexNativeBridge.HALPE26_NUM_KEYPOINTS) {
+            for (b in 0 until binsX) {
+                simX.putFloat((k * binsX + b) * 4, if (b == 32) 6.0f else -4.0f)
+                simY.putFloat((k * binsY + b) * 4, if (b == 32) 6.0f else -4.0f)
+            }
+        }
+        val xycOut = ByteBuffer.allocateDirect(JumpvexNativeBridge.POSE_ROI_KEYPOINTS_BYTES)
+            .order(ByteOrder.LITTLE_ENDIAN)
+        assertTrue(
+            JumpvexNativeBridge.decodeSimCcHalpe26UnprojectDirect(
+                simccXDirect = simX,
+                simccYDirect = simY,
+                numBinsX = binsX,
+                numBinsY = binsY,
+                splitRatio = 2.0f,
+                windowRadius = 4,
+                temperature = 1.0f,
+                roiX = 0f,
+                roiY = 0f,
+                roiW = 192f,
+                roiH = 256f,
+                outXycDirect = xycOut
+            )
+        )
+        assertEquals(16.0f, xycOut.getFloat(0), 0.1f)
+        assertEquals(16.0f, xycOut.getFloat(4), 0.1f)
+        assertTrue(xycOut.getFloat(8) > 0.9f)
+
+        // 4. PoseRoi lock update from decoded keypoints
+        val rcTrack = JumpvexNativeBridge.poseRoiUpdateDirect(roiState, xycOut, true, frameW, frameH, roiOut)
+        assertEquals(1, rcTrack)
+
+        // 5. Halpe26 24-ch JVF8 step with enableCh12WristOrbit = false (ch[12] == 0.0f)
+        val h26State = JumpvexNativeBridge.allocateHalpe26StateDirect()
+        val h26In = JumpvexNativeBridge.allocateHalpe26InputDirect()
+        val h26Out = JumpvexNativeBridge.allocateHalpe26OutputDirect()
+        h26In.putLong(JumpvexNativeBridge.HALPE26_IN_TIMESTAMP_NS_OFFSET, 33_333_333L)
+        h26In.putInt(JumpvexNativeBridge.HALPE26_IN_IMAGE_WIDTH_OFFSET, frameW)
+        h26In.putInt(JumpvexNativeBridge.HALPE26_IN_IMAGE_HEIGHT_OFFSET, frameH)
+        h26In.putInt(JumpvexNativeBridge.HALPE26_IN_FLAGS_OFFSET, 0)
+        h26In.putFloat(JumpvexNativeBridge.HALPE26_IN_AUDIO_WHIP_OFFSET, 0.5f)
+        h26In.putFloat(JumpvexNativeBridge.HALPE26_IN_AUDIO_MAD_Z_OFFSET, 1.25f)
+        h26In.putFloat(JumpvexNativeBridge.HALPE26_IN_OPTICAL_ENERGY_OFFSET, 0f)
+        h26In.putInt(JumpvexNativeBridge.HALPE26_IN_PRESENT_MASK_OFFSET, (1 shl 26) - 1)
+        for (k in 0 until JumpvexNativeBridge.HALPE26_NUM_KEYPOINTS) {
+            val base = JumpvexNativeBridge.HALPE26_IN_KEYPOINTS_OFFSET + k * 12
+            val px = if (k % 2 == 1) 140f else 220f
+            val py = when (k) {
+                JumpvexNativeBridge.HALPE26_LEFT_SHOULDER, JumpvexNativeBridge.HALPE26_RIGHT_SHOULDER -> 180f
+                JumpvexNativeBridge.HALPE26_LEFT_HIP, JumpvexNativeBridge.HALPE26_RIGHT_HIP -> 320f
+                JumpvexNativeBridge.HALPE26_LEFT_KNEE, JumpvexNativeBridge.HALPE26_RIGHT_KNEE -> 440f
+                JumpvexNativeBridge.HALPE26_LEFT_ANKLE, JumpvexNativeBridge.HALPE26_RIGHT_ANKLE -> 560f
+                JumpvexNativeBridge.HALPE26_LEFT_HEEL, JumpvexNativeBridge.HALPE26_RIGHT_HEEL -> 575f
+                JumpvexNativeBridge.HALPE26_LEFT_BIG_TOE, JumpvexNativeBridge.HALPE26_RIGHT_BIG_TOE,
+                JumpvexNativeBridge.HALPE26_LEFT_SMALL_TOE, JumpvexNativeBridge.HALPE26_RIGHT_SMALL_TOE -> 585f
+                else -> 260f
+            }
+            h26In.putFloat(base, px)
+            h26In.putFloat(base + 4, py)
+            h26In.putFloat(base + 8, 0.92f)
+        }
+        assertTrue(JumpvexNativeBridge.extractHalpe26StepDirect(h26State, h26In, h26Out))
+        for (c in 0 until JumpvexNativeBridge.JVF8_NUM_CHANNELS) {
+            val v = h26Out.getFloat(c * 4)
+            assertTrue("Channel $c must be finite, got $v", v.isFinite())
+        }
+        assertEquals(0.0f, h26Out.getFloat(12 * 4), 1e-6f)
+        assertEquals(140.0f, h26Out.getFloat(JumpvexNativeBridge.HALPE26_OUT_TORSO_SCALE_OFFSET), 1e-2f)
+        assertEquals(0.92f, h26Out.getFloat(JumpvexNativeBridge.HALPE26_OUT_MEAN_DISTAL_CONF_OFFSET), 1e-3f)
+    }
 }
