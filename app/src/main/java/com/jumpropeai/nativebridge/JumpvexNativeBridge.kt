@@ -5780,6 +5780,367 @@ object JumpvexNativeBridge {
     }
 
     /**
+     * Zero-GC fused NV21 -> Rotated Bilinear ROI Crop & ImageNet Normalize directly into
+     * `[1, 3, 256, 192]` NCHW float32. Converts YUV->RGB ONLY for the 192x256 output ROI pixels.
+     */
+    fun poseRoiCropNormalizeNv21Direct(
+        nv21Direct: ByteBuffer?,
+        rawW: Int,
+        rawH: Int,
+        rotationDegrees: Int,
+        roiX: Float,
+        roiY: Float,
+        roiW: Float,
+        roiH: Float,
+        bgrOrder: Boolean = false,
+        outNchwDirect: ByteBuffer?
+    ): Boolean {
+        if (rawW <= 0 || rawH <= 0) return false
+        if (!roiX.isFinite() || !roiY.isFinite() || !roiW.isFinite() || !roiH.isFinite() ||
+            roiW <= 0f || roiH <= 0f
+        ) {
+            return false
+        }
+        if (nv21Direct == null || outNchwDirect == null) return false
+        if (!nv21Direct.isDirect || !outNchwDirect.isDirect) return false
+        if (outNchwDirect.order() != ByteOrder.LITTLE_ENDIAN) return false
+        val yPlaneSize = rawW.toLong() * rawH.toLong()
+        val reqNv21Bytes = yPlaneSize + (yPlaneSize ushr 1)
+        if (yPlaneSize <= 0L || reqNv21Bytes > Int.MAX_VALUE.toLong()) return false
+        if (nv21Direct.capacity().toLong() < reqNv21Bytes || outNchwDirect.capacity() < POSE_ROI_TENSOR_BYTES) {
+            return false
+        }
+        if (nv21Direct === outNchwDirect) return false
+        if (isNativeLoaded.get()) {
+            return nativePoseRoiCropNormalizeNv21Direct(
+                nv21Direct, rawW, rawH, rotationDegrees,
+                roiX, roiY, roiW, roiH, bgrOrder, outNchwDirect
+            ) == 1
+        }
+        val normRot = ((rotationDegrees % 360) + 360) % 360
+        val swapDims = normRot == 90 || normRot == 270
+        val effW = if (swapDims) rawH else rawW
+        val effH = if (swapDims) rawW else rawH
+        val ySize = yPlaneSize.toInt()
+        val nvCap = nv21Direct.capacity()
+
+        val m0 = if (bgrOrder) HALPE26_IMAGENET_MEAN_B else HALPE26_IMAGENET_MEAN_R
+        val m1 = HALPE26_IMAGENET_MEAN_G
+        val m2 = if (bgrOrder) HALPE26_IMAGENET_MEAN_R else HALPE26_IMAGENET_MEAN_B
+        val s0 = if (bgrOrder) HALPE26_IMAGENET_INV_STD_B else HALPE26_IMAGENET_INV_STD_R
+        val s1 = HALPE26_IMAGENET_INV_STD_G
+        val s2 = if (bgrOrder) HALPE26_IMAGENET_INV_STD_R else HALPE26_IMAGENET_INV_STD_B
+        val pad0 = flushDenormal(-m0 * s0)
+        val pad1 = flushDenormal(-m1 * s1)
+        val pad2 = flushDenormal(-m2 * s2)
+        val scaleX = roiW / POSE_ROI_INPUT_W.toFloat()
+        val scaleY = roiH / POSE_ROI_INPUT_H.toFloat()
+        val maxX = (effW - 1).toFloat()
+        val maxY = (effH - 1).toFloat()
+        val planeBytes = POSE_ROI_PLANE_FLOATS * 4
+        val plane2Bytes = 2 * planeBytes
+
+        for (oy in 0 until POSE_ROI_INPUT_H) {
+            val sy = roiY + (oy.toFloat() + 0.5f) * scaleY - 0.5f
+            val dstRow = oy * POSE_ROI_INPUT_W
+            if (sy < 0f || sy > maxY) {
+                for (ox in 0 until POSE_ROI_INPUT_W) {
+                    val bOff = (dstRow + ox) * 4
+                    outNchwDirect.putFloat(bOff, pad0)
+                    outNchwDirect.putFloat(planeBytes + bOff, pad1)
+                    outNchwDirect.putFloat(plane2Bytes + bOff, pad2)
+                }
+                continue
+            }
+            val iy0 = min(sy.toInt(), effH - 1)
+            val iy1 = min(iy0 + 1, effH - 1)
+            val wy = sy - iy0.toFloat()
+            for (ox in 0 until POSE_ROI_INPUT_W) {
+                val sx = roiX + (ox.toFloat() + 0.5f) * scaleX - 0.5f
+                val bOff = (dstRow + ox) * 4
+                if (sx < 0f || sx > maxX) {
+                    outNchwDirect.putFloat(bOff, pad0)
+                    outNchwDirect.putFloat(planeBytes + bOff, pad1)
+                    outNchwDirect.putFloat(plane2Bytes + bOff, pad2)
+                    continue
+                }
+                val ix0 = min(sx.toInt(), effW - 1)
+                val ix1 = min(ix0 + 1, effW - 1)
+                val wx = sx - ix0.toFloat()
+                val w00 = (1f - wx) * (1f - wy)
+                val w10 = wx * (1f - wy)
+                val w01 = (1f - wx) * wy
+                val w11 = wx * wy
+
+                val p00 = sampleNv21RgbPacked(nv21Direct, nvCap, ySize, rawW, effW, effH, normRot, ix0, iy0)
+                val p10 = sampleNv21RgbPacked(nv21Direct, nvCap, ySize, rawW, effW, effH, normRot, ix1, iy0)
+                val p01 = sampleNv21RgbPacked(nv21Direct, nvCap, ySize, rawW, effW, effH, normRot, ix0, iy1)
+                val p11 = sampleNv21RgbPacked(nv21Direct, nvCap, ySize, rawW, effW, effH, normRot, ix1, iy1)
+
+                val r = ((p00 ushr 16) and 0xFF) * w00 + ((p10 ushr 16) and 0xFF) * w10 +
+                    ((p01 ushr 16) and 0xFF) * w01 + ((p11 ushr 16) and 0xFF) * w11
+                val g = ((p00 ushr 8) and 0xFF) * w00 + ((p10 ushr 8) and 0xFF) * w10 +
+                    ((p01 ushr 8) and 0xFF) * w01 + ((p11 ushr 8) and 0xFF) * w11
+                val b = (p00 and 0xFF) * w00 + (p10 and 0xFF) * w10 +
+                    (p01 and 0xFF) * w01 + (p11 and 0xFF) * w11
+
+                val c0 = if (bgrOrder) b else r
+                val c2 = if (bgrOrder) r else b
+                outNchwDirect.putFloat(bOff, flushDenormal((c0 - m0) * s0))
+                outNchwDirect.putFloat(planeBytes + bOff, flushDenormal((g - m1) * s1))
+                outNchwDirect.putFloat(plane2Bytes + bOff, flushDenormal((c2 - m2) * s2))
+            }
+        }
+        return true
+    }
+
+    /**
+     * Zero-GC fused YUV_420_888 (CameraX MediaImage Y/U/V direct planes) -> Rotated Bilinear ROI
+     * Crop & ImageNet Normalize directly into `[1, 3, 256, 192]` NCHW float32.
+     */
+    fun poseRoiCropNormalizeYuvDirect(
+        yDirect: ByteBuffer?,
+        uDirect: ByteBuffer?,
+        vDirect: ByteBuffer?,
+        yRowStride: Int,
+        yPixelStride: Int,
+        uRowStride: Int,
+        uPixelStride: Int,
+        vRowStride: Int,
+        vPixelStride: Int,
+        rawW: Int,
+        rawH: Int,
+        rotationDegrees: Int,
+        roiX: Float,
+        roiY: Float,
+        roiW: Float,
+        roiH: Float,
+        bgrOrder: Boolean = false,
+        outNchwDirect: ByteBuffer?
+    ): Boolean {
+        if (rawW <= 0 || rawH <= 0 ||
+            yRowStride <= 0 || yPixelStride <= 0 ||
+            uRowStride <= 0 || uPixelStride <= 0 ||
+            vRowStride <= 0 || vPixelStride <= 0
+        ) {
+            return false
+        }
+        if (!roiX.isFinite() || !roiY.isFinite() || !roiW.isFinite() || !roiH.isFinite() ||
+            roiW <= 0f || roiH <= 0f
+        ) {
+            return false
+        }
+        if (yDirect == null || uDirect == null || vDirect == null || outNchwDirect == null) return false
+        if (!yDirect.isDirect || !uDirect.isDirect || !vDirect.isDirect || !outNchwDirect.isDirect) return false
+        if (outNchwDirect.order() != ByteOrder.LITTLE_ENDIAN) return false
+        if (yDirect.capacity() <= 0 || uDirect.capacity() <= 0 || vDirect.capacity() <= 0 ||
+            outNchwDirect.capacity() < POSE_ROI_TENSOR_BYTES
+        ) {
+            return false
+        }
+        if (outNchwDirect === yDirect || outNchwDirect === uDirect || outNchwDirect === vDirect) return false
+        if (isNativeLoaded.get()) {
+            return nativePoseRoiCropNormalizeYuvDirect(
+                yDirect, uDirect, vDirect,
+                yRowStride, yPixelStride, uRowStride, uPixelStride, vRowStride, vPixelStride,
+                rawW, rawH, rotationDegrees,
+                roiX, roiY, roiW, roiH, bgrOrder, outNchwDirect
+            ) == 1
+        }
+        val normRot = ((rotationDegrees % 360) + 360) % 360
+        val swapDims = normRot == 90 || normRot == 270
+        val effW = if (swapDims) rawH else rawW
+        val effH = if (swapDims) rawW else rawH
+        val yCap = yDirect.capacity()
+        val uCap = uDirect.capacity()
+        val vCap = vDirect.capacity()
+
+        val m0 = if (bgrOrder) HALPE26_IMAGENET_MEAN_B else HALPE26_IMAGENET_MEAN_R
+        val m1 = HALPE26_IMAGENET_MEAN_G
+        val m2 = if (bgrOrder) HALPE26_IMAGENET_MEAN_R else HALPE26_IMAGENET_MEAN_B
+        val s0 = if (bgrOrder) HALPE26_IMAGENET_INV_STD_B else HALPE26_IMAGENET_INV_STD_R
+        val s1 = HALPE26_IMAGENET_INV_STD_G
+        val s2 = if (bgrOrder) HALPE26_IMAGENET_INV_STD_R else HALPE26_IMAGENET_INV_STD_B
+        val pad0 = flushDenormal(-m0 * s0)
+        val pad1 = flushDenormal(-m1 * s1)
+        val pad2 = flushDenormal(-m2 * s2)
+        val scaleX = roiW / POSE_ROI_INPUT_W.toFloat()
+        val scaleY = roiH / POSE_ROI_INPUT_H.toFloat()
+        val maxX = (effW - 1).toFloat()
+        val maxY = (effH - 1).toFloat()
+        val planeBytes = POSE_ROI_PLANE_FLOATS * 4
+        val plane2Bytes = 2 * planeBytes
+
+        for (oy in 0 until POSE_ROI_INPUT_H) {
+            val sy = roiY + (oy.toFloat() + 0.5f) * scaleY - 0.5f
+            val dstRow = oy * POSE_ROI_INPUT_W
+            if (sy < 0f || sy > maxY) {
+                for (ox in 0 until POSE_ROI_INPUT_W) {
+                    val bOff = (dstRow + ox) * 4
+                    outNchwDirect.putFloat(bOff, pad0)
+                    outNchwDirect.putFloat(planeBytes + bOff, pad1)
+                    outNchwDirect.putFloat(plane2Bytes + bOff, pad2)
+                }
+                continue
+            }
+            val iy0 = min(sy.toInt(), effH - 1)
+            val iy1 = min(iy0 + 1, effH - 1)
+            val wy = sy - iy0.toFloat()
+            for (ox in 0 until POSE_ROI_INPUT_W) {
+                val sx = roiX + (ox.toFloat() + 0.5f) * scaleX - 0.5f
+                val bOff = (dstRow + ox) * 4
+                if (sx < 0f || sx > maxX) {
+                    outNchwDirect.putFloat(bOff, pad0)
+                    outNchwDirect.putFloat(planeBytes + bOff, pad1)
+                    outNchwDirect.putFloat(plane2Bytes + bOff, pad2)
+                    continue
+                }
+                val ix0 = min(sx.toInt(), effW - 1)
+                val ix1 = min(ix0 + 1, effW - 1)
+                val wx = sx - ix0.toFloat()
+                val w00 = (1f - wx) * (1f - wy)
+                val w10 = wx * (1f - wy)
+                val w01 = (1f - wx) * wy
+                val w11 = wx * wy
+
+                val p00 = sampleYuv420RgbPacked(
+                    yDirect, yCap, uDirect, uCap, vDirect, vCap,
+                    yRowStride, yPixelStride, uRowStride, uPixelStride, vRowStride, vPixelStride,
+                    effW, effH, normRot, ix0, iy0
+                )
+                val p10 = sampleYuv420RgbPacked(
+                    yDirect, yCap, uDirect, uCap, vDirect, vCap,
+                    yRowStride, yPixelStride, uRowStride, uPixelStride, vRowStride, vPixelStride,
+                    effW, effH, normRot, ix1, iy0
+                )
+                val p01 = sampleYuv420RgbPacked(
+                    yDirect, yCap, uDirect, uCap, vDirect, vCap,
+                    yRowStride, yPixelStride, uRowStride, uPixelStride, vRowStride, vPixelStride,
+                    effW, effH, normRot, ix0, iy1
+                )
+                val p11 = sampleYuv420RgbPacked(
+                    yDirect, yCap, uDirect, uCap, vDirect, vCap,
+                    yRowStride, yPixelStride, uRowStride, uPixelStride, vRowStride, vPixelStride,
+                    effW, effH, normRot, ix1, iy1
+                )
+
+                val r = ((p00 ushr 16) and 0xFF) * w00 + ((p10 ushr 16) and 0xFF) * w10 +
+                    ((p01 ushr 16) and 0xFF) * w01 + ((p11 ushr 16) and 0xFF) * w11
+                val g = ((p00 ushr 8) and 0xFF) * w00 + ((p10 ushr 8) and 0xFF) * w10 +
+                    ((p01 ushr 8) and 0xFF) * w01 + ((p11 ushr 8) and 0xFF) * w11
+                val b = (p00 and 0xFF) * w00 + (p10 and 0xFF) * w10 +
+                    (p01 and 0xFF) * w01 + (p11 and 0xFF) * w11
+
+                val c0 = if (bgrOrder) b else r
+                val c2 = if (bgrOrder) r else b
+                outNchwDirect.putFloat(bOff, flushDenormal((c0 - m0) * s0))
+                outNchwDirect.putFloat(planeBytes + bOff, flushDenormal((g - m1) * s1))
+                outNchwDirect.putFloat(plane2Bytes + bOff, flushDenormal((c2 - m2) * s2))
+            }
+        }
+        return true
+    }
+
+    private fun yuvBt601ToRgbPacked(yVal: Int, uVal: Int, vVal: Int): Int {
+        val c = (yVal - 16).coerceAtLeast(0)
+        val d = uVal - 128
+        val e = vVal - 128
+        val r = ((298 * c + 409 * e + 128) shr 8).coerceIn(0, 255)
+        val g = ((298 * c - 100 * d - 208 * e + 128) shr 8).coerceIn(0, 255)
+        val b = ((298 * c + 516 * d + 128) shr 8).coerceIn(0, 255)
+        return (r shl 16) or (g shl 8) or b
+    }
+
+    private fun sampleNv21RgbPacked(
+        nv21Direct: ByteBuffer,
+        nvCap: Int,
+        ySize: Int,
+        rawW: Int,
+        effW: Int,
+        effH: Int,
+        normRot: Int,
+        col: Int,
+        row: Int
+    ): Int {
+        val srcRow: Int
+        val srcCol: Int
+        when (normRot) {
+            90 -> {
+                srcRow = effW - 1 - col
+                srcCol = row
+            }
+            180 -> {
+                srcRow = effH - 1 - row
+                srcCol = effW - 1 - col
+            }
+            270 -> {
+                srcRow = col
+                srcCol = effH - 1 - row
+            }
+            else -> {
+                srcRow = row
+                srcCol = col
+            }
+        }
+        val yIdx = srcRow * rawW + srcCol
+        val yVal = if (yIdx in 0 until nvCap) (nv21Direct.get(yIdx).toInt() and 0xFF) else 16
+        val uvOff = ySize + (srcRow ushr 1) * rawW + (srcCol and 1.inv())
+        val vVal = if (uvOff in 0 until nvCap) (nv21Direct.get(uvOff).toInt() and 0xFF) else 128
+        val uVal = if (uvOff + 1 in 0 until nvCap) (nv21Direct.get(uvOff + 1).toInt() and 0xFF) else 128
+        return yuvBt601ToRgbPacked(yVal, uVal, vVal)
+    }
+
+    private fun sampleYuv420RgbPacked(
+        yDirect: ByteBuffer,
+        yCap: Int,
+        uDirect: ByteBuffer,
+        uCap: Int,
+        vDirect: ByteBuffer,
+        vCap: Int,
+        yRowStride: Int,
+        yPixelStride: Int,
+        uRowStride: Int,
+        uPixelStride: Int,
+        vRowStride: Int,
+        vPixelStride: Int,
+        effW: Int,
+        effH: Int,
+        normRot: Int,
+        col: Int,
+        row: Int
+    ): Int {
+        val srcRow: Int
+        val srcCol: Int
+        when (normRot) {
+            90 -> {
+                srcRow = effW - 1 - col
+                srcCol = row
+            }
+            180 -> {
+                srcRow = effH - 1 - row
+                srcCol = effW - 1 - col
+            }
+            270 -> {
+                srcRow = col
+                srcCol = effH - 1 - row
+            }
+            else -> {
+                srcRow = row
+                srcCol = col
+            }
+        }
+        val yIdx = srcRow * yRowStride + srcCol * yPixelStride
+        val uvRow = srcRow ushr 1
+        val uvCol = srcCol ushr 1
+        val uIdx = uvRow * uRowStride + uvCol * uPixelStride
+        val vIdx = uvRow * vRowStride + uvCol * vPixelStride
+        val yVal = if (yIdx in 0 until yCap) (yDirect.get(yIdx).toInt() and 0xFF) else 16
+        val uVal = if (uIdx in 0 until uCap) (uDirect.get(uIdx).toInt() and 0xFF) else 128
+        val vVal = if (vIdx in 0 until vCap) (vDirect.get(vIdx).toInt() and 0xFF) else 128
+        return yuvBt601ToRgbPacked(yVal, uVal, vVal)
+    }
+
+    /**
      * Zero-GC Halpe26 1D SimCC local soft-argmax decode + ROI unprojection into 26 `[x, y, conf]`
      * keypoints in original upright frame pixel space (`outXycDirect`, 312 bytes).
      */
@@ -6684,6 +7045,42 @@ object JumpvexNativeBridge {
         argbBuf: ByteBuffer,
         frameW: Int,
         frameH: Int,
+        roiX: Float,
+        roiY: Float,
+        roiW: Float,
+        roiH: Float,
+        bgrOrder: Boolean,
+        outNchwBuf: ByteBuffer
+    ): Int
+
+    @JvmStatic
+    private external fun nativePoseRoiCropNormalizeNv21Direct(
+        nv21Buf: ByteBuffer,
+        rawW: Int,
+        rawH: Int,
+        rotationDegrees: Int,
+        roiX: Float,
+        roiY: Float,
+        roiW: Float,
+        roiH: Float,
+        bgrOrder: Boolean,
+        outNchwBuf: ByteBuffer
+    ): Int
+
+    @JvmStatic
+    private external fun nativePoseRoiCropNormalizeYuvDirect(
+        yBuf: ByteBuffer,
+        uBuf: ByteBuffer,
+        vBuf: ByteBuffer,
+        yRowStride: Int,
+        yPixelStride: Int,
+        uRowStride: Int,
+        uPixelStride: Int,
+        vRowStride: Int,
+        vPixelStride: Int,
+        rawW: Int,
+        rawH: Int,
+        rotationDegrees: Int,
         roiX: Float,
         roiY: Float,
         roiW: Float,

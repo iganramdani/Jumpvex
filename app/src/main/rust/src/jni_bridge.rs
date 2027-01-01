@@ -1239,8 +1239,8 @@ pub extern "system" fn Java_com_jumpropeai_nativebridge_JumpvexNativeBridge_nati
         let p = addr as *const u8;
         if n <= MINIVAR_POOL_STACK_CAP {
             let mut tmp = [0.0f32; MINIVAR_POOL_STACK_CAP];
-            for i in 0..n {
-                tmp[i] = unsafe { read_le_f32(p, i) };
+            for (i, slot) in tmp.iter_mut().enumerate().take(n) {
+                *slot = unsafe { read_le_f32(p, i) };
             }
             top_k_mean_prob(&tmp[..n], top_k_frac, safe_min_k)
         } else {
@@ -1281,8 +1281,8 @@ pub extern "system" fn Java_com_jumpropeai_nativebridge_JumpvexNativeBridge_nati
         let p = addr as *const u8;
         if n <= MINIVAR_POOL_STACK_CAP {
             let mut tmp = [0.0f32; MINIVAR_POOL_STACK_CAP];
-            for i in 0..n {
-                tmp[i] = unsafe { read_le_f32(p, i) };
+            for (i, slot) in tmp.iter_mut().enumerate().take(n) {
+                *slot = unsafe { read_le_f32(p, i) };
             }
             trimmed_mean_prob(&tmp[..n])
         } else {
@@ -1379,7 +1379,7 @@ pub extern "system" fn Java_com_jumpropeai_nativebridge_JumpvexNativeBridge_nati
     n: jint,
 ) -> jint {
     let res = catch_unwind(|| {
-        if n < 2 || n > 16384 || (n & (n - 1)) != 0 {
+        if !(2..=16384).contains(&n) || (n & (n - 1)) != 0 {
             return -1;
         }
         let len = n as usize;
@@ -1729,16 +1729,16 @@ pub extern "system" fn Java_com_jumpropeai_nativebridge_JumpvexNativeBridge_nati
             let mut inp = [0.0f32; 64 * 24];
             let mut out = [0.0f32; 64 * 6];
             unsafe {
-                for i in 0..in_floats {
-                    inp[i] = read_le_f32(in_ptr, i);
+                for (i, slot) in inp.iter_mut().enumerate().take(in_floats) {
+                    *slot = read_le_f32(in_ptr, i);
                 }
             }
             if !eval_catmull_rom_6ch_batch(&inp[..in_floats], n, u, &mut out[..out_floats]) {
                 return -1;
             }
             unsafe {
-                for i in 0..out_floats {
-                    write_le_f32(out_ptr, i, out[i]);
+                for (i, &val) in out.iter().enumerate().take(out_floats) {
+                    write_le_f32(out_ptr, i, val);
                 }
             }
         } else {
@@ -1991,8 +1991,13 @@ pub extern "system" fn Java_com_jumpropeai_nativebridge_JumpvexNativeBridge_nati
             return -1;
         }
         unsafe {
-            for i in (start_idx as usize)..=(end_idx as usize) {
-                write_le_f32(out_ptr, i, out_pos[i]);
+            for (i, &val) in out_pos
+                .iter()
+                .enumerate()
+                .take(end_idx as usize + 1)
+                .skip(start_idx as usize)
+            {
+                write_le_f32(out_ptr, i, val);
             }
         }
         1
@@ -2029,8 +2034,8 @@ pub extern "system" fn Java_com_jumpropeai_nativebridge_JumpvexNativeBridge_nati
         }
         let mut values = vec![0.0f32; n];
         unsafe {
-            for i in 0..n {
-                values[i] = read_le_f32(ptr, i);
+            for (i, slot) in values.iter_mut().enumerate().take(n) {
+                *slot = read_le_f32(ptr, i);
             }
         }
         compute_percentile_f32(&values, n, percentile)
@@ -2068,8 +2073,8 @@ pub extern "system" fn Java_com_jumpropeai_nativebridge_JumpvexNativeBridge_nati
         }
         let mut samples = vec![0.0f32; n];
         unsafe {
-            for i in 0..n {
-                samples[i] = read_le_f32(ptr, i);
+            for (i, slot) in samples.iter_mut().enumerate().take(n) {
+                *slot = read_le_f32(ptr, i);
             }
         }
         compute_autocorrelation_sqi(&samples, n, min_lag as usize, max_lag as usize)
@@ -2971,26 +2976,195 @@ pub extern "system" fn Java_com_jumpropeai_nativebridge_JumpvexNativeBridge_nati
             return -5;
         }
 
-        let mut argb_u32 = vec![0u32; argb_pixels];
-        unsafe {
-            for (i, slot) in argb_u32.iter_mut().enumerate() {
-                *slot = read_le_u32(argb_ptr, i);
-            }
-        }
-        let mut out_nchw = vec![0.0f32; POSE_ROI_TENSOR_FLOATS];
         let roi = PoseRoiRect {
             x: roi_x,
             y: roi_y,
             w: roi_w,
             h: roi_h,
         };
-        if !crop_normalize_argb_to_nchw_f32(&argb_u32, fw, fh, roi, bgr_order != 0, &mut out_nchw) {
+        let argb_slice = unsafe { std::slice::from_raw_parts(argb_ptr, argb_bytes) };
+        let out_slice = unsafe { std::slice::from_raw_parts_mut(out_ptr, out_bytes) };
+        if !crop_normalize_argb_le_bytes_to_nchw_le_bytes(
+            argb_slice,
+            fw,
+            fh,
+            roi,
+            bgr_order != 0,
+            out_slice,
+        ) {
             return -3;
         }
-        unsafe {
-            for (i, &val) in out_nchw.iter().enumerate() {
-                write_le_f32(out_ptr, i, val);
-            }
+        1
+    }));
+    res.unwrap_or(-4)
+}
+
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub extern "system" fn Java_com_jumpropeai_nativebridge_JumpvexNativeBridge_nativePoseRoiCropNormalizeNv21Direct(
+    env: JNIEnv,
+    _class: JClass,
+    nv21_buf: JByteBuffer,
+    raw_w: jint,
+    raw_h: jint,
+    rotation_degrees: jint,
+    roi_x: jfloat,
+    roi_y: jfloat,
+    roi_w: jfloat,
+    roi_h: jfloat,
+    bgr_order: jboolean,
+    out_nchw_buf: JByteBuffer,
+) -> jint {
+    let res = catch_unwind(std::panic::AssertUnwindSafe(|| -> jint {
+        if raw_w <= 0 || raw_h <= 0 {
+            return -3;
+        }
+        let rw = raw_w as usize;
+        let rh = raw_h as usize;
+        let Some(y_plane_size) = rw.checked_mul(rh) else { return -3 };
+        let req_nv21 = y_plane_size.saturating_add(y_plane_size >> 1);
+        let out_bytes = POSE_ROI_TENSOR_FLOATS * 4;
+
+        let nv21_ptr = match env.get_direct_buffer_address(&nv21_buf) {
+            Ok(p) if !p.is_null() => p as *const u8,
+            _ => return -1,
+        };
+        let out_ptr = match env.get_direct_buffer_address(&out_nchw_buf) {
+            Ok(p) if !p.is_null() => p,
+            _ => return -2,
+        };
+        let nv21_cap = env.get_direct_buffer_capacity(&nv21_buf).unwrap_or(0);
+        if nv21_cap < req_nv21
+            || env.get_direct_buffer_capacity(&out_nchw_buf).unwrap_or(0) < out_bytes
+        {
+            return -3;
+        }
+        if ranges_overlap_sizes(nv21_ptr as usize, nv21_cap, out_ptr as usize, out_bytes) {
+            return -5;
+        }
+
+        let roi = PoseRoiRect {
+            x: roi_x,
+            y: roi_y,
+            w: roi_w,
+            h: roi_h,
+        };
+        let nv21_slice = unsafe { std::slice::from_raw_parts(nv21_ptr, nv21_cap) };
+        let out_slice = unsafe { std::slice::from_raw_parts_mut(out_ptr, out_bytes) };
+        if !crop_normalize_nv21_to_nchw_le_bytes(
+            nv21_slice,
+            rw,
+            rh,
+            rotation_degrees,
+            roi,
+            bgr_order != 0,
+            out_slice,
+        ) {
+            return -3;
+        }
+        1
+    }));
+    res.unwrap_or(-4)
+}
+
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub extern "system" fn Java_com_jumpropeai_nativebridge_JumpvexNativeBridge_nativePoseRoiCropNormalizeYuvDirect(
+    env: JNIEnv,
+    _class: JClass,
+    y_buf: JByteBuffer,
+    u_buf: JByteBuffer,
+    v_buf: JByteBuffer,
+    y_row_stride: jint,
+    y_pixel_stride: jint,
+    u_row_stride: jint,
+    u_pixel_stride: jint,
+    v_row_stride: jint,
+    v_pixel_stride: jint,
+    raw_w: jint,
+    raw_h: jint,
+    rotation_degrees: jint,
+    roi_x: jfloat,
+    roi_y: jfloat,
+    roi_w: jfloat,
+    roi_h: jfloat,
+    bgr_order: jboolean,
+    out_nchw_buf: JByteBuffer,
+) -> jint {
+    let res = catch_unwind(std::panic::AssertUnwindSafe(|| -> jint {
+        if raw_w <= 0
+            || raw_h <= 0
+            || y_row_stride <= 0
+            || y_pixel_stride <= 0
+            || u_row_stride <= 0
+            || u_pixel_stride <= 0
+            || v_row_stride <= 0
+            || v_pixel_stride <= 0
+        {
+            return -3;
+        }
+        let out_bytes = POSE_ROI_TENSOR_FLOATS * 4;
+        let y_ptr = match env.get_direct_buffer_address(&y_buf) {
+            Ok(p) if !p.is_null() => p as *const u8,
+            _ => return -1,
+        };
+        let u_ptr = match env.get_direct_buffer_address(&u_buf) {
+            Ok(p) if !p.is_null() => p as *const u8,
+            _ => return -1,
+        };
+        let v_ptr = match env.get_direct_buffer_address(&v_buf) {
+            Ok(p) if !p.is_null() => p as *const u8,
+            _ => return -1,
+        };
+        let out_ptr = match env.get_direct_buffer_address(&out_nchw_buf) {
+            Ok(p) if !p.is_null() => p,
+            _ => return -2,
+        };
+        let y_cap = env.get_direct_buffer_capacity(&y_buf).unwrap_or(0);
+        let u_cap = env.get_direct_buffer_capacity(&u_buf).unwrap_or(0);
+        let v_cap = env.get_direct_buffer_capacity(&v_buf).unwrap_or(0);
+        if y_cap == 0
+            || u_cap == 0
+            || v_cap == 0
+            || env.get_direct_buffer_capacity(&out_nchw_buf).unwrap_or(0) < out_bytes
+        {
+            return -3;
+        }
+        if ranges_overlap_sizes(y_ptr as usize, y_cap, out_ptr as usize, out_bytes)
+            || ranges_overlap_sizes(u_ptr as usize, u_cap, out_ptr as usize, out_bytes)
+            || ranges_overlap_sizes(v_ptr as usize, v_cap, out_ptr as usize, out_bytes)
+        {
+            return -5;
+        }
+
+        let roi = PoseRoiRect {
+            x: roi_x,
+            y: roi_y,
+            w: roi_w,
+            h: roi_h,
+        };
+        let y_slice = unsafe { std::slice::from_raw_parts(y_ptr, y_cap) };
+        let u_slice = unsafe { std::slice::from_raw_parts(u_ptr, u_cap) };
+        let v_slice = unsafe { std::slice::from_raw_parts(v_ptr, v_cap) };
+        let out_slice = unsafe { std::slice::from_raw_parts_mut(out_ptr, out_bytes) };
+        if !crop_normalize_yuv420_to_nchw_le_bytes(
+            y_slice,
+            u_slice,
+            v_slice,
+            y_row_stride as usize,
+            y_pixel_stride as usize,
+            u_row_stride as usize,
+            u_pixel_stride as usize,
+            v_row_stride as usize,
+            v_pixel_stride as usize,
+            raw_w as usize,
+            raw_h as usize,
+            rotation_degrees,
+            roi,
+            bgr_order != 0,
+            out_slice,
+        ) {
+            return -3;
         }
         1
     }));
@@ -3051,16 +3225,8 @@ pub extern "system" fn Java_com_jumpropeai_nativebridge_JumpvexNativeBridge_nati
             return -5;
         }
 
-        let mut sx = vec![0.0f32; len_x];
-        let mut sy = vec![0.0f32; len_y];
-        unsafe {
-            for (i, slot) in sx.iter_mut().enumerate() {
-                *slot = read_le_f32(x_ptr, i);
-            }
-            for (i, slot) in sy.iter_mut().enumerate() {
-                *slot = read_le_f32(y_ptr, i);
-            }
-        }
+        let sx_slice = unsafe { std::slice::from_raw_parts(x_ptr, bytes_x) };
+        let sy_slice = unsafe { std::slice::from_raw_parts(y_ptr, bytes_y) };
         let mut out_xyc = [0.0f32; POSE_ROI_KEYPOINTS_FLOATS];
         let roi = PoseRoiRect {
             x: roi_x,
@@ -3068,9 +3234,9 @@ pub extern "system" fn Java_com_jumpropeai_nativebridge_JumpvexNativeBridge_nati
             w: roi_w,
             h: roi_h,
         };
-        if !decode_simcc_halpe26_unproject(
-            &sx,
-            &sy,
+        if !decode_simcc_halpe26_unproject_le_bytes(
+            sx_slice,
+            sy_slice,
             bx,
             by,
             split_ratio,

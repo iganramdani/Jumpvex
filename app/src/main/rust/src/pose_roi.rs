@@ -795,6 +795,507 @@ pub fn decode_simcc_halpe26_unproject(
     true
 }
 
+#[inline]
+fn read_le_u32_at(buf: &[u8], idx: usize) -> u32 {
+    let off = idx * 4;
+    if off + 4 <= buf.len() {
+        u32::from_le_bytes([buf[off], buf[off + 1], buf[off + 2], buf[off + 3]])
+    } else {
+        0
+    }
+}
+
+#[inline]
+fn read_le_f32_at(buf: &[u8], idx: usize) -> f32 {
+    let off = idx * 4;
+    if off + 4 <= buf.len() {
+        f32::from_le_bytes([buf[off], buf[off + 1], buf[off + 2], buf[off + 3]])
+    } else {
+        0.0
+    }
+}
+
+#[inline]
+fn write_le_f32_at(buf: &mut [u8], idx: usize, val: f32) {
+    let off = idx * 4;
+    if off + 4 <= buf.len() {
+        let bytes = val.to_le_bytes();
+        buf[off] = bytes[0];
+        buf[off + 1] = bytes[1];
+        buf[off + 2] = bytes[2];
+        buf[off + 3] = bytes[3];
+    }
+}
+
+#[inline]
+fn yuv_bt601_to_rgb_f32(y_val: u8, u_val: u8, v_val: u8) -> (f32, f32, f32) {
+    let c = (y_val as i32 - 16).max(0);
+    let d = u_val as i32 - 128;
+    let e = v_val as i32 - 128;
+    let r = ((298 * c + 409 * e + 128) >> 8).clamp(0, 255) as f32;
+    let g = ((298 * c - 100 * d - 208 * e + 128) >> 8).clamp(0, 255) as f32;
+    let b = ((298 * c + 516 * d + 128) >> 8).clamp(0, 255) as f32;
+    (r, g, b)
+}
+
+#[inline]
+fn map_upright_to_raw(
+    col: usize,
+    row: usize,
+    eff_w: usize,
+    eff_h: usize,
+    norm_rot: i32,
+) -> (usize, usize) {
+    match norm_rot {
+        90 => (row, eff_w - 1 - col),
+        180 => (eff_w - 1 - col, eff_h - 1 - row),
+        270 => (eff_h - 1 - row, col),
+        _ => (col, row),
+    }
+}
+
+/// Zero-alloc bilinear crop + ImageNet normalize directly from little-endian ARGB8888
+/// byte buffer (`frame_w * frame_h * 4` bytes) into little-endian NCHW Float32 byte buffer
+/// (`147_456 * 4` bytes). Eliminates per-frame `vec!` allocations at the JNI boundary.
+pub fn crop_normalize_argb_le_bytes_to_nchw_le_bytes(
+    argb_le: &[u8],
+    frame_w: usize,
+    frame_h: usize,
+    roi: PoseRoiRect,
+    bgr_order: bool,
+    out_nchw_le: &mut [u8],
+) -> bool {
+    if frame_w == 0
+        || frame_h == 0
+        || !roi.x.is_finite()
+        || !roi.y.is_finite()
+        || !roi.w.is_finite()
+        || !roi.h.is_finite()
+        || roi.w <= 0.0
+        || roi.h <= 0.0
+    {
+        return false;
+    }
+    let Some(frame_bytes) = frame_w.checked_mul(frame_h).and_then(|p| p.checked_mul(4)) else {
+        return false;
+    };
+    let out_bytes = POSE_ROI_TENSOR_FLOATS * 4;
+    if argb_le.len() < frame_bytes || out_nchw_le.len() < out_bytes {
+        return false;
+    }
+
+    let (mean, inv_std) = imagenet_norm_params(bgr_order);
+    let pad0 = flush_denormal(-mean[0] * inv_std[0]);
+    let pad1 = flush_denormal(-mean[1] * inv_std[1]);
+    let pad2 = flush_denormal(-mean[2] * inv_std[2]);
+
+    let scale_x = roi.w / (POSE_ROI_INPUT_W as f32);
+    let scale_y = roi.h / (POSE_ROI_INPUT_H as f32);
+    let max_x = (frame_w - 1) as f32;
+    let max_y = (frame_h - 1) as f32;
+    let plane = POSE_ROI_PLANE_FLOATS;
+
+    for oy in 0..POSE_ROI_INPUT_H {
+        let sy = roi.y + ((oy as f32) + 0.5) * scale_y - 0.5;
+        let dst_row = oy * POSE_ROI_INPUT_W;
+        if sy < 0.0 || sy > max_y {
+            for ox in 0..POSE_ROI_INPUT_W {
+                let idx = dst_row + ox;
+                write_le_f32_at(out_nchw_le, idx, pad0);
+                write_le_f32_at(out_nchw_le, plane + idx, pad1);
+                write_le_f32_at(out_nchw_le, 2 * plane + idx, pad2);
+            }
+            continue;
+        }
+        let iy0 = (sy as usize).min(frame_h - 1);
+        let iy1 = (iy0 + 1).min(frame_h - 1);
+        let wy = sy - (iy0 as f32);
+        let row0 = iy0 * frame_w;
+        let row1 = iy1 * frame_w;
+
+        for ox in 0..POSE_ROI_INPUT_W {
+            let sx = roi.x + ((ox as f32) + 0.5) * scale_x - 0.5;
+            let idx = dst_row + ox;
+            if sx < 0.0 || sx > max_x {
+                write_le_f32_at(out_nchw_le, idx, pad0);
+                write_le_f32_at(out_nchw_le, plane + idx, pad1);
+                write_le_f32_at(out_nchw_le, 2 * plane + idx, pad2);
+                continue;
+            }
+            let ix0 = (sx as usize).min(frame_w - 1);
+            let ix1 = (ix0 + 1).min(frame_w - 1);
+            let wx = sx - (ix0 as f32);
+            let w00 = (1.0 - wx) * (1.0 - wy);
+            let w10 = wx * (1.0 - wy);
+            let w01 = (1.0 - wx) * wy;
+            let w11 = wx * wy;
+
+            let p00 = read_le_u32_at(argb_le, row0 + ix0);
+            let p10 = read_le_u32_at(argb_le, row0 + ix1);
+            let p01 = read_le_u32_at(argb_le, row1 + ix0);
+            let p11 = read_le_u32_at(argb_le, row1 + ix1);
+
+            let r = (((p00 >> 16) & 0xFF) as f32) * w00
+                + (((p10 >> 16) & 0xFF) as f32) * w10
+                + (((p01 >> 16) & 0xFF) as f32) * w01
+                + (((p11 >> 16) & 0xFF) as f32) * w11;
+            let g = (((p00 >> 8) & 0xFF) as f32) * w00
+                + (((p10 >> 8) & 0xFF) as f32) * w10
+                + (((p01 >> 8) & 0xFF) as f32) * w01
+                + (((p11 >> 8) & 0xFF) as f32) * w11;
+            let b = ((p00 & 0xFF) as f32) * w00
+                + ((p10 & 0xFF) as f32) * w10
+                + ((p01 & 0xFF) as f32) * w01
+                + ((p11 & 0xFF) as f32) * w11;
+
+            let (c0, c1, c2) = if bgr_order { (b, g, r) } else { (r, g, b) };
+            write_le_f32_at(out_nchw_le, idx, flush_denormal((c0 - mean[0]) * inv_std[0]));
+            write_le_f32_at(out_nchw_le, plane + idx, flush_denormal((c1 - mean[1]) * inv_std[1]));
+            write_le_f32_at(
+                out_nchw_le,
+                2 * plane + idx,
+                flush_denormal((c2 - mean[2]) * inv_std[2]),
+            );
+        }
+    }
+    true
+}
+
+/// Zero-alloc fused NV21 -> Rotated Bilinear ROI Crop & ImageNet Normalize directly into
+/// little-endian NCHW Float32 byte buffer (`[1, 3, 256, 192]`, `147_456 * 4` bytes).
+/// Samples and converts YUV->RGB ONLY for the 192x256 output ROI pixels.
+#[allow(clippy::too_many_arguments)]
+pub fn crop_normalize_nv21_to_nchw_le_bytes(
+    nv21: &[u8],
+    raw_w: usize,
+    raw_h: usize,
+    rotation_degrees: i32,
+    roi: PoseRoiRect,
+    bgr_order: bool,
+    out_nchw_le: &mut [u8],
+) -> bool {
+    if raw_w == 0
+        || raw_h == 0
+        || !roi.x.is_finite()
+        || !roi.y.is_finite()
+        || !roi.w.is_finite()
+        || !roi.h.is_finite()
+        || roi.w <= 0.0
+        || roi.h <= 0.0
+    {
+        return false;
+    }
+    let Some(y_plane_size) = raw_w.checked_mul(raw_h) else {
+        return false;
+    };
+    let req_nv21 = y_plane_size.saturating_add(y_plane_size >> 1);
+    let out_bytes = POSE_ROI_TENSOR_FLOATS * 4;
+    if nv21.len() < req_nv21 || out_nchw_le.len() < out_bytes {
+        return false;
+    }
+
+    let norm_rot = rotation_degrees.rem_euclid(360);
+    let swap_dims = norm_rot == 90 || norm_rot == 270;
+    let eff_w = if swap_dims { raw_h } else { raw_w };
+    let eff_h = if swap_dims { raw_w } else { raw_h };
+
+    let (mean, inv_std) = imagenet_norm_params(bgr_order);
+    let pad0 = flush_denormal(-mean[0] * inv_std[0]);
+    let pad1 = flush_denormal(-mean[1] * inv_std[1]);
+    let pad2 = flush_denormal(-mean[2] * inv_std[2]);
+
+    let scale_x = roi.w / (POSE_ROI_INPUT_W as f32);
+    let scale_y = roi.h / (POSE_ROI_INPUT_H as f32);
+    let max_x = (eff_w - 1) as f32;
+    let max_y = (eff_h - 1) as f32;
+    let plane = POSE_ROI_PLANE_FLOATS;
+
+    let sample_nv21_rgb = |col: usize, row: usize| -> (f32, f32, f32) {
+        let (src_col, src_row) = map_upright_to_raw(col, row, eff_w, eff_h, norm_rot);
+        let y_idx = src_row * raw_w + src_col;
+        let y_val = nv21.get(y_idx).copied().unwrap_or(16);
+        let uv_off = y_plane_size + (src_row >> 1) * raw_w + (src_col & !1usize);
+        let v_val = nv21.get(uv_off).copied().unwrap_or(128);
+        let u_val = nv21.get(uv_off + 1).copied().unwrap_or(128);
+        yuv_bt601_to_rgb_f32(y_val, u_val, v_val)
+    };
+
+    for oy in 0..POSE_ROI_INPUT_H {
+        let sy = roi.y + ((oy as f32) + 0.5) * scale_y - 0.5;
+        let dst_row = oy * POSE_ROI_INPUT_W;
+        if sy < 0.0 || sy > max_y {
+            for ox in 0..POSE_ROI_INPUT_W {
+                let idx = dst_row + ox;
+                write_le_f32_at(out_nchw_le, idx, pad0);
+                write_le_f32_at(out_nchw_le, plane + idx, pad1);
+                write_le_f32_at(out_nchw_le, 2 * plane + idx, pad2);
+            }
+            continue;
+        }
+        let iy0 = (sy as usize).min(eff_h - 1);
+        let iy1 = (iy0 + 1).min(eff_h - 1);
+        let wy = sy - (iy0 as f32);
+
+        for ox in 0..POSE_ROI_INPUT_W {
+            let sx = roi.x + ((ox as f32) + 0.5) * scale_x - 0.5;
+            let idx = dst_row + ox;
+            if sx < 0.0 || sx > max_x {
+                write_le_f32_at(out_nchw_le, idx, pad0);
+                write_le_f32_at(out_nchw_le, plane + idx, pad1);
+                write_le_f32_at(out_nchw_le, 2 * plane + idx, pad2);
+                continue;
+            }
+            let ix0 = (sx as usize).min(eff_w - 1);
+            let ix1 = (ix0 + 1).min(eff_w - 1);
+            let wx = sx - (ix0 as f32);
+            let w00 = (1.0 - wx) * (1.0 - wy);
+            let w10 = wx * (1.0 - wy);
+            let w01 = (1.0 - wx) * wy;
+            let w11 = wx * wy;
+
+            let (r00, g00, b00) = sample_nv21_rgb(ix0, iy0);
+            let (r10, g10, b10) = sample_nv21_rgb(ix1, iy0);
+            let (r01, g01, b01) = sample_nv21_rgb(ix0, iy1);
+            let (r11, g11, b11) = sample_nv21_rgb(ix1, iy1);
+
+            let r = r00 * w00 + r10 * w10 + r01 * w01 + r11 * w11;
+            let g = g00 * w00 + g10 * w10 + g01 * w01 + g11 * w11;
+            let b = b00 * w00 + b10 * w10 + b01 * w01 + b11 * w11;
+
+            let (c0, c1, c2) = if bgr_order { (b, g, r) } else { (r, g, b) };
+            write_le_f32_at(out_nchw_le, idx, flush_denormal((c0 - mean[0]) * inv_std[0]));
+            write_le_f32_at(out_nchw_le, plane + idx, flush_denormal((c1 - mean[1]) * inv_std[1]));
+            write_le_f32_at(
+                out_nchw_le,
+                2 * plane + idx,
+                flush_denormal((c2 - mean[2]) * inv_std[2]),
+            );
+        }
+    }
+    true
+}
+
+/// Zero-alloc fused YUV_420_888 (CameraX `MediaImage` Y/U/V planes) -> Rotated Bilinear ROI
+/// Crop & ImageNet Normalize directly into little-endian NCHW Float32 byte buffer (`[1, 3, 256, 192]`).
+/// Supports both planar (`uv_pixel_stride == 1`) and semi-planar (`uv_pixel_stride == 2`) layouts.
+#[allow(clippy::too_many_arguments)]
+pub fn crop_normalize_yuv420_to_nchw_le_bytes(
+    y_plane: &[u8],
+    u_plane: &[u8],
+    v_plane: &[u8],
+    y_row_stride: usize,
+    y_pixel_stride: usize,
+    u_row_stride: usize,
+    u_pixel_stride: usize,
+    v_row_stride: usize,
+    v_pixel_stride: usize,
+    raw_w: usize,
+    raw_h: usize,
+    rotation_degrees: i32,
+    roi: PoseRoiRect,
+    bgr_order: bool,
+    out_nchw_le: &mut [u8],
+) -> bool {
+    if raw_w == 0
+        || raw_h == 0
+        || y_row_stride == 0
+        || y_pixel_stride == 0
+        || u_row_stride == 0
+        || u_pixel_stride == 0
+        || v_row_stride == 0
+        || v_pixel_stride == 0
+        || !roi.x.is_finite()
+        || !roi.y.is_finite()
+        || !roi.w.is_finite()
+        || !roi.h.is_finite()
+        || roi.w <= 0.0
+        || roi.h <= 0.0
+    {
+        return false;
+    }
+    let out_bytes = POSE_ROI_TENSOR_FLOATS * 4;
+    if y_plane.is_empty() || u_plane.is_empty() || v_plane.is_empty() || out_nchw_le.len() < out_bytes
+    {
+        return false;
+    }
+
+    let norm_rot = rotation_degrees.rem_euclid(360);
+    let swap_dims = norm_rot == 90 || norm_rot == 270;
+    let eff_w = if swap_dims { raw_h } else { raw_w };
+    let eff_h = if swap_dims { raw_w } else { raw_h };
+
+    let (mean, inv_std) = imagenet_norm_params(bgr_order);
+    let pad0 = flush_denormal(-mean[0] * inv_std[0]);
+    let pad1 = flush_denormal(-mean[1] * inv_std[1]);
+    let pad2 = flush_denormal(-mean[2] * inv_std[2]);
+
+    let scale_x = roi.w / (POSE_ROI_INPUT_W as f32);
+    let scale_y = roi.h / (POSE_ROI_INPUT_H as f32);
+    let max_x = (eff_w - 1) as f32;
+    let max_y = (eff_h - 1) as f32;
+    let plane = POSE_ROI_PLANE_FLOATS;
+
+    let sample_yuv_rgb = |col: usize, row: usize| -> (f32, f32, f32) {
+        let (src_col, src_row) = map_upright_to_raw(col, row, eff_w, eff_h, norm_rot);
+        let y_idx = src_row.saturating_mul(y_row_stride).saturating_add(src_col.saturating_mul(y_pixel_stride));
+        let uv_row = src_row >> 1;
+        let uv_col = src_col >> 1;
+        let u_idx = uv_row.saturating_mul(u_row_stride).saturating_add(uv_col.saturating_mul(u_pixel_stride));
+        let v_idx = uv_row.saturating_mul(v_row_stride).saturating_add(uv_col.saturating_mul(v_pixel_stride));
+        let y_val = y_plane.get(y_idx).copied().unwrap_or(16);
+        let u_val = u_plane.get(u_idx).copied().unwrap_or(128);
+        let v_val = v_plane.get(v_idx).copied().unwrap_or(128);
+        yuv_bt601_to_rgb_f32(y_val, u_val, v_val)
+    };
+
+    for oy in 0..POSE_ROI_INPUT_H {
+        let sy = roi.y + ((oy as f32) + 0.5) * scale_y - 0.5;
+        let dst_row = oy * POSE_ROI_INPUT_W;
+        if sy < 0.0 || sy > max_y {
+            for ox in 0..POSE_ROI_INPUT_W {
+                let idx = dst_row + ox;
+                write_le_f32_at(out_nchw_le, idx, pad0);
+                write_le_f32_at(out_nchw_le, plane + idx, pad1);
+                write_le_f32_at(out_nchw_le, 2 * plane + idx, pad2);
+            }
+            continue;
+        }
+        let iy0 = (sy as usize).min(eff_h - 1);
+        let iy1 = (iy0 + 1).min(eff_h - 1);
+        let wy = sy - (iy0 as f32);
+
+        for ox in 0..POSE_ROI_INPUT_W {
+            let sx = roi.x + ((ox as f32) + 0.5) * scale_x - 0.5;
+            let idx = dst_row + ox;
+            if sx < 0.0 || sx > max_x {
+                write_le_f32_at(out_nchw_le, idx, pad0);
+                write_le_f32_at(out_nchw_le, plane + idx, pad1);
+                write_le_f32_at(out_nchw_le, 2 * plane + idx, pad2);
+                continue;
+            }
+            let ix0 = (sx as usize).min(eff_w - 1);
+            let ix1 = (ix0 + 1).min(eff_w - 1);
+            let wx = sx - (ix0 as f32);
+            let w00 = (1.0 - wx) * (1.0 - wy);
+            let w10 = wx * (1.0 - wy);
+            let w01 = (1.0 - wx) * wy;
+            let w11 = wx * wy;
+
+            let (r00, g00, b00) = sample_yuv_rgb(ix0, iy0);
+            let (r10, g10, b10) = sample_yuv_rgb(ix1, iy0);
+            let (r01, g01, b01) = sample_yuv_rgb(ix0, iy1);
+            let (r11, g11, b11) = sample_yuv_rgb(ix1, iy1);
+
+            let r = r00 * w00 + r10 * w10 + r01 * w01 + r11 * w11;
+            let g = g00 * w00 + g10 * w10 + g01 * w01 + g11 * w11;
+            let b = b00 * w00 + b10 * w10 + b01 * w01 + b11 * w11;
+
+            let (c0, c1, c2) = if bgr_order { (b, g, r) } else { (r, g, b) };
+            write_le_f32_at(out_nchw_le, idx, flush_denormal((c0 - mean[0]) * inv_std[0]));
+            write_le_f32_at(out_nchw_le, plane + idx, flush_denormal((c1 - mean[1]) * inv_std[1]));
+            write_le_f32_at(
+                out_nchw_le,
+                2 * plane + idx,
+                flush_denormal((c2 - mean[2]) * inv_std[2]),
+            );
+        }
+    }
+    true
+}
+
+/// Zero-alloc Halpe26 1D SimCC decode + ROI unproject directly from little-endian byte buffers
+/// (`simcc_x_le`, `simcc_y_le`). Uses fixed stack row buffers (`<= 1024` bins) to invoke
+/// `vision::decode_simcc_1d` one keypoint at a time without heap allocations.
+#[allow(clippy::too_many_arguments)]
+pub fn decode_simcc_halpe26_unproject_le_bytes(
+    simcc_x_le: &[u8],
+    simcc_y_le: &[u8],
+    num_bins_x: usize,
+    num_bins_y: usize,
+    split_ratio: f32,
+    window_radius: i32,
+    temperature: f32,
+    roi: PoseRoiRect,
+    out_xyc: &mut [f32],
+) -> bool {
+    const SIMCC_STACK_MAX_BINS: usize = 1024;
+    if num_bins_x == 0
+        || num_bins_y == 0
+        || num_bins_x > SIMCC_STACK_MAX_BINS
+        || num_bins_y > SIMCC_STACK_MAX_BINS
+        || !split_ratio.is_finite()
+        || split_ratio <= 0.0
+        || !roi.x.is_finite()
+        || !roi.y.is_finite()
+        || !roi.w.is_finite()
+        || !roi.h.is_finite()
+        || roi.w <= 0.0
+        || roi.h <= 0.0
+        || out_xyc.len() < POSE_ROI_KEYPOINTS_FLOATS
+    {
+        return false;
+    }
+    let Some(req_x_bytes) = HALPE26_NUM_KEYPOINTS
+        .checked_mul(num_bins_x)
+        .and_then(|v| v.checked_mul(4))
+    else {
+        return false;
+    };
+    let Some(req_y_bytes) = HALPE26_NUM_KEYPOINTS
+        .checked_mul(num_bins_y)
+        .and_then(|v| v.checked_mul(4))
+    else {
+        return false;
+    };
+    if simcc_x_le.len() < req_x_bytes || simcc_y_le.len() < req_y_bytes {
+        return false;
+    }
+
+    let scale_x = roi.w / (POSE_ROI_INPUT_W as f32);
+    let scale_y = roi.h / (POSE_ROI_INPUT_H as f32);
+    let mut row_x = [0.0f32; SIMCC_STACK_MAX_BINS];
+    let mut row_y = [0.0f32; SIMCC_STACK_MAX_BINS];
+    let mut kpt_out = [0.0f32; 3];
+
+    for k in 0..HALPE26_NUM_KEYPOINTS {
+        let base_x = k * num_bins_x;
+        let base_y = k * num_bins_y;
+        for (i, slot) in row_x.iter_mut().enumerate().take(num_bins_x) {
+            *slot = read_le_f32_at(simcc_x_le, base_x + i);
+        }
+        for (i, slot) in row_y.iter_mut().enumerate().take(num_bins_y) {
+            *slot = read_le_f32_at(simcc_y_le, base_y + i);
+        }
+        if !decode_simcc_1d(
+            &row_x[..num_bins_x],
+            &row_y[..num_bins_y],
+            1,
+            num_bins_x,
+            num_bins_y,
+            split_ratio,
+            window_radius,
+            temperature,
+            &mut kpt_out,
+        ) {
+            return false;
+        }
+        let o = k * 3;
+        let conf = kpt_out[2];
+        if !conf.is_finite() || conf <= 0.0 {
+            out_xyc[o] = 0.0;
+            out_xyc[o + 1] = 0.0;
+            out_xyc[o + 2] = 0.0;
+            continue;
+        }
+        let frame_x = roi.x + (kpt_out[0] + 0.5) * scale_x - 0.5;
+        let frame_y = roi.y + (kpt_out[1] + 0.5) * scale_y - 0.5;
+        out_xyc[o] = if frame_x.is_finite() { flush_denormal(frame_x) } else { 0.0 };
+        out_xyc[o + 1] = if frame_y.is_finite() { flush_denormal(frame_y) } else { 0.0 };
+        out_xyc[o + 2] = flush_denormal(conf.clamp(0.0, 1.0));
+    }
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1033,4 +1534,259 @@ mod tests {
             assert!(out_xyc[k * 3 + 2] > 0.99);
         }
     }
+
+    #[test]
+    fn test_zero_alloc_argb_le_bytes_and_simcc_le_bytes_parity() {
+        let w = 96usize;
+        let h = 128usize;
+        let mut argb = vec![0u32; w * h];
+        let mut argb_le = vec![0u8; w * h * 4];
+        for r in 0..h {
+            for c in 0..w {
+                let rr = ((c * 3 + r) & 0xFF) as u32;
+                let gg = ((r * 2 + 17) & 0xFF) as u32;
+                let bb = ((c + r * 5) & 0xFF) as u32;
+                let px = 0xFF00_0000 | (rr << 16) | (gg << 8) | bb;
+                let idx = r * w + c;
+                argb[idx] = px;
+                argb_le[idx * 4..idx * 4 + 4].copy_from_slice(&px.to_le_bytes());
+            }
+        }
+        let roi = PoseRoiRect {
+            x: -10.0,
+            y: 8.5,
+            w: 108.0,
+            h: 144.0,
+        };
+        let mut ref_out = vec![0.0f32; POSE_ROI_TENSOR_FLOATS];
+        let mut le_out = vec![0u8; POSE_ROI_TENSOR_FLOATS * 4];
+        assert!(crop_normalize_argb_to_nchw_f32(&argb, w, h, roi, false, &mut ref_out));
+        assert!(crop_normalize_argb_le_bytes_to_nchw_le_bytes(&argb_le, w, h, roi, false, &mut le_out));
+        for i in 0..POSE_ROI_TENSOR_FLOATS {
+            let v = read_le_f32_at(&le_out, i);
+            assert!(v.is_finite(), "NaN/Inf at {}", i);
+            assert_eq!(v.to_bits(), ref_out[i].to_bits(), "bit mismatch at {}", i);
+        }
+
+        // SimCC LE bytes zero-alloc parity
+        let bins_x = 384usize;
+        let bins_y = 512usize;
+        let mut sx = vec![-8.0f32; HALPE26_NUM_KEYPOINTS * bins_x];
+        let mut sy = vec![-8.0f32; HALPE26_NUM_KEYPOINTS * bins_y];
+        for k in 0..HALPE26_NUM_KEYPOINTS {
+            sx[k * bins_x + 15 + k * 11] = 5.5;
+            sy[k * bins_y + 21 + k * 15] = 4.75;
+        }
+        let mut sx_le = vec![0u8; sx.len() * 4];
+        let mut sy_le = vec![0u8; sy.len() * 4];
+        for (i, &v) in sx.iter().enumerate() {
+            sx_le[i * 4..i * 4 + 4].copy_from_slice(&v.to_le_bytes());
+        }
+        for (i, &v) in sy.iter().enumerate() {
+            sy_le[i * 4..i * 4 + 4].copy_from_slice(&v.to_le_bytes());
+        }
+        let mut ref_xyc = [0.0f32; POSE_ROI_KEYPOINTS_FLOATS];
+        let mut le_xyc = [0.0f32; POSE_ROI_KEYPOINTS_FLOATS];
+        assert!(decode_simcc_halpe26_unproject(
+            &sx, &sy, bins_x, bins_y, 2.0, 4, 1.0, roi, &mut ref_xyc
+        ));
+        assert!(decode_simcc_halpe26_unproject_le_bytes(
+            &sx_le, &sy_le, bins_x, bins_y, 2.0, 4, 1.0, roi, &mut le_xyc
+        ));
+        for i in 0..POSE_ROI_KEYPOINTS_FLOATS {
+            assert!(le_xyc[i].is_finite());
+            assert_eq!(le_xyc[i].to_bits(), ref_xyc[i].to_bits(), "xyc bit mismatch at {}", i);
+        }
+    }
+
+    #[test]
+    fn test_fused_nv21_to_roi_all_rotations_and_odd_bounds_parity() {
+        let raw_w = 80usize;
+        let raw_h = 64usize;
+        let y_size = raw_w * raw_h;
+        let mut nv21 = vec![0u8; y_size + y_size / 2];
+        for r in 0..raw_h {
+            for c in 0..raw_w {
+                nv21[r * raw_w + c] = (16 + ((r * 3 + c * 5) % 210)) as u8;
+            }
+        }
+        for r in 0..(raw_h / 2) {
+            for c in (0..raw_w).step_by(2) {
+                let off = y_size + r * raw_w + c;
+                nv21[off] = (64 + ((r * 7 + c) % 128)) as u8; // V
+                nv21[off + 1] = (64 + ((r + c * 9) % 128)) as u8; // U
+            }
+        }
+
+        for rot in [0i32, 90, 180, 270] {
+            let swap = rot == 90 || rot == 270;
+            let eff_w = if swap { raw_h } else { raw_w };
+            let eff_h = if swap { raw_w } else { raw_h };
+
+            // Reference: NV21 -> rotated ARGB -> crop_normalize_argb_to_nchw_f32
+            let mut argb = vec![0u32; eff_w * eff_h];
+            for row in 0..eff_h {
+                for col in 0..eff_w {
+                    let (sc, sr) = map_upright_to_raw(col, row, eff_w, eff_h, rot);
+                    let yv = nv21[sr * raw_w + sc];
+                    let uv_off = y_size + (sr >> 1) * raw_w + (sc & !1usize);
+                    let vv = nv21[uv_off];
+                    let uv = nv21[uv_off + 1];
+                    let (rf, gf, bf) = yuv_bt601_to_rgb_f32(yv, uv, vv);
+                    argb[row * eff_w + col] =
+                        0xFF00_0000 | ((rf as u32) << 16) | ((gf as u32) << 8) | (bf as u32);
+                }
+            }
+            let roi = PoseRoiRect {
+                x: -6.0,
+                y: 4.0,
+                w: (eff_w as f32) * 0.9,
+                h: (eff_h as f32) * 0.9,
+            };
+            let mut ref_out = vec![0.0f32; POSE_ROI_TENSOR_FLOATS];
+            let mut fused_out = vec![0u8; POSE_ROI_TENSOR_FLOATS * 4];
+            assert!(crop_normalize_argb_to_nchw_f32(&argb, eff_w, eff_h, roi, false, &mut ref_out));
+            assert!(crop_normalize_nv21_to_nchw_le_bytes(
+                &nv21, raw_w, raw_h, rot, roi, false, &mut fused_out
+            ));
+
+            let mut max_diff = 0.0f32;
+            for i in 0..POSE_ROI_TENSOR_FLOATS {
+                let got = read_le_f32_at(&fused_out, i);
+                assert!(got.is_finite(), "non-finite at rot={} idx={}", rot, i);
+                let d = (got - ref_out[i]).abs();
+                if d > max_diff {
+                    max_diff = d;
+                }
+            }
+            assert!(max_diff <= 1e-5, "NV21 rot={} max_diff={}", rot, max_diff);
+        }
+
+        // Odd dimensions + out-of-bounds ROI safety (zero panic)
+        let odd_w = 53usize;
+        let odd_h = 41usize;
+        let odd_nv21 = vec![128u8; odd_w * odd_h + (odd_w * odd_h) / 2];
+        let oob_roi = PoseRoiRect {
+            x: -30.0,
+            y: -25.0,
+            w: 120.0,
+            h: 160.0,
+        };
+        let mut out = vec![0u8; POSE_ROI_TENSOR_FLOATS * 4];
+        assert!(crop_normalize_nv21_to_nchw_le_bytes(
+            &odd_nv21, odd_w, odd_h, 90, oob_roi, false, &mut out
+        ));
+        for i in 0..POSE_ROI_TENSOR_FLOATS {
+            assert!(read_le_f32_at(&out, i).is_finite());
+        }
+    }
+
+    #[test]
+    fn test_fused_yuv420_planar_and_semiplanar_all_rotations_parity() {
+        let raw_w = 64usize;
+        let raw_h = 48usize;
+        let y_row_stride = raw_w + 8; // padded stride
+        let mut y_plane = vec![0u8; raw_h * y_row_stride];
+        let uv_w = raw_w / 2;
+        let uv_h = raw_h / 2;
+
+        // Planar (pixel_stride = 1)
+        let u_row_stride_p = uv_w + 4;
+        let v_row_stride_p = uv_w + 4;
+        let mut u_planar = vec![0u8; uv_h * u_row_stride_p];
+        let mut v_planar = vec![0u8; uv_h * v_row_stride_p];
+
+        // Semi-planar (pixel_stride = 2)
+        let uv_row_stride_sp = raw_w + 6;
+        let mut uv_interleaved = vec![0u8; uv_h * uv_row_stride_sp + 2];
+
+        for r in 0..raw_h {
+            for c in 0..raw_w {
+                y_plane[r * y_row_stride + c] = (20 + ((r * 5 + c * 3) % 200)) as u8;
+            }
+        }
+        for r in 0..uv_h {
+            for c in 0..uv_w {
+                let u_val = (70 + ((r * 11 + c * 5) % 120)) as u8;
+                let v_val = (60 + ((r * 7 + c * 13) % 120)) as u8;
+                u_planar[r * u_row_stride_p + c] = u_val;
+                v_planar[r * v_row_stride_p + c] = v_val;
+                uv_interleaved[r * uv_row_stride_sp + c * 2] = u_val;
+                uv_interleaved[r * uv_row_stride_sp + c * 2 + 1] = v_val;
+            }
+        }
+
+        for rot in [0i32, 90, 180, 270] {
+            let swap = rot == 90 || rot == 270;
+            let eff_w = if swap { raw_h } else { raw_w };
+            let eff_h = if swap { raw_w } else { raw_h };
+            let roi = PoseRoiRect {
+                x: -4.0,
+                y: 2.0,
+                w: (eff_w as f32) * 0.85,
+                h: (eff_h as f32) * 0.85,
+            };
+            let mut out_planar = vec![0u8; POSE_ROI_TENSOR_FLOATS * 4];
+            let mut out_semi = vec![0u8; POSE_ROI_TENSOR_FLOATS * 4];
+            assert!(crop_normalize_yuv420_to_nchw_le_bytes(
+                &y_plane,
+                &u_planar,
+                &v_planar,
+                y_row_stride,
+                1,
+                u_row_stride_p,
+                1,
+                v_row_stride_p,
+                1,
+                raw_w,
+                raw_h,
+                rot,
+                roi,
+                false,
+                &mut out_planar,
+            ));
+            assert!(crop_normalize_yuv420_to_nchw_le_bytes(
+                &y_plane,
+                &uv_interleaved[0..],
+                &uv_interleaved[1..],
+                y_row_stride,
+                1,
+                uv_row_stride_sp,
+                2,
+                uv_row_stride_sp,
+                2,
+                raw_w,
+                raw_h,
+                rot,
+                roi,
+                false,
+                &mut out_semi,
+            ));
+
+            // Reference ARGB comparison
+            let mut argb = vec![0u32; eff_w * eff_h];
+            for row in 0..eff_h {
+                for col in 0..eff_w {
+                    let (sc, sr) = map_upright_to_raw(col, row, eff_w, eff_h, rot);
+                    let yv = y_plane[sr * y_row_stride + sc];
+                    let uv = u_planar[(sr >> 1) * u_row_stride_p + (sc >> 1)];
+                    let vv = v_planar[(sr >> 1) * v_row_stride_p + (sc >> 1)];
+                    let (rf, gf, bf) = yuv_bt601_to_rgb_f32(yv, uv, vv);
+                    argb[row * eff_w + col] =
+                        0xFF00_0000 | ((rf as u32) << 16) | ((gf as u32) << 8) | (bf as u32);
+                }
+            }
+            let mut ref_out = vec![0.0f32; POSE_ROI_TENSOR_FLOATS];
+            assert!(crop_normalize_argb_to_nchw_f32(&argb, eff_w, eff_h, roi, false, &mut ref_out));
+
+            for i in 0..POSE_ROI_TENSOR_FLOATS {
+                let gp = read_le_f32_at(&out_planar, i);
+                let gs = read_le_f32_at(&out_semi, i);
+                assert!(gp.is_finite() && gs.is_finite());
+                assert!((gp - ref_out[i]).abs() <= 1e-5, "planar rot={} idx={}", rot, i);
+                assert_eq!(gp.to_bits(), gs.to_bits(), "planar vs semi rot={} idx={}", rot, i);
+            }
+        }
+    }
 }
+
