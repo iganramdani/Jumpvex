@@ -30,6 +30,7 @@ import com.jumpropeai.ai.pose.PoseProvider
 import com.jumpropeai.ai.pose.PoseProviderFactory
 import com.jumpropeai.ai.pose.PoseStrideInterpolator
 import com.jumpropeai.ai.pose.ProBiomechanicalPoseLock
+import com.jumpropeai.ai.pose.RtmPoseOnnxProvider
 import com.jumpropeai.ai.pose.StudioPoseProvider
 import com.jumpropeai.ai.AcousticFingerprint
 import com.jumpropeai.ai.FusionEngine
@@ -70,6 +71,7 @@ import com.jumpropeai.debug.DevBlackBox
 import com.jumpropeai.debug.SessionDiagnosticLogger
 import com.jumpropeai.metrics.MetricsTracker
 import com.jumpropeai.metrics.RopeType
+import com.jumpropeai.nativebridge.JumpvexNativeBridge
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
@@ -104,7 +106,9 @@ private data class ChunkFrameRecord(
     val dsH: Int,
     val currentMs: Long,
     val prevProcMs: Long,
-    val isHeartbeat: Boolean
+    val isHeartbeat: Boolean,
+    val halpe26KeypointsXyc: FloatArray? = null,
+    val halpe26PresentMask: Int = 0
 )
 
 private data class ChunkWorkResult(
@@ -529,6 +533,76 @@ class VideoJumpAnalyzer(private val context: Context) {
         return SidecarTelemetryCache.writeSidecar(sidecarFile, features)
     }
 
+    private fun extractHalpe26FeatureFrame(
+        timestampMs: Long,
+        imageWidth: Int,
+        imageHeight: Int,
+        keypointsXyc: FloatArray,
+        presentMask: Int,
+        audioHpssWhipFlux: Float,
+        audioLocalMadZ: Float,
+        opticalKneeAnkleEnergy: Float,
+        stateBuf: ByteBuffer,
+        inBuf: ByteBuffer,
+        outBuf: ByteBuffer
+    ): FeatureFrame {
+        inBuf.putLong(JumpvexNativeBridge.HALPE26_IN_TIMESTAMP_NS_OFFSET, timestampMs * 1_000_000L)
+        inBuf.putInt(JumpvexNativeBridge.HALPE26_IN_IMAGE_WIDTH_OFFSET, imageWidth)
+        inBuf.putInt(JumpvexNativeBridge.HALPE26_IN_IMAGE_HEIGHT_OFFSET, imageHeight)
+        // Locked empirical contract: enableCh12WristOrbit = false (ch[12] = 0.0f)
+        inBuf.putInt(JumpvexNativeBridge.HALPE26_IN_FLAGS_OFFSET, 0)
+        inBuf.putFloat(JumpvexNativeBridge.HALPE26_IN_AUDIO_WHIP_OFFSET, audioHpssWhipFlux)
+        inBuf.putFloat(JumpvexNativeBridge.HALPE26_IN_AUDIO_MAD_Z_OFFSET, audioLocalMadZ)
+        inBuf.putFloat(JumpvexNativeBridge.HALPE26_IN_OPTICAL_ENERGY_OFFSET, opticalKneeAnkleEnergy)
+        inBuf.putInt(JumpvexNativeBridge.HALPE26_IN_PRESENT_MASK_OFFSET, presentMask)
+        inBuf.putInt(36, 0)
+        val kpCount = JumpvexNativeBridge.HALPE26_NUM_KEYPOINTS
+        val hasEnough = keypointsXyc.size >= JumpvexNativeBridge.POSE_ROI_KEYPOINTS_FLOATS
+        for (k in 0 until kpCount) {
+            val bOff = JumpvexNativeBridge.HALPE26_IN_KEYPOINTS_OFFSET + k * 12
+            if (hasEnough) {
+                val fOff = k * 3
+                inBuf.putFloat(bOff, keypointsXyc[fOff])
+                inBuf.putFloat(bOff + 4, keypointsXyc[fOff + 1])
+                inBuf.putFloat(bOff + 8, keypointsXyc[fOff + 2])
+            } else {
+                inBuf.putFloat(bOff, 0f)
+                inBuf.putFloat(bOff + 4, 0f)
+                inBuf.putFloat(bOff + 8, 0f)
+            }
+        }
+        val ch = FloatArray(FeatureFrame.NUM_CHANNELS)
+        if (!JumpvexNativeBridge.extractHalpe26StepDirect(stateBuf, inBuf, outBuf)) {
+            return FeatureFrame(
+                timestampMs = timestampMs,
+                channels = ch,
+                torsoScalePx = 120f,
+                legScalePx = 140f,
+                meanDistalConf = 0f,
+                hasWorld3D = false,
+                isFrontFacing = true
+            )
+        }
+        for (i in 0 until FeatureFrame.NUM_CHANNELS) {
+            ch[i] = outBuf.getFloat(JumpvexNativeBridge.HALPE26_OUT_CHANNELS_OFFSET + i * 4)
+        }
+        val outFlags = outBuf.getInt(JumpvexNativeBridge.HALPE26_OUT_FLAGS_OFFSET)
+        return FeatureFrame(
+            timestampMs = timestampMs,
+            channels = ch,
+            torsoScalePx = outBuf.getFloat(JumpvexNativeBridge.HALPE26_OUT_TORSO_SCALE_OFFSET),
+            legScalePx = outBuf.getFloat(JumpvexNativeBridge.HALPE26_OUT_LEG_SCALE_OFFSET),
+            meanDistalConf = outBuf.getFloat(JumpvexNativeBridge.HALPE26_OUT_MEAN_DISTAL_CONF_OFFSET),
+            hasWorld3D = false,
+            isFrontFacing = (outFlags and JumpvexNativeBridge.HALPE26_OUT_FLAG_IS_FRONT_FACING) != 0,
+            ankleJerkNormPerSec3 = outBuf.getFloat(JumpvexNativeBridge.HALPE26_OUT_ANKLE_JERK_OFFSET),
+            landingAsymmetryNorm = outBuf.getFloat(JumpvexNativeBridge.HALPE26_OUT_LANDING_ASYM_OFFSET),
+            isTripJerkFlag = (outFlags and JumpvexNativeBridge.HALPE26_OUT_FLAG_IS_TRIP_JERK) != 0,
+            isWalkingStepFlag = (outFlags and JumpvexNativeBridge.HALPE26_OUT_FLAG_IS_WALKING_STEP) != 0,
+            wristZOffsetNorm = 0f
+        )
+    }
+
     suspend fun analyzeVideo(
         uri: Uri,
         fileName: String,
@@ -713,7 +787,9 @@ class VideoJumpAnalyzer(private val context: Context) {
             val miniVarCollector = MiniVarEvidenceCollector(videoDurationMs = durationMs)
             var miniVarSummary = MiniVarSummary()
             val videoFingerprint = SidecarTelemetryCache.computeFingerprint(context, uri, durationMs)
-            val cachedSidecar = if (!effectiveShuffle && useHeavyVar && !proPrecisionEnabled && !flipTtaEnabled) {
+            val hasHalpe26Model = useHeavyVar && RtmPoseOnnxProvider.hasHalpe26Asset(context)
+            var isHalpe26Pipeline = false
+            val cachedSidecar = if (!effectiveShuffle && useHeavyVar && !proPrecisionEnabled && !flipTtaEnabled && !hasHalpe26Model) {
                 SidecarTelemetryCache.readSidecarMapped(sidecarFile, expectedFingerprint = videoFingerprint)
             } else {
                 null
@@ -857,19 +933,39 @@ class VideoJumpAnalyzer(private val context: Context) {
                     null
                 }
             } else {
-            // Enforce strict Helio G85 RAM mutual exclusion: close cached OrtSession before MediaPipe Full init.
+            // Enforce strict Helio G85 RAM mutual exclusion: close cached OrtSession before pose provider init.
             releaseStudioSession()
-            val activePoseProvider: PoseProvider = if (useHeavyVar && (proPrecisionEnabled || flipTtaEnabled)) {
-                StudioPoseProvider(
+            val halpe26Candidate: RtmPoseOnnxProvider? = if (hasHalpe26Model) {
+                val cand = RtmPoseOnnxProvider(
                     context = context,
-                    proPrecisionEnabled = proPrecisionEnabled,
-                    flipTtaEnabled = flipTtaEnabled
+                    flipTtaEnabled = flipTtaEnabled,
+                    intraOpThreads = ortIntraThreads.coerceIn(1, 2)
                 )
+                if (cand.isAvailable() && cand.isHalpe26Mode) {
+                    cand
+                } else {
+                    runCatching { cand.close() }
+                    null
+                }
             } else {
-                PoseProviderFactory.create(context, poseProfile)
-            }.also {
+                null
+            }
+            isHalpe26Pipeline = halpe26Candidate != null
+            val activePoseProvider: PoseProvider = (halpe26Candidate
+                ?: if (useHeavyVar && (proPrecisionEnabled || flipTtaEnabled)) {
+                    StudioPoseProvider(
+                        context = context,
+                        proPrecisionEnabled = proPrecisionEnabled,
+                        flipTtaEnabled = flipTtaEnabled
+                    )
+                } else {
+                    PoseProviderFactory.create(context, poseProfile)
+                }).also {
                 poseProvider = it
             }
+            val halpe26StateBuf = if (isHalpe26Pipeline) JumpvexNativeBridge.allocateHalpe26StateDirect() else null
+            val halpe26InBuf = if (isHalpe26Pipeline) JumpvexNativeBridge.allocateHalpe26InputDirect() else null
+            val halpe26OutBuf = if (isHalpe26Pipeline) JumpvexNativeBridge.allocateHalpe26OutputDirect() else null
             resolvedCaps = activePoseProvider.capabilities
             videoLogger = if (enableDebugLog) {
                 SessionDiagnosticLogger().also {
@@ -899,12 +995,14 @@ class VideoJumpAnalyzer(private val context: Context) {
             val isRotated90or270 = rotationDegrees == 90 || rotationDegrees == 270
             val studioProvider = activePoseProvider as? StudioPoseProvider
             val rawPlannedTurboWorkers = if (useHeavyVar) {
-                StudioTurboPolicy.computeAdaptiveCpuWorkers(
+                val adaptive = StudioTurboPolicy.computeAdaptiveCpuWorkers(
                     availableProcessors = Runtime.getRuntime().availableProcessors(),
                     totalRamMb = totalRamMb,
                     durationMs = durationMs,
-                    isCpuFallback = studioProvider?.isGpuFallback == true
+                    isCpuFallback = studioProvider?.isGpuFallback == true || isHalpe26Pipeline
                 )
+                // Cap isolated Halpe26 ONNX workers to <= 2 within Helio G85 4 GB RAM budget
+                if (isHalpe26Pipeline) adaptive.coerceAtMost(2) else adaptive
             } else {
                 1
             }
@@ -913,7 +1011,7 @@ class VideoJumpAnalyzer(private val context: Context) {
                 val liveMem = android.app.ActivityManager.MemoryInfo()
                 if (am != null) am.getMemoryInfo(liveMem)
                 val availMb = liveMem.availMem / (1024L * 1024L)
-                // Guard 4 GB devices against spawning parallel MediaPipe Full + MediaCodec arenas under tight RAM
+                // Guard 4 GB devices against spawning parallel Pose + MediaCodec arenas under tight RAM
                 if (am != null && (liveMem.lowMemory || availMb < 1_000L)) 1 else rawPlannedTurboWorkers
             } else {
                 rawPlannedTurboWorkers
@@ -930,7 +1028,7 @@ class VideoJumpAnalyzer(private val context: Context) {
                     }
                 }
                 return StudioTurboPolicy.formatAnalyzingStage(
-                    isCpuFallback = studioProvider?.isGpuFallback == true,
+                    isCpuFallback = studioProvider?.isGpuFallback == true || isHalpe26Pipeline,
                     workerCount = activeTurboWorkers,
                     avgPoseMs = avgMs
                 )
@@ -955,7 +1053,9 @@ class VideoJumpAnalyzer(private val context: Context) {
                 wantUiEmit: Boolean,
                 isHeartbeat: Boolean = false,
                 resetOpticalPrev: Boolean = false,
-                precomputedRopeSignal: OpticalRopeSignal? = null
+                precomputedRopeSignal: OpticalRopeSignal? = null,
+                halpe26KeypointsXyc: FloatArray? = null,
+                halpe26PresentMask: Int = 0
             ) {
                 if (previewBmp != null) {
                     lastDisplayedBitmap = previewBmp
@@ -1038,13 +1138,34 @@ class VideoJumpAnalyzer(private val context: Context) {
                 } else {
                     0f
                 }
-                val featV18 = signalExtractorV18.extract(
-                    frame = poseFrame,
-                    audioHpssWhipFlux = audioWhipNow,
-                    audioLocalMadZ = (audioWhipNow * 2.5f).coerceIn(0f, 6f),
-                    opticalKneeAnkleEnergy = 0f,
-                    opticalSubFootRopeEnergy = 0f
-                )
+                val featV18 = if (isHalpe26Pipeline &&
+                    halpe26KeypointsXyc != null &&
+                    halpe26StateBuf != null &&
+                    halpe26InBuf != null &&
+                    halpe26OutBuf != null
+                ) {
+                    extractHalpe26FeatureFrame(
+                        timestampMs = currentMs,
+                        imageWidth = effW,
+                        imageHeight = effH,
+                        keypointsXyc = halpe26KeypointsXyc,
+                        presentMask = halpe26PresentMask,
+                        audioHpssWhipFlux = audioWhipNow,
+                        audioLocalMadZ = (audioWhipNow * 2.5f).coerceIn(0f, 6f),
+                        opticalKneeAnkleEnergy = 0f,
+                        stateBuf = halpe26StateBuf,
+                        inBuf = halpe26InBuf,
+                        outBuf = halpe26OutBuf
+                    )
+                } else {
+                    signalExtractorV18.extract(
+                        frame = poseFrame,
+                        audioHpssWhipFlux = audioWhipNow,
+                        audioLocalMadZ = (audioWhipNow * 2.5f).coerceIn(0f, 6f),
+                        opticalKneeAnkleEnergy = 0f,
+                        opticalSubFootRopeEnergy = 0f
+                    )
+                }
                 if (collectedFeatures.size < maxCollectedFrames) {
                     collectedFeatures.add(featV18)
                     collectedAudioWhip.add(audioWhipNow)
@@ -1224,6 +1345,8 @@ class VideoJumpAnalyzer(private val context: Context) {
                 effectiveShuffle = effectiveShuffle,
                 proPrecisionEnabled = proPrecisionEnabled,
                 flipTtaEnabled = flipTtaEnabled,
+                isHalpe26Pipeline = isHalpe26Pipeline,
+                ortIntraThreads = ortIntraThreads,
                 minFrameStepMs = minFrameStepMs,
                 effectiveInputFps = effectiveInputFps,
                 isRotated90or270 = isRotated90or270,
@@ -1252,7 +1375,7 @@ class VideoJumpAnalyzer(private val context: Context) {
                 setWorker0StillRunning = { worker0StillRunning = it },
                 onCurrentAnalyzingStage = { currentAnalyzingStage() },
                 onEnsureAudioReady = { ensureAudioReady() },
-                onProcessCompletedFrame = { poseFrame, nv21, dsW, dsH, currentMs, prevProcMs, previewBmp, wantUiEmit, isHeartbeat, resetOpticalPrev, precomputedRopeSignal ->
+                onProcessCompletedFrame = { poseFrame, nv21, dsW, dsH, currentMs, prevProcMs, previewBmp, wantUiEmit, isHeartbeat, resetOpticalPrev, precomputedRopeSignal, halpe26KeypointsXyc, halpe26PresentMask ->
                     processCompletedFrame(
                         poseFrame = poseFrame,
                         nv21 = nv21,
@@ -1264,7 +1387,9 @@ class VideoJumpAnalyzer(private val context: Context) {
                         wantUiEmit = wantUiEmit,
                         isHeartbeat = isHeartbeat,
                         resetOpticalPrev = resetOpticalPrev,
-                        precomputedRopeSignal = precomputedRopeSignal
+                        precomputedRopeSignal = precomputedRopeSignal,
+                        halpe26KeypointsXyc = halpe26KeypointsXyc,
+                        halpe26PresentMask = halpe26PresentMask
                     )
                 },
                 totalDecodedFrames = totalDecodedFrames,
@@ -1318,6 +1443,7 @@ class VideoJumpAnalyzer(private val context: Context) {
                     precisionTier = precisionTier,
                     proPrecisionEnabled = proPrecisionEnabled,
                     flipTtaEnabled = flipTtaEnabled,
+                    isHalpe26Pipeline = isHalpe26Pipeline,
                     effectiveShuffle = effectiveShuffle,
                     useHeavyVar = useHeavyVar,
                     miniVarPcmBuf = miniVarPcmBuf,
@@ -1406,6 +1532,8 @@ class VideoJumpAnalyzer(private val context: Context) {
         val effectiveShuffle: Boolean,
         val proPrecisionEnabled: Boolean,
         val flipTtaEnabled: Boolean,
+        val isHalpe26Pipeline: Boolean,
+        val ortIntraThreads: Int,
         val minFrameStepMs: Long,
         val effectiveInputFps: Float,
         val isRotated90or270: Boolean,
@@ -1445,7 +1573,9 @@ class VideoJumpAnalyzer(private val context: Context) {
             Boolean,
             Boolean,
             Boolean,
-            OpticalRopeSignal?
+            OpticalRopeSignal?,
+            FloatArray?,
+            Int
         ) -> Unit,
         var totalDecodedFrames: Int,
         var pass0SkippedFrames: Int,
@@ -1490,7 +1620,9 @@ class VideoJumpAnalyzer(private val context: Context) {
             wantUiEmit: Boolean,
             isHeartbeat: Boolean = false,
             resetOpticalPrev: Boolean = false,
-            precomputedRopeSignal: OpticalRopeSignal? = null
+            precomputedRopeSignal: OpticalRopeSignal? = null,
+            halpe26KeypointsXyc: FloatArray? = null,
+            halpe26PresentMask: Int = 0
         ) = onProcessCompletedFrame(
             poseFrame,
             nv21,
@@ -1502,7 +1634,9 @@ class VideoJumpAnalyzer(private val context: Context) {
             wantUiEmit,
             isHeartbeat,
             resetOpticalPrev,
-            precomputedRopeSignal
+            precomputedRopeSignal,
+            halpe26KeypointsXyc,
+            halpe26PresentMask
         )
     }
 
@@ -1513,6 +1647,7 @@ class VideoJumpAnalyzer(private val context: Context) {
         val precisionTier: StudioPrecisionTier,
         val proPrecisionEnabled: Boolean,
         val flipTtaEnabled: Boolean,
+        val isHalpe26Pipeline: Boolean,
         val effectiveShuffle: Boolean,
         val useHeavyVar: Boolean,
         var miniVarPcmBuf: FloatArray?,
@@ -1563,7 +1698,7 @@ class VideoJumpAnalyzer(private val context: Context) {
         with(ctx) {
             var ranParallelTurbo = false
                     val chunks = StudioTurboPolicy.buildTimeChunks(durationMs, plannedTurboWorkers)
-                    val extraProviders = ArrayList<StudioPoseProvider>(plannedTurboWorkers - 1)
+                    val extraProviders = ArrayList<PoseProvider>(plannedTurboWorkers - 1)
                     val extraExtractors = ArrayList<MediaExtractor>(plannedTurboWorkers - 1)
                     val extraCodecs = ArrayList<MediaCodec>(plannedTurboWorkers - 1)
                     var extraInitOk = true
@@ -1600,12 +1735,25 @@ class VideoJumpAnalyzer(private val context: Context) {
                             dec.configure(fmt, null, null, 0)
                             dec.start()
                             extraProviders.add(
-                                StudioPoseProvider(
-                                    context = context,
-                                    forceCpuOnly = true,
-                                    proPrecisionEnabled = proPrecisionEnabled,
-                                    flipTtaEnabled = flipTtaEnabled
-                                )
+                                if (isHalpe26Pipeline) {
+                                    val workerRtm = RtmPoseOnnxProvider(
+                                        context = context,
+                                        flipTtaEnabled = flipTtaEnabled,
+                                        intraOpThreads = ortIntraThreads.coerceIn(1, 2)
+                                    )
+                                    if (!workerRtm.isAvailable() || !workerRtm.isHalpe26Mode) {
+                                        runCatching { workerRtm.close() }
+                                        throw IllegalStateException("Halpe26 worker $w init failed")
+                                    }
+                                    workerRtm
+                                } else {
+                                    StudioPoseProvider(
+                                        context = context,
+                                        forceCpuOnly = true,
+                                        proPrecisionEnabled = proPrecisionEnabled,
+                                        flipTtaEnabled = flipTtaEnabled
+                                    )
+                                }
                             )
                         }
                     } catch (_: Throwable) {
@@ -1895,6 +2043,21 @@ class VideoJumpAnalyzer(private val context: Context) {
                                                             )
                                                             safeToRecyclePoseBmp = false
                                                             val poseFrame = workerProvider.detect(frameInput)
+                                                            var recH26Kpts: FloatArray? = null
+                                                            var recH26Mask = 0
+                                                            if (!isWarmupFrame &&
+                                                                isHalpe26Pipeline &&
+                                                                decision == GateDecision.ACTIVE &&
+                                                                workerProvider is RtmPoseOnnxProvider &&
+                                                                workerProvider.isHalpe26Mode
+                                                            ) {
+                                                                val kpts = FloatArray(JumpvexNativeBridge.POSE_ROI_KEYPOINTS_FLOATS)
+                                                                val mask = workerProvider.copyLastHalpe26Keypoints(kpts)
+                                                                if (mask != 0) {
+                                                                    recH26Kpts = kpts
+                                                                    recH26Mask = mask
+                                                                }
+                                                            }
                                                             if (!isWarmupFrame && !effectiveShuffle && decision == GateDecision.ACTIVE) {
                                                                 val eyeBmp = if (ref2W > 0 && ref2H > 0 && miniVarCollector.wantsCropAt(currentMs)) {
                                                                     val rPixels = ref2W * ref2H
@@ -1957,7 +2120,9 @@ class VideoJumpAnalyzer(private val context: Context) {
                                                                         dsH = dsH,
                                                                         currentMs = currentMs,
                                                                         prevProcMs = prevProcMs,
-                                                                        isHeartbeat = isHb
+                                                                        isHeartbeat = isHb,
+                                                                        halpe26KeypointsXyc = recH26Kpts,
+                                                                        halpe26PresentMask = recH26Mask
                                                                     )
                                                                 )
                                                             }
@@ -2083,7 +2248,9 @@ class VideoJumpAnalyzer(private val context: Context) {
                                         wantUiEmit = false,
                                         isHeartbeat = rec.isHeartbeat,
                                         resetOpticalPrev = false,
-                                        precomputedRopeSignal = rec.ropeSignal
+                                        precomputedRopeSignal = rec.ropeSignal,
+                                        halpe26KeypointsXyc = rec.halpe26KeypointsXyc,
+                                        halpe26PresentMask = rec.halpe26PresentMask
                                     )
                                 }
                             }
@@ -2327,6 +2494,11 @@ class VideoJumpAnalyzer(private val context: Context) {
                             var lastWantUi = false
                             var sharedRef2ArgbScratch: IntArray? = null
                             var sharedRef2Bitmap: Bitmap? = null
+                            val singleHalpe26KptScratch = if (isHalpe26Pipeline) {
+                                FloatArray(JumpvexNativeBridge.POSE_ROI_KEYPOINTS_FLOATS)
+                            } else {
+                                null
+                            }
 
                             fun buildUiPreviewOrNull(srcBmp: Bitmap?): Bitmap? {
                                 val nowWallMs = System.nanoTime() / 1_000_000L
@@ -2468,6 +2640,14 @@ class VideoJumpAnalyzer(private val context: Context) {
                                                     val poseFrame = NativeRuntimeGuard.withNativeLock("STUDIO_POSE") {
                                                         activePoseProvider.detect(frameInput)
                                                     }
+                                                    val activeH26Mask = if (singleHalpe26KptScratch != null &&
+                                                        activePoseProvider is RtmPoseOnnxProvider &&
+                                                        activePoseProvider.isHalpe26Mode
+                                                    ) {
+                                                        activePoseProvider.copyLastHalpe26Keypoints(singleHalpe26KptScratch)
+                                                    } else {
+                                                        0
+                                                    }
                                                     if (!effectiveShuffle) {
                                                         val eyeBmp = if (slot.ref2W > 0 && slot.ref2H > 0 && miniVarCollector.wantsCropAt(slot.currentMs)) {
                                                             val rPixels = slot.ref2W * slot.ref2H
@@ -2533,7 +2713,9 @@ class VideoJumpAnalyzer(private val context: Context) {
                                                         prevProcMs = slot.prevProcMs,
                                                         previewBmp = previewBmp,
                                                         wantUiEmit = lastWantUi,
-                                                        resetOpticalPrev = wasIdleBefore
+                                                        resetOpticalPrev = wasIdleBefore,
+                                                        halpe26KeypointsXyc = if (activeH26Mask != 0) singleHalpe26KptScratch else null,
+                                                        halpe26PresentMask = activeH26Mask
                                                     )
                                                     lastInferredPose = poseFrame
                                                     wasIdleBefore = false
@@ -2796,7 +2978,8 @@ class VideoJumpAnalyzer(private val context: Context) {
                         for (idx in lockedPoses.indices) {
                             collectedPoses[idx] = lockedPoses[idx]
                         }
-                        if (collectedFeatures.size == lockedPoses.size) {
+                        // Preserve exact Rust Halpe26 24-ch JVF8 features (enableCh12WristOrbit = false)
+                        if (!isHalpe26Pipeline && collectedFeatures.size == lockedPoses.size) {
                             val lockedExtractor = KinematicSignalExtractor()
                             for (idx in lockedPoses.indices) {
                                 val prevFeat = collectedFeatures[idx]
@@ -2871,7 +3054,7 @@ class VideoJumpAnalyzer(private val context: Context) {
                 }
             }
             if (!usedSidecarFastPath && !telemetryCapReached && !proPrecisionEnabled && !flipTtaEnabled &&
-                useHeavyVar && !effectiveShuffle && collectedFeatures.isNotEmpty()
+                !isHalpe26Pipeline && useHeavyVar && !effectiveShuffle && collectedFeatures.isNotEmpty()
             ) {
                 SidecarTelemetryCache.writeSidecar(
                     targetFile = sidecarFile,
