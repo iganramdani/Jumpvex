@@ -7,6 +7,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.acos
+import kotlin.math.atan2
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.cos
@@ -5307,6 +5308,1298 @@ object JumpvexNativeBridge {
             }
         }
         return kept
+    }
+
+    // =========================================================================
+    // v10 Shot 2: Halpe26 PoseRoi + Crop/Normalize + SimCC Unproject + 24-ch JVF8 SSoT
+    // =========================================================================
+    const val HALPE26_NUM_KEYPOINTS = 26
+    const val HALPE26_NOSE = 0
+    const val HALPE26_LEFT_EYE = 1
+    const val HALPE26_RIGHT_EYE = 2
+    const val HALPE26_LEFT_EAR = 3
+    const val HALPE26_RIGHT_EAR = 4
+    const val HALPE26_LEFT_SHOULDER = 5
+    const val HALPE26_RIGHT_SHOULDER = 6
+    const val HALPE26_LEFT_ELBOW = 7
+    const val HALPE26_RIGHT_ELBOW = 8
+    const val HALPE26_LEFT_WRIST = 9
+    const val HALPE26_RIGHT_WRIST = 10
+    const val HALPE26_LEFT_HIP = 11
+    const val HALPE26_RIGHT_HIP = 12
+    const val HALPE26_LEFT_KNEE = 13
+    const val HALPE26_RIGHT_KNEE = 14
+    const val HALPE26_LEFT_ANKLE = 15
+    const val HALPE26_RIGHT_ANKLE = 16
+    const val HALPE26_HEAD = 17
+    const val HALPE26_NECK = 18
+    const val HALPE26_HIP_CENTER = 19
+    const val HALPE26_LEFT_BIG_TOE = 20
+    const val HALPE26_RIGHT_BIG_TOE = 21
+    const val HALPE26_LEFT_SMALL_TOE = 22
+    const val HALPE26_RIGHT_SMALL_TOE = 23
+    const val HALPE26_LEFT_HEEL = 24
+    const val HALPE26_RIGHT_HEEL = 25
+
+    const val POSE_ROI_INPUT_W = 192
+    const val POSE_ROI_INPUT_H = 256
+    const val POSE_ROI_PLANE_FLOATS = POSE_ROI_INPUT_W * POSE_ROI_INPUT_H
+    const val POSE_ROI_TENSOR_FLOATS = 3 * POSE_ROI_PLANE_FLOATS
+    const val POSE_ROI_TENSOR_BYTES = POSE_ROI_TENSOR_FLOATS * 4
+    const val POSE_ROI_KEYPOINTS_FLOATS = HALPE26_NUM_KEYPOINTS * 3
+    const val POSE_ROI_KEYPOINTS_BYTES = POSE_ROI_KEYPOINTS_FLOATS * 4
+    const val POSE_ROI_STATE_BYTES = 64
+    const val POSE_ROI_OUT_BYTES = 16
+    private const val POSE_ROI_ASPECT_RATIO = POSE_ROI_INPUT_W.toFloat() / POSE_ROI_INPUT_H.toFloat()
+    private const val POSE_ROI_BBOX_PAD_SCALE = 1.25f
+    private const val POSE_ROI_VISIBLE_CONF_THRESH = 0.30f
+    private const val POSE_ROI_MIN_VISIBLE_KPTS = 4
+    private const val POSE_ROI_DEFAULT_SMOOTH_ALPHA = 0.35f
+    private const val POSE_ROI_DEFAULT_MAX_LOST_FRAMES = 3
+    private const val POSE_ROI_STATE_MAGIC = 0x50524F49
+
+    private const val HALPE26_IMAGENET_MEAN_R = 123.675f
+    private const val HALPE26_IMAGENET_MEAN_G = 116.28f
+    private const val HALPE26_IMAGENET_MEAN_B = 103.53f
+    private const val HALPE26_IMAGENET_INV_STD_R = 1.0f / 58.395f
+    private const val HALPE26_IMAGENET_INV_STD_G = 1.0f / 57.12f
+    private const val HALPE26_IMAGENET_INV_STD_B = 1.0f / 57.375f
+
+    const val HALPE26_STATE_BYTES = 640
+    const val HALPE26_IN_BYTES = 352
+    const val HALPE26_OUT_BYTES = 160
+    private const val HALPE26_STATE_MAGIC = 0x48323646
+
+    const val HALPE26_IN_TIMESTAMP_NS_OFFSET = 0
+    const val HALPE26_IN_IMAGE_WIDTH_OFFSET = 8
+    const val HALPE26_IN_IMAGE_HEIGHT_OFFSET = 12
+    const val HALPE26_IN_FLAGS_OFFSET = 16
+    const val HALPE26_IN_AUDIO_WHIP_OFFSET = 20
+    const val HALPE26_IN_AUDIO_MAD_Z_OFFSET = 24
+    const val HALPE26_IN_OPTICAL_ENERGY_OFFSET = 28
+    const val HALPE26_IN_PRESENT_MASK_OFFSET = 32
+    const val HALPE26_IN_KEYPOINTS_OFFSET = 40
+    const val HALPE26_IN_FLAG_ENABLE_CH12_WRIST_ORBIT = 1
+
+    const val HALPE26_OUT_CHANNELS_OFFSET = 0
+    const val HALPE26_OUT_TORSO_SCALE_OFFSET = 96
+    const val HALPE26_OUT_LEG_SCALE_OFFSET = 100
+    const val HALPE26_OUT_MEAN_DISTAL_CONF_OFFSET = 104
+    const val HALPE26_OUT_LAST_DT_SEC_OFFSET = 108
+    const val HALPE26_OUT_HIP_VEL_OFFSET = 112
+    const val HALPE26_OUT_HIP_ACCEL_OFFSET = 116
+    const val HALPE26_OUT_ANKLE_VEL_OFFSET = 120
+    const val HALPE26_OUT_ANKLE_ACCEL_OFFSET = 124
+    const val HALPE26_OUT_ANKLE_JERK_OFFSET = 128
+    const val HALPE26_OUT_LANDING_ASYM_OFFSET = 132
+    const val HALPE26_OUT_FLAGS_OFFSET = 136
+
+    const val HALPE26_OUT_FLAG_IS_FRONT_FACING = 1
+    const val HALPE26_OUT_FLAG_IS_TRIP_JERK = 2
+    const val HALPE26_OUT_FLAG_IS_WALKING_STEP = 4
+
+    private val poseRoiDummyKptDirect: ByteBuffer =
+        ByteBuffer.allocateDirect(4).order(ByteOrder.LITTLE_ENDIAN)
+
+    private class Halpe26JvmScratch {
+        val ch = FloatArray(JVF8_NUM_CHANNELS)
+        val gatedX = FloatArray(HALPE26_NUM_KEYPOINTS)
+        val gatedY = FloatArray(HALPE26_NUM_KEYPOINTS)
+        val gatedValid = BooleanArray(HALPE26_NUM_KEYPOINTS)
+        val footXPrev = FloatArray(4)
+        val footDxPrev = FloatArray(4)
+        val footInit = BooleanArray(4)
+        val sgHip = FloatArray(5)
+        val sgAnk = FloatArray(5)
+        val sgLAnk = FloatArray(5)
+        val sgRAnk = FloatArray(5)
+        val lastX = FloatArray(HALPE26_NUM_KEYPOINTS)
+        val lastY = FloatArray(HALPE26_NUM_KEYPOINTS)
+        val hasLast = BooleanArray(HALPE26_NUM_KEYPOINTS)
+        val drops = IntArray(HALPE26_NUM_KEYPOINTS)
+        var hipVxPrev = 0f
+        var hipVxDxPrev = 0f
+        var hipVxInit = false
+        var hipVyPrev = 0f
+        var hipVyDxPrev = 0f
+        var hipVyInit = false
+    }
+
+    private val halpe26JvmScratch: ThreadLocal<Halpe26JvmScratch> = ThreadLocal.withInitial {
+        Halpe26JvmScratch()
+    }
+
+    fun allocatePoseRoiStateDirect(): ByteBuffer =
+        ByteBuffer.allocateDirect(POSE_ROI_STATE_BYTES).order(ByteOrder.LITTLE_ENDIAN)
+
+    fun allocatePoseRoiOutDirect(): ByteBuffer =
+        ByteBuffer.allocateDirect(POSE_ROI_OUT_BYTES).order(ByteOrder.LITTLE_ENDIAN)
+
+    fun allocateHalpe26StateDirect(): ByteBuffer =
+        ByteBuffer.allocateDirect(HALPE26_STATE_BYTES).order(ByteOrder.LITTLE_ENDIAN)
+
+    fun allocateHalpe26InputDirect(): ByteBuffer =
+        ByteBuffer.allocateDirect(HALPE26_IN_BYTES).order(ByteOrder.LITTLE_ENDIAN)
+
+    fun allocateHalpe26OutputDirect(): ByteBuffer =
+        ByteBuffer.allocateDirect(HALPE26_OUT_BYTES).order(ByteOrder.LITTLE_ENDIAN)
+
+    private fun writeFullFrameLetterboxRoi(frameW: Int, frameH: Int, outRoiDirect: ByteBuffer) {
+        val fw = max(frameW, 1).toFloat()
+        val fh = max(frameH, 1).toFloat()
+        val frameAspect = fw / fh
+        val roiW: Float
+        val roiH: Float
+        if (frameAspect >= POSE_ROI_ASPECT_RATIO) {
+            roiW = fw
+            roiH = roiW / POSE_ROI_ASPECT_RATIO
+        } else {
+            roiH = fh
+            roiW = roiH * POSE_ROI_ASPECT_RATIO
+        }
+        outRoiDirect.putFloat(0, flushDenormal(0.5f * (fw - roiW)))
+        outRoiDirect.putFloat(4, flushDenormal(0.5f * (fh - roiH)))
+        outRoiDirect.putFloat(8, flushDenormal(max(roiW, 1.0f)))
+        outRoiDirect.putFloat(12, flushDenormal(max(roiH, 1.0f)))
+    }
+
+    /**
+     * Zero-GC Halpe26 self-bootstrap PoseRoi tracker step.
+     *
+     * When `hasKeypoints == false`, queries the current ROI (initializing full-frame 3:4 letterbox
+     * on frame 1 or resolution change). When `hasKeypoints == true`, updates the tracker with
+     * 26 `[x, y, conf]` keypoints in upright frame pixel coordinates.
+     *
+     * @return `1` when tracking lock is active, `0` when in full-frame letterbox mode, or a
+     * negative error code (`-1`/`-2`/`-3`/`-5`) on invalid arguments or overlapping direct buffers.
+     */
+    fun poseRoiUpdateDirect(
+        stateDirect: ByteBuffer?,
+        keypointsDirect: ByteBuffer?,
+        hasKeypoints: Boolean,
+        frameW: Int,
+        frameH: Int,
+        outRoiDirect: ByteBuffer?
+    ): Int {
+        if (frameW <= 0 || frameH <= 0) return -3
+        if (stateDirect == null || outRoiDirect == null) return -2
+        if (!stateDirect.isDirect || !outRoiDirect.isDirect) return -2
+        if (stateDirect.order() != ByteOrder.LITTLE_ENDIAN || outRoiDirect.order() != ByteOrder.LITTLE_ENDIAN) {
+            return -3
+        }
+        if (stateDirect.capacity() < POSE_ROI_STATE_BYTES || outRoiDirect.capacity() < POSE_ROI_OUT_BYTES) {
+            return -3
+        }
+        if (stateDirect === outRoiDirect) return -5
+        if (hasKeypoints) {
+            if (keypointsDirect == null || !keypointsDirect.isDirect) return -1
+            if (keypointsDirect.order() != ByteOrder.LITTLE_ENDIAN ||
+                keypointsDirect.capacity() < POSE_ROI_KEYPOINTS_BYTES
+            ) {
+                return -3
+            }
+            if (keypointsDirect === stateDirect || keypointsDirect === outRoiDirect) return -5
+        }
+        if (isNativeLoaded.get()) {
+            val kptArg = keypointsDirect ?: poseRoiDummyKptDirect
+            return nativePoseRoiUpdateDirect(stateDirect, kptArg, hasKeypoints, frameW, frameH, outRoiDirect)
+        }
+        return poseRoiUpdateFallback(stateDirect, keypointsDirect, hasKeypoints, frameW, frameH, outRoiDirect)
+    }
+
+    private fun poseRoiUpdateFallback(
+        stateDirect: ByteBuffer,
+        keypointsDirect: ByteBuffer?,
+        hasKeypoints: Boolean,
+        frameW: Int,
+        frameH: Int,
+        outRoiDirect: ByteBuffer
+    ): Int {
+        var hasTrack = false
+        var lostFrames = 0
+        var maxLostFrames = POSE_ROI_DEFAULT_MAX_LOST_FRAMES
+        var stW = 0
+        var stH = 0
+        var roiX = 0f
+        var roiY = 0f
+        var roiW = POSE_ROI_INPUT_W.toFloat()
+        var roiH = POSE_ROI_INPUT_H.toFloat()
+        var smoothAlpha = POSE_ROI_DEFAULT_SMOOTH_ALPHA
+        var confThresh = POSE_ROI_VISIBLE_CONF_THRESH
+
+        if (stateDirect.getInt(0) == POSE_ROI_STATE_MAGIC) {
+            hasTrack = (stateDirect.getInt(4) and 1) != 0
+            lostFrames = max(stateDirect.getInt(8), 0)
+            maxLostFrames = stateDirect.getInt(12).coerceIn(1, 30)
+            stW = stateDirect.getInt(16)
+            stH = stateDirect.getInt(20)
+            roiX = sanitizeFiniteF32(stateDirect.getFloat(24), 0f)
+            roiY = sanitizeFiniteF32(stateDirect.getFloat(28), 0f)
+            roiW = max(sanitizeFiniteF32(stateDirect.getFloat(32), POSE_ROI_INPUT_W.toFloat()), 1.0f)
+            roiH = max(sanitizeFiniteF32(stateDirect.getFloat(36), POSE_ROI_INPUT_H.toFloat()), 1.0f)
+            val a = sanitizeFiniteF32(stateDirect.getFloat(40), POSE_ROI_DEFAULT_SMOOTH_ALPHA)
+            smoothAlpha = if (a > 0f) a.coerceIn(0.05f, 1.0f) else POSE_ROI_DEFAULT_SMOOTH_ALPHA
+            val c = sanitizeFiniteF32(stateDirect.getFloat(44), POSE_ROI_VISIBLE_CONF_THRESH)
+            confThresh = if (c > 0f) c.coerceIn(0.05f, 0.95f) else POSE_ROI_VISIBLE_CONF_THRESH
+        }
+
+        if (stW != frameW || stH != frameH) {
+            stW = frameW
+            stH = frameH
+            hasTrack = false
+            lostFrames = 0
+        }
+
+        val fwF = frameW.toFloat()
+        val fhF = frameH.toFloat()
+        writeFullFrameLetterboxRoi(frameW, frameH, outRoiDirect)
+        val fullX = outRoiDirect.getFloat(0)
+        val fullY = outRoiDirect.getFloat(4)
+        val fullW = outRoiDirect.getFloat(8)
+        val fullH = outRoiDirect.getFloat(12)
+
+        if (!hasKeypoints) {
+            if (!hasTrack) {
+                roiX = fullX
+                roiY = fullY
+                roiW = fullW
+                roiH = fullH
+            }
+        } else if (keypointsDirect != null) {
+            var minX = Float.POSITIVE_INFINITY
+            var minY = Float.POSITIVE_INFINITY
+            var maxX = Float.NEGATIVE_INFINITY
+            var maxY = Float.NEGATIVE_INFINITY
+            var visible = 0
+            for (k in 0 until HALPE26_NUM_KEYPOINTS) {
+                val off = k * 12
+                val x = keypointsDirect.getFloat(off)
+                val y = keypointsDirect.getFloat(off + 4)
+                val c = keypointsDirect.getFloat(off + 8)
+                if (c.isFinite() && c >= confThresh && x.isFinite() && y.isFinite()) {
+                    val cx = x.coerceIn(0f, fwF)
+                    val cy = y.coerceIn(0f, fhF)
+                    if (cx < minX) minX = cx
+                    if (cx > maxX) maxX = cx
+                    if (cy < minY) minY = cy
+                    if (cy > maxY) maxY = cy
+                    visible++
+                }
+            }
+            if (visible < POSE_ROI_MIN_VISIBLE_KPTS || !minX.isFinite() || !maxX.isFinite()) {
+                lostFrames++
+                if (!hasTrack || lostFrames >= maxLostFrames) {
+                    hasTrack = false
+                    roiX = fullX
+                    roiY = fullY
+                    roiW = fullW
+                    roiH = fullH
+                }
+            } else {
+                val cx = 0.5f * (minX + maxX)
+                val cy = 0.5f * (minY + maxY)
+                val rawW = max(maxX - minX, max(fwF * 0.08f, 16.0f))
+                val rawH = max(maxY - minY, max(fhF * 0.12f, 24.0f))
+                var tw = rawW * POSE_ROI_BBOX_PAD_SCALE
+                var th = rawH * POSE_ROI_BBOX_PAD_SCALE
+                if ((tw / th) > POSE_ROI_ASPECT_RATIO) {
+                    th = tw / POSE_ROI_ASPECT_RATIO
+                } else {
+                    tw = th * POSE_ROI_ASPECT_RATIO
+                }
+                if (tw > fullW || th > fullH) {
+                    tw = fullW
+                    th = fullH
+                }
+                val tx = if (tw <= fwF) (cx - 0.5f * tw).coerceIn(0f, fwF - tw) else 0.5f * (fwF - tw)
+                val ty = if (th <= fhF) (cy - 0.5f * th).coerceIn(0f, fhF - th) else 0.5f * (fhF - th)
+                lostFrames = 0
+                if (!hasTrack) {
+                    roiX = flushDenormal(tx)
+                    roiY = flushDenormal(ty)
+                    roiW = flushDenormal(max(tw, 1.0f))
+                    roiH = flushDenormal(max(th, 1.0f))
+                    hasTrack = true
+                } else {
+                    val prevCx = roiX + 0.5f * roiW
+                    val prevCy = roiY + 0.5f * roiH
+                    val tgtCx = tx + 0.5f * tw
+                    val tgtCy = ty + 0.5f * th
+                    val smCx = prevCx + smoothAlpha * (tgtCx - prevCx)
+                    val smCy = prevCy + smoothAlpha * (tgtCy - prevCy)
+                    val smW = roiW + smoothAlpha * (tw - roiW)
+                    val finalW = smW.coerceIn(1.0f, fullW)
+                    val finalH = (finalW / POSE_ROI_ASPECT_RATIO).coerceIn(1.0f, fullH)
+                    val finalX = if (finalW <= fwF) (smCx - 0.5f * finalW).coerceIn(0f, fwF - finalW) else 0.5f * (fwF - finalW)
+                    val finalY = if (finalH <= fhF) (smCy - 0.5f * finalH).coerceIn(0f, fhF - finalH) else 0.5f * (fhF - finalH)
+                    roiX = flushDenormal(finalX)
+                    roiY = flushDenormal(finalY)
+                    roiW = flushDenormal(finalW)
+                    roiH = flushDenormal(finalH)
+                }
+            }
+        }
+
+        stateDirect.putInt(0, POSE_ROI_STATE_MAGIC)
+        stateDirect.putInt(4, if (hasTrack) 1 else 0)
+        stateDirect.putInt(8, lostFrames)
+        stateDirect.putInt(12, maxLostFrames)
+        stateDirect.putInt(16, stW)
+        stateDirect.putInt(20, stH)
+        stateDirect.putFloat(24, roiX)
+        stateDirect.putFloat(28, roiY)
+        stateDirect.putFloat(32, roiW)
+        stateDirect.putFloat(36, roiH)
+        stateDirect.putFloat(40, smoothAlpha)
+        stateDirect.putFloat(44, confThresh)
+        for (off in 48 until POSE_ROI_STATE_BYTES step 4) {
+            stateDirect.putInt(off, 0)
+        }
+
+        outRoiDirect.putFloat(0, roiX)
+        outRoiDirect.putFloat(4, roiY)
+        outRoiDirect.putFloat(8, roiW)
+        outRoiDirect.putFloat(12, roiH)
+        return if (hasTrack) 1 else 0
+    }
+
+    /**
+     * Zero-GC bilinear ARGB8888 ROI crop + ImageNet normalization into `[1, 3, 256, 192]` NCHW float32.
+     * Empirically locked to `bgrOrder = false` (RGB) for `rtmpose_t_halpe26.onnx`.
+     */
+    fun poseRoiCropNormalizeArgbDirect(
+        argbDirect: ByteBuffer?,
+        frameW: Int,
+        frameH: Int,
+        roiX: Float,
+        roiY: Float,
+        roiW: Float,
+        roiH: Float,
+        bgrOrder: Boolean = false,
+        outNchwDirect: ByteBuffer?
+    ): Boolean {
+        if (frameW <= 0 || frameH <= 0) return false
+        if (!roiX.isFinite() || !roiY.isFinite() || !roiW.isFinite() || !roiH.isFinite() ||
+            roiW <= 0f || roiH <= 0f
+        ) {
+            return false
+        }
+        if (argbDirect == null || outNchwDirect == null) return false
+        if (!argbDirect.isDirect || !outNchwDirect.isDirect) return false
+        if (argbDirect.order() != ByteOrder.LITTLE_ENDIAN || outNchwDirect.order() != ByteOrder.LITTLE_ENDIAN) {
+            return false
+        }
+        val reqArgbBytes = frameW.toLong() * frameH.toLong() * 4L
+        if (reqArgbBytes <= 0L || reqArgbBytes > Int.MAX_VALUE.toLong()) return false
+        if (argbDirect.capacity().toLong() < reqArgbBytes || outNchwDirect.capacity() < POSE_ROI_TENSOR_BYTES) {
+            return false
+        }
+        if (argbDirect === outNchwDirect) return false
+        if (isNativeLoaded.get()) {
+            return nativePoseRoiCropNormalizeArgbDirect(
+                argbDirect, frameW, frameH, roiX, roiY, roiW, roiH, bgrOrder, outNchwDirect
+            ) == 1
+        }
+        val m0 = if (bgrOrder) HALPE26_IMAGENET_MEAN_B else HALPE26_IMAGENET_MEAN_R
+        val m1 = HALPE26_IMAGENET_MEAN_G
+        val m2 = if (bgrOrder) HALPE26_IMAGENET_MEAN_R else HALPE26_IMAGENET_MEAN_B
+        val s0 = if (bgrOrder) HALPE26_IMAGENET_INV_STD_B else HALPE26_IMAGENET_INV_STD_R
+        val s1 = HALPE26_IMAGENET_INV_STD_G
+        val s2 = if (bgrOrder) HALPE26_IMAGENET_INV_STD_R else HALPE26_IMAGENET_INV_STD_B
+        val pad0 = flushDenormal(-m0 * s0)
+        val pad1 = flushDenormal(-m1 * s1)
+        val pad2 = flushDenormal(-m2 * s2)
+        val scaleX = roiW / POSE_ROI_INPUT_W.toFloat()
+        val scaleY = roiH / POSE_ROI_INPUT_H.toFloat()
+        val maxX = (frameW - 1).toFloat()
+        val maxY = (frameH - 1).toFloat()
+        val planeBytes = POSE_ROI_PLANE_FLOATS * 4
+        val plane2Bytes = 2 * planeBytes
+
+        for (oy in 0 until POSE_ROI_INPUT_H) {
+            val sy = roiY + (oy.toFloat() + 0.5f) * scaleY - 0.5f
+            val dstRow = oy * POSE_ROI_INPUT_W
+            if (sy < 0f || sy > maxY) {
+                for (ox in 0 until POSE_ROI_INPUT_W) {
+                    val bOff = (dstRow + ox) * 4
+                    outNchwDirect.putFloat(bOff, pad0)
+                    outNchwDirect.putFloat(planeBytes + bOff, pad1)
+                    outNchwDirect.putFloat(plane2Bytes + bOff, pad2)
+                }
+                continue
+            }
+            val iy0 = min(sy.toInt(), frameH - 1)
+            val iy1 = min(iy0 + 1, frameH - 1)
+            val wy = sy - iy0.toFloat()
+            val row0 = iy0 * frameW
+            val row1 = iy1 * frameW
+            for (ox in 0 until POSE_ROI_INPUT_W) {
+                val sx = roiX + (ox.toFloat() + 0.5f) * scaleX - 0.5f
+                val bOff = (dstRow + ox) * 4
+                if (sx < 0f || sx > maxX) {
+                    outNchwDirect.putFloat(bOff, pad0)
+                    outNchwDirect.putFloat(planeBytes + bOff, pad1)
+                    outNchwDirect.putFloat(plane2Bytes + bOff, pad2)
+                    continue
+                }
+                val ix0 = min(sx.toInt(), frameW - 1)
+                val ix1 = min(ix0 + 1, frameW - 1)
+                val wx = sx - ix0.toFloat()
+                val w00 = (1f - wx) * (1f - wy)
+                val w10 = wx * (1f - wy)
+                val w01 = (1f - wx) * wy
+                val w11 = wx * wy
+
+                val p00 = argbDirect.getInt((row0 + ix0) * 4)
+                val p10 = argbDirect.getInt((row0 + ix1) * 4)
+                val p01 = argbDirect.getInt((row1 + ix0) * 4)
+                val p11 = argbDirect.getInt((row1 + ix1) * 4)
+
+                val r = ((p00 ushr 16) and 0xFF) * w00 + ((p10 ushr 16) and 0xFF) * w10 +
+                    ((p01 ushr 16) and 0xFF) * w01 + ((p11 ushr 16) and 0xFF) * w11
+                val g = ((p00 ushr 8) and 0xFF) * w00 + ((p10 ushr 8) and 0xFF) * w10 +
+                    ((p01 ushr 8) and 0xFF) * w01 + ((p11 ushr 8) and 0xFF) * w11
+                val b = (p00 and 0xFF) * w00 + (p10 and 0xFF) * w10 +
+                    (p01 and 0xFF) * w01 + (p11 and 0xFF) * w11
+
+                val c0 = if (bgrOrder) b else r
+                val c2 = if (bgrOrder) r else b
+                outNchwDirect.putFloat(bOff, flushDenormal((c0 - m0) * s0))
+                outNchwDirect.putFloat(planeBytes + bOff, flushDenormal((g - m1) * s1))
+                outNchwDirect.putFloat(plane2Bytes + bOff, flushDenormal((c2 - m2) * s2))
+            }
+        }
+        return true
+    }
+
+    /**
+     * Zero-GC Halpe26 1D SimCC local soft-argmax decode + ROI unprojection into 26 `[x, y, conf]`
+     * keypoints in original upright frame pixel space (`outXycDirect`, 312 bytes).
+     */
+    fun decodeSimCcHalpe26UnprojectDirect(
+        simccXDirect: ByteBuffer?,
+        simccYDirect: ByteBuffer?,
+        numBinsX: Int,
+        numBinsY: Int,
+        splitRatio: Float = 2.0f,
+        windowRadius: Int = 4,
+        temperature: Float = 1.0f,
+        roiX: Float,
+        roiY: Float,
+        roiW: Float,
+        roiH: Float,
+        outXycDirect: ByteBuffer?
+    ): Boolean {
+        if (numBinsX <= 0 || numBinsY <= 0) return false
+        if (!splitRatio.isFinite() || splitRatio <= 0f ||
+            !roiX.isFinite() || !roiY.isFinite() || !roiW.isFinite() || !roiH.isFinite() ||
+            roiW <= 0f || roiH <= 0f
+        ) {
+            return false
+        }
+        if (simccXDirect == null || simccYDirect == null || outXycDirect == null) return false
+        if (!simccXDirect.isDirect || !simccYDirect.isDirect || !outXycDirect.isDirect) return false
+        if (simccXDirect.order() != ByteOrder.LITTLE_ENDIAN ||
+            simccYDirect.order() != ByteOrder.LITTLE_ENDIAN ||
+            outXycDirect.order() != ByteOrder.LITTLE_ENDIAN
+        ) {
+            return false
+        }
+        val reqXBytes = HALPE26_NUM_KEYPOINTS.toLong() * numBinsX.toLong() * 4L
+        val reqYBytes = HALPE26_NUM_KEYPOINTS.toLong() * numBinsY.toLong() * 4L
+        if (reqXBytes <= 0L || reqYBytes <= 0L ||
+            simccXDirect.capacity().toLong() < reqXBytes ||
+            simccYDirect.capacity().toLong() < reqYBytes ||
+            outXycDirect.capacity() < POSE_ROI_KEYPOINTS_BYTES
+        ) {
+            return false
+        }
+        if (outXycDirect === simccXDirect || outXycDirect === simccYDirect) return false
+        if (isNativeLoaded.get()) {
+            return nativeDecodeSimCcHalpe26UnprojectDirect(
+                simccXDirect, simccYDirect, numBinsX, numBinsY,
+                splitRatio, windowRadius, temperature,
+                roiX, roiY, roiW, roiH, outXycDirect
+            ) == 1
+        }
+        val safeTemp = if (temperature.isFinite() && temperature > 1e-4f) temperature else SIMCC_DEFAULT_TEMP
+        val safeRadius = windowRadius.coerceIn(1, 16)
+        val invSplit = 1.0f / splitRatio
+        val invTemp = 1.0 / safeTemp.toDouble()
+        val scaleX = roiW / POSE_ROI_INPUT_W.toFloat()
+        val scaleY = roiH / POSE_ROI_INPUT_H.toFloat()
+
+        for (k in 0 until HALPE26_NUM_KEYPOINTS) {
+            val xBase = k * numBinsX * 4
+            val yBase = k * numBinsY * 4
+            var bestX = -1
+            var maxX = Float.NEGATIVE_INFINITY
+            var minX = Float.POSITIVE_INFINITY
+            for (i in 0 until numBinsX) {
+                val v = simccXDirect.getFloat(xBase + i * 4)
+                if (!v.isFinite()) continue
+                if (v > maxX) { maxX = v; bestX = i }
+                if (v < minX) minX = v
+            }
+            val spanX = if (bestX >= 0 && minX.isFinite()) maxX - minX else 0f
+
+            var bestY = -1
+            var maxY = Float.NEGATIVE_INFINITY
+            var minY = Float.POSITIVE_INFINITY
+            for (i in 0 until numBinsY) {
+                val v = simccYDirect.getFloat(yBase + i * 4)
+                if (!v.isFinite()) continue
+                if (v > maxY) { maxY = v; bestY = i }
+                if (v < minY) minY = v
+            }
+            val spanY = if (bestY >= 0 && minY.isFinite()) maxY - minY else 0f
+
+            val outOff = k * 12
+            if (bestX < 0 || bestY < 0) {
+                outXycDirect.putFloat(outOff, 0f)
+                outXycDirect.putFloat(outOff + 4, 0f)
+                outXycDirect.putFloat(outOff + 8, 0f)
+                continue
+            }
+
+            val loX = max(bestX - safeRadius, 0)
+            val hiX = min(bestX + safeRadius, numBinsX - 1)
+            var sumWX = 0.0
+            var sumPosX = 0.0
+            for (i in loX..hiX) {
+                val v = simccXDirect.getFloat(xBase + i * 4)
+                if (!v.isFinite()) continue
+                val w = exp(((v - maxX).toDouble() * invTemp).coerceIn(-40.0, 0.0))
+                sumWX += w
+                sumPosX += w * i.toDouble()
+            }
+            val subX = if (sumWX > 1e-12) (sumPosX / sumWX).toFloat() else bestX.toFloat()
+
+            val loY = max(bestY - safeRadius, 0)
+            val hiY = min(bestY + safeRadius, numBinsY - 1)
+            var sumWY = 0.0
+            var sumPosY = 0.0
+            for (i in loY..hiY) {
+                val v = simccYDirect.getFloat(yBase + i * 4)
+                if (!v.isFinite()) continue
+                val w = exp(((v - maxY).toDouble() * invTemp).coerceIn(-40.0, 0.0))
+                sumWY += w
+                sumPosY += w * i.toDouble()
+            }
+            val subY = if (sumWY > 1e-12) (sumPosY / sumWY).toFloat() else bestY.toFloat()
+
+            val confX = if (spanX > 1e-5f) {
+                val logit = (maxX.toDouble() - (maxX.toDouble() - spanX.toDouble() * 0.5)).coerceIn(-12.0, 12.0)
+                (1.0 / (1.0 + exp(-logit))).toFloat()
+            } else {
+                0f
+            }
+            val confY = if (spanY > 1e-5f) {
+                val logit = (maxY.toDouble() - (maxY.toDouble() - spanY.toDouble() * 0.5)).coerceIn(-12.0, 12.0)
+                (1.0 / (1.0 + exp(-logit))).toFloat()
+            } else {
+                0f
+            }
+            val conf = min(confX, confY).coerceIn(0f, 1f)
+            if (!conf.isFinite() || conf <= 0f) {
+                outXycDirect.putFloat(outOff, 0f)
+                outXycDirect.putFloat(outOff + 4, 0f)
+                outXycDirect.putFloat(outOff + 8, 0f)
+            } else {
+                val cropX = subX * invSplit
+                val cropY = subY * invSplit
+                val frameX = roiX + (cropX + 0.5f) * scaleX - 0.5f
+                val frameY = roiY + (cropY + 0.5f) * scaleY - 0.5f
+                outXycDirect.putFloat(outOff, if (frameX.isFinite()) flushDenormal(frameX) else 0f)
+                outXycDirect.putFloat(outOff + 4, if (frameY.isFinite()) flushDenormal(frameY) else 0f)
+                outXycDirect.putFloat(outOff + 8, flushDenormal(conf))
+            }
+        }
+        return true
+    }
+
+    /**
+     * Zero-GC Halpe26 24-ch JVF8 feature extraction step (`enableCh12WristOrbit = false` locked
+     * via `HALPE26_IN_FLAGS_OFFSET`). Routes through Rust JNI when loaded, with exact Zero-GC
+     * host-JVM fallback for unit tests.
+     */
+    fun extractHalpe26StepDirect(
+        stateDirect: ByteBuffer?,
+        inFrameDirect: ByteBuffer?,
+        outFrameDirect: ByteBuffer?
+    ): Boolean {
+        if (stateDirect == null || inFrameDirect == null || outFrameDirect == null) return false
+        if (!stateDirect.isDirect || !inFrameDirect.isDirect || !outFrameDirect.isDirect) return false
+        if (stateDirect.order() != ByteOrder.LITTLE_ENDIAN ||
+            inFrameDirect.order() != ByteOrder.LITTLE_ENDIAN ||
+            outFrameDirect.order() != ByteOrder.LITTLE_ENDIAN
+        ) {
+            return false
+        }
+        if (stateDirect.capacity() < HALPE26_STATE_BYTES ||
+            inFrameDirect.capacity() < HALPE26_IN_BYTES ||
+            outFrameDirect.capacity() < HALPE26_OUT_BYTES
+        ) {
+            return false
+        }
+        if (stateDirect === inFrameDirect ||
+            stateDirect === outFrameDirect ||
+            inFrameDirect === outFrameDirect
+        ) {
+            return false
+        }
+        if (isNativeLoaded.get()) {
+            return nativeExtractHalpe26StepDirect(stateDirect, inFrameDirect, outFrameDirect) == 1
+        }
+        val s = halpe26JvmScratch.get() ?: return false
+        return halpe26StepFallback(stateDirect, inFrameDirect, outFrameDirect, s)
+    }
+
+    private fun halpe26WrapPi(delta: Float): Float {
+        if (!delta.isFinite()) return 0f
+        val tau = (2.0 * PI).toFloat()
+        var a = (delta + PI.toFloat()) % tau
+        if (a < 0f) a += tau
+        return a - PI.toFloat()
+    }
+
+    private fun halpe26OneEuroFoot(s: Halpe26JvmScratch, slot: Int, rawY: Float, dtSec: Float): Float {
+        if (!rawY.isFinite()) return 0f
+        val safeY = flushDenormal(rawY)
+        val safeDt = if (dtSec.isFinite() && dtSec > 1e-6f) dtSec else (1.0f / 30.0f)
+        if (!s.footInit[slot]) {
+            s.footXPrev[slot] = safeY
+            s.footDxPrev[slot] = 0f
+            s.footInit[slot] = true
+            return safeY
+        }
+        val aD = oneEuroSmoothingFactor(safeDt, 1.0f)
+        val dx = ((safeY.toDouble() - s.footXPrev[slot].toDouble()) / safeDt.toDouble())
+            .coerceIn(-Float.MAX_VALUE.toDouble(), Float.MAX_VALUE.toDouble()).toFloat()
+        val edx = flushDenormal(aD * dx + (1.0f - aD) * s.footDxPrev[slot])
+        val cutoff = 1.2f + 0.05f * abs(edx)
+        val aX = oneEuroSmoothingFactor(safeDt, cutoff)
+        val xHat = flushDenormal(
+            (aX.toDouble() * safeY.toDouble() + (1.0 - aX).toDouble() * s.footXPrev[slot].toDouble()).toFloat()
+        )
+        return if (xHat.isFinite() && edx.isFinite()) {
+            s.footXPrev[slot] = xHat
+            s.footDxPrev[slot] = edx
+            xHat
+        } else {
+            s.footXPrev[slot]
+        }
+    }
+
+    private fun halpe26OneEuroHipVel(s: Halpe26JvmScratch, isY: Boolean, rawV: Float, dtSec: Float): Float {
+        if (!rawV.isFinite()) return 0f
+        val safeV = flushDenormal(rawV)
+        val safeDt = if (dtSec.isFinite() && dtSec > 1e-6f) dtSec else (1.0f / 30.0f)
+        val inited = if (isY) s.hipVyInit else s.hipVxInit
+        if (!inited) {
+            if (isY) {
+                s.hipVyPrev = safeV; s.hipVyDxPrev = 0f; s.hipVyInit = true
+            } else {
+                s.hipVxPrev = safeV; s.hipVxDxPrev = 0f; s.hipVxInit = true
+            }
+            return safeV
+        }
+        val prev = if (isY) s.hipVyPrev else s.hipVxPrev
+        val dxPrev = if (isY) s.hipVyDxPrev else s.hipVxDxPrev
+        val aD = oneEuroSmoothingFactor(safeDt, 1.0f)
+        val dx = ((safeV.toDouble() - prev.toDouble()) / safeDt.toDouble())
+            .coerceIn(-Float.MAX_VALUE.toDouble(), Float.MAX_VALUE.toDouble()).toFloat()
+        val edx = flushDenormal(aD * dx + (1.0f - aD) * dxPrev)
+        val cutoff = 2.0f + 0.05f * abs(edx)
+        val aX = oneEuroSmoothingFactor(safeDt, cutoff)
+        val xHat = flushDenormal((aX.toDouble() * safeV.toDouble() + (1.0 - aX).toDouble() * prev.toDouble()).toFloat())
+        return if (xHat.isFinite() && edx.isFinite()) {
+            if (isY) {
+                s.hipVyPrev = xHat; s.hipVyDxPrev = edx
+            } else {
+                s.hipVxPrev = xHat; s.hipVxDxPrev = edx
+            }
+            xHat
+        } else {
+            prev
+        }
+    }
+
+    private fun halpe26KneeFlexion(s: Halpe26JvmScratch, hIdx: Int, kIdx: Int, aIdx: Int): Float {
+        if (!s.gatedValid[hIdx] || !s.gatedValid[kIdx] || !s.gatedValid[aIdx]) return 0f
+        val ax = (s.gatedX[hIdx] - s.gatedX[kIdx]).toDouble()
+        val ay = (s.gatedY[hIdx] - s.gatedY[kIdx]).toDouble()
+        val bx = (s.gatedX[aIdx] - s.gatedX[kIdx]).toDouble()
+        val by = (s.gatedY[aIdx] - s.gatedY[kIdx]).toDouble()
+        val mag = hypot(ax, ay) * hypot(bx, by)
+        if (!mag.isFinite() || mag < 1e-4) return 0f
+        val cosTheta = ((ax * bx + ay * by) / mag).coerceIn(-1.0, 1.0)
+        return clampFiniteF32(PI.toFloat() - acos(cosTheta).toFloat(), 0f, 2.6f, 0f)
+    }
+
+    private fun halpe26StepFallback(
+        stateDirect: ByteBuffer,
+        inDirect: ByteBuffer,
+        outDirect: ByteBuffer,
+        s: Halpe26JvmScratch
+    ): Boolean {
+        val nominalDt = 1.0f / 30.0f
+        var hasBaseline = false
+        var hasLastTs = false
+        var hasPrevAnkMid = false
+        var hasPrevHipMid = false
+        var hasPrevLWristAng = false
+        var hasPrevRWristAng = false
+        var lastTsNs = 0L
+        var derivCount = 0
+        var sgCount = 0
+        var smTorso = 120f
+        var smLeg = 140f
+        var smHipY = 0f
+        var smShY = 0f
+        var smAnkY = 0f
+        var prevAnkMidY = 0f
+        var prevHipMidX = 0f
+        var prevHipMidY = 0f
+        var emaHipVx2 = 0f
+        var emaHipVy2 = 0f
+        var prevHipNorm = 0f
+        var prevAnkNorm = 0f
+        var prevHipVel = 0f
+        var prevAnkVel = 0f
+        var prevLAnkNorm = 0f
+        var prevRAnkNorm = 0f
+        var prevLAnkVel = 0f
+        var prevRAnkVel = 0f
+        var prevAnkAccel = 0f
+        var lastDtSec = nominalDt
+        var prevLWristAng = 0f
+        var prevRWristAng = 0f
+
+        for (i in 0 until 4) {
+            s.footXPrev[i] = 0f; s.footDxPrev[i] = 0f; s.footInit[i] = false
+        }
+        s.hipVxPrev = 0f; s.hipVxDxPrev = 0f; s.hipVxInit = false
+        s.hipVyPrev = 0f; s.hipVyDxPrev = 0f; s.hipVyInit = false
+        for (i in 0 until 5) {
+            s.sgHip[i] = 0f; s.sgAnk[i] = 0f; s.sgLAnk[i] = 0f; s.sgRAnk[i] = 0f
+        }
+        for (i in 0 until HALPE26_NUM_KEYPOINTS) {
+            s.hasLast[i] = false; s.lastX[i] = 0f; s.lastY[i] = 0f; s.drops[i] = 0
+        }
+
+        if (stateDirect.getInt(0) == HALPE26_STATE_MAGIC) {
+            val flags = stateDirect.getInt(4)
+            hasBaseline = (flags and 1) != 0
+            hasLastTs = (flags and 2) != 0
+            hasPrevAnkMid = (flags and 4) != 0
+            hasPrevHipMid = (flags and 8) != 0
+            for (slot in 0 until 4) {
+                s.footInit[slot] = (flags and (1 shl (4 + slot))) != 0
+            }
+            s.hipVxInit = (flags and (1 shl 8)) != 0
+            s.hipVyInit = (flags and (1 shl 9)) != 0
+            hasPrevLWristAng = (flags and (1 shl 10)) != 0
+            hasPrevRWristAng = (flags and (1 shl 11)) != 0
+            lastTsNs = stateDirect.getLong(8)
+            derivCount = max(stateDirect.getInt(16), 0)
+            sgCount = stateDirect.getInt(20).coerceIn(0, 5)
+            val validMask = stateDirect.getInt(24)
+
+            val rawSmTorso = sanitizeFiniteF32(stateDirect.getFloat(32), 120f)
+            smTorso = if (rawSmTorso >= 24f) rawSmTorso else 120f
+            val rawSmLeg = sanitizeFiniteF32(stateDirect.getFloat(36), 140f)
+            smLeg = if (rawSmLeg >= 24f * 0.85f) rawSmLeg else 140f
+            smHipY = sanitizeFiniteF32(stateDirect.getFloat(40), 0f)
+            smShY = sanitizeFiniteF32(stateDirect.getFloat(44), 0f)
+            smAnkY = sanitizeFiniteF32(stateDirect.getFloat(48), 0f)
+            prevAnkMidY = sanitizeFiniteF32(stateDirect.getFloat(52), 0f)
+            prevHipMidX = sanitizeFiniteF32(stateDirect.getFloat(56), 0f)
+            prevHipMidY = sanitizeFiniteF32(stateDirect.getFloat(60), 0f)
+            emaHipVx2 = max(sanitizeFiniteF32(stateDirect.getFloat(64), 0f), 0f)
+            emaHipVy2 = max(sanitizeFiniteF32(stateDirect.getFloat(68), 0f), 0f)
+            prevHipNorm = sanitizeFiniteF32(stateDirect.getFloat(72), 0f)
+            prevAnkNorm = sanitizeFiniteF32(stateDirect.getFloat(76), 0f)
+            prevHipVel = sanitizeFiniteF32(stateDirect.getFloat(80), 0f)
+            prevAnkVel = sanitizeFiniteF32(stateDirect.getFloat(84), 0f)
+            prevLAnkNorm = sanitizeFiniteF32(stateDirect.getFloat(88), 0f)
+            prevRAnkNorm = sanitizeFiniteF32(stateDirect.getFloat(92), 0f)
+            prevLAnkVel = sanitizeFiniteF32(stateDirect.getFloat(96), 0f)
+            prevRAnkVel = sanitizeFiniteF32(stateDirect.getFloat(100), 0f)
+            prevAnkAccel = sanitizeFiniteF32(stateDirect.getFloat(104), 0f)
+            val rawDt = sanitizeFiniteF32(stateDirect.getFloat(108), nominalDt)
+            lastDtSec = if (rawDt > 1e-6f) rawDt else nominalDt
+            prevLWristAng = sanitizeFiniteF32(stateDirect.getFloat(112), 0f)
+            prevRWristAng = sanitizeFiniteF32(stateDirect.getFloat(116), 0f)
+
+            for (slot in 0 until 4) {
+                val base = 120 + slot * 8
+                s.footXPrev[slot] = sanitizeFiniteF32(stateDirect.getFloat(base), 0f)
+                s.footDxPrev[slot] = sanitizeFiniteF32(stateDirect.getFloat(base + 4), 0f)
+            }
+            s.hipVxPrev = sanitizeFiniteF32(stateDirect.getFloat(152), 0f)
+            s.hipVxDxPrev = sanitizeFiniteF32(stateDirect.getFloat(156), 0f)
+            s.hipVyPrev = sanitizeFiniteF32(stateDirect.getFloat(160), 0f)
+            s.hipVyDxPrev = sanitizeFiniteF32(stateDirect.getFloat(164), 0f)
+            for (i in 0 until 5) {
+                s.sgHip[i] = sanitizeFiniteF32(stateDirect.getFloat(168 + i * 4), 0f)
+                s.sgAnk[i] = sanitizeFiniteF32(stateDirect.getFloat(188 + i * 4), 0f)
+                s.sgLAnk[i] = sanitizeFiniteF32(stateDirect.getFloat(208 + i * 4), 0f)
+                s.sgRAnk[i] = sanitizeFiniteF32(stateDirect.getFloat(228 + i * 4), 0f)
+            }
+            for (i in 0 until HALPE26_NUM_KEYPOINTS) {
+                s.hasLast[i] = (validMask and (1 shl i)) != 0
+                s.lastX[i] = sanitizeFiniteF32(stateDirect.getFloat(248 + i * 4), 0f)
+                s.lastY[i] = sanitizeFiniteF32(stateDirect.getFloat(352 + i * 4), 0f)
+                s.drops[i] = stateDirect.getInt(456 + i * 4).coerceIn(0, 2)
+            }
+        }
+
+        val tsNs = inDirect.getLong(HALPE26_IN_TIMESTAMP_NS_OFFSET)
+        val effH = max(inDirect.getInt(HALPE26_IN_IMAGE_HEIGHT_OFFSET), 1).toFloat()
+        val inFlags = inDirect.getInt(HALPE26_IN_FLAGS_OFFSET)
+        val enableCh12 = (inFlags and HALPE26_IN_FLAG_ENABLE_CH12_WRIST_ORBIT) != 0
+        val audioWhip = inDirect.getFloat(HALPE26_IN_AUDIO_WHIP_OFFSET)
+        val audioMadZ = inDirect.getFloat(HALPE26_IN_AUDIO_MAD_Z_OFFSET)
+        val optEnergy = inDirect.getFloat(HALPE26_IN_OPTICAL_ENERGY_OFFSET)
+        val presentMask = inDirect.getInt(HALPE26_IN_PRESENT_MASK_OFFSET)
+
+        for (k in 0 until HALPE26_NUM_KEYPOINTS) {
+            val isCore = k == HALPE26_LEFT_SHOULDER || k == HALPE26_RIGHT_SHOULDER ||
+                k == HALPE26_NECK || k == HALPE26_LEFT_HIP || k == HALPE26_RIGHT_HIP ||
+                k == HALPE26_HIP_CENTER
+            val minConf = if (isCore) 0.35f else 0.40f
+            val present = (presentMask and (1 shl k)) != 0
+            val off = HALPE26_IN_KEYPOINTS_OFFSET + k * 12
+            val x = inDirect.getFloat(off)
+            val y = inDirect.getFloat(off + 4)
+            val c = inDirect.getFloat(off + 8)
+            if (present && c.isFinite() && c >= minConf && x.isFinite() && y.isFinite()) {
+                val sx = flushDenormal(x)
+                val sy = flushDenormal(y)
+                s.lastX[k] = sx; s.lastY[k] = sy; s.hasLast[k] = true; s.drops[k] = 0
+                s.gatedX[k] = sx; s.gatedY[k] = sy; s.gatedValid[k] = true
+            } else if (s.hasLast[k] && s.drops[k] < 2) {
+                s.drops[k]++
+                s.gatedX[k] = s.lastX[k]; s.gatedY[k] = s.lastY[k]; s.gatedValid[k] = true
+            } else {
+                s.gatedValid[k] = false
+            }
+        }
+
+        val dtNs = if (hasLastTs) tsNs - lastTsNs else 0L
+        val filterDtSec = if (hasLastTs) {
+            if (dtNs >= 500_000_000L || dtNs <= 0L) {
+                for (slot in 0 until 4) {
+                    s.footInit[slot] = false; s.footXPrev[slot] = 0f; s.footDxPrev[slot] = 0f
+                }
+                s.hipVxInit = false; s.hipVxPrev = 0f; s.hipVxDxPrev = 0f
+                s.hipVyInit = false; s.hipVyPrev = 0f; s.hipVyDxPrev = 0f
+                if (dtNs >= 2_000_000_000L || dtNs <= 0L) hasBaseline = false
+                hasPrevAnkMid = false; prevAnkMidY = 0f
+                hasPrevHipMid = false; prevHipMidX = 0f; prevHipMidY = 0f
+                emaHipVx2 = 0f; emaHipVy2 = 0f
+                hasPrevLWristAng = false; hasPrevRWristAng = false
+                prevLWristAng = 0f; prevRWristAng = 0f
+            }
+            if (dtNs in 1L until 500_000_000L) (dtNs.toDouble() * 1e-9).toFloat() else nominalDt
+        } else {
+            nominalDt
+        }
+
+        val hasLAnk = s.gatedValid[HALPE26_LEFT_ANKLE]
+        val hasRAnk = s.gatedValid[HALPE26_RIGHT_ANKLE]
+        val hasLHeel = s.gatedValid[HALPE26_LEFT_HEEL]
+        val hasRHeel = s.gatedValid[HALPE26_RIGHT_HEEL]
+        val lAnkY = if (hasLAnk) halpe26OneEuroFoot(s, 0, s.gatedY[HALPE26_LEFT_ANKLE], filterDtSec) else 0f
+        val rAnkY = if (hasRAnk) halpe26OneEuroFoot(s, 1, s.gatedY[HALPE26_RIGHT_ANKLE], filterDtSec) else 0f
+        val lHeelY = if (hasLHeel) halpe26OneEuroFoot(s, 2, s.gatedY[HALPE26_LEFT_HEEL], filterDtSec) else 0f
+        val rHeelY = if (hasRHeel) halpe26OneEuroFoot(s, 3, s.gatedY[HALPE26_RIGHT_HEEL], filterDtSec) else 0f
+
+        val hasLSh = s.gatedValid[HALPE26_LEFT_SHOULDER]
+        val hasRSh = s.gatedValid[HALPE26_RIGHT_SHOULDER]
+        val hasNeck = s.gatedValid[HALPE26_NECK]
+        val shMidY = when {
+            hasLSh && hasRSh -> 0.5f * (s.gatedY[HALPE26_LEFT_SHOULDER] + s.gatedY[HALPE26_RIGHT_SHOULDER])
+            hasLSh -> if (hasNeck) s.gatedY[HALPE26_NECK] else s.gatedY[HALPE26_LEFT_SHOULDER]
+            hasRSh -> if (hasNeck) s.gatedY[HALPE26_NECK] else s.gatedY[HALPE26_RIGHT_SHOULDER]
+            hasNeck -> s.gatedY[HALPE26_NECK]
+            else -> effH * 0.30f
+        }
+        val hasLHip = s.gatedValid[HALPE26_LEFT_HIP]
+        val hasRHip = s.gatedValid[HALPE26_RIGHT_HIP]
+        val hasHipC = s.gatedValid[HALPE26_HIP_CENTER]
+        val hipMidY = when {
+            hasLHip && hasRHip -> 0.5f * (s.gatedY[HALPE26_LEFT_HIP] + s.gatedY[HALPE26_RIGHT_HIP])
+            hasLHip -> if (hasHipC) s.gatedY[HALPE26_HIP_CENTER] else s.gatedY[HALPE26_LEFT_HIP]
+            hasRHip -> if (hasHipC) s.gatedY[HALPE26_HIP_CENTER] else s.gatedY[HALPE26_RIGHT_HIP]
+            hasHipC -> s.gatedY[HALPE26_HIP_CENTER]
+            else -> shMidY + effH * 0.22f
+        }
+        val rawTorso = if (abs(hipMidY - shMidY).isFinite()) max(abs(hipMidY - shMidY), 24f) else 24f
+        val ankMidY = when {
+            hasLAnk && hasRAnk -> 0.5f * (lAnkY + rAnkY)
+            hasLAnk -> lAnkY
+            hasRAnk -> rAnkY
+            else -> hipMidY + rawTorso * 1.15f
+        }
+        val rawLeg = if (abs(ankMidY - hipMidY).isFinite()) max(abs(ankMidY - hipMidY), rawTorso * 0.85f) else rawTorso * 0.85f
+
+        if (!hasBaseline) {
+            smTorso = rawTorso; smLeg = rawLeg; smHipY = hipMidY; smShY = shMidY; smAnkY = ankMidY
+            hasBaseline = true
+        } else {
+            val aScale = (1.0 - exp(-filterDtSec.toDouble() / 0.40)).toFloat().coerceIn(0.02f, 0.35f)
+            val aBase = (1.0 - exp(-filterDtSec.toDouble() / 0.80)).toFloat().coerceIn(0.01f, 0.25f)
+            smTorso = sanitizeFiniteF32(smTorso * (1f - aScale) + rawTorso * aScale, rawTorso)
+            smLeg = sanitizeFiniteF32(smLeg * (1f - aScale) + rawLeg * aScale, rawLeg)
+            smHipY = sanitizeFiniteF32(smHipY * (1f - aBase) + hipMidY * aBase, hipMidY)
+            smShY = sanitizeFiniteF32(smShY * (1f - aBase) + shMidY * aBase, shMidY)
+            smAnkY = sanitizeFiniteF32(smAnkY * (1f - aBase) + ankMidY * aBase, ankMidY)
+        }
+
+        val scale = if (smTorso.isFinite()) max(smTorso, 24f) else 120f
+        val legScale = if (smLeg.isFinite()) max(smLeg, 24f) else 140f
+
+        for (i in 0 until JVF8_NUM_CHANNELS) s.ch[i] = 0f
+        s.ch[0] = clampFiniteF32((smHipY - hipMidY) / scale, -3f, 3f, 0f)
+        s.ch[1] = clampFiniteF32((smShY - shMidY) / scale, -3f, 3f, 0f)
+        s.ch[2] = if (hasLAnk) clampFiniteF32((smAnkY - lAnkY) / legScale, -3f, 3f, 0f) else 0f
+        s.ch[3] = if (hasRAnk) clampFiniteF32((smAnkY - rAnkY) / legScale, -3f, 3f, 0f) else 0f
+        s.ch[4] = if (hasLAnk && hasRAnk) clampFiniteF32((lAnkY - rAnkY) / legScale, -2.5f, 2.5f, 0f) else 0f
+        s.ch[5] = halpe26KneeFlexion(s, HALPE26_LEFT_HIP, HALPE26_LEFT_KNEE, HALPE26_LEFT_ANKLE)
+        s.ch[6] = halpe26KneeFlexion(s, HALPE26_RIGHT_HIP, HALPE26_RIGHT_KNEE, HALPE26_RIGHT_ANKLE)
+        s.ch[7] = if (s.gatedValid[HALPE26_LEFT_KNEE] && s.gatedValid[HALPE26_RIGHT_KNEE]) {
+            clampFiniteF32((s.gatedY[HALPE26_LEFT_KNEE] - s.gatedY[HALPE26_RIGHT_KNEE]) / legScale, -2.5f, 2.5f, 0f)
+        } else 0f
+
+        val hasLBig = s.gatedValid[HALPE26_LEFT_BIG_TOE]
+        val hasLSmall = s.gatedValid[HALPE26_LEFT_SMALL_TOE]
+        val hasLToe = hasLBig || hasLSmall
+        val lToeY = when {
+            hasLBig && hasLSmall -> 0.5f * (s.gatedY[HALPE26_LEFT_BIG_TOE] + s.gatedY[HALPE26_LEFT_SMALL_TOE])
+            hasLBig -> s.gatedY[HALPE26_LEFT_BIG_TOE]
+            hasLSmall -> s.gatedY[HALPE26_LEFT_SMALL_TOE]
+            else -> 0f
+        }
+        val hasRBig = s.gatedValid[HALPE26_RIGHT_BIG_TOE]
+        val hasRSmall = s.gatedValid[HALPE26_RIGHT_SMALL_TOE]
+        val hasRToe = hasRBig || hasRSmall
+        val rToeY = when {
+            hasRBig && hasRSmall -> 0.5f * (s.gatedY[HALPE26_RIGHT_BIG_TOE] + s.gatedY[HALPE26_RIGHT_SMALL_TOE])
+            hasRBig -> s.gatedY[HALPE26_RIGHT_BIG_TOE]
+            hasRSmall -> s.gatedY[HALPE26_RIGHT_SMALL_TOE]
+            else -> 0f
+        }
+        s.ch[8] = if (hasLHeel && hasLToe) clampFiniteF32((lToeY - lHeelY) / scale, -1.5f, 1.5f, 0f) else 0f
+        s.ch[9] = if (hasRHeel && hasRToe) clampFiniteF32((rToeY - rHeelY) / scale, -1.5f, 1.5f, 0f) else 0f
+
+        val shSpanFloor = scale * 0.40f
+        val shSpan = if (hasLSh && hasRSh) {
+            val d = abs(s.gatedX[HALPE26_LEFT_SHOULDER] - s.gatedX[HALPE26_RIGHT_SHOULDER])
+            if (d.isFinite()) max(d, shSpanFloor) else max(scale * 0.65f, shSpanFloor)
+        } else {
+            max(scale * 0.65f, shSpanFloor)
+        }
+        val shSign = if (hasLSh && hasRSh && s.gatedX[HALPE26_LEFT_SHOULDER] < s.gatedX[HALPE26_RIGHT_SHOULDER]) 1f else -1f
+        val hasLW = s.gatedValid[HALPE26_LEFT_WRIST]
+        val hasRW = s.gatedValid[HALPE26_RIGHT_WRIST]
+        s.ch[10] = if (hasLW && hasRW) {
+            clampFiniteF32(abs(s.gatedX[HALPE26_LEFT_WRIST] - s.gatedX[HALPE26_RIGHT_WRIST]) / shSpan, 0f, 3.5f, 1f)
+        } else 1f
+        s.ch[11] = if (hasLW && hasRW) {
+            clampFiniteF32(((s.gatedX[HALPE26_RIGHT_WRIST] - s.gatedX[HALPE26_LEFT_WRIST]) * shSign) / shSpan, -2.5f, 2.5f, 1f)
+        } else 1f
+
+        val dtRatio = (filterDtSec / nominalDt).coerceIn(0.1f, 15.0f)
+        var hasLOrb = false
+        var lOrb = 0f
+        if (s.gatedValid[HALPE26_LEFT_ELBOW] && hasLW) {
+            val dx = s.gatedX[HALPE26_LEFT_WRIST] - s.gatedX[HALPE26_LEFT_ELBOW]
+            val dy = s.gatedY[HALPE26_LEFT_WRIST] - s.gatedY[HALPE26_LEFT_ELBOW]
+            if (hypot(dx.toDouble(), dy.toDouble()) > 1e-3) {
+                val ang = atan2(dy, dx)
+                if (hasPrevLWristAng) {
+                    lOrb = abs(halpe26WrapPi(ang - prevLWristAng)) / dtRatio
+                    hasLOrb = true
+                }
+                prevLWristAng = flushDenormal(ang)
+                hasPrevLWristAng = true
+            } else {
+                hasPrevLWristAng = false
+            }
+        } else {
+            hasPrevLWristAng = false
+        }
+        var hasROrb = false
+        var rOrb = 0f
+        if (s.gatedValid[HALPE26_RIGHT_ELBOW] && hasRW) {
+            val dx = s.gatedX[HALPE26_RIGHT_WRIST] - s.gatedX[HALPE26_RIGHT_ELBOW]
+            val dy = s.gatedY[HALPE26_RIGHT_WRIST] - s.gatedY[HALPE26_RIGHT_ELBOW]
+            if (hypot(dx.toDouble(), dy.toDouble()) > 1e-3) {
+                val ang = atan2(dy, dx)
+                if (hasPrevRWristAng) {
+                    rOrb = abs(halpe26WrapPi(ang - prevRWristAng)) / dtRatio
+                    hasROrb = true
+                }
+                prevRWristAng = flushDenormal(ang)
+                hasPrevRWristAng = true
+            } else {
+                hasPrevRWristAng = false
+            }
+        } else {
+            hasPrevRWristAng = false
+        }
+        s.ch[12] = if (enableCh12) {
+            val rawOrb = when {
+                hasLOrb && hasROrb -> 0.5f * (lOrb + rOrb)
+                hasLOrb -> lOrb
+                hasROrb -> rOrb
+                else -> 0f
+            }
+            clampFiniteF32(rawOrb, 0f, 2.5f, 0f)
+        } else {
+            0f
+        }
+
+        val yawRatio = if (hasLSh && hasRSh) {
+            clampFiniteF32(abs(s.gatedX[HALPE26_LEFT_SHOULDER] - s.gatedX[HALPE26_RIGHT_SHOULDER]) / scale, 0f, 2f, 0.5f)
+        } else 0.5f
+        s.ch[13] = yawRatio
+        s.ch[14] = clampFiniteF32(scale / effH, 0.02f, 1.0f, 0.02f)
+
+        val cLa = if ((presentMask and (1 shl HALPE26_LEFT_ANKLE)) != 0) {
+            val c = inDirect.getFloat(HALPE26_IN_KEYPOINTS_OFFSET + HALPE26_LEFT_ANKLE * 12 + 8)
+            if (c.isFinite()) c.coerceIn(0f, 1f) else 0f
+        } else 0f
+        val cRa = if ((presentMask and (1 shl HALPE26_RIGHT_ANKLE)) != 0) {
+            val c = inDirect.getFloat(HALPE26_IN_KEYPOINTS_OFFSET + HALPE26_RIGHT_ANKLE * 12 + 8)
+            if (c.isFinite()) c.coerceIn(0f, 1f) else 0f
+        } else 0f
+        val cLw = if ((presentMask and (1 shl HALPE26_LEFT_WRIST)) != 0) {
+            val c = inDirect.getFloat(HALPE26_IN_KEYPOINTS_OFFSET + HALPE26_LEFT_WRIST * 12 + 8)
+            if (c.isFinite()) c.coerceIn(0f, 1f) else 0f
+        } else 0f
+        val cRw = if ((presentMask and (1 shl HALPE26_RIGHT_WRIST)) != 0) {
+            val c = inDirect.getFloat(HALPE26_IN_KEYPOINTS_OFFSET + HALPE26_RIGHT_WRIST * 12 + 8)
+            if (c.isFinite()) c.coerceIn(0f, 1f) else 0f
+        } else 0f
+        val meanDistal = clampFiniteF32((cLa + cRa + cLw + cRw) * 0.25f, 0f, 1f, 0f)
+        s.ch[15] = meanDistal
+        s.ch[16] = clampFiniteF32(audioWhip, 0f, 4f, 0f)
+        s.ch[17] = clampFiniteF32(audioMadZ, -2f, 6f, 0f)
+
+        val proxyCh18 = if (hasPrevAnkMid && prevAnkMidY.isFinite() && ankMidY.isFinite()) {
+            clampFiniteF32(abs(ankMidY - prevAnkMidY) / (legScale * 0.12f), 0f, 6f, 0f)
+        } else 0f
+        if (ankMidY.isFinite()) {
+            prevAnkMidY = flushDenormal(ankMidY); hasPrevAnkMid = true
+        } else {
+            hasPrevAnkMid = false
+        }
+        s.ch[18] = if (optEnergy.isFinite() && optEnergy > 0f) clampFiniteF32(optEnergy, 0f, 6f, 0f) else proxyCh18
+        s.ch[19] = if (hasLAnk && hasRAnk && scale > 1e-4f) {
+            clampFiniteF32(abs(s.gatedX[HALPE26_LEFT_ANKLE] - s.gatedX[HALPE26_RIGHT_ANKLE]) / scale, 0f, 6f, 0f)
+        } else 0f
+
+        when {
+            hasLW && hasRW -> {
+                s.ch[20] = clampFiniteF32((hipMidY - 0.5f * (s.gatedY[HALPE26_LEFT_WRIST] + s.gatedY[HALPE26_RIGHT_WRIST])) / scale, -2.5f, 3.0f, 0f)
+                s.ch[21] = clampFiniteF32((s.gatedY[HALPE26_LEFT_WRIST] - s.gatedY[HALPE26_RIGHT_WRIST]) / scale, -3f, 3f, 0f)
+            }
+            hasLW -> {
+                s.ch[20] = clampFiniteF32((hipMidY - s.gatedY[HALPE26_LEFT_WRIST]) / scale, -2.5f, 3.0f, 0f)
+                s.ch[21] = 0f
+            }
+            hasRW -> {
+                s.ch[20] = clampFiniteF32((hipMidY - s.gatedY[HALPE26_RIGHT_WRIST]) / scale, -2.5f, 3.0f, 0f)
+                s.ch[21] = 0f
+            }
+        }
+
+        val hasHipX = hasLHip || hasRHip || hasHipC
+        val hipMidX = when {
+            hasLHip && hasRHip -> 0.5f * (s.gatedX[HALPE26_LEFT_HIP] + s.gatedX[HALPE26_RIGHT_HIP])
+            hasLHip -> if (hasHipC) s.gatedX[HALPE26_HIP_CENTER] else s.gatedX[HALPE26_LEFT_HIP]
+            hasRHip -> if (hasHipC) s.gatedX[HALPE26_HIP_CENTER] else s.gatedX[HALPE26_RIGHT_HIP]
+            hasHipC -> s.gatedX[HALPE26_HIP_CENTER]
+            else -> 0f
+        }
+        if (hasHipX) {
+            if (hipMidX.isFinite() && hipMidY.isFinite() && hasPrevHipMid && prevHipMidX.isFinite() && prevHipMidY.isFinite()) {
+                val dxHip = (hipMidX - prevHipMidX) / scale
+                val dyHip = (hipMidY - prevHipMidY) / scale
+                if (dxHip.isFinite() && dyHip.isFinite()) {
+                    val smVx = sanitizeFiniteF32(halpe26OneEuroHipVel(s, false, dxHip, filterDtSec), 0f)
+                    val smVy = sanitizeFiniteF32(halpe26OneEuroHipVel(s, true, dyHip, filterDtSec), 0f)
+                    val aKe = (1.0 - exp(-filterDtSec.toDouble() / 0.2498)).toFloat().coerceIn(0.01f, 0.90f)
+                    emaHipVx2 = sanitizeFiniteF32(emaHipVx2 * (1f - aKe) + (smVx * smVx) * aKe, 0f)
+                    emaHipVy2 = sanitizeFiniteF32(emaHipVy2 * (1f - aKe) + (smVy * smVy) * aKe, 0f)
+                    s.ch[22] = clampFiniteF32(emaHipVy2 / (emaHipVy2 + emaHipVx2 + 1e-6f), 0f, 1f, 0f)
+                }
+            }
+            if (hipMidX.isFinite() && hipMidY.isFinite()) {
+                prevHipMidX = flushDenormal(hipMidX)
+                prevHipMidY = flushDenormal(hipMidY)
+                hasPrevHipMid = true
+            }
+        }
+
+        val hasDElbL = s.gatedValid[HALPE26_LEFT_ELBOW] && hasLSh
+        val dElbL = if (hasDElbL) (s.gatedY[HALPE26_LEFT_ELBOW] - s.gatedY[HALPE26_LEFT_SHOULDER]) / scale else 0f
+        val hasDElbR = s.gatedValid[HALPE26_RIGHT_ELBOW] && hasRSh
+        val dElbR = if (hasDElbR) (s.gatedY[HALPE26_RIGHT_ELBOW] - s.gatedY[HALPE26_RIGHT_SHOULDER]) / scale else 0f
+        val elbRel = when {
+            hasDElbL && dElbL.isFinite() && hasDElbR && dElbR.isFinite() -> 0.5f * (dElbL + dElbR)
+            hasDElbL && dElbL.isFinite() -> dElbL
+            hasDElbR && dElbR.isFinite() -> dElbR
+            else -> 0f
+        }
+        s.ch[23] = clampFiniteF32(elbRel, -2.0f, 2.5f, 0f)
+
+        val ankMidNorm = 0.5f * (s.ch[2] + s.ch[3])
+        val ankDiff = abs(s.ch[2] - s.ch[3])
+        var asym = clampFiniteF32(ankDiff, 0f, 5f, 0f)
+        var hipVelOut = 0f
+        var hipAccelOut = 0f
+        var ankVelOut = 0f
+        var ankAccelOut = 0f
+        var ankJerkOut = 0f
+        var tripFlag = false
+        var walkFlag = false
+
+        fun pushSg(hv: Float, av: Float, lav: Float, rav: Float) {
+            if (sgCount < 5) {
+                s.sgHip[sgCount] = hv; s.sgAnk[sgCount] = av; s.sgLAnk[sgCount] = lav; s.sgRAnk[sgCount] = rav
+                sgCount++
+            } else {
+                for (i in 0 until 4) {
+                    s.sgHip[i] = s.sgHip[i + 1]; s.sgAnk[i] = s.sgAnk[i + 1]
+                    s.sgLAnk[i] = s.sgLAnk[i + 1]; s.sgRAnk[i] = s.sgRAnk[i + 1]
+                }
+                s.sgHip[4] = hv; s.sgAnk[4] = av; s.sgLAnk[4] = lav; s.sgRAnk[4] = rav
+            }
+        }
+
+        if (hasLastTs && dtNs in 1L until 500_000_000L) {
+            val dtSec = (dtNs.toDouble() * 1e-9).toFloat()
+            pushSg(s.ch[0], ankMidNorm, s.ch[2], s.ch[3])
+            val useSg = sgCount >= 5 && dtNs in 15_000_000L..80_000_000L
+            val hipVel = sanitizeFiniteF32(if (useSg) jvf8SgVel5(s.sgHip, dtSec) else (s.ch[0] - prevHipNorm) / dtSec, 0f)
+            val ankVel = sanitizeFiniteF32(if (useSg) jvf8SgVel5(s.sgAnk, dtSec) else (ankMidNorm - prevAnkNorm) / dtSec, 0f)
+            val lAnkVel = sanitizeFiniteF32(if (useSg) jvf8SgVel5(s.sgLAnk, dtSec) else (s.ch[2] - prevLAnkNorm) / dtSec, 0f)
+            val rAnkVel = sanitizeFiniteF32(if (useSg) jvf8SgVel5(s.sgRAnk, dtSec) else (s.ch[3] - prevRAnkNorm) / dtSec, 0f)
+            val hipAccel = sanitizeFiniteF32((hipVel - prevHipVel) / dtSec, 0f)
+            val ankAccel = sanitizeFiniteF32((ankVel - prevAnkVel) / dtSec, 0f)
+            val safeJerk = clampFiniteF32(
+                if (derivCount >= 1) (ankAccel - prevAnkAccel) / dtSec else 0f,
+                -20_000f, 20_000f, 0f
+            )
+            asym = clampFiniteF32(ankDiff + abs(lAnkVel - rAnkVel) * 0.05f, 0f, 5f, 0f)
+            hipVelOut = hipVel; ankVelOut = ankVel; hipAccelOut = hipAccel; ankAccelOut = ankAccel; ankJerkOut = safeJerk
+            tripFlag = (abs(safeJerk) >= 4_500f && asym >= 0.35f) || (abs(safeJerk) >= 8_500f && ankAccel <= -160f)
+            walkFlag = !tripFlag && ankDiff >= 0.20f && s.ch[0] < 0.045f && abs(hipVel) < 0.95f &&
+                min(s.ch[2], s.ch[3]) <= 0.025f && abs(ankVel) < 2.4f
+            prevHipVel = hipVel; prevAnkVel = ankVel; prevLAnkVel = lAnkVel; prevRAnkVel = rAnkVel
+            prevAnkAccel = ankAccel
+            if (derivCount < Int.MAX_VALUE) derivCount++
+            lastDtSec = dtSec
+        } else {
+            if (hasLastTs) asym = 0f
+            prevHipVel = 0f; prevAnkVel = 0f; prevLAnkVel = 0f; prevRAnkVel = 0f; prevAnkAccel = 0f
+            derivCount = 0; sgCount = 0
+            pushSg(s.ch[0], ankMidNorm, s.ch[2], s.ch[3])
+        }
+
+        lastTsNs = tsNs; hasLastTs = true
+        prevHipNorm = s.ch[0]; prevAnkNorm = ankMidNorm; prevLAnkNorm = s.ch[2]; prevRAnkNorm = s.ch[3]
+
+        var stFlags = 0
+        if (hasBaseline) stFlags = stFlags or 1
+        if (hasLastTs) stFlags = stFlags or 2
+        if (hasPrevAnkMid) stFlags = stFlags or 4
+        if (hasPrevHipMid) stFlags = stFlags or 8
+        for (slot in 0 until 4) if (s.footInit[slot]) stFlags = stFlags or (1 shl (4 + slot))
+        if (s.hipVxInit) stFlags = stFlags or (1 shl 8)
+        if (s.hipVyInit) stFlags = stFlags or (1 shl 9)
+        if (hasPrevLWristAng) stFlags = stFlags or (1 shl 10)
+        if (hasPrevRWristAng) stFlags = stFlags or (1 shl 11)
+        var validMaskOut = 0
+        for (i in 0 until HALPE26_NUM_KEYPOINTS) if (s.hasLast[i]) validMaskOut = validMaskOut or (1 shl i)
+
+        stateDirect.putInt(0, HALPE26_STATE_MAGIC)
+        stateDirect.putInt(4, stFlags)
+        stateDirect.putLong(8, lastTsNs)
+        stateDirect.putInt(16, derivCount)
+        stateDirect.putInt(20, sgCount)
+        stateDirect.putInt(24, validMaskOut)
+        stateDirect.putInt(28, 0)
+        stateDirect.putFloat(32, smTorso)
+        stateDirect.putFloat(36, smLeg)
+        stateDirect.putFloat(40, smHipY)
+        stateDirect.putFloat(44, smShY)
+        stateDirect.putFloat(48, smAnkY)
+        stateDirect.putFloat(52, prevAnkMidY)
+        stateDirect.putFloat(56, prevHipMidX)
+        stateDirect.putFloat(60, prevHipMidY)
+        stateDirect.putFloat(64, emaHipVx2)
+        stateDirect.putFloat(68, emaHipVy2)
+        stateDirect.putFloat(72, prevHipNorm)
+        stateDirect.putFloat(76, prevAnkNorm)
+        stateDirect.putFloat(80, prevHipVel)
+        stateDirect.putFloat(84, prevAnkVel)
+        stateDirect.putFloat(88, prevLAnkNorm)
+        stateDirect.putFloat(92, prevRAnkNorm)
+        stateDirect.putFloat(96, prevLAnkVel)
+        stateDirect.putFloat(100, prevRAnkVel)
+        stateDirect.putFloat(104, prevAnkAccel)
+        stateDirect.putFloat(108, lastDtSec)
+        stateDirect.putFloat(112, prevLWristAng)
+        stateDirect.putFloat(116, prevRWristAng)
+        for (slot in 0 until 4) {
+            val base = 120 + slot * 8
+            stateDirect.putFloat(base, s.footXPrev[slot])
+            stateDirect.putFloat(base + 4, s.footDxPrev[slot])
+        }
+        stateDirect.putFloat(152, s.hipVxPrev)
+        stateDirect.putFloat(156, s.hipVxDxPrev)
+        stateDirect.putFloat(160, s.hipVyPrev)
+        stateDirect.putFloat(164, s.hipVyDxPrev)
+        for (i in 0 until 5) {
+            stateDirect.putFloat(168 + i * 4, s.sgHip[i])
+            stateDirect.putFloat(188 + i * 4, s.sgAnk[i])
+            stateDirect.putFloat(208 + i * 4, s.sgLAnk[i])
+            stateDirect.putFloat(228 + i * 4, s.sgRAnk[i])
+        }
+        for (i in 0 until HALPE26_NUM_KEYPOINTS) {
+            stateDirect.putFloat(248 + i * 4, s.lastX[i])
+            stateDirect.putFloat(352 + i * 4, s.lastY[i])
+            stateDirect.putInt(456 + i * 4, s.drops[i])
+        }
+        for (off in 560 until HALPE26_STATE_BYTES step 4) {
+            stateDirect.putInt(off, 0)
+        }
+
+        for (i in 0 until JVF8_NUM_CHANNELS) outDirect.putFloat(i * 4, s.ch[i])
+        outDirect.putFloat(HALPE26_OUT_TORSO_SCALE_OFFSET, scale)
+        outDirect.putFloat(HALPE26_OUT_LEG_SCALE_OFFSET, legScale)
+        outDirect.putFloat(HALPE26_OUT_MEAN_DISTAL_CONF_OFFSET, meanDistal)
+        outDirect.putFloat(HALPE26_OUT_LAST_DT_SEC_OFFSET, lastDtSec)
+        outDirect.putFloat(HALPE26_OUT_HIP_VEL_OFFSET, hipVelOut)
+        outDirect.putFloat(HALPE26_OUT_HIP_ACCEL_OFFSET, hipAccelOut)
+        outDirect.putFloat(HALPE26_OUT_ANKLE_VEL_OFFSET, ankVelOut)
+        outDirect.putFloat(HALPE26_OUT_ANKLE_ACCEL_OFFSET, ankAccelOut)
+        outDirect.putFloat(HALPE26_OUT_ANKLE_JERK_OFFSET, ankJerkOut)
+        outDirect.putFloat(HALPE26_OUT_LANDING_ASYM_OFFSET, asym)
+        var outFlags = 0
+        if (yawRatio >= 0.34f) outFlags = outFlags or HALPE26_OUT_FLAG_IS_FRONT_FACING
+        if (tripFlag) outFlags = outFlags or HALPE26_OUT_FLAG_IS_TRIP_JERK
+        if (walkFlag) outFlags = outFlags or HALPE26_OUT_FLAG_IS_WALKING_STEP
+        outDirect.putInt(HALPE26_OUT_FLAGS_OFFSET, outFlags)
+        for (off in 140 until HALPE26_OUT_BYTES step 4) {
+            outDirect.putInt(off, 0)
+        }
+        return true
     }
 
     @JvmStatic
