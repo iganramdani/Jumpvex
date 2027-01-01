@@ -829,7 +829,8 @@ pub fn compute_eye_scale_confidence(torso_px: f32, frame_height_px: f32) -> f32 
     ((norm_torso_px - 48.0) / 140.0).clamp(0.0, 1.0)
 }
 
-/// [AI-21] Resolution-aware Eye Scale Confidence capping low-res downsampled pose bitmaps (< 360p) at 0.36.
+/// [AI-21] Resolution-aware Eye Scale Confidence aligned with Python Ref 2 v4
+/// (`jgt_referee2_wrist_handle.py:compute_scale_confidence`), capping low-res bitmaps (< 360px) at 0.36.
 #[inline]
 pub fn compute_resolution_aware_eye_scale_confidence(
     torso_px: f32,
@@ -837,16 +838,21 @@ pub fn compute_resolution_aware_eye_scale_confidence(
     raw_bitmap_min_dim_px: i32,
     raw_crop_side_px: f32,
 ) -> f32 {
-    let geom_conf = compute_eye_scale_confidence(torso_px, frame_height_px);
-    if geom_conf <= 0.0 || !raw_crop_side_px.is_finite() || raw_bitmap_min_dim_px <= 0 {
+    if !torso_px.is_finite()
+        || torso_px <= 0.0
+        || !frame_height_px.is_finite()
+        || frame_height_px <= 0.0
+        || !raw_crop_side_px.is_finite()
+        || raw_crop_side_px <= 0.0
+        || raw_bitmap_min_dim_px <= 0
+    {
         return 0.0;
     }
-    let crop_clarity = (raw_crop_side_px / 64.0).clamp(0.35, 1.0);
-    let scaled = (geom_conf * crop_clarity).clamp(0.0, 1.0);
+    let raw_conf = ((raw_crop_side_px - 16.0) / 24.0).clamp(0.0, 1.0);
     if raw_bitmap_min_dim_px < 360 {
-        scaled.min(0.36)
+        raw_conf.min(0.36)
     } else {
-        scaled
+        raw_conf
     }
 }
 
@@ -1586,6 +1592,36 @@ mod tests {
         assert_eq!(out[5], 0.0);
     }
 
+    #[test]
+    fn test_compute_resolution_aware_eye_scale_confidence_python_parity() {
+        // 1080p downsampled to 540x960 with torso = 140px, crop_side = 77px -> 1.0 (>= 0.99)
+        let c_full = compute_resolution_aware_eye_scale_confidence(140.0, 960.0, 540, 77.0);
+        assert!(c_full >= 0.99, "expected >= 0.99 for 77px crop on 540p, got {c_full}");
+
+        // Medium-wide shot crop_side = 32px, min_dim = 540px -> (32-16)/24 = 0.6667 (> 0.50, shield_015 active)
+        let c_mid = compute_resolution_aware_eye_scale_confidence(80.0, 960.0, 540, 32.0);
+        assert!(
+            (c_mid - (16.0 / 24.0)).abs() < 1e-4 && c_mid > 0.50,
+            "expected ~0.6667 (> 0.50) for 32px crop on 540p, got {c_mid}"
+        );
+
+        // Low-res min_dim = 180px -> capped <= 0.36
+        let c_low = compute_resolution_aware_eye_scale_confidence(80.0, 320.0, 180, 48.0);
+        assert!(
+            (c_low - 0.36).abs() < 1e-5,
+            "expected low-res cap 0.36 for min_dim=180px, got {c_low}"
+        );
+
+        // NaN / <= 0 -> 0.0
+        assert_eq!(compute_resolution_aware_eye_scale_confidence(f32::NAN, 960.0, 540, 48.0), 0.0);
+        assert_eq!(compute_resolution_aware_eye_scale_confidence(140.0, f32::NAN, 540, 48.0), 0.0);
+        assert_eq!(compute_resolution_aware_eye_scale_confidence(140.0, 960.0, 540, f32::NAN), 0.0);
+        assert_eq!(compute_resolution_aware_eye_scale_confidence(0.0, 960.0, 540, 48.0), 0.0);
+        assert_eq!(compute_resolution_aware_eye_scale_confidence(140.0, 0.0, 540, 48.0), 0.0);
+        assert_eq!(compute_resolution_aware_eye_scale_confidence(140.0, 960.0, 0, 48.0), 0.0);
+        assert_eq!(compute_resolution_aware_eye_scale_confidence(140.0, 960.0, 540, 0.0), 0.0);
+        assert_eq!(compute_resolution_aware_eye_scale_confidence(140.0, 960.0, 540, -10.0), 0.0);
+    }
 
 }
 

@@ -251,7 +251,7 @@ pub fn evaluate_mini_var_gate(input: &MiniVarGateInput) -> MiniVarGateOutput {
         0.40
     };
     let safe_shield_thr = if input.strong_eyes_positive_shield.is_finite() {
-        input.strong_eyes_positive_shield.clamp(0.0, 1.0)
+        input.strong_eyes_positive_shield.clamp(0.0, 1.01)
     } else {
         0.85
     };
@@ -1694,6 +1694,22 @@ mod tests {
         assert!(neg_out.ropeless_veto);
         assert!(neg_out.global_gate_veto);
         assert!(neg_out.eyes_veto);
+
+        // P2-04: 1.01 disable sentinel must NOT trigger shield even at p_eyes = 1.0, c_eyes = 1.0
+        let disabled_shield_inp = MiniVarGateInput {
+            handle_prob: 1.0,
+            eye_scale_conf: 1.0,
+            global_gate_prob: 0.40,
+            strong_eyes_positive_shield: 1.01,
+            ..shield_inp
+        };
+        let disabled_out = evaluate_mini_var_gate(&disabled_shield_inp);
+        assert!(
+            !disabled_out.strong_eyes_positive_shield,
+            "1.01 sentinel must disable strong_eyes_positive_shield even when p_eyes=1.0, c_eyes=1.0"
+        );
+        assert!(disabled_out.ropeless_veto);
+        assert_eq!(disabled_out.status_code, MINIVAR_STATUS_ROPELESS_VETO);
     }
 
 

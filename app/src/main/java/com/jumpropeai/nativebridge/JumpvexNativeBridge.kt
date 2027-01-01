@@ -1911,12 +1911,17 @@ object JumpvexNativeBridge {
             pEyes <= strongEyesOverrideThreshold &&
             cEyes >= strongEyesOverrideMinScale
         val eyesVeto = eyesClearRopeless && (earsAgreeOrUnavail || strongEyesOverride)
-        val strongEyesPositiveShield = hasEyes &&
-            pEyes >= strongEyesPositiveShield &&
+        val safeShieldThr = if (strongEyesPositiveShield.isFinite()) {
+            strongEyesPositiveShield.coerceIn(0f, 1.01f)
+        } else {
+            0.85f
+        }
+        val strongEyesPositiveShieldActive = hasEyes &&
+            pEyes >= safeShieldThr &&
             cEyes >= strongEyesPositiveShieldMinScale &&
             validGate != null &&
             validGate >= strongEyesPositiveShieldMinGate
-        val effectiveGlobalGateVeto = globalGateVeto && !strongEyesPositiveShield
+        val effectiveGlobalGateVeto = globalGateVeto && !strongEyesPositiveShieldActive
         val triggerVeto = effectiveGlobalGateVeto || eyesVeto
 
         val statusCode = if (triggerVeto) MINIVAR_STATUS_ROPELESS_VETO else MINIVAR_STATUS_VERIFIED
@@ -1942,7 +1947,7 @@ object JumpvexNativeBridge {
             eyesClearRopeless = eyesClearRopeless,
             earsAgreeOrUnavail = earsAgreeOrUnavail,
             strongEyesOverride = strongEyesOverride,
-            strongEyesPositiveShield = strongEyesPositiveShield,
+            strongEyesPositiveShield = strongEyesPositiveShieldActive,
             fusedRaw = fused,
             fusedFinal = finalFused,
             wPose = wPose,
@@ -2288,11 +2293,13 @@ object JumpvexNativeBridge {
                 rawCropSidePx
             )
         }
-        val geomConf = computeEyeScaleConfidence(torsoPx, frameHeightPx)
-        if (geomConf <= 0f || !rawCropSidePx.isFinite() || rawBitmapMinDimPx <= 0) return 0f
-        val cropClarity = (rawCropSidePx / 64f).coerceIn(0.35f, 1.0f)
-        val scaled = (geomConf * cropClarity).coerceIn(0f, 1f)
-        return if (rawBitmapMinDimPx < 360) min(scaled, 0.36f) else scaled
+        if (!torsoPx.isFinite() || torsoPx <= 0f ||
+            !frameHeightPx.isFinite() || frameHeightPx <= 0f ||
+            !rawCropSidePx.isFinite() || rawCropSidePx <= 0f ||
+            rawBitmapMinDimPx <= 0
+        ) return 0f
+        val rawConf = ((rawCropSidePx - 16f) / 24f).coerceIn(0f, 1f)
+        return if (rawBitmapMinDimPx < 360) min(rawConf, 0.36f) else rawConf
     }
 
     /**
@@ -5888,19 +5895,11 @@ object JumpvexNativeBridge {
             }
             val subY = if (sumWY > 1e-12) (sumPosY / sumWY).toFloat() else bestY.toFloat()
 
-            val confX = if (spanX > 1e-5f) {
-                val logit = (maxX.toDouble() - (maxX.toDouble() - spanX.toDouble() * 0.5)).coerceIn(-12.0, 12.0)
-                (1.0 / (1.0 + exp(-logit))).toFloat()
-            } else {
+            val conf = if (spanX < 1e-5f || spanY < 1e-5f) {
                 0f
-            }
-            val confY = if (spanY > 1e-5f) {
-                val logit = (maxY.toDouble() - (maxY.toDouble() - spanY.toDouble() * 0.5)).coerceIn(-12.0, 12.0)
-                (1.0 / (1.0 + exp(-logit))).toFloat()
             } else {
-                0f
+                (0.5f * (simccSigmoidJvm(maxX) + simccSigmoidJvm(maxY))).coerceIn(0f, 1f)
             }
-            val conf = min(confX, confY).coerceIn(0f, 1f)
             if (!conf.isFinite() || conf <= 0f) {
                 outXycDirect.putFloat(outOff, 0f)
                 outXycDirect.putFloat(outOff + 4, 0f)
