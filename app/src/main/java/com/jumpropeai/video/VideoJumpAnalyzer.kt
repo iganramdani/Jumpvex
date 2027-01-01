@@ -536,6 +536,15 @@ class VideoJumpAnalyzer(private val context: Context) {
     }
 
     /**
+     * [P2-06] Releases cached Studio ORT sessions and shuts down the background release executor
+     * when the owning ViewModel is cleared.
+     */
+    fun shutdown() {
+        releaseStudioSession()
+        runCatching { sessionReleaseExecutor.shutdown() }
+    }
+
+    /**
      * [SIG-07] Persists extracted 24-channel feature telemetry alongside a recorded video file
      * so Studio can load `.jvxsidecar` features without re-running pose extraction.
      * Skips writing if [fingerprint] is unpopulated so orphan sidecars that can never hit are never created.
@@ -700,17 +709,71 @@ class VideoJumpAnalyzer(private val context: Context) {
         var miniVarPcmBuf: FloatArray? = FloatArray(miniVarPcmCap)
         var miniVarPcmLen = 0
         var miniVarPcmPhase = 0.0
+        var miniVarLpfSr = 0
+        var miniVarLpfB0 = 1f
+        var miniVarLpfB1 = 0f
+        var miniVarLpfB2 = 0f
+        var miniVarLpfA1 = 0f
+        var miniVarLpfA2 = 0f
+        var miniVarLpfX1 = 0f
+        var miniVarLpfX2 = 0f
+        var miniVarLpfY1 = 0f
+        var miniVarLpfY2 = 0f
+        var miniVarFilteredScratch = FloatArray(0)
         val audioFlux200Deferred = async(Dispatchers.Default) {
             decodeVideoAudioStreamingToFlux(uri, highRes200Hz = true) { chunk, len, srcSr ->
                 val dst = miniVarPcmBuf ?: return@decodeVideoAudioStreamingToFlux
                 if (miniVarPcmLen >= miniVarPcmCap || len <= 0 || srcSr <= 0) return@decodeVideoAudioStreamingToFlux
+                val src: FloatArray = if (srcSr > MiniVarEvidenceCollector.AUDIO_SR) {
+                    if (miniVarLpfSr != srcSr) {
+                        miniVarLpfSr = srcSr
+                        // 2-pole Butterworth anti-aliasing LPF at 7.2 kHz (< 8 kHz Nyquist @ 16 kHz)
+                        val cutoffHz = (MiniVarEvidenceCollector.AUDIO_SR * 0.45).coerceAtMost(srcSr * 0.45)
+                        val k = kotlin.math.tan(Math.PI * cutoffHz / srcSr.toDouble())
+                        val norm = 1.0 / (1.0 + kotlin.math.sqrt(2.0) * k + k * k)
+                        miniVarLpfB0 = (k * k * norm).toFloat()
+                        miniVarLpfB1 = (2.0 * k * k * norm).toFloat()
+                        miniVarLpfB2 = miniVarLpfB0
+                        miniVarLpfA1 = (2.0 * (k * k - 1.0) * norm).toFloat()
+                        miniVarLpfA2 = ((1.0 - kotlin.math.sqrt(2.0) * k + k * k) * norm).toFloat()
+                        miniVarLpfX1 = 0f
+                        miniVarLpfX2 = 0f
+                        miniVarLpfY1 = 0f
+                        miniVarLpfY2 = 0f
+                    }
+                    if (miniVarFilteredScratch.size < len) {
+                        miniVarFilteredScratch = FloatArray(len)
+                    }
+                    var x1 = miniVarLpfX1
+                    var x2 = miniVarLpfX2
+                    var y1 = miniVarLpfY1
+                    var y2 = miniVarLpfY2
+                    for (i in 0 until len) {
+                        val x0 = chunk[i]
+                        val rawY = miniVarLpfB0 * x0 + miniVarLpfB1 * x1 + miniVarLpfB2 * x2 -
+                            miniVarLpfA1 * y1 - miniVarLpfA2 * y2
+                        val y0 = if (rawY.isFinite() && kotlin.math.abs(rawY) >= 1e-12f) rawY else 0f
+                        miniVarFilteredScratch[i] = y0
+                        x2 = x1
+                        x1 = x0
+                        y2 = y1
+                        y1 = y0
+                    }
+                    miniVarLpfX1 = x1
+                    miniVarLpfX2 = x2
+                    miniVarLpfY1 = y1
+                    miniVarLpfY2 = y2
+                    miniVarFilteredScratch
+                } else {
+                    chunk
+                }
                 val step = srcSr.toDouble() / MiniVarEvidenceCollector.AUDIO_SR.toDouble()
                 var pos = miniVarPcmPhase
                 while (pos < len && miniVarPcmLen < miniVarPcmCap) {
                     val idx = pos.toInt()
                     val frac = (pos - idx).toFloat()
-                    val s0 = chunk[idx]
-                    val s1 = if (idx + 1 < len) chunk[idx + 1] else s0
+                    val s0 = src[idx]
+                    val s1 = if (idx + 1 < len) src[idx + 1] else s0
                     dst[miniVarPcmLen++] = s0 + (s1 - s0) * frac
                     pos += step
                 }
@@ -1778,30 +1841,36 @@ class VideoJumpAnalyzer(private val context: Context) {
                     try {
                         for (w in 1 until plannedTurboWorkers) {
                             val ext = MediaExtractor()
-                            ext.setDataSource(context, uri, null)
-                            var trackIdx = -1
-                            var fmt: MediaFormat? = null
-                            for (t in 0 until ext.trackCount) {
-                                val f = ext.getTrackFormat(t)
-                                val m = f.getString(MediaFormat.KEY_MIME) ?: continue
-                                if (m.startsWith("video/")) {
-                                    trackIdx = t
-                                    fmt = f
-                                    break
+                            val fmt: MediaFormat
+                            try {
+                                ext.setDataSource(context, uri, null)
+                                var trackIdx = -1
+                                var foundFmt: MediaFormat? = null
+                                for (t in 0 until ext.trackCount) {
+                                    val f = ext.getTrackFormat(t)
+                                    val m = f.getString(MediaFormat.KEY_MIME) ?: continue
+                                    if (m.startsWith("video/")) {
+                                        trackIdx = t
+                                        foundFmt = f
+                                        break
+                                    }
                                 }
-                            }
-                            if (trackIdx < 0 || fmt == null) {
+                                if (trackIdx < 0 || foundFmt == null) {
+                                    throw IllegalStateException("Video track missing in parallel worker $w")
+                                }
+                                ext.selectTrack(trackIdx)
+                                foundFmt.setInteger(
+                                    MediaFormat.KEY_COLOR_FORMAT,
+                                    MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible
+                                )
+                                val warmupStartMs = (chunks[w].first - TURBO_WORKER_WARMUP_MS).coerceAtLeast(0L)
+                                ext.seekTo(warmupStartMs * 1000L, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+                                fmt = foundFmt
+                                extraExtractors.add(ext)
+                            } catch (t: Throwable) {
                                 runCatching { ext.release() }
-                                throw IllegalStateException("Video track missing in parallel worker $w")
+                                throw t
                             }
-                            ext.selectTrack(trackIdx)
-                            fmt.setInteger(
-                                MediaFormat.KEY_COLOR_FORMAT,
-                                MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible
-                            )
-                            val warmupStartMs = (chunks[w].first - TURBO_WORKER_WARMUP_MS).coerceAtLeast(0L)
-                            ext.seekTo(warmupStartMs * 1000L, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
-                            extraExtractors.add(ext)
                             val localMime = fmt.getString(MediaFormat.KEY_MIME) ?: mime
                             val dec = MediaCodec.createDecoderByType(localMime)
                             extraCodecs.add(dec)
@@ -1846,6 +1915,9 @@ class VideoJumpAnalyzer(private val context: Context) {
                         val lastEmitWallAtomic = AtomicLong(0L)
                         val turboJumpsAtomic = AtomicInteger(0)
                         val cancelledAtomic = AtomicBoolean(false)
+                        val workerDeferredClose = Array(plannedTurboWorkers) { AtomicBoolean(false) }
+                        val workerFinished = Array(plannedTurboWorkers) { AtomicBoolean(false) }
+                        val workerReclaimed = Array(plannedTurboWorkers) { AtomicBoolean(false) }
                         val workerPool = Executors.newFixedThreadPool(plannedTurboWorkers) { runnable ->
                             Thread(runnable, "Jumpvex-Turbo-CPU").apply { isDaemon = true }
                         }
@@ -1885,6 +1957,7 @@ class VideoJumpAnalyzer(private val context: Context) {
                                         var localSumPoseMs = 0f
                                         var localLastMs = chunkRange.first
                                         var localPreviewBmp: Bitmap? = null
+                                        var previewOwnershipTransferred = false
                                         var nv21Buf = ByteArray(0)
                                         var argbScratch: IntArray? = null
                                         var poseBmp: Bitmap? = null
@@ -1903,12 +1976,14 @@ class VideoJumpAnalyzer(private val context: Context) {
                                             val bufInfo = MediaCodec.BufferInfo()
                                             var inDone = false
                                             var outDone = false
+                                            var consecutiveTryAgain = 0
                                             var lastProcMs = warmupStartMs - minFrameStepMs - 1L
 
                                             while (!outDone && !cancelledAtomic.get() && !Thread.currentThread().isInterrupted) {
                                                 if (!inDone) {
                                                     val inIdx = activeCodec.dequeueInputBuffer(5_000L)
                                                     if (inIdx >= 0) {
+                                                        consecutiveTryAgain = 0
                                                         val inBuf = activeCodec.getInputBuffer(inIdx)
                                                         val sampleSize = if (inBuf != null) localExtractor.readSampleData(inBuf, 0) else -1
                                                         if (sampleSize < 0) {
@@ -1923,6 +1998,7 @@ class VideoJumpAnalyzer(private val context: Context) {
                                                 }
                                                 val outIdx = activeCodec.dequeueOutputBuffer(bufInfo, 5_000L)
                                                 if (outIdx >= 0) {
+                                                    consecutiveTryAgain = 0
                                                     val isEos = (bufInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
                                                     val currentMs = (bufInfo.presentationTimeUs / 1000L).coerceAtLeast(0L)
                                                     if (isEos) {
@@ -2235,9 +2311,17 @@ class VideoJumpAnalyzer(private val context: Context) {
                                                             )
                                                         )
                                                     }
+                                                } else if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                                                    consecutiveTryAgain = 0
+                                                } else if (outIdx == MediaCodec.INFO_TRY_AGAIN_LATER) {
+                                                    consecutiveTryAgain++
+                                                    if ((inDone && consecutiveTryAgain >= 400) || consecutiveTryAgain >= 1000) {
+                                                        outDone = true
+                                                    }
                                                 }
                                             }
 
+                                            previewOwnershipTransferred = true
                                             ChunkWorkResult(
                                                 frames = records,
                                                 decodedFrames = localDecoded,
@@ -2248,12 +2332,29 @@ class VideoJumpAnalyzer(private val context: Context) {
                                                 previewBitmap = localPreviewBmp
                                             )
                                         } finally {
+                                            if (!previewOwnershipTransferred) {
+                                                localPreviewBmp?.let { bmp ->
+                                                    runCatching { if (!bmp.isRecycled) bmp.recycle() }
+                                                }
+                                                localPreviewBmp = null
+                                            }
                                             if (safeToRecyclePoseBmp) {
                                                 runCatching { poseBmp?.recycle() }
                                             }
                                             poseBmp = null
                                             runCatching { ref2Bmp?.recycle() }
                                             ref2Bmp = null
+                                            workerFinished[workerIdx].set(true)
+                                            if (workerDeferredClose[workerIdx].get() && workerReclaimed[workerIdx].compareAndSet(false, true)) {
+                                                runCatching { localCodec?.stop() }
+                                                runCatching { localCodec?.release() }
+                                                runCatching { localExtractor.release() }
+                                                runCatching {
+                                                    NativeRuntimeGuard.withNativeLock("STUDIO_POSE_CLOSE") {
+                                                        workerProvider.close()
+                                                    }
+                                                }
+                                            }
                                         }
                                     }))
                                 }
@@ -2275,6 +2376,11 @@ class VideoJumpAnalyzer(private val context: Context) {
                                 } catch (t: Throwable) {
                                     cancelledAtomic.set(true)
                                     for (f in futures) runCatching { f.cancel(true) }
+                                    for (res in collected) {
+                                        res.previewBitmap?.let { bmp ->
+                                            runCatching { if (!bmp.isRecycled) bmp.recycle() }
+                                        }
+                                    }
                                     throw t
                                 }
                             }
@@ -2295,14 +2401,40 @@ class VideoJumpAnalyzer(private val context: Context) {
                                 if (wasInterrupted) Thread.currentThread().interrupt()
                             }
                             if (terminated) {
-                                for (ep in extraProviders) runCatching { ep.close() }
-                                for (ec in extraCodecs) {
-                                    runCatching { ec.stop() }
-                                    runCatching { ec.release() }
+                                for (w in 1 until plannedTurboWorkers) {
+                                    if (workerReclaimed[w].compareAndSet(false, true)) {
+                                        runCatching { extraProviders[w - 1].close() }
+                                        runCatching { extraCodecs[w - 1].stop() }
+                                        runCatching { extraCodecs[w - 1].release() }
+                                        runCatching { extraExtractors[w - 1].release() }
+                                    }
                                 }
-                                for (ee in extraExtractors) runCatching { ee.release() }
                             } else {
                                 worker0StillRunning = true
+                                for (w in 0 until plannedTurboWorkers) {
+                                    workerDeferredClose[w].set(true)
+                                    if (workerFinished[w].get() && workerReclaimed[w].compareAndSet(false, true)) {
+                                        if (w == 0) {
+                                            runCatching { codec?.stop() }
+                                            runCatching { codec?.release() }
+                                            runCatching { extractor.release() }
+                                            runCatching {
+                                                NativeRuntimeGuard.withNativeLock("STUDIO_POSE_CLOSE") {
+                                                    activePoseProvider.close()
+                                                }
+                                            }
+                                        } else {
+                                            runCatching { extraCodecs[w - 1].stop() }
+                                            runCatching { extraCodecs[w - 1].release() }
+                                            runCatching { extraExtractors[w - 1].release() }
+                                            runCatching {
+                                                NativeRuntimeGuard.withNativeLock("STUDIO_POSE_CLOSE") {
+                                                    extraProviders[w - 1].close()
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
 
@@ -2407,12 +2539,14 @@ class VideoJumpAnalyzer(private val context: Context) {
                             var uRowScratch: ByteArray? = null
                             var vRowScratch: ByteArray? = null
                             var heldSlot: HeavyFrameSlot? = null
+                            var consecutiveTryAgain = 0
                             try {
                                 while (!outputDone) {
                                     ensureActive()
                                     if (!inputDone) {
                                         val inIdx = codec.dequeueInputBuffer(5_000L)
                                         if (inIdx >= 0) {
+                                            consecutiveTryAgain = 0
                                             val inBuf = codec.getInputBuffer(inIdx)
                                             val sampleSize = if (inBuf != null) extractor.readSampleData(inBuf, 0) else -1
                                             if (sampleSize < 0) {
@@ -2427,6 +2561,7 @@ class VideoJumpAnalyzer(private val context: Context) {
 
                                     val outIdx = codec.dequeueOutputBuffer(bufferInfo, 5_000L)
                                     if (outIdx >= 0) {
+                                        consecutiveTryAgain = 0
                                         val isEos = (bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
                                         val currentMs = (bufferInfo.presentationTimeUs / 1000L).coerceAtLeast(0L)
                                         val shouldProcess = !isEos && bufferInfo.size > 0 &&
@@ -2571,6 +2706,13 @@ class VideoJumpAnalyzer(private val context: Context) {
                                         }
 
                                         if (isEos) outputDone = true
+                                    } else if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                                        consecutiveTryAgain = 0
+                                    } else if (outIdx == MediaCodec.INFO_TRY_AGAIN_LATER) {
+                                        consecutiveTryAgain++
+                                        if ((inputDone && consecutiveTryAgain >= 400) || consecutiveTryAgain >= 1000) {
+                                            outputDone = true
+                                        }
                                     }
                                 }
                             } finally {
@@ -2916,12 +3058,14 @@ class VideoJumpAnalyzer(private val context: Context) {
                     )
                 }
 
+                var consecutiveTryAgain = 0
                 while (!outputDone) {
                     ensureActive()
 
                     if (!inputDone) {
                         val inIdx = codec.dequeueInputBuffer(5_000L)
                         if (inIdx >= 0) {
+                            consecutiveTryAgain = 0
                             val inBuf = codec.getInputBuffer(inIdx)
                             val sampleSize = if (inBuf != null) extractor.readSampleData(inBuf, 0) else -1
                             if (sampleSize < 0) {
@@ -2936,6 +3080,7 @@ class VideoJumpAnalyzer(private val context: Context) {
 
                     val outIdx = codec.dequeueOutputBuffer(bufferInfo, 5_000L)
                     if (outIdx >= 0) {
+                        consecutiveTryAgain = 0
                         val isEos = (bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
                         val currentMs = (bufferInfo.presentationTimeUs / 1000L).coerceAtLeast(0L)
                         val shouldProcess = !isEos && bufferInfo.size > 0 && (currentMs - lastProcessedMs >= minFrameStepMs)
@@ -3095,6 +3240,13 @@ class VideoJumpAnalyzer(private val context: Context) {
                         }
 
                         if (isEos) outputDone = true
+                    } else if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                        consecutiveTryAgain = 0
+                    } else if (outIdx == MediaCodec.INFO_TRY_AGAIN_LATER) {
+                        consecutiveTryAgain++
+                        if ((inputDone && consecutiveTryAgain >= 400) || consecutiveTryAgain >= 1000) {
+                            outputDone = true
+                        }
                     }
                 }
 
@@ -3978,6 +4130,7 @@ class VideoJumpAnalyzer(private val context: Context) {
         val yPlane = image.planes[0]
         val uPlane = image.planes[1]
         val vPlane = image.planes[2]
+        val crop = image.cropRect
         copyYuv420PlanesToNv21(
             srcWidth = image.width,
             srcHeight = image.height,
@@ -3992,7 +4145,9 @@ class VideoJumpAnalyzer(private val context: Context) {
             vBuf = vPlane.buffer,
             vRowStride = vPlane.rowStride,
             vPixelStride = vPlane.pixelStride,
-            out = out
+            out = out,
+            cropLeft = crop?.left ?: 0,
+            cropTop = crop?.top ?: 0
         )
     }
 
@@ -4011,6 +4166,11 @@ class VideoJumpAnalyzer(private val context: Context) {
         vRowBuf: ByteArray
     ) {
         val width = image.width
+        val height = image.height
+        val crop = image.cropRect
+        val safeCropLeft = ((crop?.left ?: 0).coerceIn(0, (width - 2).coerceAtLeast(0)) and 1.inv())
+        val safeCropTop = ((crop?.top ?: 0).coerceIn(0, (height - 2).coerceAtLeast(0)) and 1.inv())
+        val availWidth = (width - safeCropLeft).coerceAtLeast(2)
         val yPlane = image.planes[0]
         val uPlane = image.planes[1]
         val vPlane = image.planes[2]
@@ -4021,23 +4181,25 @@ class VideoJumpAnalyzer(private val context: Context) {
 
         val yRowStride = yPlane.rowStride
         val yPixelStride = yPlane.pixelStride
+        val yLimit = yBuf.limit()
         var pos = 0
 
         for (dy in 0 until outH) {
-            val srcRow = dy * step
-            val rowStart = srcRow * yRowStride
-            if (yPixelStride == 1 && rowStart + width <= yBuf.limit()) {
+            val srcRow = (safeCropTop + dy * step).coerceAtMost((height - 1).coerceAtLeast(0))
+            val rowStart = srcRow * yRowStride + safeCropLeft * yPixelStride
+            if (yPixelStride == 1 && rowStart >= 0 && rowStart + availWidth <= yLimit && availWidth <= yRowBuf.size) {
                 yBuf.position(rowStart)
-                yBuf.get(yRowBuf, 0, width)
+                yBuf.get(yRowBuf, 0, availWidth)
                 var sx = 0
                 for (dx in 0 until outW) {
-                    out[pos++] = yRowBuf[sx]
+                    out[pos++] = if (sx < availWidth) yRowBuf[sx] else 0
                     sx += step
                 }
             } else {
                 var sx = 0
                 for (dx in 0 until outW) {
-                    out[pos++] = yBuf.get(rowStart + sx * yPixelStride)
+                    val idx = rowStart + sx * yPixelStride
+                    out[pos++] = if (idx in 0 until yLimit) yBuf.get(idx) else 0
                     sx += step
                 }
             }
@@ -4049,16 +4211,22 @@ class VideoJumpAnalyzer(private val context: Context) {
         val uPixelStride = uPlane.pixelStride
         val vRowStride = vPlane.rowStride
         val vPixelStride = vPlane.pixelStride
-        val srcChromaW = width / 2
+        val uLimit = uBuf.limit()
+        val vLimit = vBuf.limit()
+        val chromaCropLeft = safeCropLeft / 2
+        val chromaCropTop = safeCropTop / 2
+        val srcChromaW = (availWidth / 2).coerceAtLeast(1)
+        val srcChromaH = ((height / 2) - 1).coerceAtLeast(0)
         val uRowBytes = ((srcChromaW - 1) * uPixelStride + 1).coerceAtLeast(1)
         val vRowBytes = ((srcChromaW - 1) * vPixelStride + 1).coerceAtLeast(1)
 
         for (dy in 0 until outChromaH) {
-            val srcChromaRow = dy * step
-            val uRowStart = srcChromaRow * uRowStride
-            val vRowStart = srcChromaRow * vRowStride
-            val canBulk = uRowStart + uRowBytes <= uBuf.limit() &&
-                vRowStart + vRowBytes <= vBuf.limit() &&
+            val srcChromaRow = (chromaCropTop + dy * step).coerceAtMost(srcChromaH)
+            val uRowStart = srcChromaRow * uRowStride + chromaCropLeft * uPixelStride
+            val vRowStart = srcChromaRow * vRowStride + chromaCropLeft * vPixelStride
+            val canBulk = uRowStart >= 0 && vRowStart >= 0 &&
+                uRowStart + uRowBytes <= uLimit &&
+                vRowStart + vRowBytes <= vLimit &&
                 uRowBytes <= uRowBuf.size &&
                 vRowBytes <= vRowBuf.size
             if (canBulk) {
@@ -4068,15 +4236,19 @@ class VideoJumpAnalyzer(private val context: Context) {
                 vBuf.get(vRowBuf, 0, vRowBytes)
                 var sx = 0
                 for (dx in 0 until outChromaW) {
-                    out[pos++] = vRowBuf[sx * vPixelStride]
-                    out[pos++] = uRowBuf[sx * uPixelStride]
+                    val vOff = sx * vPixelStride
+                    val uOff = sx * uPixelStride
+                    out[pos++] = if (vOff in 0 until vRowBytes) vRowBuf[vOff] else 128.toByte()
+                    out[pos++] = if (uOff in 0 until uRowBytes) uRowBuf[uOff] else 128.toByte()
                     sx += step
                 }
             } else {
                 var sx = 0
                 for (dx in 0 until outChromaW) {
-                    out[pos++] = vBuf.get(vRowStart + sx * vPixelStride)
-                    out[pos++] = uBuf.get(uRowStart + sx * uPixelStride)
+                    val vIdx = vRowStart + sx * vPixelStride
+                    val uIdx = uRowStart + sx * uPixelStride
+                    out[pos++] = if (vIdx in 0 until vLimit) vBuf.get(vIdx) else 128.toByte()
+                    out[pos++] = if (uIdx in 0 until uLimit) uBuf.get(uIdx) else 128.toByte()
                     sx += step
                 }
             }
@@ -4303,11 +4475,14 @@ class VideoJumpAnalyzer(private val context: Context) {
 
             val stftEngine = StftAudioEngine()
             var firstAudioPtsMs: Long? = null
+            var lastAudioPtsMs = 0L
             var streamSession: StftAudioEngine.StreamingOfflineSession? = null
+            val accumulatedFlux = ArrayList<FluxSample>()
             var monoChunk = FloatArray(8192)
             val bufferInfo = MediaCodec.BufferInfo()
             var inputDone = false
             var outputDone = false
+            var consecutiveTryAgain = 0
             var totalMonoFrames = 0L
             var maxFramesCap = sampleRate.toLong() * 7200L // up to 2 hours safety cap
 
@@ -4315,6 +4490,7 @@ class VideoJumpAnalyzer(private val context: Context) {
                 if (!inputDone) {
                     val inIdx = activeCodec.dequeueInputBuffer(5_000L)
                     if (inIdx >= 0) {
+                        consecutiveTryAgain = 0
                         val inBuf = activeCodec.getInputBuffer(inIdx)
                         val readSize = if (inBuf != null) extractor.readSampleData(inBuf, 0) else -1
                         if (readSize < 0) {
@@ -4329,13 +4505,18 @@ class VideoJumpAnalyzer(private val context: Context) {
 
                 val outIdx = activeCodec.dequeueOutputBuffer(bufferInfo, 5_000L)
                 if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                    consecutiveTryAgain = 0
                     val newFmt = activeCodec.outputFormat
                     if (newFmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
                         val newSr = newFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE)
-                        if (newSr > 0 && newSr != sampleRate && totalMonoFrames == 0L) {
+                        if (newSr > 0 && newSr != sampleRate) {
+                            // [P2-06] Handle HE-AAC SBR post-priming sample-rate updates (e.g. 24 kHz -> 48 kHz)
+                            streamSession?.let { active ->
+                                accumulatedFlux.addAll(active.finish())
+                            }
                             sampleRate = newSr
                             maxFramesCap = sampleRate.toLong() * 7200L
-                            // Defer session creation until first valid output buffer supplies real firstAudioPtsMs.
+                            firstAudioPtsMs = if (totalMonoFrames > 0L) lastAudioPtsMs else null
                             streamSession = null
                         }
                     }
@@ -4346,10 +4527,13 @@ class VideoJumpAnalyzer(private val context: Context) {
                         pcmEncoding = newFmt.getInteger(MediaFormat.KEY_PCM_ENCODING)
                     }
                 } else if (outIdx >= 0) {
+                    consecutiveTryAgain = 0
                     val outBuf = activeCodec.getOutputBuffer(outIdx)
                     if (outBuf != null && bufferInfo.size > 0) {
+                        val ptsMs = (bufferInfo.presentationTimeUs / 1000L).coerceAtLeast(0L)
+                        lastAudioPtsMs = ptsMs
                         if (firstAudioPtsMs == null) {
-                            firstAudioPtsMs = (bufferInfo.presentationTimeUs / 1000L).coerceAtLeast(0L)
+                            firstAudioPtsMs = ptsMs
                         }
                         val activeStream = streamSession ?: stftEngine.StreamingOfflineSession(
                             sampleRate, highRes200Hz = highRes200Hz, startOffsetMs = firstAudioPtsMs ?: 0L
@@ -4399,10 +4583,23 @@ class VideoJumpAnalyzer(private val context: Context) {
                     if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
                         outputDone = true
                     }
+                } else if (outIdx == MediaCodec.INFO_TRY_AGAIN_LATER) {
+                    consecutiveTryAgain++
+                    if ((inputDone && consecutiveTryAgain >= 400) || consecutiveTryAgain >= 1000) {
+                        outputDone = true
+                    }
                 }
             }
 
-            if (!currentCoroutineContext().isActive || totalMonoFrames < 1024L) emptyList() else (streamSession?.finish() ?: emptyList())
+            if (!currentCoroutineContext().isActive || totalMonoFrames < 1024L) {
+                emptyList()
+            } else {
+                val tail = streamSession?.finish() ?: emptyList()
+                if (accumulatedFlux.isEmpty()) tail else {
+                    accumulatedFlux.addAll(tail)
+                    accumulatedFlux
+                }
+            }
         } catch (ce: kotlinx.coroutines.CancellationException) {
             throw ce
         } catch (e: Exception) {
@@ -4581,60 +4778,61 @@ class VideoJumpAnalyzer(private val context: Context) {
             vBuf: ByteBuffer,
             vRowStride: Int,
             vPixelStride: Int,
-            out: ByteArray
+            out: ByteArray,
+            cropLeft: Int = 0,
+            cropTop: Int = 0
         ) {
-            val width = (outW.coerceIn(0, srcWidth) and 1.inv())
-            val height = (outH.coerceIn(0, srcHeight) and 1.inv())
+            val safeCropLeft = (cropLeft.coerceIn(0, (srcWidth - 2).coerceAtLeast(0)) and 1.inv())
+            val safeCropTop = (cropTop.coerceIn(0, (srcHeight - 2).coerceAtLeast(0)) and 1.inv())
+            val availW = (srcWidth - safeCropLeft).coerceAtLeast(0)
+            val availH = (srcHeight - safeCropTop).coerceAtLeast(0)
+            val width = (outW.coerceIn(0, availW) and 1.inv())
+            val height = (outH.coerceIn(0, availH) and 1.inv())
             if (width < 2 || height < 2) return
             val needed = width * height * 3 / 2
             if (out.size < needed) return
 
+            val yLimit = yBuf.limit()
             var pos = 0
-            if (yPixelStride == 1 && yRowStride == width && width == srcWidth && yBuf.limit() >= width * height) {
+            if (safeCropLeft == 0 && safeCropTop == 0 &&
+                yPixelStride == 1 && yRowStride == width && width == srcWidth && yLimit >= width * height
+            ) {
                 yBuf.position(0)
                 yBuf.get(out, 0, width * height)
                 pos = width * height
             } else {
                 for (row in 0 until height) {
-                    val rowStart = row * yRowStride
-                    if (yPixelStride == 1 && rowStart + width <= yBuf.limit()) {
+                    val rowStart = (safeCropTop + row) * yRowStride + safeCropLeft * yPixelStride
+                    if (yPixelStride == 1 && rowStart >= 0 && rowStart + width <= yLimit) {
                         yBuf.position(rowStart)
                         yBuf.get(out, pos, width)
                         pos += width
                     } else {
                         for (col in 0 until width) {
                             val idx = rowStart + col * yPixelStride
-                            out[pos++] = if (idx in 0 until yBuf.limit()) yBuf.get(idx) else 0
+                            out[pos++] = if (idx in 0 until yLimit) yBuf.get(idx) else 0
                         }
                     }
                 }
             }
 
+            // [P0-06] Always use explicit V/U stride interleaving — never assume NV21 via vBuf.get(1) == uBuf.get(0),
+            // which misclassifies MTK NV12 frames whenever U0 == U1 and causes a 2 px U-chroma shift.
             val chromaH = height / 2
             val chromaW = width / 2
-            if (vPixelStride == 2 && uPixelStride == 2 &&
-                vRowStride == width && uRowStride == width &&
-                width == srcWidth && height == srcHeight &&
-                vBuf.limit() >= chromaH * width - 1
-            ) {
-                val lastUIdx = (chromaH - 1) * uRowStride + (chromaW - 1) * uPixelStride
-                if (vBuf.limit() >= 2 && uBuf.limit() > lastUIdx && vBuf.get(1) == uBuf.get(0)) {
-                    val copyLen = (chromaH * width - 1).coerceAtMost(vBuf.limit())
-                    vBuf.position(0)
-                    vBuf.get(out, pos, copyLen)
-                    out[pos + copyLen] = uBuf.get(lastUIdx)
-                    return
-                }
-            }
-
+            val chromaCropLeft = safeCropLeft / 2
+            val chromaCropTop = safeCropTop / 2
+            val vLimit = vBuf.limit()
+            val uLimit = uBuf.limit()
             for (row in 0 until chromaH) {
-                val vRowStart = row * vRowStride
-                val uRowStart = row * uRowStride
+                val srcChromaRow = chromaCropTop + row
+                val vRowStart = srcChromaRow * vRowStride + chromaCropLeft * vPixelStride
+                val uRowStart = srcChromaRow * uRowStride + chromaCropLeft * uPixelStride
                 for (col in 0 until chromaW) {
                     val vIdx = vRowStart + col * vPixelStride
                     val uIdx = uRowStart + col * uPixelStride
-                    out[pos++] = if (vIdx in 0 until vBuf.limit()) vBuf.get(vIdx) else 128.toByte()
-                    out[pos++] = if (uIdx in 0 until uBuf.limit()) uBuf.get(uIdx) else 128.toByte()
+                    out[pos++] = if (vIdx in 0 until vLimit) vBuf.get(vIdx) else 128.toByte()
+                    out[pos++] = if (uIdx in 0 until uLimit) uBuf.get(uIdx) else 128.toByte()
                 }
             }
         }

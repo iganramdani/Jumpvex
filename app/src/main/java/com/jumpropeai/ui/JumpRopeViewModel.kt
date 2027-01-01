@@ -2477,7 +2477,7 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
         WorkoutForegroundService.stop(getApplication())
         liveTemporalCore.close()
         thermalGovernor.stop()
-        videoAnalyzer.releaseStudioSession()
+        videoAnalyzer.shutdown()
         runCatching { sqliteStore.close() }
     }
 }

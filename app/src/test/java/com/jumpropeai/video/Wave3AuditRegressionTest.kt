@@ -358,4 +358,58 @@ class Wave3AuditRegressionTest {
             // Expected
         }
     }
+
+    @Test
+    fun p0_06_nv12SemiPlanarWithEqualAdjacentUBytesConvertsToExactNv21WithoutChromaShift() {
+        // 4x2 frame -> chroma plane is 2x1 (2 chroma pairs: [U0, V0, U1, V1])
+        // Construct NV12 layout where U0 == U1 = 42 so the old unsound `vBuf.get(1) == uBuf.get(0)`
+        // heuristic falsely triggered and treated NV12 as NV21 (shifting U chroma by 2 px).
+        val width = 4
+        // 4x4 frame -> chroma is 2x2 = 4 pairs:
+        // Row 0: (U0=42, V0=200), (U1=42, V1=210)
+        // Row 1: (U2=99, V2=220), (U3=77, V3=230)
+        // Notice vBuf starts at offset 1 of the shared NV12 buffer:
+        //   shared = [42, 200, 42, 210, 99, 220, 77, 230]
+        //   uBuf   = [42, 200, 42, 210, 99, 220, 77, 230] (pixelStride=2, rowStride=4)
+        //   vBuf   = [200, 42, 210, 99, 220, 77, 230]     (pixelStride=2, rowStride=4)
+        // Here vBuf.get(1) == 42 == uBuf.get(0)!
+        val h4 = 4
+        val y4 = ByteBuffer.wrap(ByteArray(width * h4) { (it + 1).toByte() })
+        val sharedNv12 = byteArrayOf(
+            42.toByte(), 200.toByte(), 42.toByte(), 210.toByte(),
+            99.toByte(), 220.toByte(), 77.toByte(), 230.toByte()
+        )
+        val uBuf = ByteBuffer.wrap(sharedNv12)
+        val vBuf = ByteBuffer.wrap(sharedNv12, 1, sharedNv12.size - 1).slice()
+        val out = ByteArray(width * h4 * 3 / 2)
+
+        VideoJumpAnalyzer.copyYuv420PlanesToNv21(
+            srcWidth = width,
+            srcHeight = h4,
+            outW = width,
+            outH = h4,
+            yBuf = y4,
+            yRowStride = width,
+            yPixelStride = 1,
+            uBuf = uBuf,
+            uRowStride = width,
+            uPixelStride = 2,
+            vBuf = vBuf,
+            vRowStride = width,
+            vPixelStride = 2,
+            out = out
+        )
+
+        val uvOffset = width * h4
+        // Exact NV21 order MUST be [V0, U0, V1, U1, V2, U2, V3, U3]:
+        // [200, 42, 210, 42, 220, 99, 230, 77] — NOT [200, 42, 210, 99, 220, 77, 230, 77]!
+        assertEquals(200.toByte(), out[uvOffset + 0])
+        assertEquals(42.toByte(), out[uvOffset + 1])
+        assertEquals(210.toByte(), out[uvOffset + 2])
+        assertEquals(42.toByte(), out[uvOffset + 3])
+        assertEquals(220.toByte(), out[uvOffset + 4])
+        assertEquals(99.toByte(), out[uvOffset + 5])
+        assertEquals(230.toByte(), out[uvOffset + 6])
+        assertEquals(77.toByte(), out[uvOffset + 7])
+    }
 }
