@@ -344,25 +344,38 @@ class WorkoutHistoryRepository internal constructor(
                 .getOrDefault(WorkoutModeType.FREE)
         }
 
-        fun computeStats(sessions: List<WorkoutSession>): CumulativeStats {
+        private fun calendarDayKey(cal: Calendar): Int =
+            cal.get(Calendar.YEAR) * 1_000 + cal.get(Calendar.DAY_OF_YEAR)
+
+        fun computeStats(sessions: List<WorkoutSession>): CumulativeStats =
+            computeStatsAt(sessions, System.currentTimeMillis(), TimeZone.getDefault())
+
+        internal fun computeStatsAt(
+            sessions: List<WorkoutSession>,
+            nowMs: Long,
+            timeZone: TimeZone = TimeZone.getDefault()
+        ): CumulativeStats {
             if (sessions.isEmpty()) return CumulativeStats()
 
-            val todayCal = Calendar.getInstance().apply {
+            val todayCal = Calendar.getInstance(timeZone).apply {
+                timeInMillis = nowMs
                 set(Calendar.HOUR_OF_DAY, 0)
                 set(Calendar.MINUTE, 0)
                 set(Calendar.SECOND, 0)
                 set(Calendar.MILLISECOND, 0)
             }
-            val todayStartMs = todayCal.timeInMillis
-            val oneDayMs = 24L * 60L * 60L * 1000L
+            val todayKey = calendarDayKey(todayCal)
+            val sessionCal = Calendar.getInstance(timeZone)
 
             var todayJumps = 0
             var best30s = 0
             var totalDoubleUnders = 0
-            val activeDayBuckets = HashSet<Long>()
+            val activeDayKeys = HashSet<Int>()
 
             for (s in sessions) {
-                if (s.timestampMillis >= todayStartMs && s.timestampMillis < todayStartMs + oneDayMs) {
+                sessionCal.timeInMillis = s.timestampMillis
+                val sessionDayKey = calendarDayKey(sessionCal)
+                if (sessionDayKey == todayKey) {
                     todayJumps += s.jumpCount
                 }
                 if (s.durationMs in 25_000L..35_000L) {
@@ -372,23 +385,16 @@ class WorkoutHistoryRepository internal constructor(
                     (s.moveBreakdown["DOUBLE_UNDER"] ?: 0) +
                     (s.moveBreakdown["Triple Under"] ?: 0) * 2
 
-                val c = Calendar.getInstance().apply {
-                    timeInMillis = s.timestampMillis
-                    set(Calendar.HOUR_OF_DAY, 0)
-                    set(Calendar.MINUTE, 0)
-                    set(Calendar.SECOND, 0)
-                    set(Calendar.MILLISECOND, 0)
-                }
-                activeDayBuckets.add(c.timeInMillis)
+                activeDayKeys.add(sessionDayKey)
             }
 
-            // Compute consecutive day streak (active today OR yesterday keeps streak alive)
+            // Compute consecutive day streak (active today OR yesterday keeps streak alive; DST-safe)
             var dayStreak = 0
             val cursor = (todayCal.clone() as Calendar)
-            if (!activeDayBuckets.contains(cursor.timeInMillis)) {
+            if (!activeDayKeys.contains(calendarDayKey(cursor))) {
                 cursor.add(Calendar.DAY_OF_YEAR, -1)
             }
-            while (activeDayBuckets.contains(cursor.timeInMillis)) {
+            while (activeDayKeys.contains(calendarDayKey(cursor))) {
                 dayStreak++
                 cursor.add(Calendar.DAY_OF_YEAR, -1)
             }

@@ -159,6 +159,29 @@ class MetricsTracker(
         return currentStreak
     }
 
+    /**
+     * Atomically captures all live workout metrics under a single lock so UI / persistence
+     * consumers never observe torn values across concurrent jump/pause/reset updates.
+     */
+    @Synchronized
+    fun snapshot(nowMs: Long): MetricsSnapshot {
+        val activeDelta = activeSegmentStartMs?.let { max(0L, nowMs - it) } ?: 0L
+        val elapsedMs = accumulatedElapsedMs + activeDelta
+        pruneOldJumps(nowMs)
+        val last = lastJumpMs
+        val rpm = if (last == null || (nowMs - last) > 3_000L) 0 else computeCurrentRpm(nowMs)
+        val activeStreak = if (last == null || (nowMs - last) > streakTimeoutMs) 0 else currentStreak
+        return MetricsSnapshot(
+            jumpCount = jumpCount,
+            elapsedMs = elapsedMs,
+            currentRpm = rpm,
+            peakRpm = peakRpm,
+            estimatedCalories = estimatedCalories,
+            currentStreak = activeStreak,
+            bestStreak = bestStreak
+        )
+    }
+
     private fun pruneOldJumps(nowMs: Long) {
         val cutoff = nowMs - rpmWindowMs
         while (jumpTimestamps.isNotEmpty() && jumpTimestamps.first() < cutoff) {
@@ -174,3 +197,13 @@ class MetricsTracker(
         return ((count - 1) * 60_000.0 / effectiveWindowMs).roundToInt()
     }
 }
+
+data class MetricsSnapshot(
+    val jumpCount: Int,
+    val elapsedMs: Long,
+    val currentRpm: Int,
+    val peakRpm: Int,
+    val estimatedCalories: Double,
+    val currentStreak: Int,
+    val bestStreak: Int
+)

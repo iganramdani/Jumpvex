@@ -469,8 +469,12 @@ class RtmPoseOnnxProvider(
     private var poseRoiOutDirect: ByteBuffer? = null
     private var halpe26XycDirect: ByteBuffer? = null
     private var halpe26NchwDirect: ByteBuffer? = null
+    private var halpe26NchwFloatView: FloatBuffer? = null
     private var halpe26SimccXDirect: ByteBuffer? = null
+    private var halpe26SimccXFloatView: FloatBuffer? = null
     private var halpe26SimccYDirect: ByteBuffer? = null
+    private var halpe26SimccYFloatView: FloatBuffer? = null
+    private val singleInputMap: HashMap<String, OnnxTensor> = HashMap(2)
     private var uprightArgbDirect: ByteBuffer? = null
     private var nv21DirectScratch: ByteBuffer? = null
     private var rawArgbScratch: IntArray = IntArray(0)
@@ -975,7 +979,10 @@ class RtmPoseOnnxProvider(
         }
 
         nchwBuf.clear()
-        val nchwFloatView = nchwBuf.asFloatBuffer()
+        val nchwFloatView = halpe26NchwFloatView ?: nchwBuf.asFloatBuffer().also {
+            halpe26NchwFloatView = it
+        }
+        nchwFloatView.clear()
         nchwFloatView.limit(JumpvexNativeBridge.POSE_ROI_TENSOR_FLOATS)
 
         var numBinsX = 0
@@ -984,45 +991,58 @@ class RtmPoseOnnxProvider(
         var simYBuf: ByteBuffer? = null
 
         OnnxTensor.createTensor(ortEnv, nchwFloatView, inputShape).use { inputTensor ->
-            ortSession.run(mapOf(inputName to inputTensor)).use { results ->
-                if (results.size() < 2) {
-                    lastHalpe26PresentMask = 0
-                    return PoseFrame(emptyMap(), tsMs, effW, effH, frame.isMirrored, capabilities)
+            singleInputMap[inputName] = inputTensor
+            try {
+                ortSession.run(singleInputMap).use { results ->
+                    if (results.size() < 2) {
+                        lastHalpe26PresentMask = 0
+                        return PoseFrame(emptyMap(), tsMs, effW, effH, frame.isMirrored, capabilities)
+                    }
+                    val outXTensor = results[0] as? OnnxTensor
+                    val outYTensor = results[1] as? OnnxTensor
+                    val xFb = outXTensor?.floatBuffer
+                    val yFb = outYTensor?.floatBuffer
+                    if (xFb == null || yFb == null) {
+                        lastHalpe26PresentMask = 0
+                        return PoseFrame(emptyMap(), tsMs, effW, effH, frame.isMirrored, capabilities)
+                    }
+                    val xLen = xFb.remaining()
+                    val yLen = yFb.remaining()
+                    numBinsX = xLen / NUM_HALPE26_KEYPOINTS
+                    numBinsY = yLen / NUM_HALPE26_KEYPOINTS
+                    if (numBinsX <= 0 || numBinsY <= 0) {
+                        lastHalpe26PresentMask = 0
+                        return PoseFrame(emptyMap(), tsMs, effW, effH, frame.isMirrored, capabilities)
+                    }
+                    val reqXBytes = xLen * 4
+                    val reqYBytes = yLen * 4
+                    var sx = halpe26SimccXDirect
+                    var sxFloat = halpe26SimccXFloatView
+                    if (sx == null || sxFloat == null || sx.capacity() < reqXBytes) {
+                        sx = ByteBuffer.allocateDirect(reqXBytes).order(ByteOrder.LITTLE_ENDIAN)
+                        halpe26SimccXDirect = sx
+                        sxFloat = sx.asFloatBuffer()
+                        halpe26SimccXFloatView = sxFloat
+                    }
+                    var sy = halpe26SimccYDirect
+                    var syFloat = halpe26SimccYFloatView
+                    if (sy == null || syFloat == null || sy.capacity() < reqYBytes) {
+                        sy = ByteBuffer.allocateDirect(reqYBytes).order(ByteOrder.LITTLE_ENDIAN)
+                        halpe26SimccYDirect = sy
+                        syFloat = sy.asFloatBuffer()
+                        halpe26SimccYFloatView = syFloat
+                    }
+                    sx.clear()
+                    sxFloat.clear()
+                    sxFloat.put(xFb)
+                    sy.clear()
+                    syFloat.clear()
+                    syFloat.put(yFb)
+                    simXBuf = sx
+                    simYBuf = sy
                 }
-                val outXTensor = results[0] as? OnnxTensor
-                val outYTensor = results[1] as? OnnxTensor
-                val xFb = outXTensor?.floatBuffer
-                val yFb = outYTensor?.floatBuffer
-                if (xFb == null || yFb == null) {
-                    lastHalpe26PresentMask = 0
-                    return PoseFrame(emptyMap(), tsMs, effW, effH, frame.isMirrored, capabilities)
-                }
-                val xLen = xFb.remaining()
-                val yLen = yFb.remaining()
-                numBinsX = xLen / NUM_HALPE26_KEYPOINTS
-                numBinsY = yLen / NUM_HALPE26_KEYPOINTS
-                if (numBinsX <= 0 || numBinsY <= 0) {
-                    lastHalpe26PresentMask = 0
-                    return PoseFrame(emptyMap(), tsMs, effW, effH, frame.isMirrored, capabilities)
-                }
-                val reqXBytes = xLen * 4
-                val reqYBytes = yLen * 4
-                var sx = halpe26SimccXDirect
-                if (sx == null || sx.capacity() < reqXBytes) {
-                    sx = ByteBuffer.allocateDirect(reqXBytes).order(ByteOrder.LITTLE_ENDIAN)
-                    halpe26SimccXDirect = sx
-                }
-                var sy = halpe26SimccYDirect
-                if (sy == null || sy.capacity() < reqYBytes) {
-                    sy = ByteBuffer.allocateDirect(reqYBytes).order(ByteOrder.LITTLE_ENDIAN)
-                    halpe26SimccYDirect = sy
-                }
-                sx.clear()
-                sx.asFloatBuffer().put(xFb)
-                sy.clear()
-                sy.asFloatBuffer().put(yFb)
-                simXBuf = sx
-                simYBuf = sy
+            } finally {
+                singleInputMap.clear()
             }
         }
 
@@ -1313,8 +1333,12 @@ class RtmPoseOnnxProvider(
                 poseRoiOutDirect = null
                 halpe26XycDirect = null
                 halpe26NchwDirect = null
+                halpe26NchwFloatView = null
                 halpe26SimccXDirect = null
+                halpe26SimccXFloatView = null
                 halpe26SimccYDirect = null
+                halpe26SimccYFloatView = null
+                singleInputMap.clear()
                 uprightArgbDirect = null
                 nv21DirectScratch = null
                 lastHalpe26PresentMask = 0

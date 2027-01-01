@@ -181,13 +181,36 @@ class WorkoutSqliteStore(context: Context) : SQLiteOpenHelper(
             "SELECT * FROM $TABLE_SESSIONS ORDER BY timestamp_ms DESC LIMIT ?",
             arrayOf(safeLimit.toString())
         ).use { c ->
+            val idColIdx = c.getColumnIndexOrThrow("id")
+            val timestampColIdx = c.getColumnIndexOrThrow("timestamp_ms")
+            val modeLabelColIdx = c.getColumnIndexOrThrow("mode_label")
+            val modeTypeColIdx = c.getColumnIndexOrThrow("mode_type")
+            val jumpCountColIdx = c.getColumnIndexOrThrow("jump_count")
+            val durationColIdx = c.getColumnIndexOrThrow("duration_ms")
+            val avgRpmColIdx = c.getColumnIndexOrThrow("average_rpm")
+            val peakRpmColIdx = c.getColumnIndexOrThrow("peak_rpm")
+            val caloriesColIdx = c.getColumnIndexOrThrow("calories")
+            val bestStreakColIdx = c.getColumnIndexOrThrow("best_streak")
+            val tripsColIdx = c.getColumnIndexOrThrow("trips")
+            val formScoreColIdx = c.getColumnIndexOrThrow("form_score")
+            val beatSyncColIdx = c.getColumnIndexOrThrow("beat_sync_score")
+            val detectedBpmColIdx = c.getColumnIndexOrThrow("detected_bpm")
+            val comboCountColIdx = c.getColumnIndexOrThrow("combo_count")
+            val ropeTypeColIdx = c.getColumnIndexOrThrow("rope_type")
+            val movesJsonColIdx = c.getColumnIndexOrThrow("moves_json")
+            val avgHeightColIdx = c.getColumnIndexOrThrow("avg_height_cm")
+            val avgGctColIdx = c.getColumnIndexOrThrow("avg_gct_ms")
+            val avgRsiColIdx = c.getColumnIndexOrThrow("avg_rsi")
+            val postBpmColIdx = c.getColumnIndexOrThrow("post_bpm")
+            val hrr60DropColIdx = c.getColumnIndexOrThrow("hrr60_drop")
+            val topTripCauseColIdx = c.getColumnIndexOrThrow("top_trip_cause")
             val sourceColIdx = c.getColumnIndex("session_source")
             while (c.moveToNext()) {
                 val modeType = runCatching {
-                    WorkoutModeType.valueOf(c.getString(c.getColumnIndexOrThrow("mode_type")))
+                    WorkoutModeType.valueOf(c.getString(modeTypeColIdx))
                 }.getOrDefault(WorkoutModeType.FREE)
 
-                val modeLabel = c.getString(c.getColumnIndexOrThrow("mode_label"))
+                val modeLabel = c.getString(modeLabelColIdx)
                 val sessionSource = if (sourceColIdx >= 0 && !c.isNull(sourceColIdx)) {
                     runCatching { SessionSource.valueOf(c.getString(sourceColIdx)) }
                         .getOrElse { SessionSource.inferFromModeLabel(modeLabel) }
@@ -197,7 +220,7 @@ class WorkoutSqliteStore(context: Context) : SQLiteOpenHelper(
 
                 val movesMap = LinkedHashMap<String, Int>()
                 runCatching {
-                    val obj = JSONObject(c.getString(c.getColumnIndexOrThrow("moves_json")))
+                    val obj = JSONObject(c.getString(movesJsonColIdx))
                     val keys = obj.keys()
                     while (keys.hasNext()) {
                         val k = keys.next()
@@ -208,29 +231,29 @@ class WorkoutSqliteStore(context: Context) : SQLiteOpenHelper(
 
                 out.add(
                     WorkoutSession(
-                        id = c.getString(c.getColumnIndexOrThrow("id")),
-                        timestampMillis = c.getLong(c.getColumnIndexOrThrow("timestamp_ms")),
+                        id = c.getString(idColIdx),
+                        timestampMillis = c.getLong(timestampColIdx),
                         modeLabel = modeLabel,
                         modeType = modeType,
-                        jumpCount = c.getInt(c.getColumnIndexOrThrow("jump_count")),
-                        durationMs = c.getLong(c.getColumnIndexOrThrow("duration_ms")),
-                        averageRpm = c.getInt(c.getColumnIndexOrThrow("average_rpm")),
-                        peakRpm = c.getInt(c.getColumnIndexOrThrow("peak_rpm")),
-                        estimatedCalories = c.getDouble(c.getColumnIndexOrThrow("calories")),
-                        bestStreak = c.getInt(c.getColumnIndexOrThrow("best_streak")),
-                        trips = c.getInt(c.getColumnIndexOrThrow("trips")),
-                        formScore = c.getInt(c.getColumnIndexOrThrow("form_score")),
-                        beatSyncScore = c.getInt(c.getColumnIndexOrThrow("beat_sync_score")),
-                        detectedBpm = c.getInt(c.getColumnIndexOrThrow("detected_bpm")),
-                        comboCount = c.getInt(c.getColumnIndexOrThrow("combo_count")),
-                        ropeTypeLabel = c.getString(c.getColumnIndexOrThrow("rope_type")),
+                        jumpCount = c.getInt(jumpCountColIdx),
+                        durationMs = c.getLong(durationColIdx),
+                        averageRpm = c.getInt(avgRpmColIdx),
+                        peakRpm = c.getInt(peakRpmColIdx),
+                        estimatedCalories = c.getDouble(caloriesColIdx),
+                        bestStreak = c.getInt(bestStreakColIdx),
+                        trips = c.getInt(tripsColIdx),
+                        formScore = c.getInt(formScoreColIdx),
+                        beatSyncScore = c.getInt(beatSyncColIdx),
+                        detectedBpm = c.getInt(detectedBpmColIdx),
+                        comboCount = c.getInt(comboCountColIdx),
+                        ropeTypeLabel = c.getString(ropeTypeColIdx),
                         moveBreakdown = movesMap,
-                        avgJumpHeightCm = c.getFloat(c.getColumnIndexOrThrow("avg_height_cm")),
-                        avgGctMs = c.getInt(c.getColumnIndexOrThrow("avg_gct_ms")),
-                        avgRsi = c.getFloat(c.getColumnIndexOrThrow("avg_rsi")),
-                        postWorkoutBpm = c.getInt(c.getColumnIndexOrThrow("post_bpm")),
-                        hrr60DropBpm = c.getInt(c.getColumnIndexOrThrow("hrr60_drop")),
-                        topTripCause = c.getString(c.getColumnIndexOrThrow("top_trip_cause")),
+                        avgJumpHeightCm = c.getFloat(avgHeightColIdx),
+                        avgGctMs = c.getInt(avgGctColIdx),
+                        avgRsi = c.getFloat(avgRsiColIdx),
+                        postWorkoutBpm = c.getInt(postBpmColIdx),
+                        hrr60DropBpm = c.getInt(hrr60DropColIdx),
+                        topTripCause = c.getString(topTripCauseColIdx),
                         sessionSource = sessionSource
                     )
                 )

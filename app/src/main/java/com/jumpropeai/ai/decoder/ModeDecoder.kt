@@ -150,23 +150,26 @@ object RopeToLandingEstimator {
             var bestAudioIdx = -1
             var bestAudioEnergy = 0f
             j = max(1, fluxStart)
+            fun safeAudioEnergy(s: FluxSample): Float {
+                val raw = if (hasCoincident) {
+                    s.coincidentJumpEnergy
+                } else {
+                    max(
+                        if (s.whooshHigh.isFinite()) s.whooshHigh else 0f,
+                        if (s.wideHigh.isFinite()) s.wideHigh else 0f
+                    )
+                }
+                return if (raw.isFinite()) raw else 0f
+            }
             while (j < audioFlux200Hz.size - 1) {
                 val ft = audioFlux200Hz[j].timestampMs.toDouble()
                 if (ft > ropeWinEnd) break
                 val sPrev = audioFlux200Hz[j - 1]
                 val sCurr = audioFlux200Hz[j]
                 val sNext = audioFlux200Hz[j + 1]
-                fun safeE(s: FluxSample): Float {
-                    val raw = if (hasCoincident) {
-                        s.coincidentJumpEnergy
-                    } else {
-                        max(if (s.whooshHigh.isFinite()) s.whooshHigh else 0f, if (s.wideHigh.isFinite()) s.wideHigh else 0f)
-                    }
-                    return if (raw.isFinite()) raw else 0f
-                }
-                val ePrev = safeE(sPrev)
-                val eCurr = safeE(sCurr)
-                val eNext = safeE(sNext)
+                val ePrev = safeAudioEnergy(sPrev)
+                val eCurr = safeAudioEnergy(sCurr)
+                val eNext = safeAudioEnergy(sNext)
                 if (eCurr > 0f && eCurr >= ePrev && eCurr > eNext && eCurr > bestAudioEnergy) {
                     bestAudioEnergy = eCurr
                     bestAudioIdx = j
@@ -178,9 +181,9 @@ object RopeToLandingEstimator {
             val aPrev = audioFlux200Hz[bestAudioIdx - 1]
             val aCurr = audioFlux200Hz[bestAudioIdx]
             val aNext = audioFlux200Hz[bestAudioIdx + 1]
-            val ePrev = if (hasCoincident) aPrev.coincidentJumpEnergy else max(aPrev.whooshHigh, aPrev.wideHigh)
-            val eCurr = if (hasCoincident) aCurr.coincidentJumpEnergy else max(aCurr.whooshHigh, aCurr.wideHigh)
-            val eNext = if (hasCoincident) aNext.coincidentJumpEnergy else max(aNext.whooshHigh, aNext.wideHigh)
+            val ePrev = safeAudioEnergy(aPrev)
+            val eCurr = safeAudioEnergy(aCurr)
+            val eNext = safeAudioEnergy(aNext)
             val audioStepMs = if (aNext.timestampMs > aPrev.timestampMs) {
                 ((aNext.timestampMs - aPrev.timestampMs) * 0.5).coerceIn(2.0, 25.0)
             } else {

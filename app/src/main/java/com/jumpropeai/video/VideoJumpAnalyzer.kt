@@ -282,7 +282,7 @@ private class TopologyAwareOnnxRunner(
         val chunkFrames = StudioOnnxTemporalCore.DEFAULT_CHUNK_FRAMES
         val overlapFrames = StudioOnnxTemporalCore.DEFAULT_OVERLAP_FRAMES
         val accum = Array(n) { FloatArray(cOut) }
-        val weights = FloatArray(n)
+        val channelWeights = Array(n) { FloatArray(cOut) }
         val maxChunkLen = min(n, chunkFrames)
         val flat = FloatArray(maxChunkLen * cIn)
 
@@ -339,13 +339,18 @@ private class TopologyAwareOnnxRunner(
                                     (len - i).toFloat() / (overlapFrames + 1).toFloat()
                                 } else 1f
                                 val w = min(wLeft, wRight)
-                                val dst = accum[globalIdx]
-                                val base = i * cOut
-                                for (k in 0 until cOut) {
-                                    val v = outBuf.get(base + k)
-                                    if (v.isFinite()) dst[k] += v * w
+                                if (w.isFinite() && w > 0f) {
+                                    val dst = accum[globalIdx]
+                                    val dstW = channelWeights[globalIdx]
+                                    val base = i * cOut
+                                    for (k in 0 until cOut) {
+                                        val v = outBuf.get(base + k)
+                                        if (v.isFinite()) {
+                                            dst[k] += v * w
+                                            dstW[k] += w
+                                        }
+                                    }
                                 }
-                                weights[globalIdx] += w
                             }
                             if (results.size() >= 2) {
                                 val gateTensor = results[1] as? OnnxTensor
@@ -371,9 +376,11 @@ private class TopologyAwareOnnxRunner(
 
         val outputs = ArrayList<TemporalOutput>(n)
         for (i in 0 until n) {
-            val invW = if (weights[i] > 1e-6f) 1f / weights[i] else 1f
             val row = accum[i]
-            for (k in 0 until cOut) row[k] *= invW
+            val wRow = channelWeights[i]
+            for (k in 0 until cOut) {
+                row[k] = if (wRow[k] > 1e-6f) row[k] / wRow[k] else 0f
+            }
             outputs.add(TemporalOutput.fromRawOutputs(features[i].timestampMs, row, isDegraded = false))
         }
         lastGlobalGateProb = StudioOnnxTemporalCore.aggregateChunkGateProb(gateProbWeightedSum, gateProbWeightTotal)
@@ -946,6 +953,12 @@ class VideoJumpAnalyzer(private val context: Context) {
                     )
                 )
             }
+            val calibMeta = runCatching {
+                context.assets.open("models/model_meta.json").use { ModelCalibrationMeta.fromStream(it) }
+            }.getOrDefault(ModelCalibrationMeta())
+            val activeW = calibMeta.activeWeight.let { if (it.isFinite()) it.coerceIn(0f, 1f) else 0.55f }
+            val baseW = 1f - activeW
+
             if (cachedSidecar != null && cachedSidecar.features.isNotEmpty() &&
                 cachedPoses != null && cachedPoses.isNotEmpty() &&
                 miniVarCacheReady
@@ -1310,7 +1323,7 @@ class VideoJumpAnalyzer(private val context: Context) {
                     NeuralFramePrediction(
                         jumpPeakProb = temporalV18.pJump,
                         activeSkippingProb = temporalV18.pActive,
-                        combinedVarProb = (temporalV18.pJump * (0.45f + 0.55f * temporalV18.pActive)).coerceIn(0f, 1f),
+                        combinedVarProb = (temporalV18.pJump * (baseW + activeW * temporalV18.pActive)).coerceIn(0f, 1f),
                         cleanWhipEnergy = audioWhipNow
                     )
                 } else {
@@ -3318,7 +3331,7 @@ class VideoJumpAnalyzer(private val context: Context) {
             val calibMeta = runCatching {
                 context.assets.open("models/model_meta.json").use { ModelCalibrationMeta.fromStream(it) }
             }.getOrDefault(ModelCalibrationMeta())
-            val activeW = calibMeta.activeWeight
+            val activeW = calibMeta.activeWeight.let { if (it.isFinite()) it.coerceIn(0f, 1f) else 0.55f }
             val baseW = 1f - activeW
 
             // [AI-10] Compute HPSS sub-band audio & MAD Z-score BEFORE ONNX and sidecar write so ch16/ch17 match extract_poses.py

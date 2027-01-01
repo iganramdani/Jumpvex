@@ -74,6 +74,7 @@ class KineticTrickCoach {
         const val FOOT_MIN_CONF = 0.40f
         const val FRONT_VIEW_MIN_SH_RATIO = 0.40f
         const val SHUFFLE_REFRACTORY_MS = 250L
+        const val MIN_TORSO_H = 0.05f
     }
 
     // Reusable primitive circular buffers (Zero-GC hot path)
@@ -323,7 +324,8 @@ class KineticTrickCoach {
         val hipMidX = (lHip.x + rHip.x) * 0.5f
         val hipMidY = (lHip.y + rHip.y) * 0.5f
         val hipMidZ = (lHip.z + rHip.z) * 0.5f
-        val torsoH = max(1e-3f, abs(hipMidY - shoulderMidY))
+        val rawTorsoH = abs(hipMidY - shoulderMidY)
+        val torsoH = if (rawTorsoH.isFinite()) rawTorsoH.coerceAtLeast(MIN_TORSO_H) else MIN_TORSO_H
         val shoulderDir = lShoulder.x - rShoulder.x
         val shoulderSpan = abs(shoulderDir)
         val isFrontFacing = (shoulderSpan / torsoH) >= FRONT_VIEW_MIN_SH_RATIO

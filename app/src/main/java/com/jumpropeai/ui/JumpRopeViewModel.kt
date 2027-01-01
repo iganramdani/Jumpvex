@@ -718,26 +718,26 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
 
             lastLiveMoveAcceptedMs = timestampMs
             metricsTracker.recordJump(timestampMs)
-            emitJumpCue(metricsTracker.jumpCount)
+            val snap = metricsTracker.snapshot(timestampMs)
+            emitJumpCue(snap.jumpCount)
 
-            val elapsedMs = metricsTracker.getElapsedMs(timestampMs)
             val progress = WorkoutModeEvaluator.evaluate(
                 config = currentState.workoutConfig,
-                jumpCount = metricsTracker.jumpCount,
-                elapsedMs = elapsedMs
+                jumpCount = snap.jumpCount,
+                elapsedMs = snap.elapsedMs
             )
             _uiState.update { state ->
                 state.copy(
                     workoutProgress = progress,
                     currentMove = if (isDoubleUnder) KineticMove.DOUBLE_UNDER else KineticMove.REGULAR,
                     metrics = state.metrics.copy(
-                        jumpCount = metricsTracker.jumpCount,
-                        elapsedMs = elapsedMs,
-                        currentRpm = metricsTracker.getCurrentRpm(timestampMs),
-                        peakRpm = metricsTracker.peakRpm,
-                        estimatedCalories = metricsTracker.estimatedCalories,
-                        currentStreak = metricsTracker.getActiveStreak(timestampMs),
-                        bestStreak = metricsTracker.bestStreak
+                        jumpCount = snap.jumpCount,
+                        elapsedMs = snap.elapsedMs,
+                        currentRpm = snap.currentRpm,
+                        peakRpm = snap.peakRpm,
+                        estimatedCalories = snap.estimatedCalories,
+                        currentStreak = snap.currentStreak,
+                        bestStreak = snap.bestStreak
                     )
                 )
             }
@@ -1329,15 +1329,15 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
             return
         }
 
-        val elapsedMs = metricsTracker.getElapsedMs(nowMs)
+        val snap = metricsTracker.snapshot(nowMs)
         val progress = WorkoutModeEvaluator.evaluate(
             config = currentState.workoutConfig,
-            jumpCount = metricsTracker.jumpCount,
-            elapsedMs = elapsedMs
+            jumpCount = snap.jumpCount,
+            elapsedMs = snap.elapsedMs
         )
         val updatedBattle = if (currentState.battleState.isActive && isCountingAllowed) {
             val slot = splitBattleArena.nextInterleavedPlayerSlot()
-            splitBattleArena.processPlayerFrame(slot, frame, elapsedMs)
+            splitBattleArena.processPlayerFrame(slot, frame, snap.elapsedMs)
         } else {
             currentState.battleState
         }
@@ -1364,13 +1364,13 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
                 fingerprint = latestFingerprint,
                 tripsCount = currTrips,
                 metrics = state.metrics.copy(
-                    jumpCount = metricsTracker.jumpCount,
-                    elapsedMs = elapsedMs,
-                    currentRpm = metricsTracker.getCurrentRpm(nowMs),
-                    peakRpm = metricsTracker.peakRpm,
-                    estimatedCalories = metricsTracker.estimatedCalories,
-                    currentStreak = metricsTracker.getActiveStreak(nowMs),
-                    bestStreak = metricsTracker.bestStreak,
+                    jumpCount = snap.jumpCount,
+                    elapsedMs = snap.elapsedMs,
+                    currentRpm = snap.currentRpm,
+                    peakRpm = snap.peakRpm,
+                    estimatedCalories = snap.estimatedCalories,
+                    currentStreak = snap.currentStreak,
+                    bestStreak = snap.bestStreak,
                     isAirborne = result.isAirborne,
                     detectorStatus = result.status,
                     calibrationProgress = result.calibrationProgress
@@ -1397,26 +1397,26 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
 
             lastLiveMoveAcceptedMs = timestampMs
             metricsTracker.recordJump(timestampMs)
-            emitJumpCue(metricsTracker.jumpCount)
+            val snap = metricsTracker.snapshot(timestampMs)
+            emitJumpCue(snap.jumpCount)
 
-            val elapsedMs = metricsTracker.getElapsedMs(timestampMs)
             val progress = WorkoutModeEvaluator.evaluate(
                 config = currentState.workoutConfig,
-                jumpCount = metricsTracker.jumpCount,
-                elapsedMs = elapsedMs
+                jumpCount = snap.jumpCount,
+                elapsedMs = snap.elapsedMs
             )
 
             _uiState.update { state ->
                 state.copy(
                     workoutProgress = progress,
                     metrics = state.metrics.copy(
-                        jumpCount = metricsTracker.jumpCount,
-                        elapsedMs = elapsedMs,
-                        currentRpm = metricsTracker.getCurrentRpm(timestampMs),
-                        peakRpm = metricsTracker.peakRpm,
-                        estimatedCalories = metricsTracker.estimatedCalories,
-                        currentStreak = metricsTracker.getActiveStreak(timestampMs),
-                        bestStreak = metricsTracker.bestStreak
+                        jumpCount = snap.jumpCount,
+                        elapsedMs = snap.elapsedMs,
+                        currentRpm = snap.currentRpm,
+                        peakRpm = snap.peakRpm,
+                        estimatedCalories = snap.estimatedCalories,
+                        currentStreak = snap.currentStreak,
+                        bestStreak = snap.bestStreak
                     )
                 )
             }
@@ -1561,8 +1561,9 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
 
     private fun buildRichActiveSessionSnapshot(nowMs: Long): WorkoutSession {
         val state = _uiState.value
-        val totalJumps = metricsTracker.jumpCount
-        val durationMs = metricsTracker.getElapsedMs(nowMs)
+        val snap = metricsTracker.snapshot(nowMs)
+        val totalJumps = snap.jumpCount
+        val durationMs = snap.elapsedMs
         var sessionId: String
         var sessionStartEpochMs: Long
         var liveMovesSnap: Map<KineticMove, Int>
@@ -1615,9 +1616,9 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
             jumpCount = totalJumps,
             durationMs = durationMs,
             averageRpm = avgRpm,
-            peakRpm = metricsTracker.peakRpm,
-            estimatedCalories = metricsTracker.estimatedCalories,
-            bestStreak = metricsTracker.bestStreak,
+            peakRpm = snap.peakRpm,
+            estimatedCalories = snap.estimatedCalories,
+            bestStreak = snap.bestStreak,
             trips = fusionEngine.totalTrips + neuralTripCount,
             formScore = formSnap.overallScore,
             beatSyncScore = beatSnap.beatSyncScore,
@@ -2465,11 +2466,11 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
                 if (!currentState.isSessionRunning) continue
 
                 val nowMs = SystemClock.elapsedRealtime()
-                val elapsedMs = metricsTracker.getElapsedMs(nowMs)
+                val snap = metricsTracker.snapshot(nowMs)
                 val progress = WorkoutModeEvaluator.evaluate(
                     config = currentState.workoutConfig,
-                    jumpCount = metricsTracker.jumpCount,
-                    elapsedMs = elapsedMs
+                    jumpCount = snap.jumpCount,
+                    elapsedMs = snap.elapsedMs
                 )
 
                 if (currentState.workoutConfig.mode == WorkoutModeType.HIIT && !progress.isCompleted) {
@@ -2505,9 +2506,9 @@ class JumpRopeViewModel(application: Application) : AndroidViewModel(application
                     state.copy(
                         workoutProgress = progress,
                         metrics = state.metrics.copy(
-                            elapsedMs = elapsedMs,
-                            currentRpm = metricsTracker.getCurrentRpm(nowMs),
-                            currentStreak = metricsTracker.getActiveStreak(nowMs)
+                            elapsedMs = snap.elapsedMs,
+                            currentRpm = snap.currentRpm,
+                            currentStreak = snap.currentStreak
                         )
                     )
                 }
