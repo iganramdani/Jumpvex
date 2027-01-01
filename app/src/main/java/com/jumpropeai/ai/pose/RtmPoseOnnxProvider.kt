@@ -10,21 +10,25 @@ import android.util.Log
 import com.jumpropeai.ai.BodyLandmark
 import com.jumpropeai.ai.LandmarkPoint
 import com.jumpropeai.ai.PoseFrame
+import com.jumpropeai.nativebridge.JumpvexNativeBridge
 import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.nio.FloatBuffer
 import java.util.EnumMap
 import java.util.concurrent.atomic.AtomicBoolean
-import com.jumpropeai.nativebridge.JumpvexNativeBridge
 import kotlin.math.max
 
 /**
- * [UI-15] Paket 2 — RTMPose-m ONNX Pose Provider with SimCC Sub-Pixel Decoding and Flip-TTA.
+ * RTMPose ONNX Pose Provider supporting both v10 Halpe26 RTMPose-t (`rtmpose_t_halpe26.onnx`,
+ * 26 keypoints with Rust JNI self-bootstrap PoseRoi + SimCC unprojection) and legacy COCO-17
+ * RTMPose-m (`rtmpose_m.onnx`, 17 keypoints with optional Flip-TTA).
  *
- * - Discovers optional `rtmpose_m.onnx` weights from `filesDir/models/rtmpose_m.onnx`,
- *   `assets/models/rtmpose_m.onnx`, or `assets/rtmpose_m.onnx`.
+ * - Discovers `"rtmpose_t_halpe26.onnx"` first, then falls back cleanly to `"rtmpose_m.onnx"`
+ *   across `filesDir/models/`, `assets/models/`, and `assets/`.
  * - If weights are absent on device, `isAvailable()` returns `false` with zero exceptions so
- *   `StudioPoseProvider` falls back cleanly to MediaPipe Full.
- * - Pre-allocates NCHW input and pixel buffers for Zero-GC inference loops.
+ *   Video Studio falls back cleanly to MediaPipe Full (`StudioPoseProvider`).
+ * - Pre-allocates direct NCHW/ARGB/SimCC buffers for Zero-GC per-frame inference loops.
  */
 class RtmPoseOnnxProvider(
     context: Context?,
@@ -41,19 +45,24 @@ class RtmPoseOnnxProvider(
 
     companion object {
         private const val TAG = "RtmPoseOnnxProvider"
+        const val HALPE26_MODEL_FILENAME = "rtmpose_t_halpe26.onnx"
         const val MODEL_FILENAME = "rtmpose_m.onnx"
+        val MODEL_CANDIDATES: Array<String> = arrayOf(HALPE26_MODEL_FILENAME, MODEL_FILENAME)
+
         const val FILES_DIR_REL_PATH = "models/$MODEL_FILENAME"
         const val ASSETS_REL_PATH_PRIMARY = "models/$MODEL_FILENAME"
         const val ASSETS_REL_PATH_FALLBACK = MODEL_FILENAME
 
         const val NUM_COCO_KEYPOINTS = 17
+        const val NUM_HALPE26_KEYPOINTS = JumpvexNativeBridge.HALPE26_NUM_KEYPOINTS
         const val DEFAULT_INPUT_WIDTH = 192
         const val DEFAULT_INPUT_HEIGHT = 256
         const val DEFAULT_SIMCC_SPLIT_RATIO = 2.0f
         const val DEFAULT_SOFT_ARGMAX_RADIUS = 4
         const val DEFAULT_SOFT_ARGMAX_TEMP = 1.0f
+        const val HALPE26_BGR_ORDER = false
 
-        // ImageNet RGB normalization constants used by MMPose RTMPose-m
+        // ImageNet RGB normalization constants used by MMPose RTMPose-m (COCO-17 legacy path)
         private const val MEAN_R = 123.675f
         private const val MEAN_G = 116.28f
         private const val MEAN_B = 103.53f
@@ -95,11 +104,60 @@ class RtmPoseOnnxProvider(
             16 to BodyLandmark.RIGHT_ANKLE
         )
 
+        /**
+         * Direct Halpe26 keypoint index -> Jumpvex BodyLandmark mapping (excluding composite toes).
+         */
+        val HALPE26_TO_BODY_LANDMARK: Array<Pair<Int, BodyLandmark>> = arrayOf(
+            JumpvexNativeBridge.HALPE26_NOSE to BodyLandmark.NOSE,
+            JumpvexNativeBridge.HALPE26_LEFT_SHOULDER to BodyLandmark.LEFT_SHOULDER,
+            JumpvexNativeBridge.HALPE26_RIGHT_SHOULDER to BodyLandmark.RIGHT_SHOULDER,
+            JumpvexNativeBridge.HALPE26_LEFT_ELBOW to BodyLandmark.LEFT_ELBOW,
+            JumpvexNativeBridge.HALPE26_RIGHT_ELBOW to BodyLandmark.RIGHT_ELBOW,
+            JumpvexNativeBridge.HALPE26_LEFT_WRIST to BodyLandmark.LEFT_WRIST,
+            JumpvexNativeBridge.HALPE26_RIGHT_WRIST to BodyLandmark.RIGHT_WRIST,
+            JumpvexNativeBridge.HALPE26_LEFT_HIP to BodyLandmark.LEFT_HIP,
+            JumpvexNativeBridge.HALPE26_RIGHT_HIP to BodyLandmark.RIGHT_HIP,
+            JumpvexNativeBridge.HALPE26_LEFT_KNEE to BodyLandmark.LEFT_KNEE,
+            JumpvexNativeBridge.HALPE26_RIGHT_KNEE to BodyLandmark.RIGHT_KNEE,
+            JumpvexNativeBridge.HALPE26_LEFT_ANKLE to BodyLandmark.LEFT_ANKLE,
+            JumpvexNativeBridge.HALPE26_RIGHT_ANKLE to BodyLandmark.RIGHT_ANKLE,
+            JumpvexNativeBridge.HALPE26_LEFT_HEEL to BodyLandmark.LEFT_HEEL,
+            JumpvexNativeBridge.HALPE26_RIGHT_HEEL to BodyLandmark.RIGHT_HEEL
+        )
+
         private val COCO_SWAP_LUT: IntArray = IntArray(NUM_COCO_KEYPOINTS) { it }.apply {
             for ((a, b) in COCO_FLIP_PAIRS) {
                 this[a] = b
                 this[b] = a
             }
+        }
+
+        /**
+         * Resolves the highest-priority RTMPose model filename (`rtmpose_t_halpe26.onnx` before
+         * `rtmpose_m.onnx`) given an availability predicate.
+         */
+        fun resolvePreferredModelName(isPresent: (String) -> Boolean): String? {
+            for (candidate in MODEL_CANDIDATES) {
+                if (isPresent(candidate)) return candidate
+            }
+            return null
+        }
+
+        /**
+         * Lightweight existence probe for `rtmpose_t_halpe26.onnx` without loading ONNX bytes into heap.
+         */
+        fun hasHalpe26Asset(context: Context?): Boolean {
+            if (context == null) return false
+            val appCtx = context.applicationContext ?: context
+            val filesModel = File(appCtx.filesDir, "models/$HALPE26_MODEL_FILENAME")
+            if (filesModel.isFile && filesModel.length() > 1024L) return true
+            for (assetPath in arrayOf("models/$HALPE26_MODEL_FILENAME", HALPE26_MODEL_FILENAME)) {
+                val exists = runCatching {
+                    appCtx.assets.open(assetPath).use { true }
+                }.getOrDefault(false)
+                if (exists) return true
+            }
+            return false
         }
 
         /**
@@ -267,6 +325,86 @@ class RtmPoseOnnxProvider(
                 inferenceMs = inferenceMs
             )
         }
+
+        /**
+         * Maps 26 unprojected Halpe26 `[x_px, y_px, conf]` keypoints (already in upright frame
+         * pixel space) into a Jumpvex `PoseFrame` for skeleton overlay, JumpDetector, and Ref 2 crops.
+         * Raw 26-keypoint coordinates remain preserved separately for lossless Halpe26 feature extraction.
+         */
+        fun mapHalpe26KeypointsToPoseFrame(
+            keypointsXyc78: FloatArray,
+            timestampMs: Long,
+            imageWidth: Int,
+            imageHeight: Int,
+            isMirrored: Boolean,
+            capabilities: PoseCapabilities,
+            inferenceMs: Float = 0f
+        ): PoseFrame {
+            val map = EnumMap<BodyLandmark, LandmarkPoint>(BodyLandmark::class.java)
+            if (keypointsXyc78.size < JumpvexNativeBridge.POSE_ROI_KEYPOINTS_FLOATS ||
+                imageWidth <= 0 || imageHeight <= 0
+            ) {
+                return PoseFrame(map, timestampMs, imageWidth, imageHeight, isMirrored, capabilities, false, inferenceMs)
+            }
+            val wF = imageWidth.toFloat()
+            val hF = imageHeight.toFloat()
+
+            fun putPoint(lm: BodyLandmark, rawX: Float, rawY: Float, rawC: Float) {
+                if (!rawX.isFinite() || !rawY.isFinite() || !rawC.isFinite() || rawC <= 0f) return
+                val px = rawX.coerceIn(-0.2f * wF, 1.2f * wF)
+                val py = rawY.coerceIn(-0.2f * hF, 1.2f * hF)
+                map[lm] = LandmarkPoint(
+                    x = px,
+                    y = py,
+                    confidence = rawC.coerceIn(0f, 1f),
+                    z = 0f,
+                    normalizedX = (px / wF).coerceIn(-0.2f, 1.2f),
+                    normalizedY = (py / hF).coerceIn(-0.2f, 1.2f),
+                    torsoNormalizedZ = 0f
+                )
+            }
+
+            for ((hIdx, bodyLm) in HALPE26_TO_BODY_LANDMARK) {
+                val o = hIdx * 3
+                putPoint(bodyLm, keypointsXyc78[o], keypointsXyc78[o + 1], keypointsXyc78[o + 2])
+            }
+
+            fun putFootIndex(lm: BodyLandmark, bigIdx: Int, smallIdx: Int) {
+                val bo = bigIdx * 3
+                val so = smallIdx * 3
+                val bx = keypointsXyc78[bo]; val by = keypointsXyc78[bo + 1]; val bc = keypointsXyc78[bo + 2]
+                val sx = keypointsXyc78[so]; val sy = keypointsXyc78[so + 1]; val sc = keypointsXyc78[so + 2]
+                val hasBig = bx.isFinite() && by.isFinite() && bc.isFinite() && bc > 0f
+                val hasSmall = sx.isFinite() && sy.isFinite() && sc.isFinite() && sc > 0f
+                when {
+                    hasBig && hasSmall -> putPoint(lm, 0.5f * (bx + sx), 0.5f * (by + sy), 0.5f * (bc + sc))
+                    hasBig -> putPoint(lm, bx, by, bc)
+                    hasSmall -> putPoint(lm, sx, sy, sc)
+                }
+            }
+
+            putFootIndex(
+                BodyLandmark.LEFT_FOOT_INDEX,
+                JumpvexNativeBridge.HALPE26_LEFT_BIG_TOE,
+                JumpvexNativeBridge.HALPE26_LEFT_SMALL_TOE
+            )
+            putFootIndex(
+                BodyLandmark.RIGHT_FOOT_INDEX,
+                JumpvexNativeBridge.HALPE26_RIGHT_BIG_TOE,
+                JumpvexNativeBridge.HALPE26_RIGHT_SMALL_TOE
+            )
+
+            return PoseFrame(
+                landmarks = map,
+                timestampMs = timestampMs,
+                imageWidth = imageWidth,
+                imageHeight = imageHeight,
+                isMirrored = isMirrored,
+                capabilities = capabilities,
+                isIdleSkipped = false,
+                inferenceMs = inferenceMs
+            )
+        }
     }
 
     private val sessionLock = Any()
@@ -293,7 +431,15 @@ class RtmPoseOnnxProvider(
     @Volatile
     private var loadFailureReason: String? = null
 
-    // Pre-allocated Zero-GC inference scratch buffers
+    @Volatile
+    var loadedModelName: String? = null
+        private set
+
+    @Volatile
+    var isHalpe26Mode: Boolean = false
+        private set
+
+    // Pre-allocated Zero-GC inference scratch buffers (COCO-17 legacy path)
     private var pixelScratch: IntArray = IntArray(0)
     private var nchwNormal: FloatArray = FloatArray(0)
     private var nchwFlipped: FloatArray = FloatArray(0)
@@ -305,14 +451,36 @@ class RtmPoseOnnxProvider(
     private var flippedOutXScratch: FloatArray = FloatArray(0)
     private var flippedOutYScratch: FloatArray = FloatArray(0)
 
+    // Pre-allocated Zero-GC direct buffers for Halpe26 Rust PoseRoi + SimCC pipeline
+    private var poseRoiStateDirect: ByteBuffer? = null
+    private var poseRoiOutDirect: ByteBuffer? = null
+    private var halpe26XycDirect: ByteBuffer? = null
+    private var halpe26NchwDirect: ByteBuffer? = null
+    private var halpe26SimccXDirect: ByteBuffer? = null
+    private var halpe26SimccYDirect: ByteBuffer? = null
+    private var uprightArgbDirect: ByteBuffer? = null
+    private var rawArgbScratch: IntArray = IntArray(0)
+    private val lastHalpe26KeypointsXyc: FloatArray = FloatArray(JumpvexNativeBridge.POSE_ROI_KEYPOINTS_FLOATS)
+    private var lastHalpe26PresentMask: Int = 0
+
     override val capabilities: PoseCapabilities
-        get() = PoseCapabilities(
-            hasFootTriangle = false,
-            hasWorld3D = false,
-            maxFpsTarget = 60,
-            backendName = if (flipTtaEnabled) "RTMPOSE_M_ONNX_SIMCC_TTA" else "RTMPOSE_M_ONNX_SIMCC",
-            fallbackReason = if (available) null else loadFailureReason
-        )
+        get() = if (isHalpe26Mode) {
+            PoseCapabilities(
+                hasFootTriangle = true,
+                hasWorld3D = false,
+                maxFpsTarget = 60,
+                backendName = if (flipTtaEnabled) "RTMPOSE_T_HALPE26_ONNX_SIMCC_TTA" else "RTMPOSE_T_HALPE26_ONNX_SIMCC",
+                fallbackReason = if (available) null else loadFailureReason
+            )
+        } else {
+            PoseCapabilities(
+                hasFootTriangle = false,
+                hasWorld3D = false,
+                maxFpsTarget = 60,
+                backendName = if (flipTtaEnabled) "RTMPOSE_M_ONNX_SIMCC_TTA" else "RTMPOSE_M_ONNX_SIMCC",
+                fallbackReason = if (available) null else loadFailureReason
+            )
+        }
 
     init {
         tryInitialize(context)
@@ -322,18 +490,50 @@ class RtmPoseOnnxProvider(
 
     fun unavailabilityReason(): String? = if (isAvailable()) null else loadFailureReason
 
+    /**
+     * Copies the most recently decoded 26 Halpe26 `[x, y, conf]` keypoints (78 floats, upright
+     * frame pixel coordinates) into caller-owned `dst78` with zero heap allocations.
+     *
+     * @return 26-bit present mask (`0` if not in Halpe26 mode or no valid keypoints).
+     */
+    fun copyLastHalpe26Keypoints(dst78: FloatArray): Int {
+        if (!isHalpe26Mode || dst78.size < JumpvexNativeBridge.POSE_ROI_KEYPOINTS_FLOATS) return 0
+        synchronized(sessionLock) {
+            System.arraycopy(lastHalpe26KeypointsXyc, 0, dst78, 0, JumpvexNativeBridge.POSE_ROI_KEYPOINTS_FLOATS)
+            return lastHalpe26PresentMask
+        }
+    }
+
+    /**
+     * Resets the Rust PoseRoi tracker state (e.g., on timeline discontinuity or worker seek).
+     */
+    fun resetRoiTracker() {
+        synchronized(sessionLock) {
+            val st = poseRoiStateDirect
+            if (st != null) {
+                for (off in 0 until JumpvexNativeBridge.POSE_ROI_STATE_BYTES step 4) {
+                    st.putInt(off, 0)
+                }
+            }
+            java.util.Arrays.fill(lastHalpe26KeypointsXyc, 0f)
+            lastHalpe26PresentMask = 0
+        }
+    }
+
     private fun tryInitialize(context: Context?) {
-        val modelBytes: ByteArray? = discoverModelBytes(context)
-        if (modelBytes == null || modelBytes.isEmpty()) {
+        val discovered = discoverModelBytesWithName(context)
+        if (discovered == null || discovered.second.isEmpty()) {
             available = false
             loadFailureReason = "rtmpose_model_not_installed"
             return
         }
+        val discoveredName = discovered.first
+        val modelBytes = discovered.second
         var ortSession: OrtSession? = null
         try {
             val ortEnv = OrtEnvironment.getEnvironment()
             ortSession = OrtSession.SessionOptions().use { opts ->
-                opts.setIntraOpNumThreads(intraOpThreads.coerceIn(1, 4))
+                opts.setIntraOpNumThreads(intraOpThreads.coerceIn(1, 2))
                 opts.setInterOpNumThreads(1)
                 opts.setMemoryPatternOptimization(true)
                 opts.setCPUArenaAllocator(false)
@@ -352,20 +552,56 @@ class RtmPoseOnnxProvider(
                     }
                 }
             }
-            val planeSize = inputWidth * inputHeight
-            pixelScratch = IntArray(planeSize)
-            nchwNormal = FloatArray(3 * planeSize)
-            if (flipTtaEnabled) {
-                nchwFlipped = FloatArray(3 * planeSize)
+            var detectedKeypoints = 0
+            for (outEntry in ortSession.outputInfo.values) {
+                val outShape = (outEntry.info as? TensorInfo)?.shape
+                if (outShape != null && outShape.size >= 3) {
+                    val kDim = outShape[1].toInt()
+                    if (kDim == NUM_HALPE26_KEYPOINTS || kDim == NUM_COCO_KEYPOINTS) {
+                        detectedKeypoints = kDim
+                        break
+                    }
+                }
             }
+            val halpe26Detected = detectedKeypoints == NUM_HALPE26_KEYPOINTS ||
+                discoveredName.equals(HALPE26_MODEL_FILENAME, ignoreCase = true) ||
+                discoveredName.contains("halpe26", ignoreCase = true)
+
+            isHalpe26Mode = halpe26Detected
+            loadedModelName = discoveredName
             inputShape = longArrayOf(1L, 3L, inputHeight.toLong(), inputWidth.toLong())
+
+            if (halpe26Detected) {
+                poseRoiStateDirect = JumpvexNativeBridge.allocatePoseRoiStateDirect()
+                poseRoiOutDirect = JumpvexNativeBridge.allocatePoseRoiOutDirect()
+                halpe26XycDirect = ByteBuffer.allocateDirect(JumpvexNativeBridge.POSE_ROI_KEYPOINTS_BYTES)
+                    .order(ByteOrder.LITTLE_ENDIAN)
+                halpe26NchwDirect = ByteBuffer.allocateDirect(JumpvexNativeBridge.POSE_ROI_TENSOR_BYTES)
+                    .order(ByteOrder.LITTLE_ENDIAN)
+                val defaultBinsX = (inputWidth * DEFAULT_SIMCC_SPLIT_RATIO).toInt().coerceAtLeast(1)
+                val defaultBinsY = (inputHeight * DEFAULT_SIMCC_SPLIT_RATIO).toInt().coerceAtLeast(1)
+                halpe26SimccXDirect = ByteBuffer.allocateDirect(NUM_HALPE26_KEYPOINTS * defaultBinsX * 4)
+                    .order(ByteOrder.LITTLE_ENDIAN)
+                halpe26SimccYDirect = ByteBuffer.allocateDirect(NUM_HALPE26_KEYPOINTS * defaultBinsY * 4)
+                    .order(ByteOrder.LITTLE_ENDIAN)
+            } else {
+                val planeSize = inputWidth * inputHeight
+                pixelScratch = IntArray(planeSize)
+                nchwNormal = FloatArray(3 * planeSize)
+                if (flipTtaEnabled) {
+                    nchwFlipped = FloatArray(3 * planeSize)
+                }
+            }
+
             env = ortEnv
             session = ortSession
             available = true
             loadFailureReason = null
         } catch (t: Throwable) {
-            Log.w(TAG, "RTMPose-m ONNX init failed; MediaPipe fallback will be used: ${t.javaClass.simpleName}: ${t.message}")
+            Log.w(TAG, "RTMPose ONNX init failed ($discoveredName); MediaPipe fallback will be used: ${t.javaClass.simpleName}: ${t.message}")
             available = false
+            isHalpe26Mode = false
+            loadedModelName = null
             loadFailureReason = "rtmpose_init_failed:${t.javaClass.simpleName}"
             runCatching { ortSession?.close() }
             if (session != null && session !== ortSession) {
@@ -376,25 +612,248 @@ class RtmPoseOnnxProvider(
         }
     }
 
-    private fun discoverModelBytes(context: Context?): ByteArray? {
+    private fun discoverModelBytesWithName(context: Context?): Pair<String, ByteArray>? {
         val overrideFile = modelFileOverride
-        if (overrideFile != null && overrideFile.exists() && overrideFile.length() > 0L) {
-            return runCatching { overrideFile.readBytes() }.getOrNull()
+        if (overrideFile != null) {
+            if (overrideFile.exists() && overrideFile.length() > 0L) {
+                val bytes = runCatching { overrideFile.readBytes() }.getOrNull()
+                if (bytes != null && bytes.isNotEmpty()) {
+                    return overrideFile.name to bytes
+                }
+            }
+            return null
         }
         if (context == null) return null
         val appCtx = context.applicationContext ?: context
-        val filesModel = File(appCtx.filesDir, FILES_DIR_REL_PATH)
-        if (filesModel.exists() && filesModel.length() > 0L) {
-            val bytes = runCatching { filesModel.readBytes() }.getOrNull()
-            if (bytes != null && bytes.isNotEmpty()) return bytes
-        }
-        for (assetPath in arrayOf(ASSETS_REL_PATH_PRIMARY, ASSETS_REL_PATH_FALLBACK)) {
-            val bytes = runCatching {
-                appCtx.assets.open(assetPath).use { it.readBytes() }
-            }.getOrNull()
-            if (bytes != null && bytes.isNotEmpty()) return bytes
+        for (fileName in MODEL_CANDIDATES) {
+            val filesModel = File(appCtx.filesDir, "models/$fileName")
+            if (filesModel.exists() && filesModel.length() > 0L) {
+                val bytes = runCatching { filesModel.readBytes() }.getOrNull()
+                if (bytes != null && bytes.isNotEmpty()) return fileName to bytes
+            }
+            for (assetPath in arrayOf("models/$fileName", fileName)) {
+                val bytes = runCatching {
+                    appCtx.assets.open(assetPath).use { it.readBytes() }
+                }.getOrNull()
+                if (bytes != null && bytes.isNotEmpty()) return fileName to bytes
+            }
         }
         return null
+    }
+
+    private fun fillUprightArgbDirect(bitmap: Bitmap, effW: Int, effH: Int, normRot: Int): ByteBuffer? {
+        val rawW = bitmap.width
+        val rawH = bitmap.height
+        if (rawW <= 0 || rawH <= 0 || effW <= 0 || effH <= 0) return null
+        val rawPixels = rawW * rawH
+        val effPixels = effW * effH
+        if (rawPixels != effPixels) return null
+        if (rawArgbScratch.size < rawPixels) {
+            rawArgbScratch = IntArray(rawPixels)
+        }
+        bitmap.getPixels(rawArgbScratch, 0, rawW, 0, 0, rawW, rawH)
+
+        val neededBytes = effPixels * 4
+        var direct = uprightArgbDirect
+        if (direct == null || direct.capacity() < neededBytes) {
+            direct = ByteBuffer.allocateDirect(neededBytes).order(ByteOrder.LITTLE_ENDIAN)
+            uprightArgbDirect = direct
+        }
+
+        if (normRot == 0 && rawW == effW && rawH == effH) {
+            direct.clear()
+            direct.asIntBuffer().put(rawArgbScratch, 0, effPixels)
+            return direct
+        }
+
+        for (row in 0 until effH) {
+            val rowBase = row * effW
+            for (col in 0 until effW) {
+                val srcIdx = when (normRot) {
+                    90 -> (effW - 1 - col) * rawW + row
+                    180 -> (effH - 1 - row) * rawW + (effW - 1 - col)
+                    270 -> col * rawW + (effH - 1 - row)
+                    else -> rowBase + col
+                }
+                direct.putInt((rowBase + col) * 4, rawArgbScratch[srcIdx])
+            }
+        }
+        return direct
+    }
+
+    private fun detectHalpe26Locked(
+        ortEnv: OrtEnvironment,
+        ortSession: OrtSession,
+        frame: FrameInput,
+        bmp: Bitmap,
+        tsMs: Long,
+        t0: Long
+    ): PoseFrame {
+        val normRot = ((frame.rotationDegrees % 360) + 360) % 360
+        val swapDims = normRot == 90 || normRot == 270
+        val effW = if (swapDims) bmp.height else bmp.width
+        val effH = if (swapDims) bmp.width else bmp.height
+        val stateBuf = poseRoiStateDirect
+        val roiOutBuf = poseRoiOutDirect
+        val xycOutBuf = halpe26XycDirect
+        val nchwBuf = halpe26NchwDirect
+        if (stateBuf == null || roiOutBuf == null || xycOutBuf == null || nchwBuf == null ||
+            effW <= 0 || effH <= 0
+        ) {
+            lastHalpe26PresentMask = 0
+            return PoseFrame(emptyMap(), tsMs, frame.width, frame.height, frame.isMirrored, capabilities)
+        }
+
+        val argbDirect = fillUprightArgbDirect(bmp, effW, effH, normRot)
+        if (argbDirect == null) {
+            lastHalpe26PresentMask = 0
+            return PoseFrame(emptyMap(), tsMs, effW, effH, frame.isMirrored, capabilities)
+        }
+
+        val roiRc = JumpvexNativeBridge.poseRoiUpdateDirect(
+            stateDirect = stateBuf,
+            keypointsDirect = null,
+            hasKeypoints = false,
+            frameW = effW,
+            frameH = effH,
+            outRoiDirect = roiOutBuf
+        )
+        if (roiRc < 0) {
+            lastHalpe26PresentMask = 0
+            return PoseFrame(emptyMap(), tsMs, effW, effH, frame.isMirrored, capabilities)
+        }
+        val roiX = roiOutBuf.getFloat(0)
+        val roiY = roiOutBuf.getFloat(4)
+        val roiW = roiOutBuf.getFloat(8)
+        val roiH = roiOutBuf.getFloat(12)
+
+        val cropOk = JumpvexNativeBridge.poseRoiCropNormalizeArgbDirect(
+            argbDirect = argbDirect,
+            frameW = effW,
+            frameH = effH,
+            roiX = roiX,
+            roiY = roiY,
+            roiW = roiW,
+            roiH = roiH,
+            bgrOrder = HALPE26_BGR_ORDER,
+            outNchwDirect = nchwBuf
+        )
+        if (!cropOk) {
+            lastHalpe26PresentMask = 0
+            return PoseFrame(emptyMap(), tsMs, effW, effH, frame.isMirrored, capabilities)
+        }
+
+        nchwBuf.clear()
+        val nchwFloatView = nchwBuf.asFloatBuffer()
+        nchwFloatView.limit(JumpvexNativeBridge.POSE_ROI_TENSOR_FLOATS)
+
+        var numBinsX = 0
+        var numBinsY = 0
+        var simXBuf: ByteBuffer? = null
+        var simYBuf: ByteBuffer? = null
+
+        OnnxTensor.createTensor(ortEnv, nchwFloatView, inputShape).use { inputTensor ->
+            ortSession.run(mapOf(inputName to inputTensor)).use { results ->
+                if (results.size() < 2) {
+                    lastHalpe26PresentMask = 0
+                    return PoseFrame(emptyMap(), tsMs, effW, effH, frame.isMirrored, capabilities)
+                }
+                val outXTensor = results[0] as? OnnxTensor
+                val outYTensor = results[1] as? OnnxTensor
+                val xFb = outXTensor?.floatBuffer
+                val yFb = outYTensor?.floatBuffer
+                if (xFb == null || yFb == null) {
+                    lastHalpe26PresentMask = 0
+                    return PoseFrame(emptyMap(), tsMs, effW, effH, frame.isMirrored, capabilities)
+                }
+                val xLen = xFb.remaining()
+                val yLen = yFb.remaining()
+                numBinsX = xLen / NUM_HALPE26_KEYPOINTS
+                numBinsY = yLen / NUM_HALPE26_KEYPOINTS
+                if (numBinsX <= 0 || numBinsY <= 0) {
+                    lastHalpe26PresentMask = 0
+                    return PoseFrame(emptyMap(), tsMs, effW, effH, frame.isMirrored, capabilities)
+                }
+                val reqXBytes = xLen * 4
+                val reqYBytes = yLen * 4
+                var sx = halpe26SimccXDirect
+                if (sx == null || sx.capacity() < reqXBytes) {
+                    sx = ByteBuffer.allocateDirect(reqXBytes).order(ByteOrder.LITTLE_ENDIAN)
+                    halpe26SimccXDirect = sx
+                }
+                var sy = halpe26SimccYDirect
+                if (sy == null || sy.capacity() < reqYBytes) {
+                    sy = ByteBuffer.allocateDirect(reqYBytes).order(ByteOrder.LITTLE_ENDIAN)
+                    halpe26SimccYDirect = sy
+                }
+                sx.clear()
+                sx.asFloatBuffer().put(xFb)
+                sy.clear()
+                sy.asFloatBuffer().put(yFb)
+                simXBuf = sx
+                simYBuf = sy
+            }
+        }
+
+        val splitRatio = if (numBinsX == inputWidth * 2) {
+            DEFAULT_SIMCC_SPLIT_RATIO
+        } else {
+            numBinsX.toFloat() / max(inputWidth, 1).toFloat()
+        }
+        val decodeOk = JumpvexNativeBridge.decodeSimCcHalpe26UnprojectDirect(
+            simccXDirect = simXBuf,
+            simccYDirect = simYBuf,
+            numBinsX = numBinsX,
+            numBinsY = numBinsY,
+            splitRatio = splitRatio,
+            windowRadius = DEFAULT_SOFT_ARGMAX_RADIUS,
+            temperature = DEFAULT_SOFT_ARGMAX_TEMP,
+            roiX = roiX,
+            roiY = roiY,
+            roiW = roiW,
+            roiH = roiH,
+            outXycDirect = xycOutBuf
+        )
+        if (!decodeOk) {
+            lastHalpe26PresentMask = 0
+            return PoseFrame(emptyMap(), tsMs, effW, effH, frame.isMirrored, capabilities)
+        }
+
+        JumpvexNativeBridge.poseRoiUpdateDirect(
+            stateDirect = stateBuf,
+            keypointsDirect = xycOutBuf,
+            hasKeypoints = true,
+            frameW = effW,
+            frameH = effH,
+            outRoiDirect = roiOutBuf
+        )
+
+        var presentMask = 0
+        for (k in 0 until NUM_HALPE26_KEYPOINTS) {
+            val bOff = k * 12
+            val fOff = k * 3
+            val kx = xycOutBuf.getFloat(bOff)
+            val ky = xycOutBuf.getFloat(bOff + 4)
+            val kc = xycOutBuf.getFloat(bOff + 8)
+            lastHalpe26KeypointsXyc[fOff] = kx
+            lastHalpe26KeypointsXyc[fOff + 1] = ky
+            lastHalpe26KeypointsXyc[fOff + 2] = kc
+            if (kx.isFinite() && ky.isFinite() && kc.isFinite() && kc > 0f) {
+                presentMask = presentMask or (1 shl k)
+            }
+        }
+        lastHalpe26PresentMask = presentMask
+
+        val dtMs = (System.nanoTime() - t0) / 1_000_000f
+        return mapHalpe26KeypointsToPoseFrame(
+            keypointsXyc78 = lastHalpe26KeypointsXyc,
+            timestampMs = tsMs,
+            imageWidth = effW,
+            imageHeight = effH,
+            isMirrored = frame.isMirrored,
+            capabilities = capabilities,
+            inferenceMs = dtMs
+        )
     }
 
     private fun fillNchwBuffers(bitmap: Bitmap, normRot: Int) {
@@ -496,6 +955,9 @@ class RtmPoseOnnxProvider(
                 return@synchronized PoseFrame(emptyMap(), tsMs, frame.width, frame.height, frame.isMirrored, capabilities)
             }
             try {
+                if (isHalpe26Mode) {
+                    return@synchronized detectHalpe26Locked(ortEnv, ortSession, frame, bmp, tsMs, t0)
+                }
                 val normRot = ((frame.rotationDegrees % 360) + 360) % 360
                 fillNchwBuffers(bmp, normRot)
                 val normPair = runSimCcInference(ortEnv, ortSession, nchwNormal, isFlipped = false)
@@ -557,7 +1019,7 @@ class RtmPoseOnnxProvider(
                     inferenceMs = dtMs
                 )
             } catch (t: Throwable) {
-                Log.w(TAG, "RTMPose-m inference failed: ${t.javaClass.simpleName}: ${t.message}")
+                Log.w(TAG, "RTMPose ONNX inference failed: ${t.javaClass.simpleName}: ${t.message}")
                 PoseFrame(emptyMap(), tsMs, frame.width, frame.height, frame.isMirrored, capabilities)
             }
         }
@@ -570,6 +1032,14 @@ class RtmPoseOnnxProvider(
                 runCatching { session?.close() }
                 session = null
                 env = null
+                poseRoiStateDirect = null
+                poseRoiOutDirect = null
+                halpe26XycDirect = null
+                halpe26NchwDirect = null
+                halpe26SimccXDirect = null
+                halpe26SimccYDirect = null
+                uprightArgbDirect = null
+                lastHalpe26PresentMask = 0
             }
         }
     }
