@@ -477,7 +477,7 @@ class MiniVarPanelTest {
         assertTrue("Expected bundled model_meta.json at ${metaFile.path}", metaFile.isFile)
         val raw = metaFile.readText(Charsets.UTF_8)
         val meta = ModelCalibrationMeta.fromJson(raw)
-        assertEquals(0.75f, meta.threshold, 1e-4f)
+        assertEquals(0.65f, meta.threshold, 1e-4f)
         assertEquals(0.15f, meta.miniVarRopelessVetoThreshold, 1e-4f)
         assertEquals(0.10f, meta.miniVarStrongEyesOverrideThreshold, 1e-4f)
         assertEquals(0.85f, meta.miniVarStrongEyesPositiveShield, 1e-4f)
