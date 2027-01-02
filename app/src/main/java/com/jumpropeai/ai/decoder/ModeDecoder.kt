@@ -313,7 +313,8 @@ class StandardSkipDecoder(
             dpActive: FloatArray,
             backIdle: ByteArray,
             backActive: ByteArray,
-            outActive: BooleanArray
+            outActive: BooleanArray,
+            enforceKinematicHeuristics: Boolean = true
         ) {
             val len = end - start
             if (len <= 0) return
@@ -326,7 +327,9 @@ class StandardSkipDecoder(
                 val rawActive = if (t.pActive.isFinite()) t.pActive.coerceIn(0f, 1f) else 0f
                 val rawJump = if (t.pJump.isFinite()) t.pJump.coerceIn(0f, 1f) else 0f
                 val combined = (rawJump * (baseWeight + activeWeight * rawActive)).coerceIn(0f, 1f)
-                val obs = if (f.isTripJerkFlag || f.isWalkingStepFlag || t.pTrip >= TRIP_PROB_THRESHOLD) {
+                val obs = if ((enforceKinematicHeuristics && (f.isTripJerkFlag || f.isWalkingStepFlag)) ||
+                    t.pTrip >= TRIP_PROB_THRESHOLD
+                ) {
                     0.02f
                 } else {
                     (0.65f * rawActive + 0.35f * combined).coerceIn(0.01f, 0.99f)
@@ -742,9 +745,12 @@ class StandardSkipDecoder(
                     pTripArr[i] = t.pTrip
                     liftArr[i] = computeVerticalLiftMm(f)
                     distArr[i] = f.meanDistalConf
+                    val enforceKinematicHeuristics =
+                        (minKinematicLift.isFinite() && minKinematicLift > 0f) ||
+                        (minHipLift.isFinite() && minHipLift > 0f)
                     var fl = 0
-                    if (f.isTripJerkFlag) fl = fl or JumpvexNativeBridge.OFFLINE_FLAG_TRIP_JERK.toInt()
-                    if (f.isWalkingStepFlag) fl = fl or JumpvexNativeBridge.OFFLINE_FLAG_WALKING_STEP.toInt()
+                    if (enforceKinematicHeuristics && f.isTripJerkFlag) fl = fl or JumpvexNativeBridge.OFFLINE_FLAG_TRIP_JERK.toInt()
+                    if (enforceKinematicHeuristics && f.isWalkingStepFlag) fl = fl or JumpvexNativeBridge.OFFLINE_FLAG_WALKING_STEP.toInt()
                     if (minWristActivity > 0f && f.channels.size > 11 && i in (segS + 1) until (segE - 1)) {
                         val wStart = maxOf(segS, i - 4)
                         val wEnd = minOf(segE, i + 5)
@@ -769,7 +775,9 @@ class StandardSkipDecoder(
                         lastFlightMs
                     }
 
-                    if (i in (segS + 1) until (segE - 1) && (f.isTripJerkFlag || t.pTrip >= TRIP_PROB_THRESHOLD)) {
+                    if (i in (segS + 1) until (segE - 1) &&
+                        ((enforceKinematicHeuristics && f.isTripJerkFlag) || t.pTrip >= TRIP_PROB_THRESHOLD)
+                    ) {
                         val emitTrip = batchLastTripMs == Long.MIN_VALUE ||
                             (f.timestampMs - batchLastTripMs) > TRIP_COOLDOWN_DEDUP_MS
                         batchLastTripMs = f.timestampMs
@@ -880,7 +888,9 @@ class StandardSkipDecoder(
                     dpActive = dpActive,
                     backIdle = backIdle,
                     backActive = backActive,
-                    outActive = isActiveFrame
+                    outActive = isActiveFrame,
+                    enforceKinematicHeuristics = (minKinematicLift.isFinite() && minKinematicLift > 0f) ||
+                        (minHipLift.isFinite() && minHipLift > 0f)
                 )
 
                 var candCount = 0
@@ -903,7 +913,10 @@ class StandardSkipDecoder(
                         batchAirborneStartMs = -1L
                     }
 
-                    if (f.isTripJerkFlag || t.pTrip >= TRIP_PROB_THRESHOLD) {
+                    val enforceKinematicHeuristics =
+                        (minKinematicLift.isFinite() && minKinematicLift > 0f) ||
+                        (minHipLift.isFinite() && minHipLift > 0f)
+                    if ((enforceKinematicHeuristics && f.isTripJerkFlag) || t.pTrip >= TRIP_PROB_THRESHOLD) {
                         val emitTrip = batchLastTripMs == Long.MIN_VALUE ||
                             (f.timestampMs - batchLastTripMs) > TRIP_COOLDOWN_DEDUP_MS
                         batchLastTripMs = f.timestampMs
@@ -920,7 +933,7 @@ class StandardSkipDecoder(
                         }
                         continue
                     }
-                    if (f.isWalkingStepFlag ||
+                    if ((enforceKinematicHeuristics && f.isWalkingStepFlag) ||
                         (batchLastTripMs != Long.MIN_VALUE && (f.timestampMs - batchLastTripMs) <= POST_TRIP_COOLDOWN_MS)
                     ) {
                         continue

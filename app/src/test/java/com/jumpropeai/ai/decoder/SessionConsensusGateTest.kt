@@ -287,6 +287,64 @@ class SessionConsensusGateTest {
         assertEquals(0, nonzeroLiftEvents.count { !it.isTrip })
     }
 
+    @Test fun decodeOfflineSequencePureFreestyleIgnoresHeuristicTripAndWalkFlags() {
+        val n = 90
+        val peakIndices = setOf(10, 22, 34, 46, 58, 70)
+        val features = List(n) { i ->
+            val ch = FloatArray(FeatureFrame.NUM_CHANNELS)
+            ch[0] = 0.05f
+            ch[15] = 0.90f
+            FeatureFrame(
+                timestampMs = i * 33L,
+                channels = ch,
+                torsoScalePx = 100f,
+                legScalePx = 100f,
+                meanDistalConf = 0.90f,
+                hasWorld3D = false,
+                isFrontFacing = true,
+                isTripJerkFlag = (i == 22 || i == 46),
+                isWalkingStepFlag = (i == 34 || i == 58)
+            )
+        }
+        val temporals = List(n) { i ->
+            val pJump = when {
+                i in peakIndices -> 0.90f
+                (i - 1) in peakIndices || (i + 1) in peakIndices -> 0.40f
+                else -> 0.05f
+            }
+            TemporalOutput(timestampMs = i * 33L, pJump = pJump, pLeftStep = 0f, pRightStep = 0f, pActive = 0.95f, pTrip = 0f, armLogits = FloatArray(4), legLogits = FloatArray(7), ropeMultLogits = FloatArray(3), isDegradedFallback = false)
+        }
+        val decoder = StandardSkipDecoder()
+        val freestyleEvents = decoder.decodeOfflineSequence(
+            features = features,
+            temporals = temporals,
+            scoreThreshold = 0.65f,
+            activeWeight = 0.65f,
+            minRefractoryMs = 100L,
+            minKinematicLift = 0.0f,
+            minHipLift = 0.0f,
+            minDistalConf = 0.30f
+        )
+        assertEquals(6, freestyleEvents.count { !it.isTrip })
+        assertEquals(0, freestyleEvents.count { it.isTrip })
+
+        val neuralTripTemporals = temporals.mapIndexed { i, t ->
+            if (i == 46) t.copy(pTrip = 0.85f) else t
+        }
+        val withNeuralTrip = decoder.decodeOfflineSequence(
+            features = features,
+            temporals = neuralTripTemporals,
+            scoreThreshold = 0.65f,
+            activeWeight = 0.65f,
+            minRefractoryMs = 100L,
+            minKinematicLift = 0.0f,
+            minHipLift = 0.0f,
+            minDistalConf = 0.30f
+        )
+        assertEquals(5, withNeuralTrip.count { !it.isTrip })
+        assertEquals(1, withNeuralTrip.count { it.isTrip })
+    }
+
     @Test fun prominenceRejectsNanAndOverflowCapacityGuard() {
         val f = bounce()
         f[3].channels[0] = Float.NaN

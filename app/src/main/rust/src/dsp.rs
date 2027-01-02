@@ -852,6 +852,9 @@ pub fn decode_offline_viterbi_dp(
     } else {
         (max_lift_req * default_leg_height_mm).clamp(5.0, OFFLINE_MIN_CALIBRATED_LIFT_MM)
     };
+    // Pure Freestyle parity: disable legacy two-foot trip_jerk/walking_step heuristic vetoes
+    // when vertical-lift gating is disabled, relying on neural p_trip + Global Gate + Mini-VAR.
+    let enforce_kinematic_heuristics = eff_min_lift_mm > 0.0;
 
     let mut dp_idle = vec![0.0f32; n];
     let mut dp_active = vec![0.0f32; n];
@@ -903,7 +906,8 @@ pub fn decode_offline_viterbi_dp(
                 };
                 let combined = (raw_jump * (base_weight + active_weight * raw_active)).clamp(0.0, 1.0);
                 let fl = flags[idx];
-                let is_trip_or_walk = (fl & (OFFLINE_FLAG_TRIP_JERK | OFFLINE_FLAG_WALKING_STEP)) != 0
+                let is_trip_or_walk = (enforce_kinematic_heuristics
+                    && (fl & (OFFLINE_FLAG_TRIP_JERK | OFFLINE_FLAG_WALKING_STEP)) != 0)
                     || (p_trip[idx].is_finite() && p_trip[idx] >= OFFLINE_TRIP_PROB_THRESHOLD);
                 let obs = if is_trip_or_walk {
                     0.02f32
@@ -958,13 +962,13 @@ pub fn decode_offline_viterbi_dp(
             for i in (seg_start + 1)..(seg_end - 1) {
                 let fl = flags[i];
                 let ts = timestamps_ms[i];
-                if (fl & OFFLINE_FLAG_TRIP_JERK) != 0
+                if (enforce_kinematic_heuristics && (fl & OFFLINE_FLAG_TRIP_JERK) != 0)
                     || (p_trip[i].is_finite() && p_trip[i] >= OFFLINE_TRIP_PROB_THRESHOLD)
                 {
                     batch_last_trip_ms = ts;
                     continue;
                 }
-                if (fl & OFFLINE_FLAG_WALKING_STEP) != 0
+                if (enforce_kinematic_heuristics && (fl & OFFLINE_FLAG_WALKING_STEP) != 0)
                     || (batch_last_trip_ms != i64::MIN
                         && ts.saturating_sub(batch_last_trip_ms) <= OFFLINE_POST_TRIP_COOLDOWN_MS)
                 {
@@ -1925,6 +1929,54 @@ mod tests {
             &mut out_fi, &mut out_ts, &mut out_sub, &mut out_sc,
         );
         assert_eq!(kept_nonzero, 0, "positive lift gate must reject 2.0 mm lift");
+    }
+
+    #[test]
+    fn test_decode_offline_viterbi_dp_pure_freestyle_ignores_heuristic_trip_walk_flags() {
+        let n = 90usize;
+        let ts: Vec<i64> = (0..n).map(|i| (i as i64) * 33).collect();
+        let mut p_jump = vec![0.05f32; n];
+        let p_active = vec![0.95f32; n];
+        let mut p_trip = vec![0.0f32; n];
+        let lift_mm = vec![40.0f32; n];
+        let distal_conf = vec![0.9f32; n];
+        let mut flags = vec![0u8; n];
+        for &idx in &[10usize, 22, 34, 46, 58, 70] {
+            p_jump[idx - 1] = 0.40;
+            p_jump[idx] = 0.90;
+            p_jump[idx + 1] = 0.40;
+        }
+        // Alternating freestyle triggers legacy trip_jerk & walking_step flags while neural p_trip stays 0
+        flags[34] = OFFLINE_FLAG_TRIP_JERK;
+        flags[46] = OFFLINE_FLAG_WALKING_STEP;
+
+        let mut out_fi = vec![0i32; n];
+        let mut out_ts = vec![0i64; n];
+        let mut out_sub = vec![0.0f64; n];
+        let mut out_sc = vec![0.0f32; n];
+
+        let kept_freestyle = decode_offline_viterbi_dp(
+            &ts, &p_jump, &p_active, &p_trip, &lift_mm, &distal_conf, &flags,
+            0.65, 0.65, 100, 0.0, 0.0, 0.30, 875.0, 1000,
+            &mut out_fi, &mut out_ts, &mut out_sub, &mut out_sc,
+        );
+        assert_eq!(kept_freestyle, 6, "Pure Freestyle offline decode must not drop alternating jumps on legacy trip/walk flags");
+
+        let kept_legacy = decode_offline_viterbi_dp(
+            &ts, &p_jump, &p_active, &p_trip, &lift_mm, &distal_conf, &flags,
+            0.65, 0.65, 100, 0.012, 0.012, 0.30, 875.0, 1000,
+            &mut out_fi, &mut out_ts, &mut out_sub, &mut out_sc,
+        );
+        assert_eq!(kept_legacy, 4, "legacy positive-lift mode must still enforce trip/walk flags");
+
+        // Real neural p_trip >= 0.72 must still suppress that peak even in Pure Freestyle mode
+        p_trip[46] = 0.85;
+        let kept_with_neural_trip = decode_offline_viterbi_dp(
+            &ts, &p_jump, &p_active, &p_trip, &lift_mm, &distal_conf, &flags,
+            0.65, 0.65, 100, 0.0, 0.0, 0.30, 875.0, 1000,
+            &mut out_fi, &mut out_ts, &mut out_sub, &mut out_sc,
+        );
+        assert_eq!(kept_with_neural_trip, 5, "neural p_trip >= 0.72 must still suppress real trips");
     }
 
     #[test]
