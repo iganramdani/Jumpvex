@@ -264,6 +264,71 @@ class TestAi04StrictHoldoutGate(unittest.TestCase):
         with self.assertRaises(ValueError):
             eval_holdout.split_session_ranges([0, 33, 66], features=[[0.0] * 20])
 
+    def test_run_studio_onnx_chunked_matches_android_overlap_add(self):
+        import numpy as np
+        import eval_holdout
+
+        class _FakeSess:
+            def __init__(self):
+                self.chunk_lens = []
+
+            def run(self, _outs, feed):
+                x = next(iter(feed.values()))
+                t = int(x.shape[1])
+                self.chunk_lens.append(t)
+                # Return constant channel 0 = 1.0, channel 1 = chunk_index
+                logits = np.zeros((1, t, 2), dtype=np.float32)
+                logits[0, :, 0] = 1.0
+                logits[0, :, 1] = float(len(self.chunk_lens))
+                gate = np.array([[0.8 if len(self.chunk_lens) == 1 else 0.4]], dtype=np.float32)
+                return [logits, gate]
+
+        sess = _FakeSess()
+        x = np.zeros((1200, 24), dtype=np.float32)
+        merged, gate_prob = eval_holdout.run_studio_onnx_chunked(
+            sess, "features", x, chunk_frames=900, overlap_frames=60
+        )
+        self.assertEqual(sess.chunk_lens, [900, 420])
+        self.assertEqual(merged.shape, (1200, 2))
+        self.assertTrue(np.allclose(merged[:, 0], 1.0, atol=1e-5))
+        # Overlap zone [780..900) must blend chunk 1 and chunk 2 smoothly (strictly between 1 and 2)
+        self.assertGreater(float(merged[840, 1]), 1.1)
+        self.assertLess(float(merged[840, 1]), 1.9)
+        # Frame-length weighted gate prob: (0.8*900 + 0.4*420) / (900 + 420)
+        expected_gate = (0.8 * 900.0 + 0.4 * 420.0) / 1320.0
+        self.assertAlmostEqual(gate_prob, expected_gate, places=6)
+
+    def test_decode_offline_rust_ssot_enforces_zero_heuristics(self):
+        import numpy as np
+        import eval_holdout
+
+        captured = {}
+
+        class _FakeRust:
+            def py_decode_offline_viterbi_dp(
+                self, ts, pj, pa, pt, lift, dc, flags,
+                thr, active_w, min_refr, min_kin, min_hip, min_dc, leg_mm, split_gap
+            ):
+                captured["flags_sum"] = int(np.sum(flags))
+                captured["lift_sum"] = float(np.sum(lift))
+                captured["min_kin"] = float(min_kin)
+                captured["min_hip"] = float(min_hip)
+                captured["thr"] = float(thr)
+                captured["active_w"] = float(active_w)
+                return [5, 15]
+
+        logits = np.zeros((20, 5), dtype=np.float32)
+        ts = np.arange(20, dtype=np.int64) * 33
+        peaks = eval_holdout.decode_offline_rust_ssot(
+            logits, ts, threshold=0.65, active_weight=0.65, rust_module=_FakeRust()
+        )
+        self.assertEqual(peaks, [5, 15])
+        self.assertEqual(captured["flags_sum"], 0)
+        self.assertEqual(captured["lift_sum"], 0.0)
+        self.assertEqual(captured["min_kin"], 0.0)
+        self.assertEqual(captured["min_hip"], 0.0)
+        self.assertAlmostEqual(captured["thr"], 0.65, places=6)
+
 
 if __name__ == "__main__":
     unittest.main()

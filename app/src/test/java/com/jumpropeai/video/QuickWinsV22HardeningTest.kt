@@ -463,4 +463,28 @@ class QuickWinsV22HardeningTest {
         val expectedFirst = (8.3 * 3.5 * 60.0 / 200.0 / 60.0) * 0.55
         assertEquals(expectedFirst, kcalAfterFirst, 1e-6)
     }
+
+    @Test
+    fun computeSeriesMadZ_isStrictlyCausalMatchingCloud() {
+        val base = FloatArray(40) { 0.10f }
+        val withFutureSpike = base.copyOf().also { it[25] = 4.0f }
+
+        val outBase = VideoJumpAnalyzer.computeSeriesMadZ(base)
+        val outSpiked = VideoJumpAnalyzer.computeSeriesMadZ(withFutureSpike)
+
+        // Future spike at index 25 must NOT perturb any earlier frame (0..24)
+        for (i in 0 until 25) {
+            assertEquals(
+                "Future spike leaked backward into causal MAD Z at frame $i",
+                outBase[i],
+                outSpiked[i],
+                1e-6f
+            )
+        }
+        // Frame 25 itself must register the spike strongly above baseline
+        assertTrue(
+            "Expected strong positive causal MAD Z at spike frame 25, got ${outSpiked[25]}",
+            outSpiked[25] >= 5.0f
+        )
+    }
 }

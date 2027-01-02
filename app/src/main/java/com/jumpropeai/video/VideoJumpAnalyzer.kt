@@ -599,7 +599,7 @@ class VideoJumpAnalyzer(private val context: Context) {
             enableCh12WristOrbit = false,
             ref2Version = MiniVarCacheStore.ACTIVE_REF2_VERSION,
             cEyesFormulaVersion = MiniVarCacheStore.ACTIVE_CEYES_FORMULA_VERSION,
-            analysisModeTag = if (useHeavyVar) "HEAVY_VAR" else "FAST_HYBRID",
+            analysisModeTag = if (useHeavyVar) "HEAVY_VAR_SSOT" else "FAST_HYBRID_SSOT",
             downsamplePolicyTag = "360x640"
         )
     }
@@ -1957,7 +1957,8 @@ class VideoJumpAnalyzer(private val context: Context) {
                                         }
                                         val localIdleGate = IdleFrameGate(
                                             hadAudio = hadAudio,
-                                            enabled = true,
+                                            // [SSOT-01] Disable IdleFrameGate in Offline Video Studio for 100% Cloud frame/One-Euro parity
+                                            enabled = false,
                                             initialLockMs = if (workerIdx == 0) IdleFrameGate.DEFAULT_INITIAL_LOCK_MS else 0L,
                                             postRollCooldownMs = STUDIO_IDLE_POST_ROLL_COOLDOWN_MS,
                                             visualWakeThresholdOverride = if (hadAudio) STUDIO_IDLE_VISUAL_WAKE_AUDIO else STUDIO_IDLE_VISUAL_WAKE_MUTED
@@ -2524,7 +2525,8 @@ class VideoJumpAnalyzer(private val context: Context) {
         with(ctx) {
                 val idleGate = IdleFrameGate(
                     hadAudio = hadAudio,
-                    enabled = true,
+                    // [SSOT-01] Disable IdleFrameGate in Offline Video Studio for 100% Cloud frame/One-Euro parity
+                    enabled = false,
                     postRollCooldownMs = STUDIO_IDLE_POST_ROLL_COOLDOWN_MS,
                     visualWakeThresholdOverride = if (hadAudio) STUDIO_IDLE_VISUAL_WAKE_AUDIO else STUDIO_IDLE_VISUAL_WAKE_MUTED
                 )
@@ -3029,7 +3031,8 @@ class VideoJumpAnalyzer(private val context: Context) {
 
                 val idleGate = IdleFrameGate(
                     hadAudio = hadAudio,
-                    enabled = true,
+                    // [SSOT-01] Disable IdleFrameGate in Offline Video Studio for 100% Cloud frame/One-Euro parity
+                    enabled = false,
                     postRollCooldownMs = STUDIO_IDLE_POST_ROLL_COOLDOWN_MS,
                     visualWakeThresholdOverride = if (hadAudio) STUDIO_IDLE_VISUAL_WAKE_AUDIO else STUDIO_IDLE_VISUAL_WAKE_MUTED
                 )
@@ -4696,64 +4699,65 @@ class VideoJumpAnalyzer(private val context: Context) {
         return best
     }
 
-    /**
-     * 2.5s (500-frame at 200 Hz) sliding local adaptive MAD Z-score matching `extract_poses.py`
-     * (`sub = isolated[a:b:max(1, (b - a) // 64)]`, `med + 1e-5`, `mad + 1e-4`, `clip(-2, 6)`).
-     */
-    private fun computeSeriesMadZ(series: FloatArray): FloatArray {
-        val n = series.size
-        if (n == 0) return FloatArray(0)
-        val out = FloatArray(n)
-        // For any window length L in 1..500 with step = max(1, L / 64), sample count <= 127.
-        val scratch = FloatArray(128)
-        val halfWin = 250
-        for (i in 0 until n) {
-            val a = max(0, i - halfWin)
-            val b = min(n, i + halfWin)
-            val span = b - a
-            val step = max(1, span / 64)
-            var sc = 0
-            var k = a
-            while (k < b && sc < scratch.size) {
-                val sv = series[k]
-                scratch[sc++] = if (sv.isFinite()) sv else 0f
-                k += step
-            }
-            val med = if (sc > 0) {
-                scratch.sort(0, sc)
-                val mid = sc / 2
-                val rawMed = if ((sc and 1) == 0) {
-                    0.5f * (scratch[mid - 1] + scratch[mid])
-                } else {
-                    scratch[mid]
-                }
-                rawMed + 1e-5f
-            } else {
-                1e-5f
-            }
-            for (m in 0 until sc) {
-                scratch[m] = abs(scratch[m] - med)
-            }
-            val mad = if (sc > 0) {
-                scratch.sort(0, sc)
-                val mid = sc / 2
-                val rawMad = if ((sc and 1) == 0) {
-                    0.5f * (scratch[mid - 1] + scratch[mid])
-                } else {
-                    scratch[mid]
-                }
-                rawMad + 1e-4f
-            } else {
-                1e-4f
-            }
-            val cur = series[i]
-            val v = if (cur.isFinite()) cur else 0f
-            out[i] = ((v - med) / mad).coerceIn(-2f, 6f)
-        }
-        return out
-    }
-
     companion object {
+        /**
+         * [SSOT-02] Strictly causal 2.5s (500-frame at 200 Hz) trailing local adaptive MAD Z-score
+         * matching Cloud `extract_poses.py:compute_audio_200hz_features(causal=True)` bit-for-bit:
+         * `a = max(0, i - 499)`, `b = i + 1`, `step = max(1, (b - a) / 64)`, `med + 1e-5`, `mad + 1e-4`, `clip(-2, 6)`.
+         */
+        internal fun computeSeriesMadZ(series: FloatArray): FloatArray {
+            val n = series.size
+            if (n == 0) return FloatArray(0)
+            val out = FloatArray(n)
+            // For any window length L in 1..500 with step = max(1, L / 64), sample count <= 127.
+            val scratch = FloatArray(128)
+            val winLen = 500
+            for (i in 0 until n) {
+                val a = max(0, i - winLen + 1)
+                val b = i + 1
+                val span = b - a
+                val step = max(1, span / 64)
+                var sc = 0
+                var k = a
+                while (k < b && sc < scratch.size) {
+                    val sv = series[k]
+                    scratch[sc++] = if (sv.isFinite()) sv else 0f
+                    k += step
+                }
+                val med = if (sc > 0) {
+                    scratch.sort(0, sc)
+                    val mid = sc / 2
+                    val rawMed = if ((sc and 1) == 0) {
+                        0.5f * (scratch[mid - 1] + scratch[mid])
+                    } else {
+                        scratch[mid]
+                    }
+                    rawMed + 1e-5f
+                } else {
+                    1e-5f
+                }
+                for (m in 0 until sc) {
+                    scratch[m] = abs(scratch[m] - med)
+                }
+                val mad = if (sc > 0) {
+                    scratch.sort(0, sc)
+                    val mid = sc / 2
+                    val rawMad = if ((sc and 1) == 0) {
+                        0.5f * (scratch[mid - 1] + scratch[mid])
+                    } else {
+                        scratch[mid]
+                    }
+                    rawMad + 1e-4f
+                } else {
+                    1e-4f
+                }
+                val cur = series[i]
+                val v = if (cur.isFinite()) cur else 0f
+                out[i] = ((v - med) / mad).coerceIn(-2f, 6f)
+            }
+            return out
+        }
+
         private val ALL_MOVES = KineticMove.entries.toTypedArray()
         private const val TURBO_WORKER_WARMUP_MS = 600L
         private const val STUDIO_IDLE_POST_ROLL_COOLDOWN_MS = 2000L

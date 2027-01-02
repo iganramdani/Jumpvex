@@ -499,6 +499,148 @@ def decode_session_peaks(
     return elapsed_refractory_peaks(gated, timestamps), raw_count
 
 
+STUDIO_ONNX_CHUNK_FRAMES = 900
+STUDIO_ONNX_OVERLAP_FRAMES = 60
+
+
+def run_studio_onnx_chunked(
+    sess,
+    in_name: str,
+    x_seq,
+    *,
+    chunk_frames: int = STUDIO_ONNX_CHUNK_FRAMES,
+    overlap_frames: int = STUDIO_ONNX_OVERLAP_FRAMES,
+):
+    """[SSOT-03] Mirror Android `StudioOnnxTemporalCore.kt` 900-frame triangular overlap-add
+    and frame-length-weighted `clip_gate_prob` aggregation bit-for-bit.
+    """
+    import numpy as np
+
+    x_arr = np.asarray(x_seq, dtype=np.float32)
+    n = int(x_arr.shape[0])
+    if n == 0:
+        return np.zeros((0, 0), dtype=np.float32), None
+    if n <= chunk_frames or overlap_frames <= 0 or chunk_frames <= 2 * overlap_frames:
+        outs = sess.run(None, {in_name: x_arr[None, :, :]})
+        logits = np.asarray(outs[0][0], dtype=np.float32)
+        gate_prob = float(np.clip(np.asarray(outs[1]).reshape(-1)[0], 0.0, 1.0)) if len(outs) > 1 else None
+        return logits, gate_prob
+
+    step = chunk_frames - 2 * overlap_frames
+    accum = None
+    weights = np.zeros(n, dtype=np.float64)
+    gate_w_sum = 0.0
+    gate_w_tot = 0
+    start = 0
+    while start < n:
+        end = min(n, start + chunk_frames)
+        length = end - start
+        outs = sess.run(None, {in_name: x_arr[start:end][None, :, :]})
+        chunk_logits = np.asarray(outs[0][0], dtype=np.float32)
+        if accum is None:
+            accum = np.zeros((n, int(chunk_logits.shape[1])), dtype=np.float64)
+        idx = np.arange(length, dtype=np.float64)
+        w_left = np.where((start > 0) & (idx < overlap_frames), (idx + 1.0) / float(overlap_frames + 1), 1.0)
+        w_right = np.where((end < n) & (idx >= length - overlap_frames), (float(length) - idx) / float(overlap_frames + 1), 1.0)
+        w = np.minimum(w_left, w_right)
+        accum[start:end] += chunk_logits.astype(np.float64) * w[:, None]
+        weights[start:end] += w
+        if len(outs) > 1:
+            gp = float(np.clip(np.asarray(outs[1]).reshape(-1)[0], 0.0, 1.0))
+            if math.isfinite(gp):
+                gate_w_sum += gp * float(length)
+                gate_w_tot += length
+        if end >= n:
+            break
+        start += step
+
+    safe_w = np.where(weights > 0.0, weights, 1.0)
+    merged = (accum / safe_w[:, None]).astype(np.float32)
+    gate_prob = float(gate_w_sum / float(gate_w_tot)) if gate_w_tot > 0 else None
+    return merged, gate_prob
+
+
+def decode_offline_rust_ssot(
+    logits,
+    timestamps,
+    *,
+    threshold: float = 0.65,
+    active_weight: float = 0.65,
+    min_refractory_ms: int = DECODER_MIN_REFRACTORY_MS,
+    min_distal_conf: float = 0.0,
+    distal_conf=None,
+    offline_split_gap_ms: int = 1500,
+    rust_module=None,
+) -> list[int]:
+    """[SSOT-04] Pure Freestyle zero-heuristic Rust SSoT decoder (`py_decode_offline_viterbi_dp`).
+
+    Matches Android `ModeDecoder.kt` -> Rust `dsp.rs:decode_offline_viterbi_dp` with zero legacy
+    kinematic flags (`flags=0`, `min_kinematic_lift=0.0`, `min_hip_lift=0.0`).
+    """
+    import numpy as np
+
+    mod = rust_module
+    if mod is None:
+        import jumpvex_core as mod  # type: ignore
+
+    arr = np.asarray(logits, dtype=np.float32)
+    n = int(arr.shape[0])
+    if n < 3:
+        return []
+    probs = 1.0 / (1.0 + np.exp(-np.clip(arr, -30.0, 30.0)))
+    p_jump = probs[:, 0].astype(np.float32, copy=False)
+    p_active = probs[:, 3].astype(np.float32, copy=False) if probs.shape[1] > 3 else np.ones(n, dtype=np.float32)
+    p_trip = probs[:, 4].astype(np.float32, copy=False) if probs.shape[1] > 4 else np.zeros(n, dtype=np.float32)
+    ts_i64 = np.asarray(timestamps[:n], dtype=np.int64)
+    zeros_f32 = np.zeros(n, dtype=np.float32)
+    dc_f32 = (
+        np.asarray(distal_conf[:n], dtype=np.float32)
+        if distal_conf is not None
+        else np.ones(n, dtype=np.float32)
+    )
+    zeros_u8 = np.zeros(n, dtype=np.uint8)
+    kept = mod.py_decode_offline_viterbi_dp(
+        ts_i64,
+        p_jump,
+        p_active,
+        p_trip,
+        zeros_f32,
+        dc_f32,
+        zeros_u8,
+        float(threshold),
+        float(active_weight),
+        int(min_refractory_ms),
+        0.0,
+        0.0,
+        float(min_distal_conf),
+        0.72,
+        int(offline_split_gap_ms),
+    )
+    return [int(x) for x in kept]
+
+
+def evaluate_mini_var_rust_ssot(
+    pose_prob: float,
+    handle_prob: float | None = None,
+    audio_whip_prob: float | None = None,
+    *,
+    global_gate_prob: float | None = None,
+    rust_module=None,
+    **kwargs,
+):
+    """[SSOT-05] Delegate Mini-VAR gate evaluation directly to Rust `py_evaluate_mini_var_gate`."""
+    mod = rust_module
+    if mod is None:
+        import jumpvex_core as mod  # type: ignore
+    return mod.py_evaluate_mini_var_gate(
+        pose_prob=float(pose_prob),
+        handle_prob=handle_prob,
+        audio_whip_prob=audio_whip_prob,
+        global_gate_prob=global_gate_prob,
+        **kwargs,
+    )
+
+
 def run_onnx_holdout_inference(
     features_bin: Path,
     studio_onnx: Path,
@@ -510,6 +652,8 @@ def run_onnx_holdout_inference(
     min_wrist_activity: float = 0.0,
     verbose: bool = False,
     session_consensus: bool = False,
+    use_rust_ssot: bool = False,
+    active_weight: float = 0.65,
 ) -> list[dict[str, Any]]:
     """Run Studio ONNX inference with [AI-02]/[CAM-02] distal confidence & bilateral hip-lift gate."""
     import numpy as np
@@ -546,18 +690,32 @@ def run_onnx_holdout_inference(
             session_x = x_raw[session_start:session_end]
             if len(session_x) < 3:
                 continue
-            logits = sess.run(None, {in_name: session_x[None, :, :]})[0][0]
-            score = aggregate_jump_scores(logits, is_ijrc=(dist == 3))
-            session_accepted, session_raw = decode_session_peaks(
-                score, x_raw, timestamps, session_start, session_end,
-                is_ijrc=(dist == 3),
-                threshold=thresh,
-                min_kinematic_lift=min_kinematic_lift,
-                min_hip_lift=min_hip_lift,
-                min_distal_conf=min_distal_conf,
-                min_wrist_activity=min_wrist_activity,
-                session_consensus=session_consensus,
-            )
+            logits, _gate_prob = run_studio_onnx_chunked(sess, in_name, session_x)
+            if use_rust_ssot:
+                local_ts = timestamps[session_start:session_end]
+                local_dc = x_raw[session_start:session_end, 15] if x_raw.shape[1] > 15 else None
+                rel_peaks = decode_offline_rust_ssot(
+                    logits,
+                    local_ts,
+                    threshold=thresh,
+                    active_weight=active_weight,
+                    min_distal_conf=min_distal_conf,
+                    distal_conf=local_dc,
+                )
+                session_accepted = [session_start + p for p in rel_peaks]
+                session_raw = len(session_accepted)
+            else:
+                score = aggregate_jump_scores(logits, is_ijrc=(dist == 3))
+                session_accepted, session_raw = decode_session_peaks(
+                    score, x_raw, timestamps, session_start, session_end,
+                    is_ijrc=(dist == 3),
+                    threshold=thresh,
+                    min_kinematic_lift=min_kinematic_lift,
+                    min_hip_lift=min_hip_lift,
+                    min_distal_conf=min_distal_conf,
+                    min_wrist_activity=min_wrist_activity,
+                    session_consensus=session_consensus,
+                )
             raw_peak_count += session_raw
             gated_peaks.extend(session_accepted)
 
@@ -648,6 +806,11 @@ def main(argv: list[str] | None = None) -> int:
         help="Print top-5 per-video error forensics",
     )
     parser.add_argument(
+        "--rust-ssot",
+        action="store_true",
+        help="[SSOT-04] Use bit-exact Rust py_decode_offline_viterbi_dp (Pure Freestyle zero-heuristics)",
+    )
+    parser.add_argument(
         "--check-only",
         action="store_true",
         help="Only verify zero data leakage and manifest/GT parity",
@@ -678,6 +841,7 @@ def main(argv: list[str] | None = None) -> int:
             min_wrist_activity=args.min_wrist_activity,
             verbose=args.verbose,
             session_consensus=args.session_consensus,
+            use_rust_ssot=args.rust_ssot,
         )
         summary = evaluate_release_gate(scored)
         print(json.dumps(summary, indent=2))
