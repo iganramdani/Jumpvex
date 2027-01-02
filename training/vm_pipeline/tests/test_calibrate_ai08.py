@@ -180,5 +180,122 @@ class TestGroupedCalibration(unittest.TestCase):
             self.assertFalse((root / "result.json").exists())
 
 
+    def test_calibrate_and_xray_rust_ssot_route_to_viterbi_dp_and_chunked_onnx(self):
+        from types import SimpleNamespace
+        import xray_oof as xo
+
+        grid = cv.candidate_grid(use_rust_ssot=True)
+        self.assertTrue(len(grid) > 0)
+        for cand in grid:
+            self.assertEqual(cand.min_kinematic_lift, 0.0)
+            self.assertEqual(cand.min_hip_lift, 0.0)
+            self.assertEqual(cand.min_wrist_activity, 0.0)
+
+        class FakeChunkSession:
+            def __init__(self):
+                self.chunk_lens = []
+            def get_inputs(self):
+                return [SimpleNamespace(name="x")]
+            def run(self, _outputs, inputs):
+                arr = inputs["x"]
+                self.chunk_lens.append(int(arr.shape[1]))
+                return [np.zeros((1, arr.shape[1], 19), dtype=np.float32)]
+
+        feats = np.zeros((950, 20), dtype=np.float32)
+        feats[:, 0] = np.arange(950, dtype=np.float32) * 0.02
+        feats[:, 2] = np.arange(950, dtype=np.float32) * 0.02
+        feats[:, 3] = np.arange(950, dtype=np.float32) * 0.02
+        feats[:, 15] = 0.9
+        feats[:, 16] = 0.85
+        ts = [i * 33 for i in range(950)]
+        sess = FakeChunkSession()
+        prepped = cv.prepare_records(
+            [{"name": "long_freestyle.mp4", "feats": feats, "ts": ts, "gt_jumps": 2, "is_ijrc": 0}],
+            sess,
+            use_rust_ssot=True,
+        )
+        # 950 frames MUST be split into 900-frame + trailing overlap chunk (SSOT-03/06)
+        self.assertEqual(sess.chunk_lens, [900, 170])
+
+        calls = []
+        class FakeRust:
+            def py_decode_offline_viterbi_dp(self, ts_i64, p_jump, p_active, p_trip,
+                                             zeros_f32, dc_f32, flags_u8, thr, active_w,
+                                             min_refr, kin_lift, hip_lift, min_dc, trip_thr, split_gap):
+                calls.append((len(ts_i64), int(np.max(flags_u8)), float(kin_lift), float(hip_lift), float(thr)))
+                return [10, 42]
+
+        cand = cv.Candidate(0.65, 0.0, 0.0, 0.30, 0.0)
+        peaks = cv.accepted_peaks(prepped[0], cand, use_rust_ssot=True, rust_module=FakeRust())
+        self.assertEqual(peaks, [10, 42])
+        self.assertEqual(calls, [(950, 0, 0.0, 0.0, 0.65)])
+
+        rows = xo._eval_per_video_metrics(prepped, cand, {}, cv, use_rust_ssot=True, rust_module=FakeRust())
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["pred"], 2)
+
+    def test_train_v20_pareto_validator_rust_ssot_delegates_to_rust(self):
+        import torch
+        import train_v20 as tv
+
+        class FakeStudio:
+            def forward_diagnostics(self, x):
+                t = int(x.shape[1])
+                return {
+                    "final_logits": torch.zeros((1, t, 19), dtype=torch.float32),
+                    "gate_prob": torch.full((1, 1), 0.95, dtype=torch.float32),
+                    "gate_bias": torch.zeros((1, 1), dtype=torch.float32),
+                }
+
+        rust_calls = []
+        class FakeRust:
+            def py_decode_offline_viterbi_dp(self, ts_i64, *args):
+                rust_calls.append(len(ts_i64))
+                return [5, 15, 25]
+
+        feats = np.zeros((40, 20), dtype=np.float32)
+        feats[:, 0] = np.arange(40, dtype=np.float32) * 0.02
+        feats[:, 2] = np.arange(40, dtype=np.float32) * 0.02
+        feats[:, 3] = np.arange(40, dtype=np.float32) * 0.02
+        feats[:, 15] = 0.9
+        feats[:, 16] = 0.9
+        recs = [{"name": "val_clip.mp4", "feats": feats, "ts": [i * 33 for i in range(40)], "gt_jumps": 3, "is_ijrc": 0}]
+        out = tv._fr_eval_val_pareto_and_gate(
+            FakeStudio(), recs, {}, torch.device("cpu"),
+            thresholds=(0.65,), use_rust_ssot=True, rust_module=FakeRust(),
+        )
+        self.assertTrue(out["evaluated"])
+        self.assertEqual(out["decoder_backend"], "rust_ssot")
+        self.assertEqual(rust_calls, [40])
+        self.assertEqual(out["thresholds"]["0.65"]["strict_acc"], 100.0)
+
+    def test_jgt_referee2_delegates_scale_conf_and_topk_to_rust(self):
+        import jgt_referee2_wrist_handle as r2
+
+        called = {}
+        class FakeRust:
+            def py_compute_resolution_aware_eye_scale_confidence(self, torso_px, frame_h, min_dim, crop_px):
+                called["scale"] = (torso_px, frame_h, min_dim, crop_px)
+                return 0.777
+            def py_top_k_mean_prob(self, vals, top_k_frac=0.35, min_k=2):
+                called["topk"] = (len(vals), top_k_frac, min_k)
+                return 0.888
+
+        sc = r2.compute_scale_confidence(
+            32.0, torso_px=120.0, frame_height_px=720.0, raw_bitmap_min_dim_px=720, rust_module=FakeRust()
+        )
+        self.assertAlmostEqual(sc, 0.777, places=5)
+        self.assertEqual(called["scale"], (120.0, 720.0, 720, 32.0))
+
+        class FakeBagSess:
+            def run(self, _names, _inp):
+                return [np.array([[0.1], [0.9], [0.8], [0.2]], dtype=np.float32)]
+
+        crops = np.zeros((4, 96, 96, 3), dtype=np.uint8)
+        tk, mp = r2._score_video_bag_onnx(FakeBagSess(), crops, topk_frac=0.35, topk_min=2, rust_module=FakeRust())
+        self.assertAlmostEqual(tk, 0.888, places=5)
+        self.assertAlmostEqual(mp, 0.5, places=5)
+        self.assertEqual(called["topk"], (4, 0.35, 2))
+
 if __name__ == "__main__":
     unittest.main()

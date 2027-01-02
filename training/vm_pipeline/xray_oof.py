@@ -615,10 +615,17 @@ def _eval_per_video_metrics(
     candidate: Any,
     neg_intervals: dict[str, list[tuple[int, int]]],
     cal_mod: Any,
+    *,
+    use_rust_ssot: bool = False,
+    rust_module: Any = None,
 ) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     for rec in prepared:
-        peaks = cal_mod.accepted_peaks(rec, candidate)
+        peaks = (
+            cal_mod.accepted_peaks(rec, candidate, use_rust_ssot=True, rust_module=rust_module)
+            if use_rust_ssot
+            else cal_mod.accepted_peaks(rec, candidate)
+        )
         pred = len(peaks)
         gt = int(rec.gt_jumps)
         err = abs(pred - gt)
@@ -1743,6 +1750,8 @@ def _build_parser() -> argparse.ArgumentParser:
                         help="Optional ankle-lift gate for both decoders in the sweep (default 0.0)")
     parser.add_argument("--min-hip-lift", type=float, default=0.0,
                         help="Optional hip-lift gate for both decoders in the sweep (default 0.0)")
+    parser.add_argument("--rust-ssot", action="store_true", default=False,
+                        help="Use zero-heuristic Rust py_decode_offline_viterbi_dp SSoT when decoding OOF")
     return parser
 
 

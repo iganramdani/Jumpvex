@@ -16,8 +16,8 @@ from torch.nn import functional as F
 from extract_poses import CHANNEL_SCHEMA_SHA256_PREFIX, NUM_CHANNELS
 from ai08_calibration import build_grouped_kfold_splits, load_negative_intervals_map, load_verified_groups_map
 from eval_holdout import (
-    aggregate_jump_scores, decode_session_peaks, passes_peak_consensus_gate,
-    standard_peak_candidates, studio_session_ranges,
+    aggregate_jump_scores, decode_offline_rust_ssot, decode_session_peaks,
+    passes_peak_consensus_gate, standard_peak_candidates, studio_session_ranges,
 )
 from train_v18 import (NUM_OUTPUTS, StudioBiGruTcn, apply_biomechanical_augment,
                        apply_reviewed_zero_jump_overrides, build_count_calibrated_targets, load_features_v18)
@@ -2868,7 +2868,10 @@ def _fr_atomic_json_write(path: Path, payload: dict) -> None:
     os.replace(tmp_path, path)
 
 
-def _fr_eval_val_pareto_and_gate(studio, val_records, neg_intervals, device, thresholds=FR_PARETO_THRESHOLDS) -> dict:
+def _fr_eval_val_pareto_and_gate(
+    studio, val_records, neg_intervals, device, thresholds=FR_PARETO_THRESHOLDS,
+    *, use_rust_ssot: bool = False, rust_module=None,
+) -> dict:
     """Periodic full-session Pareto probe (including thr=0.75) + train-serve gate_prob check."""
     if studio is None or not val_records or not hasattr(studio, 'forward_diagnostics'):
         return {'evaluated': False}
@@ -2881,7 +2884,7 @@ def _fr_eval_val_pareto_and_gate(studio, val_records, neg_intervals, device, thr
             feats = np.nan_to_num(np.asarray(rec['feats'], dtype=np.float32), nan=0.0, posinf=8.0, neginf=-8.0)
             ts, gt, is_ijrc = rec['ts'], int(rec.get('gt_jumps', 0)), bool(rec.get('is_ijrc', 0))
             base = str(rec['name']).removesuffix('#mlkit')
-            s_agg, s_p0 = [], []
+            s_agg, s_p0, s_logits = [], [], []
             for lo, hi in studio_session_ranges(ts, features=feats):
                 if hi - lo < 3:
                     continue
@@ -2889,25 +2892,35 @@ def _fr_eval_val_pareto_and_gate(studio, val_records, neg_intervals, device, thr
                 fin = d['final_logits'][0].detach().cpu().numpy().astype(np.float32)
                 s_agg.append((lo, hi, aggregate_jump_scores(fin, is_ijrc)))
                 s_p0.append((lo, hi, 1.0 / (1.0 + np.exp(-np.clip(fin[:, 0], -16.0, 16.0)))))
+                s_logits.append((lo, hi, fin))
                 if d['gate_prob'] is not None:
                     (pos_g if gt > 0 else neg_g).append(float(d['gate_prob'].mean().item()))
                 g_bias.append(float(d['gate_bias'].abs().mean().item()))
-            per_rec.append((base, gt, is_ijrc, ts, feats, s_agg, s_p0))
+            per_rec.append((base, gt, is_ijrc, ts, feats, s_agg, s_p0, s_logits))
 
     def _score_grid(use_raw_p0: bool, thrs) -> dict:
         out = {}
         for thr in thrs:
             tot_gt = tot_pred = tot_abs = neg_fp = dead_pos = 0
-            for base, gt, is_ijrc, ts, feats, s_agg, s_p0 in per_rec:
+            for base, gt, is_ijrc, ts, feats, s_agg, s_p0, s_logits in per_rec:
                 peaks = []
-                for lo, hi, sc in (s_p0 if use_raw_p0 else s_agg):
-                    acc, _ = decode_session_peaks(
-                        sc, feats, ts, lo, hi, is_ijrc=is_ijrc, threshold=thr,
-                        min_kinematic_lift=0.0, min_hip_lift=0.0, min_distal_conf=0.30,
-                        min_wrist_activity=0.0, session_consensus=True,
-                        candidate_peaks=standard_peak_candidates(sc, thr), consensus_fn=passes_peak_consensus_gate,
-                    )
-                    peaks.extend(acc)
+                if use_rust_ssot and not use_raw_p0 and not is_ijrc:
+                    for lo, hi, fin in s_logits:
+                        dc = feats[lo:hi, 16] if feats.ndim == 2 and feats.shape[1] > 16 else None
+                        loc = decode_offline_rust_ssot(
+                            fin, ts[lo:hi], threshold=float(thr), min_distal_conf=0.30,
+                            distal_conf=dc, rust_module=rust_module,
+                        )
+                        peaks.extend(lo + int(idx) for idx in loc)
+                else:
+                    for lo, hi, sc in (s_p0 if use_raw_p0 else s_agg):
+                        acc, _ = decode_session_peaks(
+                            sc, feats, ts, lo, hi, is_ijrc=is_ijrc, threshold=thr,
+                            min_kinematic_lift=0.0, min_hip_lift=0.0, min_distal_conf=0.30,
+                            min_wrist_activity=0.0, session_consensus=True,
+                            candidate_peaks=standard_peak_candidates(sc, thr), consensus_fn=passes_peak_consensus_gate,
+                        )
+                        peaks.extend(acc)
                 pred = len(peaks)
                 tot_gt += gt; tot_pred += pred; tot_abs += abs(pred - gt)
                 if gt >= 20 and pred == 0:
@@ -2921,6 +2934,7 @@ def _fr_eval_val_pareto_and_gate(studio, val_records, neg_intervals, device, thr
 
     return {
         'evaluated': True,
+        'decoder_backend': 'rust_ssot' if use_rust_ssot else 'python_legacy',
         'thresholds': _score_grid(False, thresholds),
         'raw_p0_counterfactual': _score_grid(True, (0.75, 0.80)),
         'gate_prob_full_session_pos_p50': round(float(np.median(pos_g)), 4) if pos_g else None,

@@ -271,12 +271,44 @@ def compute_auroc(y_true: Sequence[int], y_score: Sequence[float]) -> float:
     return float(np.clip(auc, 0.0, 1.0))
 
 
-def compute_scale_confidence(wrist_crop_px_median: float) -> float:
-    """Map raw wrist crop pixel size to soft veto confidence in [0.0, 1.0].
+def _try_load_jumpvex_core() -> Any | None:
+    try:
+        import jumpvex_core  # type: ignore
+        return jumpvex_core
+    except ImportError:
+        return None
+
+
+def compute_scale_confidence(
+    wrist_crop_px_median: float,
+    *,
+    torso_px: float | None = None,
+    frame_height_px: float | None = None,
+    raw_bitmap_min_dim_px: int | None = None,
+    rust_module: Any | None = None,
+) -> float:
+    """Map raw wrist crop pixel size (or Rust resolution-aware eye geometry) to confidence in [0.0, 1.0].
 
     Prevents distant wide-shot videos (e.g., <24px wrist crops) from receiving
     hard false rejections when rope handles are physically below pixel resolution.
+    When `torso_px` and `frame_height_px` are supplied and `jumpvex_core` is available,
+    delegates directly to Rust `py_compute_resolution_aware_eye_scale_confidence` /
+    `py_compute_eye_scale_confidence` for 100% Mini-VAR Eyes SSoT parity.
     """
+    if torso_px is not None and frame_height_px is not None:
+        mod = rust_module if rust_module is not None else _try_load_jumpvex_core()
+        if mod is not None:
+            if raw_bitmap_min_dim_px is not None and hasattr(mod, "py_compute_resolution_aware_eye_scale_confidence"):
+                return float(
+                    mod.py_compute_resolution_aware_eye_scale_confidence(
+                        float(torso_px),
+                        float(frame_height_px),
+                        int(raw_bitmap_min_dim_px),
+                        float(wrist_crop_px_median),
+                    )
+                )
+            if hasattr(mod, "py_compute_eye_scale_confidence"):
+                return float(mod.py_compute_eye_scale_confidence(float(torso_px), float(frame_height_px)))
     return float(np.clip((float(wrist_crop_px_median) - 16.0) / 24.0, 0.0, 1.0))
 
 
@@ -1359,12 +1391,23 @@ def _score_video_bag_onnx(
     crops_rgb: np.ndarray,
     topk_frac: float = 0.35,
     topk_min: int = 2,
+    *,
+    rust_module: Any | None = None,
 ) -> tuple[float, float]:
     """Score uint8 [N, 96, 96, 3] wrist crops with exported ONNX -> (topk_prob, mean_prob)."""
     if crops_rgb.shape[0] <= 0:
         return 0.5, 0.5
     inp = np.transpose(crops_rgb.astype(np.float32) / 255.0, (0, 3, 1, 2))
     probs = sess.run(["handle_prob"], {"wrist_crop_rgb01": inp})[0].reshape(-1)
+    mod = rust_module if rust_module is not None else _try_load_jumpvex_core()
+    if mod is not None and hasattr(mod, "py_top_k_mean_prob"):
+        topk_val = mod.py_top_k_mean_prob(
+            [float(x) for x in probs],
+            top_k_frac=float(topk_frac),
+            min_k=int(topk_min),
+        )
+        if topk_val is not None:
+            return float(topk_val), float(np.mean(probs))
     n = len(probs)
     k = max(1, min(n, max(topk_min, int(math.ceil(topk_frac * n)))))
     top_probs = np.sort(probs)[-k:]

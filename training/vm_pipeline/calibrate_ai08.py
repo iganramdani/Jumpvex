@@ -24,9 +24,10 @@ from scipy.signal import find_peaks
 from ai08_calibration import (build_grouped_kfold_splits,
                               load_negative_intervals_map,
                               load_verified_groups_map)
-from eval_holdout import (aggregate_jump_scores, decode_session_peaks, elapsed_refractory_peaks,
-                           passes_peak_consensus_gate, select_decoder_peak_indices, split_session_ranges,
-                           standard_peak_candidates, studio_session_ranges)
+from eval_holdout import (aggregate_jump_scores, decode_offline_rust_ssot, decode_session_peaks,
+                           elapsed_refractory_peaks, passes_peak_consensus_gate, run_studio_onnx_chunked,
+                           select_decoder_peak_indices, split_session_ranges, standard_peak_candidates,
+                           studio_session_ranges)
 from train_v18 import REVIEWED_ZERO_JUMP_PATH, apply_reviewed_zero_jump_overrides, load_features_v18
 
 
@@ -53,11 +54,18 @@ class PreparedRecord:
     features: Any
     sessions: list[tuple[int, int, Any]]  # start, end, per-frame model scores
 
+    session_logits: list[tuple[int, int, Any]] = field(default_factory=list, repr=False)
     peak_cache: dict = field(default_factory=dict, repr=False)
     empty_interval_cache: dict = field(default_factory=dict, repr=False)
 
 
-def candidate_grid() -> list[Candidate]:
+def candidate_grid(use_rust_ssot: bool = False) -> list[Candidate]:
+    if use_rust_ssot:
+        # [SSOT-06] Pure Freestyle zero-heuristic Rust SSoT sweeps only threshold & distal confidence.
+        return [Candidate(thr, 0.0, 0.0, dc, 0.0) for thr, dc in itertools.product(
+            (0.45, 0.50, 0.55, 0.60, 0.65, 0.70, 0.75, 0.80, 0.85, 0.90),
+            (0.0, 0.30, 0.40),
+        )]
     baseline = [Candidate(*values) for values in itertools.product(
         (0.45, 0.50, 0.54, 0.60, 0.70, 0.80),
         (0.012, 0.020, 0.030),
@@ -78,7 +86,8 @@ def candidate_grid() -> list[Candidate]:
 
 
 def prepare_records(records: list[dict[str, Any]], session: Any,
-                    oof_logits: dict[str, Any] | None = None) -> list[PreparedRecord]:
+                    oof_logits: dict[str, Any] | None = None,
+                    *, use_rust_ssot: bool = False) -> list[PreparedRecord]:
     """Run the fixed training model (or load true out-of-fold logits) once per session."""
     input_name = session.get_inputs()[0].name if session is not None else None
     prepared = []
@@ -96,24 +105,47 @@ def prepare_records(records: list[dict[str, Any]], session: Any,
             if full_oof.shape != (len(features), 19):
                 raise ValueError(f"Unexpected OOF logit shape for {rec_name}: {full_oof.shape}")
         sessions = []
+        session_logits = []
         for lo, hi in studio_session_ranges(timestamps, features=features):
             if hi - lo < 3:
                 continue
             if full_oof is not None:
                 logits = full_oof[lo:hi]
+            elif use_rust_ssot:
+                logits, _ = run_studio_onnx_chunked(session, input_name, features[lo:hi])
             else:
                 logits = np.asarray(session.run(None, {input_name: features[None, lo:hi, :]})[0][0])
             if logits.shape != (hi - lo, 19):
                 raise ValueError(f"Unexpected model output shape: {rec_name}: {logits.shape}")
             score = aggregate_jump_scores(logits, bool(rec.get("is_ijrc", 0)))
             sessions.append((lo, hi, score))
+            session_logits.append((lo, hi, logits))
         prepared.append(PreparedRecord(rec_name, int(rec["gt_jumps"]),
-                                       bool(rec.get("is_ijrc", 0)), timestamps, features, sessions))
+                                       bool(rec.get("is_ijrc", 0)), timestamps, features, sessions,
+                                       session_logits=session_logits))
     return prepared
 
 
-def accepted_peaks(rec: PreparedRecord, candidate: Candidate) -> list[int]:
+def accepted_peaks(rec: PreparedRecord, candidate: Candidate,
+                   *, use_rust_ssot: bool = False, rust_module: Any = None) -> list[int]:
     """Return accepted global frame indices using the shared hold-out/calibration decoder."""
+    if use_rust_ssot and not rec.is_ijrc:
+        if not rec.session_logits:
+            raise ValueError(f"PreparedRecord {rec.name} missing session_logits for --rust-ssot decoding")
+        accepted = []
+        feats = np.asarray(rec.features, dtype=np.float32)
+        for start, end, logits in rec.session_logits:
+            distal_conf = feats[start:end, 16] if feats.ndim == 2 and feats.shape[1] > 16 else None
+            local_peaks = decode_offline_rust_ssot(
+                logits,
+                rec.timestamps[start:end],
+                threshold=float(candidate.threshold),
+                min_distal_conf=float(candidate.min_distal_conf),
+                distal_conf=distal_conf,
+                rust_module=rust_module,
+            )
+            accepted.extend(start + int(idx) for idx in local_peaks)
+        return accepted
     accepted = []
     for start, end, scores in rec.sessions:
         distance = 3 if rec.is_ijrc else 5
@@ -149,7 +181,8 @@ def count_accuracies(total_gt: int, total_pred: int, total_abs_err: int) -> tupl
 
 def score_records(prepared: list[PreparedRecord], indices: list[int], candidate: Candidate,
                   negatives: dict[str, list[tuple[int, int]]],
-                  active: dict[str, list[tuple[int, int]]] | None = None) -> dict[str, Any]:
+                  active: dict[str, list[tuple[int, int]]] | None = None,
+                  *, use_rust_ssot: bool = False, rust_module: Any = None) -> dict[str, Any]:
     """Score only the supplied validation indices, with half-open negative windows."""
     total_gt = total_pred = total_abs_err = negative_fp = 0
     negative_intervals = negative_intervals_without_frames = active_peaks = 0
@@ -157,7 +190,7 @@ def score_records(prepared: list[PreparedRecord], indices: list[int], candidate:
     video_errors = []
     for index in indices:
         rec = prepared[index]
-        peaks = accepted_peaks(rec, candidate)
+        peaks = accepted_peaks(rec, candidate, use_rust_ssot=use_rust_ssot, rust_module=rust_module)
         prediction = len(peaks)
         err = abs(prediction - rec.gt_jumps)
         total_gt += rec.gt_jumps
@@ -196,13 +229,13 @@ def score_records(prepared: list[PreparedRecord], indices: list[int], candidate:
     return result
 
 
-_POOL_STATE: tuple[Any, Any, Any] | None = None
+_POOL_STATE: tuple[Any, Any, Any, bool] | None = None
 
 
 def _eval_candidate_worker(candidate: Candidate) -> list[dict[str, Any]]:
     assert _POOL_STATE is not None
-    prepared, folds, negatives = _POOL_STATE
-    return [score_records(prepared, val, candidate, negatives) for _, val in folds]
+    prepared, folds, negatives, use_rust_ssot = _POOL_STATE
+    return [score_records(prepared, val, candidate, negatives, use_rust_ssot=use_rust_ssot) for _, val in folds]
 
 
 def _evaluate_candidates(
@@ -210,28 +243,36 @@ def _evaluate_candidates(
     folds: list[tuple[list[int], list[int]]],
     candidates: list[Candidate],
     negatives: dict[str, list[tuple[int, int]]],
+    *,
+    use_rust_ssot: bool = False,
+    rust_module: Any = None,
 ) -> list[list[dict[str, Any]]]:
     import concurrent.futures
     import os
 
     workers = min(os.cpu_count() or 1, 8)
-    if workers > 1 and len(candidates) >= 16:
+    if workers > 1 and len(candidates) >= 16 and rust_module is None:
         global _POOL_STATE
-        _POOL_STATE = (prepared, folds, negatives)
+        _POOL_STATE = (prepared, folds, negatives, use_rust_ssot)
         try:
             with concurrent.futures.ProcessPoolExecutor(max_workers=workers) as pool:
                 return list(pool.map(_eval_candidate_worker, candidates, chunksize=max(1, len(candidates) // (workers * 4))))
         finally:
             _POOL_STATE = None
-    return [[score_records(prepared, val, candidate, negatives) for _, val in folds] for candidate in candidates]
+    return [
+        [score_records(prepared, val, candidate, negatives, use_rust_ssot=use_rust_ssot, rust_module=rust_module)
+         for _, val in folds]
+        for candidate in candidates
+    ]
 
 
 def select_best(prepared: list[PreparedRecord], groups: dict[str, str],
                 negatives: dict[str, list[tuple[int, int]]],
-                candidates: list[Candidate] | None = None) -> dict[str, Any]:
+                candidates: list[Candidate] | None = None,
+                *, use_rust_ssot: bool = False, rust_module: Any = None) -> dict[str, Any]:
     """Use five disjoint group folds; minimize reviewed FP, then maximize strict."""
     folds = build_grouped_kfold_splits([{"name": rec.name} for rec in prepared], groups, n_splits=5)
-    candidates = candidate_grid() if candidates is None else candidates
+    candidates = candidate_grid(use_rust_ssot=use_rust_ssot) if candidates is None else candidates
     if not candidates:
         raise ValueError("No calibration candidates")
     for candidate in candidates:
@@ -262,7 +303,8 @@ def select_best(prepared: list[PreparedRecord], groups: dict[str, str],
     promoted_key = promoted = None
     unconstrained_key = unconstrained = None
     pareto = {}
-    all_metrics = _evaluate_candidates(prepared, folds, candidates, negatives)
+    all_metrics = _evaluate_candidates(prepared, folds, candidates, negatives,
+                                       use_rust_ssot=use_rust_ssot, rust_module=rust_module)
     for candidate, metrics in zip(candidates, all_metrics):
         gt = sum(m["total_gt"] for m in metrics)
         pred = sum(m["total_pred"] for m in metrics)
@@ -359,6 +401,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="Optional experiment config JSON (reads training.exclude_ijrc if present)")
     parser.add_argument("--exclude-ijrc", action=argparse.BooleanOptionalAction, default=None,
                         help="Exclude IJRC sprint videos (is_ijrc==1) from grouped CV calibration")
+    parser.add_argument("--rust-ssot", action="store_true", default=False,
+                        help="Use chunked 900/60 ONNX + zero-heuristic Rust py_decode_offline_viterbi_dp SSoT")
     args = parser.parse_args(argv)
     inputs = (args.features, args.model, args.groups, args.intervals, REVIEWED_ZERO_JUMP_PATH)
     if args.output.resolve() in {path.resolve() for path in inputs}:
@@ -392,12 +436,13 @@ def main(argv: list[str] | None = None) -> int:
     if args.oof_scores is not None:
         with np.load(args.oof_scores) as npz:
             oof_logits = {k: npz[k] for k in npz.files}
-        prepared = prepare_records(records, session=None, oof_logits=oof_logits)
+        prepared = prepare_records(records, session=None, oof_logits=oof_logits, use_rust_ssot=bool(args.rust_ssot))
     else:
         import onnxruntime as ort
         session = ort.InferenceSession(str(args.model), providers=["CPUExecutionProvider"])
-        prepared = prepare_records(records, session)
-    summary = select_best(prepared, groups, negatives)
+        prepared = prepare_records(records, session, use_rust_ssot=bool(args.rust_ssot))
+    summary = select_best(prepared, groups, negatives, use_rust_ssot=bool(args.rust_ssot))
+    summary["decoder_backend"] = "rust_ssot" if args.rust_ssot else "python_legacy"
     eval_mode = "true_out_of_fold" if args.oof_scores is not None else "fixed_model"
     summary["uncovered_negative_intervals"] = [
         {"filename": rec.name, "start_ms": start, "end_ms": end}

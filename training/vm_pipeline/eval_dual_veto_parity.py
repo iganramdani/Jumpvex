@@ -406,6 +406,8 @@ def audit_oof_dual_veto(
     min_wrist_activity: float = 0.0,
     cfg: DualVetoConfig | None = None,
     exclude_ijrc: bool = True,
+    use_rust_ssot: bool = False,
+    rust_module: Any = None,
 ) -> dict[str, Any]:
     """Evaluate 170-Video OOF under Pose-Only, +GlobalGate, +MiniVAR, and +DualVeto."""
     import calibrate_ai08 as cal  # locked module, read-only import
@@ -452,21 +454,33 @@ def audit_oof_dual_veto(
             for lo, hi in tv.studio_session_ranges(ts, features=x_raw):
                 if hi - lo < 3:
                     continue
-                acc_p, _ = eh.decode_session_peaks(
-                    score[lo:hi],
-                    x_raw,
-                    ts,
-                    lo,
-                    hi,
-                    is_ijrc=is_ijrc,
-                    threshold=float(thr),
-                    min_kinematic_lift=min_kinematic_lift,
-                    min_hip_lift=min_hip_lift,
-                    min_distal_conf=min_distal_conf,
-                    min_wrist_activity=min_wrist_activity,
-                    session_consensus=True,
-                )
-                peaks.extend(acc_p)
+                if use_rust_ssot and not is_ijrc:
+                    dc = x_raw[lo:hi, 16] if x_raw.ndim == 2 and x_raw.shape[1] > 16 else None
+                    loc = eh.decode_offline_rust_ssot(
+                        logits[lo:hi],
+                        ts[lo:hi],
+                        threshold=float(thr),
+                        min_distal_conf=float(min_distal_conf),
+                        distal_conf=dc,
+                        rust_module=rust_module,
+                    )
+                    peaks.extend(lo + int(idx) for idx in loc)
+                else:
+                    acc_p, _ = eh.decode_session_peaks(
+                        score[lo:hi],
+                        x_raw,
+                        ts,
+                        lo,
+                        hi,
+                        is_ijrc=is_ijrc,
+                        threshold=float(thr),
+                        min_kinematic_lift=min_kinematic_lift,
+                        min_hip_lift=min_hip_lift,
+                        min_distal_conf=min_distal_conf,
+                        min_wrist_activity=min_wrist_activity,
+                        session_consensus=True,
+                    )
+                    peaks.extend(acc_p)
             base_pred = len(peaks)
             pose_prob = float(np.percentile(score, 95)) if score.size else 0.0
 
@@ -562,6 +576,8 @@ def audit_holdout_dual_veto(
     min_distal_conf: float = 0.30,
     min_wrist_activity: float = 0.0,
     cfg: DualVetoConfig | None = None,
+    use_rust_ssot: bool = False,
+    rust_module: Any = None,
 ) -> dict[str, Any]:
     """Run 2-output Studio ONNX (`logits` + `clip_gate_prob`) + optional Mini-VAR on Hold-Out 26."""
     import onnxruntime as ort
@@ -602,28 +618,44 @@ def audit_holdout_dual_veto(
         for lo, hi in tv.studio_session_ranges(ts, features=x_raw):
             if hi - lo < 3:
                 continue
-            logits, g_prob = run_studio_onnx_with_gate(sess, x_raw[lo:hi])
+            if use_rust_ssot:
+                in_name = sess.get_inputs()[0].name
+                logits, g_prob = eh.run_studio_onnx_chunked(sess, in_name, x_raw[lo:hi])
+            else:
+                logits, g_prob = run_studio_onnx_with_gate(sess, x_raw[lo:hi])
             if g_prob is not None:
                 gate_wsum += g_prob * float(hi - lo)
                 gate_wtot += int(hi - lo)
             score = eh.aggregate_jump_scores(logits, is_ijrc=is_ijrc)
             if score.size:
                 max_pose_score = max(max_pose_score, float(np.percentile(score, 95)))
-            acc_p, _ = eh.decode_session_peaks(
-                score,
-                x_raw,
-                ts,
-                lo,
-                hi,
-                is_ijrc=is_ijrc,
-                threshold=float(threshold),
-                min_kinematic_lift=min_kinematic_lift,
-                min_hip_lift=min_hip_lift,
-                min_distal_conf=min_distal_conf,
-                min_wrist_activity=min_wrist_activity,
-                session_consensus=True,
-            )
-            peaks.extend(acc_p)
+            if use_rust_ssot and not is_ijrc:
+                dc = x_raw[lo:hi, 16] if x_raw.ndim == 2 and x_raw.shape[1] > 16 else None
+                loc = eh.decode_offline_rust_ssot(
+                    logits,
+                    ts[lo:hi],
+                    threshold=float(threshold),
+                    min_distal_conf=float(min_distal_conf),
+                    distal_conf=dc,
+                    rust_module=rust_module,
+                )
+                peaks.extend(lo + int(idx) for idx in loc)
+            else:
+                acc_p, _ = eh.decode_session_peaks(
+                    score,
+                    x_raw,
+                    ts,
+                    lo,
+                    hi,
+                    is_ijrc=is_ijrc,
+                    threshold=float(threshold),
+                    min_kinematic_lift=min_kinematic_lift,
+                    min_hip_lift=min_hip_lift,
+                    min_distal_conf=min_distal_conf,
+                    min_wrist_activity=min_wrist_activity,
+                    session_consensus=True,
+                )
+                peaks.extend(acc_p)
 
         base_pred = len(peaks)
         clip_gate = aggregate_chunk_gate_prob(gate_wsum, gate_wtot)
@@ -771,6 +803,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--strong-eyes-override-threshold", type=float, default=0.12)
     ap.add_argument("--strong-eyes-positive-shield", type=float, default=0.85)
     ap.add_argument("--sweep-veto", action="store_true", help="Run calibrated Dual-Veto grid on OOF-170 and/or Hold-Out 26")
+    ap.add_argument("--rust-ssot", action="store_true", default=False,
+                    help="Use chunked 900/60 ONNX + zero-heuristic Rust py_decode_offline_viterbi_dp SSoT")
     ap.add_argument("--output", type=Path, required=True)
     args = ap.parse_args(argv)
 
@@ -807,6 +841,7 @@ def main(argv: list[str] | None = None) -> int:
             min_kinematic_lift=min_kin_lift,
             min_hip_lift=min_hip_lift,
             cfg=cfg,
+            use_rust_ssot=bool(args.rust_ssot),
         )
         report["oof"] = oof_res
         report["recommended_threshold"] = oof_res["recommended_threshold"]
@@ -824,6 +859,7 @@ def main(argv: list[str] | None = None) -> int:
             min_kinematic_lift=min_kin_lift,
             min_hip_lift=min_hip_lift,
             cfg=cfg,
+            use_rust_ssot=bool(args.rust_ssot),
         )
 
     if args.sweep_veto:
